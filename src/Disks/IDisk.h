@@ -381,6 +381,11 @@ public:
         return std::nullopt;
     }
 
+    /// What tells the directory `path` from every other directory that has had, or will have, the same path
+    /// (see `IMetadataStorage::getDirectoryIdentity`). `std::nullopt` if there is no such directory, or if the disk
+    /// keeps nothing of this kind.
+    [[nodiscard]] virtual std::optional<String> getDirectoryIdentity(const String & /* path */) const { return std::nullopt; }
+
     /// For one local path there might be multiple remote paths in case of Log family engines.
     struct LocalPathWithObjectStoragePaths
     {

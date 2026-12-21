@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -94,6 +95,15 @@ public:
 
     using ShouldRemoveObjectsPredicate = std::function<bool(const std::string & relative_path)>;
     virtual void removeRecursive(const std::string & /* path */, const ShouldRemoveObjectsPredicate & /* should_remove_objects */)
+    {
+        throwNotImplemented();
+    }
+
+    /// Makes the commit of the transaction fail, without changing anything, unless the directory `path` is still
+    /// the one with this identity (see `IMetadataStorage::getDirectoryIdentity`). It is for an operation on
+    /// a directory that is found by its path some time after the path was looked at: on a storage that other
+    /// servers write to as well, the path may refer to a directory of another server by then.
+    virtual void expectDirectoryIdentity(const std::string & /* path */, const std::string & /* identity */)
     {
         throwNotImplemented();
     }
@@ -288,6 +298,16 @@ public:
         /// The default no-op implementation when the state in memory cannot be out of sync of the actual state.
     }
 
+    /// For a storage whose state in memory is built by listing an object storage that other servers write to
+    /// (see `refresh`): a moment of the steady clock of this server that is not later than the start of the listing
+    /// the current state was built from. Every directory another server had created, renamed or removed in the object
+    /// storage before that moment is in the state; a `refresh` that was skipped or failed does not move it. The files
+    /// of a directory that existed before may be older than that: an incremental `refresh` keeps them when the directory
+    /// itself was not rewritten. So the time describes the set of directories (e.g. the data parts of a `MergeTree`
+    /// table, each of which is a directory of its own), not the files inside them. `std::nullopt` if the state was not
+    /// built this way, so nothing is known about its age.
+    [[nodiscard]] virtual std::optional<std::chrono::steady_clock::time_point> getListedStateTime() const { return std::nullopt; }
+
     virtual ~IMetadataStorage() = default;
 
     /// ==== More specific methods. Previous were almost general purpose. ====
@@ -306,6 +326,16 @@ public:
     {
         if (existsFile(path))
             return getStorageObjects(path);
+        return std::nullopt;
+    }
+
+    /// What tells the directory `path` from every other directory that has had, or will have, the same path:
+    /// no two directories of the storage have the same identity, and a directory keeps its identity when it is
+    /// renamed or moved. The files of the directory do not take part in it, so two directories whose files are
+    /// hard links to the same blobs have different identities.
+    /// `std::nullopt` if there is no such directory, or if the storage keeps nothing of this kind.
+    [[nodiscard]] virtual std::optional<std::string> getDirectoryIdentity(const std::string & /* path */) const
+    {
         return std::nullopt;
     }
 
@@ -351,6 +381,10 @@ public:
     /// `path` whenever the storage has to know.
     /// The state that a storage keeps only in the memory of one server is not coordinated by that, so from this call
     /// and for the lifetime of the storage object:
+    /// - what an operation under `path` leaves behind when it is not finished is rolled back or deleted only by the
+    ///   server that writes under `path`, when it reads the storage in full (`dropCache`), and never by a server that
+    ///   starts: the operation may be running on the writer. Until then no server changes what is left, and a
+    ///   server declares `path` before it calls `dropCache` to take over the writes;
     /// - a transaction under `path` that failed is reversed only while this server is still the writer in the same
     ///   epoch, and only if it has not renamed a directory (see `ISharedPathWriter`); otherwise it is left as it is
     ///   (see `IMetadataTransaction::hasAbandonedRollback`).

@@ -96,6 +96,9 @@ namespace DB
     ONCE(smt_merge_task_sleep_in_prepare) \
     REGULAR(merge_tree_leader_election_stale_epoch_before_commit) \
     REGULAR(merge_tree_leader_election_stale_lease_before_commit) \
+    REGULAR(merge_tree_leader_election_stale_lease_mid_cleanup) \
+    REGULAR(merge_tree_leader_election_stale_lease_mid_clear_empty_parts) \
+    REGULAR(merge_tree_grab_old_parts_skip) \
     ONCE(rmt_lightweight_update_sleep_after_block_allocation) \
     ONCE(rmt_merge_task_sleep_in_prepare) \
     ONCE(merge_tree_refresh_parts_throw_once) \
@@ -426,6 +429,7 @@ namespace DB
     REGULAR(mutate_task_random_sleep_in_prepare) \
     PAUSEABLE(merge_task_projection_stage_pause) \
     PAUSEABLE(merge_task_pause_after_temporary_directory_created) \
+    PAUSEABLE_ONCE(merge_tree_readers_chain_pause_before_next_reader) \
     PAUSEABLE_ONCE(merge_text_indexes_task_pause_before_reading_headers) \
     PAUSEABLE(merge_mutate_task_pause_after_part_handoff) \
     REGULAR(merge_task_throw_while_preparing_next_column) \

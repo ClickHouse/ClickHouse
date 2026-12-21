@@ -3282,9 +3282,14 @@ Enable leader election for non-replicated MergeTree tables on shared `S3` object
 When enabled, the table uses conditional writes on the object storage to elect a single leader among
 multiple server instances sharing the same data. Only the leader can perform writes and merges.
 Mutations (`ALTER TABLE ... UPDATE`/`DELETE`) and lightweight updates are not supported: they are rejected on every node.
-Follower instances act as read-only replicas. The leader removes a part replaced by a merge
-from storage after `old_parts_lifetime` has passed, and it does not know which parts the queries on the followers
-still read: a query on a follower that still reads such a part can fail with an exception.
+Follower instances act as read-only replicas. Every follower keeps a small object next to the lease on the
+object storage and rewrites it at every heartbeat. It tells the leader how recent the follower's set of parts is
+and which outdated parts the queries on the follower still read. The leader removes a part replaced by a merge
+from storage only after `old_parts_lifetime` has passed, every follower has refreshed its set
+of parts past the replacement, and no follower reports a query that still reads the part, so a query on a follower
+can run longer than `old_parts_lifetime`. A follower that has not rewritten its object for
+`leader_election_session_timeout` (it was stopped, or it stalled) is ignored: a query that is still running on
+such a follower can fail with an exception after the leader has removed the parts it reads.
 Requires every disk in the storage policy to be an `S3`
 object storage disk with `metadata_type = plain_rewritable` — the only metadata layout currently
 accepted — so that after a failover the new leader sees the parts written by the previous leader.

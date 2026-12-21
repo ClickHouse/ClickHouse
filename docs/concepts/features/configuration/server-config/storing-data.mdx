@@ -520,6 +520,13 @@ written by several servers, and they do not coordinate the snapshot: each of
 them would write its own state over the state of the others. So such a table
 requires `metadata_snapshot_enabled` set to `false` for its disks.
 
+An operation in the directory of such a table that was interrupted (a removal
+of a part or a replacement of a file, when the server was killed in the middle
+of it) is rolled back or finished by the server that takes over the writes of
+the table, and not by a server that starts: the operation may be running on
+the server that writes the table at that moment. Until then the other servers
+ignore what the operation has left on the object storage.
+
 | Setting                             | Description                                                                                                                                                                                                                  | Default |
 |-------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------|
 | `metadata_snapshot_enabled`         | Write the snapshot after modifications (if the object storage is writable), or load the state from it instead of listing the object storage (if the object storage is read-only).                                            | `true`  |

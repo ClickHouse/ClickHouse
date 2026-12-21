@@ -131,6 +131,7 @@ enum class DataPartRemovalState : uint8_t
     NOT_ATTEMPTED,
     VISIBLE_TO_TRANSACTIONS,
     NON_UNIQUE_OWNERSHIP,
+    MAY_BE_USED_BY_OTHER_SERVERS,
     NOT_REACHED_REMOVAL_TIME,
     HAS_SKIPPED_MUTATION_PARENT,
     EMPTY_PART_COVERS_OTHER_PARTS,
@@ -401,6 +402,31 @@ public:
     bool is_temp = false;
     std::atomic<bool> is_removed = false;
 
+    /// Under `leader_election`, set by the leader when its cleanup first sees the part outdated: the number of the
+    /// latest write of the lease that the leader had started by then (see `MergeTreeLeaderElection::currentLeaseSequence`),
+    /// zero until then. The part is removed only after every other server that reads the table has refreshed its
+    /// set of parts from the shared storage after a later write of the lease, so that the part is not active for
+    /// any of them (see `MergeTreeLeaderElection::ReadersSnapshot::allowsRemoval`).
+    mutable std::atomic<UInt64> removal_lease_sequence{0};
+
+    /// Under `leader_election`, the identity of the part directory on shared storage at the time this
+    /// replica loaded or committed the part (see `MergeTreeData::getPartSharedStorageIncarnation`).
+    /// Block numbers are reconstructed from the remaining parts when a table restarts empty, so a part
+    /// name can be reused by another leader for different data; the name alone does not tell a replica
+    /// that its cached part was replaced. Written before the part becomes active, with
+    /// `setSharedStorageIncarnation`. A projection part holds a copy of the value of its parent.
+    std::optional<String> shared_storage_incarnation;
+
+    /// Sets `shared_storage_incarnation` of this part and of its projection parts. A projection part
+    /// keeps its own copy, because it may outlive its parent (and then must not dereference it), e.g.
+    /// when a temporary part is destroyed and its projection part is still referenced by a writer.
+    ///
+    /// Also binds the storage of the part, and the storage of every projection part, to its directory
+    /// (see `IDataPartStorage::pinSharedStorageIdentity`): a query that still holds the part after another
+    /// leader replaced the directory gets `DATA_PART_CHANGED_ON_SHARED_STORAGE` when it opens a file, instead
+    /// of the file of the replacement. Throws that exception itself if the directory was replaced meanwhile.
+    void setSharedStorageIncarnation(const std::optional<String> & incarnation);
+
     /// This type and the field remove_tmp_policy is used as a hint
     /// to help avoid communication with keeper when temporary part is deleting.
     /// The common procedure is to ask the keeper with unlock request to release a references to the blobs.
@@ -659,6 +685,16 @@ public:
     /// This method ignores current tmp prefix of part and returns
     /// the name of part when it was or will be in Active state.
     String getRelativePathOfActivePart() const;
+
+    /// Appended to the keys under which the caches shared between tables store the data of the part:
+    /// the identity of the part directory on shared storage under `leader_election` (see
+    /// `shared_storage_incarnation`, a copy of the parent's for a projection), empty otherwise.
+    /// A part name and path can be reused by another leader for different data, and a reader that
+    /// still holds the replaced part object must not serve its data to the replacement, or the other
+    /// way around.
+    String getCacheKeySuffix() const;
+    /// The part name under which `QueryConditionCache` stores the entries of the part.
+    String getNameForQueryConditionCache() const;
 
     bool isProjectionPart() const { return parent_part != nullptr; }
 

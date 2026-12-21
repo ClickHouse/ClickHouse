@@ -794,7 +794,7 @@ IMergeTreeDataPart::IndexPtr IMergeTreeDataPart::tryGetIndex() const
 
 IMergeTreeDataPart::IndexPtr IMergeTreeDataPart::loadIndexToCache(PrimaryIndexCache & index_cache) const
 {
-    auto key = PrimaryIndexCache::hash(getDataPartStorage().getDiskName() + ":" + getRelativePathOfActivePart());
+    auto key = PrimaryIndexCache::hash(getPathForCacheKey());
     auto callback = [this] { return loadIndex(); };
     return index_cache.getOrSet(key, callback);
 }
@@ -805,7 +805,7 @@ void IMergeTreeDataPart::moveIndexToCache(PrimaryIndexCache & index_cache)
     if (!index)
         return;
 
-    auto key = PrimaryIndexCache::hash(getDataPartStorage().getDiskName() + ":" + getRelativePathOfActivePart());
+    auto key = PrimaryIndexCache::hash(getPathForCacheKey());
     index_cache.set(key, std::const_pointer_cast<Index>(index));
     index.reset();
 
@@ -818,7 +818,7 @@ void IMergeTreeDataPart::removeIndexFromCache(PrimaryIndexCache * index_cache) c
     if (!index_cache)
         return;
 
-    auto key = PrimaryIndexCache::hash(getDataPartStorage().getDiskName() + ":" + getRelativePathOfActivePart());
+    auto key = PrimaryIndexCache::hash(getPathForCacheKey());
     index_cache->remove(key);
 }
 
@@ -869,7 +869,7 @@ bool IMergeTreeDataPart::isIndexInMemory() const
 
     auto index_cache = storage.getPrimaryIndexCache();
     return index_cache
-        && index_cache->contains(PrimaryIndexCache::hash(getDataPartStorage().getDiskName() + ":" + getRelativePathOfActivePart()));
+        && index_cache->contains(PrimaryIndexCache::hash(getPathForCacheKey()));
 }
 
 void IMergeTreeDataPart::setName(const String & new_name)
@@ -913,6 +913,12 @@ void IMergeTreeDataPart::setState(MergeTreeDataPartState new_state) const
         {stateToString(), part_type.toString(), std::to_string(isProjectionPart())});
 
     state.store(new_state);
+
+    /// The stamp says since when the part has been outdated, and stays while its removal is retried. A part that
+    /// becomes active again (the commit of the part that covered it was rolled back) can be taken by the queries of
+    /// the other servers again, so it gets a new stamp when it becomes outdated the next time.
+    if (new_state != MergeTreeDataPartState::Outdated && new_state != MergeTreeDataPartState::Deleting)
+        removal_lease_sequence.store(0, std::memory_order_release);
 
     incrementStateMetric(state);
     DimensionalMetrics::add(
@@ -1224,7 +1230,7 @@ void IMergeTreeDataPart::removeIndexMarksFromCache(MarkCache * index_mark_cache)
             String stream_name = stream_name_opt.value_or(full_stream_name);
 
             auto marks_file = index_granularity_info.getMarksFilePath(stream_name);
-            auto key = MarkCache::hash(getDataPartStorage().getDiskName() + ":" + (fs::path(getRelativePathOfActivePart()) / marks_file).string());
+            auto key = MarkCache::hash(getDataPartStorage().getDiskName() + ":" + (fs::path(getRelativePathOfActivePart()) / marks_file).string() + getCacheKeySuffix());
             index_mark_cache->remove(key);
         }
     }
@@ -1279,7 +1285,7 @@ void IMergeTreeDataPart::clearCaches()
         /// to `detached` may still be held by a running read, which can write entries again after this.
         if (auto columns_cache = storage.getContext()->getColumnsCache())
         {
-            columns_cache->removePart(storage.getStorageID().uuid, getColumnsCachePartName(name, parent_part_name));
+            columns_cache->removePart(storage.getStorageID().uuid, getColumnsCachePartName(name, parent_part_name) + getCacheKeySuffix());
         }
     }
 
@@ -1319,14 +1325,14 @@ bool IMergeTreeDataPart::mayStoreDataInCaches() const
     if (!columns_cache)
         return false;
 
-    if (mayStoreColumnsInColumnsCache() && columns_cache->containsPart(storage.getStorageID().uuid, getColumnsCachePartName(name, parent_part_name)))
+    if (mayStoreColumnsInColumnsCache() && columns_cache->containsPart(storage.getStorageID().uuid, getColumnsCachePartName(name, parent_part_name) + getCacheKeySuffix()))
         return true;
 
     /// The entries of the projection parts are removed with the caches of this part, see `clearCaches`.
     for (const auto & [_, projection_part] : projection_parts)
     {
         if (projection_part->mayStoreColumnsInColumnsCache()
-            && columns_cache->containsPart(storage.getStorageID().uuid, getColumnsCachePartName(projection_part->name, name)))
+            && columns_cache->containsPart(storage.getStorageID().uuid, getColumnsCachePartName(projection_part->name, name) + projection_part->getCacheKeySuffix()))
             return true;
     }
     return false;
@@ -1554,11 +1560,17 @@ PackedFilesReader * IMergeTreeDataPart::getStatisticsPackedReader() const
     if (!disk_storage)
         return nullptr;
 
-    statistics_reader = std::make_unique<PackedFilesReader>(
+    auto reader = std::make_unique<PackedFilesReader>(
         disk_storage->getDisk(),
         packed_file,
         storage.getContext()->getReadSettings());
 
+    /// The archive is opened by its path, not through the part storage. Its index was read from the directory the
+    /// name of the part refers to now, and it is remembered for the lifetime of the part, so it is kept only if
+    /// that is still the directory of this part. See `IDataPartStorage::pinSharedStorageIdentity`.
+    getDataPartStorage().assertSharedStorageIdentityUnchanged();
+
+    statistics_reader = std::move(reader);
     return statistics_reader.get();
 }
 
@@ -1596,6 +1608,9 @@ std::shared_ptr<StatisticsCacheCell> IMergeTreeDataPart::loadStatisticsFile(
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Statistics packed reader requires on-disk part storage");
         const String packed_file = pathToGenericString(fs::path(getDataPartStorage().getRelativePath()) / String(ColumnsStatistics::FILENAME));
         file_buf = packed_reader->readFile(disk_storage->getDisk(), packed_file, filename, read_settings, packed_reader->getFileSize(filename));
+        /// The archive is opened by its path, not through the part storage, so the directory it was found in is
+        /// checked here, after the open. See `IDataPartStorage::pinSharedStorageIdentity`.
+        getDataPartStorage().assertSharedStorageIdentityUnchanged();
     }
     else
     {
@@ -1776,9 +1791,56 @@ void IMergeTreeDataPart::removeStatisticsFromCache(StatisticsCache * cache) cons
         cache->remove(StatisticsCache::hash(part_path, column.name));
 }
 
+void IMergeTreeDataPart::setSharedStorageIncarnation(const std::optional<String> & incarnation)
+{
+    shared_storage_incarnation = incarnation;
+    for (const auto & [_, projection_part] : projection_parts)
+        projection_part->setSharedStorageIncarnation(incarnation);
+
+    if (!incarnation)
+        return;
+
+    /// The caches are not the only place where the name of the part is not enough: its files are opened by the
+    /// name of the directory too, so a reader that still holds this part after the directory was replaced would
+    /// open the files of the replacement. Bind the storage to the directory, so that it throws instead.
+    auto & part_storage = getDataPartStorage();
+    if (!isProjectionPart())
+    {
+        part_storage.pinSharedStorageIdentity(*incarnation);
+
+        /// The projections above were bound to the directories found under the name of this part. They belong to
+        /// this part only if the name still refers to its directory (see `pinSharedStorageIdentity`).
+        if (!projection_parts.empty())
+            part_storage.assertSharedStorageIdentityUnchanged();
+    }
+    else if (!part_storage.isPinnedToSharedStorageIdentity())
+    {
+        /// A projection has its own directory: `incarnation` is the identity of the directory of the parent.
+        /// The storage of a projection loaded from a bound parent is bound already, when it is created; this
+        /// is for a projection written by this server, whose parent is bound only when it is committed.
+        if (auto projection_identity = part_storage.getSharedStorageIdentity())
+            part_storage.pinSharedStorageIdentity(*projection_identity);
+    }
+}
+
+String IMergeTreeDataPart::getCacheKeySuffix() const
+{
+    /// Not taken from the parent part: this is called from the destructor of a projection part (via
+    /// `clearCaches`), which may run after the parent is destroyed.
+    if (!shared_storage_incarnation)
+        return {};
+    return "@" + *shared_storage_incarnation;
+}
+
 String IMergeTreeDataPart::getPathForCacheKey() const
 {
-    return getDataPartStorage().getDiskName() + ":" + getRelativePathOfActivePart();
+    return getDataPartStorage().getDiskName() + ":" + getRelativePathOfActivePart() + getCacheKeySuffix();
+}
+
+String IMergeTreeDataPart::getNameForQueryConditionCache() const
+{
+    String res = isProjectionPart() ? fmt::format("{}:{}", getParentPartName(), name) : name;
+    return res + getCacheKeySuffix();
 }
 
 Estimates IMergeTreeDataPart::getEstimates(const NameSet & required_columns) const
@@ -2137,6 +2199,7 @@ void IMergeTreeDataPart::addProjectionPart(
     /// so build it in the dedicated arena. Scoping here covers every caller (insert, merge,
     /// projection merge, load).
     ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
+    projection_part->setSharedStorageIncarnation(shared_storage_incarnation);
     projection_parts[projection_name] = std::move(projection_part);
 }
 
@@ -2393,7 +2456,7 @@ std::optional<String> IMergeTreeDataPart::getDenseIndexBackingPath() const
 std::string IMergeTreeDataPart::getDeleteBitmapCacheIdentity() const
 {
     if (uuid == UUIDHelpers::Nil)
-        return getDataPartStorage().getDiskName() + ":" + getRelativePathOfActivePart();
+        return getPathForCacheKey();
     return toString(uuid);
 }
 

@@ -49,6 +49,8 @@
 #include <Storages/MergeTree/PatchParts/PatchPartIndex.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 
+#include <chrono>
+
 #include <boost/multi_index_container.hpp>
 #include <boost/multi_index/ordered_index.hpp>
 #include <boost/multi_index/global_fun.hpp>
@@ -886,6 +888,16 @@ public:
     /// where the epoch is 0.
     bool holdsLeaseOfEpoch(UInt64 epoch) const;
 
+    /// Whether this server is the leader that has finished the takeover synchronization of the leadership epoch
+    /// `epoch`. Then what the server has in memory was reconciled with the shared storage in this epoch (the takeover
+    /// reloads the parts), and only this server has changed the storage since then.
+    /// Holding the lease (`holdsLeaseOfEpoch`, `mayMutateSharedStorage`) is less than that: a server holds it during
+    /// the takeover as well, when it still has the parts as it had them without the lease, and only the takeover
+    /// itself may change the storage. So anything else that changes the storage in the background because of what
+    /// the server has in memory (the loaders of the outdated and of the unexpected parts) asks this.
+    /// Always true without `leader_election`, where the epoch is 0.
+    virtual bool isWritableLeaderAtEpoch(UInt64 /*epoch*/) const { return true; }
+
     /// A failed operation of the leadership epoch `epoch` left on the shared storage parts that this server no
     /// longer has in memory (see `Transaction::undoPublishedRenames`). The server must not go on as the leader of
     /// that epoch with a set of parts that differs from the storage: it stops writing at once, and the takeover
@@ -933,7 +945,24 @@ public:
     /// leader never enables writes having detached a suspiciously large slice of the active set.
     /// The periodic follower refresh leaves `strict_takeover` false and stays best-effort
     /// read-only (a follower merely skips parts it cannot load).
-    size_t loadNewlyAppearedParts(bool strict_takeover = false);
+    ///
+    /// `stale_active_parts`, if not null, receives the names of the parts that stay active only because a part
+    /// that covers them is on the storage but was not loaded (it is broken, or could not be read): for the
+    /// leader they are outdated already, so it has to be told to keep them (see `collectPartsToKeepOnSharedStorage`).
+    size_t loadNewlyAppearedParts(bool strict_takeover = false, NameSet * stale_active_parts = nullptr);
+
+    /// Under `leader_election`, on a server that is not the leader: the parts that the leader must not remove from
+    /// the shared storage although the set of parts of this server, refreshed just before, does not show them as
+    /// needed. The leader removes an outdated part once every other server has refreshed its set of parts after the
+    /// part was replaced; these are the parts that are still needed here after such a refresh:
+    ///  - the outdated parts that queries still hold (a query started before the refresh keeps reading them);
+    ///  - `stale_active_parts` of `loadNewlyAppearedParts`, which any new query takes.
+    Names collectPartsToKeepOnSharedStorage(const NameSet & stale_active_parts);
+
+    /// Called after the set of parts was refreshed from a storage shared with other servers, if the age of the
+    /// listing it was built from is known: `view_time` is a moment of the steady clock that is not later than the
+    /// start of that listing. `parts_to_keep` is the result of `collectPartsToKeepOnSharedStorage` taken after the refresh.
+    virtual void onPartsRefreshedFromSharedStorage(std::chrono::steady_clock::time_point /*view_time*/, Names /*parts_to_keep*/) {}
 
     /// The part directories a refresh scan found, keyed by the disk holding them. A disk that was
     /// scanned but holds no part directory is present with an empty set; a broken disk, which is
@@ -952,6 +981,26 @@ public:
     size_t retirePartsVanishedFromStorage(
         const PartDirectoriesByDisk & part_directories_by_disk, bool may_retire_parts,
         const std::function<bool(const DataPartPtr &)> & should_keep_active_part);
+
+    /// Forget the active and outdated parts whose directory is still listed under the same name, but is no longer
+    /// the directory this replica loaded (see `IMergeTreeDataPart::shared_storage_incarnation`), so that
+    /// the replacement is loaded by the same scan. Same gating as `retirePartsVanishedFromStorage`.
+    /// Returns the number of parts forgotten.
+    /// A part in another state (`PreActive`, `Deleting`) is held by an operation that started before the scan, so
+    /// it cannot be forgotten. If a listed directory would stay unloaded because of such a part, while it is not
+    /// the directory of that part (it replaced it), `loadNewlyAppearedParts` refuses the
+    /// takeover: it is retried once the operation, which is fenced by the leadership epoch, has given the part up.
+    size_t retirePartsReplacedOnStorage(
+        const PartDirectoriesByDisk & part_directories_by_disk, bool may_retire_parts);
+
+    /// The identity of the directory of a part on shared storage under `leader_election`: what the disk tells
+    /// the directory from another one with the same name by (see `DataPartStorageOnDiskBase::getSharedStorageIdentity`).
+    /// Empty when the disk does not have such identities or there is no directory.
+    std::optional<String> getPartSharedStorageIncarnation(const IMergeTreeDataPart & part) const;
+
+    /// The same for the directory `directory` (relative to the disk) on the disk named `disk_name` of the
+    /// storage policy.
+    std::optional<String> getPartDirectorySharedStorageIncarnation(const String & disk_name, const String & directory) const;
 
     /// Returns a pointer to primary index cache if it is enabled.
     PrimaryIndexCachePtr getPrimaryIndexCache() const;
@@ -1329,7 +1378,11 @@ public:
 
     /// Returns old inactive parts that can be deleted. At the same time removes them from the list of parts but not from the disk.
     /// If 'force' - don't wait for old_parts_lifetime.
-    DataPartsVector grabOldParts(bool force = false);
+    /// `may_be_used_by_other_servers`, if set, is called for every part that nothing else keeps, with the lock of the
+    /// parts held: under `leader_election` the queries of the other servers hold their parts where this server cannot
+    /// see them (see `MergeTreeLeaderElection`). Such a part is kept, also when `force` is set.
+    using OutdatedPartPredicate = std::function<bool(const DataPartPtr &)>;
+    DataPartsVector grabOldParts(bool force = false, const OutdatedPartPredicate & may_be_used_by_other_servers = {});
 
     /// Reverts the changes made by grabOldParts(), parts should be in Deleting state.
     void rollbackDeletingParts(const DataPartsVector & parts);
@@ -1339,21 +1392,28 @@ public:
 
     /// Try to clear parts from filesystem.
     /// If we fail to remove some part and throw_on_error equal to `true` will throw an exception on the first failed part.
-    void clearPartsFromFilesystemImpl(const DataPartsVector & parts, bool throw_on_error, NameSet * parts_failed_to_delete);
+    /// `cleanup_epoch` is the leadership epoch (see `currentLeadershipEpoch`) sampled before the parts were selected
+    /// for removal under `leader_election`: a part is removed only while this node still holds the lease in that epoch.
+    void clearPartsFromFilesystemImpl(
+        const DataPartsVector & parts, bool throw_on_error, NameSet * parts_failed_to_delete, std::optional<UInt64> cleanup_epoch = {});
 
     /// Remove parts from disk calling part->remove(). Can do it in parallel in case of big set of parts and enabled settings.
     /// Throw exception in case of errors.
     /// Otherwise, in non-parallel case will break and return.
-    void clearPartsFromFilesystemImplMaybeInParallel(const DataPartsVector & parts_to_remove, NameSet * part_names_succeed);
+    void clearPartsFromFilesystemImplMaybeInParallel(
+        const DataPartsVector & parts_to_remove, NameSet * part_names_succeed, std::optional<UInt64> cleanup_epoch = {});
 
     /// Try to clear parts from filesystem.
     /// In case of error at some point for the rest of the parts its part's state is rollback Deleting - > Outdated.
     /// That allows to schedule them for deletion a bit later
-    size_t clearPartsFromFilesystemAndRollbackIfError(const DataPartsVector & parts_to_delete, const String & parts_type);
+    size_t clearPartsFromFilesystemAndRollbackIfError(
+        const DataPartsVector & parts_to_delete, const String & parts_type, std::optional<UInt64> cleanup_epoch = {});
 
     /// Whether destructive background cleanup (removing outdated parts from the filesystem, ...)
     /// is currently allowed. Always true here; `StorageMergeTree` overrides it under
-    /// `leader_election` with a leadership-lease freshness check.
+    /// `leader_election` with a leadership-lease freshness check. Removal loops re-check it
+    /// before each part so that a lease that goes stale in the middle of a batch stops the
+    /// deletion instead of letting a stale leader destroy data the new leader still serves.
     virtual bool canRunDestructiveCleanup() const { return true; }
 
     /// Root-level temporary directory prefixes used by periodic cleanup.
@@ -2465,6 +2525,11 @@ protected:
         const DataPartPtr & part,
         DataPartsLock & data_parts_lock) const;
 
+    /// Whether the empty part `part` still covers parts that are not removed from the storage yet, so it
+    /// must be kept as the retirement marker for them: `Outdated` parts, and under `leader_election` also
+    /// `Deleting` ones.
+    bool hasCoveredRetiredParts(const DataPartPtr & part, DataPartsLock & data_parts_lock) const;
+
     struct PartHierarchy
     {
         DataPartPtr duplicate_part;
@@ -2492,6 +2557,15 @@ protected:
 
     /// Tries to drop parts in background without any waits or throwing exceptions in case of errors.
     virtual void dropPartsNoWaitNoThrow(const Strings & part_names) = 0;
+
+    /// Drops the parts that a cleanup selected: the empty parts (`only_empty`) or the unused patch parts.
+    /// Returns the number of the dropped parts. The parts are released before the outdated parts are cleaned up,
+    /// so the caller must not keep them either if they are to be removed right away.
+    /// `cleanup_epoch` is the leadership epoch (see `currentLeadershipEpoch`) sampled before the parts were selected.
+    /// The epoch and the identity of the parts matter only under `leader_election`, where a name identifies a part
+    /// only within one leadership epoch, see the override in `StorageMergeTree`; otherwise this is
+    /// `dropPartsNoWaitNoThrow` for the names of the parts.
+    virtual size_t dropPartsSelectedByCleanup(DataPartsVector && parts, UInt64 cleanup_epoch, bool only_empty);
 
     virtual void dropPart(const String & part_name, bool detach, ContextPtr context) = 0;
     virtual void dropPartition(const ASTPtr & partition, bool detach, ContextPtr context) = 0;
@@ -2594,6 +2668,13 @@ protected:
             bool covering_part_is_non_transactional = false;
             String covering_part_name;
             std::map<MergeTreePartInfo, std::shared_ptr<Node>> children;
+
+            /// Under `leader_election`, the identity of the directory (see `getPartSharedStorageIncarnation`)
+            /// when the part was queued for the asynchronous loading of outdated parts. The request keeps only
+            /// the name and the disk, so the directory can be replaced by another one with the same name before
+            /// the load runs; the load compares the identity of what it read with this one.
+            bool has_queued_shared_storage_incarnation = false;
+            std::optional<String> queued_shared_storage_incarnation;
         };
 
         struct PartLoadingInfo
@@ -2639,6 +2720,9 @@ protected:
         /// Set together with `part->is_duplicate` when the already indexed part with the same part info is stored in
         /// the same directory, i.e. it is not another copy, and removing the duplicate would remove the indexed part.
         bool is_duplicate_of_own_directory = false;
+        /// The directory is not the one the request described (`expected_shared_storage_incarnation` of
+        /// `loadDataPart`): the part was neither indexed nor checked, and must not be removed.
+        bool is_replaced_directory = false;
         std::optional<size_t> size_of_part;
         MutableDataPartPtr part;
     };
@@ -2872,6 +2956,9 @@ private:
 
     /// @param is_last_attempt - if false, an I/O error, or an object store not-found of an Active part, is rethrown
     /// instead of marking the part broken, so that the load is retried.
+    /// @param expected_shared_storage_incarnation - if not null, the identity of the directory the request described
+    ///   (see `getPartSharedStorageIncarnation`). A directory with another identity is not loaded, and the result
+    ///   has `is_replaced_directory` set.
     LoadPartResult loadDataPart(
         const MergeTreePartInfo & part_info,
         const String & part_name,
@@ -2879,7 +2966,8 @@ private:
         const PartLoadingTree::NodePtr & part_loading_node,
         MergeTreeDataPartState to_state,
         DB::SharedMutex & part_loading_mutex,
-        bool is_last_attempt);
+        bool is_last_attempt,
+        const std::optional<String> * expected_shared_storage_incarnation = nullptr);
 
     LoadPartResult loadDataPartWithRetries(
         const MergeTreePartInfo & part_info,
@@ -2890,7 +2978,8 @@ private:
         DB::SharedMutex & part_loading_mutex,
         size_t backoff_ms,
         size_t max_backoff_ms,
-        size_t max_tries);
+        size_t max_tries,
+        const std::optional<String> * expected_shared_storage_incarnation = nullptr);
 
     /// Create zero-copy exclusive lock for part and disk. Useful for coordination of
     /// distributed operations which can lead to data duplication. Implemented only in ReplicatedMergeTree.

@@ -106,8 +106,10 @@ private:
     const std::shared_ptr<PlainRewritableMetrics> metrics;
 
     std::unordered_map<std::string, std::optional<DirectoryRemoteInfo>> from_tree_info;
-    /// See `setUndoFence`.
+    /// See `setUndoFence` and `setUndoFenceOfRemoval`.
     UndoFence * undo_fence = nullptr;
+    /// See `setUndoFenceOfRemoval`.
+    bool is_move_of_removal = false;
     /// See `setConditionalOnStoredState`.
     bool conditional_on_stored_state = false;
     /// Whether `execute` has started a request that gives a directory its new name.
@@ -137,8 +139,20 @@ public:
 
     /// The fence of the transaction is told before the request that gives the directory itself its new name, which
     /// `execute` sends after the ones for its subdirectories (see `UndoFence::onDirectoryRename`). If that request
-    /// fails, it is repeated until the directory has its new name (see `finishWithRetries`).
+    /// fails, it is repeated until the directory has its new name (see `finishWithRetries`). Not for the move
+    /// that a removal makes: see `setUndoFenceOfRemoval`.
     void setUndoFence(UndoFence & undo_fence_) { undo_fence = &undo_fence_; }
+
+    /// For the move that a removal makes under a path that this server shares with other servers (see
+    /// `MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::setConditionalOnStoredState`). It gives a
+    /// reserved name, under which no server takes a directory, so the fence is not told of the rename, and the move
+    /// is reversed like any other change. The fence is told only if the object storage has a directory not as this
+    /// server knows it (`UndoFence::onStoredStateDiffers`).
+    void setUndoFenceOfRemoval(UndoFence & undo_fence_)
+    {
+        undo_fence = &undo_fence_;
+        is_move_of_removal = true;
+    }
 
     /// For a directory under a path that this server shares with other servers. This server checks that it may write
     /// under the path before it sends the rename, but the check says nothing about when the request reaches the
@@ -151,6 +165,10 @@ public:
     /// the earlier writer either is seen by that server or changes nothing.
     /// A rename that finds the directory under another path means that this server does not know what is stored, so
     /// the writers of the path are told to read it again (see `UndoFence::onStoredStateDiffers`).
+    /// Also for the move that a removal makes. The reserved name is not one that another server reads a directory
+    /// under, but the directory may have another name in the object storage than this server knows, and then it is
+    /// not this server's to remove (see
+    /// `MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::setConditionalOnStoredState`).
     void setConditionalOnStoredState() { conditional_on_stored_state = true; }
 
     void execute() override;
@@ -170,6 +188,9 @@ private:
     /// Set once `info` is captured and before the removal; see `source_copy_attempted` of the move operation.
     bool remove_attempted = false;
 
+    /// See `setRemovalUnderPathSharedWithOtherServers`.
+    std::unique_ptr<IMetadataOperation> removal_under_shared_path;
+
 public:
     MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation(
         std::filesystem::path path_,
@@ -178,8 +199,21 @@ public:
         std::shared_ptr<PlainRewritableLayout> layout_,
         std::shared_ptr<PlainRewritableMetrics> metrics_);
 
+    /// For a directory under a path that this server shares with other servers. A request that deletes the
+    /// `prefix.path` object by its key has no condition: when it reaches the object storage late, from a server that
+    /// is not the writer anymore, it deletes the object of a directory that the new writer has renamed or has written
+    /// files to, and the blobs of these files cannot be found anymore. So the directory, once this operation has
+    /// checked that it is empty, is removed by `removal`: the removal of the subtree of this one directory with
+    /// `MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::setConditionalOnStoredState`. It takes the
+    /// object under a reserved name with a compare-and-swap, and deletes it only after that.
+    void setRemovalUnderPathSharedWithOtherServers(std::unique_ptr<IMetadataOperation> removal)
+    {
+        removal_under_shared_path = std::move(removal);
+    }
+
     void execute() override;
     void undo() override;
+    void finalize() override;
 };
 
 /// Records a file whose blob has already been written.
@@ -228,6 +262,8 @@ private:
     const std::shared_ptr<IObjectStorage> object_storage;
     const std::shared_ptr<PlainRewritableLayout> layout;
     const std::shared_ptr<PlainRewritableMetrics> metrics;
+    /// The owner of the marker of the temporary copy, see `PlainRewritableLayout::makeTombstoneOwner`.
+    const std::string tombstone_owner;
     StoredObjects & removed_objects;
 
     /// A file of a directory with the implicit file list, whose blob is not shared, is removed together with its blob:
@@ -254,6 +290,7 @@ public:
         std::shared_ptr<IObjectStorage> object_storage_,
         std::shared_ptr<PlainRewritableLayout> layout_,
         std::shared_ptr<PlainRewritableMetrics> metrics_,
+        std::string tombstone_owner_,
         StoredObjects & removed_objects_);
 
     void execute() override;
@@ -352,6 +389,10 @@ private:
     const std::shared_ptr<IObjectStorage> object_storage;
     const std::shared_ptr<PlainRewritableLayout> layout;
     const std::shared_ptr<PlainRewritableMetrics> metrics;
+    /// The owners of the markers of the temporary copies of the source and of the target, see
+    /// `PlainRewritableLayout::makeTombstoneOwner`: each one is of the path that its file is under.
+    const std::string tombstone_owner_from;
+    const std::string tombstone_owner_to;
     StoredObjects & removed_objects;
 
     bool metadata_only_move{false};
@@ -386,6 +427,8 @@ public:
         std::shared_ptr<IObjectStorage> object_storage_,
         std::shared_ptr<PlainRewritableLayout> layout_,
         std::shared_ptr<PlainRewritableMetrics> metrics_,
+        std::string tombstone_owner_from_,
+        std::string tombstone_owner_to_,
         StoredObjects & removed_objects_);
     /**
      * @brief Move a file from remote_path_from to remote_path_to
@@ -420,6 +463,9 @@ private:
     const std::shared_ptr<IObjectStorage> object_storage;
     const std::shared_ptr<PlainRewritableLayout> layout;
     const std::shared_ptr<PlainRewritableMetrics> metrics;
+    /// The owner of the marker of the removal, see `PlainRewritableLayout::makeTombstoneOwner`. It is not empty if
+    /// the subtree is under a path shared with other servers.
+    const std::string tombstone_owner;
     StoredObjects & removed_objects;
 
     const LoggerPtr log;
@@ -435,13 +481,38 @@ private:
     bool marker_written = false;
 
 public:
+    /// The removal keeps the blobs that are linked from the files outside of the subtree. What it leaves on the object
+    /// storage if the process dies before `finalize` is deleted by the initial load of the next server that starts,
+    /// and that load keeps the blobs that are linked from the files that it has listed.
+    ///
+    /// If the subtree is under a path that other servers write to (see
+    /// `IMetadataStorage::registerPathSharedWithOtherServers`; `tombstone_owner_` is not empty then), the leftovers
+    /// are deleted by the server that takes over the writes under that path, and not by a server that starts.
+    ///
+    /// Under such a path the removal must also be told that it is conditional, see `setConditionalOnStoredState`.
     MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation(
         std::filesystem::path path_,
         std::shared_ptr<FsSnapshot> fs_tree_,
         std::shared_ptr<IObjectStorage> object_storage_,
         std::shared_ptr<PlainRewritableLayout> layout_,
         std::shared_ptr<PlainRewritableMetrics> metrics_,
+        std::string tombstone_owner_,
         StoredObjects & removed_objects_);
+
+    /// For a subtree under a path that this server shares with other servers. This server removes a directory by the
+    /// name that it has in its memory, and the directory may have another one in the object storage: a rename of this
+    /// server may have reached the object storage without an answer, after which another server has become the writer
+    /// and has taken the directory under its new name (a data part that a `RESTORE` has published, while this server
+    /// still has its temporary directory to clean up). Removing it would delete the files of a part of the other
+    /// server. So the move under the reserved name is a compare-and-swap, as a rename is (see
+    /// `MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::setConditionalOnStoredState`): if the object
+    /// storage has a directory of the subtree not as this server knows it, nothing is moved and nothing is deleted,
+    /// and the writers of the path are told to read it again (`UndoFence::onStoredStateDiffers`).
+    void setConditionalOnStoredState(UndoFence & undo_fence)
+    {
+        move_to_tmp_op->setUndoFenceOfRemoval(undo_fence);
+        move_to_tmp_op->setConditionalOnStoredState();
+    }
 
     void execute() override;
     void undo() override;

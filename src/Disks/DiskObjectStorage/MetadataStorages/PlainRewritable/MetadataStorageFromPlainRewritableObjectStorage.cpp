@@ -39,6 +39,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/setThreadName.h>
 #include <Common/thread_local_rng.h>
 #include <Common/threadPoolCallbackRunner.h>
@@ -61,6 +62,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ABORTED;
     extern const int BAD_ARGUMENTS;
     extern const int FILE_DOESNT_EXIST;
     extern const int INCORRECT_DATA;
@@ -294,8 +296,8 @@ MetadataStorageFromPlainRewritableObjectStorage::readTombstoneMarkers(const Read
     for (auto iterator = object_storage->iterate(layout->constructTombstoneDirectoryKey(), 0, /*with_tags=*/ false, std::nullopt); iterator->isValid(); iterator->next())
     {
         const auto marker = iterator->current();
-        auto removed_name = layout->parseTombstoneMarkerKey(marker->getPath());
-        if (!removed_name)
+        auto marker_key = layout->parseTombstoneMarkerKey(marker->getPath());
+        if (!marker_key)
             continue;
 
         std::string content;
@@ -333,7 +335,7 @@ MetadataStorageFromPlainRewritableObjectStorage::readTombstoneMarkers(const Read
             throw;
         }
 
-        result.push_back({std::move(removed_name.value()), marker->getPath(), std::move(content)});
+        result.push_back({std::move(marker_key->removed_name), std::move(marker_key->owner), marker->getPath(), std::move(content)});
     }
     return result;
 }
@@ -346,12 +348,13 @@ MetadataStorageFromPlainRewritableObjectStorage::findTargetsToReadFromBackups(co
     settings.useForSmallRemoteRead(1024);  /// These files are small.
 
     std::vector<TargetReadFromBackup> result;
-    for (const auto & [removed_name, marker_path, content] : readTombstoneMarkers(settings))
+    for (const auto & marker : readTombstoneMarkers(settings))
     {
-        auto parsed = PlainRewritableLayout::parseTombstoneMarkerContent(content, removed_name);
+        const auto & removed_name = marker.removed_name;
+        auto parsed = PlainRewritableLayout::parseTombstoneMarkerContent(marker.content, removed_name);
         if (parsed.kind == PlainRewritableLayout::TombstoneMarker::Kind::Malformed)
         {
-            LOG_WARNING(log, "The marker '{}' of an unfinished operation is malformed: '{}'", marker_path, content);
+            LOG_WARNING(log, "The marker '{}' of an unfinished operation is malformed: '{}'", marker.marker_path, marker.content);
             has_malformed_markers = true;
             continue;
         }
@@ -373,7 +376,10 @@ MetadataStorageFromPlainRewritableObjectStorage::findTargetsToReadFromBackups(co
 }
 
 bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
-    const PlainRewritableRemoteLayout * base, bool is_initial_load, const LoggerPtr & log)
+    const PlainRewritableRemoteLayout * base,
+    bool is_initial_load,
+    const OwnersOfThisWriter & owners_of_this_writer,
+    const LoggerPtr & log)
 {
     ThreadPool & pool = getIOThreadPool().get();
 
@@ -443,14 +449,33 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
     /// fails rather than guess: either guess may lose data. Otherwise the process died while writing the first marker
     /// of an operation that had not touched anything yet, and the initial load just deletes the marker.
     ///
+    /// A marker of an operation under a path shared with other servers tells that path (it has an owner, see
+    /// `PlainRewritableLayout::makeTombstoneOwner`), and "the initial load" above does not apply to it. The server
+    /// that starts is not the one that writes under the path, and the operation may be running on the server that
+    /// is: deleting its backup, restoring the previous content of its target or moving its directories back would
+    /// break it. Such an operation is resolved, in the same way, by a load of the server that writes under the path
+    /// (`owners_of_this_writer`): it runs under all the path locks, so the operation is not its own, and no other
+    /// server writes there. Every other load of a writable disk skips what is under the name of the marker.
+    ///
     /// The value is the original path of the subtree for a pending removal, and empty for a committed one.
     std::unordered_map<std::string, std::optional<std::string>> tombstones;
     std::unordered_set<std::string> malformed_markers;
     std::unordered_map<std::string, PlainRewritableLayout::PendingReplace> pending_replaces;
     /// The backups of pending replacements that can be neither restored nor reclaimed: they are not loaded and not deleted.
     std::unordered_set<std::string> kept_backups;
-    for (auto & [removed_name, marker_path, content] : readTombstoneMarkers(settings))
+    /// The markers of the operations that this load resolves: it rolls back the ones that were not committed, deletes
+    /// what the committed ones have left, and then deletes the markers. A read-only disk resolves nothing.
+    UnorderedSetWithMemoryTracking<std::string> markers_to_resolve;
+    /// The owners of the markers that have one.
+    UnorderedMapWithMemoryTracking<std::string, std::string> owners_of_markers;
+    const bool is_read_only_disk = isReadOnlyDisk();
+    for (auto & [removed_name, owner, marker_path, content] : readTombstoneMarkers(settings))
     {
+        if (!is_read_only_disk && (owner.empty() ? is_initial_load : owners_of_this_writer.contains(owner)))
+            markers_to_resolve.insert(removed_name);
+        if (!owner.empty())
+            owners_of_markers.emplace(removed_name, std::move(owner));
+
         auto parsed = PlainRewritableLayout::parseTombstoneMarkerContent(content, removed_name);
         switch (parsed.kind)
         {
@@ -472,21 +497,41 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
         }
     }
 
-    auto throw_malformed_marker = [this](const std::string & name, const std::string & what)
+    auto get_marker_key = [this, &owners_of_markers](const std::string & name)
+    {
+        const auto owner = owners_of_markers.find(name);
+        return layout->constructTombstoneMarkerKey(name, owner == owners_of_markers.end() ? std::string() : owner->second);
+    };
+
+    auto throw_malformed_marker = [&get_marker_key](const std::string & name, const std::string & what)
     {
         throw Exception(
             ErrorCodes::INCORRECT_DATA,
             "The marker '{}' of an unfinished operation on {} is malformed, most likely because the process died while "
             "writing it. It is unknown whether the operation has to be rolled back or finished, so it has to be resolved manually",
-            layout->constructTombstoneMarkerKey(name),
+            get_marker_key(name),
             what);
     };
 
-    if (!tombstones.empty())
-        LOG_DEBUG(log, "Found {} removals that were not finished", tombstones.size());
+    /// Before every change that resolves an operation under a path shared with other servers. The listing of a large
+    /// disk is long, and by the time when it is over another server may write under the path, and resolve the same
+    /// operation or run a new one. The load stops then, before it has applied anything.
+    auto check_still_writer_to_resolve = [&owners_of_markers, &owners_of_this_writer, &get_marker_key](const std::string & name)
+    {
+        const auto owner = owners_of_markers.find(name);
+        if (owner == owners_of_markers.end())
+            return;
 
-    const bool remove_orphaned_objects = is_initial_load && !isReadOnlyDisk();
-    const bool roll_back_pending_operations = is_initial_load || isReadOnlyDisk();
+        if (!owners_of_this_writer.at(owner->second).isStillWriter())
+            throw Exception(
+                ErrorCodes::ABORTED,
+                "Cannot resolve the unfinished operation with the marker '{}': "
+                "this server does not write under the path of the operation anymore",
+                get_marker_key(name));
+    };
+
+    if (!tombstones.empty())
+        LOG_DEBUG(log, "Found {} removals that were not finished, {} of them are resolved by this load", tombstones.size(), markers_to_resolve.size());
 
     /// A pending replacement appears and disappears without a change to the `prefix.path` of the directory of its target,
     /// and the info of such a directory in the previous snapshot may describe the target as read from its backup. So a
@@ -501,44 +546,46 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
     std::vector<std::pair<PlainRewritableLayout::PendingReplace, ObjectMetadata>> targets_read_from_backups;
     auto backups_of_targets = std::make_shared<BlobObjectKeyRemap>();
 
-    /// A subsequent load of a writable disk leaves a pending replacement alone, because the move may be running in
-    /// this very process.
-    if (roll_back_pending_operations)
+    /// A load of a writable disk that does not resolve a pending replacement leaves it alone: the move may be running
+    /// in this very process, or on the server that writes the directory of the target.
+    for (const auto & [removed_name, pending_replace] : pending_replaces)
     {
-        for (const auto & [removed_name, pending_replace] : pending_replaces)
-        {
-            const auto backup_key = layout->constructFileObjectKey(PlainRewritableLayout::ROOT_DIRECTORY_TOKEN, removed_name);
-            const auto target_key = layout->constructFileObjectKey(pending_replace.directory_remote_path, pending_replace.file_name);
+        const bool resolves = markers_to_resolve.contains(removed_name);
+        if (!resolves && !is_read_only_disk)
+            continue;
 
-            /// The marker is written before the backup, and the target is touched only once the backup is complete,
-            /// so without a complete backup the target is intact. A backup of an unexpected size is kept together with
-            /// its marker instead of being reclaimed: it may still be the only copy of the target.
-            const auto backup_metadata = object_storage->tryGetObjectMetadata(backup_key, /*with_tags=*/ false);
-            if (backup_metadata && backup_metadata->size_bytes != pending_replace.size)
+        const auto backup_key = layout->constructFileObjectKey(PlainRewritableLayout::ROOT_DIRECTORY_TOKEN, removed_name);
+        const auto target_key = layout->constructFileObjectKey(pending_replace.directory_remote_path, pending_replace.file_name);
+
+        /// The marker is written before the backup, and the target is touched only once the backup is complete,
+        /// so without a complete backup the target is intact. A backup of an unexpected size is kept together with
+        /// its marker instead of being reclaimed: it may still be the only copy of the target.
+        const auto backup_metadata = object_storage->tryGetObjectMetadata(backup_key, /*with_tags=*/ false);
+        if (backup_metadata && backup_metadata->size_bytes != pending_replace.size)
+        {
+            if (backup_metadata->size_bytes < pending_replace.size && object_storage->exists(StoredObject(target_key)))
             {
-                if (backup_metadata->size_bytes < pending_replace.size && object_storage->exists(StoredObject(target_key)))
-                {
-                    LOG_INFO(log, "The backup '{}' of '{}' is incomplete ({} of {} bytes), so the target was not touched",
-                        backup_key, target_key, backup_metadata->size_bytes, pending_replace.size);
-                }
-                else
-                {
-                    LOG_WARNING(log, "The backup '{}' of '{}' has {} bytes instead of {}, keeping it",
-                        backup_key, target_key, backup_metadata->size_bytes, pending_replace.size);
-                    kept_backups.insert(removed_name);
-                }
+                LOG_INFO(log, "The backup '{}' of '{}' is incomplete ({} of {} bytes), so the target was not touched",
+                    backup_key, target_key, backup_metadata->size_bytes, pending_replace.size);
             }
-            else if (backup_metadata && !remove_orphaned_objects)
+            else
             {
-                LOG_DEBUG(log, "Reading '{}' from its backup '{}' left by a replacement that was not committed", target_key, backup_key);
-                backups_of_targets->emplace(target_key, backup_key);
-                targets_read_from_backups.emplace_back(pending_replace, *backup_metadata);
+                LOG_WARNING(log, "The backup '{}' of '{}' has {} bytes instead of {}, keeping it",
+                    backup_key, target_key, backup_metadata->size_bytes, pending_replace.size);
+                kept_backups.insert(removed_name);
             }
-            else if (backup_metadata)
-            {
-                LOG_INFO(log, "Restoring '{}' from its backup '{}' left by a replacement that was not committed", target_key, backup_key);
-                object_storage->copyObject(StoredObject(backup_key), StoredObject(target_key), settings, getWriteSettings());
-            }
+        }
+        else if (backup_metadata && !resolves)
+        {
+            LOG_DEBUG(log, "Reading '{}' from its backup '{}' left by a replacement that was not committed", target_key, backup_key);
+            backups_of_targets->emplace(target_key, backup_key);
+            targets_read_from_backups.emplace_back(pending_replace, *backup_metadata);
+        }
+        else if (backup_metadata)
+        {
+            check_still_writer_to_resolve(removed_name);
+            LOG_INFO(log, "Restoring '{}' from its backup '{}' left by a replacement that was not committed", target_key, backup_key);
+            object_storage->copyObject(StoredObject(backup_key), StoredObject(target_key), settings, getWriteSettings());
         }
     }
 
@@ -732,7 +779,7 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
             /// result: Same, and no two tasks are given the same slot
             /// In any case we have a try {} catch (...) around runner usage, so exceptions will call runner.waitForAllToFinish() first
             /// Thus the order of destruction of the variables is not important
-            runner.enqueueAndKeepTrack([remote_path = std::move(directory.remote_path), object_path = std::move(directory.object_path), metadata = std::move(directory.metadata), files_are_prelisted, roll_back_pending_operations, remove_orphaned_objects, &tombstones, &malformed_markers, &throw_malformed_marker, &result = results[i], &log, &settings, this]
+            runner.enqueueAndKeepTrack([remote_path = std::move(directory.remote_path), object_path = std::move(directory.object_path), metadata = std::move(directory.metadata), files_are_prelisted, is_read_only_disk, &markers_to_resolve, &owners_of_markers, &check_still_writer_to_resolve, &tombstones, &malformed_markers, &throw_malformed_marker, &result = results[i], &log, &settings, this]
             {
                 DB::setThreadName(ThreadName::PLAIN_REWRITABLE_META_LOAD);
 
@@ -790,10 +837,12 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
                     if (removed_name && malformed_markers.contains(removed_name.value()))
                         throw_malformed_marker(removed_name.value(), fmt::format("the directory '{}' with the key '{}'", local_path, object_path));
 
+                    const bool resolves_marker = removed_name && markers_to_resolve.contains(removed_name.value());
                     const auto tombstone = removed_name ? tombstones.find(removed_name.value()) : tombstones.end();
                     if (tombstone != tombstones.end() && tombstone->second)
                     {
-                        if (!roll_back_pending_operations)
+                        /// A read-only disk shows the directory under its original path as well.
+                        if (!resolves_marker && !is_read_only_disk)
                         {
                             LOG_TRACE(log, "The directory '{}' with the key '{}' is being removed, skipping", local_path, object_path);
                             return;
@@ -803,12 +852,23 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
                         LOG_TRACE(log, "The directory '{}' with the key '{}' was moved by a removal that was not committed, moving it back to '{}'",
                             local_path, object_path, original_local_path);
 
-                        if (remove_orphaned_objects)
+                        if (resolves_marker)
                         {
+                            check_still_writer_to_resolve(removed_name.value());
                             /// The explicit file list, if any, is kept: it is the only record of the files of the directory.
                             DirectoryRemoteInfo directory_info{.remote_path = remote_path, .etag = {}, .last_modified = 0, .files = files, .has_explicit_file_list = has_explicit_file_list};
+                            /// For a removal under a path that other servers write to (its marker has an owner), the lease
+                            /// can be lost between the check above and the moment the write reaches the object storage, and
+                            /// the next writer may restore the directory and rename it again in the meantime. So the write is
+                            /// conditional on the object being the one that was listed and read above (a change after the
+                            /// listing fails the condition as well). If the condition fails, the load fails, and the marker
+                            /// is left for the current writer. A marker without an owner is resolved only by the initial load
+                            /// of the only server that writes to the storage, so nothing races with that write.
+                            auto write_settings = getWriteSettings();
+                            if (owners_of_markers.contains(removed_name.value()))
+                                write_settings.object_storage_write_if_match = metadata->etag;
                             auto write_buf = object_storage->writeObject(
-                                object, WriteMode::Rewrite, /*object_attributes*/ std::nullopt, /*buf_size*/ 128, getWriteSettings());
+                                object, WriteMode::Rewrite, /*object_attributes*/ std::nullopt, /*buf_size*/ 128, write_settings);
                             writeString(serializePrefixPath(original_local_path, directory_info), *write_buf);
                             write_buf->finalize();
                         }
@@ -817,7 +877,7 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
                     }
 
                     is_orphaned = tombstone != tombstones.end() && !tombstone->second;
-                    if (is_orphaned && !remove_orphaned_objects)
+                    if (is_orphaned && !resolves_marker)
                     {
                         LOG_TRACE(log, "The directory '{}' with the key '{}' is being removed, skipping", local_path, object_path);
                         return;
@@ -948,7 +1008,7 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
             /// Only a committed removal leaves a file in the root directory, a pending one is of a directory.
             if (auto it = tombstones.find(remote_file->getFileName()); it != tombstones.end() && !it->second)
             {
-                if (remove_orphaned_objects && !kept_backups.contains(remote_file->getFileName()))
+                if (markers_to_resolve.contains(remote_file->getFileName()) && !kept_backups.contains(remote_file->getFileName()))
                     orphaned_data_objects.emplace_back(remote_file->getPath());
                 continue;
             }
@@ -1021,20 +1081,30 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
     fs.applyLayout(std::move(remote_layout), std::move(backups_of_targets));
     previous_refresh.restart();
 
-    if (remove_orphaned_objects && (!tombstones.empty() || !malformed_markers.empty()))
+    if (!markers_to_resolve.empty())
     {
+        /// What is deleted below is garbage for every server, but a server that writes under the path now may be
+        /// resolving the same operations, and its changes come first.
+        for (const auto & removed_name : markers_to_resolve)
+            check_still_writer_to_resolve(removed_name);
+
         StoredObjects marker_objects;
-        marker_objects.reserve(tombstones.size() + malformed_markers.size());
+        marker_objects.reserve(markers_to_resolve.size());
         /// Nothing on the disk has these names, otherwise the load would have failed above.
         for (const auto & removed_name : malformed_markers)
-            marker_objects.emplace_back(layout->constructTombstoneMarkerKey(removed_name));
+        {
+            if (markers_to_resolve.contains(removed_name))
+                marker_objects.emplace_back(get_marker_key(removed_name));
+        }
         size_t pending_removals = 0;
+        size_t committed_removals = 0;
         for (const auto & [removed_name, pending_original_path] : tombstones)
         {
-            if (kept_backups.contains(removed_name))
+            if (!markers_to_resolve.contains(removed_name) || kept_backups.contains(removed_name))
                 continue;
-            marker_objects.emplace_back(layout->constructTombstoneMarkerKey(removed_name));
+            marker_objects.emplace_back(get_marker_key(removed_name));
             pending_removals += pending_original_path.has_value();
+            committed_removals += !pending_original_path.has_value();
         }
 
         if (pending_removals)
@@ -1047,7 +1117,7 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
             log,
             "Removing {} orphaned objects left by {} removals that were committed but not finished, most likely because the process died in the middle of them",
             orphaned_data_objects.size() + orphaned_metadata_objects.size(),
-            tombstones.size() - pending_removals);
+            committed_removals);
 
         object_storage->removeObjectsIfExist(orphaned_data_objects);
         object_storage->removeObjectsIfExist(orphaned_metadata_objects);
@@ -1064,10 +1134,13 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
     return is_empty;
 }
 
-void MetadataStorageFromPlainRewritableObjectStorage::load(LoadMode mode)
+void MetadataStorageFromPlainRewritableObjectStorage::load(LoadMode mode, bool resolve_unfinished_operations_of_this_writer)
 {
     LoggerPtr log = getLogger("MetadataStorageFromPlainObjectStorage");
     LOG_DEBUG(log, "Loading metadata");
+
+    /// See `getListedStateTime`: sampled before the object storage is looked at.
+    const auto load_started = std::chrono::steady_clock::now();
 
     if (snapshot_role != chooseSnapshotRole())
         LOG_WARNING(log, "The `readonly` setting of the disk was changed after the disk was created. The disk keeps working as a "
@@ -1159,6 +1232,8 @@ void MetadataStorageFromPlainRewritableObjectStorage::load(LoadMode mode)
                 applied_snapshot_etag = std::move(snapshot.etag);
                 applied_snapshot_had_pending_replaces = !targets_read_from_backups.empty();
                 state_loaded_from_snapshot = true;
+                /// The state is not built by a listing anymore, also if the previous one was: see `getListedStateTime`.
+                listed_state_time.store(std::chrono::steady_clock::time_point{}, std::memory_order_release);
                 superseded_snapshot_etag.clear();
                 /// The state came from the writer: the pending replacements seen by a previous listing are no longer relevant.
                 remote_directories_of_pending_replaces.clear();
@@ -1197,6 +1272,7 @@ void MetadataStorageFromPlainRewritableObjectStorage::load(LoadMode mode)
             PlainRewritableRemoteLayout remote_layout;
             remote_layout[""] = makeRootDirectoryInfo();
             fs.applyLayout(std::move(remote_layout));
+            listed_state_time.store(load_started, std::memory_order_release);
             return;
         }
     }
@@ -1208,8 +1284,13 @@ void MetadataStorageFromPlainRewritableObjectStorage::load(LoadMode mode)
     if (mode == LoadMode::Incremental && !state_loaded_from_snapshot)
         base = getCurrentLayout();
 
-    const bool empty = loadRemoteLayout(base ? &base.value() : nullptr, /*is_initial_load=*/ mode == LoadMode::Initial, log);
+    const bool empty = loadRemoteLayout(
+        base ? &base.value() : nullptr,
+        /*is_initial_load=*/ mode == LoadMode::Initial,
+        resolve_unfinished_operations_of_this_writer ? getOwnersOfThisWriter() : OwnersOfThisWriter(),
+        log);
     state_loaded_from_snapshot = false;
+    listed_state_time.store(load_started, std::memory_order_release);
 
     if (isSnapshotReader())
         superseded_snapshot_etag = std::move(snapshot_etag_to_supersede);
@@ -1356,7 +1437,9 @@ void MetadataStorageFromPlainRewritableObjectStorage::dropCache()
 {
     std::unique_lock reload_lock(load_mutex);
     const auto tx_lock = path_locks.lockAll();
-    load(LoadMode::Full);
+    /// A table that takes over the writes of another server calls this, and it is when the operations that the
+    /// previous writer did not finish are resolved (see `loadRemoteLayout`).
+    load(LoadMode::Full, /*resolve_unfinished_operations_of_this_writer=*/ true);
 }
 
 void MetadataStorageFromPlainRewritableObjectStorage::refresh(UInt64 not_sooner_than_milliseconds)
@@ -1386,6 +1469,14 @@ void MetadataStorageFromPlainRewritableObjectStorage::refresh(UInt64 not_sooner_
         return;
 
     load(LoadMode::Incremental);
+}
+
+std::optional<std::chrono::steady_clock::time_point> MetadataStorageFromPlainRewritableObjectStorage::getListedStateTime() const
+{
+    const auto time = listed_state_time.load(std::memory_order_acquire);
+    if (time == std::chrono::steady_clock::time_point{})
+        return std::nullopt;
+    return time;
 }
 
 void MetadataStorageFromPlainRewritableObjectStorage::shutdown()
@@ -1424,6 +1515,40 @@ std::optional<std::string> MetadataStorageFromPlainRewritableObjectStorage::getP
     if (!res)
         return std::nullopt;
     return res->path;
+}
+
+std::string MetadataStorageFromPlainRewritableObjectStorage::getTombstoneOwner(const NormalizedPath & path) const
+{
+    const auto shared_path = getPathSharedWithOtherServers(path);
+    if (!shared_path)
+        return {};
+    return PlainRewritableLayout::makeTombstoneOwner(*shared_path);
+}
+
+MetadataStorageFromPlainRewritableObjectStorage::OwnersOfThisWriter
+MetadataStorageFromPlainRewritableObjectStorage::getOwnersOfThisWriter() const
+{
+    if (!shared_with_other_servers.load(std::memory_order_relaxed))
+        return {};
+
+    VectorWithMemoryTracking<SharedPath> paths;
+    {
+        std::lock_guard lock(shared_paths_mutex);
+        paths = shared_paths;
+    }
+
+    /// Without the mutex: a writer is code of the caller of `registerPathSharedWithOtherServers`.
+    OwnersOfThisWriter res;
+    for (auto & shared_path : paths)
+    {
+        OwnerOfThisWriter owner{.writer = std::move(shared_path.writer), .epoch = 0};
+        if (owner.writer)
+            owner.epoch = owner.writer->getEpoch();
+
+        if (owner.isStillWriter())
+            res.emplace(PlainRewritableLayout::makeTombstoneOwner(shared_path.path), std::move(owner));
+    }
+    return res;
 }
 
 const MetadataStorageFromPlainRewritableObjectStorage::SharedPath *
@@ -1547,6 +1672,18 @@ std::optional<StoredObjects> MetadataStorageFromPlainRewritableObjectStorage::ge
     return StoredObjects{StoredObject(object_key, path, file_it->second.bytes_size)};
 }
 
+std::optional<std::string> MetadataStorageFromPlainRewritableObjectStorage::getDirectoryIdentity(const std::string & path) const
+{
+    /// The prefix is random, a directory gets it when it is created, and a rename only rewrites the `prefix.path`
+    /// object under it. The blobs of the files do not tell one directory from another: a hard link keeps the blob
+    /// of its source, so a directory made of hard links has the blobs of another directory, and a directory that
+    /// is made of the same hard links again has them too.
+    if (const auto remote_info = fs.takeReadOnlySnapshot()->getDirectoryRemoteInfo(path))
+        return remote_info->remote_path;
+
+    return std::nullopt;
+}
+
 uint32_t MetadataStorageFromPlainRewritableObjectStorage::getHardlinkCount(const std::string & path) const
 {
     const auto tree = fs.takeReadOnlySnapshot();
@@ -1637,7 +1774,8 @@ void MetadataStorageFromPlainRewritableObjectStorageTransaction::commit(const Tr
         /// 4. Remove the temporary objects left by the operations (backup copies of unlinked and moved files, the
         ///    objects of removed directories). They live under reserved names with a tombstone marker, so a reload
         ///    never ingests them as metadata, even if this best-effort cleanup fails, and the next initial load
-        ///    reclaims them (see `PlainRewritableLayout::REMOVED_NAME_PREFIX`). It still runs under the locks, so
+        ///    reclaims them, or, under a path shared with other servers, the next full load of the server that writes
+        ///    there (see `PlainRewritableLayout::REMOVED_NAME_PREFIX`). It still runs under the locks, so
         ///    that a full reload (`dropCache`), which takes the lock of the root, does not see a removal half-done.
         ///    The locks are per path, so this does not delay unrelated transactions.
         operations.finalize();
@@ -1826,6 +1964,7 @@ void MetadataStorageFromPlainRewritableObjectStorageTransaction::unlinkFile(cons
         metadata_storage.object_storage,
         metadata_storage.layout,
         metadata_storage.metrics,
+        metadata_storage.getTombstoneOwner(normalized_path),
         removed_objects));
 }
 
@@ -1835,12 +1974,29 @@ void MetadataStorageFromPlainRewritableObjectStorageTransaction::removeDirectory
     if (!normalizePath(path).empty())
         uncommitted_state.removeDirectory(path);
 
-    operations.addOperation(std::make_unique<MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation>(
+    auto operation = std::make_unique<MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation>(
         normalizeDirectoryPath(pathFromString(path)),
         commit_snapshot,
         metadata_storage.object_storage,
         metadata_storage.layout,
-        metadata_storage.metrics));
+        metadata_storage.metrics);
+
+    /// The object of the directory is not deleted by its key under a path shared with other servers, see the method.
+    if (metadata_storage.getPathSharedWithOtherServers(normalizePath(path)))
+    {
+        auto removal = std::make_unique<MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation>(
+            pathFromString(path),
+            commit_snapshot,
+            metadata_storage.object_storage,
+            metadata_storage.layout,
+            metadata_storage.metrics,
+            metadata_storage.getTombstoneOwner(normalizePath(path)),
+            removed_objects);
+        removal->setConditionalOnStoredState(undo_fence);
+        operation->setRemovalUnderPathSharedWithOtherServers(std::move(removal));
+    }
+
+    operations.addOperation(std::move(operation));
 }
 
 void MetadataStorageFromPlainRewritableObjectStorageTransaction::removeRecursive(const std::string & path, const ShouldRemoveObjectsPredicate & /*should_remove_objects*/)
@@ -1849,13 +2005,25 @@ void MetadataStorageFromPlainRewritableObjectStorageTransaction::removeRecursive
     if (!normalizePath(path).empty())
         uncommitted_state.removeDirectory(path);
 
-    operations.addOperation(std::make_unique<MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation>(
+    auto operation = std::make_unique<MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation>(
         pathFromString(path),
         commit_snapshot,
         metadata_storage.object_storage,
         metadata_storage.layout,
         metadata_storage.metrics,
-        removed_objects));
+        metadata_storage.getTombstoneOwner(normalizePath(path)),
+        removed_objects);
+    if (metadata_storage.getPathSharedWithOtherServers(normalizePath(path)))
+        operation->setConditionalOnStoredState(undo_fence);
+    operations.addOperation(std::move(operation));
+}
+
+void MetadataStorageFromPlainRewritableObjectStorageTransaction::expectDirectoryIdentity(const std::string & path, const std::string & identity)
+{
+    /// Checked when the transaction is committed, under the lock of the path, against the state that the operations
+    /// are applied to: neither a refresh nor another transaction can put another directory under the path in between.
+    addAffectedPath(path);
+    uncommitted_state.expectDirectory(path, identity);
 }
 
 void MetadataStorageFromPlainRewritableObjectStorageTransaction::createHardLink(const std::string & path_from, const std::string & path_to)
@@ -1972,6 +2140,8 @@ void MetadataStorageFromPlainRewritableObjectStorageTransaction::moveFile(const 
         metadata_storage.object_storage,
         metadata_storage.layout,
         metadata_storage.metrics,
+        metadata_storage.getTombstoneOwner(normalizePath(path_from)),
+        metadata_storage.getTombstoneOwner(normalizePath(path_to)),
         removed_objects));
 }
 
@@ -1990,6 +2160,8 @@ void MetadataStorageFromPlainRewritableObjectStorageTransaction::replaceFile(con
         metadata_storage.object_storage,
         metadata_storage.layout,
         metadata_storage.metrics,
+        metadata_storage.getTombstoneOwner(normalizePath(path_from)),
+        metadata_storage.getTombstoneOwner(normalizePath(path_to)),
         removed_objects));
 }
 
