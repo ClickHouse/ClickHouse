@@ -747,6 +747,96 @@ TEST(IOTestAwsS3Client, DeleteObjectsDefaultChecksum)
 namespace
 {
 
+/// Answers every request with `404` and the given body.
+class NotFoundStubServer
+{
+public:
+    explicit NotFoundStubServer(String body_)
+        : server_socket(std::make_unique<Poco::Net::ServerSocket>(0))
+        , factory(std::make_shared<Factory>(*this))
+        , server(std::make_unique<DB::TestHTTPServer>(factory, *server_socket, makeMockServerParams()))
+        , body(std::move(body_))
+    {
+        server->start();
+    }
+
+    ~NotFoundStubServer() { server->stop(); }
+
+    String getUrl() const { return "http://" + server_socket->address().toString(); }
+
+private:
+    class Handler : public DB::HTTPRequestHandler
+    {
+    public:
+        explicit Handler(const NotFoundStubServer & stub_) : stub(stub_) {}
+
+        void handleRequest(DB::HTTPServerRequest &, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
+        {
+            response.setStatus(Poco::Net::HTTPResponse::HTTP_NOT_FOUND);
+            response.setContentType("application/xml");
+            DB::sendResponse(response, stub.body);
+        }
+
+    private:
+        const NotFoundStubServer & stub;
+    };
+
+    class Factory : public DB::HTTPRequestHandlerFactory
+    {
+    public:
+        explicit Factory(const NotFoundStubServer & stub_) : stub(stub_) {}
+
+        std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
+        {
+            return std::make_unique<Handler>(stub);
+        }
+
+    private:
+        const NotFoundStubServer & stub;
+    };
+
+    std::unique_ptr<Poco::Net::ServerSocket> server_socket;
+    std::shared_ptr<Factory> factory;
+    std::unique_ptr<DB::TestHTTPServer> server;
+    const String body;
+};
+
+/// Deletes two keys with `if_exists` and returns the keys the helper reports as gone.
+DB::Strings deleteTwoKeysIfExist(const NotFoundStubServer & stub)
+{
+    DB::S3::URI uri(stub.getUrl() + "/bucket/key");
+    auto client = makeTestClient(uri, "", {}, /*is_s3express_bucket=*/ false);
+    DB::S3Capabilities capabilities;
+    DB::S3::S3RequestSettings request_settings;
+    DB::Strings successful_keys;
+    DB::deleteFilesFromS3(
+        client, uri.bucket, {"key1", "key2"}, /*if_exists=*/ true, capabilities, request_settings,
+        /*batch_size=*/ 1000, /*blob_storage_log=*/ nullptr, /*local_paths_for_blob_storage_log=*/ {},
+        /*file_sizes_for_blob_storage_log=*/ {}, /*profile_event=*/ std::nullopt, &successful_keys);
+    return successful_keys;
+}
+
+}
+
+/// The bucket is gone, so are its objects.
+TEST(IOTestAwsS3Client, DeleteObjectsNoSuchBucketReportsKeysAsRemoved)
+{
+    NotFoundStubServer stub(
+        R"(<?xml version="1.0" encoding="UTF-8"?>)"
+        "<Error><Code>NoSuchBucket</Code><Message>The specified bucket does not exist</Message></Error>");
+    EXPECT_EQ(deleteTwoKeysIfExist(stub), (DB::Strings{"key1", "key2"}));
+}
+
+/// A `404` without an error body says nothing about the objects.
+TEST(IOTestAwsS3Client, DeleteObjectsBareNotFoundReportsNoKeyAsRemoved)
+{
+    NotFoundStubServer stub("");
+    EXPECT_TRUE(deleteTwoKeysIfExist(stub).empty());
+}
+
+namespace
+{
+
 /// A native-copy endpoint that, like S3, answers a server-side copy (`UploadPartCopy`, `CopyObject`) only after
 /// `copy_delay`, the time it takes to copy the data. Records the kind of every request it receives.
 class ServerSideCopyStubServer
