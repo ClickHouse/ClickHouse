@@ -45,6 +45,8 @@ public:
         /// a wrapper that sizes itself by `getFileSize` (the page cache, for one) sees the very size
         /// the read is bounded by, rather than that of a generation the caller has never seen.
         std::optional<size_t> file_size_ = {},
+        /// The version of the blob to read, or an empty string for the current version.
+        String version_id_ = {},
         AzureBlobStorage::ContainerClientRefreshCallback credentials_refresh_callback_ = {});
 
     /// The `ETag` of one generation of a blob arrives in two spellings: quoted in HTTP headers
@@ -143,6 +145,7 @@ private:
     mutable PositionalClientPtr positional_client TSA_GUARDED_BY(positional_client_mutex);
 
     const String path;
+    const String version_id;
     size_t max_single_read_retries;
     size_t max_single_download_retries;
     ReadSettings read_settings;

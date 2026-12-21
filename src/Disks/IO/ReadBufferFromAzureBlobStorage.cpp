@@ -81,11 +81,13 @@ ReadBufferFromAzureBlobStorage::ReadBufferFromAzureBlobStorage(
     String container_for_logging_,
     String expected_etag_,
     std::optional<size_t> file_size_,
+    String version_id_,
     AzureBlobStorage::ContainerClientRefreshCallback credentials_refresh_callback_)
     : ReadBufferFromFileBase()
     , blob_container_client(blob_container_client_)
     , credentials_refresh_callback(std::move(credentials_refresh_callback_))
     , path(path_)
+    , version_id(std::move(version_id_))
     , max_single_read_retries(max_single_read_retries_)
     , max_single_download_retries(max_single_download_retries_)
     , read_settings(read_settings_)
@@ -118,7 +120,7 @@ ReadBufferFromAzureBlobStorage::tryGetRefreshedClient(const Azure::Core::Request
     if (!new_container)
         return {};
 
-    BlobClientPtr new_blob = std::make_unique<Azure::Storage::Blobs::BlobClient>(new_container->GetBlobClient(path));
+    BlobClientPtr new_blob = std::make_unique<Azure::Storage::Blobs::BlobClient>(new_container->GetBlobClient(path, version_id));
     return {std::move(new_container), std::move(new_blob)};
 }
 
@@ -640,7 +642,7 @@ std::optional<RemoteFileMetadata> ReadBufferFromAzureBlobStorage::getRemoteFileM
     PositionalClientPtr current_positional_client = getPositionalClient();
     std::optional<AzureBlobStorage::BlobClient> initial_blob_client;
     if (!current_positional_client)
-        initial_blob_client.emplace(blob_container_client->GetBlobClient(path));
+        initial_blob_client.emplace(blob_container_client->GetBlobClient(path, version_id));
     const AzureBlobStorage::BlobClient * current_blob_client
         = current_positional_client ? current_positional_client->blob_client.get() : &*initial_blob_client;
 
@@ -676,7 +678,7 @@ const AzureBlobStorage::BlobClient & ReadBufferFromAzureBlobStorage::getBlobClie
 {
     std::call_once(blob_client_created, [this]
     {
-        blob_client = std::make_unique<Azure::Storage::Blobs::BlobClient>(blob_container_client->GetBlobClient(path));
+        blob_client = std::make_unique<Azure::Storage::Blobs::BlobClient>(blob_container_client->GetBlobClient(path, version_id));
     });
     return *blob_client;
 }
