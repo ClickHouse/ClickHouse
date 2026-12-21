@@ -1,5 +1,6 @@
 #include <cstdio>
 #include <thread>
+#include <vector>
 #include <base/MemorySanitizer.h>
 #include <Compression/CompressionCodecDeflateQpl.h>
 #include <Compression/CompressionFactory.h>
@@ -266,7 +267,7 @@ Int32 HardwareCodecDeflateQpl::doDecompressDataAsynchronous(const char * source,
     auto status = qpl_submit_job(job_ptr);
     if (status == QPL_STS_OK)
     {
-        decomp_async_job_map.insert({job_id, job_ptr});
+        decomp_async_job_map.emplace(job_id, AsyncDecompressJob{job_ptr, source, source_size, dest, uncompressed_size});
         return job_id;
     }
 
@@ -281,17 +282,17 @@ Int32 HardwareCodecDeflateQpl::doDecompressDataAsynchronous(const char * source,
 
 void HardwareCodecDeflateQpl::flushAsynchronousDecompressRequests()
 {
+    std::vector<AsyncDecompressJob> failed_jobs;
+    failed_jobs.reserve(decomp_async_job_map.size());
     auto n_jobs_processing = decomp_async_job_map.size();
-    std::map<UInt32, qpl_job *>::iterator it = decomp_async_job_map.begin();
+    auto it = decomp_async_job_map.begin();
 
     while (n_jobs_processing)
     {
-        UInt32 job_id = 0;
-        qpl_job * job_ptr = nullptr;
-        job_id = it->first;
-        job_ptr = it->second;
+        const UInt32 job_id = it->first;
+        const auto request = it->second;
 
-        auto status = qpl_check_job(job_ptr);
+        auto status = qpl_check_job(request.job);
         if (status == QPL_STS_BEING_PROCESSED)
         {
             it++;
@@ -300,26 +301,18 @@ void HardwareCodecDeflateQpl::flushAsynchronousDecompressRequests()
         {
             if (status != QPL_STS_OK)
             {
-                sw_codec.doDecompressData(
-                    reinterpret_cast<const char * >(job_ptr->next_in_ptr),
-                    job_ptr->available_in,
-                    reinterpret_cast<char *>(job_ptr->next_out_ptr),
-                    job_ptr->available_out);
                 LOG_WARNING(log, "DeflateQpl HW codec failed, falling back to SW codec. (Details: flushAsynchronousDecompressRequests with error code: {} - please refer to qpl_status in ./contrib/qpl/include/qpl/c_api/status.h)", static_cast<UInt32>(status));
+                failed_jobs.push_back(request);
             }
             it = decomp_async_job_map.erase(it);
             DeflateQplJobHWPool::instance().releaseJob(job_id);
             n_jobs_processing--;
-            if (n_jobs_processing <= 0)
-                break;
         }
-
-        if (it == decomp_async_job_map.end())
-        {
-            it = decomp_async_job_map.begin();
-            _tpause(1, __rdtsc() + 1000);
-        }
+        _tpause(1, __rdtsc() + 1000);
     }
+
+    for (const auto & request : failed_jobs)
+        sw_codec.doDecompressData(request.source, request.source_size, request.dest, request.uncompressed_size);
 }
 
 SoftwareCodecDeflateQpl::~SoftwareCodecDeflateQpl()
