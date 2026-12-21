@@ -390,8 +390,9 @@ WhatIfResult estimateHypotheticalObjects(
     std::vector<String> forced_strings;
     stripWhatIfControlledSettings(select_query_copy.get(), forced_strings);
 
-    /// the plans of the statement cannot see hypothetical projections, so a forced projection must not fail them
-    local_context->setSkipForcedProjectionCheck();
+    /// the plans of the statement cannot see hypothetical projections, so a forced projection must not fail them,
+    /// and the row limit bounds what the estimates read, so it must not fail the analysis of their reads
+    local_context->setExplainWhatIf();
 
     if (forced_strings.empty() && context->getSettingsRef()[Setting::force_data_skipping_indexes].changed)
         forced_strings.push_back(context->getSettingsRef()[Setting::force_data_skipping_indexes]);
@@ -409,9 +410,6 @@ WhatIfResult estimateHypotheticalObjects(
         interpreter.applyDistributedPlanFallbackIfNeeded();
         plan_context = interpreter.getContext();
         plan = std::move(interpreter).extractQueryPlan();
-        /// the row limit of the query bounds what the estimates read, it must not fail the analysis of the baseline
-        for (auto * baseline_read : collectReadSteps(plan.getRootNode()))
-            baseline_read->setWhatIfBaseline();
     }
 
     /// each plan of the statement runs an `IN` subquery only if no earlier plan built its set

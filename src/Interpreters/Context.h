@@ -702,8 +702,9 @@ protected:
     /// Set while analyzing expressions that are executed later in the background, without a user:
     /// mutations and the expressions stored in a table definition.
     bool is_analyzing_background_expressions = false;
-    /// `EXPLAIN WHATIF` plans the query without the projections that it weighs, so its plans skip the forced projection check
-    bool skip_forced_projection_check = false;
+    /// The plans of `EXPLAIN WHATIF`: they skip the forced projection check (they cannot see the projections that it weighs),
+    /// and a row limit does not fail the analysis of their reads (it bounds what the estimates read).
+    bool is_explain_whatif = false;
     /// True when this context belongs to the inner query of an expanded view.
     bool is_view_inner_query = false;
 
@@ -2221,8 +2222,8 @@ public:
 
     bool isRecoveryFromStoredMetadata() const { return is_recovery_from_stored_metadata; }
 
-    bool skipsForcedProjectionCheck() const { return skip_forced_projection_check; }
-    void setSkipForcedProjectionCheck() { skip_forced_projection_check = true; }
+    bool isExplainWhatIf() const { return is_explain_whatif; }
+    void setExplainWhatIf() { is_explain_whatif = true; }
     void setRecoveryFromStoredMetadata(bool value) { is_recovery_from_stored_metadata = value; }
 
     bool isAnalyzingBackgroundExpressions() const { return is_analyzing_background_expressions; }
