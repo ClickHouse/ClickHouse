@@ -100,7 +100,8 @@ ${CLICKHOUSE_CLIENT} --query "CREATE TABLE ${T} (p Int32, v Int32) ENGINE = Iceb
 # Insert 11 merges the manifests of inserts 1 to 10 into one manifest spanning partitions 0 to 9.
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --iceberg_manifest_min_count_to_compact=10 -m --query "$(inserts "${T}" 1 12)"
 manifests "${T}"
-# The merged manifest is rewritten without the files of the dropped partition.
+# The merged manifest is rewritten, where the files of the dropped partitions get deleted entries. The manifest of
+# insert 11 has only the file of partition 1: it is rewritten too and stays with one deleted entry.
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --query "ALTER TABLE ${T} DROP PARTITION 3"
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --query "ALTER TABLE ${T} DROP PARTITION 1"
 manifests "${T}"

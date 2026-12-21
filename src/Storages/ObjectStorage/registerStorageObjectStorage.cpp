@@ -1512,7 +1512,7 @@ ClickHouse supports partition pruning during SELECT queries for Iceberg tables, 
 
 Enable `allow_insert_into_iceberg` to use this operation.
 
-The operation is supported only for Iceberg `format-version` 2 tables with a single, non-evolved partition spec. A data manifest that also contains files of other partitions, for example a manifest merged on `INSERT` or written with `iceberg_insert_single_manifest_for_all_partitions` enabled, is rewritten without the files of the dropped partition. If such a manifest cannot be rewritten (its data files are encrypted with per-file `key_metadata`, it holds partition values ClickHouse cannot write, or its schema has no `schema-id` and is not a schema of the table metadata), the operation fails with a `NOT_IMPLEMENTED` exception without changing the table. The operation also rejects affected manifests containing equality-delete files, and delete manifests that also contain files of other partitions.
+The operation is supported only for Iceberg `format-version` 2 tables with a single, non-evolved partition spec. Each manifest that contains files of the selected partition is rewritten: the files of the selected partition are marked as deleted, and the other files are kept, for example the files of other partitions that a manifest merged on `INSERT` or written with `iceberg_insert_single_manifest_for_all_partitions` enabled contains. The operation also rejects affected manifests containing equality-delete files.
 
 The partition value follows the same rules as for `MergeTree`. For a single-column partition, pass a scalar literal; for a multi-column partition, pass a tuple of values:
 

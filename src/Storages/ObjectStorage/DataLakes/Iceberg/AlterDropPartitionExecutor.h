@@ -78,18 +78,11 @@ private:
         ManifestFileCacheKey manifest_key;
     };
 
-    struct TargetManifests
-    {
-        std::vector<TargetManifest> fully_matched;
-        std::vector<TargetManifest> partially_matched;
-
-        [[nodiscard]] bool empty() const { return fully_matched.empty() && partially_matched.empty(); }
-    };
-
     struct DropPlan
     {
-        TargetManifests target_manifests;
-        /// Storage paths of the files to remove. Partially matched manifests are rewritten without them.
+        /// The manifests with the files to remove. Each of them is rewritten.
+        std::vector<TargetManifest> target_manifests;
+        /// Storage paths of the files to remove.
         std::unordered_set<String> target_file_paths;
         Iceberg::SnapshotSummaryUpdateDelete snapshot_summary_update;
     };
