@@ -361,6 +361,7 @@
                 "ko/reference/engines/table-engines/integrations/redis",
                 "ko/reference/engines/table-engines/integrations/s3",
                 "ko/reference/engines/table-engines/integrations/s3queue",
+                "ko/reference/engines/table-engines/integrations/sftp",
                 "ko/reference/engines/table-engines/integrations/sqlite",
                 "ko/reference/engines/table-engines/integrations/time-series",
                 "ko/reference/engines/table-engines/integrations/ytsaurus"
@@ -792,6 +793,8 @@
             "ko/reference/functions/table-functions/remote",
             "ko/reference/functions/table-functions/s3",
             "ko/reference/functions/table-functions/s3Cluster",
+            "ko/reference/functions/table-functions/sftp",
+            "ko/reference/functions/table-functions/sftpCluster",
             "ko/reference/functions/table-functions/sqlite",
             "ko/reference/functions/table-functions/timeSeriesData",
             "ko/reference/functions/table-functions/timeSeriesMetricFamilies",

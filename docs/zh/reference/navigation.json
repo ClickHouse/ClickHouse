@@ -361,6 +361,7 @@
                 "zh/reference/engines/table-engines/integrations/redis",
                 "zh/reference/engines/table-engines/integrations/s3",
                 "zh/reference/engines/table-engines/integrations/s3queue",
+                "zh/reference/engines/table-engines/integrations/sftp",
                 "zh/reference/engines/table-engines/integrations/sqlite",
                 "zh/reference/engines/table-engines/integrations/time-series",
                 "zh/reference/engines/table-engines/integrations/ytsaurus"
@@ -792,6 +793,8 @@
             "zh/reference/functions/table-functions/remote",
             "zh/reference/functions/table-functions/s3",
             "zh/reference/functions/table-functions/s3Cluster",
+            "zh/reference/functions/table-functions/sftp",
+            "zh/reference/functions/table-functions/sftpCluster",
             "zh/reference/functions/table-functions/sqlite",
             "zh/reference/functions/table-functions/timeSeriesData",
             "zh/reference/functions/table-functions/timeSeriesMetricFamilies",

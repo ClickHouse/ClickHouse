@@ -160065,6 +160065,147 @@
         }
       },
       "fileName": "integrations/language-clients/java/spring-io-integration.md"
+    },
+    {
+      "fileId": "96ce9548b872a11c5d2ff75f1045a6a06e0c7d9cef2479838c4e013ed3ab8254",
+      "versionId": "9a962da0c411bf42474919c6632b440985dbf902e47f20ee104c934eeca3c1ba",
+      "translations": {
+        "fr": {
+          "updatedAt": "2026-12-21T07:42:37.085Z",
+          "fileName": "fr/reference/engines/table-engines/integrations/sftp.mdx",
+          "postProcessHash": "78c086298e3b8ba4934c7a28517daf7d2ff648be16199cf650095252ecac8f5d"
+        },
+        "ko": {
+          "updatedAt": "2026-12-21T07:42:37.086Z",
+          "fileName": "ko/reference/engines/table-engines/integrations/sftp.mdx",
+          "postProcessHash": "7174b16eaf084e04e39487e611d54ce5b9095136557c34e4e23375330968bbd9"
+        },
+        "zh": {
+          "updatedAt": "2026-12-21T07:42:37.086Z",
+          "fileName": "zh/reference/engines/table-engines/integrations/sftp.mdx",
+          "postProcessHash": "e5ebc60a617c466040f117e736bacd45c1fbb397196bb6a8e899db711c599385"
+        },
+        "ru": {
+          "updatedAt": "2026-12-21T07:42:37.087Z",
+          "fileName": "ru/reference/engines/table-engines/integrations/sftp.mdx",
+          "postProcessHash": "ef82031239639d7e0c0b467f770d675d76819328a806ba1eca6568c5c1154b11"
+        },
+        "es": {
+          "updatedAt": "2026-12-21T07:42:37.087Z",
+          "fileName": "es/reference/engines/table-engines/integrations/sftp.mdx",
+          "postProcessHash": "567a54775acfd6f27e72d6e11fd966ba727b7ee12fa8a74eb1dbbba1ead9a26c"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-21T07:42:37.088Z",
+          "fileName": "pt-BR/reference/engines/table-engines/integrations/sftp.mdx",
+          "postProcessHash": "927b3f32abb98fb084ee37c6369a460bf261a30f3b3c30dd581d26ae62ebf012"
+        },
+        "ja": {
+          "updatedAt": "2026-12-21T07:42:37.089Z",
+          "fileName": "ja/reference/engines/table-engines/integrations/sftp.mdx",
+          "postProcessHash": "ae8a2243784ce1c4cbb9e61a04057b7397600223fb6cb755c7a9787b0ede665e"
+        },
+        "ar": {
+          "updatedAt": "2026-12-21T07:42:37.089Z",
+          "fileName": "ar/reference/engines/table-engines/integrations/sftp.mdx",
+          "postProcessHash": "fda1284e3a875c77ba2873873d92a4f56aac5e02931752e9f795f253927a3ebf"
+        }
+      },
+      "fileName": "reference/engines/table-engines/integrations/sftp.mdx"
+    },
+    {
+      "fileId": "4f94cc50f077a3213475f6d6a9e87aea0d8d5ae49fc33375394c3744bad20bf6",
+      "versionId": "dd7fce1a12ae088f65dee6fcc5182ac19c7860f90e1d7c9e92b1ca48f05d86ea",
+      "translations": {
+        "ja": {
+          "updatedAt": "2026-12-21T07:42:37.086Z",
+          "fileName": "ja/reference/functions/table-functions/sftpCluster.mdx",
+          "postProcessHash": "a0d3dc04372df276ca1c940c92cef884357036971f7acefdfe6f531942e0ac27"
+        },
+        "ko": {
+          "updatedAt": "2026-12-21T07:42:37.086Z",
+          "fileName": "ko/reference/functions/table-functions/sftpCluster.mdx",
+          "postProcessHash": "97f0afe04eca9d78cb2d0001d6fc1e852b0ca11a174b2327e78f97d6e1c9bbe1"
+        },
+        "zh": {
+          "updatedAt": "2026-12-21T07:42:37.087Z",
+          "fileName": "zh/reference/functions/table-functions/sftpCluster.mdx",
+          "postProcessHash": "2b4a4a96cc27fa8c1204130fe360d234e2a5d5f95e8bb62383178a5e020afd11"
+        },
+        "fr": {
+          "updatedAt": "2026-12-21T07:42:37.088Z",
+          "fileName": "fr/reference/functions/table-functions/sftpCluster.mdx",
+          "postProcessHash": "aa095c4e28d2d6806b452b662600d6c49b72e7e15a86e5e0de9e506094b68bb4"
+        },
+        "ar": {
+          "updatedAt": "2026-12-21T07:42:37.088Z",
+          "fileName": "ar/reference/functions/table-functions/sftpCluster.mdx",
+          "postProcessHash": "aa033db415561b8fa09b0e056655fc442322ca305620eacba636252f8f7c1354"
+        },
+        "es": {
+          "updatedAt": "2026-12-21T07:42:37.089Z",
+          "fileName": "es/reference/functions/table-functions/sftpCluster.mdx",
+          "postProcessHash": "4b39e9646ff33158acf180245cb27b46a0366b2c2bc5a24e4d9a891b516a3d9f"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-21T07:42:37.090Z",
+          "fileName": "pt-BR/reference/functions/table-functions/sftpCluster.mdx",
+          "postProcessHash": "1ae0d8b7e3e36fb544abf9a6b26102e88a8d1867aacb43ecfb526129cd661138"
+        },
+        "ru": {
+          "updatedAt": "2026-12-21T07:42:37.090Z",
+          "fileName": "ru/reference/functions/table-functions/sftpCluster.mdx",
+          "postProcessHash": "1ee2e0f273cffb9b9e967c20a56a29288db729f741ef0461d68322a3bb936dbc"
+        }
+      },
+      "fileName": "reference/functions/table-functions/sftpCluster.mdx"
+    },
+    {
+      "fileId": "c7af820b15b36347959cd7a0f3c8ddd69280d4ce378427a0637d7a002a454eea",
+      "versionId": "97d460218ce2bced7c4632a5ddfe926a850372785c4ece205851efffde01f34a",
+      "translations": {
+        "zh": {
+          "updatedAt": "2026-12-21T07:42:37.086Z",
+          "fileName": "zh/reference/functions/table-functions/sftp.mdx",
+          "postProcessHash": "511c43cf2839ef545997b3a0e33d501decfcbf982aad2360a01f7e78510f61a2"
+        },
+        "ru": {
+          "updatedAt": "2026-12-21T07:42:37.087Z",
+          "fileName": "ru/reference/functions/table-functions/sftp.mdx",
+          "postProcessHash": "54a62cf192641025ccc42d77c528f7554411e2e2d0b8099ea06061ec1d3c3aba"
+        },
+        "ar": {
+          "updatedAt": "2026-12-21T07:42:37.087Z",
+          "fileName": "ar/reference/functions/table-functions/sftp.mdx",
+          "postProcessHash": "80c9b7ad41d1077b208e7db243f7620048c879d0f3b908a91a8a53fc65ee2f6f"
+        },
+        "ko": {
+          "updatedAt": "2026-12-21T07:42:37.088Z",
+          "fileName": "ko/reference/functions/table-functions/sftp.mdx",
+          "postProcessHash": "c1f85af56f18dd1f960b306b5d0134d79f773d36ec6f97e6df038e46535023ea"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-21T07:42:37.088Z",
+          "fileName": "pt-BR/reference/functions/table-functions/sftp.mdx",
+          "postProcessHash": "5d95183ad0e25ad09dce3d6f5f3020773c1e0c255543054d690b7b463b0943da"
+        },
+        "es": {
+          "updatedAt": "2026-12-21T07:42:37.089Z",
+          "fileName": "es/reference/functions/table-functions/sftp.mdx",
+          "postProcessHash": "290025c977145f5ae3454d6ec15542aee5194b01577f25806d96bc901c0a43f3"
+        },
+        "fr": {
+          "updatedAt": "2026-12-21T07:42:37.089Z",
+          "fileName": "fr/reference/functions/table-functions/sftp.mdx",
+          "postProcessHash": "1244b82bac9817a36463b8e90303789f6edce4a982dbcd756377163ebb960797"
+        },
+        "ja": {
+          "updatedAt": "2026-12-21T07:42:37.090Z",
+          "fileName": "ja/reference/functions/table-functions/sftp.mdx",
+          "postProcessHash": "550f4adebd88d36012499cc4bb34a34647483c5cfec6e7fd8e074e8ab4d8a7ea"
+        }
+      },
+      "fileName": "reference/functions/table-functions/sftp.mdx"
     }
   ]
 }
