@@ -17,6 +17,7 @@
 #include <Common/noexcept_scope.h>
 #include <Common/StringUtils.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/FailPoint.h>
 #include <Common/formatReadable.h>
 #include <Storages/MutationCommands.h>
 #include <Storages/MergeTree/PartitionIds.h>
@@ -36,6 +37,11 @@ namespace ProfileEvents
 
 namespace DB
 {
+
+namespace FailPoints
+{
+    extern const char replicated_queue_pause_before_selecting_entry[];
+}
 
 namespace MergeTreeSetting
 {
@@ -141,6 +147,16 @@ bool ReplicatedMergeTreeQueue::isGoingToBeDropped(const MergeTreePartInfo & part
 {
     std::lock_guard lock(state_mutex);
     return isGoingToBeDroppedImpl(part_info, out_drop_range_info);
+}
+
+std::vector<MergeTreePartInfo> ReplicatedMergeTreeQueue::getCurrentAndQueuedPartInfos() const
+{
+    std::shared_lock lock(state_mutex);
+    auto infos = current_parts.getPartInfos();
+    for (const auto & entry : queue)
+        for (const auto & part_name : entry->getVirtualPartNames(format_version))
+            infos.push_back(MergeTreePartInfo::fromPartName(part_name, format_version));
+    return infos;
 }
 
 bool ReplicatedMergeTreeQueue::isGoingToBeDroppedImpl(const MergeTreePartInfo & part_info, MergeTreePartInfo * out_drop_range_info) const
@@ -855,17 +871,17 @@ std::pair<int32_t, int32_t> ReplicatedMergeTreeQueue::pullLogsToQueue(zkutil::Zo
     if (pull_log_blocker.isCancelled())
         throw Exception(ErrorCodes::ABORTED, "Log pulling is cancelled");
 
-    String index_str = zookeeper->get(zkutil::joinZooKeeperPath(replica_path, "log_pointer"));
-    UInt64 index = 0;
+    auto log_pointer_future = zookeeper->asyncGet(zkutil::joinZooKeeperPath(replica_path, "log_pointer"));
 
     /// The version of "/log" is modified when new entries to merge/mutate/drop appear.
     Coordination::Stat stat;
-    zookeeper->get(zkutil::joinZooKeeperPath(zookeeper_path, "log"), &stat);
-
     Strings log_entries = zookeeper->getChildrenWatch(
         zkutil::joinZooKeeperPath(zookeeper_path, "log"),
-        nullptr,
+        &stat,
         Coordination::WatchCallbackPtrOrEventPtr{watch_callback, ProfileEvents::ZooKeeperWatchTriggeredReplicatedMergeTreeLog});
+
+    String index_str = log_pointer_future.get().data;
+    UInt64 index = 0;
 
     /// We update mutations after we have loaded the list of log entries, but before we insert them
     /// in the queue.
@@ -2237,7 +2253,15 @@ ReplicatedMergeTreeQueue::SelectedEntryPtr ReplicatedMergeTreeQueue::selectEntry
 
     const bool merges_delayed_after_startup = data.areMergesDelayedAfterStartup();
 
+    FailPointInjection::pauseFailPoint(FailPoints::replicated_queue_pause_before_selecting_entry);
+
     std::unique_lock lock(state_mutex);
+
+    /// The caller has checked that the queue is not stopped, but it can be stopped after that (`SYSTEM STOP REPLICATION QUEUES`),
+    /// for example, while the committing blocks are being requested from Keeper above. The check is repeated under the lock
+    /// of the queue, so an entry that gets into the queue after the queue was stopped is not selected.
+    if (actions_blocker.isCancelled())
+        return {};
 
     for (auto it = queue.begin(); it != queue.end(); ++it)
     {
