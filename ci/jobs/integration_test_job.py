@@ -1555,12 +1555,10 @@ def is_empty_best_effort_skip(
     default `ERROR`.
 
     Only the expected timeout path is downgraded: a flaky/targeted run whose time budget
-    was exhausted (graceful xdist session-timeout or the hard subprocess backstop) before
-    any test produced a result is best-effort `SKIPPED`. When no timeout was observed, an
-    empty result means pytest failed to produce any output for some other reason (it
-    crashed before writing the jsonl report, or exited with a plugin/internal error and no
-    test rows). That is a real harness failure and must stay `ERROR`, so this returns
-    False.
+    was exhausted before pytest started or before it produced any results is best-effort
+    `SKIPPED`. Without a timeout, an empty result means pytest failed to produce output
+    for some other reason, such as a plugin error. That is a harness failure and must
+    stay `ERROR`.
     """
     return (is_flaky_check or is_targeted_check) and not has_results and timed_out
 
@@ -2360,6 +2358,10 @@ tar -czf ./ci/tmp/logs.tar.gz \
                         f"Check time limit reached after [{attempt}/{sequential_repeat_cnt}] sequential attempts "
                         f"(elapsed: {elapsed_s}s, limit: {check_time_limit}s); stopping"
                     )
+                    # Setup left too little time to start pytest. If pytest already ran,
+                    # keep its timeout status so an unexpectedly empty report still fails.
+                    if not parallel_test_modules and attempt == 0:
+                        timed_out = True
                     break
                 iter_session_timeout_sequential = min(
                     session_timeout_sequential, remaining_s
@@ -2751,7 +2753,7 @@ tar -czf ./ci/tmp/logs.tar.gz \
             else Result.Status.ERROR if empty_harness_failure else ""
         ),
         info=(
-            "No test results collected within the flaky-check time budget (best effort)"
+            "No test results collected within the check time budget (best effort)"
             if empty_best_effort
             else (
                 "No test results collected and no timeout was observed - reporting the "
