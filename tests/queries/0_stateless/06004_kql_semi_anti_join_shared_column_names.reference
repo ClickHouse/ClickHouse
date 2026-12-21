@@ -1,0 +1,41 @@
+-- leftsemi, then project --
+2	b
+-- rightsemi, then project --
+2	p
+-- leftanti, then project --
+1	a
+-- rightanti, then project --
+3	q
+-- leftanti, then where on a column that is not a key --
+5	e
+-- rightsemi without a projection returns the two right columns --
+2	p
+3	q
+-- two keys, one of them named differently, and a shared column that is not a key --
+1	10	p
+3	30	r
+-- the same key twice on the dropped side --
+1	1	a
+-- rightsemi after a where on the left input --
+3	q
+-- rightanti after sort and take on the left input --
+1	o
+-- leftsemi, then rightanti --
+5	y
+-- a semi join inside the right input of an anti join --
+1	a
+3	c
+-- a key of the dropped left side has the name of a generated key --
+1	2	x
+-- a key of the dropped right side has the name of a generated key --
+1	1	y
+-- a where on such a column before the join --
+1	x
+-- a kept left column has the name of the alias of the left input --
+2	(11,22)
+-- a kept right column has the name of the alias of the right input --
+1	(11,22)
+-- such a column without a projection after the join --
+1	(11,22)
+-- a dropped column has the name of the alias of its input --
+2
