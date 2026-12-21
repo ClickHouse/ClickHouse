@@ -1807,6 +1807,14 @@ QueryPlan buildLogicalJoinForLateral(
         /// Forbid reordering of this JOIN step. Child subplans still can be reordered and optimized.
         result_join->setOptimized();
     }
+    else
+    {
+        /// The keys come from the decorrelation (the user wrote `ON true`), so the user's `join_algorithm` list
+        /// must not decide whether this join can run (like in buildLogicalJoin).
+        auto & join_settings = result_join->getJoinSettings();
+        if (!JoinCommon::canBeExecutedByEnabledAlgorithm(join_settings, join_kind_to_use, JoinStrictness::All))
+            join_settings.join_algorithms = {JoinAlgorithm::HASH};
+    }
 
     QueryPlan result_plan;
 

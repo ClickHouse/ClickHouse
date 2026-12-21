@@ -1,0 +1,29 @@
+-- LEFT, direct, no buffer
+0	1
+1	1
+2	0
+-- INNER, direct, no buffer
+0	1
+1	1
+2	0
+-- several rows per outer row, inequality, no buffer
+0	0
+1	0
+1	1
+2	0
+2	1
+2	2
+-- LEFT, direct, left layout
+0	1
+1	1
+2	0
+-- INNER, inequality, left layout
+0	1
+1	1
+2	0
+-- LEFT, direct, default buffer
+0	1
+1	1
+2	0
+-- an executable list is kept
+1
