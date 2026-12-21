@@ -113,19 +113,21 @@ void collectLambdaBodyAliases(const ASTPtr & ast, NameSet & aliases)
         collectLambdaBodyAliases(child, aliases);
 }
 
-/// The aliases of the values in the body of a lambda, see `collectLambdaBodyAliases`. The aliases of lambdas are left out.
-void collectLambdaBodyValueAliases(const ASTPtr & ast, NameSet & aliases)
+/// The aliases of the values in the body of a lambda, see `collectLambdaBodyAliases`. The aliases of lambdas and
+/// the callable aliases of identifiers (`callable_aliases`, see `collectLambdaBodyLambdaAliases`) are left out:
+/// as a value, a name `g` of `(f AS g)` with a callable `f` refers to a column `g` before the alias.
+void collectLambdaBodyValueAliases(const ASTPtr & ast, NameSet & aliases, const NameSet & callable_aliases)
 {
     checkStackSize();
 
     if (tryGetLambda(ast))
         return;
 
-    if (auto alias = ast->tryGetAlias(); !alias.empty())
+    if (auto alias = ast->tryGetAlias(); !alias.empty() && !callable_aliases.contains(alias))
         aliases.insert(alias);
 
     for (const auto & child : ast->children)
-        collectLambdaBodyValueAliases(child, aliases);
+        collectLambdaBodyValueAliases(child, aliases, callable_aliases);
 }
 
 /// The aliases of the lambdas in the body of a lambda, and the aliases of the short identifiers there with the names
@@ -257,17 +259,25 @@ bool hasFreeReference(const ASTPtr & ast, const String & name, const NameSet & l
     return std::ranges::any_of(ast->children, [&](const ASTPtr & child) { return hasFreeReference(child, name, lambda_parameters); });
 }
 
-/// Collect the names that a fresh name must not collide with: the identifiers and the aliases of the expressions.
+/// Collect the names that a fresh name must not collide with: the identifiers and the aliases of the expressions,
+/// with the parts of these names before the first dot. A compound identifier `n.x` is looked up by its full name,
+/// so a parameter or an alias `n.x` (one quoted part) would take it as well.
 void collectIdentifierNames(const ASTPtr & ast, NameSet & names)
 {
     checkStackSize();
 
+    auto add_name = [&](const String & name)
+    {
+        names.insert(name);
+        names.insert(name.substr(0, name.find('.')));
+    };
+
     if (auto alias = ast->tryGetAlias(); !alias.empty())
-        names.insert(alias);
+        add_name(alias);
 
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
-        names.insert(identifier->name());
+        add_name(identifier->name());
         names.insert(identifier->name_parts.front());
         return;
     }
@@ -452,7 +462,7 @@ void replaceIdentifierWithSubcolumnExtraction(
             /// As a value, the identifier `old_name` refers to a callable alias only if no value has this name:
             /// a parameter or an alias of a value in this lambda, a name bound around it, or a column.
             NameSet lambda_value_names;
-            collectLambdaBodyValueAliases(body, lambda_value_names);
+            collectLambdaBodyValueAliases(body, lambda_value_names, lambda_aliases);
             for (const auto * parameter : lambda_parameters_asts)
                 lambda_value_names.insert((*parameter)->as<ASTIdentifier &>().name());
             bool rename_identifiers = !rename_calls || lambda_value_names.contains(old_name)
@@ -558,7 +568,7 @@ void addDefaultRequiredExpressionsRecursively(
             NameSet callable_names;
             collectLambdaBodyLambdaAliases(column_default_expr, callable_names);
             NameSet value_names;
-            collectLambdaBodyValueAliases(column_default_expr, value_names);
+            collectLambdaBodyValueAliases(column_default_expr, value_names, callable_names);
             for (const auto & column : block)
                 value_names.insert(column.name);
             for (const auto & column : columns)
