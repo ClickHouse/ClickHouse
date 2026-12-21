@@ -559,6 +559,19 @@ bool keepsOrder(const DataTypePtr & natural, const DataTypePtr & declared)
     return false;
 }
 
+bool keepsDifferentValues(const DataTypePtr & natural, const DataTypePtr & declared)
+{
+    if (!keepsOrder(natural, declared))
+        return false;
+
+    DataTypePtr from = removeLowCardinalityAndNullable(natural);
+    DataTypePtr to = removeLowCardinalityAndNullable(declared);
+    /// The other types that keep the order have all values of the type that is read: see `keepsOrder`.
+    if (WhichDataType(from).isDateTime64() && WhichDataType(to).isDateTime64())
+        return assert_cast<const DataTypeDateTime64 &>(*to).getScale() == assert_cast<const DataTypeDateTime64 &>(*from).getScale();
+    return true;
+}
+
 bool canBeOrdered(const ColumnKind & kind)
 {
     return kind.depth == 0 && (kind.type == TypeCode::Symbol || hasKnownOrder(kind.type));
