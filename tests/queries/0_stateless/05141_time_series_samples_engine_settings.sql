@@ -8,6 +8,8 @@ SET allow_experimental_time_series_table = 1;
 SET session_timezone = 'UTC';
 
 DROP TABLE IF EXISTS ts;
+DROP TABLE IF EXISTS ts_v15;
+DROP TABLE IF EXISTS ts_v16;
 
 SELECT '-- the defaults: one partition per month for the samples table, 5-hour partitions for the recent samples table';
 
@@ -45,3 +47,22 @@ SELECT '-- the samples tables require an engine of the AggregatingMergeTree fami
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0 SAMPLES INNER ENGINE = Memory; -- { serverError INCORRECT_QUERY }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0 SAMPLES INNER ENGINE = MergeTree ORDER BY (id, bucket); -- { serverError INCORRECT_QUERY }
 CREATE TABLE ts ENGINE = TimeSeries RECENT SAMPLES INNER ENGINE = ReplacingMergeTree ORDER BY (id, bucket); -- { serverError INCORRECT_QUERY }
+
+SELECT '-- v16+ inner MergeTree defaults can be overridden with INNER SETTINGS and follow version on CREATE AS';
+
+CREATE TABLE ts ENGINE = TimeSeries
+SAMPLES INNER SETTINGS merge_selector_base = 5, use_primary_key_cache = 0
+RECENT SAMPLES INNER SETTINGS prewarm_primary_key_cache = 0, min_partition_age_to_force_merge_seconds = 0
+TAGS INNER SETTINGS prewarm_mark_cache = 0;
+CREATE TABLE ts_v15 AS ts SETTINGS version = 15;
+CREATE TABLE ts_v16 AS ts_v15;
+
+SELECT outer.name, splitByChar('.', inner.name)[3] AS inner_table, extract(inner.engine_full, 'SETTINGS (.*)$')
+FROM system.tables AS inner
+JOIN system.tables AS outer ON outer.database = inner.database AND splitByChar('.', inner.name)[4] = toString(outer.uuid)
+WHERE inner.database = currentDatabase() AND outer.name IN ('ts', 'ts_v15', 'ts_v16') AND inner.name LIKE '.inner\_id.%' AND inner.name NOT LIKE '.inner\_id.metricfamilies.%'
+ORDER BY outer.name, inner_table;
+
+DROP TABLE ts_v16;
+DROP TABLE ts_v15;
+DROP TABLE ts;

@@ -10,3 +10,13 @@ samples	AggregatingMergeTree PARTITION BY toStartOfWeek(bucket) ORDER BY (id, bu
 recentsamples	AggregatingMergeTree PARTITION BY toDate(bucket) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(345600) SETTINGS index_granularity_bytes = 131072, index_granularity = 256, ttl_only_drop_parts = 1, min_parts_to_merge_at_once = 5, min_partition_age_to_force_merge_seconds = 900, use_primary_key_cache = 1, prewarm_primary_key_cache = 1, use_const_adaptive_granularity = 1
 samples	AggregatingMergeTree PARTITION BY toStartOfWeek(bucket) ORDER BY (id, bucket) SETTINGS index_granularity_bytes = 2097152, index_granularity = 256, merge_selector_base = 10, min_parts_to_merge_at_once = 5, min_partition_age_to_force_merge_seconds = 3600, use_primary_key_cache = 1, use_const_adaptive_granularity = 1
 -- the samples tables require an engine of the AggregatingMergeTree family
+-- v16+ inner MergeTree defaults can be overridden with INNER SETTINGS and follow version on CREATE AS
+ts	recentsamples	prewarm_primary_key_cache = 0, min_partition_age_to_force_merge_seconds = 0, index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1, min_parts_to_merge_at_once = 5, use_primary_key_cache = 1, use_const_adaptive_granularity = 1
+ts	samples	merge_selector_base = 5, use_primary_key_cache = 0, index_granularity = 256, index_granularity_bytes = 262144, min_parts_to_merge_at_once = 5, min_partition_age_to_force_merge_seconds = 3600, use_const_adaptive_granularity = 1
+ts	tags	prewarm_mark_cache = 0, index_granularity = 8192, min_partition_age_to_force_merge_seconds = 1800, use_const_adaptive_granularity = 1
+ts_v15	recentsamples	prewarm_primary_key_cache = 0, min_partition_age_to_force_merge_seconds = 0, index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1
+ts_v15	samples	merge_selector_base = 5, use_primary_key_cache = 0, index_granularity = 256, index_granularity_bytes = 262144
+ts_v15	tags	prewarm_mark_cache = 0, index_granularity = 8192
+ts_v16	recentsamples	prewarm_primary_key_cache = 0, min_partition_age_to_force_merge_seconds = 0, index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1, min_parts_to_merge_at_once = 5, use_primary_key_cache = 1, use_const_adaptive_granularity = 1
+ts_v16	samples	merge_selector_base = 5, use_primary_key_cache = 0, index_granularity = 256, index_granularity_bytes = 262144, min_parts_to_merge_at_once = 5, min_partition_age_to_force_merge_seconds = 3600, use_const_adaptive_granularity = 1
+ts_v16	tags	prewarm_mark_cache = 0, index_granularity = 8192, min_partition_age_to_force_merge_seconds = 1800, use_const_adaptive_granularity = 1
