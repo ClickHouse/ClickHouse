@@ -31,6 +31,8 @@ DROP TABLE IF EXISTS t_bool_in_key;
 CREATE TABLE t_bool_in_key (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = 1;
 INSERT INTO t_bool_in_key SELECT number FROM numbers(4);
 SELECT arraySort(groupArray(x)) FROM t_bool_in_key WHERE x IN (SELECT true) SETTINGS use_primary_key = 0;
+SELECT arraySort(groupArray(x)) FROM t_bool_in_key WHERE x IN (SELECT true) SETTINGS use_primary_key = 1;
+SELECT arraySort(groupArray(x)) FROM t_bool_in_key WHERE x NOT IN (SELECT true) SETTINGS use_primary_key = 1;
 
 -- A `Variant` reaches the set as a whole in a multi-column key and in the null-aware membership.
 DROP TABLE IF EXISTS t_bool_in_variant;
