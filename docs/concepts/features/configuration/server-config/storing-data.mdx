@@ -515,6 +515,11 @@ Gen2 endpoints (such as OneLake) the snapshot is neither written nor read, and
 the disks list the object storage as without the snapshot; a snapshot left
 there from before is removed by the writer on startup.
 
+A disk with `MergeTree` tables that have the `leader_election` setting is
+written by several servers, and they do not coordinate the snapshot: each of
+them would write its own state over the state of the others. So such a table
+requires `metadata_snapshot_enabled` set to `false` for its disks.
+
 | Setting                             | Description                                                                                                                                                                                                                  | Default |
 |-------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------|
 | `metadata_snapshot_enabled`         | Write the snapshot after modifications (if the object storage is writable), or load the state from it instead of listing the object storage (if the object storage is read-only).                                            | `true`  |
