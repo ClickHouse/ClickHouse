@@ -240,7 +240,7 @@ if (CMAKE_CROSSCOMPILING)
         set (ENABLE_EMBEDDED_COMPILER OFF CACHE INTERNAL "")
         set (ENABLE_DWARF_PARSER OFF CACHE INTERNAL "")
     elseif (OS_WINDOWS)
-        # The Windows port covers `clickhouse-client` and `clickhouse-local` only, and the
+        # The Windows port covers `clickhouse-client`, `clickhouse-local` and the server, and the
         # components below have no Windows support at all, so they are off unconditionally
         # rather than being left for the user to switch off. Everything that is merely
         # optional is instead governed by `ENABLE_LIBRARIES`, which the CI build sets to

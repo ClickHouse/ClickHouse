@@ -45,3 +45,6 @@ https://github.com/ClickHouse/clickhouse-private
 
 # The EPSG registry is reachable, but requests from CI runners time out.
 https://epsg.org
+
+# Not a page: the name of a git configuration key, `http.<URL>.extraheader`, in the commands of CI jobs.
+https://github.com/.extraheader
