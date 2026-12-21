@@ -1,0 +1,14 @@
+-- a stored column, the element has another type than the values of the Map
+1	{'x.y':11}	(44)	44	44
+2	{'x.y':12}	(45)	45	45
+-- an EPHEMERAL column, the element has another type than the values of the Map
+1	{'x.y':11}	44
+2	{'x.y':12}	45
+-- an EPHEMERAL column, the inserted column is Nullable
+1	{'x.y':11}	44	44
+-- a stored column next to a JSON column, the inserted column is Nullable
+1	88	88	88
+2	0	0	0
+-- the value of an expired column TTL
+1	{'x.y':11}	44
+2	{'x.y':12}	200

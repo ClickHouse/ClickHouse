@@ -94,18 +94,3 @@ DROP TABLE t_shadow_default_omitted_expr_mv;
 DROP TABLE t_shadow_default_omitted_src;
 DROP TABLE t_shadow_default_omitted;
 DROP TABLE t_shadow_default_omitted_expr;
-
-SELECT '-- the inserted column is Nullable';
-DROP TABLE IF EXISTS t_shadow_default_nullable;
-CREATE TABLE t_shadow_default_nullable
-(
-    id UInt64,
-    a JSON,
-    `a.x` Tuple(y UInt64),
-    d UInt64 DEFAULT toUInt64(`a.x.y`),
-    m UInt64 MATERIALIZED toUInt64(`a.x.y`)
-)
-ENGINE = MergeTree ORDER BY id;
-INSERT INTO t_shadow_default_nullable (id, a, `a.x`) SELECT 5, '{"x" : {"y" : 11}}', (SELECT tuple(88));
-SELECT id, `a.x.y`, d, m FROM t_shadow_default_nullable ORDER BY id;
-DROP TABLE t_shadow_default_nullable;

@@ -1,7 +1,7 @@
--- The default of `d` reads the sizes of the calculated column `abs`. The outer lambda has the callable alias `abs`,
--- and the inner lambda has the parameter `abs` with the alias `negate`: as a value, `negate` is the parameter, but
--- as a function it is the callable alias `abs` of the outer lambda. The rewrite cannot keep both, so it refuses
--- instead of calling the built-in `negate`.
+-- The default of `d` reads the sizes of the column `abs`, supplied or calculated. The outer lambda has the callable
+-- alias `abs`, and the inner lambda has the parameter `abs` with the alias `negate`: as a value, `negate` is the
+-- parameter, but as a function it is the callable alias `abs` of the outer lambda. The rewrite cannot keep both, so it
+-- refuses instead of calling the built-in `negate`.
 
 DROP TABLE IF EXISTS t_shadow_identifier_alias_of_parameter;
 
@@ -15,7 +15,7 @@ CREATE TABLE t_shadow_identifier_alias_of_parameter
         + `abs.size0`, [99]))
 ) ENGINE = MergeTree ORDER BY id;
 
-INSERT INTO t_shadow_identifier_alias_of_parameter (id, abs) VALUES (1, [7]);
+INSERT INTO t_shadow_identifier_alias_of_parameter (id, abs) VALUES (1, [7]); -- { serverError NOT_IMPLEMENTED }
 INSERT INTO t_shadow_identifier_alias_of_parameter (id) VALUES (2); -- { serverError NOT_IMPLEMENTED }
 
 SELECT id, d FROM t_shadow_identifier_alias_of_parameter ORDER BY id;
