@@ -1617,8 +1617,8 @@ void normalizeAnalyzerSettings(ASTPtr ast)
     }
 }
 
-/// Remove the resource-limit settings, the stream-like direct-select ban, the explicit-UUID mode and `create_if_not_exists` that
-/// executeASTFuzzerQueries pins on the fuzz context, plus `profile` (it would re-apply a whole settings profile over them), from the
+/// Remove the resource-limit settings, the stream-like direct-select ban and the explicit-UUID mode that executeASTFuzzerQueries
+/// pins on the fuzz context, plus `profile` (it would re-apply a whole settings profile over them), from the
 /// query-level SETTINGS carriers of the fuzzed AST. These caps (row/time/memory/result/block-size
 /// limits) keep a single fuzzed query from running away. They are applied to the fuzz context up front, but
 /// executeQueryImpl re-applies the query's own SETTINGS on top of the context
@@ -1643,7 +1643,6 @@ static void stripFuzzerSafetyLimitSettings(const ASTPtr & ast)
         "min_insert_block_size_rows",
         "stream_like_engine_allow_direct_select",
         "database_replicated_allow_explicit_uuid",
-        "create_if_not_exists",
         "profile",
     };
 
@@ -4293,13 +4292,12 @@ static bool isReadOnlyQuery(const ASTPtr & ast)
         || kind == IAST::QueryKind::Exists;
 }
 
-/// A database engine without UUIDs ignores `uuid` in the top-level statement (a nested one rejects it), so such a database copy
-/// also keeps its name if it was free before the statement, and the database under that name once the statement succeeded.
+/// A database engine without UUIDs ignores `uuid` in the top-level statement (a nested one rejects it), so a database copy on a
+/// name that was free before the statement also keeps that name, and carries its UUID as its comment to be told from other databases.
 struct FuzzedCopy
 {
     UUID uuid;
     String database_name;
-    DatabasePtr database;
 };
 
 /// No database of this name, attached or detached.
@@ -4343,27 +4341,18 @@ static VectorWithMemoryTracking<FuzzedCopy> assignUUIDsToFuzzedCreates(const AST
                 String database_name;
                 if (statement == ast && !create->table && isDatabaseNameFree(create->getDatabase(), context))
                 {
-                    /// So that the statement succeeds only if it creates the database.
-                    create->if_not_exists = false;
                     database_name = create->getDatabase();
+                    create->reset(create->comment);
+                    create->set(create->comment, make_intrusive<ASTLiteral>(toString(create->uuid)));
                 }
-                copies.push_back({.uuid = create->uuid, .database_name = std::move(database_name), .database = nullptr});
+                copies.push_back({.uuid = create->uuid, .database_name = std::move(database_name)});
             }
         }
     }
     return copies;
 }
 
-static void recordDatabaseCopyWithoutUUID(FuzzedCopy & copy)
-{
-    if (copy.database_name.empty())
-        return;
-    auto database = DatabaseCatalog::instance().tryGetDatabase(copy.database_name);
-    if (database && database->getUUID() == UUIDHelpers::Nil)
-        copy.database = std::move(database);
-}
-
-/// Drops the database or table the fuzzer created with this UUID, or the recorded database copy without a UUID,
+/// Drops the database or table the fuzzer created with this UUID, or the database copy without a UUID under its recorded name,
 /// if it still exists, under its current name.
 static void dropFuzzedCopy(const FuzzedCopy & copy, const ContextPtr & context)
 {
@@ -4379,11 +4368,16 @@ static void dropFuzzedCopy(const FuzzedCopy & copy, const ContextPtr & context)
         {
             /// Released before the drop, which waits until nothing uses the table.
             auto [database, table] = DatabaseCatalog::instance().tryGetByUUID(copy.uuid);
-            if (!database && copy.database)
+            if (!database && !copy.database_name.empty())
             {
-                database = copy.database;
-                expected_database = copy.database;
-                drop->uuid = UUIDHelpers::Nil;
+                database = DatabaseCatalog::instance().tryGetDatabase(copy.database_name);
+                if (database && database->getUUID() == UUIDHelpers::Nil && database->getDatabaseComment() == toString(copy.uuid))
+                {
+                    expected_database = database;
+                    drop->uuid = UUIDHelpers::Nil;
+                }
+                else
+                    database = nullptr;
             }
             if (!database)
                 return;
@@ -4539,7 +4533,7 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         /// The DDL worker can run an ON CLUSTER query after the client's next query, so run it on this server only.
         removeOnClusterFromFuzzedQuery(fuzzed_ast);
 
-        auto created_copies = assignUUIDsToFuzzedCreates(fuzzed_ast, context);
+        const auto created_copies = assignUUIDsToFuzzedCreates(fuzzed_ast, context);
 
         /// The fuzzer can produce structurally invalid ASTs (e.g. mismatched children counts)
         /// that cause crashes during formatting. Catch and skip those.
@@ -4626,8 +4620,6 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             fuzz_context->setSetting("stream_like_engine_allow_direct_select", Field(false));
             /// A `CREATE` in `PARALLEL WITH` or `EXECUTE AS` keeps the UUID chosen above, so its copy is dropped.
             fuzz_context->setSetting("database_replicated_allow_explicit_uuid", Field(UInt64(1)));
-            /// A database copy without a UUID is recorded only if its statement succeeded, which must mean that it created the copy.
-            fuzz_context->setSetting("create_if_not_exists", Field(false));
 
             /// Limit resources for each fuzzed query to prevent runaway execution.
             fuzz_context->setSetting("max_execution_time", Field(UInt64(10)));
@@ -4675,8 +4667,6 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
                 /// by `executeASTFuzzerQueries` itself, so destroying them earlier loses
                 /// nothing.
                 auto result = executeQuery(fuzzed_query, fuzz_context, QueryFlags{.internal = true});
-                for (auto & copy : created_copies)
-                    recordDatabaseCopyWithoutUUID(copy);
 
                 if (result.second.pipeline.initialized())
                 {
