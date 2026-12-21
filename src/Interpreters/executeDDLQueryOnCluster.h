@@ -6,6 +6,8 @@
 #include <Parsers/IAST_fwd.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 
+#include <functional>
+
 
 namespace zkutil
 {
@@ -16,16 +18,28 @@ namespace DB
 {
 
 struct DDLLogEntry;
+struct StorageID;
 class Cluster;
 using ClusterPtr = std::shared_ptr<Cluster>;
 
 /// Returns true if provided ALTER type can be executed ON CLUSTER
 bool isSupportedAlterTypeForOnClusterDDLQuery(int type);
 
+/// A partition value is evaluated where the partition command is executed. A host that does not execute a query with
+/// `ON CLUSTER` as the initiating user would evaluate it with full access, e.g. a scalar subquery reading a table the user
+/// cannot read, so only a value that needs no privilege to evaluate is allowed then. Throws for another one.
+void rejectPartitionValuesWithoutInitiatorUser(const IAST & ast);
+
+/// The other replicas of a `Replicated` database execute a query without the user, and after the queries queued before it.
+/// So they would evaluate a partition value with full access, e.g. a scalar subquery reading a table the user cannot read, and
+/// might select another partition than the replica the query is submitted to, e.g. after a queued `EXCHANGE TABLES`, also if
+/// the value were evaluated there once. So it can only be a literal. Throws for another value of the partitions of `table_id`.
+void rejectPartitionValuesInReplicatedDatabase(const IAST & ast, const StorageID & table_id);
+
 struct DDLQueryOnClusterParams
 {
     /// A cluster to execute a distributed query.
-    /// If not set, executeDDLQueryOnCluster() will use `query->cluster` to determine a cluster to execute the query.
+    /// If not set, `executeDDLQueryOnCluster` will use `query->cluster` to determine a cluster to execute the query.
     ClusterPtr cluster;
 
     /// 1-bases index of a shard to execute a query on, 0 means all shards.
@@ -36,6 +50,14 @@ struct DDLQueryOnClusterParams
 
     /// Privileges which the current user should have to execute a query.
     AccessRightsElements access_to_check;
+
+    /// An authorization check which must run after the standard cluster and query checks but before enqueueing.
+    /// It receives each default database which the cluster can use for an unqualified target table, and whether
+    /// an object missing on the initiator must be rejected. It need not be when
+    /// `distributed_ddl_use_initial_user_and_roles` is enabled and `distributed_ddl_entry_format_version` carries
+    /// the initiator's user: the workers then run the query as that user and roles and repeat the check against
+    /// their own objects.
+    std::function<void(const String & default_database, bool throw_if_unresolved)> additional_access_check;
 
     /// Use retries when creating nodes "query-0000000000", "query-0000000001", "query-0000000002" in ZooKeeper.
     ZooKeeperRetriesInfo retries_info;

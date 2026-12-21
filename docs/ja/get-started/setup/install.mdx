@@ -1,32 +1,46 @@
 ---
 description: 'ClickHouse のインストール'
-keywords: ['clickhouse', 'インストール', 'はじめに', 'クイックスタート']
+keywords: ['clickhouse', 'インストール', 'はじめに', 'クイックスタート', 'kubernetes']
 sidebarTitle: 'インストール'
 slug: /install
 title: 'インストール手順'
 doc_type: 'guide'
 ---
 
-import {galaxyOnClick} from "/snippets/ja/lib/galaxy.jsx";
+<div className="ch-install-cloud-card">
+  <span className="ch-install-cloud-badge">推奨</span>
 
-<Card title="ClickHouse Cloud" icon="cloud" href="/ja/get-started/setup/cloud" cta="ガイドを見る">
-  クラスターのサイジングやスケーリングを気にすることなく、すぐに構築を始められます。ClickHouse Cloud がサイジング、スケーリング
-  、セキュリティ、信頼性、アップグレードを担います。
-</Card>
+  <span className="ch-install-cloud-icon" aria-hidden="true" />
 
-<br />
+  <p className="ch-install-cloud-title">ClickHouse Cloud</p>
+
+  <p className="ch-install-cloud-description">
+    クラスターのサイジングやスケーリングを気にすることなく、すぐに構築を始められます。ClickHouse Cloud がサイジング、
+    スケーリング、セキュリティ、信頼性、アップグレードを担います。
+  </p>
+
+  <div className="ch-install-cloud-actions">
+    <a className="ch-install-cloud-cta" href="https://clickhouse.cloud/signUp?loc=docs-install-page-banner">
+      無料で始める
+    </a>
+
+    <a className="ch-install-cloud-cta ch-install-cloud-cta-secondary" href="/ja/get-started/setup/cloud">
+      クイックスタートチュートリアルを読む
+    </a>
+  </div>
+</div>
 
 自社で管理したい場合は、以下のオープンソース ClickHouse のオプションから選択してください。
 ローカルセットアップにはクイックインストールスクリプトまたは `clickhousectl` CLI を使用し、
-本番デプロイメントにはパッケージまたはバイナリから
-ClickHouse Server をインストールしてください。
+本番デプロイメントにはパッケージまたはバイナリから ClickHouse Server をインストールしてください。
+また、公式の ClickHouse Operator を使用して Kubernetes 上で実行することもできます。
 
 <h3 className="install-group-heading">ローカル開発</h3>
 
 <p className="install-group-description">
   ご利用のマシン上で ClickHouse を実行し、構築、テスト、検証を行えます。
-  クイックインストールなら単一バイナリをすばやく入手でき、clickhousectl
-  を使ってローカルのバージョンやサーバーをインストール、管理することもできます。
+  クイックインストールでは単一バイナリをダウンロードします (clickhousectl もあわせてインストールされます) 。
+  また、clickhousectl を使ってローカルのバージョンやサーバーをインストール、管理することもできます。
 </p>
 
 <Columns cols={4}>
@@ -54,4 +68,21 @@ ClickHouse Server をインストールしてください。
   <Card title="NixOS" icon="/images/install/nixos.svg" href="/ja/get-started/setup/self-managed/nixos" />
 
   <Card title="その他の Linux" icon="/images/install/linux.svg" href="/ja/get-started/setup/self-managed/other-linux" />
+</Columns>
+
+<h3 className="install-group-heading">Kubernetes</h3>
+
+<p className="install-group-description">
+  公式の ClickHouse Operator を使用して、Kubernetes 上で ClickHouse および
+  ClickHouse Keeper クラスターを実行できます。
+</p>
+
+<Columns cols={4}>
+  <Card title="ClickHouse Operator" icon="/images/kubernetes-logo.svg" href="/ja/products/kubernetes-operator/overview" />
+
+  <Card title="Helm" icon="box-archive" href="/ja/products/kubernetes-operator/install/helm" />
+
+  <Card title="kubectl" icon="terminal" href="/ja/products/kubernetes-operator/install/kubectl" />
+
+  <Card title="OLM" icon="layer-group" href="/ja/products/kubernetes-operator/install/olm" />
 </Columns>
