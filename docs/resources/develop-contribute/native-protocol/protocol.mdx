@@ -193,6 +193,7 @@ When a feature is active, its fields **must** be present on the wire. The protoc
 | GROUP_CONCAT_EMPTY_STRING | 54501 | Block (Column) | Unlimited `groupConcat` with a non-empty delimiter uses state version `1`. The length prefix distinguishes no rows (`00`) from one empty string (`80 00`), without a trailing field. |
 | QUERY_PLAN_SERIALIZATION_RANGE | 54502 | ServerHello, Addendum | Both sides send the whole range of the query-plan serialization versions that they can write and read, and the set of the plan formats. ServerHello appends `VarUInt query_plan_serialization_min_version` and `VarUInt query_plan_serialization_formats` at its tail, after `cluster_function_protocol_version` (the maximum version is field 13). Addendum appends `VarUInt query_plan_serialization_min_version`, `VarUInt query_plan_serialization_max_version` and `VarUInt query_plan_serialization_formats` after `parallel_replicas_protocol_version`. The formats are a bitmap: bit N is the plan format with the identifier N, and only bit `0` (`Binary`) is defined. The writer of a plan chooses the highest version in both ranges and a format in both sets, or fails with `NOT_IMPLEMENTED` (code `48`) if there is none. Below this revision a peer sends only its maximum version (the server) or nothing (the client): its minimum version counts as the minimum of the writer, and its formats as `Binary` only. External clients send their range and formats too; a client that never sends a `QueryPlan` packet can send `0`, `0`, `0`. |
 | INTERSERVER_SECRET_V3 | 54503 | ClientHello, Query | Since version 27.1. Each field of the inter-server `auth_hash` is prefixed with its size in decimal and `:`, and `current_roles` is always a field (empty when the list is absent). The `salt` of the initiator starts with `hash_v3:`. A server rejects that salt from a client that declares a lower version, so the versions cannot be lowered on the way to fall back to the previous digest. Below this version both sides compute the previous digest. See [Inter-server authentication](#inter-server-authentication). |
+| MISSING_TABLE_IN_EXCEPTION | 54504 | Exception | The last byte of [`Exception`](#exception) (`has_nested` before) becomes `flags`. If bit `1` is set, the names of the missing database and table follow. The initiator of a distributed query uses them for `skip_unavailable_shards_mode = 'unavailable_or_table_missing'`. The fields are announced by the flag and not by the negotiated version, because an `Exception` can arrive instead of ServerHello; the server sets the flag only for a client of this version or above. |
 
 ## Packet envelope {#packet-envelope}
 
@@ -584,7 +585,12 @@ Server → Client. Sent when the server hits an error during any phase.
 | 2 | name        | String | universal | Exception class (e.g., `"DB::Exception"`) |
 | 3 | message     | String | universal | Human-readable error message |
 | 4 | stack_trace | String | universal | Server-side stack trace |
-| 5 | has_nested (obsolete) | Bool   | universal | Obsolete compatibility byte. Always written as `false` by the server |
+| 5 | flags       | UInt8  | universal | Bit `0` is the obsolete `has_nested`, the server never sets it. Bit `1` (value `2`) means that fields 6 to 8 follow; it is set only for a client of version 54504 or above (`MISSING_TABLE_IN_EXCEPTION`) |
+| 6 | missing_database | String | universal | The database of the missing table, or the missing database |
+| 7 | missing_table | String | universal | The missing table. Empty if the database is missing |
+| 8 | in_current_database | Bool | universal | Whether `missing_database` is the current database of the query, or the database of the connection if there is no query |
+
+Fields 6 to 8 are sent with some `UNKNOWN_TABLE` (60) and `UNKNOWN_DATABASE` (81) exceptions to every client of version 54504 or above, not only to servers, so such a client must read them. They are not sent for an exception that the server has received from another server.
 
 ### Query (packet type 1) {#query}
 
