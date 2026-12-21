@@ -56,6 +56,16 @@ std::optional<JoinSemantics> getJoinSemanticsFromStep(IQueryPlanStep * step)
     return {};
 }
 
+/// sort columns whose ties are equal values, only these can prove a leading part unique
+NameSet getExactSortColumns(const SortDescription & description, const Block & header)
+{
+    NameSet columns;
+    for (const auto & column : description)
+        if (!column.collator && !comparisonCanMergeDistinctValues(*header.getByName(column.column_name).type))
+            columns.insert(column.column_name);
+    return columns;
+}
+
 /// Return `true` when the eventual physical join could have `hasDelayedBlocks()` that the
 /// second pass cannot eliminate, in which case `optimizeReadInOrder`'s second-pass traversal
 /// will not propagate read-in-order through the join (see `findReadingStep` in
@@ -178,6 +188,8 @@ bool joinDefeatsReadInOrderThroughJoin(const IQueryPlanStep & step)
 ///
 /// Mirror reasoning applies to RIGHT JOIN with K from R.
 ///
+/// a leading part of K from L is enough, with ties unless it is unique in L
+///
 /// We do not apply this optimization to INNER joins: an L row with no R match produces
 /// zero output rows, so limiting L to its top-n by K may cause every L survivor to drop
 /// out, leaving fewer than n output rows even when the query has more.
@@ -187,9 +199,7 @@ bool joinDefeatsReadInOrderThroughJoin(const IQueryPlanStep & step)
 /// the preserved side based on match/non-match against the other side, so truncating
 /// to top-n by K may drop rows that actually survive the join.
 ///
-/// `LIMIT WITH TIES` and `LIMIT` steps with `alwaysReadTillEnd` set (e.g. `WITH TOTALS`,
-/// `exact_rows_before_limit`) are also skipped: both require the upstream to keep
-/// processing past the limit, which our preserved-side `Limit` would prevent.
+/// a limit that must read till the end is skipped, the pushed limit would cut its input
 ///
 /// Pattern matched: `LimitStep -> SortingStep -> [ExpressionStep] -> JoinStep`.
 /// The optional ExpressionStep is allowed only when every sort key column passes
@@ -202,11 +212,6 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
 {
     auto * limit_step = typeid_cast<LimitStep *>(parent_node->step.get());
     if (!limit_step)
-        return 0;
-
-    /// LIMIT WITH TIES needs to know how many rows have the threshold value, so
-    /// we cannot stop reading early.
-    if (limit_step->withTies())
         return 0;
 
     /// Skip when `always_read_till_end` is set (e.g. `WITH TOTALS`, `exact_rows_before_limit`).
@@ -229,6 +234,10 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
         return 0;
 
     if (sort_node->children.size() != 1)
+        return 0;
+
+    /// the ties must be those of the whole sort key
+    if (limit_step->withTies() && limit_step->getTiesDescription() != sort_step->getSortDescription())
         return 0;
 
     /// an `arrayJoin` above the join changes the row count of the preserved side, so its top-n is not the result's (#82279)
@@ -266,26 +275,30 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     const auto & preserved_input_header = join_node->step->getInputHeaders().at(preserved_idx);
     const auto & other_input_header = join_node->step->getInputHeaders().at(1 - preserved_idx);
 
-    /// All sort columns must be in the preserved side's input header, by the (now
-    /// translated) name. Other names that may appear in the join output (right-side
-    /// columns of a LEFT JOIN, etc.) come from the non-preserved side and would make
-    /// the transformation unsound. We additionally require the column to NOT also
-    /// appear on the other side: if both inputs carry a column with this name the
-    /// analyzer would have renamed one, but defensively avoid ambiguity.
+    /// the leading sort columns that only the preserved side has
     const auto & join_output_header = join_node->step->getOutputHeader();
+    size_t prefix_size = 0;
     for (const auto & sort_col : description)
     {
         const auto * preserved_column = preserved_input_header->findByName(sort_col.column_name);
         if (!preserved_column)
-            return 0;
+            break;
         if (other_input_header->has(sort_col.column_name))
-            return 0;
+            break;
         /// `USING` outputs its key cast to the supertype of both sides under the input's name, and the input does not sort like
         /// the cast: `Enum8` sorts by value code, `String` by bytes.
         const auto * output_column = join_output_header->findByName(sort_col.column_name);
         if (!output_column || !output_column->type->equals(*preserved_column->type))
-            return 0;
+            break;
+        ++prefix_size;
     }
+    if (prefix_size == 0)
+        return 0;
+
+    /// a cut inside a tie of the leading part may drop a row the result needs
+    const bool whole_key = prefix_size == description.size();
+    const bool needs_ties = limit_step->withTies() || !whole_key;
+    description.erase(description.begin() + prefix_size, description.end());
 
     /// `n` is the maximum number of L rows we need to consider on the preserved side.
     /// Any output row we keep after the outer LIMIT has its sort-key value drawn from
@@ -360,7 +373,8 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     /// preserved input (`addSortingForMergeJoin`), which `findReadingStep` will not descend
     /// through. In either case deferring would silently disable both optimizations.
     const bool second_pass_can_apply
-        = settings.read_in_order
+        = whole_key
+        && settings.read_in_order
         && settings.read_in_order_through_join
         && settings.join_swap_table.has_value() && !settings.join_swap_table.value()
         && join_kind == JoinKind::Left
@@ -457,12 +471,17 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
         }
     }
 
+    const bool with_ties = needs_ties
+        && !isUniqueByColumns(*preserved_input_node, getExactSortColumns(description, *preserved_input_header));
+
     /// Build `Limit(n) <- Sort(K, limit=n)` and graft it on top of the preserved input.
     auto new_sort_step = std::make_unique<SortingStep>(
         preserved_input_header,
         description,
-        n,
+        with_ties ? 0 : n,
         sort_step->getSettings());
+    if (with_ties)
+        new_sort_step->setLimitWithTies(n);
 
     auto & new_sort_node = nodes.emplace_back();
     new_sort_node.children.push_back(preserved_input_node);
@@ -471,7 +490,10 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     auto new_limit_step = std::make_unique<LimitStep>(
         new_sort_node.step->getOutputHeader(),
         n,
-        /*offset_=*/ 0);
+        /*offset_=*/ 0,
+        /*always_read_till_end_=*/ false,
+        with_ties,
+        with_ties ? description : SortDescription{});
 
     auto & new_limit_node = nodes.emplace_back();
     new_limit_node.children.push_back(&new_sort_node);
