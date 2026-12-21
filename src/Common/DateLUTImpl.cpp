@@ -33,7 +33,6 @@ std::string_view getTimeZone(std::string_view name);  /// NOLINT(misc-use-intern
 namespace
 {
 
-// Only used for assertion - hence maybe_unused
 [[maybe_unused]] UInt8 getDayOfWeek(const cctz::civil_day & date)
 {
     cctz::weekday day_of_week = cctz::get_weekday(date);
@@ -267,8 +266,6 @@ DateLUTImpl::DateLUTImpl(std::string_view time_zone_) // NOLINT(cppcoreguideline
         chassert(values.year >= DATE_LUT_MIN_YEAR && values.year <= DATE_LUT_MAX_YEAR + 1);
         chassert(values.month >= 1 && values.month <= 12);
         chassert(values.day_of_month >= 1 && values.day_of_month <= 31);
-        /// The day of week is derived arithmetically rather than stored, so check it against cctz for every
-        /// day the table can represent.
         chassert(getDayOfWeek(lut_start + i) == dayOfWeekFromDayIndex(i));
 
         if (offset_is_whole_number_of_hours_during_epoch && start_of_day > 0 && start_of_day % 3600)

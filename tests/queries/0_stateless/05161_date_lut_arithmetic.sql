@@ -1,26 +1,21 @@
--- The day of week is computed from the day number instead of read from the lookup table. Check it against
--- the day number over the whole table (146097 days). 1970-01-01 was a Thursday, so a Monday is 3 modulo 7.
+-- 1970-01-01 was a Thursday, three days after Monday.
 SELECT count() AS days, countIf(toDayOfWeek(d) != ((toInt64(d) + 3) % 7 + 7) % 7 + 1) AS wrong
 FROM (SELECT toDate32('1900-01-01') + number AS d FROM numbers(146097));
 
--- The same outside the table, where the day of week comes from the escape path, over the whole calendar
--- (0000-01-01 to 9999-12-31). The stride is coprime with 7, so all seven days are covered on both sides.
+-- Stepping by 97 days visits every weekday on both sides of the lookup table.
 SELECT count() AS days, countIf(toDayOfWeek(t, 0, 'UTC') != ((intDiv(toInt64(t), 86400) + 3) % 7 + 7) % 7 + 1) AS wrong
 FROM (SELECT toDateTime64(-62167219200 + number * 97 * 86400, 0, 'UTC') AS t FROM numbers(37654));
 
--- The boundaries: the first and the last day of the calendar, of the table, and of the epoch.
+-- Check the calendar limits, the lookup table boundaries and the Unix epoch.
 SELECT toString(t, 'UTC') AS day, toDayOfWeek(t, 0, 'UTC') AS day_of_week
 FROM (SELECT toDateTime64(arrayJoin([-62167219200, -2209075200, -2208988800, 0, 10413705600, 10413792000, 253402214400]), 0, 'UTC') AS t)
 ORDER BY t;
 
--- `toRelativeWeekNum` counts weeks from the Monday of the week, so it also depends only on the day number.
--- It returns a `UInt16`, so anything before the epoch week comes back as zero.
+-- `toRelativeWeekNum` returns `UInt16`, so weeks before the epoch map to zero.
 SELECT count() AS days, countIf(toRelativeWeekNum(d) != greatest(intDiv(toInt64(d) + 7 - ((toInt64(d) + 3) % 7 + 7) % 7, 7), 0)) AS wrong
 FROM (SELECT toDate32('1900-01-01') + number AS d FROM numbers(146097));
 
--- The other week functions build on the day of week, so they must agree with it: a week starts on a Monday,
--- ends on a Sunday, is seven days long, contains its own day, and has one ISO week number. They return a
--- `Date` here, so the sweep stays in that range.
+-- Keep whole weeks within the `Date` range.
 SELECT
     count() AS days,
     countIf(toDayOfWeek(toMonday(d)) != 1) AS monday_is_not_monday,
@@ -32,9 +27,7 @@ SELECT
     countIf(toISOWeek(d) NOT BETWEEN 1 AND 53) AS iso_week_out_of_range
 FROM (SELECT toDate('1970-01-05') + number AS d FROM numbers(65000));
 
--- The same functions outside the table. A `Date32` result is not clamped, so each one can be checked against
--- the day number over the whole calendar. The first and the last week are left out: a week reaching past
--- 0000-01-01 or 9999-12-31 saturates to the boundary day. `toRelativeWeekNum` is still a `UInt16`, hence the clamp.
+-- Skip the partial weeks at the calendar limits, where week boundaries get clamped.
 SELECT
     count() AS days,
     countIf(toDayOfWeek(d) != days_since_monday + 1) AS wrong_day_of_week,
@@ -47,8 +40,7 @@ SELECT
 FROM (SELECT toDate32('0000-01-10') + number * 13 AS d, ((toInt64(d) + 3) % 7 + 7) % 7 AS days_since_monday FROM numbers(280955))
 SETTINGS enable_extended_results_for_datetime_functions = 1;
 
--- `Europe/Moscow` was +02:30:17 until 1919: inside the table but before the epoch, where the fast paths
--- gated on offset properties sampled from the epoch onwards must not be taken.
+-- Moscow used a UTC offset of +02:30:17 on 1900-06-01.
 SELECT
     toString(t, 'Europe/Moscow') AS local,
     toHour(t, 'Europe/Moscow') AS h,
@@ -58,9 +50,7 @@ SELECT
     toString(date_trunc('minute', t), 'Europe/Moscow') AS start_of_minute
 FROM (SELECT toDateTime64(-2195911170, 0, 'Europe/Moscow') AS t);
 
--- The same over the early years of the table: the accessors must match what `toString` prints, and
--- truncating must land on a local boundary within one interval. `Asia/Kolkata` was +05:21:10 until 1906 and
--- `Europe/Amsterdam` +00:19:32 until 1937; `UTC` is whole throughout, so it must keep its fast paths.
+-- Compare local times with `toString` for historical sub-minute offsets and for `UTC`.
 CREATE TEMPORARY TABLE pre_epoch AS
     SELECT toDateTime64(-2208988800 + number * 1013, 0, 'UTC') AS t FROM numbers(100000);
 
@@ -104,8 +94,7 @@ SELECT 'UTC',
     countIf(toInt64(t) - toInt64(date_trunc('minute', t, 'UTC')) NOT BETWEEN 0 AND 59) AS minute_too_far
 FROM pre_epoch;
 
--- Sub-hour offset changes in the middle of a day: `Australia/Lord_Howe` moves by 30 minutes twice a year,
--- and `Asia/Kathmandu` went from +05:30 to +05:45 in 1986.
+-- Check the 30-minute clock changes on Lord Howe Island and the 15-minute shift in Kathmandu.
 CREATE TEMPORARY TABLE with_dst AS
     SELECT toDateTime64(500000000 + number * 997, 0, 'UTC') AS t FROM numbers(100000);
 
@@ -121,7 +110,7 @@ SELECT 'Asia/Kathmandu',
     countIf(toSecond(t, 'Asia/Kathmandu') != toUInt8(substring(toString(t, 'Asia/Kathmandu'), 18, 2))) AS wrong_second
 FROM with_dst;
 
--- The `Time` type splits a duration into hours, minutes and seconds over its whole range, up to three digits of hours.
+-- Include three-digit hours in the `Time` formatting check.
 SELECT count() AS values, countIf(toString(CAST(number AS Time)) != concat(
     if(intDiv(number, 3600) < 10, '0', ''), toString(intDiv(number, 3600)), ':',
     if(intDiv(number, 60) % 60 < 10, '0', ''), toString(intDiv(number, 60) % 60), ':',
