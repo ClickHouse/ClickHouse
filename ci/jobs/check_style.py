@@ -953,7 +953,8 @@ def check_server_settings_reloadability():
     # When ServerSettings.cpp did not change (or there is no PR diff, e.g. push/master runs) there
     # are no added settings, so only the lists are validated (`--lists-only`). On a local run the kv
     # data is absent; then the script derives the added set from the working tree and git itself.
-    kv = Info().get_kv_data() or {}
+    info = Info()
+    kv = info.get_kv_data() or {}
     changed_files = kv.get("changed_files")
     extra = ""
     tmp_added_file = None
@@ -962,9 +963,13 @@ def check_server_settings_reloadability():
         # working tree and the git merge base (a local checkout has history), failing closed if it
         # cannot.
         extra = ""
+    elif not (info.pr_number or info.is_merge_queue_event):
+        # Non-PR runs (push/master/release): there is no PR diff and the hook only computes an added
+        # set for PR and merge-queue events, so only validate the lists - regardless of whether the
+        # event happens to carry a populated changed-file list.
+        extra = " --lists-only"
     elif not changed_files or "src/Core/ServerSettings.cpp" not in changed_files:
-        # In CI: ServerSettings.cpp did not change, or there is no PR diff at all (push/master runs
-        # record `changed_files` as None), so there are no settings added by a PR - only validate
+        # PR/merge-queue run that did not change ServerSettings.cpp: no added settings, only validate
         # the lists and do not touch the (unavailable) git history.
         extra = " --lists-only"
     else:

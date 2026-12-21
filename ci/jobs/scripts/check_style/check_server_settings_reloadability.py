@@ -244,13 +244,19 @@ def _normalize_code(text):
             out.append('""')
             continue
         if c == "'":
-            # A `'` is either a digit separator (e.g. 10'000) or a char-literal delimiter. It is a
-            # digit separator only when flanked by (hex) digits; otherwise it opens a char literal,
-            # whose contents must be blanked - a char literal like '"' would otherwise have its inner
+            # A `'` is either a digit separator (e.g. 10'000, 0x1F'5) or a char-literal delimiter. It
+            # is a separator only when it sits between digits of a numeric literal: the
+            # identifier/number run ending just before it must START with a decimal digit (so a
+            # char-literal encoding prefix u8'/u'/U'/L', which starts with a letter, is not misread),
+            # and the next char must be a (hex) digit. Otherwise it opens a char literal whose
+            # contents are blanked - a char literal like '"' would otherwise have its inner
             # double-quote mistaken for the start of a string literal and swallow following code.
-            prev = text[i - 1] if i > 0 else ""
+            k = i - 1
+            while k >= 0 and (text[k].isalnum() or text[k] in "_."):
+                k -= 1
+            run = text[k + 1 : i]
             nxt = text[i + 1] if i + 1 < n else ""
-            if prev in _HEX_DIGITS and nxt in _HEX_DIGITS:
+            if run and run[0] in "0123456789" and nxt in _HEX_DIGITS:
                 out.append("'")
                 i += 1
                 continue
