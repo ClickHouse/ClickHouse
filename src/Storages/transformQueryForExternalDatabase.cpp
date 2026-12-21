@@ -541,7 +541,7 @@ void addNullTestsToRowValueIN(ASTPtr & node, Polarity polarity, const NamesAndTy
 {
     checkStackSize();
 
-    auto * function = node->as<ASTFunction>();
+    const auto * function = node->as<ASTFunction>();
     if (!function || !function->arguments)
         return;
 
@@ -551,8 +551,22 @@ void addNullTestsToRowValueIN(ASTPtr & node, Polarity polarity, const NamesAndTy
         arguments_polarity = polarity;
     else if (name == "not" && polarity != Polarity::Exact)
         arguments_polarity = polarity == Polarity::Positive ? Polarity::Negative : Polarity::Positive;
-    for (auto & argument : function->arguments->children)
+
+    /// The nodes are immutable: the arguments are rewritten in a copy of the list, and the function is copied only if one of them changed.
+    ASTs new_arguments = function->arguments->children;
+    bool arguments_changed = false;
+    for (auto & argument : new_arguments)
+    {
+        const IAST * old_argument = argument.get();
         addNullTestsToRowValueIN(argument, arguments_polarity, columns);
+        arguments_changed |= argument.get() != old_argument;
+    }
+    if (arguments_changed)
+    {
+        auto & mutable_function = IAST::mutateInPlace(node).as<ASTFunction &>();
+        mutable_function.mutableChild(mutable_function.arguments).children = std::move(new_arguments);
+        function = &mutable_function;
+    }
 
     const bool is_in = name == "in";
     if (!((is_in && polarity != Polarity::Positive) || (name == "notIn" && polarity != Polarity::Negative)))
@@ -569,9 +583,12 @@ void addNullTestsToRowValueIN(ASTPtr & node, Polarity polarity, const NamesAndTy
         return;
 
     auto tests = makeASTOperator(is_in ? "and" : "or");
-    for (auto & element : elements)
-        tests->arguments->children.push_back(makeASTOperator(is_in ? "isNotNull" : "isNull", std::move(element)));
-    tests->arguments->children.push_back(node);
+    {
+        auto & tests_arguments = tests->mutableChild(tests->arguments);
+        for (auto & element : elements)
+            tests_arguments.children.push_back(makeASTOperator(is_in ? "isNotNull" : "isNull", std::move(element)));
+        tests_arguments.children.push_back(node);
+    }
     node = std::move(tests);
 }
 
