@@ -76,7 +76,7 @@ In ClickHouse Cloud, when a user other than `default` creates the dictionary, th
 
 When the source is the server that owns the dictionary (`host` is omitted or is a local address, and `port` is omitted or is the port of the server), the queries of the source are run inside the server, without a network connection.
 
-If `user` or `password` is specified, the server still authenticates this user, and the queries run with the privileges of the user.
+If `user` or `password` is specified, the server still authenticates this user, and the queries run with the privileges of the user. The `SETTINGS` of the dictionary apply within the constraints of this user: a value that the user is not allowed to set is adjusted to the nearest allowed one, or ignored. The exception is `additional_table_filters`: if the user is not allowed to change this setting, the dictionary fails to load instead of loading the rows that its filters exclude.
 
 If neither is specified, the queries run as the `SQL SECURITY` of the dictionary says, like the queries of a [refreshable materialized view](/reference/statements/create/view#refreshable-materialized-view):
 
@@ -97,12 +97,12 @@ DEFINER = dict_reader SQL SECURITY DEFINER;
 
 `SQL SECURITY INVOKER` is not supported: the data of a dictionary is loaded once and is shared by all its readers. Use `CREATE OR REPLACE DICTIONARY` to change the clause.
 
-The `SETTINGS` of the dictionary apply on top of the settings of the definer, within the constraints of the definer: a value that the definer is not allowed to set is adjusted to the nearest allowed one, or ignored. The exception is `additional_table_filters`: if the definer is not allowed to change this setting, the dictionary fails to load instead of loading the rows that its filters exclude.
+The `SETTINGS` of the dictionary apply on top of the settings of the definer, within the constraints of the definer: a value that the definer is not allowed to set is adjusted to the nearest allowed one, or ignored. The exceptions are `additional_table_filters`, `url_base` and `s3_base`. If the definer is not allowed to change one of them, the dictionary fails to load. Otherwise it would load rows that its filters exclude, or read a source other than the one its definition names.
 
 If the clause is omitted, the result depends on the [`dictionaries_without_credentials_use_sql_security`](/reference/settings/server-settings/settings/access-control#access_control_improvements) setting in the `access_control_improvements` section of the server configuration:
 
 - Enabled: the clause `DEFINER = CURRENT_USER SQL SECURITY DEFINER` is written to the definition of the dictionary, so the dictionary reads the source with the privileges of the user who created it. A dictionary defined in a configuration file has no creator, and reads the source without a user, like `SQL SECURITY NONE`.
-- Disabled (default): the source authenticates as the `default` user with an empty password, so the dictionary can be loaded only if such a user exists.
+- Disabled (default): the source authenticates as the `default` user with an empty password, so the dictionary can be loaded only if such a user exists. Its `SETTINGS` apply within the constraints of `default`, as for a specified user.
 
 A dictionary that was created without the clause keeps reading as the `default` user after the setting is enabled, until it is created again. `RESTORE` creates a dictionary again: with the setting enabled, the user who runs it becomes the definer of a dictionary that has no clause in the backup. If the dictionary exists already, `RESTORE` accepts it with this clause, but not with another definer or with `SQL SECURITY NONE`, unless `allow_different_table_def` is set.
 

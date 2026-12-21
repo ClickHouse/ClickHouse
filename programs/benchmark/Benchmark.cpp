@@ -18,6 +18,7 @@
 #include <AggregateFunctions/ReservoirSampler.h>
 #include <AggregateFunctions/registerAggregateFunctions.h>
 #include <Client/ClientBaseHelpers.h>
+#include <base/clickhouseGetEnv.h>
 #include <base/defines.h>
 #include <boost/program_options.hpp>
 #include <Common/ConcurrentBoundedQueue.h>
@@ -224,7 +225,7 @@ public:
             std::string default_host;
             if (connection_arguments.hosts.has_value())
                 default_host = connection_arguments.hosts->front();
-            else if (const char * env_host = getenv("CLICKHOUSE_HOST")) // NOLINT(concurrency-mt-unsafe)
+            else if (const char * env_host = clickhouseGetEnv("CLICKHOUSE_HOST"))
                 default_host = env_host;
             else
                 default_host = "localhost";
@@ -299,6 +300,7 @@ private:
     std::optional<String> connection_name;
 
     bool round_robin;
+    bool comparison_mode = false;
     /// Empty in the closed-loop mode. Otherwise the arrival rates (queries per second) to run one after another.
     std::vector<double> arrival_rates;
     UInt64 seed;
@@ -518,19 +520,19 @@ private:
         std::optional<std::string> env_host_str;
         std::optional<std::string> env_quota_key_str;
 
-        const char * env_user = getenv("CLICKHOUSE_USER"); // NOLINT(concurrency-mt-unsafe)
+        const char * env_user = clickhouseGetEnv("CLICKHOUSE_USER");
         if (env_user != nullptr)
             env_user_str.emplace(std::string(env_user));
 
-        const char * env_password = getenv("CLICKHOUSE_PASSWORD"); // NOLINT(concurrency-mt-unsafe)
+        const char * env_password = clickhouseGetEnv("CLICKHOUSE_PASSWORD");
         if (env_password != nullptr)
             env_password_str.emplace(std::string(env_password));
 
-        const char * env_host = getenv("CLICKHOUSE_HOST"); // NOLINT(concurrency-mt-unsafe)
+        const char * env_host = clickhouseGetEnv("CLICKHOUSE_HOST");
         if (env_host != nullptr)
             env_host_str.emplace(std::string(env_host));
 
-        const char * env_quota_key = getenv("CLICKHOUSE_QUOTA_KEY"); // NOLINT(concurrency-mt-unsafe)
+        const char * env_quota_key = clickhouseGetEnv("CLICKHOUSE_QUOTA_KEY");
         if (env_quota_key != nullptr)
             env_quota_key_str.emplace(std::string(env_quota_key));
 
@@ -573,6 +575,10 @@ private:
             std::lock_guard lock(queries_per_connection_mutex);
             queries_per_connection.resize(connections.size(), 0);
         }
+
+        /// Student's T-test compares exactly two distributions, so enable the comparison
+        /// report only for two non-round-robin endpoints.
+        comparison_mode = !round_robin && connections.size() == 2;
     }
 
     void readQueries()
@@ -1273,7 +1279,8 @@ private:
         total_stats[info_index]->add(duration, progress.read_rows, progress.read_bytes, info.rows, info.bytes, cpu_seconds);
         if (per_query)
             per_query_stats[task.query_index]->add(duration, progress.read_rows, progress.read_bytes, info.rows, info.bytes, cpu_seconds);
-        t_test.add(info_index, duration);
+        if (comparison_mode)
+            t_test.add(info_index, duration);
     }
 
     void addFailedQueryCPU(
@@ -1353,7 +1360,11 @@ private:
             if (0 == info->finished_queries)
             {
                 if (arrival_rates.empty())
-                    return;
+                {
+                    if (comparison_mode)
+                        return;
+                    continue;
+                }
                 if (!info->errors && info->cpu_queries == 0)
                     continue;
             }
@@ -1410,6 +1421,8 @@ private:
             log << percent << "%\t\t";
             for (const auto & info : infos)
             {
+                if (0 == info->finished_queries)
+                    continue;
                 log << fmt::format("{:.3f}", info->sampler.quantileNearest(percent / 100.0)) << " sec.\t";
             }
             log << "\n";
@@ -1423,7 +1436,8 @@ private:
         print_percentile(99.9);
         print_percentile(99.99);
 
-        log << "\n" << t_test.compareAndReport(confidence).second << "\n";
+        if (comparison_mode)
+            log << "\n" << t_test.compareAndReport(confidence).second << "\n";
 
         log.next();
     }

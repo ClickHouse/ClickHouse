@@ -567,7 +567,6 @@ struct HashMethodSerialized
     PaddedPODArray<UInt64> row_sizes;
     size_t total_size = 0;
     bool use_batch_serialize = false;
-    IColumn::SerializationSettings serialization_settings;
     /// With batch serialization, the keys of a block are serialized (and their hashes are computed) gradually, in chunks of
     /// consecutive rows that fit in the CPU cache, right before they are used. If all the keys of a big block are serialized
     /// and hashed in advance, every pass goes over several megabytes of temporary data per thread, and with many threads
@@ -621,8 +620,8 @@ struct HashMethodSerialized
     bool precomputed_hashes_initialized = true;
     bool can_precompute_hashes = false;
 
-    /// Skip the precomputed-hash prefetch path when the hash table's buffer is below this size,
-    /// matching the existing `min_bytes_for_prefetch` contract used by `Aggregator::executeImpl`.
+    /// Skip the precomputed-hash prefetch path when the hash table's buffer is below a quarter of this size,
+    /// the `min_bytes_for_prefetch` threshold used by `Aggregator::executeImpl`.
     /// Holds the raw setting; `minBytesForPrefetch` adjusts it for the cell size on the first
     /// emplace/find call, once `Data` is known. Checked there as well.
     size_t min_bytes_for_prefetch = 0;
@@ -647,7 +646,6 @@ struct HashMethodSerialized
                             demangle(typeid(cached_val).name()));
         }
 
-        serialization_settings.serialize_string_with_zero_byte = hash_serialized_context->settings.serialize_string_with_zero_byte;
         if constexpr (nullable)
         {
             null_maps.resize(keys_size, nullptr);
@@ -655,7 +653,9 @@ struct HashMethodSerialized
             {
                 if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(key_columns[i]))
                 {
-                    null_maps[i] = nullable_column->getNullMapData().data();
+                    /// A NULL flag must be serialized for the columns without a null map as well,
+                    /// so that the keys from the columns with and without a null map are equal.
+                    null_maps[i] = nullable_column->getNullMapRawDataOrZeros();
                     key_columns[i] = nullable_column->getNestedColumnPtr().get();
                 }
             }
@@ -673,7 +673,7 @@ struct HashMethodSerialized
 
             /// Calculate serialized value size for each key column in each row.
             for (size_t i = 0; i < keys_size; ++i)
-                key_columns[i]->collectSerializedValueSizes(row_sizes, null_maps[i], &serialization_settings);
+                key_columns[i]->collectSerializedValueSizes(row_sizes, null_maps[i], /*settings=*/nullptr);
 
             for (auto row_size : row_sizes)
                 total_size += row_size;
@@ -848,7 +848,7 @@ struct HashMethodSerialized
     /// Prepares the computation of per-row canonical hashes of the serialized keys using `Data::hash`.
     /// Called once on the first `emplaceKey`/`findKey`, when `Data` becomes known.
     /// Also applies the `min_bytes_for_prefetch` size-threshold contract: skip the precomputed-hash
-    /// + prefetch path when the hash table is small enough to fit in caches. Matches
+    /// + prefetch path when the hash table is small enough to fit in caches. Uses a quarter of the threshold of
     /// `Aggregator::executeImpl`'s `prefetch` gate, cell-size correction included.
     template <typename Data>
     NO_INLINE void initPrecomputedHashes(const Data & data, size_t first_row)
@@ -861,7 +861,8 @@ struct HashMethodSerialized
         /// to apply the same cell-size correction the gate does - see `minBytesForPrefetch`. Without
         /// it a key-only table (`GROUP BY` without aggregate functions) would wait for the byte
         /// threshold of a table twice as wide, and so start prefetching at twice the cardinality.
-        const size_t min_bytes = minBytesForPrefetch<Data, Base::has_mapped>(min_bytes_for_prefetch);
+        /// A quarter of it: unlike `Aggregator`'s look-ahead, this prefetch reuses the hash of the lookup, so it pays off sooner.
+        const size_t min_bytes = minBytesForPrefetch<Data, Base::has_mapped>(min_bytes_for_prefetch) / 4;
         if (min_bytes_for_prefetch != 0 && bytesForPrefetch(data) <= min_bytes)
         {
             can_precompute_hashes = false;
@@ -872,6 +873,14 @@ struct HashMethodSerialized
         precomputed_hashes.resize(row_sizes.size());
         /// The keys of the rows below the first one may be not serialized, see `skipRowsBefore`.
         hashed_rows = std::max(hashed_rows, first_row);
+    }
+
+    /// The top-K filter of `Aggregator` skips rows without a lookup, but the precomputed hashes would hash and prefetch them.
+    void disablePrecomputedHashes()
+        requires prealloc
+    {
+        can_precompute_hashes = false;
+        precomputed_hashes_initialized = true;
     }
 
     /// The rows below this one are not requested anymore, so they are not serialized and hashed.
@@ -916,9 +925,9 @@ struct HashMethodSerialized
         for (size_t i = 0; i < keys_size; ++i)
         {
             if constexpr (nullable)
-                key_columns[i]->batchSerializeValueIntoMemoryWithNull(memories, begin, null_maps[i], &serialization_settings);
+                key_columns[i]->batchSerializeValueIntoMemoryWithNull(memories, begin, null_maps[i], /*settings=*/nullptr);
             else
-                key_columns[i]->batchSerializeValueIntoMemory(memories, begin, &serialization_settings);
+                key_columns[i]->batchSerializeValueIntoMemory(memories, begin, /*settings=*/nullptr);
         }
 
         serialized_rows = end;
@@ -989,9 +998,9 @@ struct HashMethodSerialized
             for (size_t j = 0; j < keys_size; ++j)
             {
                 if constexpr (nullable)
-                    memory = key_columns[j]->serializeValueIntoMemoryWithNull(row, memory, null_maps[j], &serialization_settings);
+                    memory = key_columns[j]->serializeValueIntoMemoryWithNull(row, memory, null_maps[j], /*settings=*/nullptr);
                 else
-                    memory = key_columns[j]->serializeValueIntoMemory(row, memory, &serialization_settings);
+                    memory = key_columns[j]->serializeValueIntoMemory(row, memory, /*settings=*/nullptr);
             }
 
             return ArenaKeyHolder{key, pool};
@@ -1007,13 +1016,13 @@ struct HashMethodSerialized
 
             size_t sum_size = 0;
             for (size_t j = 0; j < keys_size; ++j)
-                sum_size += key_columns[j]->serializeValueIntoArenaWithNull(row, pool, begin, null_maps[j], &serialization_settings).size();
+                sum_size += key_columns[j]->serializeValueIntoArenaWithNull(row, pool, begin, null_maps[j], /*settings=*/nullptr).size();
 
             return SerializedKeyHolder{{begin, sum_size}, pool};
         }
 
         return SerializedKeyHolder{
-            serializeKeysToPoolContiguous(row, keys_size, key_columns, pool, &serialization_settings),
+            serializeKeysToPoolContiguous(row, keys_size, key_columns, pool),
             pool};
     }
 };
