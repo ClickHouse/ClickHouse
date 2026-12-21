@@ -7,7 +7,6 @@ ENV LANG=en_US.UTF-8 \
     CLICKHOUSE_CONFIG=/etc/clickhouse-server/config.xml
 
 COPY docker_related_config.xml /etc/clickhouse-server/config.d/
-COPY entrypoint.sh /entrypoint.sh
 
 ARG TARGETARCH
 
@@ -85,7 +84,6 @@ RUN arch=${TARGETARCH:-amd64} \
         fi \
     ; done \
     && rm /tmp/*.tgz /install -r \
-    && chmod +x /entrypoint.sh \
     && apk_add_with_retry bash tzdata \
     && cp /usr/share/zoneinfo/UTC /etc/localtime \
     && echo "UTC" > /etc/timezone
@@ -111,4 +109,6 @@ RUN mkdir -p \
 VOLUME "${DEFAULT_DATA_DIR}"
 EXPOSE 9000 8123 9009
 
-ENTRYPOINT ["/entrypoint.sh"]
+# The entrypoint is built into the binary, the same as in the other images. It starts as root to prepare
+# the directories (including mounted volumes), and then runs the server as the `clickhouse` user.
+ENTRYPOINT ["/usr/bin/clickhouse", "docker-init"]

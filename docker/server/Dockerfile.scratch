@@ -245,5 +245,5 @@ VOLUME ["/var/lib/clickhouse"]
 WORKDIR /var/lib/clickhouse
 
 # The entrypoint starts as root to prepare the directories (including mounted volumes), and then runs
-# the server as the `clickhouse` user, the same as `entrypoint.sh` in the Ubuntu image.
+# the server as the `clickhouse` user, the same as in the Ubuntu and Alpine images.
 ENTRYPOINT ["/usr/bin/clickhouse", "docker-init"]

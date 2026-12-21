@@ -1,7 +1,9 @@
 #!/bin/bash
-# Verify that a non-executable `*.sh` init script stops at its first failed command, including one in a pipeline,
-# like `set -eo pipefail` in `entrypoint.sh`, which sources it: otherwise the rest of the script runs, the server starts after an
-# incomplete initialization, and the next starts skip it because the data directory is not empty.
+# Verify that a non-executable `*.sh` init script stops at its first failed command, including one in a pipeline:
+# the entrypoint runs it with a shell of the image and `-e -o pipefail`. Otherwise the rest of the script runs,
+# the server starts after an incomplete initialization, and the next starts skip it because the data directory
+# is not empty. That the failure is the one of the script, not of the shell that rejects the options, is checked
+# by `clickhouse-initdb-shell-script`, where such a script succeeds.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
@@ -70,7 +72,7 @@ clickhouse client --query 'SELECT throwIf(1)'
 echo 'init-script-continued-after-failure'
 SCRIPT
 
-# A failed command in a pipeline fails the script too, as `set -o pipefail` in `entrypoint.sh`. Both sides are shell
+# A failed command in a pipeline fails the script too (`-o pipefail`). Both sides are shell
 # builtins: the busybox mounted as `/bin/sh` provides no other commands, and a missing one would fail the pipeline
 # by itself, with or without `pipefail`.
 checkFailFast <<'SCRIPT'

@@ -2,8 +2,7 @@
 # Verify that the init scripts run on a server with only the native interface when the password of `default` comes
 # from a mounted read-only `users.d`, without any `CLICKHOUSE_*` user settings, and an init script passes that password
 # itself: with no `http_port` or `https_port` to `/ping`, `clickhouse docker-init` must still see that the temporary
-# server is ready without the credentials from the environment. `entrypoint.sh` needs an HTTP port, so the test runs
-# only on the `FROM scratch` image.
+# server is ready without the credentials from the environment.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"

@@ -2,7 +2,7 @@
 # Verify that the container does not start when the configuration has several users configuration files and a user
 # setup is requested: the server authenticates against every one of them, so the generated configuration, which removes
 # or restricts `default` in one file only, would leave the `default` of another file without the password and open to
-# the network. `entrypoint.sh` of the Ubuntu image does not check that, so the test runs only on the `FROM scratch` image.
+# the network.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
