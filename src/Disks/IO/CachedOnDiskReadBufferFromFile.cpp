@@ -272,6 +272,7 @@ bool CachedOnDiskReadBufferFromFile::nextFileSegmentsBatch()
             info.cache_settings.segments_batch_size,
             origin,
             info.cache_settings.boundary_alignment,
+            /*split_into_cells=*/false,
             info.read_bounds);
         info.file_segments->setIOSchedulingSettings(info.io_scheduling);
     }
