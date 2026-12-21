@@ -131,7 +131,7 @@ public:
     explicit LDAPClient(const Params & params_);
     ~LDAPClient();
 
-    int getLastErrorCode() const { return last_error_code; }
+    [[nodiscard]] int getLastErrorCode() const { return last_error_code; }
 
     LDAPClient(const LDAPClient &) = delete;
     LDAPClient(LDAPClient &&) = delete;

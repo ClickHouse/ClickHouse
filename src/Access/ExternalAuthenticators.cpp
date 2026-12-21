@@ -102,7 +102,7 @@ String ldapResultCodeToString(int ldap_result_code)
 #endif
 }
 
-bool isLDAPConnectionError(int ldap_result_code)
+bool isLDAPConnectionError([[maybe_unused]] int ldap_result_code)
 {
 #if USE_LDAP
     /// Only a connection-level failure means that the server itself is unreachable. Codes such as
