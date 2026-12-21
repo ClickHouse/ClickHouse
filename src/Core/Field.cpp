@@ -149,12 +149,12 @@ void Field::destroyContainerIteratively(Types::Which old_which) noexcept
     /// trivial), keeping the native stack depth bounded regardless of the nesting depth.
     ///
     /// This runs from ~Field, so it must not throw. The worklist can allocate, and allocation
-    /// goes through the throwing operator new, so suppress the memory-limit exception for its
+    /// goes through the throwing operator new, so suppress the memory-limit exception at every level for its
     /// lifetime (memory is still tracked, so freeing the value being destroyed is still credited).
     /// The worklist only holds the current frontier of nested containers, which for a deeply
     /// nested value is narrow (a deep literal is query-size bounded, so it cannot also be wide);
     /// the inline buffer keeps that common case allocation-free.
-    LockMemoryExceptionInThread block_memory_limit_exception;
+    LockMemoryExceptionInThread block_memory_limit_exception(VariableContext::Global);
     InlinedVectorWithMemoryTracking<Field, 16> to_destroy;
 
     auto steal_children = [&to_destroy](Field & container, Types::Which w)

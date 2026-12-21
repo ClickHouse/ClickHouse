@@ -235,6 +235,55 @@ TEST_F(InlinedVectorTest, MoveAndCopy)
     }
 }
 
+TEST(InlinedVector, EraseEmptyRangeKeepsElements)
+{
+    for (size_t size : {2, 5})
+    {
+        InlinedVector<std::string, 2> v(size, "value");
+        EXPECT_EQ(v.erase(v.begin() + 1, v.begin() + 1), v.begin() + 1);
+        EXPECT_EQ(v.size(), size);
+        for (const auto & s : v)
+            EXPECT_EQ(s, "value");
+    }
+}
+
+/// A type with trivial copy and move constructors, but a user-declared constructor from a non-const reference.
+struct MutatingCopy
+{
+    int value = 0;
+
+    MutatingCopy() = default;
+    explicit MutatingCopy(int value_) : value(value_) {}
+    MutatingCopy(const MutatingCopy &) = default;
+    MutatingCopy(MutatingCopy &&) = default;
+    MutatingCopy(MutatingCopy & other) : value(other.value + 100) { other.value = -1; } /// NOLINT
+    MutatingCopy & operator=(const MutatingCopy &) = default;
+};
+
+TEST(InlinedVector, EmplaceBackWhileGrowingUsesTheChosenConstructor)
+{
+    InlinedVector<MutatingCopy, 1> v;
+    v.emplace_back(1);
+    MutatingCopy source(8);
+    v.emplace_back(source);
+    EXPECT_EQ(v.back().value, 108);
+    EXPECT_EQ(source.value, -1);
+
+    InlinedVector<MutatingCopy, 1, CountingAllocator<MutatingCopy>> refused;
+    refused.emplace_back(42);
+    allocations_left = 0;
+    EXPECT_THROW(refused.emplace_back(refused[0]), std::bad_alloc);
+    allocations_left = -1;
+    EXPECT_EQ(refused[0].value, 42);
+}
+
+TEST(InlinedVector, ReserveBeyondMaxSizeThrowsLengthError)
+{
+    DB::InlinedVectorWithMemoryTracking<UInt8, 4> v;
+    EXPECT_THROW(v.reserve(size_t(1) << 63), std::length_error);
+    EXPECT_TRUE(v.empty());
+}
+
 TEST(InlinedVectorWithMemoryTracking, RespectsMemoryLimit)
 {
     std::thread([]

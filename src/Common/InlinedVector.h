@@ -7,7 +7,9 @@
 #include <cstring>
 #include <initializer_list>
 #include <iterator>
+#include <limits>
 #include <memory>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -105,8 +107,9 @@ public:
         const size_t old_size = size();
         if (old_size == (allocated ? storage.allocated.capacity : N)) [[unlikely]]
         {
-            if constexpr (pass_by_value)
-                return growAndEmplaceBackValue(T(std::forward<Args>(args)...));
+            /// The element is made before the allocation only if that is trivial, so a refused allocation has nothing to undo.
+            if constexpr (pass_by_value && sizeof...(Args) == 1 && std::is_trivially_constructible_v<T, Args &&...>)
+                return growAndEmplaceBackValue(std::forward<Args>(args)...);
             else
                 return growAndEmplaceBack(std::forward<Args>(args)...);
         }
@@ -130,6 +133,8 @@ public:
     {
         T * const begin = data();
         T * const pos = begin + (first - begin);
+        if (first == last)
+            return pos;
         T * const new_end = std::move(pos + (last - first), end(), pos);
         std::destroy(new_end, end());
         setSize(new_end - begin);
@@ -238,11 +243,17 @@ private:
     [[nodiscard]] T * inlinedData() { return reinterpret_cast<T *>(storage.inlined); }
     [[nodiscard]] const T * inlinedData() const { return reinterpret_cast<const T *>(storage.inlined); }
 
+    [[nodiscard]] static constexpr size_t max_size() { return std::numeric_limits<ptrdiff_t>::max() / sizeof(T); } /// NOLINT(readability-identifier-naming)
+
     static T * allocate(size_t n)
     {
+        if (n > max_size()) [[unlikely]]
+            throwLengthError();
         Allocator allocator;
         return std::allocator_traits<Allocator>::allocate(allocator, n);
     }
+
+    [[noreturn]] NO_INLINE static void throwLengthError() { throw std::length_error("InlinedVector is too large"); }
 
     static void deallocate(T * p, size_t n) noexcept
     {
@@ -298,7 +309,7 @@ private:
     template <typename... Args>
     NO_INLINE T & growAndEmplaceBack(Args &&... args) { return growAndEmplaceBackImpl(std::forward<Args>(args)...); }
 
-    NO_INLINE T & growAndEmplaceBackValue(T value) { return growAndEmplaceBackImpl(value); }
+    NO_INLINE T & growAndEmplaceBackValue(T value) { return growAndEmplaceBackImpl(std::move(value)); }
 
     /// The new element is constructed before the old ones are moved, because `args` may refer to one of them.
     template <typename... Args>

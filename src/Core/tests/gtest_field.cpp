@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 #include <Common/Exception.h>
+#include <Common/MemoryTracker.h>
+#include <Common/ThreadStatus.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/Field.h>
 #include <IO/ReadBufferFromString.h>
@@ -7,6 +9,7 @@
 #include <IO/WriteHelpers.h>
 
 #include <limits>
+#include <thread>
 
 namespace DB::ErrorCodes
 {
@@ -128,6 +131,26 @@ GTEST_TEST(Field, DeeplyNestedCopyAndDestroyDoesNotOverflowStack)
     }
 }
 
+
+/// The destruction of a nested value allocates its worklist, which must not throw at the server-wide memory limit.
+GTEST_TEST(Field, DestroyNestedAtGlobalMemoryLimit)
+{
+    std::thread([]
+    {
+        MemoryTracker global(nullptr, VariableContext::Global, false);
+        DB::ThreadStatus thread_status;
+        thread_status.memory_tracker.setParent(&global);
+        thread_status.untracked_memory_limit = 0;
+        {
+            Array children;
+            for (size_t i = 0; i < 17; ++i)
+                children.emplace_back(Array{Field(UInt64{1})});
+            Field value(std::move(children));
+            global.setHardLimit(std::max(global.get(), global.getRSS()) + 1);
+        }
+        global.setHardLimit(0);
+    }).join();
+}
 
 /// Every ordering relation over a nested container agrees with the others and with `operator==`,
 /// including the shorter-prefix and the differing-element-type cases. `operator<=` is covered here
