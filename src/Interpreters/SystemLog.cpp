@@ -1,5 +1,6 @@
 #include <Interpreters/SystemLog.h>
 #include <Interpreters/SystemLogSettingsFromConfig.h>
+#include <Common/AllocationTrace.h>
 #include <Common/Exception.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Daemon/BaseDaemon.h>
@@ -937,6 +938,8 @@ void SystemLogImpl::shutdown()
 
 void SystemLogImpl::savingThreadFunction()
 {
+    MemorySamplingBlockerInThread block_memory_samples(log_element.is_trace_log);
+
     DB::setThreadName(ThreadName::SYSTEM_LOG_FLUSH);
 
     while (true)
@@ -1760,6 +1763,7 @@ static SystemLogElementInfo getSystemLogElementInfo()
     if constexpr (requires { LogElement::alias_columns_are_required; })
         info.alias_columns_are_required = LogElement::alias_columns_are_required;
     info.is_bucketed_metric_log = std::is_same_v<LogElement, BucketedMetricLogElement>;
+    info.is_trace_log = std::is_same_v<LogElement, TraceLogElement>;
     return info;
 }
 
