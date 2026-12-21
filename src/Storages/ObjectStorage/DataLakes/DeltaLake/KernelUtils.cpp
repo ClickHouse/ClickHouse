@@ -10,6 +10,7 @@
 #include <Core/Block.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <Processors/Chunk.h>
 #include <Interpreters/castColumn.h>
@@ -333,6 +334,12 @@ DB::DataTypePtr replaceTypeNamesToPhysicalRecursively(
                 map_type->getKeyType(), appendToLogicalPath(parent_logical_name, "map_key"), "", physical_names_map),
             replaceTypeNamesToPhysicalRecursively(
                 map_type->getValueType(), appendToLogicalPath(parent_logical_name, "map_value"), "", physical_names_map));
+    }
+
+    if (const auto * nullable_type = typeid_cast<const DB::DataTypeNullable *>(type.get()))
+    {
+        return make_intrusive<DB::DataTypeNullable>(replaceTypeNamesToPhysicalRecursively(
+            nullable_type->getNestedType(), parent_logical_name, parent_physical_name, physical_names_map));
     }
 
     const auto * tuple_type = typeid_cast<const DB::DataTypeTuple *>(type.get());
