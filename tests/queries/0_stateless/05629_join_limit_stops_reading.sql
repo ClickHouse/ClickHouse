@@ -27,6 +27,8 @@ INSERT INTO t_sorted_build SELECT number * 1000 + 7 FROM numbers(2000);
 
 SET max_threads = 4, max_block_size = 8192, min_joined_block_size_rows = 65409, min_joined_block_size_bytes = 524288,
     query_plan_join_swap_table = 0, query_plan_optimize_join_order_randomize = 0, enable_parallel_replicas = 0;
+-- the free-memory limiter of max_threads could leave one stream, and the partition sharding below needs several
+SET max_threads_min_free_memory_per_thread = 0;
 
 -- the output of a join with a split hash table is squashed; lazily read columns would change what the join outputs
 SELECT v FROM t_probe AS p INNER JOIN t_build AS b ON p.k = b.k LIMIT 1 FORMAT Null
