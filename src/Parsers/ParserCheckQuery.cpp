@@ -6,8 +6,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ParserPartition.h>
 #include <Parsers/parseDatabaseAndTableName.h>
-#include <Parsers/StatementFactory.h>
-#include <Parsers/registerStatements.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -62,6 +61,8 @@ bool ParserCheckQuery::parseCheckTable(Pos & pos, ASTPtr & node, Expected & expe
         if (!ast_literal || ast_literal->value.getType() != Field::Types::String)
             return false;
         query->part_name = ast_literal->value.safeGet<String>();
+        if (query->part_name.empty())
+            return false;
     }
 
     if (query->database)
@@ -69,6 +70,9 @@ bool ParserCheckQuery::parseCheckTable(Pos & pos, ASTPtr & node, Expected & expe
 
     if (query->table)
         query->children.push_back(query->table);
+
+    if (query->partition)
+        query->children.push_back(query->partition);
 
     node = query;
     return true;
@@ -93,14 +97,11 @@ bool ParserCheckQuery::parseCheckDatabase(Pos & pos, ASTPtr & node, Expected & e
     return true;
 }
 
-}
-
-namespace DB
+MapWithMemoryTracking<String, Documentation> ParserCheckQuery::getDocumentation() const
 {
+    MapWithMemoryTracking<String, Documentation> documentation;
 
-void registerStatementCheck(StatementFactory & factory)
-{
-    factory.registerStatement("CHECK TABLE",
+    documentation["CHECK TABLE"] =
     {
         .description = R"DOCS_MD(
 The `CHECK TABLE` query in ClickHouse is used to perform a validation check on a specific table or its partitions. It ensures the integrity of the data by verifying the checksums and other internal data structures.
@@ -127,6 +128,8 @@ CHECK TABLE table_name [PARTITION partition_expression | PART part_name] [FORMAT
 - `FORMAT format`: (Optional) Allows you to specify the output format of the result.
 - `SETTINGS`: (Optional) Allows additional settings.
   - (Optional): [check_query_single_value_result](/reference/settings/session-settings/check#check_query_single_value_result): This setting controls if the output is detailed (`0`) or summarized (`1`).
+  - (Optional): [check_query_verify_projection_deleted_rows](/reference/settings/session-settings/check#check_query_verify_projection_deleted_rows): Verifies the projections of the parts with a lightweight delete mask against the rows of the part, see [Projections Holding Lightweight-Deleted Rows](#projections-holding-lightweight-deleted-rows).
+  - (Optional): [check_query_verify_projection_max_aggregate_groups](/reference/settings/session-settings/check#check_query_verify_projection_max_aggregate_groups): The maximum number of groups of an aggregate projection part which `check_query_verify_projection_deleted_rows` verifies.
   - Other settings can be applied as well. If you don't require a deterministic order for the results, you can set max_threads to a value greater than one to speed up the query.
 
 The query response depends on the value of the `check_query_single_value_result` setting.
@@ -230,7 +233,7 @@ SETTINGS check_query_single_value_result = 0
 
 If the checksums.txt file is missing, it can be restored. It will be recalculated and rewritten during the execution of the CHECK TABLE command for the specific partition, and the status will still be reported as 'is_passed = 1'.
 
-You can check all existing `(Replicated)MergeTree` tables at once by using the `CHECK ALL TABLES` query.
+You can check all existing `(Replicated)MergeTree` tables at once by using the `CHECK ALL TABLES` query. Tables the user has no `CHECK` privilege on are skipped.
 
 ```sql
 CHECK ALL TABLES
@@ -255,6 +258,14 @@ SETTINGS check_query_single_value_result = 0
 
 To check the health of a whole database rather than the integrity of individual tables, use the [`CHECK DATABASE`](/reference/statements/check-database) query. It is primarily intended for databases with the [`DataLakeCatalog`](/reference/engines/database-engines/datalake) engine, where it verifies that the external catalog is reachable.
 
+## Projections Holding Lightweight-Deleted Rows {#projections-holding-lightweight-deleted-rows}
+
+For every part with a lightweight delete mask, the query calculates each projection again from the part and compares it with the projection part. A projection part which holds lightweight-deleted rows fails the check and is marked broken, so queries read the parent part instead of it. The next mutation of the part, for example `ALTER TABLE t0 MATERIALIZE PROJECTION p`, or a merge rebuilds it; until then, every `CHECK TABLE` with the setting reports it. The broken mark is not persistent: run the mutation before the server restarts, or run the check again after the restart. An aggregate projection part which could not be verified is listed in the `message` column of a passed check; rebuild it with `ALTER TABLE ... CLEAR PROJECTION` and `ALTER TABLE ... MATERIALIZE PROJECTION`.
+
+The check reads the columns required by the projections from every checked part with a lightweight delete mask.
+
+Projections whose queries contain functions that are nondeterministic depending on their arguments, such as `arrayReduce` with an unseeded `groupArraySample`, are not reliably verifiable: the check can report false failures for them and mark healthy normal or aggregate projection parts as broken. Functions which are nondeterministic by themselves (for example `rand`, `now`, `dictGet`), subqueries and tables on the right side of `IN` are recognized, and such projections are reported as not verified.
+
 ## If the Data Is Corrupted {#if-the-data-is-corrupted}
 
 If the table is corrupted, you can copy the non-corrupted data to another table. To do this:
@@ -268,9 +279,9 @@ If the table is corrupted, you can copy the non-corrupted data to another table.
 CHECK TABLE table_name [PARTITION partition_expression | PART part_name] [FORMAT format] [SETTINGS check_query_single_value_result = (0|1) [, other_settings]]
 )",
         .related = {"CHECK DATABASE", "SYSTEM", "OPTIMIZE"},
-    });
+    };
 
-    factory.registerStatement("CHECK DATABASE",
+    documentation["CHECK DATABASE"] =
     {
         .description = R"DOCS_MD(
 The `CHECK DATABASE` query verifies the health of a database.
@@ -322,7 +333,9 @@ If the catalog cannot be reached, the query throws an exception instead. The exa
 CHECK DATABASE database_name
 )",
         .related = {"CHECK TABLE", "CREATE DATABASE"},
-    });
+    };
+
+    return documentation;
 }
 
 }

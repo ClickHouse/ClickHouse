@@ -53,6 +53,8 @@ public:
 
     std::string getName() const override { return "FuzzJSON"; }
 
+    bool supportsTruncate() const override { return false; }
+
     static VirtualColumnsDescription createVirtuals();
 
     using StorageWithCommonVirtualColumns::read;
@@ -66,9 +68,10 @@ public:
         size_t max_block_size,
         size_t num_streams) override;
 
-    static void processNamedCollectionResult(Configuration & configuration, const NamedCollection & collection);
+    static void processNamedCollectionResult(Configuration & configuration, const NamedCollection & collection, bool is_replayed_definition = false);
 
-    static StorageFuzzJSON::Configuration getConfiguration(ASTs & engine_args, ContextPtr local_context, const StorageID * table_id = nullptr);
+    static StorageFuzzJSON::Configuration getConfiguration(
+        ASTs & engine_args, ContextPtr local_context, const StorageID * table_id = nullptr, bool is_replayed_definition = false);
 
 private:
     const Configuration config;

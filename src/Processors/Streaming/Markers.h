@@ -20,6 +20,6 @@ struct WatermarkMarker : public ChunkInfoCloneable<WatermarkMarker>
     static Chunk create(const Block & header, Field watermark_);
 };
 
-bool isMarkerChunk(const Chunk & chunk);
+bool isMarker(const Chunk & chunk);
 
 }

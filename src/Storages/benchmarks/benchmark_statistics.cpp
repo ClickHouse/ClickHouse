@@ -67,10 +67,10 @@ DataTypePtr makeDataType(ColumnKind kind)
 {
     switch (kind)
     {
-        case ColumnKind::UInt64: return std::make_shared<DataTypeUInt64>();
-        case ColumnKind::Float64: return std::make_shared<DataTypeFloat64>();
-        case ColumnKind::String: return std::make_shared<DataTypeString>();
-        case ColumnKind::NullableUInt64: return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
+        case ColumnKind::UInt64: return make_intrusive<DataTypeUInt64>();
+        case ColumnKind::Float64: return make_intrusive<DataTypeFloat64>();
+        case ColumnKind::String: return make_intrusive<DataTypeString>();
+        case ColumnKind::NullableUInt64: return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>());
     }
 
     UNREACHABLE();
@@ -161,7 +161,7 @@ size_t serializedSize(const ColumnStatisticsPtr & statistics)
 {
     String data;
     WriteBufferFromString buffer(data);
-    statistics->serialize(buffer);
+    statistics->serialize(buffer, LATEST_STATISTICS_FILE_VERSION);
     buffer.finalize();
     return data.size();
 }
@@ -174,11 +174,11 @@ void benchmarkSerialize(benchmark::State & state, const std::vector<StatisticsTy
     String data;
     data.reserve(bytes);
 
-    for (auto _ : state)
+    for (auto _ [[maybe_unused]] : state)
     {
         data.clear();
         WriteBufferFromString buffer(data);
-        statistics->serialize(buffer);
+        statistics->serialize(buffer, LATEST_STATISTICS_FILE_VERSION);
         buffer.finalize();
         benchmark::DoNotOptimize(data.data());
         benchmark::ClobberMemory();
@@ -196,7 +196,7 @@ void benchmarkBuild(benchmark::State & state, const std::vector<StatisticsType> 
     auto column = makeColumn(kind, benchmark_rows);
     const auto column_bytes = column->byteSize();
 
-    for (auto _ : state)
+    for (auto _ [[maybe_unused]] : state)
     {
         auto statistics = makeStatistics(types, data_type);
         statistics->build(column);

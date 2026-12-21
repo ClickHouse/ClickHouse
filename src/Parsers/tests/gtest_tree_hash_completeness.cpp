@@ -3,12 +3,18 @@
 #include <Common/Exception.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFromJSON.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTQueryWithOutput.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTToJSON.h>
 #include <Parsers/IAST.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/parseQuery.h>
+#include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
+
+#include <algorithm>
 
 using namespace DB;
 
@@ -81,6 +87,17 @@ TEST(TreeHashCompleteness, ColumnDeclarationCloneAndJSONRoundTripHashEqual)
     EXPECT_EQ(restored->getTreeHash(/*ignore_aliases=*/ false), hash);
 }
 
+TEST(TreeHashCompleteness, ViewTargetsCloneAndJSONRoundTripHashEqual)
+{
+    /// `clone` and `readJSON` must rebuild the children of `ASTViewTargets` in the order the parser produces.
+    const std::string query = "CREATE TABLE ts ENGINE = TimeSeries TAGS INNER COLUMNS (x UInt8) TAGS INNER ENGINE = ReplacingMergeTree";
+    ASTPtr ast = parse(query);
+    const auto hash = ast->getTreeHash(/*ignore_aliases=*/ false);
+
+    EXPECT_EQ(ast->clone()->getTreeHash(/*ignore_aliases=*/ false), hash);
+    EXPECT_EQ(hashOfJSONRoundTrip(query), hash);
+}
+
 TEST(TreeHashCompleteness, ColumnCollationIsSignificant)
 {
     /// `ASTCollation` keeps the collation name out of `children`.
@@ -120,12 +137,21 @@ TEST(TreeHashCompleteness, StreamSettingsAreSignificant)
     EXPECT_NE(hashOf(cursor_ten), hashOf(cursor_eleven));
     EXPECT_EQ(hashOf(cursor_ten), hashOf(cursor_ten));
 
+    EXPECT_NE(hashOf("SELECT * FROM t STREAM"), hashOf("SELECT * FROM t STREAM TAIL"));
+
     const std::string watermark_a = "SELECT * FROM t STREAM WATERMARK FOR a AS a - 1";
     const std::string watermark_b = "SELECT * FROM t STREAM WATERMARK FOR b AS a - 1";
     EXPECT_NE(hashOf(watermark_a), hashOf(watermark_b));
 
     const std::string watermark_timeout = "SELECT * FROM t STREAM WATERMARK FOR a AS a - 1 IDLE TIMEOUT INTERVAL 5 SECOND";
     EXPECT_NE(hashOf(watermark_a), hashOf(watermark_timeout));
+
+    const std::string tumble_minute = "SELECT * FROM t STREAM WATERMARK FOR a AS a - 1 TUMBLE INTERVAL 1 MINUTE";
+    const std::string tumble_hour = "SELECT * FROM t STREAM WATERMARK FOR a AS a - 1 TUMBLE INTERVAL 1 HOUR";
+    const std::string hop_minute = "SELECT * FROM t STREAM WATERMARK FOR a AS a - 1 HOP INTERVAL 1 MINUTE EVERY INTERVAL 1 SECOND";
+    EXPECT_NE(hashOf(watermark_a), hashOf(tumble_minute));
+    EXPECT_NE(hashOf(tumble_minute), hashOf(tumble_hour));
+    EXPECT_NE(hashOf(tumble_minute), hashOf(hop_minute));
 }
 
 TEST(TreeHashCompleteness, GroupingSetsFlagIsSignificant)
@@ -252,7 +278,6 @@ TEST(TreeHashCompleteness, CloneHashesEqual)
         "SHOW CREATE TABLE db.t INTO OUTFILE 'x'",
         "CHECK TABLE db.t PARTITION 1 FORMAT JSONEachRow",
         "CHECK DATABASE db FORMAT JSONEachRow",
-        "WATCH db.t LIMIT 5 FORMAT JSONEachRow",
         "OPTIMIZE TABLE db.t PARTITION 1 FINAL DEDUPLICATE BY a, b",
         "ALTER TABLE db.t ADD COLUMN x UInt64 FORMAT JSONEachRow",
         "DROP TABLE db.t",
@@ -265,12 +290,48 @@ TEST(TreeHashCompleteness, CloneHashesEqual)
         "CREATE MATERIALIZED VIEW v REFRESH EVERY 1 HOUR COMMENT 'c' AS SELECT 1",
         "KILL QUERY WHERE query_id = 'x' FORMAT JSONEachRow",
         "SELECT 1 INTO OUTFILE 'x' FORMAT JSONEachRow",
+        "SHOW CREATE DATABASE db INTO OUTFILE 'x'",
+        "EXISTS DATABASE db FORMAT JSONEachRow",
+        "DELETE FROM db.t WHERE a = 1 SETTINGS mutations_sync = 1",
+        "UPDATE db.t SET a = 1 WHERE a = 2 SETTINGS mutations_sync = 1",
     };
 
     for (const auto & query : queries)
     {
         ASTPtr ast = parse(query);
         EXPECT_EQ(ast->clone()->getTreeHash(/*ignore_aliases=*/ false), ast->getTreeHash(/*ignore_aliases=*/ false)) << query;
+    }
+}
+
+TEST(TreeHashCompleteness, CloneOwnsOutputOptions)
+{
+    /// A clone must deep copy the output options into its own `children`. The parser rejects them
+    /// for some of these queries, but the AST fuzzer adds them to any `ASTQueryWithOutput`.
+    const std::string queries[] = {
+        "SHOW CREATE DATABASE db",
+        "EXISTS DATABASE db",
+        "CREATE INDEX i ON db.t (a) TYPE minmax",
+        "DROP INDEX i ON db.t",
+        "CREATE HYPOTHETICAL INDEX i ON db.t (a) TYPE minmax",
+        "DROP HYPOTHETICAL INDEX i ON db.t",
+        "DELETE FROM db.t WHERE a = 1",
+        "UPDATE db.t SET a = 1 WHERE a = 2",
+        "SHOW GRANTS FOR u",
+        "SHOW CREATE USER u",
+        "SHOW USERS",
+    };
+
+    for (const auto & query : queries)
+    {
+        ASTPtr ast = parse(query);
+        auto & with_output = dynamic_cast<ASTQueryWithOutput &>(*ast);
+        with_output.set(with_output.out_file, make_intrusive<ASTLiteral>("x"));
+
+        ASTPtr cloned = ast->clone();
+        const ASTPtr & cloned_out_file = dynamic_cast<const ASTQueryWithOutput &>(*cloned).out_file;
+        ASSERT_TRUE(cloned_out_file) << query;
+        EXPECT_NE(cloned_out_file.get(), with_output.out_file.get()) << query;
+        EXPECT_NE(std::ranges::find(cloned->children, cloned_out_file), cloned->children.end()) << query;
     }
 }
 
@@ -298,6 +359,13 @@ TEST(TreeHashCompleteness, FormatRoundTripHashesEqual)
         "SELECT count() OVER (PARTITION BY number ORDER BY number ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM numbers(3)",
         "SELECT count() OVER (ORDER BY number RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM numbers(3)",
         "SELECT count() OVER w FROM numbers(3) WINDOW w AS (ORDER BY number)",
+        /// A parent window named after a frame keyword: back-quoted on the way in, bare on the way
+        /// out, so the re-parse takes the path where the first reading of the bracket body consumes
+        /// the keyword and then fails. Anything that keeps that reading's frame - the scalars or the
+        /// offset expression it pushed into `children` - hashes differently here.
+        "SELECT 1 WINDOW x AS (`rows`)",
+        "SELECT 1 WINDOW x AS (`range` PARTITION BY 1)",
+        "SELECT 1 WINDOW x AS (`groups` ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
         "WITH x (r) AS MATERIALIZED (SELECT 1 AS q) SELECT r FROM x",
         "SET max_threads = DEFAULT, max_block_size = 1",
         "CREATE TABLE t (a UInt64, b String TTL now() + INTERVAL 1 DAY) ENGINE = MergeTree ORDER BY a "
@@ -325,24 +393,19 @@ TEST(TreeHashCompleteness, FormatRoundTripHashesEqual)
 
 TEST(TreeHashCompleteness, MemberOnlyClausesAreSignificant)
 {
-    /// `ASTCheckTableQuery::partition` / `part_name`, `ASTWatchQuery::limit_length` /
-    /// `is_watch_events` and `ASTOptimizeQuery::deduplicate_by_columns` are kept outside `children`,
-    /// so `CloneHashesEqual` above would pass for them even if a clone dropped them.
+    /// `ASTCheckTableQuery::part_name` is kept outside `children`, so `CloneHashesEqual` above would pass
+    /// for it even if a clone dropped it. `ASTCheckTableQuery::partition` and
+    /// `ASTOptimizeQuery::deduplicate_by_columns` are children that the classes also keep in members.
     EXPECT_NE(hashOf("CHECK TABLE t"), hashOf("CHECK TABLE t PARTITION 1"));
     EXPECT_NE(hashOf("CHECK TABLE t PARTITION 1"), hashOf("CHECK TABLE t PARTITION 2"));
     EXPECT_NE(hashOf("CHECK TABLE t"), hashOf("CHECK TABLE t PART 'all_1_1_0'"));
     EXPECT_NE(hashOf("CHECK TABLE t PART 'all_1_1_0'"), hashOf("CHECK TABLE t PART 'all_2_2_0'"));
-
-    EXPECT_NE(hashOf("WATCH t"), hashOf("WATCH t LIMIT 5"));
-    EXPECT_NE(hashOf("WATCH t LIMIT 5"), hashOf("WATCH t LIMIT 6"));
-    EXPECT_NE(hashOf("WATCH t"), hashOf("WATCH t EVENTS"));
 
     EXPECT_NE(hashOf("OPTIMIZE TABLE t DEDUPLICATE"), hashOf("OPTIMIZE TABLE t DEDUPLICATE BY a"));
     EXPECT_NE(hashOf("OPTIMIZE TABLE t DEDUPLICATE BY a"), hashOf("OPTIMIZE TABLE t DEDUPLICATE BY b"));
 
     for (const std::string query : {
              "CHECK TABLE t PARTITION 1",
-             "WATCH db.t EVENTS LIMIT 5 FORMAT JSONEachRow",
              "OPTIMIZE TABLE t PARTITION 1",
              "OPTIMIZE TABLE t DRY RUN PARTS 'p1'",
              "OPTIMIZE TABLE t DEDUPLICATE BY a",
@@ -353,7 +416,6 @@ TEST(TreeHashCompleteness, MemberOnlyClausesAreSignificant)
     for (const std::string query : {
              "CHECK TABLE t PARTITION 1",
              "CHECK TABLE t PART 'all_1_1_0'",
-             "WATCH t EVENTS LIMIT 5",
              "OPTIMIZE TABLE t DEDUPLICATE BY a, b",
          })
     {
@@ -383,6 +445,10 @@ TEST(TreeHashCompleteness, CreateDropAndShowMembersAreSignificant)
     like_with_flag_byte += '\x01';
     like_with_flag_byte += "'";
     EXPECT_NE(hashOf(like_with_flag_byte), hashOf("TRUNCATE TABLES FROM db NOT LIKE 'x'"));
+
+    EXPECT_NE(hashOf("SHOW TABLES"), hashOf("SHOW TABLES LIKE ''"));
+    EXPECT_EQ(hashOfJSONRoundTrip("SHOW TABLES WHERE name = 'x' LIMIT 1"),
+              hashOf("SHOW TABLES WHERE name = 'x' LIMIT 1"));
 
     EXPECT_NE(hashOf("SHOW COLUMNS FROM t"), hashOf("SHOW COLUMNS FROM u"));
     EXPECT_NE(hashOf("SHOW COLUMNS FROM t"), hashOf("SHOW COLUMNS FROM t LIMIT 1"));
@@ -525,6 +591,31 @@ TEST(TreeHashCompleteness, ViewsRejectAPrimaryKeyTheyCannotFormat)
     }
 }
 
+TEST(TreeHashCompleteness, TableFunctionsRejectAPrimaryKeyTheyCannotFormat)
+{
+    /// A table created from a table function has no storage definition of its own, so a PRIMARY KEY
+    /// in the column list used to be normalized into a synthesized storage definition that
+    /// formatting printed after the table function - a position that no longer parsed back (and
+    /// would have made the table unloadable from its metadata). Found by the AST fuzzer.
+    for (const std::string query : {
+             "CREATE TABLE t (a UInt8 PRIMARY KEY) AS numbers(5)",
+             "CREATE TABLE t (a UInt8, PRIMARY KEY a) AS numbers(5)",
+             "ATTACH TABLE t (a UInt8 PRIMARY KEY) AS numbers(5)",
+         })
+        EXPECT_THROW(parse(query), Exception) << query;
+
+    /// Without a PRIMARY KEY the table function keeps its column list; with an explicit ENGINE the
+    /// storage definition is the table's own.
+    for (const std::string query : {
+             "CREATE TABLE t (a UInt8) AS numbers(5)",
+             "CREATE TABLE t (a UInt8 PRIMARY KEY) ENGINE = MergeTree",
+         })
+    {
+        ASTPtr ast = parse(query);
+        EXPECT_EQ(hashOf(ast->formatWithSecretsOneLine()), ast->getTreeHash(/*ignore_aliases=*/ false)) << query;
+    }
+}
+
 TEST(TreeHashCompleteness, ExplicitNilUuidClausesAreRejected)
 {
     /// Both clauses used to retain presence state that formatting could not represent. Reject them
@@ -566,15 +657,14 @@ TEST(TreeHashCompleteness, CreateQueryUpdatesEveryDirectChildPointer)
     /// in `children` and then asks the node to update its member pointer; a member missing here
     /// keeps pointing at the node that was just released.
     const std::string query =
-        "CREATE WINDOW VIEW v ENGINE = Memory WATERMARK = INTERVAL 1 SECOND "
-        "ALLOWED_LATENESS = INTERVAL 2 SECOND AS SELECT count(a) FROM t "
-        "GROUP BY tumble(timestamp, INTERVAL 5 SECOND) AS wid";
+        "CREATE MATERIALIZED VIEW v ENGINE = Memory DEFINER = CURRENT_USER SQL SECURITY DEFINER "
+        "COMMENT 'c' AS SELECT count(a) FROM t";
     ASTPtr ast = parse(query);
     auto & create = ast->as<ASTCreateQuery &>();
-    ASSERT_TRUE(create.watermark_function);
-    ASSERT_TRUE(create.lateness_function);
+    ASSERT_TRUE(create.sql_security);
+    ASSERT_TRUE(create.comment);
 
-    for (IAST ** member : {&create.watermark_function, &create.lateness_function})
+    for (IAST ** member : {&create.sql_security, &create.comment})
     {
         ASTPtr replacement = (*member)->clone();
         ast->updatePointerToChild(*member, replacement);
@@ -660,6 +750,22 @@ TEST(TreeHashCompleteness, JSONRejectsColumnPrimaryKeyMultiTargetDetachAndOrphan
     EXPECT_EQ(hashOfJSONRoundTrip("TRUNCATE TABLE t"), hashOf("TRUNCATE TABLE t"));
     EXPECT_EQ(hashOfJSONRoundTrip("DROP TABLE t1, t2"), hashOf("DROP TABLE t1, t2"));
 
+    /// A table created from a table function has no storage definition of its own, so the parser
+    /// accepts only one of the two clauses. A payload carrying both formats to a definition that
+    /// no longer parses back, which the metadata written for such a table could not be loaded from.
+    {
+        String json = serializeASTToJSON(*parse("CREATE TABLE t (a UInt8) AS numbers(5)"));
+        const String key = R"("as_table_function":)";
+        const auto pos = json.find(key);
+        ASSERT_NE(pos, String::npos);
+        json.insert(pos, R"("storage":{"type":"Storage","engine":{"type":"Function","name":"MergeTree","no_empty_args":true,"kind":"TABLE_ENGINE"}},)");
+        expectJSONRejected(json);
+    }
+
+    /// Either clause on its own stays accepted.
+    EXPECT_EQ(hashOfJSONRoundTrip("CREATE TABLE t (a UInt8) AS numbers(5)"), hashOf("CREATE TABLE t (a UInt8) AS numbers(5)"));
+    EXPECT_EQ(hashOfJSONRoundTrip("CREATE TABLE t (a UInt8) ENGINE = MergeTree"), hashOf("CREATE TABLE t (a UInt8) ENGINE = MergeTree"));
+
     /// The parser produces the watermark fields only together with the column; orphaned fields
     /// would previously be dropped silently, hashing and executing as an unwatermarked stream.
     {
@@ -682,4 +788,138 @@ TEST(TreeHashCompleteness, ExplicitUuidIsSignificant)
 
     EXPECT_NE(hashOf(one), hashOf(two));
     EXPECT_NE(hashOf(one), hashOf(none));
+}
+
+TEST(TreeHashCompleteness, DropDetachedPartLikePreservesPatternSemantics)
+{
+    const String exact = "ALTER TABLE t DROP DETACHED PART 'ignored_%'";
+    const String like = "ALTER TABLE t DROP DETACHED PART LIKE 'ignored_%'";
+    EXPECT_NE(hashOf(exact), hashOf(like));
+
+    const std::vector<String> queries = {
+        exact,
+        like,
+        "ALTER TABLE t DROP DETACHED PART LIKE ''",
+        "ALTER TABLE t DROP DETACHED PART LIKE 'ignored\\\\_%' SETTINGS allow_drop_detached = 1",
+        "ALTER TABLE t DROP DETACHED PART LIKE {pattern:String}",
+        "ALTER TABLE t ON CLUSTER c DROP DETACHED PART LIKE 'ignored_%', DROP DETACHED PART 'all_1_1_0'",
+    };
+    for (const auto & query : queries)
+    {
+        auto ast = parse(query);
+        const auto hash = ast->getTreeHash(/*ignore_aliases=*/ false);
+        auto clone = ast->clone();
+        auto restored = IAST::createFromJSON(serializeASTToJSON(*ast), /*max_depth=*/ 1000, /*max_elements=*/ 100000);
+        EXPECT_EQ(clone->getTreeHash(/*ignore_aliases=*/ false), hash) << query;
+        EXPECT_EQ(clone->formatWithSecretsOneLine(), ast->formatWithSecretsOneLine()) << query;
+        EXPECT_EQ(restored->formatWithSecretsOneLine(), ast->formatWithSecretsOneLine()) << query;
+        EXPECT_EQ(hashOf(ast->formatWithSecretsOneLine()), hash) << query;
+    }
+}
+
+TEST(TreeHashCompleteness, DropDetachedPartLikeRejectsInvalidJSONFlags)
+{
+    for (const auto * query : {"ALTER TABLE t DROP PART 'all_1_1_0'", "ALTER TABLE t DROP DETACHED PARTITION ALL"})
+    {
+        String json = serializeASTToJSON(*parse(query));
+        const String key = "\"part_like\":false";
+        const auto pos = json.find(key);
+        ASSERT_NE(pos, String::npos);
+        json.replace(pos, key.size(), "\"part_like\":true");
+        expectJSONRejected(json);
+    }
+}
+
+TEST(TreeHashCompleteness, PreferAliasToColumnNameIsSignificant)
+{
+    /// `prefer_alias_to_column_name` is a flag of `ASTWithAlias`, not a child.
+    auto plain = make_intrusive<ASTIdentifier>("x");
+    auto prefer_alias = make_intrusive<ASTIdentifier>("x");
+    prefer_alias->setPreferAliasToColumnName(true);
+    EXPECT_NE(plain->getTreeHash(/*ignore_aliases=*/ false), prefer_alias->getTreeHash(/*ignore_aliases=*/ false));
+}
+
+TEST(TreeHashCompleteness, PreferAliasToColumnNameIsIgnoredWithAliases)
+{
+    /// The alias-insensitive hash is used to deduplicate identical expressions and subqueries,
+    /// so the alias state must not make otherwise identical nodes differ.
+    auto plain = make_intrusive<ASTIdentifier>("x");
+    auto prefer_alias = make_intrusive<ASTIdentifier>("x");
+    prefer_alias->setPreferAliasToColumnName(true);
+    EXPECT_EQ(plain->getTreeHash(/*ignore_aliases=*/ true), prefer_alias->getTreeHash(/*ignore_aliases=*/ true));
+}
+
+TEST(TreeHashCompleteness, JSONRejectsConflictingAliases)
+{
+    String json = serializeASTToJSON(*parse("SELECT x AS y"));
+    const String key = R"("alias":"y")";
+    const auto pos = json.find(key);
+    ASSERT_NE(pos, String::npos);
+    json.insert(pos + key.size(), R"(,"parametrised_alias":{"type":"QueryParameter","name":"p","param_type":"Identifier"})");
+
+    expectJSONRejected(json);
+}
+
+TEST(TreeHashCompleteness, JSONRejectsImplicitNullsDirectionDifferentFromDirection)
+{
+    String json = serializeASTToJSON(*parse("SELECT x ORDER BY x ASC"));
+    const String key = R"("nulls_direction":1,)";
+    const auto pos = json.find(key);
+    ASSERT_NE(pos, String::npos);
+    json.replace(pos, key.size(), R"("nulls_direction":-1,)");
+
+    expectJSONRejected(json);
+}
+
+TEST(TreeHashCompleteness, NormalizedUnionJSONRoundTripKeepsHash)
+{
+    /// Normalization flattens nested UNION ALL nodes but deliberately does not rebuild
+    /// `list_of_modes`. JSON must preserve the normalized representation instead of validating
+    /// the stale pre-normalization vector against the flattened list of selects.
+    auto ast = parse("SELECT 1 UNION ALL (SELECT 2 UNION ALL SELECT 3)");
+    NormalizeSelectWithUnionQueryVisitor::Data data{SetOperationMode::ALL};
+    NormalizeSelectWithUnionQueryVisitor{data}.visit(ast);
+
+    const auto * normalized = ast->as<ASTSelectWithUnionQuery>();
+    ASSERT_TRUE(normalized);
+    ASSERT_TRUE(normalized->is_normalized);
+    ASSERT_EQ(normalized->list_of_selects->children.size(), 3);
+    ASSERT_LT(normalized->list_of_modes.size(), normalized->list_of_selects->children.size() - 1);
+
+    auto restored = IAST::createFromJSON(serializeASTToJSON(*ast), /*max_depth=*/ 1000, /*max_elements=*/ 100000);
+    const auto * restored_union = restored->as<ASTSelectWithUnionQuery>();
+    ASSERT_TRUE(restored_union);
+    EXPECT_TRUE(restored_union->is_normalized);
+    EXPECT_TRUE(restored_union->list_of_modes.empty());
+    EXPECT_EQ(restored->getTreeHash(/*ignore_aliases=*/ false), ast->getTreeHash(/*ignore_aliases=*/ false));
+}
+
+TEST(TreeHashCompleteness, NormalizedDistinctUnionJSONRoundTripKeepsModes)
+{
+    auto ast = parse("SELECT 1 UNION DISTINCT SELECT 2");
+    NormalizeSelectWithUnionQueryVisitor::Data data{SetOperationMode::ALL};
+    NormalizeSelectWithUnionQueryVisitor{data}.visit(ast);
+
+    const auto * normalized = ast->as<ASTSelectWithUnionQuery>();
+    ASSERT_TRUE(normalized);
+    ASSERT_TRUE(normalized->is_normalized);
+    ASSERT_TRUE(normalized->hasNonDefaultUnionMode());
+
+    auto restored = IAST::createFromJSON(serializeASTToJSON(*ast), /*max_depth=*/ 1000, /*max_elements=*/ 100000);
+    const auto * restored_union = restored->as<ASTSelectWithUnionQuery>();
+    ASSERT_TRUE(restored_union);
+    EXPECT_TRUE(restored_union->hasNonDefaultUnionMode());
+}
+
+TEST(TreeHashCompleteness, AlterOnLocalGroupIsSignificant)
+{
+    /// `on_local_group` is a plain member of `ASTAlterCommand`.
+    const std::string local = "ALTER TABLE t MODIFY SETTING x = 1 ON LOCAL GROUP";
+    const std::string global = "ALTER TABLE t MODIFY SETTING x = 1";
+
+    EXPECT_NE(hashOf(local), hashOf(global));
+    /// The flag must survive a JSON round trip.
+    EXPECT_NE(hashOfJSONRoundTrip(local), hashOfJSONRoundTrip(global));
+    EXPECT_NE(hashOfJSONRoundTrip("ALTER TABLE t RESET SETTING x ON LOCAL GROUP"),
+              hashOfJSONRoundTrip("ALTER TABLE t RESET SETTING x"));
 }
