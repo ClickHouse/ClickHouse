@@ -57,6 +57,62 @@ inline bool matchesAnchoredLiteral(
     }
 }
 
+enum class OrderedLiteralsMatch : uint8_t
+{
+    No,
+    Yes,
+    /// The literals occur in order, but some bytes between two of them are not valid UTF-8, which RE2 does not match
+    /// with `%` (`.*` matches whole code points). Only RE2 can tell whether the row matches.
+    Unknown,
+};
+
+/// Matches one row with `pattern` (see `LikePatternOrderedLiterals`), given `occurrence`, the leftmost occurrence of
+/// literal number `required` in the row. Taking the leftmost occurrence of each literal after the end of the previous
+/// one finds a placement of the literals if there is any.
+inline OrderedLiteralsMatch matchesOrderedLiterals(
+    const LikePatternOrderedLiterals & pattern,
+    const VectorWithMemoryTracking<CaseSensitiveStringSearcher> & searchers,
+    size_t required,
+    const UInt8 * occurrence,
+    const UInt8 * row_begin,
+    const UInt8 * row_end)
+{
+    const auto & literals = pattern.literals;
+    const UInt8 * pos = row_begin; /// Where the next literal can start.
+    bool gaps_are_utf8 = true;
+    for (size_t k = 0; k < literals.size(); ++k)
+    {
+        const String & literal = literals[k];
+        const UInt8 * found = nullptr;
+        if (k + 1 == literals.size() && pattern.anchored_end)
+        {
+            if (static_cast<size_t>(row_end - pos) < literal.size() || 0 != memcmp(row_end - literal.size(), literal.data(), literal.size()))
+                return OrderedLiteralsMatch::No;
+            found = row_end - literal.size();
+        }
+        else if (k == 0 && pattern.anchored_start)
+        {
+            if (static_cast<size_t>(row_end - pos) < literal.size() || 0 != memcmp(pos, literal.data(), literal.size()))
+                return OrderedLiteralsMatch::No;
+            found = pos;
+        }
+        else if (k == required && occurrence >= pos)
+            found = occurrence;
+        else
+        {
+            found = searchers[k].search(pos, row_end);
+            if (found == row_end)
+                return OrderedLiteralsMatch::No;
+        }
+        /// RE2 matches any bytes before the first literal and after the last one: an unanchored search skips any
+        /// bytes, and a trailing `%` adds nothing to the regular expression.
+        if (k > 0 && gaps_are_utf8 && !UTF8::isValidUTF8(pos, found - pos))
+            gaps_are_utf8 = false;
+        pos = found + literal.size();
+    }
+    return gaps_are_utf8 ? OrderedLiteralsMatch::Yes : OrderedLiteralsMatch::Unknown;
+}
+
 }
 
 // For more readable instantiations of MatchImpl<>
@@ -407,6 +463,49 @@ struct MatchImpl
         regexp.getAnalyzeResult(required_substring, is_trivial, required_substring_is_prefix);
         const RegexpMatchKind match_kind = regexp.getMatchKind();
 
+        /// Special case that the LIKE expression is literals separated by `%`: the rows that contain the longest literal
+        /// are matched by `impl::matchesOrderedLiterals`, and RE2 checks only the rows it cannot decide.
+        LikePatternOrderedLiterals ordered_literals;
+        VectorWithMemoryTracking<CaseSensitiveStringSearcher> ordered_literal_searchers;
+        size_t ordered_literal_required = 0;
+        bool use_ordered_literals = false;
+        if constexpr (is_like && !case_insensitive)
+        {
+            if (likePatternIsOrderedLiterals(needle, ordered_literals))
+            {
+                chassert(!is_trivial && !isAnchoredLiteralMatchKind(match_kind) && regexp.getRE2());
+                const auto & literals = ordered_literals.literals;
+                for (size_t k = 1; k < literals.size(); ++k)
+                    if (literals[k].size() > literals[ordered_literal_required].size())
+                        ordered_literal_required = k;
+                required_substring = literals[ordered_literal_required];
+                required_substring_is_prefix = false;
+                ordered_literal_searchers.reserve(literals.size());
+                for (const auto & literal : literals)
+                    ordered_literal_searchers.emplace_back(literal.data(), literal.size());
+                use_ordered_literals = true;
+            }
+        }
+
+        /// If RE2 has to decide most rows anyway, as for data that is mostly not valid UTF-8, searching for the literals
+        /// first only costs time, so RE2 alone checks the rest of the rows.
+        size_t ordered_literals_checked_rows = 0;
+        size_t ordered_literals_unknown_rows = 0;
+        auto match_ordered_literals = [&](const UInt8 * row_begin, const UInt8 * row_end, const UInt8 * occurrence)
+        {
+            if (!use_ordered_literals)
+                return impl::OrderedLiteralsMatch::Unknown;
+            ++ordered_literals_checked_rows;
+            const auto result = impl::matchesOrderedLiterals(
+                ordered_literals, ordered_literal_searchers, ordered_literal_required, occurrence, row_begin, row_end);
+            if (result == impl::OrderedLiteralsMatch::Unknown)
+            {
+                ++ordered_literals_unknown_rows;
+                use_ordered_literals = ordered_literals_checked_rows < 256 || ordered_literals_unknown_rows * 2 <= ordered_literals_checked_rows;
+            }
+            return result;
+        };
+
         if (only_rows_with_substring)
         {
             memset(res.data(), negate, input_rows_count * sizeof(res[0]));
@@ -475,6 +574,11 @@ struct MatchImpl
                         const UInt8 * const row_begin = begin + haystack_offsets[static_cast<ssize_t>(i) - 1];
 
                         res[i] = negate ^ impl::matchesAnchoredLiteral(match_kind, required_substring, row_begin, row_end, pos);
+                    }
+                    else if (const auto ordered_match = match_ordered_literals(begin + haystack_offsets[static_cast<ssize_t>(i) - 1], row_end, pos);
+                             ordered_match != impl::OrderedLiteralsMatch::Unknown)
+                    {
+                        res[i] = negate ^ (ordered_match == impl::OrderedLiteralsMatch::Yes);
                     }
                     else
                     {

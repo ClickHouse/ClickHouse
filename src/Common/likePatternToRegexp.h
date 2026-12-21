@@ -1,6 +1,7 @@
 #pragma once
 
 #include <base/types.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <string_view>
 
 /// SIMILAR TO's metacharacters consist of LIKE's and a subset of re2's:
@@ -37,6 +38,19 @@ String similarToPatternToRegexp(std::string_view pattern);
 /// semantics of the excluded metacharacters differ between the two grammars.
 template <bool is_similar_to = false>
 bool likePatternIsSubstring(std::string_view pattern, String & res);
+
+/// A LIKE pattern made of two or more literals separated by `%`, without `_`, e.g. `%foo%bar%` or `foo%bar`.
+/// It matches a haystack iff the literals occur in it in order without overlapping, the first one at the start
+/// unless the pattern starts with `%`, and the last one at the end unless the pattern ends with `%`.
+struct LikePatternOrderedLiterals
+{
+    VectorWithMemoryTracking<String> literals;
+    bool anchored_start = false;
+    bool anchored_end = false;
+};
+
+/// Returns false if the LIKE pattern does not have that form. Escape sequences are read as in `likePatternToRegexp`.
+bool likePatternIsOrderedLiterals(std::string_view pattern, LikePatternOrderedLiterals & res);
 
 /// Rewrites a LIKE pattern with custom escape character into a LIKE pattern with standard escape character (backslash).
 /// Example: with escape_char='#': "50#%off" -> "50\%off"

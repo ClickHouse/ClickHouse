@@ -374,6 +374,44 @@ bool likePatternIsSubstring(std::string_view pattern, String & res)
 template bool likePatternIsSubstring<false>(std::string_view pattern, String & res);
 template bool likePatternIsSubstring<true>(std::string_view pattern, String & res);
 
+bool likePatternIsOrderedLiterals(std::string_view pattern, LikePatternOrderedLiterals & res)
+{
+    res.literals.clear();
+    res.anchored_start = !pattern.starts_with('%');
+    res.anchored_end = true;
+
+    String literal;
+    for (size_t pos = 0; pos < pattern.size(); ++pos)
+    {
+        const char c = pattern[pos];
+        res.anchored_end = c != '%';
+        if (c == '%')
+        {
+            if (!literal.empty())
+                res.literals.push_back(std::move(literal));
+            literal.clear();
+        }
+        else if (c == '_')
+            return false;
+        else if (c == '\\')
+        {
+            /// A trailing backslash is an error, which `likePatternToRegexp` reports.
+            if (++pos == pattern.size())
+                return false;
+            /// Any escape sequence other than `\%`, `\_` and `\\` is a literal backslash and character.
+            if (pattern[pos] != '%' && pattern[pos] != '_' && pattern[pos] != '\\')
+                literal += '\\';
+            literal += pattern[pos];
+        }
+        else
+            literal += c;
+    }
+    if (!literal.empty())
+        res.literals.push_back(std::move(literal));
+
+    return res.literals.size() >= 2;
+}
+
 String likePatternWithCustomEscapeToLikePattern(std::string_view pattern, char escape_char)
 {
     String res;
