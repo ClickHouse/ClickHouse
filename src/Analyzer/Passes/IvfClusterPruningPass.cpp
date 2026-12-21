@@ -206,8 +206,9 @@ public:
 
         QueryTreeNodePtr query_vector = dist_arguments[1]->clone();
         replaceConstantsByValues(query_vector, context);
+        /// A reference vector which is not an array (e.g. NULL) is left to the distance function.
         const auto * query_vector_constant = query_vector->as<ConstantNode>();
-        if (!query_vector_constant)
+        if (!query_vector_constant || !typeid_cast<const DataTypeArray *>(query_vector_constant->getResultType().get()))
             return;
 
         /// Filters of the query (in WHERE or PREWHERE, from row policies or additional_table_filters, also on the cluster id

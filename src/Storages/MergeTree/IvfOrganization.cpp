@@ -87,6 +87,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int NOT_IMPLEMENTED;
+    extern const int TABLE_ALREADY_EXISTS;
     extern const int UNKNOWN_TABLE;
 }
 
@@ -657,6 +658,8 @@ void dropInnerObject(const StorageID & inner_id, ContextPtr context, bool sync)
     /// materialized view.
     auto drop_context = Context::createCopy(context->getGlobalContext());
     drop_context->setSettings(context->getSettingsRef());
+    /// A synchronous drop waits until the table is no longer used: the query must stay cancellable meanwhile.
+    drop_context->setProcessListElement(context->getProcessListElementSafe());
     drop_context->setSetting("database_atomic_wait_for_drop_and_detach_synchronously", false);
     /// The size guard was enforced on the table, which is already dropped: the centroids table is part of it.
     drop_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
@@ -790,12 +793,32 @@ void createIvfInnerObjects(const StorageID & table_id, const StorageInMemoryMeta
     context->checkAccess(AccessType::SELECT, samples_table.database, samples_table.table, arguments.vector_column);
 
     /// One partition per level. Centroids are wide, hence the small granularity.
-    executeInternalQuery(fmt::format(
-        "CREATE TABLE {} "
-        "(level UInt8, cid UInt64, cid_end UInt64, parent UInt64, vec Array(Float32), active Bool, "
-        "generation UInt32, generation_size UInt32, split_from UInt64, created_at DateTime DEFAULT now()) "
-        "ENGINE = MergeTree PARTITION BY level ORDER BY (level, cid) SETTINGS index_granularity = 256",
-        centroids_table_id.getFullTableName()), internal_context);
+    try
+    {
+        executeInternalQuery(fmt::format(
+            "CREATE TABLE {} "
+            "(level UInt8, cid UInt64, cid_end UInt64, parent UInt64, vec Array(Float32), active Bool, "
+            "generation UInt32, generation_size UInt32, split_from UInt64, created_at DateTime DEFAULT now()) "
+            "ENGINE = MergeTree PARTITION BY level ORDER BY (level, cid) SETTINGS index_granularity = 256",
+            centroids_table_id.getFullTableName()), internal_context);
+    }
+    catch (...)
+    {
+        /// The query can fail after it added the table to the database. A table which already existed is not this one's (e.g. of
+        /// a table with the same UUID) and is kept.
+        if (getCurrentExceptionCode() != ErrorCodes::TABLE_ALREADY_EXISTS)
+        {
+            try
+            {
+                dropIvfInnerObjects(table_id, context, /*sync=*/ false);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(getLogger("IvfCreate"), "Failed to drop the centroids table after a failed CREATE");
+            }
+        }
+        throw;
+    }
 }
 
 void dropIvfInnerObjects(const StorageID & table_id, ContextPtr context, bool sync)

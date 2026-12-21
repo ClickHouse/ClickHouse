@@ -905,6 +905,16 @@ bool isVectorType(const DataTypePtr & type)
     return isFloat(nested) || isInt8(nested) || isUInt8(nested);
 }
 
+/// The types of a reference vector of a search, as the distance functions accept them: arrays of any integer or float type.
+bool isReferenceVectorType(const DataTypePtr & type)
+{
+    const auto * array = typeid_cast<const DataTypeArray *>(type.get());
+    if (!array)
+        return false;
+    const auto & nested = array->getNestedType();
+    return isFloat(nested) || isNativeInteger(nested);
+}
+
 /// `__ivfAssign(vec, table_uuid)`: the cluster of each vector in the `ClusteredVectorMergeTree` table with this UUID, i.e. its
 /// nearest centroid, as `assignCentroid` (including the two-level search) with cluster ids of the whole `UInt64` range.
 class FunctionIvfAssign : public IFunction
@@ -988,9 +998,9 @@ public:
 
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        if (!isVectorType(arguments[0].type))
+        if (!isReferenceVectorType(arguments[0].type))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "First argument of {} must be an array of Float32, Float64, BFloat16, Int8 or UInt8", name);
+                "First argument of {} must be an array of integers or floats", name);
         if (!isString(arguments[1].type))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "Second argument of {} must be a constant String (the UUID of a ClusteredVectorMergeTree table)", name);

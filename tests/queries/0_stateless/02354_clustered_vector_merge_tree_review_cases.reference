@@ -12,5 +12,11 @@ ACCESS_DENIED
 1
 -- DROP TABLE drops the centroids table regardless of max_table_size_to_drop, which applies to the table
 0
+-- A reference vector of integers is probed, a NULL one is left to the distance function
+2
+1
+-- CLEAR COLUMN of the Nested group of the vector column is refused
+NOT_IMPLEMENTED
+[0,0]
 -- DROP TABLE SYNC drops the centroids table synchronously
 0

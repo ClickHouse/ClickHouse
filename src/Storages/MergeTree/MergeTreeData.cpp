@@ -6989,11 +6989,19 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
         /// The cluster id column is computed from the vector column when a row is inserted: clearing the vectors would keep their
         /// cluster ids (dropping the vector column is refused by the check of the organization).
-        if (command.clear && old_metadata.hasIvfOrganization()
-            && command.column_name == parseIvfOrganization(old_metadata.ivf_organization).vector_column)
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "CLEAR COLUMN of the vector column {} is not supported for ClusteredVectorMergeTree tables",
-                backQuoteIfNeed(command.column_name));
+        /// With shared nested offsets, the name of a Nested group clears every column of the group, the vector column among them.
+        if (command.clear && old_metadata.hasIvfOrganization())
+        {
+            const String vector_column = parseIvfOrganization(old_metadata.ivf_organization).vector_column;
+            bool clears_vector_column = command.column_name == vector_column;
+            if (!clears_vector_column && share_nested_offsets && old_columns.hasNested(command.column_name))
+                for (const auto & nested_column : old_columns.getNested(command.column_name))
+                    clears_vector_column = clears_vector_column || nested_column.name == vector_column;
+            if (clears_vector_column)
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "CLEAR COLUMN of the vector column {} is not supported for ClusteredVectorMergeTree tables",
+                    backQuoteIfNeed(vector_column));
+        }
 
         /// A special column of the engine is named by its role, which explains the refusal better than
         /// "a part of key expression". It has to be checked here as well, because such a column may also
