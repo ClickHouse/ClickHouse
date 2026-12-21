@@ -397,11 +397,14 @@ DataTypePtr tryInferDataTypeByEscapingRule(const String & field, const FormatSet
             if (!format_settings.tsv.use_best_effort_in_schema_inference)
                 return make_intrusive<DataTypeString>();
 
-            if (field.empty())
+            if (field.empty() && format_settings.tsv.empty_as_default)
                 return nullptr;
 
             if (field == format_settings.tsv.null_representation)
                 return makeNullable(make_intrusive<DataTypeNothing>());
+
+            if (field.empty())
+                return make_intrusive<DataTypeString>();
 
             if (field == format_settings.bool_false_representation || field == format_settings.bool_true_representation)
                 return DataTypeFactory::instance().get("Bool");
@@ -519,11 +522,12 @@ String getAdditionalFormatInfoByEscapingRule(const FormatSettings & settings, Fo
         case FormatSettings::EscapingRule::Raw:
             result += fmt::format(
                 ", use_best_effort_in_schema_inference={}, bool_true_representation={}, bool_false_representation={}, null_representation={},"
-                " input_format_try_infer_exponent_floats={}",
+                " empty_as_default={}, input_format_try_infer_exponent_floats={}",
                 settings.tsv.use_best_effort_in_schema_inference,
                 settings.bool_true_representation,
                 settings.bool_false_representation,
                 settings.tsv.null_representation,
+                settings.tsv.empty_as_default,
                 settings.try_infer_exponent_floats);
             break;
         case FormatSettings::EscapingRule::CSV:
