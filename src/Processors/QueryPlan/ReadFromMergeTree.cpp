@@ -3900,6 +3900,24 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
 
     UsefulSkipIndexes skip_indexes;
 
+    /// Unset when there is no filter or it has `indexHint`, whose arguments live in a DAG of their own.
+    std::optional<NameSet> filter_leaf_names;
+    if (filter.dag->dag)
+    {
+        filter_leaf_names.emplace();
+        for (const auto & node : filter.dag->dag->getNodes())
+        {
+            if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base->getName() == "indexHint")
+            {
+                filter_leaf_names.reset();
+                break;
+            }
+            if (node.type == ActionsDAG::ActionType::INPUT || node.type == ActionsDAG::ActionType::COLUMN
+                || node.type == ActionsDAG::ActionType::PLACEHOLDER)
+                filter_leaf_names->insert(node.result_name);
+        }
+    }
+
     for (const auto & index : all_indexes)
     {
         if (ignored_index_names.contains(index.name))
@@ -3933,11 +3951,14 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
             };
         }
 
-        auto condition_template = std::make_shared<ConditionTemplate<MergeTreeIndexConditionPtr>>(filter.dag, std::move(factory), metadata_snapshot, query_context, filter.skip_constant_folding);
+        if (!filter_leaf_names || index_helper->mayBeUsefulForFilter(*filter_leaf_names))
+        {
+            auto condition_template = std::make_shared<ConditionTemplate<MergeTreeIndexConditionPtr>>(filter.dag, std::move(factory), metadata_snapshot, query_context, filter.skip_constant_folding);
 
-        const auto & unsubstituted = condition_template->generateUnsubstituted();
-        if (unsubstituted && !unsubstituted->alwaysUnknownOrTrue())
-            skip_indexes.useful_indices.emplace_back(index_helper, std::move(condition_template));
+            const auto & unsubstituted = condition_template->generateUnsubstituted();
+            if (unsubstituted && !unsubstituted->alwaysUnknownOrTrue())
+                skip_indexes.useful_indices.emplace_back(index_helper, std::move(condition_template));
+        }
 
         if (settings[Setting::use_skip_indexes_for_top_k] && top_k_filter_info
             && canSkipIndexBeUsedForTopKFiltering(index_helper->index, *top_k_filter_info))
@@ -4434,11 +4455,11 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
     /// statistics could save, so parts are pruned by statistics only if the primary key leaves enough marks.
     res_parts = MergeTreeDataSelectExecutor::filterPartsByStatistics(
         res_parts, metadata_snapshot, query_info_, mutations_snapshot, indexes->key_condition,
-        settings[Setting::min_marks_per_part_to_load_statistics], context_, log, result.index_stats);
+        settings[Setting::min_marks_per_part_to_load_statistics], context_, log, result.index_stats,
+        /*deferred_parts=*/nullptr, /*deferred_statistics_columns=*/nullptr, indexes->primary_key_probe_cache.get());
 
     result.sampling = MergeTreeDataSelectExecutor::getSampling(
         query_info_,
-        metadata_snapshot->getColumns().getAllPhysical(),
         res_parts,
         indexes->key_condition,
         data,
@@ -5746,6 +5767,11 @@ static bool isFilledFromDefaultInSomePart(
         return column_in_table && isNullableOrLowCardinalityNullable(column_in_part->type)
             && !isNullableOrLowCardinalityNullable(column_in_table->type);
     });
+}
+
+bool ReadFromMergeTree::fillsColumnFromDefaultInSomePart(const String & column_name) const
+{
+    return isFilledFromDefaultInSomePart(column_name, getParts(), storage_snapshot->metadata, mutations_snapshot, context);
 }
 
 /// The columns the assignments and the predicate of an `UPDATE` or a `DELETE` read.
@@ -7862,7 +7888,7 @@ ReadFromMergeTree::PartsForPrewhere ReadFromMergeTree::getPartsForPrewhere(const
     res.parts = MergeTreeDataSelectExecutor::filterPartsByStatistics(
         res.parts, getStorageMetadata(), query_info, mutations_snapshot, indexes->key_condition,
         min_marks_per_part_to_load_statistics, getContext(), log, unused_stats, &parts_with_deferred_statistics,
-        &deferred_statistics_columns);
+        &deferred_statistics_columns, indexes->primary_key_probe_cache.get());
 
     if (!selectivity_estimator_columns || !settings[Setting::use_statistics] || !getStorageMetadata()->hasStatistics())
     {
@@ -7873,7 +7899,8 @@ ReadFromMergeTree::PartsForPrewhere ReadFromMergeTree::getPartsForPrewhere(const
     /// The range analysis has not run yet. Bound the number of marks to read by the primary key, to not
     /// load statistics for a read that is cheaper than loading them.
     res.use_statistics = !MergeTreeDataSelectExecutor::hasFewerMarksToReadThan(
-        res.parts, getStorageMetadata(), indexes->key_condition, min_marks_to_load_statistics(res.parts), settings, log);
+        res.parts, getStorageMetadata(), indexes->key_condition, min_marks_to_load_statistics(res.parts), settings, log,
+        indexes->primary_key_probe_cache.get());
 
     /// The statistics are loaded for ordering the conditions anyway, so prune the parts whose statistics
     /// were not loaded above as well, if ordering loads every statistic their pruning needs. The others were checked above.

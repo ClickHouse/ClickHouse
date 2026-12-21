@@ -59,7 +59,7 @@ static EquivalenceClasses<String> keepEquivalencesBetween(const EquivalenceClass
 {
     EquivalenceClasses<String> result;
     UnorderedSetWithMemoryTracking<const void *> visited_classes;
-    for (const auto & [member, class_ptr] : equivalences.getMemberToClassMap())
+    for (const auto & [member, class_ptr] : equivalences.getMembersInOrder())
     {
         if (!class_ptr || !visited_classes.insert(class_ptr.get()).second)
             continue;
@@ -610,7 +610,7 @@ static EquivalenceClasses<String> remapEquivalences(
     auto input_to_outputs = identityOutputNames(actions);
     EquivalenceClasses<String> result;
     UnorderedSetWithMemoryTracking<const void *> visited_classes;
-    for (const auto & [member, class_ptr] : equivalences.getMemberToClassMap())
+    for (const auto & [member, class_ptr] : equivalences.getMembersInOrder())
     {
         if (!class_ptr || !visited_classes.insert(class_ptr.get()).second)
             continue;
