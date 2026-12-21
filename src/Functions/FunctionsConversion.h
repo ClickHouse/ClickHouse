@@ -1117,10 +1117,14 @@ struct ToTime64Transform
 template <typename DataType>
 struct FormatImpl
 {
+    /// Inlined into the per-value loops of every conversion, whichever translation unit instantiates them.
     template <typename ReturnType = void>
-    static ReturnType execute(const typename DataType::FieldType x, WriteBuffer & wb, const DataType *, const DateLUTImpl *)
+    ALWAYS_INLINE static ReturnType execute(const typename DataType::FieldType x, WriteBuffer & wb, const DataType *, const DateLUTImpl *)
     {
-        writeText(x, wb);
+        if constexpr (is_floating_point<typename DataType::FieldType>)
+            writeFloatText(x, wb);
+        else
+            writeText(x, wb);
         return ReturnType(true);
     }
 };
