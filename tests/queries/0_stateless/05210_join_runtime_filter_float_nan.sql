@@ -12,6 +12,8 @@ SET query_plan_optimize_join_order_limit = 1;
 SET allow_dynamic_type_in_join_keys = 1;
 -- Pin (randomized in CI): a 1 KiB Bloom filter saturates and is disabled, so the control check sees no rows rejected.
 SET join_runtime_bloom_filter_bytes = 524288;
+-- Pin (randomized in CI): without an exact set, a randomized join order can leave the control filter rejecting no rows.
+SET join_runtime_filter_exact_values_limit = 10000;
 
 -- 1. The reported symptom: a correlated scalar subquery over an all-NaN column is decorrelated into a
 -- join, and the runtime filter emptied its probe side, so every scalar came back NULL.
