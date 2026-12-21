@@ -50,6 +50,9 @@ std::optional<JoinSemantics> getJoinSemanticsFromStep(IQueryPlanStep * step)
     }
     if (auto * logical = typeid_cast<JoinStepLogical *>(step))
     {
+        /// a stateful join key would see other rows above a moved sort
+        if (isSensitiveToEvaluationCount(logical->getActionsDAG()))
+            return {};
         const auto & op = logical->getJoinOperator();
         return JoinSemantics{op.kind, op.strictness};
     }
@@ -261,6 +264,10 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     /// could discard rows that survive the join while keeping rows that get filtered out,
     /// changing the final top-n result.
     if (join_strictness == JoinStrictness::Semi || join_strictness == JoinStrictness::Anti)
+        return 0;
+
+    /// the old any join keeps one right row per key, so it drops right rows
+    if (join_strictness == JoinStrictness::RightAny && preserved_idx == 1)
         return 0;
 
     const auto & preserved_input_header = join_node->step->getInputHeaders().at(preserved_idx);
