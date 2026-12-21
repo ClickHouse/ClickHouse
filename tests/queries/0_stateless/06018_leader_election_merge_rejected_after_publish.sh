@@ -43,11 +43,13 @@ function acquisitions()
     $CLICKHOUSE_CLIENT -q "SELECT value FROM system.events WHERE event = 'MergeTreeLeaderElectionAcquired'"
 }
 
+# The names of the parts are not shown: every acquisition of the lease continues the block numbers above
+# the reservation of the previous lease, which depends on how many times that lease was renewed.
 function show_table()
 {
     $CLICKHOUSE_CLIENT -m -q "
         SELECT count(), sum(x) FROM elected;
-        SELECT name, rows FROM system.parts WHERE database = currentDatabase() AND table = 'elected' AND active ORDER BY name;"
+        SELECT level, rows FROM system.parts WHERE database = currentDatabase() AND table = 'elected' AND active ORDER BY min_block_number;"
 }
 
 insert_when_writable "(1), (2), (3)"

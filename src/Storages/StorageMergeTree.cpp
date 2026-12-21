@@ -666,6 +666,8 @@ void StorageMergeTree::startup()
             /// Created in the constructor, so that no write is admitted before this point.
             chassert(leader_election_ptr);
 
+            leader_election_ptr->setBlockNumberCounter([this] { return increment.value.load(); });
+
             leader_election_ptr->setOnLeadershipChangeCallback([this](bool became_leader)
             {
                 if (became_leader)
@@ -681,15 +683,17 @@ void StorageMergeTree::startup()
                         refresh_parts_task->deactivate();
 
                     /// Before accepting any writes, refresh the local view of parts and
-                    /// advance the block-number counter past anything the previous leader
-                    /// committed on shared storage. The constructor has already validated that
+                    /// advance the block-number counter past anything the previous leaders
+                    /// assigned. The constructor has already validated that
                     /// every disk uses `PlainRewritable` metadata, so a forced full reload of
                     /// the disk metadata makes the previous leader's committed parts visible
                     /// via `disk->iterateDirectory`. After `loadNewlyAppearedParts` returns,
-                    /// the in-memory part set reflects every part the previous leader committed
-                    /// and `getMaxBlockNumber` reflects the highest block number among them —
-                    /// so advancing `increment` past that max is sufficient to avoid block-number
-                    /// reuse.
+                    /// the in-memory part set reflects every part the previous leader committed.
+                    /// The highest block number among them is not enough for the counter: the
+                    /// parts with the highest numbers may have been removed already, and their
+                    /// names must not be assigned again. So the counter is also advanced to the
+                    /// block numbers that the previous leaders reserved in the lease, see
+                    /// `MergeTreeLeaderElection::setBlockNumberCounter`.
                     ///
                     /// The strict scan forces that reload itself (bypassing the rate limit of the
                     /// periodic follower path, `refreshDataParts`), after it has checked that no
@@ -725,6 +729,8 @@ void StorageMergeTree::startup()
 
                         Int64 max_block_number = getMaxBlockNumber();
                         UInt64 next_block = std::max<UInt64>(increment.value.load(), static_cast<UInt64>(std::max<Int64>(0, max_block_number)));
+                        /// The block numbers that the previous leaders reserved in the lease.
+                        next_block = std::max(next_block, leader_election_ptr->getBlockNumberFloor());
                         increment.set(next_block);
                         LOG_INFO(log, "Synced from shared storage: loaded {} new parts, renamed {} temporary directories of earlier leaders, "
                             "max block {}, advanced counter to {}",
@@ -6484,6 +6490,11 @@ std::unique_ptr<PlainCommittingBlockHolder> StorageMergeTree::allocateBlockNumbe
     std::lock_guard lock(committing_blocks_mutex);
 
     CommittingBlock block(op, increment.get());
+
+    /// See `MergeTreeLeaderElection::setBlockNumberCounter`.
+    if (leader_election_ptr)
+        leader_election_ptr->reserveBlockNumber(static_cast<UInt64>(block.number));
+
     auto block_holder = std::make_unique<PlainCommittingBlockHolder>(std::move(block), *this);
     committing_blocks.insert(block_holder->block);
 
