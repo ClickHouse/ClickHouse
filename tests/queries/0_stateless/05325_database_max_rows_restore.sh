@@ -46,3 +46,4 @@ $CH -q "RESTORE TABLE ${CLICKHOUSE_DATABASE}.src AS ${DB}.restored FROM ${BACKUP
 $CH -q "SELECT rows FROM system.databases WHERE name = '${DB}'"
 
 $CH -q "DROP DATABASE ${DB} SYNC"
+$CH -q "DROP TABLE ${CLICKHOUSE_DATABASE}.src"

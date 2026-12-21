@@ -49,3 +49,4 @@ SELECT 'ReplicatedMergeTree replaced', count() FROM {CLICKHOUSE_DATABASE_1:Ident
 SELECT rows FROM system.databases WHERE name = {CLICKHOUSE_DATABASE_1:String};
 
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+DROP TABLE src40, src50, rsrc40, rsrc50;
