@@ -16,6 +16,7 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Storages/IStorage.h>
 #include <Storages/MergeTree/extractZooKeeperPathFromReplicatedTableDef.h>
+#include <Storages/StorageMaterializedView.h>
 #include <base/chrono_io.h>
 #include <base/insertAtEnd.h>
 #include <base/scope_guard.h>
@@ -27,6 +28,7 @@
 #include <Common/quoteString.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
+#include <Common/typeid_cast.h>
 
 #include <algorithm>
 
@@ -1074,19 +1076,58 @@ bool BackupEntriesCollector::DatabaseInfo::isTableSelectedByAnyElement(const Str
     return false;
 }
 
-TableLockHolder BackupEntriesCollector::getLockForUnchangedTable(const IStorage & storage) const
+TableLockHolder BackupEntriesCollector::getLockForUnchangedTable(IStorage & storage, const String & data_path_in_backup) const
 {
     const auto name = storage.getStorageID().getQualifiedName();
     auto table = table_infos.find(name);
-    if (table == table_infos.end() || table->second.storage.get() != &storage)
+    const bool is_inner = table == table_infos.end() && BackupUtils::isInnerTable(name);
+    if (is_inner)
+    {
+        /// A view delegates to its inner table using the view's archive path, including any AS rename.
+        /// Only the view has a collected definition and a share lock.
+        table = std::ranges::find_if(table_infos, [&](const auto & item)
+        {
+            return item.second.should_backup_data && item.second.data_path_in_backup == data_path_in_backup;
+        });
+    }
+
+    if (table == table_infos.end() || !table->second.storage || (!is_inner && table->second.storage.get() != &storage))
         throw Exception(ErrorCodes::INCONSISTENT_METADATA_FOR_BACKUP, "Cannot verify the original definition of {} for backup", name.getFullName());
 
-    auto current = table->second.database->getCreateTableQuery(name.table, context);
-    storage.applyMetadataChangesToCreateQueryForBackup(current);
-    if (current->formatWithSecretsOneLine() != table->second.create_table_query->formatWithSecretsOneLine())
-        throw Exception(ErrorCodes::INCONSISTENT_METADATA_FOR_BACKUP, "Definition of {} changed during backup", name.getFullName());
+    const auto & [owner_name, info] = *table;
+    auto lock = is_inner ? storage.lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout])
+                         : info.table_lock;
 
-    return table->second.table_lock;
+    /// Do not wait for ALTER under a share lock or hold an ALTER lock during the merge.
+    auto owner_alter_lock = info.storage->tryLockForAlter(Poco::Timespan(0));
+    if (!owner_alter_lock || info.storage->getStorageID().getQualifiedName() != owner_name)
+        throw Exception(ErrorCodes::INCONSISTENT_METADATA_FOR_BACKUP, "Concurrent DDL on {} during backup", owner_name.getFullName());
+
+    auto current = info.database->getCreateTableQuery(owner_name.table, context);
+    info.storage->applyMetadataChangesToCreateQueryForBackup(current);
+    if (current->formatWithSecretsOneLine() != info.create_table_query->formatWithSecretsOneLine())
+        throw Exception(ErrorCodes::INCONSISTENT_METADATA_FOR_BACKUP, "Definition of {} changed during backup", owner_name.getFullName());
+
+    if (is_inner)
+    {
+        auto inner_alter_lock = storage.tryLockForAlter(Poco::Timespan(0));
+        const auto * view = typeid_cast<const StorageMaterializedView *>(info.storage.get());
+        if (!inner_alter_lock || !view || !view->hasInnerTable() || (view->isRefreshable() && !view->isAppendRefreshStrategy())
+            || owner_name.database != name.database || storage.getStorageID().getQualifiedName() != name || view->tryGetTargetTable().get() != &storage)
+            throw Exception(ErrorCodes::INCONSISTENT_METADATA_FOR_BACKUP, "Cannot verify the inner table of {} for backup", owner_name.getFullName());
+
+        /// RESTORE recreates the inner table from the view. A direct ALTER of the inner table
+        /// can change its definition without changing the view's CREATE query.
+        const auto & create = info.create_table_query->as<const ASTCreateQuery &>();
+        const auto * engine = create.getTargetInnerEngine(ViewTarget::To);
+        auto inner_query = info.database->getCreateTableQuery(name.table, context);
+        const auto & inner = inner_query->as<const ASTCreateQuery &>();
+        if (!engine || !inner.storage || !create.columns_list || !inner.columns_list
+            || engine->formatWithSecretsOneLine() != inner.storage->formatWithSecretsOneLine()
+            || create.columns_list->formatWithSecretsOneLine() != inner.columns_list->formatWithSecretsOneLine())
+            throw Exception(ErrorCodes::INCONSISTENT_METADATA_FOR_BACKUP, "Definition of {} differs from its materialized view", name.getFullName());
+    }
+    return lock;
 }
 
 bool BackupEntriesCollector::isTableDataExplicitlySelectedForBackup(const QualifiedTableName & table_name) const

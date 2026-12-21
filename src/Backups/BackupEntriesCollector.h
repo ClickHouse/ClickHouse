@@ -63,7 +63,7 @@ public:
     [[nodiscard]] bool isTableDataExplicitlySelectedForBackup(const QualifiedTableName & table_name) const;
 
     /// Recheck the definition used for the archive before a storage rewrites data using its schema.
-    [[nodiscard]] TableLockHolder getLockForUnchangedTable(const IStorage & storage) const;
+    [[nodiscard]] TableLockHolder getLockForUnchangedTable(IStorage & storage, const String & data_path_in_backup) const;
 
     /// Adds a backup entry which will be later returned by run().
     /// These function can be called by implementations of IStorage::backupData() in inherited storage classes.

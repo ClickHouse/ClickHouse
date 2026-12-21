@@ -11957,12 +11957,8 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                     "Backup of pending patches requires a local non-replicated MergeTree without TTL, projections or a transaction");
 
-            /// Avoid waiting for DDL under the collector's share lock. Check the original definition
-            /// while stable, release the DDL lock before doing I/O, then check the metadata pointer below.
-            auto alter_lock = tryLockForAlter(Poco::Timespan(0));
-            if (!alter_lock)
-                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Concurrent ALTER during backup of pending patch parts");
-            rewrite_lock = collector.getLockForUnchangedTable(*this);
+            /// Recheck the archived schema before I/O, then check the pinned metadata again below.
+            rewrite_lock = collector.getLockForUnchangedTable(*this, data_path_in_backup);
         }
 
         /// A sequential merge may never read the original primary index. Check the original
