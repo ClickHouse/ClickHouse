@@ -1,0 +1,16 @@
+stale file is overwritten: rows and ids in the destination
+3	3	1
+rows left in the source
+0
+the export failed at least once
+1
+the part is kept
+4
+1
+after the retry: rows in the destination
+4	6
+rows left in the source
+0
+mixed part: rows left in the source and parts
+4
+1

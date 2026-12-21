@@ -560,6 +560,9 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColu
         for (const auto & move_ttl : global_ctx->metadata_snapshot->getMoveTTLs())
             add_ttl_expression_columns(move_ttl);
 
+        for (const auto & export_ttl : global_ctx->metadata_snapshot->getExportTTLs())
+            add_ttl_expression_columns(export_ttl);
+
         for (const auto & recompression_ttl : global_ctx->metadata_snapshot->getRecompressionTTLs())
             add_ttl_expression_columns(recompression_ttl);
     }

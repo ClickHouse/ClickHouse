@@ -1,4 +1,5 @@
 #include <Common/timespanFromSeconds.h>
+#include <Storages/MergeTree/MergeTreePartsExporter.h>
 #include <base/pathToString.h>
 #include <DataTypes/DataTypeString.h>
 #include <Disks/DiskFromAST.h>
@@ -338,6 +339,7 @@ namespace Setting
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool allow_dimensions_outside_sorting_key;
+    extern const MergeTreeSettingsBool allow_experimental_ttl_export;
     extern const MergeTreeSettingsBool allow_nullable_key;
     extern const MergeTreeSettingsBool allow_remote_fs_zero_copy_replication;
     extern const MergeTreeSettingsBool allow_suspicious_indices;
@@ -2476,6 +2478,23 @@ void MergeTreeData::checkTTLExpressions(const StorageInMemoryMetadata & new_meta
             }
         }
     }
+}
+
+void MergeTreeData::checkExportTTLDestinations(const StorageInMemoryMetadata & new_metadata) const
+{
+    if (!new_metadata.hasAnyExportTTL())
+        return;
+
+    if (supportsReplication())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "TTL ... EXPORT TO TABLE is not supported for replicated tables");
+
+    if (!(*getSettings())[MergeTreeSetting::allow_experimental_ttl_export])
+        throw Exception(
+            ErrorCodes::SUPPORT_IS_DISABLED,
+            "TTL ... EXPORT TO TABLE is experimental, enable it with the MergeTree setting `allow_experimental_ttl_export`");
+
+    for (const auto & export_ttl : new_metadata.getExportTTLs())
+        checkExportDestination(getContext(), export_ttl.destination_name, getStorageID().database_name, new_metadata);
 }
 
 void MergeTreeData::checkColumnTTLsForKeyColumns(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata)
@@ -8098,6 +8117,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 all_ttls.push_back(ttl);
             for (const auto & ttl : old_metadata.getMoveTTLs())
                 all_ttls.push_back(ttl);
+            for (const auto & ttl : old_metadata.getExportTTLs())
+                all_ttls.push_back(ttl);
             for (const auto & ttl : old_metadata.getRecompressionTTLs())
                 all_ttls.push_back(ttl);
             if (old_metadata.hasRowsTTL())
@@ -8319,6 +8340,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 checkVectorSimilarityIndexIsAllowed(merging_params, *alter_effective_settings);
     }
     checkTTLExpressions(new_metadata, old_metadata);
+    if (!is_secondary_replay)
+        checkExportTTLDestinations(new_metadata);
     if (!is_secondary_replay)
         checkColumnTTLsForKeyColumns(new_metadata, old_metadata);
     if (!is_secondary_replay && !settings[Setting::allow_suspicious_indexes])
@@ -16028,6 +16051,11 @@ bool MergeTreeData::scheduleDataMovingJob(BackgroundJobsAssignee & assignee)
 
 bool MergeTreeData::areBackgroundMovesNeeded() const
 {
+    /// `TTL ... EXPORT TO TABLE` is executed by the moving jobs.
+    const auto metadata_handle = getInMemoryMetadataPtr(getContext(), false);
+    if (metadata_handle->hasAnyExportTTL())
+        return true;
+
     auto policy = getStoragePolicy();
 
     if (policy->getVolumes().size() > 1)

@@ -1047,6 +1047,10 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     for (const auto & ttl_entry : move_ttl_entries)
         updateTTL(context, ttl_entry, move_ttl_infos, move_ttl_infos.moves_ttl[ttl_entry.result_column], block, false, false);
 
+    /// Export TTL bounds are kept in the same infos object; only `moves_ttl` is read for space reservation.
+    for (const auto & ttl_entry : metadata_snapshot->getExportTTLs())
+        updateTTL(context, ttl_entry, move_ttl_infos, move_ttl_infos.exports_ttl[ttl_entry.result_column], block, false, false);
+
     const UInt64 & min_bytes_to_perform_insert =
             (*data_settings)[MergeTreeSetting::min_free_disk_bytes_to_perform_insert].changed
             ? (*data_settings)[MergeTreeSetting::min_free_disk_bytes_to_perform_insert]

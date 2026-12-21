@@ -205,6 +205,9 @@ struct StorageInMemoryMetadata
     const TTLDescriptions & getRecompressionTTLs() const;
     bool hasAnyRecompressionTTL() const;
 
+    const TTLDescriptions & getExportTTLs() const;
+    bool hasAnyExportTTL() const;
+
     // Just wrapper for table TTLs, return info about recompression ttl
     const TTLDescriptions & getGroupByTTLs() const;
     bool hasAnyGroupByTTL() const;

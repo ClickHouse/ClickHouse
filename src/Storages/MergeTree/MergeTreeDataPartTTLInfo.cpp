@@ -74,6 +74,9 @@ void MergeTreeDataPartTTLInfos::update(const MergeTreeDataPartTTLInfos & other_i
     for (const auto & [expression, ttl_info] : other_infos.moves_ttl)
         moves_ttl[expression].update(ttl_info);
 
+    for (const auto & [expression, ttl_info] : other_infos.exports_ttl)
+        exports_ttl[expression].update(ttl_info);
+
     table_ttl.update(other_infos.table_ttl);
     updatePartMinMaxTTL(table_ttl);
 
@@ -152,6 +155,11 @@ void MergeTreeDataPartTTLInfos::read(ReadBuffer & in)
     {
         const JSON & moves = json["moves"];
         fill_ttl_info_map(moves, moves_ttl, false);
+    }
+    if (json.has("exports"))
+    {
+        const JSON & exports = json["exports"];
+        fill_ttl_info_map(exports, exports_ttl, false);
     }
     if (json.has("recompression"))
     {
@@ -253,6 +261,12 @@ void MergeTreeDataPartTTLInfos::write(WriteBuffer & out) const
     if (!moves_ttl.empty())
     {
         write_infos(moves_ttl, "moves", is_first);
+        is_first = false;
+    }
+
+    if (!exports_ttl.empty())
+    {
+        write_infos(exports_ttl, "exports", is_first);
         is_first = false;
     }
 
@@ -414,6 +428,9 @@ bool MergeTreeDataPartTTLInfos::hasAnyNonFinishedTTLs() const
         return true;
 
     if (hasAnyNonFinishedTTLInMap(moves_ttl))
+        return true;
+
+    if (hasAnyNonFinishedTTLInMap(exports_ttl))
         return true;
 
     if (hasAnyNonFinishedTTLInMap(recompression_ttl))

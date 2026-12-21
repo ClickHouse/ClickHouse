@@ -237,9 +237,18 @@ void ASTTTLElement::readJSON(const Poco::JSON::Object & json)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "TTL MOVE requires a non-empty 'destination_name' during AST JSON deserialization");
     }
+    else if (mode == TTLMode::EXPORT)
+    {
+        if (destination_type != DataDestinationType::TABLE)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "TTL EXPORT requires a TABLE 'destination_type' during AST JSON deserialization");
+        if (destination_name.empty())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS, "TTL EXPORT requires a non-empty 'destination_name' during AST JSON deserialization");
+    }
     else if (destination_type != DataDestinationType::DELETE || !destination_name.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "'destination_type'/'destination_name' are only valid for TTL MOVE during AST JSON deserialization");
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "'destination_type'/'destination_name' are only valid for TTL MOVE and TTL EXPORT during AST JSON deserialization");
 
     /// `GROUP BY` is the only mode that carries `group_by_key`/`group_by_assignments`, and
     /// `ParserTTLElement` sets it only after parsing at least one grouping key. Reject the
@@ -277,6 +286,16 @@ void ASTTTLElement::formatImpl(WriteBuffer & ostr, const FormatSettings & settin
             ostr << "IF EXISTS ";
 
         ostr << quoteString(destination_name);
+    }
+    else if (mode == TTLMode::EXPORT)
+    {
+        ostr << " EXPORT TO TABLE ";
+
+        const auto dot = destination_name.find('.');
+        if (dot == String::npos)
+            ostr << backQuoteIfNeed(destination_name);
+        else
+            ostr << backQuoteIfNeed(destination_name.substr(0, dot)) << "." << backQuoteIfNeed(destination_name.substr(dot + 1));
     }
     else if (mode == TTLMode::GROUP_BY)
     {

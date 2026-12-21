@@ -49,6 +49,9 @@
 #include <Storages/MergeTree/MergeList.h>
 #include <Storages/MergeTree/MergePlainMergeTreeTask.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/IExecutableTask.h>
+#include <Storages/MergeTree/MergeTreeDataPartTTLInfo.h>
+#include <Storages/MergeTree/MergeTreePartsExporter.h>
 #include <Storages/MergeTree/Streaming/Subscription/SubscriptionEnrichment.h>
 #include <Storages/MergeTree/MergeTreeMutationStatus.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -151,6 +154,7 @@ namespace Setting
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool allow_experimental_replacing_merge_with_cleanup;
+    extern const MergeTreeSettingsBool allow_experimental_ttl_export;
     extern const MergeTreeSettingsBool fsync_part_directory;
     extern const MergeTreeSettingsMergeTreePatchPartsVersion patch_parts_version;
     extern const MergeTreeSettingsBool always_use_copy_instead_of_hardlinks;
@@ -264,6 +268,9 @@ StorageMergeTree::StorageMergeTree(
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "UNIQUE KEY is not supported for table {}: a disk of its storage policy does not support transactions",
             getStorageID().getNameForLogs());
+
+    if (isFreshDefinition(mode))
+        checkExportTTLDestinations(metadata_);
 
     initializeDirectoriesAndFormatVersion(relative_data_path_, expectsExistingState(mode), date_column_name);
 
@@ -1133,6 +1140,11 @@ void StorageMergeTree::alter(
             deduplication_log->setDeduplicationWindowSize((*new_storage_settings)[MergeTreeSetting::non_replicated_deduplication_window]);
         }
     }
+
+    /// An `EXPORT TO TABLE` rule runs in the moving jobs, which a table with a single disk does not start by itself.
+    const auto export_metadata_handle = getInMemoryMetadataPtr(getContext(), false);
+    if (export_metadata_handle->hasAnyExportTTL())
+        startBackgroundMovesIfNeeded();
 }
 
 
@@ -5154,7 +5166,126 @@ bool StorageMergeTree::scheduleDataMovingJob(BackgroundJobsAssignee & assignee)
     if (!background_workers_enabled || shutdown_called.load())
         return false;
 
-    return MergeTreeData::scheduleDataMovingJob(assignee);
+    if (MergeTreeData::scheduleDataMovingJob(assignee))
+        return true;
+
+    /// `TTL ... EXPORT TO TABLE` shares the moving jobs: both take a part out of the table once its rows have expired.
+    return scheduleExportJob(assignee);
+}
+
+StorageMergeTree::ExportClaim::~ExportClaim()
+{
+    std::lock_guard lock(storage.currently_processing_in_background_mutex);
+    storage.currently_merging_mutating_parts.erase(part);
+    storage.currently_processing_in_background_condition.notify_all();
+}
+
+StorageMergeTree::ExportClaimPtr StorageMergeTree::selectPartForExport(const StorageMetadataPtr & metadata_snapshot)
+{
+    const time_t now = time(nullptr);
+
+    std::lock_guard lock(currently_processing_in_background_mutex);
+
+    for (const auto & part : getDataPartsVectorForInternalUsage())
+    {
+        if (currently_merging_mutating_parts.contains(part))
+            continue;
+
+        if (part->rows_count == 0)
+            continue;
+
+        if (merger_mutator.merges_blocker.isCancelledForPartition(part->info.getPartitionId()))
+            continue;
+
+        /// The same rule as for `MOVE`: all rows of the part have expired when the maximum of the TTL values has passed.
+        auto rule
+            = selectTTLDescriptionForTTLInfos(metadata_snapshot->getExportTTLs(), part->ttl_infos.exports_ttl, now, /* use_max */ true);
+        if (!rule)
+            continue;
+
+        currently_merging_mutating_parts.insert(part);
+        return std::make_shared<ExportClaim>(*this, part, rule->destination_name);
+    }
+
+    return nullptr;
+}
+
+bool StorageMergeTree::scheduleExportJob(BackgroundJobsAssignee & assignee)
+{
+    if (isTableReadonly() || parts_mover.moves_blocker.isCancelled() || merger_mutator.merges_blocker.isCancelled())
+        return false;
+
+    const auto metadata_handle = getInMemoryMetadataPtr(getContext(), false);
+    const StorageMetadataPtr metadata_snapshot = metadata_handle;
+    if (!metadata_snapshot->hasAnyExportTTL() || !(*getSettings())[MergeTreeSetting::allow_experimental_ttl_export])
+        return false;
+
+    auto claim = selectPartForExport(metadata_snapshot);
+    if (!claim)
+        return false;
+
+    assignee.scheduleMoveTask(
+        std::make_shared<ExecutableLambdaAdapter>(
+            [this, claim, metadata_snapshot]() mutable { return exportPart(claim, metadata_snapshot); },
+            moves_assignee_trigger,
+            getStorageID()));
+    return true;
+}
+
+bool StorageMergeTree::exportPart(const ExportClaimPtr & claim, const StorageMetadataPtr & metadata_snapshot)
+{
+    const auto & part = claim->part;
+
+    try
+    {
+        /// The destination is looked up again for every export, it may have been changed since the rule was created.
+        auto destination = checkExportDestination(getContext(), claim->destination_name, getStorageID().database_name, *metadata_snapshot);
+
+        /// If anything fails, the part stays in the table and the export is tried again later.
+        const UInt64 rows = exportPartToObjectStorage(getContext(), getStorageID(), *metadata_snapshot, part->name, destination);
+
+        /// Do not take the data out of a table that is being stopped, the next export overwrites the same object.
+        if (shutdown_called.load() || merger_mutator.merges_blocker.isCancelled() || parts_mover.moves_blocker.isCancelled())
+        {
+            LOG_INFO(log, "Exported part {} ({} rows) but the table is being stopped, the part is kept", part->name, rows);
+            return false;
+        }
+
+        if (!removeExportedPart(part))
+        {
+            LOG_WARNING(log, "Exported part {} ({} rows) but it is no longer active, it is not dropped", part->name, rows);
+            return false;
+        }
+
+        LOG_INFO(log, "Exported part {} ({} rows) to table {} and dropped it", part->name, rows, claim->destination_name);
+        return true;
+    }
+    catch (...)
+    {
+        tryLogCurrentException(
+            log, fmt::format("Cannot export part {} to table {}, the part is kept", part->name, claim->destination_name));
+        return false;
+    }
+}
+
+bool StorageMergeTree::removeExportedPart(const DataPartPtr & part)
+{
+    {
+        /// The part is claimed by the caller, so `outdatePart` would refuse it and its forced mode would wait for the
+        /// claim to be released. Removing it directly, under the mutex that the claims are taken under, leaves no
+        /// moment when a merge could take the part.
+        std::lock_guard lock(currently_processing_in_background_mutex);
+        auto parts_lock = lockParts();
+
+        auto active_part = getPartIfExistsUnlocked(part->name, {MergeTreeDataPartState::Active}, parts_lock);
+        if (!active_part || active_part != part)
+            return false;
+
+        removePartsFromWorkingSet(/* txn */ nullptr, {part}, /* clear_without_timeout */ false, parts_lock);
+    }
+
+    dropDeduplicationLogParts({part});
+    return true;
 }
 
 void StorageMergeTree::startBackgroundWorkers(StartedBackgroundWorkers * started)

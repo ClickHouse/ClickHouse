@@ -437,12 +437,13 @@ const TTLTableDescription & StorageInMemoryMetadata::getTableTTLs() const
 
 bool StorageInMemoryMetadata::hasAnyTableTTL() const
 {
-    return hasAnyMoveTTL() || hasRowsTTL() || hasAnyRecompressionTTL() || hasAnyGroupByTTL() || hasAnyRowsWhereTTL();
+    return hasAnyMoveTTL() || hasRowsTTL() || hasAnyRecompressionTTL() || hasAnyGroupByTTL() || hasAnyRowsWhereTTL() || hasAnyExportTTL();
 }
 
 bool StorageInMemoryMetadata::hasOnlyRowsTTL() const
 {
-    bool has_any_other_ttl = hasAnyMoveTTL() || hasAnyRecompressionTTL() || hasAnyGroupByTTL() || hasAnyRowsWhereTTL() || hasAnyColumnTTL();
+    bool has_any_other_ttl = hasAnyMoveTTL() || hasAnyRecompressionTTL() || hasAnyGroupByTTL() || hasAnyRowsWhereTTL() || hasAnyColumnTTL()
+        || hasAnyExportTTL();
     return hasRowsTTL() && !has_any_other_ttl;
 }
 
@@ -495,6 +496,10 @@ bool StorageInMemoryMetadata::hasAnyRecompressionTTL() const
 {
     return !table_ttl.recompression_ttl.empty();
 }
+
+const TTLDescriptions & StorageInMemoryMetadata::getExportTTLs() const { return table_ttl.export_ttl; }
+
+bool StorageInMemoryMetadata::hasAnyExportTTL() const { return !table_ttl.export_ttl.empty(); }
 
 const TTLDescriptions & StorageInMemoryMetadata::getGroupByTTLs() const
 {
@@ -586,6 +591,9 @@ ColumnDependencies StorageInMemoryMetadata::getColumnDependencies(
     }
 
     for (const auto & entry : getMoveTTLs())
+        add_dependent_columns(entry.expression_columns.getNames(), required_ttl_columns);
+
+    for (const auto & entry : getExportTTLs())
         add_dependent_columns(entry.expression_columns.getNames(), required_ttl_columns);
 
     for (const auto & column : indices_columns)

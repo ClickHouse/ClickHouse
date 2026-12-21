@@ -2956,6 +2956,13 @@ This setting applies only to ClickHouse Cloud.
 If not empty, only files that match this regex will be prewarmed into the cache after fetch (if `cache_populated_by_fetch` is enabled).
 )", 0, \
         {"25.6", "", "", "New setting"}) \
+    DECLARE(Bool, allow_experimental_ttl_export, false, R"(
+Allow the experimental `TTL ... EXPORT TO TABLE <table>` rule. When all the rows of a part have expired,
+the part is written as one file to the object storage table `<table>` (for example S3, as Parquet)
+and then dropped from this table. The path of the destination table must contain one `*` in the file name,
+which is replaced by the name of the part. Supported only for non-replicated MergeTree tables.
+)", EXPERIMENTAL, \
+        {"26.12", "", "", "New setting"}) \
     DECLARE(Bool, allow_experimental_replacing_merge_with_cleanup, false, R"(
 Allow experimental CLEANUP merges for ReplacingMergeTree with `is_deleted`
 column. When enabled, allows using `OPTIMIZE ... FINAL CLEANUP` to manually

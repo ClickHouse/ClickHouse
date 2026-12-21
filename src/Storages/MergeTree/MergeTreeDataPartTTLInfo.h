@@ -60,6 +60,8 @@ struct MergeTreeDataPartTTLInfos
 
     TTLInfoMap group_by_ttl;
 
+    TTLInfoMap exports_ttl;
+
     /// The latest time when the delete, `GROUP BY` or recompression TTL was applied to the data of the part, zero if never.
     /// Only the TTL merges set it, to `time_of_merge`, each one for its own kind. Without `persist_ttl_merge_times` it is not kept.
     time_t delete_ttl_applied_at = 0;
@@ -127,8 +129,8 @@ struct MergeTreeDataPartTTLInfos
     /// The rows TTL can have bounds that are not in `part_min_ttl`: rows with the TTL of 0 never expire.
     [[nodiscard]] bool hasAnyTTLBounds() const
     {
-        return part_min_ttl || table_ttl.initialized() || !moves_ttl.empty() || !recompression_ttl.empty() || !columns_ttl.empty() || !rows_where_ttl.empty()
-            || !group_by_ttl.empty();
+        return part_min_ttl || table_ttl.initialized() || !moves_ttl.empty() || !recompression_ttl.empty() || !columns_ttl.empty()
+            || !rows_where_ttl.empty() || !group_by_ttl.empty() || !exports_ttl.empty();
     }
 
     /// Has anything to store in `ttl.txt`: the TTL bounds or the times when the TTL was applied.

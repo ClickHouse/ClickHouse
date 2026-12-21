@@ -235,6 +235,33 @@ private:
     /// Remove the block ids of parts whose data is discarded from the deduplication log.
     void dropDeduplicationLogParts(const DataPartsVector & parts);
 
+    /// `TTL ... EXPORT TO TABLE`. While an `ExportClaim` exists its part is in `currently_merging_mutating_parts`,
+    /// so merges and mutations leave the part alone and `stopMergesAndWait` waits for the export.
+    struct ExportClaim
+    {
+        ExportClaim(StorageMergeTree & storage_, DataPartPtr part_, String destination_name_)
+            : storage(storage_)
+            , part(std::move(part_))
+            , destination_name(std::move(destination_name_))
+        {
+        }
+        ~ExportClaim();
+
+        StorageMergeTree & storage;
+        DataPartPtr part;
+        String destination_name;
+    };
+    using ExportClaimPtr = std::shared_ptr<ExportClaim>;
+
+    /// Finds a part whose rows have all expired for an export rule and claims it. Returns nullptr if there is none.
+    ExportClaimPtr selectPartForExport(const StorageMetadataPtr & metadata_snapshot);
+    bool scheduleExportJob(BackgroundJobsAssignee & assignee);
+    /// Writes the claimed part to the destination, then drops it. Returns true if the part was exported and dropped.
+    bool exportPart(const ExportClaimPtr & claim, const StorageMetadataPtr & metadata_snapshot);
+    /// Removes an active part from the working set while it is claimed, without waiting for merges.
+    /// Returns false if the part is no longer active.
+    bool removeExportedPart(const DataPartPtr & part);
+
     /** Determines what parts should be merged and merges it.
       * If aggressive - when selects parts don't takes into account their ratio size and novelty (used for OPTIMIZE query).
       * The merge runs on this thread for the query of `query_thread_group`, which gets the counters of the merge.

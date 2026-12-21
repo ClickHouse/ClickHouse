@@ -50,6 +50,7 @@
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/ParserExplainQuery.h>
+#include <Parsers/parseDatabaseAndTableName.h>
 
 #include <Interpreters/StorageID.h>
 
@@ -3203,6 +3204,7 @@ bool ParserTTLElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
     ParserKeyword s_to_disk(Keyword::TO_DISK);
     ParserKeyword s_to_volume(Keyword::TO_VOLUME);
+    ParserKeyword s_export_to_table(Keyword::EXPORT_TO_TABLE);
     ParserKeyword s_if_exists(Keyword::IF_EXISTS);
     ParserKeyword s_delete(Keyword::DELETE);
     ParserKeyword s_where(Keyword::WHERE);
@@ -3249,6 +3251,11 @@ bool ParserTTLElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         mode = TTLMode::MOVE;
         destination_type = DataDestinationType::VOLUME;
     }
+    else if (s_export_to_table.ignore(pos, expected))
+    {
+        mode = TTLMode::EXPORT;
+        destination_type = DataDestinationType::TABLE;
+    }
     else if (s_group_by.ignore(pos, expected))
     {
         mode = TTLMode::GROUP_BY;
@@ -3280,6 +3287,19 @@ bool ParserTTLElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             return false;
 
         destination_name = ast_space_name->as<ASTLiteral &>().value.safeGet<String>();
+    }
+    else if (mode == TTLMode::EXPORT)
+    {
+        String destination_database;
+        String destination_table;
+        if (!parseDatabaseAndTableName(pos, expected, destination_database, destination_table))
+            return false;
+
+        /// The destination is kept as the single string `[database.]table`, so a dot inside a name would be ambiguous.
+        if (destination_database.contains('.') || destination_table.contains('.'))
+            return false;
+
+        destination_name = destination_database.empty() ? destination_table : destination_database + "." + destination_table;
     }
     else if (mode == TTLMode::GROUP_BY)
     {

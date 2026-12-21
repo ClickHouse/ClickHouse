@@ -1,0 +1,27 @@
+setting is required
+SUPPORT_IS_DISABLED
+missing destination
+BAD_TTL_EXPRESSION
+destination is not an object storage table
+BAD_TTL_EXPRESSION
+destination path without a glob
+BAD_TTL_EXPRESSION
+destination with other columns
+BAD_TTL_EXPRESSION
+destination is read-only
+DATABASE_ACCESS_DENIED
+alter to a missing destination
+BAD_TTL_EXPRESSION
+show create
+TTL ts + toIntervalDay(1) EXPORT TO TABLE cold
+wait for the export
+rows left in the source
+5
+rows in the destination
+7	409
+one file per part, named after the part
+2	1
+union of source and destination
+12
+the files are plain Parquet
+7	2

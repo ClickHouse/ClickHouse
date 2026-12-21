@@ -480,6 +480,10 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "ReplicatedMergeTree doesn't work with 's3_with_keeper' disk type");
     }
 
+    /// Refuses `TTL ... EXPORT TO TABLE`, which replicated tables do not support.
+    if (isFreshDefinition(mode))
+        checkExportTTLDestinations(metadata_);
+
     initializeDirectoriesAndFormatVersion(relative_data_path_, expectsExistingState(mode), date_column_name);
 
     /// We create and deactivate all tasks for consistency.
