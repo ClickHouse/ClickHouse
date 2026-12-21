@@ -27,6 +27,8 @@ namespace DB
 class KeeperRequestDispatcherOld
 {
 private:
+    friend class KeeperRequestDispatcherOldTestAccessor;
+
     using RequestsQueue = ConcurrentBoundedQueue<KeeperRequestForSession>;
     using ResponsesQueue = ConcurrentBoundedQueue<KeeperResponseForSession>;
     using SessionToResponseCallback = std::unordered_map<int64_t, ZooKeeperResponseCallback>;
@@ -53,6 +55,9 @@ private:
 
     KeeperContextPtr keeper_context;
 
+    /// Consulted before responses_queue; see KeeperSpecialResponseRouter.
+    KeeperSpecialResponseRouter special_response_router;
+
     using SessionAndXID = std::pair</*session ID*/ int64_t, Coordination::XID>;
 
     struct SessionAndXIDHash
@@ -74,6 +79,9 @@ private:
     /// Thread put responses for subscribed sessions
     void responseThread();
 
+    /// Waits up to `operation_timeout_ms` for a live leader; false on timeout or shutdown.
+    bool waitForLeaderAlive() const;
+
     /// Returns true if response was successfully sent to client, false if session doesn't exist on this node.
     bool setResponse(int64_t session_id, const Coordination::ZooKeeperResponsePtr & response, Coordination::ZooKeeperRequestPtr request = nullptr);
 
@@ -89,7 +97,7 @@ private:
         RaftAppendResult & result, KeeperRequestsForSessions & requests_for_sessions, bool clear_requests_on_success);
 
 public:
-    explicit KeeperRequestDispatcherOld(KeeperServer * server_);
+    KeeperRequestDispatcherOld(KeeperServer * server_, KeeperSpecialResponseRouter special_response_router_);
 
     void shutdown();
 

@@ -36,7 +36,8 @@ def _dist_mon_dir(node, root, table):
         "WHERE database = 'test' AND name = '{table}'".format(table=table)
     ).splitlines():
         if path.startswith("/{root}/".format(root=root)):
-            return path.rstrip("/") + "/default@127%2E0%2E0%2E2:9000"
+            # only the second shard is remote, hence `shard2_replica1`
+            return path.rstrip("/") + "/shard2_replica1"
     return None
 
 
@@ -76,12 +77,7 @@ def test_insert(start_cluster):
     # manual only (but only for remote node)
     node.query("SYSTEM STOP DISTRIBUTED SENDS test.dist_foo")
 
-    node.query(
-        "INSERT INTO test.dist_foo SELECT * FROM numbers(100)",
-        settings={
-            "use_compact_format_in_distributed_parts_names": "0",
-        },
-    )
+    node.query("INSERT INTO test.dist_foo SELECT * FROM numbers(100)")
     assert _files_in_dist_mon(node, "test_dist_conf_disk1", "dist_foo") == 1
     assert _files_in_dist_mon(node, "test_dist_conf_disk2", "dist_foo") == 0
 
@@ -94,12 +90,7 @@ def test_insert(start_cluster):
     #
     node.query("RENAME TABLE test.dist_foo TO test.dist2_foo")
 
-    node.query(
-        "INSERT INTO test.dist2_foo SELECT * FROM numbers(100)",
-        settings={
-            "use_compact_format_in_distributed_parts_names": "0",
-        },
-    )
+    node.query("INSERT INTO test.dist2_foo SELECT * FROM numbers(100)")
     assert _files_in_dist_mon(node, "test_dist_conf_disk1", "dist2_foo") == 0
     assert _files_in_dist_mon(node, "test_dist_conf_disk2", "dist2_foo") == 1
 
