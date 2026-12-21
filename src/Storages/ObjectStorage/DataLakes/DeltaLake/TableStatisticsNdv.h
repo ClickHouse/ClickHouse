@@ -39,6 +39,8 @@ public:
 
     void update(const DB::Columns & columns);
 
+    [[nodiscard]] const DB::Block & getHeader() const { return header; }
+
     std::optional<String> write();
 
     void onCommitFailed();
@@ -62,7 +64,7 @@ private:
         DB::ObjectStoragePtr object_storage_,
         DB::ContextPtr context_);
 
-    std::map<String, String> readParentSketches() const;
+    [[nodiscard]] std::map<String, String> readParentSketches() const;
     void removeFile(const String & path) const;
 
     const size_t snapshot_version;

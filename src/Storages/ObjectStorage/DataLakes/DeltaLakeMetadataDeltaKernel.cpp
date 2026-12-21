@@ -852,7 +852,11 @@ SinkToStoragePtr DeltaLakeMetadataDeltaKernel::write(
         const auto statistics_snapshot = std::make_shared<DeltaLake::TableSnapshot>(
             /* version */ std::nullopt, write_kernel_helper, write_object_storage, log);
         delta_transaction->setStatisticsWriter(DeltaLake::TableStatisticsNdvWriter::create(
-            *statistics_snapshot, *sample_block, delta_transaction->getDataPath(), write_object_storage, context));
+            *statistics_snapshot,
+            *DeltaLake::makeDeltaWriteHeader(*sample_block, delta_transaction->getWriteSchema()),
+            delta_transaction->getDataPath(),
+            write_object_storage,
+            context));
     }
 
     /// ORC and Avro read any mapper as Iceberg metadata, so only Parquet may be handed one.

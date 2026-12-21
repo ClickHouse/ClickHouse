@@ -127,7 +127,7 @@ void DeltaLakeSink::consume(Chunk & chunk)
     data_file.sink->consume(write_chunk);
 
     if (auto * statistics_writer = delta_transaction->getStatisticsWriter())
-        statistics_writer->update(chunk.getColumns());
+        statistics_writer->update(write_chunk.getColumns());
 }
 
 void DeltaLakeSink::onFinish()

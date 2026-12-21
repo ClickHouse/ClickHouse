@@ -40,7 +40,7 @@ public:
     void commit(const std::vector<CommitFile> & files);
 
     void setStatisticsWriter(std::unique_ptr<TableStatisticsNdvWriter> statistics_writer_);
-    TableStatisticsNdvWriter * getStatisticsWriter() const { return statistics_writer.get(); }
+    [[nodiscard]] TableStatisticsNdvWriter * getStatisticsWriter() const { return statistics_writer.get(); }
 
     /// Validate if schema is consistent with the write schema of the transaction.
     void validateSchema(const DB::Block & header) const;
