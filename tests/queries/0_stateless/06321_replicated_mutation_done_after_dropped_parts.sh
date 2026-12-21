@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-shared-merge-tree
+# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-fasttest
 # no-replicated-database: the replicas on the other servers of the database would mutate and drop the parts too,
 # and the test needs exactly one lagging replica that it controls.
 # no-shared-merge-tree: the test is about the replication queue of ReplicatedMergeTree.
+# no-fasttest: Too slow for fast test (~30s), covered by regular stateless runs.
 
 # A mutation is not finished on a replica while the replica still has a part with the old data,
 # even if a queued DROP_PART or DROP_RANGE is going to remove that part.
