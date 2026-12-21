@@ -195,6 +195,9 @@ private:
     };
     /// What `removeIndex` asked for and `finish` does.
     std::optional<IndexRemoval> index_removal;
+    /// The offset of the attribute whose index is removed already, until the attribute is removed as well.
+    std::optional<UInt64> attribute_to_remove;
+    void removeAttributeOfRemovedIndex();
 
     UInt64 original_file_size = 0;
     UInt64 content_size = 0;

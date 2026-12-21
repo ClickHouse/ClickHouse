@@ -969,13 +969,16 @@ void FileWriter::finish()
 
     if (index_removal)
     {
-        /// The attribute goes first: a file without an attribute and with an index is read correctly, the opposite is not.
-        char no_attribute = 0;
-        writeToFile(index_removal->attribute_offset, &no_attribute, 1);
+        /// The index goes first. A file that still has the attribute and ends where its rows end is not taken for another
+        /// table: the header tells the number of the rows, and a query that looks for the index of `p#` or `g#` fails.
+        /// A file without the attribute and with the index would be read: its rows go up to the end of the file,
+        /// so the bytes of the index would be rows. If the index cannot be removed, the file stays as it was.
         truncateFile(index_removal->new_size);
-        /// The index is not kept, so this is what `undo` brings the file back to.
+        /// The index is not kept, so this is what `undo` brings the file back to, and the attribute goes in any case.
         original_file_size = index_removal->new_size;
         original_tail_offset = index_removal->new_size;
+        attribute_to_remove = index_removal->attribute_offset;
+        removeAttributeOfRemovedIndex();
     }
 
     if (!compressed)
@@ -1019,6 +1022,15 @@ void FileWriter::finish()
     truncateFile(offset + tail.size());
 }
 
+void FileWriter::removeAttributeOfRemovedIndex()
+{
+    if (!attribute_to_remove)
+        return;
+    char no_attribute = 0;
+    writeToFile(*attribute_to_remove, &no_attribute, 1);
+    attribute_to_remove.reset();
+}
+
 void FileWriter::undo()
 {
     undone = true;
@@ -1043,6 +1055,10 @@ void FileWriter::undo()
                 writeToFile(original_tail_offset, original_tail.data(), original_tail.size());
             truncateFile(original_file_size);
         }
+
+        /// The index of the attribute is not there any more, whatever is brought back: the attribute goes as well.
+        /// It is the last thing to do here: if it cannot be done, the rest is brought back already.
+        removeAttributeOfRemovedIndex();
     }
     catch (...)
     {
