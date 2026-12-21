@@ -17,6 +17,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
@@ -512,9 +513,13 @@ namespace
     ///         WHERE notEmpty(metric_family)
     ///         LIMIT 1 BY metric_family
     ///     ) AS __metric_families
+    ///     ORDER BY length(metric_family) DESC
+    ///     LIMIT 1 BY __metric_family_with_suffix
     /// ) AS __metric_families_with_all_suffixes
     /// ON toString(ifNull(metric_name, '')) = __metric_family_with_suffix
     ///
+    /// Two families can have the same member name, such as the summaries `duration` and `duration_sum`.
+    /// The member belongs to the family with the longer name, so a time series is never joined twice.
     /// The FULL JOIN keeps every "tags" row (its metadata columns are empty when no member matches) and also
     /// every "metric families" member row that no time series belongs to (its "tags"/"samples" columns are then empty).
     ASTPtr makeMetricFamiliesFullJoinElement(const StorageID & metric_families_table_id, const char * metric_family_column_name)
@@ -534,6 +539,19 @@ namespace
         auto expanded_tables = make_intrusive<ASTTablesInSelectQuery>();
         expanded_tables->children.push_back(makeMetricFamiliesTableElement(metric_families_table_id, metric_family_column_name));
         expanded->setExpression(ASTSelectQuery::Expression::TABLES, expanded_tables);
+
+        auto order_by_element = make_intrusive<ASTOrderByElement>();
+        order_by_element->direction = -1;
+        order_by_element->nulls_direction = -1;
+        order_by_element->children.push_back(makeASTFunction("length", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MetricFamily)));
+        auto order_by = make_intrusive<ASTExpressionList>();
+        order_by->children.push_back(std::move(order_by_element));
+        expanded->setExpression(ASTSelectQuery::Expression::ORDER_BY, order_by);
+
+        expanded->setExpression(ASTSelectQuery::Expression::LIMIT_BY_LENGTH, make_intrusive<ASTLiteral>(static_cast<UInt8>(1)));
+        auto limit_by = make_intrusive<ASTExpressionList>();
+        limit_by->children.push_back(make_intrusive<ASTIdentifier>(metric_family_with_suffix_alias));
+        expanded->setExpression(ASTSelectQuery::Expression::LIMIT_BY, limit_by);
 
         auto join = make_intrusive<ASTTableJoin>();
         join->kind = JoinKind::Full;
