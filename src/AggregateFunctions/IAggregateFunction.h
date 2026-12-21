@@ -456,6 +456,14 @@ public:
         std::atomic<bool> & is_cancelled,
         Arena * arena) const = 0;
 
+    virtual void mergeBatch(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        const AggregateDataPtr * rhs,
+        Arena * arena) const = 0;
+
     /** The same for single place.
       */
     virtual void addBatchSinglePlace( /// NOLINT
@@ -874,6 +882,25 @@ public:
                     static_cast<const Derived *>(this)->mergeImpl(places[i] + place_offset, rhs[i], thread_pool, is_cancelled, arena);
                 else
                     static_cast<const Derived *>(this)->mergeImpl(places[i] + place_offset, rhs[i], arena);
+            }
+        }
+    }
+
+    void mergeBatch(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        const AggregateDataPtr * rhs,
+        Arena * arena) const override
+    {
+        for (size_t i = row_begin; i < row_end; ++i)
+        {
+            if (places[i])
+            {
+                chassert(!this->isSelfMerge(places[i] + place_offset, rhs[i]),
+                         "IAggregateFunction::mergeBatch called with the same source and destination state");
+                static_cast<const Derived *>(this)->mergeImpl(places[i] + place_offset, rhs[i], arena);
             }
         }
     }
