@@ -7,6 +7,8 @@
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogJSON.h>
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogWarehouse.h>
 
+#include <Poco/JSON/Stringifier.h>
+
 namespace DB
 {
 
@@ -146,7 +148,7 @@ String IcebergRESTCatalogWarehouseDefinition::toKeeperData() const
     json.set("uuid", toString(uuid));
     json.set("base_location", base_location);
     json.set("credential", credential.toJSON(/*hide_secrets*/ false));
-    return IcebergRESTCatalog::toJSONString(json);
+    return Poco::JSON::Stringifier::stringify(json);
 }
 
 IcebergRESTCatalogWarehouseDefinition IcebergRESTCatalogWarehouseDefinition::fromKeeperData(const String & data, const String & path)
