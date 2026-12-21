@@ -1444,7 +1444,7 @@ StorageInMemoryMetadata StorageSimpleReplicatedMergeTree::buildMetadataFromKeepe
 }
 
 StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
-    const StorageMetadataPtr & current_metadata, const DataPartsVector & source_parts, Int64 data_version) const
+    const StorageMetadataPtr & current_metadata, const DataPartsVector & source_parts, Int64 data_version, String * unfillable_column) const
 {
     Int64 max_source_metadata_version = 0;
     for (const auto & part : source_parts)
@@ -1522,40 +1522,77 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
         metadata_as_of_data_version.column_ttls_by_name.erase(column_name);
     }
 
-    /// A merge writes the columns that the source parts do not have with their defaults. An `ALTER` that changes or removes
-    /// a default creates no mutation, so the previous default would be written instead of what the queries read from the parts
-    /// that do not have the column, and the values that the queries see would change. The current default is used for such a column
-    /// (or no default, if the column does not have it anymore), if it can be evaluated with the previous metadata.
-    /// A column that had no default is not written by the merge, so the queries keep reading its current default.
+    /// A merge writes the columns that some of the source parts do not have with their defaults (only a column that no source part has
+    /// and that has no default is not written). An `ALTER` that changes or removes a default creates no mutation, so the previous default
+    /// would be written instead of what the queries read from the parts that do not have the column, and the values that the queries see
+    /// would change. So such a column gets the current default (or no default, if the column does not have it anymore).
+    ///
+    /// It is correct only if the current default gives the same values with the previous metadata: the column and the columns
+    /// of the expression have the same types as now, and the expression does not refer to a column that was added later.
+    /// Otherwise the merge cannot write what the queries read now (for example, the type of the column was widened and the new default
+    /// does not fit into the previous type), and the name of the column is returned in `unfillable_column`: a merge of such parts
+    /// is not assigned until the mutations are applied to them, see `selectAndAssignMerge`.
+    auto get_current_name = [&](String name)
+    {
+        for (const auto & [from, to] : renames_since_previous_metadata)
+            if (name == from)
+                name = to;
+        return name;
+    };
+
     for (const auto & column : metadata_as_of_data_version.columns.getAllPhysical())
     {
+        const size_t num_parts_with_column = static_cast<size_t>(
+            std::ranges::count_if(source_parts, [&](const auto & part) { return part->getColumns().contains(column.name); }));
+
+        /// All values of the column are read from the parts.
+        if (num_parts_with_column == source_parts.size())
+            continue;
+
         const auto previous_column = metadata_as_of_data_version.columns.get(column.name);
-        if (!previous_column.default_desc.expression)
-            continue;
+        const bool has_previous_default = previous_column.default_desc.expression != nullptr;
 
-        if (std::ranges::any_of(source_parts, [&](const auto & part) { return part->getColumns().contains(column.name); }))
-            continue;
+        /// The merge does not write a column that no source part has and that has no default.
+        const bool is_written = num_parts_with_column > 0 || has_previous_default;
 
-        String current_name = column.name;
-        for (const auto & [from, to] : renames_since_previous_metadata)
-            if (current_name == from)
-                current_name = to;
+        const String current_name = get_current_name(column.name);
 
+        /// The column was removed later: what the merge writes into it is not read.
         if (!current_metadata->columns.has(current_name))
             continue;
 
-        const auto & current_default = current_metadata->columns.get(current_name).default_desc;
+        const auto & current_column = current_metadata->columns.get(current_name);
+        const auto & current_default = current_column.default_desc;
 
         /// The column is not stored in the parts anymore (`ALIAS`, `EPHEMERAL`): what the merge writes into it is not read.
         if (current_default.kind != ColumnDefaultKind::Default && current_default.kind != ColumnDefaultKind::Materialized)
             continue;
 
+        auto cannot_fill = [&]
+        {
+            LOG_DEBUG(log, "The values of the column {} for the parts that do not have it cannot be written with the metadata of version {} "
+                "as the queries read them with the metadata of version {}", column.name, alter_version - 1, current_metadata->getMetadataVersion());
+
+            if (unfillable_column && unfillable_column->empty())
+                *unfillable_column = column.name;
+        };
+
+        /// The type of the column was changed, and the mutation that converts its values is not applied to the parts yet:
+        /// a default value of the current type can have no counterpart of the previous type.
+        if (!current_column.type->equals(*previous_column.type))
+        {
+            if (is_written)
+                cannot_fill();
+            continue;
+        }
+
         if (!current_default.expression)
         {
             /// The column has no default anymore (`REMOVE DEFAULT`): the queries read the default value of its type
             /// from the parts that do not have the column, and the merge writes it.
-            metadata_as_of_data_version.columns.modify(
-                column.name, [](ColumnDescription & description) { description.default_desc = ColumnDefault{}; });
+            if (has_previous_default)
+                metadata_as_of_data_version.columns.modify(
+                    column.name, [](ColumnDescription & description) { description.default_desc = ColumnDefault{}; });
             continue;
         }
 
@@ -1567,17 +1604,25 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
             RenameColumnVisitor(rename_data).visit(expression);
         }
 
-        if (previous_column.default_desc.kind == current_default.kind
+        if (has_previous_default && previous_column.default_desc.kind == current_default.kind
             && expression->formatIgnoringRedundantParentheses() == previous_column.default_desc.expression->formatIgnoringRedundantParentheses())
             continue;
 
-        /// The expression must refer only to the columns that the previous metadata has (a column added later is not there).
+        /// The column has got its first default, and the merge does not write the column: the queries keep reading the current default.
+        if (!is_written)
+            continue;
+
+        /// The expression must refer only to the columns that the previous metadata has (a column that was added later is not there),
+        /// and these columns must have the same types as now (otherwise the expression can give another value).
         bool can_be_evaluated = true;
         std::function<void(const ASTPtr &)> check_identifiers = [&](const ASTPtr & ast)
         {
             if (const auto * identifier = ast->as<ASTIdentifier>())
             {
-                if (!metadata_as_of_data_version.columns.hasColumnOrSubcolumn(GetColumnsOptions::All, identifier->name()))
+                const auto previous_argument = metadata_as_of_data_version.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, identifier->name());
+                const auto current_argument = current_metadata->columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, get_current_name(identifier->name()));
+
+                if (!previous_argument || !current_argument || !previous_argument->type->equals(*current_argument->type))
                     can_be_evaluated = false;
                 return;
             }
@@ -1588,8 +1633,7 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
 
         if (!can_be_evaluated)
         {
-            LOG_DEBUG(log, "The current default of the column {} cannot be evaluated with the metadata of version {}, "
-                "the previous default is used by the merge", column.name, alter_version - 1);
+            cannot_fill();
             continue;
         }
 
