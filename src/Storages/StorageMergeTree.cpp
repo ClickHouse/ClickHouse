@@ -98,6 +98,12 @@
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/thread_local_rng.h>
 
+#include "config.h"
+
+#if USE_AWS_S3
+#    include <IO/S3/Client.h>
+#endif
+
 
 namespace ProfileEvents
 {
@@ -519,6 +525,21 @@ StorageMergeTree::StorageMergeTree(
                     " parts on a node-local volume that another node cannot see after failover.",
                     disk->getName());
             }
+
+#if USE_AWS_S3
+            /// `Google Cloud Storage` behind the `S3` interface: the conditions of the writes of the lease
+            /// (`If-None-Match` to create it, `If-Match` to renew it or to take it over) are not verified to be
+            /// evaluated there, and without them two nodes can take the same expired lease. It is rejected like
+            /// `Azure`, until a failover test covers it.
+            if (auto s3_client = disk->getObjectStorage()->tryGetS3StorageClient(); s3_client && s3_client->isClientForGCS())
+            {
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "The `leader_election` setting is not supported on Google Cloud Storage, but disk '{}' is an `S3` disk"
+                    " of a Google Cloud Storage endpoint. The conditional writes that the lease relies on are not"
+                    " covered by tests there, so it is rejected for now.",
+                    disk->getName());
+            }
+#endif
 
             /// `PlainRewritable` is the only accepted layout. `Keeper` metadata is shared
             /// across nodes too and would satisfy the invariant in principle, but it is not a
