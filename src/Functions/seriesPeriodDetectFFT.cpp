@@ -11,6 +11,7 @@
 
 #    pragma clang diagnostic pop
 
+#    include <algorithm>
 #    include <cmath>
 #    include <complex>
 #    include <limits>
@@ -127,8 +128,7 @@ public:
         for (size_t i = start; i < end; ++i)
         {
             src.push_back(static_cast<Float64>(src_vec[i]));
-            if (std::abs(src.back()) > peak)
-                peak = std::abs(src.back());
+            peak = std::max(peak, std::abs(src.back()));
         }
 
         /// Scale extreme inputs by a common power of two before FFT butterflies can overflow
