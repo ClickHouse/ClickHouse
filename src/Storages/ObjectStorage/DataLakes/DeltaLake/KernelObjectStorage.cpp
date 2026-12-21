@@ -238,7 +238,7 @@ class Sink
 public:
     Sink(void * sink_, Push push_) : sink(sink_), push(push_) {}
 
-    void operator()(Item item) const { push(sink, item); }
+    auto operator()(Item item) const { return push(sink, item); }
 
 private:
     void * sink;
@@ -332,7 +332,8 @@ bool listObjectsImpl(
                 .path = KernelUtils::toDeltaString(paths.back()),
                 .meta = ::ExternalObjectMeta{.size = metadata.size_bytes, .last_modified_ms = toMilliseconds(metadata)}});
         }
-        emit(::FfiSlice<::ExternalObject>{.ptr = objects.data(), .len = objects.size()});
+        if (!emit(::FfiSlice<::ExternalObject>{.ptr = objects.data(), .len = objects.size()}))
+            break;
     }
     return true;
 }
