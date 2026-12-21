@@ -2091,7 +2091,13 @@ void StorageObjectStorageSource::addFinishedObjectBytes(const ObjectInfo & objec
     /// As in `addTotalRowsApproxFromMetadata`: an object split between several readers, or read once more
     /// for lazy materialization, would be counted more than once.
     if (object_info.file_bucket_info && !object_info.file_bucket_info_from_query_condition_cache)
-        return;
+    {
+        /// The sources of one read take all the buckets of an object that is split for them
+        /// (see `DeferredObjectSplit`), so such an object is counted once, with the last of its buckets.
+        const auto & split_state = object_info.split_object_read_state;
+        if (!split_state || split_state->buckets_finished.fetch_add(1, std::memory_order_relaxed) + 1 != split_state->num_buckets)
+            return;
+    }
     if (object_info.rows_to_read)
         return;
     /// The size in the metadata of an archive member is the size of the whole archive.

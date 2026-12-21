@@ -64,8 +64,8 @@ Resize 1 → 4
 ReadFromObjectStorage 0 → 1
 400000	79999800000	80000200000
 400000	79999800000	80000200000
--- objects opened: more than once for a split object (split, unpinned, glob, azure)
-1
-0
-0
-1
+-- objects opened: more than once for a split object; the object counts as finished once (split, unpinned, glob, azure)
+1	1
+0	1
+0	1
+1	1

@@ -103,6 +103,10 @@ struct SplitObjectReadState
 
     const size_t num_buckets;
 
+    /// The buckets that the sources are done with: read to the end, or skipped without reading.
+    /// The object counts as finished with the last of them, see `StorageObjectStorageSource::addFinishedObjectBytes`.
+    std::atomic<size_t> buckets_finished{0};
+
     std::mutex mutex;
     /// The query condition cache entry describes the whole object, so it is written only after all buckets are read.
     bool can_write_query_condition_cache TSA_GUARDED_BY(mutex) = true;

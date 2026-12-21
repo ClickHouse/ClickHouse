@@ -132,10 +132,14 @@ for threads in 8 1; do
     ${CLICKHOUSE_CLIENT} --max_threads "${threads}" --query "SELECT count(), sum(id), sum(arr[2]) FROM ${AZURE_OBJECT}"
 done
 
-echo "-- objects opened: more than once for a split object (split, unpinned, glob, azure)"
+echo "-- objects opened: more than once for a split object; the object counts as finished once (split, unpinned, glob, azure)"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
 ${CLICKHOUSE_CLIENT} --query "
-    SELECT ProfileEvents['ObjectStorageReadObjects'] > 1 FROM system.query_log
+    WITH (SELECT _size FROM s3('${OBJECT}', ${AUTH}, 'One')) AS object_size,
+        (SELECT _size FROM azureBlobStorage('${AZURE_CONN}', '${AZURE_CONT}', '05621.parquet', 'One')) AS azure_object_size
+    SELECT ProfileEvents['ObjectStorageReadObjects'] > 1,
+        ProfileEvents['ObjectStorageFinishedObjectsBytes'] = if(endsWith(query_id, '_azure'), azure_object_size, object_size)
+    FROM system.query_log
     WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
         AND query_id IN ('${CLICKHOUSE_DATABASE}_05621_objects_split', '${CLICKHOUSE_DATABASE}_05621_objects_unpinned',
                          '${CLICKHOUSE_DATABASE}_05621_objects_glob', '${CLICKHOUSE_DATABASE}_05621_objects_azure')
