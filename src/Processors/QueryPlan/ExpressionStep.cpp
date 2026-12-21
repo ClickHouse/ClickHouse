@@ -11,6 +11,8 @@
 #include <Interpreters/JoinSwitcher.h>
 #include <Common/JSONBuilder.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Columns/IColumn.h>
+#include <DataTypes/IDataType.h>
 
 #include <span>
 #include <unordered_set>
@@ -79,6 +81,38 @@ ExpressionStep::ExpressionStep(SharedHeader input_header_, ActionsDAG actions_da
 {
 }
 
+/// `blocksHaveEqualStructure` ignores the values of constants, so a header with constants is the same only as itself.
+static bool isSameHeader(const Block & lhs, const Block & rhs)
+{
+    if (&lhs == &rhs)
+        return true;
+    return blocksHaveEqualStructure(lhs, rhs)
+        && std::ranges::none_of(lhs, [](const auto & column) { return column.column && isColumnConst(*column.column); });
+}
+
+/// A header computed earlier can be stale: `IN` with a constant left side becomes a constant once its set is built
+/// (also inside a lambda), a non-deterministic constant can differ, and the JIT replaces nodes.
+static bool headerCanChange(const ActionsDAG & actions_dag)
+{
+    for (const auto & node : actions_dag.getNodes())
+    {
+        WhichDataType which(node.result_type);
+        if (which.isSet() || which.isFunction() || !node.isDeterministic()
+            || (node.type == ActionsDAG::ActionType::FUNCTION && node.is_function_compiled))
+            return true;
+    }
+    return false;
+}
+
+ExpressionStep::ExpressionStep(SharedHeader input_header_, ActionsDAG actions_dag_, SharedHeader output_header_)
+    : ITransformingStep(input_header_, std::move(output_header_), getTraits(actions_dag_))
+    , actions_dag(std::move(actions_dag_))
+{
+    if (headerCanChange(actions_dag))
+        ExpressionStep::updateOutputHeader();
+    chassert(blocksHaveEqualStructure(*output_header, ExpressionTransform::transformHeader(*input_headers.front(), actions_dag)));
+}
+
 void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
     auto actions_settings = settings.getActionsSettings();
@@ -88,7 +122,14 @@ void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
     /// All streams of the pipe have the same header, so compute the transformed header once
     /// instead of in every ExpressionTransform instance: the computation is linear in the size
     /// of the DAG, and there is one transform per stream.
-    auto transformed_header = std::make_shared<const Block>(ExpressionTransform::transformHeader(pipeline.getHeader(), expression->getActionsDAG()));
+    SharedHeader transformed_header;
+    if (isSameHeader(pipeline.getHeader(), *input_headers.front()) && !headerCanChange(expression->getActionsDAG()))
+    {
+        transformed_header = output_header;
+        chassert(blocksHaveEqualStructure(*output_header, ExpressionTransform::transformHeader(pipeline.getHeader(), expression->getActionsDAG())));
+    }
+    else
+        transformed_header = std::make_shared<const Block>(ExpressionTransform::transformHeader(pipeline.getHeader(), expression->getActionsDAG()));
     pipeline.addSimpleTransform([&](const SharedHeader & header)
                                 { return std::make_shared<ExpressionTransform>(header, transformed_header, expression, dataflow_cache_updater); });
 
@@ -133,12 +174,12 @@ void ExpressionStep::updateOutputHeader()
 
 void ExpressionStep::serialize(Serialization & ctx) const
 {
-    actions_dag.serialize(ctx.out, ctx.registry, ctx.input_header);
+    actions_dag.serialize(ctx.out, ctx.actions_dag_version, ctx.registry, ctx.input_header);
 }
 
 QueryPlanStepPtr ExpressionStep::deserialize(Deserialization & ctx)
 {
-    ActionsDAG actions_dag = ActionsDAG::deserialize(ctx.in, ctx.registry, ctx.context, ctx.max_type_complexity);
+    ActionsDAG actions_dag = ActionsDAG::deserialize(ctx.in, ctx.actions_dag_version, ctx.registry, ctx.context, ctx.max_type_complexity);
     if (ctx.input_headers.size() != 1)
         throw Exception(ErrorCodes::INCORRECT_DATA, "ExpressionStep must have one input stream");
 
@@ -305,6 +346,16 @@ ExpressionStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unn
     return result;
 }
 
+VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> ExpressionStep::getNeededSubcolumns(const ColumnsToSubcolumns & needed) const
+{
+    return {getSubcolumnsNeededOfInputs(actions_dag, *input_headers.front(), needed)};
+}
+
+IQueryPlanStep::ReplacedColumns ExpressionStep::replaceColumnsWithSubcolumns(
+    const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced)
+{
+    return readSubcolumnsOfInputs(actions_dag, *input_headers.front(), needed, replaced.front());
+}
 
 QueryPlanStepPtr ExpressionStep::clone() const
 {

@@ -118,36 +118,25 @@ void PulsarConsumer::commit()
 
 void PulsarConsumer::rollback()
 {
-    /// Request redelivery of everything that was consumed but not durably written.
-    for (const auto & message_id : pending_acks)
-        consumer->negativeAcknowledge(message_id);
-    pending_acks.clear();
-
-    /// Also put the prefetched but not yet returned tail of the current batch onto the
-    /// redelivery path and drop it, so the next query reading from this pooled consumer
-    /// does not resume from messages the aborted one already received.
-    for (; next_message != polled_messages.end(); ++next_message)
-        consumer->negativeAcknowledge(next_message->id());
-    polled_messages.clear();
-    next_message = polled_messages.end();
-
-    /// The client keeps one more prefetch buffer below `batchReceive` (the receiver queue), whose
-    /// messages are invisible here. Re-pooling the consumer would leave them attached to it, where
-    /// they could stay stranded or be acknowledged by a later read that never returned them. So the
-    /// storage closes the consumer instead (which puts all its unacknowledged messages, including
-    /// the receiver queue, onto the redelivery path) and recreates the slot (see `returnConsumer`).
-    usable = false;
-}
-
-void PulsarConsumer::release()
-{
-    /// Nothing is negatively acknowledged here: closing the consumer is what returns its messages
-    /// (the acknowledgement-pending ones, the prefetched tail of the batch and the receiver queue)
-    /// to the subscription, and a negative acknowledgement would only add a redelivery request
-    /// which closing the consumer makes redundant.
+    /// Forget everything that was consumed but not durably written, and the prefetched but not yet
+    /// returned tail of the current batch, so that nothing of it can be acknowledged or read later.
     pending_acks.clear();
     polled_messages.clear();
     next_message = polled_messages.end();
+
+    /// The messages go back to the subscription when the consumer is closed: the storage closes a
+    /// consumer that is not usable and recreates the slot (see `returnConsumer`), and the broker then
+    /// hands out all the unacknowledged messages of the closed consumer again. This covers the
+    /// messages forgotten above and the receiver queue of the client, which is invisible here.
+    ///
+    /// The messages are not negatively acknowledged before that, and not only because it would be
+    /// redundant. On a negative acknowledgement the broker starts to redeliver the message at once,
+    /// and to this very consumer if the subscription has no other one. If the consumer is closed
+    /// while such a redelivery is in progress and the next consumer subscribes right after, a
+    /// broker older than 4.0.15, 4.2.6 or 5.0.1 (https://github.com/apache/pulsar/pull/27007) forgets
+    /// the messages still waiting for the redelivery and does not rewind the subscription for the
+    /// new consumer, so they are not delivered to anyone until something else is published to the
+    /// topic.
     usable = false;
 }
 

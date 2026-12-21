@@ -1,3 +1,4 @@
+-- Random settings limits: aggregation_in_order_max_block_bytes=(1048576, None)
 -- Checks that `automatic_parallel_replicas_remember_boundary = 0` makes every query build the plan with parallel
 -- replicas, even one that the statistics of an earlier execution decline, so that benchmarks see the full cost of
 -- the decision. The same shape as `05331`: the output is several times the read, so a single node wins.

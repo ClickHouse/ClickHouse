@@ -197,6 +197,9 @@ public:
 
     QueryPipeline updateLightweight(const MutationCommands & commands, ContextPtr query_context) override;
     bool haveCommittingOps(const CommittingBlocks & committing_blocks, PartitionIdToMaxBlockPtr partitions, std::set<CommittingBlock::Op> ops) const;
+    /// Waits until inserts and mutations that allocated a block number below ours are committed, then
+    /// until the replication queue reaches the state they leave. Throws if the current query is cancelled
+    /// or exceeds `max_execution_time`, whatever its `timeout_overflow_mode`.
     void waitForCommittingOpsToFinish(zkutil::ZooKeeperPtr zookeeper, PartitionIdToMaxBlockPtr partitions, std::set<CommittingBlock::Op> ops, size_t backoff_ms, size_t sync_timeout_ms);
 
     /** Removes a replica from ZooKeeper. If there are no other replicas, it deletes the entire table from ZooKeeper.
@@ -884,6 +887,9 @@ private:
     /// Otherwise some replica may assign merge which intersects part_info.
     bool getFakePartCoveringAllPartsInPartition(const String & partition_id, MergeTreePartInfo & part_info,
                                                 std::optional<EphemeralLockInZooKeeper> & delimiting_block_lock, bool for_replace_range = false);
+    /// The same for an already allocated delimiting block number.
+    static bool getFakePartCoveringAllPartsInPartition(const String & partition_id, MergeTreePartInfo & part_info,
+                                                       Int64 delimiting_block_number, bool for_replace_range = false);
 
     /// Check for a node in ZK. If it is, remember this information, and then immediately answer true.
     mutable std::unordered_set<std::string> existing_nodes_cache;
@@ -905,9 +911,8 @@ private:
     ReplicatedMergeTreeAddress getReplicatedMergeTreeAddress() const;
 
     bool addOpsToDropAllPartsInPartition(
-        zkutil::ZooKeeper & zookeeper, const String & partition_id, bool detach,
+        zkutil::ZooKeeper & zookeeper, const String & partition_id, Int64 delimiting_block_number, bool detach,
         Coordination::Requests & ops, std::vector<LogEntryPtr> & entries,
-        std::vector<EphemeralLockInZooKeeper> & delimiting_block_locks,
         std::vector<size_t> & log_entry_ops_idx);
 
     void dropPartitions(const zkutil::ZooKeeperPtr & zookeeper, const Strings & partition_ids, bool detach, ContextPtr query_context);
@@ -915,6 +920,8 @@ private:
 
     void dropPartsNoWaitNoThrow(const Strings & part_names) override;
     void dropPart(const String & part_name, bool detach, ContextPtr query_context) override;
+
+    std::vector<MergeTreePartInfo> getQueuedPartInfos() const override;
 
     // Partition helpers
     void dropPartition(const ASTPtr & partition, bool detach, ContextPtr query_context) override;
@@ -1027,8 +1034,8 @@ private:
 
     struct DataValidationTasks : public IStorage::DataValidationTasksBase
     {
-        explicit DataValidationTasks(DataPartsVector && parts_, BackgroundSchedulePoolPausableTask::PauseHolderPtr && pause_)
-            : pause(std::move(pause_)), parts(std::move(parts_)), it(parts.begin())
+        DataValidationTasks(DataPartsVector && parts_, BackgroundSchedulePoolPausableTask::PauseHolderPtr && pause_, ContextPtr context_)
+            : pause(std::move(pause_)), parts(std::move(parts_)), it(parts.begin()), context(std::move(context_))
         {}
 
         DataPartPtr next()
@@ -1052,16 +1059,29 @@ private:
         mutable std::mutex mutex;
         DataPartsVector parts;
         DataPartsVector::const_iterator it;
+
+        ContextPtr context;
     };
 
     const String TMP_PREFIX_REPLACE_PARTITION_FROM = "tmp_replace_from_";
+    /// A partition of a source table with a different partition key: its parts,
+    /// and the partition of this table for them (see `getPartitionOfAdoptedParts`).
+    struct AdoptedSourcePartition
+    {
+        DataPartsVector parts;
+        MergeTreePartition partition;
+    };
+
+    /// `adopted_source_partition` is set if the source table has a different partition key.
+    /// Then its parts are attached, and the parts of the partition are not read again.
     std::unique_ptr<ReplicatedMergeTreeLogEntryData> replacePartitionFromImpl(
         const Stopwatch & watch,
         ProfileEventsScope & profile_events_scope,
         const StorageMetadataPtr & metadata_snapshot,
         const StorageMetadataPtr & source_metadata_snapshot,
         const MergeTreeData & src_data,
-        const String & partition_id,
+        const String & src_partition_id,
+        const AdoptedSourcePartition * adopted_source_partition,
         const zkutil::ZooKeeperPtr & zookeeper,
         bool replace,
         const bool & zero_copy_enabled,

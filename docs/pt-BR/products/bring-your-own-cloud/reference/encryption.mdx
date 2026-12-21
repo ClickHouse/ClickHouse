@@ -1,0 +1,64 @@
+---
+title: 'Criptografia de dados (BYOC)'
+sidebarTitle: 'Criptografia de dados'
+keywords: ['BYOC', 'criptografia', 'TDE', 'criptografia transparente de dados', 'CMEK', 'chaves de criptografia gerenciadas pelo cliente', 'KMS']
+description: 'Como o BYOC criptografa dados em repouso e como usar a Criptografia Transparente de Dados (TDE) e chaves de criptografia gerenciadas pelo cliente (CMEK) com chaves na sua própria conta na nuvem'
+doc_type: 'reference'
+---
+
+O BYOC criptografa dados em repouso em dois níveis. A criptografia no nível de armazenamento está sempre ativada. A Criptografia Transparente de Dados (TDE) acrescenta uma camada de criptografia no nível do banco de dados, e você pode substituir a chave dela pela sua própria (CMEK). Tanto as chaves quanto os dados criptografados permanecem na sua conta na nuvem.
+
+## Criptografia no nível de armazenamento {#storage-encryption}
+
+Os buckets que armazenam dados de tabelas e backups são criptografados em repouso com chaves AES-256 gerenciadas pelo provedor de nuvem: criptografia do lado do servidor do S3 na AWS, criptografia padrão do Google no GCP e criptografia do lado do serviço do Azure Storage no Azure. Não é necessário configurar nada.
+
+## Criptografia Transparente de Dados (TDE) {#tde}
+
+A TDE está disponível na AWS, no GCP e no Azure. Cada serviço com TDE tem sua própria chave de criptografia de dados (DEK). O ClickHouse criptografa os dados das tabelas com a DEK, usando `AES_256_CTR`, antes de gravá-los no armazenamento (consulte [desempenho](/pt-BR/products/cloud/guides/security/cmek#performance)). A DEK é armazenada somente em forma encapsulada, criptografada por uma chave de criptografia de chaves (KEK) na sua conta na nuvem. O servidor do ClickHouse desencapsula a DEK durante a inicialização e a mantém apenas em memória.
+
+Quando a TDE é ativada na sua infraestrutura BYOC, o ClickHouse cria na sua conta uma KEK padrão e uma identidade autorizada a usá-la, o delegado de TDE:
+
+|                 | AWS                                      | GCP                                                            | Azure                                              |
+| --------------- | ---------------------------------------- | -------------------------------------------------------------- | -------------------------------------------------- |
+| KEK padrão      | Uma chave KMS                            | Chave `tde-default-kek` no key ring `<infra>-tde` do Cloud KMS | Chave `tde-default-kek` no Key Vault `<infra>-tde` |
+| Delegado de TDE | IAM role `<infra>-<region>-tde-delegate` | Service account `<infra>-tde-delegate`                         | Identidade gerenciada `<infra>-tde-delegate`       |
+
+O servidor do ClickHouse e o serviço de gerenciamento do ClickHouse usam a KEK somente por meio do delegado de TDE. A KEK em si nunca sai do seu serviço de gerenciamento de chaves.
+
+A TDE criptografa os dados das tabelas e os backups gerados a partir deles. Os metadados do banco de dados, como as definições de tabelas, e o estado do ClickHouse Keeper não são protegidos pela TDE.
+
+### Habilitar TDE {#enable-tde}
+
+1. **Ative o TDE para sua infraestrutura BYOC.** Entre em contato com o suporte do ClickHouse. Sua stack de configuração inicial deve incluir as permissões de TDE: defina `include_tde_permissions` no módulo do Terraform ou `IncludeTDEPermissions` no template do AWS CloudFormation. Se sua infraestrutura já tiver passado pela configuração inicial, primeiro atualize a stack com essa configuração. Em seguida, o ClickHouse cria a KEK padrão e o delegado de TDE.
+2. **Crie o serviço com TDE.** No console do ClickHouse Cloud, abra **Enterprise features** durante a criação do serviço e ative **Enable Criptografia Transparente de Dados (TDE)**. Na Cloud API, defina `hasTransparentDataEncryption` como `true` ao criar o serviço.
+
+Na AWS, o TDE requer o ClickHouse 26.8 ou posterior.
+
+O TDE só pode ser ativado durante a criação do serviço e não pode ser desativado depois. Para criptografar os dados de um serviço existente, crie um novo serviço com TDE e copie os dados para ele.
+
+## Chaves de criptografia gerenciadas pelo cliente (CMEK) {#cmek}
+
+Um novo serviço com TDE usa a KEK padrão da sua infraestrutura. Para usar sua própria chave:
+
+1. **Crie uma chave** na AWS account, no projeto do GCP ou no tenant do Azure da sua infraestrutura BYOC. No GCP, use a própria chave, e não uma versão dela. No Azure, use uma chave RSA.
+2. **Conceda ao delegado de TDE acesso à chave:**
+   * AWS: adicione à key policy uma instrução que conceda ao principal `arn:aws:iam::<account-id>:role/<infra>-<region>-tde-delegate` as ações `kms:Encrypt`, `kms:Decrypt`, `kms:ReEncrypt*` e `kms:DescribeKey`.
+   * GCP: conceda a `<infra>-tde-delegate@<project-id>.iam.gserviceaccount.com` as funções **Cloud KMS CryptoKey Encrypter/Decrypter** e **Cloud KMS Viewer** na chave.
+   * Azure: atribua à identidade gerenciada `<infra>-tde-delegate` a função **Key Vault Crypto User** na chave.
+3. **Defina a chave no serviço.** No console, abra as **Configurações** do serviço. Na seção **Criptografia Transparente de Dados**, informe o ARN da chave (AWS), o caminho do recurso da chave (GCP) ou o nome da chave, o URI do Key Vault e o ID do locatário (Azure) e salve. Na AWS e no GCP, você também pode definir `transparentDataEncryptionKeyId` pela Cloud API.
+
+O serviço passa por um restart para aplicar a chave. Durante a alteração, a chave atual desencapsula a DEK e a sua chave a encapsula novamente. Os dados em si não são recriptografados.
+
+Para rotacionar a chave, repita estas etapas com uma nova chave. Serviços restaurados a partir dos backups deste serviço mantêm a chave com a qual foram restaurados; portanto, altere a chave deles também. Só exclua a chave anterior quando nenhum serviço a estiver usando e todos os serviços tiverem passado por um restart com a nova chave.
+
+<Warning>
+  Excluir a chave permanentemente torna os dados do serviço e seus backups irrecuperáveis. Cada serviço de gerenciamento de chaves mantém uma chave excluída recuperável durante um período de espera. Consulte [verificação periódica da chave KMS](/pt-BR/products/cloud/guides/security/cmek#kms-key-poller) para conhecer os períodos de espera e saber como recuperar uma chave.
+</Warning>
+
+## Verificações de acesso à chave {#key-access-checks}
+
+A cada 10 minutos, o ClickHouse verifica se o delegado de TDE ainda consegue usar a chave. Se a chave for desabilitada ou excluída, ou se o acesso do delegado a ela for revogado, o ClickHouse interrompe o serviço. O serviço e seus dados são preservados. Para retomar, restaure o acesso à chave e, em seguida, reinicie o serviço.
+
+## Backup e restauração {#backup-and-restore}
+
+Os backups de um serviço com TDE permanecem criptografados. Ao restaurar um deles, é criado um serviço com TDE que usa a chave atual do serviço de origem, e você pode [alterar a chave](#cmek) depois.

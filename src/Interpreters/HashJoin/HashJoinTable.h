@@ -9,14 +9,17 @@
 #include <Columns/IColumn.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/Prefetching.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <absl/functional/function_ref.h>
 
 #include <any>
+#include <array>
 #include <functional>
 #include <optional>
 #include <span>
 #include <unordered_set>
+#include <utility>
 
 namespace DB
 {
@@ -182,8 +185,8 @@ public:
     using Cursor = std::any;
 
     /// `key_class` is the key type of a one-bucket map. A two-level `layout` turns it into the two-level type.
-    /// `robin_hood_allowed` is the setting `enable_robin_hood_hash_for_joins`: a two-level map may switch to the Robin Hood mode
-    /// when it grows large.
+    /// `robin_hood_mode` says when a two-level map may switch to the Robin Hood mode.
+    /// In the mode `OnMemoryPressure` the buckets ask `growth_budget`, which must outlive the table.
     HashJoinTable(
         Type key_class,
         Sizes key_sizes_,
@@ -191,7 +194,8 @@ public:
         JoinStrictness strictness,
         JoinMapsKind maps_kind,
         const HashJoinBuildLayout & layout,
-        bool robin_hood_allowed);
+        RobinHoodMode robin_hood_mode,
+        HashTableGrowthBudget * growth_budget);
 
     /// The key type of the maps. Only `tryConvertToFixedHashMap` changes it.
     Type type() const { return key_type; }
@@ -220,7 +224,7 @@ public:
         const ColumnRawPtrs & key_columns;
         const ScatteredBlock::Selector & selector;
         UInt32 stored_block_no;
-        ConstNullMapPtr null_map;
+        std::optional<NullMapView> null_map;
         const JoinCommon::JoinMask & join_mask;
     };
 
@@ -290,18 +294,33 @@ public:
         dispatchType([&]<Type TYPE>() { typedMap<TYPE, Maps>(*this).forEachMapped(std::forward<F>(f)); });
     }
 
-    /// Computes the cell prefix sums and the min/max bounds of a direct-addressed map. Call it after the last insert.
+    /// Computes bucket cell ranges and prefix sums, direct-addressed min/max bounds, and AMAC support. Call after the last `insert`.
     void freezeForProbing();
+
+    bool shouldUseAmacLookup(HashJoinAmacMode mode) const
+    {
+        if (mode == HashJoinAmacMode::OFF)
+            return false;
+        if (mode == HashJoinAmacMode::ON)
+            return amac_support != AmacSupport::Unsupported;
+        return amac_support == AmacSupport::LargeTable;
+    }
+
+    bool hasRobinHoodBuckets() const { return has_robin_hood_buckets; }
+    /// Whether each bucket is in the Robin Hood mode, indexed by the bucket number.
+    const bool * bucketIsRobinHood() const { return bucket_is_robin_hood.data(); }
 
     size_t bufferBytes() const;
     size_t bufferSizeInCells() const;
     size_t cellSize() const;
+    /// Size in bytes of the stored key type. Maps that store a `std::string_view` report the size of the view.
+    size_t mapKeySize() const;
 
     /// Replaces the map of a `key32` or `key64` table with a direct-addressed one if its keys span a small enough range. That
     /// map reads keys relative to the key range. Sets the key type and the key range of the table, and returns whether it did.
     bool tryConvertToFixedHashMap(bool is_signed);
 
-    /// For a direct-addressed map, returns a function that tells which values of a column are keys of the map, for a
+    /// For a single-level direct-addressed map, returns a function that tells which values of a column are keys of the map, for a
     /// `SharedFixedHashTableRuntimeFilter`. For any other map, returns an empty function.
     std::function<ColumnPtr(const ColumnWithTypeAndName &)> makeSharedRuntimeFilter(bool build_signed) const;
 
@@ -318,8 +337,54 @@ public:
     /// `schedule` must run them before the table is destroyed.
     void clearInParallel(size_t num_jobs, absl::FunctionRef<void(std::function<void()>)> schedule);
 
+    /// The bytes that `halveBucket` would free now. Only the buckets of a two-level map with the Robin Hood grower are halved,
+    /// see `HashTable::halveInRobinHoodMode`.
+    size_t bytesFreedByHalvingBucket(size_t bucket) const;
+
+    /// Halves the bucket `bucket` if its keys fit in half its cells, and returns the bytes freed. Different buckets can be halved at once.
+    size_t halveBucket(size_t bucket);
+
     /// Frees the maps. The table stays, so that a concurrent `keys` stays valid.
     void releaseMaps();
+
+    static constexpr bool isPackedStringType(Type type)
+    {
+        return type == Type::key_packed_string || type == Type::two_level_key_packed_string;
+    }
+
+    /// Throws `LOGICAL_ERROR` for a direct-addressed map, which has no bucket tables.
+    /// Call after the last `insert` and keep the table unchanged while walking the ranges.
+    /// Splits concatenated buckets into ranges of about `keys_per_range` keys, assuming even occupancy within each bucket.
+    /// Each bucket reserves its first offset for the zero-key cell, even when the key is absent.
+    VectorWithMemoryTracking<std::pair<size_t, size_t>> getCellRanges(size_t keys_per_range) const;
+
+    struct KeyHashesWritten
+    {
+        size_t count;
+        /// Offset of the first key that did not fit, or `end` when all keys fit.
+        size_t resume_offset;
+    };
+
+    /// A direct-addressed map finds a key by its value: it checks the key range and at most one cell, without hashing the key.
+    static constexpr bool isDirectAddressed(Type type)
+    {
+        using enum HashJoin::Type;
+        return type == key8 || type == key16 || type == two_level_key8 || type == two_level_key16 || type == range8_key32
+            || type == range16_key32 || type == range17_key32 || type == range18_key32 || type == range8_key64 || type == range16_key64
+            || type == range17_key64 || type == range18_key64;
+    }
+
+    /// False for the maps that `writeRuntimeBloomFilterHashes` cannot walk: a direct-addressed map, which has no bucket tables,
+    /// and a hash-only map, which does not store the original keys.
+    static constexpr bool canWriteRuntimeBloomFilterHashes(Type type)
+    {
+        return !isDirectAddressed(type) && type != Type::hashed && type != Type::two_level_hashed;
+    }
+
+    /// Writes runtime Bloom filter hashes of `ON` column `key_position` for occupied cells in `[begin, end)`.
+    /// The range uses the bucket offsets defined by `getCellRanges`.
+    /// Requires `canWriteRuntimeBloomFilterHashes(type())`, and throws `LOGICAL_ERROR` otherwise.
+    KeyHashesWritten writeRuntimeBloomFilterHashes(size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const;
 
     /// The map of the key type `TYPE`, which must be `type()`.
     template <Type TYPE, typename Maps>
@@ -453,6 +518,10 @@ private:
     }
 
     template <Type TYPE, typename Maps>
+    KeyHashesWritten writeRuntimeBloomFilterHashesTyped(
+        const Maps & typed_maps, size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const;
+
+    template <Type TYPE, typename Maps>
     detail::KeyLayout makeKeyLayout(std::span<const std::optional<size_t>> key_outputs) const
     {
         using Map = JoinMapOf<TYPE, Maps>;
@@ -524,6 +593,15 @@ private:
     std::vector<std::unique_ptr<Arena>> arenas;
     BuildSlots slots;
     std::atomic<size_t> num_keys = 0;
+    enum class AmacSupport : uint8_t
+    {
+        Unsupported,
+        SmallTable,
+        LargeTable,
+    };
+    AmacSupport amac_support = AmacSupport::Unsupported;
+    bool has_robin_hood_buckets = false;
+    std::array<bool, NUM_HASH_TABLE_BUCKETS> bucket_is_robin_hood{};
 };
 
 }

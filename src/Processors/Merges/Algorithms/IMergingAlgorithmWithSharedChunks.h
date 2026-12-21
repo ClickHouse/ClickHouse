@@ -100,16 +100,20 @@ protected:
         return nonzero_level_parts_have_unique_keys && sources_origin_merge_tree_part_level[source_num] > 0;
     }
 
-    bool rowsHaveDifferentSortColumns(const RowRef & lhs, const RowRef & rhs)
+    bool rowsHaveDifferentSortColumns(const RowRef & lhs, const SortCursor & rhs)
     {
         /// By the time this method is called, `sources_origin_merge_tree_part_level[lhs.source_stream_index]` must have been
         /// initialized in either `initialize` or `consume`
-        if (lhs.source_stream_index == rhs.source_stream_index && sourceHasUniqueKeys(lhs.source_stream_index))
+        SortCursorImpl & impl = *rhs.impl;
+        if (lhs.source_stream_index == impl.order && sourceHasUniqueKeys(impl.order))
             return true;
 
-        auto first_non_equal = lhs.firstNonEqualSortColumnsWith(prev_unequal_column, rhs);
+        const auto & lhs_values = lhs.owned_chunk->sort_value_columns;
+        const size_t num_columns = lhs_values.size();
+        const size_t first_non_equal = detail::RowRef::checkEqualsFirstNonEqual(
+            num_columns, prev_unequal_column, lhs_values.data(), lhs.row_num, impl.sort_value_columns.data(), impl.getRow());
 
-        if (first_non_equal < lhs.sort_columns->size())
+        if (first_non_equal < num_columns)
         {
             prev_unequal_column = first_non_equal;
             return true;
