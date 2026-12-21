@@ -1,9 +1,9 @@
 -- the rows of a limit with ties are estimated with the distinct count of its key
 
-SET explain_query_plan_default = 'legacy', use_statistics = 1;
+SET explain_query_plan_default = 'legacy', use_statistics = 1, materialize_statistics_on_insert = 1;
 SET query_plan_join_swap_table = 'auto', query_plan_optimize_join_order_limit = 10, query_plan_optimize_join_order_randomize = 0;
 SET use_hash_table_stats_for_join_reordering = 0, enable_join_runtime_filters = 0, query_plan_top_k_through_join = 0;
-SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
+SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, query_plan_optimize_lazy_materialization = 0;
 
 DROP TABLE IF EXISTS l;
 DROP TABLE IF EXISTS r;
@@ -21,6 +21,14 @@ WHERE explain LIKE '%ReadFromMergeTree%';
 -- a unique key: about ten rows, the build side
 SELECT arrayStringConcat(groupArray(extract(explain, 'ReadFromMergeTree \\(\\w+\\.(\\w+)\\)')), ', ') FROM (EXPLAIN
     SELECT l.id, r.id FROM (SELECT * FROM l ORDER BY uniq LIMIT 10 WITH TIES) AS l LEFT JOIN r ON r.id = l.id)
+WHERE explain LIKE '%ReadFromMergeTree%';
+
+-- no rows and the last ten rows: the ties cannot add rows that the limit or the offset drops
+SELECT arrayStringConcat(groupArray(extract(explain, 'ReadFromMergeTree \\(\\w+\\.(\\w+)\\)')), ', ') FROM (EXPLAIN
+    SELECT l.id, r.id FROM (SELECT * FROM l ORDER BY same LIMIT 0 WITH TIES) AS l LEFT JOIN r ON r.id = l.id)
+WHERE explain LIKE '%ReadFromMergeTree%';
+SELECT arrayStringConcat(groupArray(extract(explain, 'ReadFromMergeTree \\(\\w+\\.(\\w+)\\)')), ', ') FROM (EXPLAIN
+    SELECT l.id, r.id FROM (SELECT * FROM l ORDER BY same LIMIT 10 OFFSET 99990 WITH TIES) AS l LEFT JOIN r ON r.id = l.id)
 WHERE explain LIKE '%ReadFromMergeTree%';
 
 DROP TABLE l;
