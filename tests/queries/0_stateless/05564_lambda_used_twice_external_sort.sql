@@ -32,6 +32,10 @@ WHERE arrayExists(x -> x = '2' AND c3 != '', arr) ORDER BY c2 DESC LIMIT 1 BY f 
 SELECT c1, arrayCount(x -> x = '2' AND c3 != '', arr) AS n FROM t_lambda_sort
 ORDER BY arrayFirst(x -> x = '2' AND c3 != '', arr) DESC, c2 DESC LIMIT 2;
 
+-- A sort key alias shares its lambda with another function of the projection.
+SELECT c1, arrayFirst(x -> x = '2' AND c3 != '', arr) AS f, arrayCount(x -> x = '2' AND c3 != '', arr) AS n FROM t_lambda_sort
+ORDER BY f DESC, c2 DESC LIMIT 2;
+
 SELECT count() FROM (
     EXPLAIN header = 1 SELECT c1, arrayFirst(x -> x = '2' AND c3 != '', arr) AS f FROM t_lambda_sort
     WHERE arrayExists(x -> x = '2' AND c3 != '', arr) ORDER BY c2 DESC LIMIT 2)
@@ -80,6 +84,9 @@ INSERT INTO t_lambda_array_join VALUES (2, [[4, 5], []]);
 SET query_plan_lift_up_array_join = 1;
 SELECT n, arrayMap(x -> x + n, a) FROM t_lambda_array_join ARRAY JOIN arrays AS a ORDER BY ALL;
 SELECT arrayMap(x -> x + n * 2, [n]) AS m, arrayMap(x -> x + n * 2, a) AS k FROM t_lambda_array_join ARRAY JOIN arrays AS a ORDER BY ALL;
+-- The same lambda in `WHERE` and `SELECT` over an `ARRAY JOIN`.
+SELECT n, b, arrayFirst(x -> x + n * 2 > 0, [b]) AS k FROM t_lambda_array_join ARRAY JOIN [1, 2] AS b
+WHERE arrayExists(x -> x + n * 2 > 0, [n]) ORDER BY n DESC, b;
 SELECT count() FROM (EXPLAIN header = 1 SELECT n, arrayMap(x -> x + n, a) FROM t_lambda_array_join ARRAY JOIN arrays AS a)
 WHERE explain LIKE '% Function(%';
 SELECT count() FROM (EXPLAIN header = 1 SELECT arrayMap(x -> x + n * 2, [n]) AS m, arrayMap(x -> x + n * 2, a) AS k
