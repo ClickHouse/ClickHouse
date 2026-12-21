@@ -1,6 +1,5 @@
 #pragma once
 
-#include <future>
 #include <city.h>
 #include <Parsers/IAST_fwd.h>
 #include <DataTypes/IDataType.h>
@@ -9,26 +8,19 @@
 #include <unordered_map>
 #include <vector>
 #include <mutex>
-#include <Core/ColumnsWithTypeAndName.h>
+#include <future>
+#include <Common/callOnce.h>
+#include <Storages/IStorage_fwd.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/FutureSetSettings.h>
 #include <Interpreters/SetKeys.h>
-#include <Interpreters/SetSpillable.h>
 #include <Interpreters/StorageID.h>
 #include <QueryPipeline/SizeLimits.h>
-#include <Storages/IStorage_fwd.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/callOnce.h>
+#include <Core/ColumnsWithTypeAndName.h>
 
 namespace DB
 {
 
 class QueryPlan;
-
-/// True if any step of `plan` - including the nested plans it owns through `getChildPlans` - holds a
-/// correlated `PLACEHOLDER` expression. Such a plan cannot be optimized or executed standalone: it
-/// has to be decorrelated first.
-bool planHasCorrelatedExpressions(const QueryPlan & plan);
 
 class Set;
 using SetPtr = std::shared_ptr<Set>;
@@ -48,7 +40,6 @@ struct SetAndKey
 {
     String key;
     SetPtr set;
-    std::shared_ptr<SetSpillState> spill_state = std::make_shared<SetSpillState>();
     StoragePtr external_table;
     /// `GLOBAL IN` under the analyzer attaches `external_table` only at pipeline build time (see
     /// `ReadFromRemote`), so the intent is recorded at set registration for the plan optimizations
@@ -69,32 +60,23 @@ public:
     virtual ~FutureSet() = default;
 
     /// Returns set if set is ready (created and filled) or nullptr if not.
-    [[nodiscard]] virtual SetPtr get() const = 0;
+    virtual SetPtr get() const = 0;
     /// Returns set->getElementsTypes(), even if set is not created yet.
-    [[nodiscard]] virtual DataTypes getTypes() const = 0;
+    virtual DataTypes getTypes() const = 0;
     /// If possible, return set with stored elements useful for PK analysis.
     virtual SetPtr buildOrderedSetInplace(const ContextPtr & context) = 0;
 
     /// The same, but never runs the subquery that fills the set: returns null if it is not built yet.
-    /// For consult-only callers, e.g. `ConditionSelectivityEstimator`, which wants a single selectivity number,
-    /// and the `NOT IN` atoms of a minmax skip index, which can skip only a granule that holds one value.
+    /// Its only caller is `ConditionSelectivityEstimator`, which wants a single selectivity number;
+    /// every other caller consumes the elements to prune or read data and so is entitled to build.
     /// A cost model that executes a subquery gives planning a side effect of unbounded cost, for a
     /// result the plan may end up not needing at all, so any further consult-only caller belongs here.
     SetPtr getOrderedSetIfAlreadyBuilt(const ContextPtr & context);
 
-    /// Whether the contents of the set can change while the query runs, without the query doing it.
-    /// Today that means an `ENGINE = Set` table (`SharedSet` in ClickHouse Cloud): `StorageSet::insertBlock`
-    /// inserts into the very `Set` object held here, so a concurrent `INSERT` is visible to a query that
-    /// already started. A set the query builds for itself is filled once and frozen. A caller that derives
-    /// a decision from the set and never revisits it - index analysis that prunes granules, say - must
-    /// refuse a mutable one. Deliberately abstract: a new kind of set has to answer this before index
-    /// analysis will trust it, rather than inheriting "immutable" by omission.
-    [[nodiscard]] virtual bool isMutableDuringQuery() const = 0;
-
     using Hash = CityHash_v1_0_2::uint128;
-    [[nodiscard]] virtual Hash getHash() const = 0;
+    virtual Hash getHash() const = 0;
 
-    [[nodiscard]] virtual ASTPtr getSourceAST() const = 0;
+    virtual ASTPtr getSourceAST() const = 0;
 };
 
 using FutureSetPtr = std::shared_ptr<FutureSet>;
@@ -104,26 +86,20 @@ using FutureSetPtr = std::shared_ptr<FutureSet>;
 class FutureSetFromStorage final : public FutureSet
 {
 public:
-    /// `is_mutable_during_query_` says whether `set_` is a table's own set, which keeps changing under
-    /// the query, or one the query built for itself. Not derived from `storage_id_`: the two agree
-    /// today, but a storage id is an identity, not a statement about who may write to the set.
-    explicit FutureSetFromStorage(Hash hash_, ASTPtr ast_, SetPtr set_, std::optional<StorageID> storage_id, bool is_mutable_during_query_);
+    explicit FutureSetFromStorage(Hash hash_, ASTPtr ast_, SetPtr set_, std::optional<StorageID> storage_id);
 
-    [[nodiscard]] SetPtr get() const override;
-    [[nodiscard]] DataTypes getTypes() const override;
+    SetPtr get() const override;
+    DataTypes getTypes() const override;
     SetPtr buildOrderedSetInplace(const ContextPtr &) override;
-    [[nodiscard]] Hash getHash() const override;
-    [[nodiscard]] ASTPtr getSourceAST() const override { return ast; }
+    Hash getHash() const override;
+    ASTPtr getSourceAST() const override { return ast; }
 
-    [[nodiscard]] bool isMutableDuringQuery() const override { return is_mutable_during_query; }
-
-    [[nodiscard]] const std::optional<StorageID> & getStorageID() const { return storage_id; }
+    const std::optional<StorageID> & getStorageID() const { return storage_id; }
 private:
     Hash hash;
     ASTPtr ast;
     std::optional<StorageID> storage_id;
     SetPtr set;
-    bool is_mutable_during_query;
 };
 
 using FutureSetFromStoragePtr = std::shared_ptr<FutureSetFromStorage>;
@@ -133,16 +109,10 @@ using FutureSetFromStoragePtr = std::shared_ptr<FutureSetFromStorage>;
 class FutureSetFromTuple final : public FutureSet
 {
 public:
-    /// With source_node_, the source AST is built from it on the first getSourceAST call; only remote filters read it.
-    FutureSetFromTuple(
-        Hash hash_, ASTPtr ast_, ColumnsWithTypeAndName block, bool transform_null_in, SizeLimits size_limits,
-        QueryTreeNodePtr source_node_ = nullptr);
+    FutureSetFromTuple(Hash hash_, ASTPtr ast_, ColumnsWithTypeAndName block, bool transform_null_in, SizeLimits size_limits);
 
     SetPtr get() const override { return set; }
     SetPtr buildOrderedSetInplace(const ContextPtr & context) override;
-
-    /// Filled from the literal list in the constructor and never touched again.
-    bool isMutableDuringQuery() const override { return false; }
 
     DataTypes getTypes() const override;
     Hash getHash() const override;
@@ -153,7 +123,7 @@ public:
     /// `getHash()`. Callers must check the set is small enough to justify the O(N log N) cost
     /// (see `query_plan_max_set_size_for_projection_match`).
     Hash getContentHash() const;
-    ASTPtr getSourceAST() const override;
+    ASTPtr getSourceAST() const override { return ast; }
     Columns getKeyColumns() const;
     /// Number of rows on the right-hand side *before* deduplication — the full length of the
     /// original `IN (...)` list, including repeated and `NULL` values. Available in O(1) and without
@@ -168,9 +138,7 @@ private:
 
     Hash hash;
     mutable Hash content_hash{};
-    mutable ASTPtr ast;
-    mutable QueryTreeNodePtr source_node;
-    mutable OnceFlag source_ast_once;
+    ASTPtr ast;
     SetPtr set;
     mutable SetKeyColumns set_key_columns;
     mutable OnceFlag fill_set_elements_once;
@@ -200,13 +168,17 @@ public:
         std::unique_ptr<QueryPlan> source_,
         StoragePtr external_table,
         std::shared_ptr<FutureSetFromSubquery> external_table_set_,
-        FutureSetSettings set_settings_);
+        bool transform_null_in,
+        SizeLimits size_limits,
+        size_t max_size_for_index);
 
     FutureSetFromSubquery(
         Hash hash_,
         ASTPtr ast_,
         QueryTreeNodePtr query_tree_,
-        FutureSetSettings set_settings_);
+        bool transform_null_in,
+        SizeLimits size_limits,
+        size_t max_size_for_index);
 
     ~FutureSetFromSubquery() override;
 
@@ -214,35 +186,25 @@ public:
     /// `DelayedCreatingSetStep` to another in automatic parallel replicas optimization.
     /// The `hash`, `ast` and other fields should be the identical for both `FutureSetFromSubquery` objects.
     void replaceSetAndKey(SetAndKeyPtr set);
-    [[nodiscard]] const SetAndKeyPtr & getSetAndKey() const { return set_and_key; }
+    SetAndKeyPtr detachSetAndKey();
 
-    [[nodiscard]] SetPtr get() const override;
-    [[nodiscard]] DataTypes getTypes() const override;
-    [[nodiscard]] Hash getHash() const override;
-    [[nodiscard]] ASTPtr getSourceAST() const override { return ast; }
+    SetPtr get() const override;
+    DataTypes getTypes() const override;
+    Hash getHash() const override;
+    ASTPtr getSourceAST() const override { return ast; }
     SetPtr buildOrderedSetInplace(const ContextPtr & context) override;
 
-    /// The query runs the subquery that fills this set, once; nothing outside the query can write to it.
-    /// Whether it is filled *yet* is a different question, answered by `get`.
-    [[nodiscard]] bool isMutableDuringQuery() const override { return false; }
-
-    /// `recoverable_build` marks the one in-place build whose result the deferred build can still redo;
-    /// see `CreatingSetStep::recoverable_build`. Deliberately not defaulted.
     std::unique_ptr<QueryPlan> build(
         const SizeLimits & network_transfer_limits,
-        const PreparedSetsCachePtr & prepared_sets_cache,
-        bool recoverable_build);
+        const PreparedSetsCachePtr & prepared_sets_cache);
 
     /// Prepare the set for a distributed plan, which ships its values with the worker tasks:
     /// retain the values, and make the source run as a distributed plan when its shape allows
     /// it. The following `build` call must skip the cache: a cached set has no values.
     void prepareForDistributedPlan(const ContextPtr & context);
 
-    /// `keep_elements_within_limits`: if set, the set keeps its elements, up to these limits: the caller needs them after the set is
-    /// built, see `Set::fillSetElements`.
-    void buildSetInplace(const ContextPtr & context, const std::optional<SizeLimits> & keep_elements_within_limits = {});
+    void buildSetInplace(const ContextPtr & context);
 
-    [[nodiscard]] const QueryTreeNodePtr & getQueryTree() const { return query_tree; }
     QueryTreeNodePtr detachQueryTree() { return std::move(query_tree); }
     void setQueryPlan(std::unique_ptr<QueryPlan> source_);
 
@@ -250,40 +212,20 @@ public:
     void setExternalTable(StoragePtr external_table_);
     void markExternalTableExpected() { set_and_key->external_table_expected = true; }
 
-    [[nodiscard]] const QueryPlan * getQueryPlan() const { return source.get(); }
+    const QueryPlan * getQueryPlan() const { return source.get(); }
     QueryPlan * getQueryPlan() { return source.get(); }
-
-    /// Keeps a copy of the plan of the subquery for a parallel replicas fragment which ships this set as its plan:
-    /// the fragment is serialized when its read starts, and by then the plan itself was consumed to build the set here.
-    /// The copy is only serialized, never optimized or executed (see `QueryPlan::cloneSubtreeForShipping`).
-    /// Returns false if the plan cannot be copied: a step of it can be serialized but not cloned.
-    [[nodiscard]] bool keepQueryPlanForShipping();
-
-    /// The plan that is shipped: the kept copy if there is one, otherwise the plan of the subquery if it was not consumed.
-    [[nodiscard]] const QueryPlan * getQueryPlanForShipping() const { return source_for_shipping ? source_for_shipping.get() : source.get(); }
-
-    /// A parallel replicas fragment ships this set as its values, because the set is already built with them, instead of
-    /// its plan. Set before the fragment is serialized.
-    void markShippedAsValues() { shipped_as_values = true; }
-    [[nodiscard]] bool isShippedAsValues() const { return shipped_as_values; }
 
     /// The set is backed by a `GLOBAL IN` / `GLOBAL JOIN` external table, either through the
     /// set that fills that table or through the table stored next to the set itself.
-    [[nodiscard]] bool hasExternalTable() const;
+    bool hasExternalTable() const;
 
 private:
     Hash hash;
     ASTPtr ast;
-    /// The set and the step that fills it are made with these settings.
-    FutureSetSettings set_settings;
     SetAndKeyPtr set_and_key;
     std::shared_ptr<FutureSetFromSubquery> external_table_set;
 
     std::unique_ptr<QueryPlan> source;
-    /// See `keepQueryPlanForShipping`.
-    std::unique_ptr<QueryPlan> source_for_shipping;
-    /// See `markShippedAsValues`.
-    bool shipped_as_values = false;
     QueryTreeNodePtr query_tree;
 
     /// Why the destructive in-place build in `buildOrderedSetInplace` failed after it consumed `source`.
@@ -297,40 +239,23 @@ private:
 
 using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
 
-/// Hashes a `FutureSet::Hash` for the unordered containers keyed by it. Declared here rather than
-/// inside `PreparedSets` so `BuiltSetsByHash` below can use it too; `PreparedSets::Hashing` aliases it.
-struct FutureSetHashing
-{
-    UInt64 operator()(const FutureSet::Hash & key) const { return key.low64 ^ key.high64; }
-};
-
-/// Sets that some earlier plan build already filled, keyed by `FutureSet::getHash`. A second plan
-/// build of the same query (automatic parallel replicas builds one to decide whether replicas pay
-/// off) can adopt them instead of re-running the subqueries: `FutureSetFromSubquery::build` and
-/// `buildOrderedSetInplace` both return early once the set is created.
-struct BuiltSetsByHash
-{
-    UnorderedMapWithMemoryTracking<FutureSet::Hash, SetAndKeyPtr, FutureSetHashing> sets;
-};
-using BuiltSetsByHashPtr = std::shared_ptr<BuiltSetsByHash>;
-
 /// Container for all the sets used in query.
 class PreparedSets
 {
 public:
 
     using Hash = CityHash_v1_0_2::uint128;
-    using Hashing = FutureSetHashing;
+    struct Hashing
+    {
+        UInt64 operator()(const Hash & key) const { return key.low64 ^ key.high64; }
+    };
 
     using SetsFromTuple = std::unordered_map<Hash, std::vector<FutureSetFromTuplePtr>, Hashing>;
     using SetsFromStorage = std::unordered_map<Hash, FutureSetFromStoragePtr, Hashing>;
     using SetsFromSubqueries = std::unordered_map<Hash, FutureSetFromSubqueryPtr, Hashing>;
 
-    /// The set lives in a table (`ENGINE = Set`, or `SharedSet` in ClickHouse Cloud), so it is mutable:
-    /// both hand over the table's own `Set` object, which an `INSERT` writes into in place.
     FutureSetFromStoragePtr addFromStorage(const Hash & key, ASTPtr ast, SetPtr set_, StorageID storage_id);
-    FutureSetFromTuplePtr addFromTuple(
-        const Hash & key, ASTPtr ast, ColumnsWithTypeAndName block, const Settings & settings, QueryTreeNodePtr source_node = nullptr);
+    FutureSetFromTuplePtr addFromTuple(const Hash & key, ASTPtr ast, ColumnsWithTypeAndName block, const Settings & settings);
 
     FutureSetFromSubqueryPtr addFromSubquery(
         const Hash & key,
@@ -346,17 +271,20 @@ public:
         QueryTreeNodePtr query_tree,
         const Settings & settings);
 
-    [[nodiscard]] FutureSetFromTuplePtr findTuple(const Hash & key, const DataTypes & types) const;
-    [[nodiscard]] FutureSetFromStoragePtr findStorage(const Hash & key) const;
-    [[nodiscard]] FutureSetFromSubqueryPtr findSubquery(const Hash & key) const;
+    FutureSetFromTuplePtr findTuple(const Hash & key, const DataTypes & types) const;
+    FutureSetFromStoragePtr findStorage(const Hash & key) const;
+    FutureSetFromSubqueryPtr findSubquery(const Hash & key) const;
 
     using Subqueries = std::vector<FutureSetFromSubqueryPtr>;
-    [[nodiscard]] Subqueries getSubqueries() const;
-    [[nodiscard]] bool hasSubqueries() const { return !sets_from_subqueries.empty(); }
+    Subqueries getSubqueries() const;
+    bool hasSubqueries() const { return !sets_from_subqueries.empty(); }
 
-    [[nodiscard]] const SetsFromTuple & getSetsFromTuple() const { return sets_from_tuple; }
+    const SetsFromTuple & getSetsFromTuple() const { return sets_from_tuple; }
+    // const SetsFromStorage & getSetsFromStorage() const { return sets_from_storage; }
+    // const SetsFromSubqueries & getSetsFromSubquery() const { return sets_from_subqueries; }
 
     static String toString(const Hash & key, const DataTypes & types);
+    static SizeLimits getSizeLimitsForSet(const Settings & settings);
 
 private:
     SetsFromTuple sets_from_tuple;
@@ -376,22 +304,9 @@ using SharedSet = std::shared_future<SetPtr>;
 class PreparedSetsCache
 {
 public:
-    PreparedSetsCache() = default;
-
-    /// A cache for the sets of one task that shares them through `shared_cache_` with the other tasks,
-    /// e.g. a mutation of one part: see `findOrPromiseToBuild`.
-    explicit PreparedSetsCache(std::shared_ptr<PreparedSetsCache> shared_cache_);
-
     /// Lookup for set in the cache.
     /// If it is found, get the future to be able to wait for the set to be built.
     /// Otherwise create a promise, build the set and set the promise value.
-    ///
-    /// A mutation task runs its pipeline with one thread, so while it waits for a set, the sets it has promised
-    /// to build are not built. It could wait for a set that it builds itself (the same `IN` subquery inside two
-    /// set subqueries gives two sets with the same key), or two tasks could wait for each other (each builds
-    /// one set and waits for the set the other builds). So a task that has an unfinished build of its own does
-    /// not wait for a set that is not built yet: it gets a promise that is not in the cache, and builds the set
-    /// once more. A task waits only when it builds nothing, so the task it waits for is not waiting.
     std::variant<std::promise<SetPtr>, SharedSet> findOrPromiseToBuild(const String & key);
 
 private:
@@ -400,16 +315,8 @@ private:
         SharedSet future; /// Other tasks can wait for the set to be built.
     };
 
-    /// The same as `findOrPromiseToBuild` of a cache without `shared_cache`; with a promise,
-    /// `promised_future` is the future that the other tasks wait for.
-    std::variant<std::promise<SetPtr>, SharedSet> findOrPromiseToBuildImpl(const String & key, SharedSet & promised_future);
-
     std::mutex cache_mutex;
     std::unordered_map<String, Entry> cache;
-
-    /// If set, the sets are looked up there, and `own_builds` are the futures of the sets this task promised to build.
-    const std::shared_ptr<PreparedSetsCache> shared_cache;
-    std::vector<SharedSet> own_builds;
 };
 
 using PreparedSetsCachePtr = std::shared_ptr<PreparedSetsCache>;

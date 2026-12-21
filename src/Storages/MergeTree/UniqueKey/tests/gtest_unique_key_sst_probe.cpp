@@ -5,20 +5,13 @@
 #if USE_ROCKSDB
 
 #include <Storages/MergeTree/UniqueKey/SSTIndexWriter.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeyDenseIndexOps.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyEncoding.h>
-#include <Storages/MergeTree/UniqueKey/UniqueKeySSTProbe.h>
 
-#include <Common/CurrentMemoryTracker.h>
-#include <Common/CurrentThread.h>
-#include <Common/MemoryTracker.h>
 #include <Common/ProfileEvents.h>
-#include <Common/ThreadStatus.h>
-#include <Common/scope_guard_safe.h>
 
 #include <Disks/DiskLocal.h>
 #include <Disks/SingleDiskVolume.h>
-#include <IO/HashingReadBuffer.h>
-#include <IO/ReadBufferFromFile.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
 
 #include <Columns/ColumnConst.h>
@@ -46,6 +39,16 @@
 #include <string>
 #include <vector>
 
+#include <IO/ReadHelpers.h>
+#include <IO/ReadSettings.h>
+#include <IO/WriteBufferFromFile.h>
+
+#if USE_SSL
+#include <Disks/DiskEncrypted.h>
+#include <IO/FileEncryptionCommon.h>
+#endif
+
+
 using namespace DB;
 
 namespace ProfileEvents
@@ -56,7 +59,6 @@ namespace ProfileEvents
 
 namespace DB::ErrorCodes
 {
-    extern const int MEMORY_LIMIT_EXCEEDED;
     extern const int SUPPORT_IS_DISABLED;
 }
 
@@ -68,8 +70,6 @@ namespace
         std::shared_ptr<DiskLocal> disk;
         std::shared_ptr<SingleDiskVolume> volume;
         std::shared_ptr<DataPartStorageOnDiskFull> storage;
-        /// Filled by the write path with the `unique_key_index.sst` entry.
-        MergeTreeDataPartChecksums checksums;
 
         void SetUp() override
         {
@@ -93,16 +93,12 @@ namespace
             std::filesystem::remove_all(tmp_path);
         }
 
-        [[nodiscard]] std::string finalPath() const
+        std::string finalPath() const
         {
             return storage->getFullPath() + "/" + SSTIndexWriter::FILE_NAME;
         }
 
     };
-
-    /// The static writers write and commit the SST in one step (recording the
-    /// checksum in `checksums`), so tests can read the file right after the
-    /// call. Returns the entry count (0 on empty input - no file).
 
     Columns makeUInt64Columns(const std::vector<UInt64> & keys)
     {
@@ -118,7 +114,7 @@ namespace
     /// `writeFromBlock` callers. Keys are inserted in input order.
     Block makeUInt64Block(const std::vector<UInt64> & keys)
     {
-        auto type_u64 = make_intrusive<DataTypeUInt64>();
+        auto type_u64 = std::make_shared<DataTypeUInt64>();
         auto col = type_u64->createColumn();
         auto * typed = typeid_cast<ColumnUInt64 *>(col.get());
         for (UInt64 k : keys)
@@ -181,8 +177,7 @@ TEST_F(SSTFixture, RoundTrip10K)
     auto block = makeUInt64Block(keys);
 
     UInt64 written = SSTIndexWriter::writeFromBlock(
-        *storage, block, Names{"k"}, /*permutation=*/nullptr, /*max_encoded_size=*/256,
-        checksums, /*fsync=*/false, getContext().context);
+        *storage, block, Names{"k"}, /*permutation=*/nullptr, /*max_encoded_size=*/256, getContext().context);
     ASSERT_EQ(written, N);
     ASSERT_TRUE(std::filesystem::exists(finalPath()));
 
@@ -222,8 +217,7 @@ TEST_F(SSTFixture, CorruptionRebuild)
     auto block = makeUInt64Block(keys);
 
     ASSERT_EQ(SSTIndexWriter::writeFromBlock(
-                  *storage, block, Names{"k"}, /*permutation=*/nullptr, 256,
-                  checksums, /*fsync=*/false, getContext().context),
+                  *storage, block, Names{"k"}, /*permutation=*/nullptr, 256, getContext().context),
               keys.size());
 
     {
@@ -241,10 +235,9 @@ TEST_F(SSTFixture, CorruptionRebuild)
             << "Expected corruption detection to fail Open; got: " << status.ToString();
     }
 
-    /// Rebuild from the same input -> open succeeds.
+    /// Rebuild from the same input → open succeeds.
     ASSERT_EQ(SSTIndexWriter::writeFromBlock(
-                  *storage, block, Names{"k"}, /*permutation=*/nullptr, 256,
-                  checksums, /*fsync=*/false, getContext().context),
+                  *storage, block, Names{"k"}, /*permutation=*/nullptr, 256, getContext().context),
               keys.size());
 
     rocksdb::SstFileReader reader(makeReaderOptions());
@@ -255,78 +248,16 @@ TEST_F(SSTFixture, CorruptionRebuild)
     EXPECT_TRUE(sstIteratorContains(reader, encoded[0]));
 }
 
-/// A valid SST whose entry count does not match the part's `rows_count` (a
-/// stale/wrong-count index) opens and verifies its block checksums cleanly, so
-/// neither `Open` nor `VerifyChecksum` flags it. `num_entries` (read from the
-/// SST's table properties) is the only signal that discriminates it, and it is
-/// exactly what load-time validation compares against `rows_count`. Pins that
-/// `num_entries` is exposed and equals the entries actually written, so the
-/// wrong-count case is detectable. (The load-time policy that acts on the
-/// mismatch lives in `classifyDenseIndexSST`.)
-TEST_F(SSTFixture, NumEntriesDiscriminatesWrongCountSST)
-{
-    /// Write a valid 1-entry SST (stands in for a stale index swapped onto a
-    /// part whose real `rows_count` is larger).
-    auto block = makeUInt64Block({99});
-    ASSERT_EQ(SSTIndexWriter::writeFromBlock(
-       *storage, block, Names{"k"}, /*permutation=*/nullptr, 256,
-              checksums, /*fsync=*/false, getContext().context),
-              1u);
-
-    auto reader = openSSTReaderFromStorage(storage, SSTIndexWriter::FILE_NAME);
-    /// Opens and every block checksum verifies - the damage is size-preserving.
-    ASSERT_TRUE(reader->verifyChecksum().ok());
-
-    auto props = reader->getProperties();
-    ASSERT_NE(props, nullptr);
-    /// The entry count is exposed and truthful; comparing it against a part's
-    /// `rows_count` (1 != 3, say) is what catches a stale/wrong-count index.
-    EXPECT_EQ(props->num_entries, 1u);
-}
-
 /// Empty-input short-circuit: zero keys → the output stream is never
-/// opened, so no `.sst` is produced. Pins `finish`'s empty-input contract.
+/// opened, so no `.sst` is produced. Pins `finalizeToStorage`'s
+/// empty-input contract.
 TEST_F(SSTFixture, EmptyInputProducesNoFile)
 {
     auto block = makeUInt64Block({});
     UInt64 written = SSTIndexWriter::writeFromBlock(
-        *storage, block, Names{"k"}, /*permutation=*/nullptr, 256,
-        checksums, /*fsync=*/false, getContext().context);
+        *storage, block, Names{"k"}, /*permutation=*/nullptr, 256, getContext().context);
     EXPECT_EQ(written, 0u);
     EXPECT_FALSE(std::filesystem::exists(finalPath()));
-    /// No file → no checksum entry, so the part never claims one that cannot be read.
-    EXPECT_FALSE(checksums.files.contains(SSTIndexWriter::FILE_NAME));
-}
-
-/// The write path records the SST under its own file name in `out_checksums`,
-/// describing the bytes actually on disk - that is what makes the
-/// `checksums.txt` entry (and so `CHECK TABLE`) meaningful. The hash is
-/// recomputed here independently via `HashingReadBuffer`.
-TEST_F(SSTFixture, RecordsChecksumMatchingFileOnDisk)
-{
-    std::vector<UInt64> keys;
-    for (UInt64 i = 0; i < 200; ++i)
-        keys.push_back(i * 5);
-    auto block = makeUInt64Block(keys);
-
-    ASSERT_EQ(SSTIndexWriter::writeFromBlock(
-                  *storage, block, Names{"k"}, /*permutation=*/nullptr, 256,
-                  checksums, /*fsync=*/false, getContext().context),
-              keys.size());
-
-    ASSERT_TRUE(checksums.files.contains(SSTIndexWriter::FILE_NAME));
-    const auto & recorded = checksums.files.at(SSTIndexWriter::FILE_NAME);
-
-    std::error_code ec;
-    auto file_size = std::filesystem::file_size(finalPath(), ec);
-    ASSERT_FALSE(ec) << ec.message();
-    EXPECT_EQ(recorded.file_size, file_size);
-
-    ReadBufferFromFile in(finalPath());
-    HashingReadBuffer hashing_in(in);
-    hashing_in.ignoreAll();
-    EXPECT_EQ(hashing_in.count(), recorded.file_size);
-    EXPECT_EQ(hashing_in.getHash(), recorded.file_hash);
 }
 
 /// Row-number value encoding: SST values are UInt32 BE. End-to-end scan
@@ -340,8 +271,7 @@ TEST_F(SSTFixture, RowNumbersMonotonic)
     auto block = makeUInt64Block(keys);
 
     ASSERT_EQ(SSTIndexWriter::writeFromBlock(
-                  *storage, block, Names{"k"}, /*permutation=*/nullptr, 256,
-                  checksums, /*fsync=*/false, getContext().context), N);
+                  *storage, block, Names{"k"}, /*permutation=*/nullptr, 256, getContext().context), N);
 
     rocksdb::SstFileReader reader(makeReaderOptions());
     ASSERT_TRUE(reader.Open(finalPath()).ok());
@@ -361,7 +291,7 @@ TEST_F(SSTFixture, RowNumbersMonotonic)
 /// memory sort + `_part_offset` row_number derivation.
 TEST_F(SSTFixture, UnsortedBlockSortedBeforeWrite)
 {
-    auto type_u64 = make_intrusive<DataTypeUInt64>();
+    auto type_u64 = std::make_shared<DataTypeUInt64>();
     auto col = type_u64->createColumn();
     auto * typed = typeid_cast<ColumnUInt64 *>(col.get());
     std::vector<UInt64> values{500, 100, 900, 200, 300, 800, 400, 700, 600, 1000};
@@ -373,7 +303,7 @@ TEST_F(SSTFixture, UnsortedBlockSortedBeforeWrite)
 
     UInt64 written = SSTIndexWriter::writeFromBlockUnsorted(
         *storage, block, Names{"k"}, /*permutation=*/nullptr,
-        /*max_encoded_size=*/256, checksums, /*fsync=*/false, getContext().context);
+        /*max_encoded_size=*/256, getContext().context);
     ASSERT_EQ(written, values.size());
 
     rocksdb::SstFileReader reader(makeReaderOptions());
@@ -417,7 +347,7 @@ TEST_F(SSTFixture, UnsortedBlockSortedBeforeWrite)
 /// `SstFileWriter::Put` would reject it.
 TEST_F(SSTFixture, UnsortedNullableSortsConsistently)
 {
-    auto type_nullable_u64 = makeNullable(make_intrusive<DataTypeUInt64>());
+    auto type_nullable_u64 = makeNullable(std::make_shared<DataTypeUInt64>());
     auto col = type_nullable_u64->createColumn();
 
     /// Mix: non-null 50, NULL, non-null 10, non-null 30. Insert order
@@ -435,7 +365,7 @@ TEST_F(SSTFixture, UnsortedNullableSortsConsistently)
 
     UInt64 written = SSTIndexWriter::writeFromBlockUnsorted(
         *storage, block, Names{"k"}, /*permutation=*/nullptr,
-        /*max_encoded_size=*/256, checksums, /*fsync=*/false, getContext().context);
+        /*max_encoded_size=*/256, getContext().context);
     ASSERT_EQ(written, 4u);
 
     rocksdb::SstFileReader reader(makeReaderOptions());
@@ -463,7 +393,7 @@ TEST_F(SSTFixture, UnsortedNullableSortsConsistently)
 /// permutation), not the source-row index.
 TEST_F(SSTFixture, UnsortedWithCallerPermutationStoresPartOffset)
 {
-    auto type_u64 = make_intrusive<DataTypeUInt64>();
+    auto type_u64 = std::make_shared<DataTypeUInt64>();
     auto col = type_u64->createColumn();
     auto * typed = typeid_cast<ColumnUInt64 *>(col.get());
     /// Source-order UKs: 500, 100, 900, 200, 300.
@@ -480,7 +410,7 @@ TEST_F(SSTFixture, UnsortedWithCallerPermutationStoresPartOffset)
 
     UInt64 written = SSTIndexWriter::writeFromBlockUnsorted(
         *storage, block, Names{"k"}, &pk_perm,
-        /*max_encoded_size=*/256, checksums, /*fsync=*/false, getContext().context);
+        /*max_encoded_size=*/256, getContext().context);
     ASSERT_EQ(written, values.size());
 
     rocksdb::SstFileReader reader(makeReaderOptions());
@@ -510,7 +440,7 @@ TEST_F(SSTFixture, UnsortedWithCallerPermutationStoresPartOffset)
 /// the expected SST shape (sorted keys + monotonic row_numbers).
 TEST_F(SSTFixture, WriteFromBlockProducesSortedSST)
 {
-    auto type_u64 = make_intrusive<DataTypeUInt64>();
+    auto type_u64 = std::make_shared<DataTypeUInt64>();
     auto col = type_u64->createColumn();
     auto * typed = typeid_cast<ColumnUInt64 *>(col.get());
     constexpr size_t N = 64;
@@ -521,8 +451,7 @@ TEST_F(SSTFixture, WriteFromBlockProducesSortedSST)
     block.insert({std::move(col), type_u64, "k"});
 
     UInt64 written = SSTIndexWriter::writeFromBlock(
-        *storage, block, Names{"k"}, /*permutation=*/nullptr, /*max_encoded_size=*/256,
-        checksums, /*fsync=*/false, getContext().context);
+        *storage, block, Names{"k"}, /*permutation=*/nullptr, /*max_encoded_size=*/256, getContext().context);
     ASSERT_EQ(written, N);
     ASSERT_TRUE(std::filesystem::exists(finalPath()));
 
@@ -543,7 +472,7 @@ TEST_F(SSTFixture, WriteFromBlockProducesSortedSST)
 /// (encoder static_casts based on getDataType(), UB on ColumnConst).
 TEST_F(SSTFixture, WriteFromBlockConstUKColumnAccepted)
 {
-    auto type_u64 = make_intrusive<DataTypeUInt64>();
+    auto type_u64 = std::make_shared<DataTypeUInt64>();
     auto inner = type_u64->createColumn();
     typeid_cast<ColumnUInt64 *>(inner.get())->insertValue(42);
     ColumnPtr const_col = ColumnConst::create(std::move(inner), 1);
@@ -552,23 +481,22 @@ TEST_F(SSTFixture, WriteFromBlockConstUKColumnAccepted)
     block.insert({const_col, type_u64, "k"});
 
     UInt64 written = SSTIndexWriter::writeFromBlock(
-        *storage, block, Names{"k"}, /*permutation=*/nullptr, /*max_encoded_size=*/256,
-        checksums, /*fsync=*/false, getContext().context);
+        *storage, block, Names{"k"}, /*permutation=*/nullptr, /*max_encoded_size=*/256, getContext().context);
     EXPECT_EQ(written, 1u);
     EXPECT_TRUE(std::filesystem::exists(finalPath()));
 }
 
-/// A duplicate key inside one block is rejected by the writer; the commit's probe resolves
-/// conflicts between blocks, not within one. Covers the sorted writer directly and the unsorted
-/// writer via `write` with a non-UK sort key.
+/// A duplicate UNIQUE KEY inside one block must be rejected with the defined
+/// SUPPORT_IS_DISABLED (interim stance: no INSERT-time dedup yet), not surface
+/// RocksDB's raw non-increasing-key error. Covers the sorted writer directly
+/// and the unsorted writer via `write` with a non-UK sort key.
 TEST_F(SSTFixture, DuplicateKeyInBlockRejected)
 {
     auto block = makeUInt64Block({7, 7});
     try
     {
         SSTIndexWriter::writeFromBlock(
-            *storage, block, Names{"k"}, /*permutation=*/nullptr, /*max_encoded_size=*/256,
-            checksums, /*fsync=*/false, getContext().context);
+            *storage, block, Names{"k"}, /*permutation=*/nullptr, /*max_encoded_size=*/256, getContext().context);
         FAIL() << "expected SUPPORT_IS_DISABLED for a duplicate UNIQUE KEY in the block";
     }
     catch (const DB::Exception & e)
@@ -585,8 +513,7 @@ TEST_F(SSTFixture, DuplicateKeyInBlockRejected)
     {
         SSTIndexWriter::write(
             *storage, block_unsorted, /*uk_names=*/Names{"k"}, /*sort_names=*/Names{"other"},
-            /*sort_reverse_flags=*/{}, /*permutation=*/nullptr, /*max_encoded_size=*/256,
-            checksums, /*fsync=*/false, getContext().context);
+            /*sort_reverse_flags=*/{}, /*permutation=*/nullptr, /*max_encoded_size=*/256, getContext().context);
         FAIL() << "expected SUPPORT_IS_DISABLED for a duplicate UNIQUE KEY (unsorted path)";
     }
     catch (const DB::Exception & e)
@@ -603,7 +530,7 @@ TEST_F(SSTFixture, DuplicateKeyInBlockRejected)
 /// and every key round-trips.
 TEST_F(SSTFixture, WriteDenseIndexDescPrefixFallsBackToUnsorted)
 {
-    auto type_u64 = make_intrusive<DataTypeUInt64>();
+    auto type_u64 = std::make_shared<DataTypeUInt64>();
     auto col = type_u64->createColumn();
     auto * typed = typeid_cast<ColumnUInt64 *>(col.get());
     /// DESC physical layout, as a part ordered by `k DESC` would store it.
@@ -622,8 +549,6 @@ TEST_F(SSTFixture, WriteDenseIndexDescPrefixFallsBackToUnsorted)
         /*sort_reverse_flags=*/std::vector<bool>{true},
         /*permutation=*/nullptr,
         /*max_encoded_size=*/256,
-        checksums,
-        /*fsync=*/false,
         getContext().context);
     ASSERT_EQ(written, values.size());
     ASSERT_TRUE(std::filesystem::exists(finalPath()));
@@ -678,58 +603,70 @@ TEST_F(SSTFixture, MidStreamFailurePropagatesCleanly)
     EXPECT_FALSE(std::filesystem::exists(finalPath()));
 }
 
-/// Red if finishing a build whose Bloom filter exceeds the memory limit allocates it anyway
-/// instead of failing with `MEMORY_LIMIT_EXCEEDED`.
-TEST_F(SSTFixture, FinishRefusesBloomFilterPastMemoryLimit)
+#if USE_SSL
+/// Exercise `SSTIndexWriter` through `DiskEncrypted` (non-trivial `WriteBuffer`),
+/// then round-trip: decrypt → `SstFileReader` validates keys and row numbers.
+TEST_F(SSTFixture, WriteThroughEncryptedDiskAdapter)
 {
-    constexpr UInt32 num_keys = 1'000'000;
-    constexpr auto filter_bytes = static_cast<Int64>(num_keys * SSTIndexWriter::BLOOM_BITS_PER_KEY / 8);
+    /// Build an encrypted disk wrapping a local disk.
+    std::filesystem::path enc_root = tmp_path / "enc_root";
+    std::filesystem::create_directories(enc_root);
+    auto local_disk = std::make_shared<DiskLocal>("enc_local", enc_root.string());
 
-    SSTIndexWriter writer(*storage, getContext().context);
-    std::string key(sizeof(UInt64), '\0');
-    for (UInt32 i = 0; i < num_keys; ++i)
+    auto enc_settings = std::make_unique<DiskEncryptedSettings>();
+    enc_settings->wrapped_disk = local_disk;
+    enc_settings->current_algorithm = FileEncryption::Algorithm::AES_128_CTR;
+    const String key = "1234567890123456";
+    enc_settings->current_key = key;
+    enc_settings->current_key_fingerprint = FileEncryption::calculateKeyFingerprint(key);
+    enc_settings->all_keys[enc_settings->current_key_fingerprint] = key;
+    auto enc_disk = std::make_shared<DiskEncrypted>("enc_disk", std::move(enc_settings));
+
+    auto enc_volume = std::make_shared<SingleDiskVolume>("enc_volume", enc_disk);
+    auto enc_storage = std::make_shared<DataPartStorageOnDiskFull>(enc_volume, "", "enc_part");
+
+    /// Write a small sorted SST through the encrypted-disk adapter.
+    std::vector<UInt64> keys{100, 200, 300, 400, 500};
+    auto block = makeUInt64Block(keys);
+
+    UInt64 written = SSTIndexWriter::writeFromBlock(
+        *enc_storage, block, Names{"k"}, /*permutation=*/nullptr, /*max_encoded_size=*/256, getContext().context);
+    ASSERT_EQ(written, keys.size());
+
+    /// The file exists on the underlying local disk (encrypted on disk).
+    std::string enc_final_path = enc_storage->getFullPath() + "/" + SSTIndexWriter::FILE_NAME;
+    ASSERT_TRUE(std::filesystem::exists(enc_final_path));
+
+    /// Read the decrypted SST content through the storage adapter and dump
+    /// to a plain temp file so `SstFileReader` can open it.
+    auto read_buf = enc_storage->readFile(SSTIndexWriter::FILE_NAME, ReadSettings{}, {});
+    String decrypted;
+    readStringUntilEOF(decrypted, *read_buf);
+    read_buf.reset();
+
+    std::filesystem::path plain_path = tmp_path / "decrypted.sst";
     {
-        const UInt64 big_endian = __builtin_bswap64(i);
-        std::memcpy(key.data(), &big_endian, sizeof(big_endian));
-        writer.addEncoded(key, i);
+        WriteBufferFromFile wb(plain_path.string());
+        wb.write(decrypted.data(), decrypted.size());
+        wb.finalize();
     }
 
-    MainThreadStatus::getInstance();
-    auto & thread_tracker = CurrentThread::get().memory_tracker;
-    const Int64 saved_untracked_limit = CurrentThread::get().untracked_memory_limit;
-    const Int64 saved_hard_limit = thread_tracker.getHardLimit();
-    const UInt64 saved_min_alloc_to_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
-    auto lift_limits = [&]
-    {
-        thread_tracker.setHardLimit(saved_hard_limit);
-        CurrentThread::get().untracked_memory_limit = saved_untracked_limit;
-        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(saved_min_alloc_to_throw);
-    };
-    SCOPE_EXIT_SAFE(lift_limits());
+    /// Verify the round-trip: keys and row numbers must be correct.
+    rocksdb::SstFileReader reader(makeReaderOptions());
+    ASSERT_TRUE(reader.Open(plain_path.string()).ok());
 
-    /// Track every allocation, never refuse one in `operator new` (the production default), and set a limit
-    /// that fits only half the filter.
-    CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(0);
-    CurrentThread::get().untracked_memory_limit = 0;
-    CurrentThread::flushUntrackedMemory();
-    thread_tracker.resetCounters();
-    thread_tracker.setHardLimit(filter_bytes / 2);
-
-    int code = 0;
-    try
+    auto cols = makeUInt64Columns(keys);
+    VectorWithMemoryTracking<String> encoded;
+    UniqueKeyEncoding::encodeBlock(cols, /*permutation=*/nullptr, /*max_size=*/256, encoded);
+    for (size_t i = 0; i < keys.size(); ++i)
     {
-        writer.finish(checksums, /*fsync=*/false);
+        std::string value;
+        ASSERT_TRUE(sstIteratorContains(reader, encoded[i], &value))
+            << "missing key at row " << i;
+        EXPECT_EQ(decodeRowNumberBE(value), static_cast<UInt32>(i));
     }
-    catch (const Exception & e)
-    {
-        code = e.code();
-    }
-    /// Lift the limits before the assertions, which allocate.
-    lift_limits();
-
-    EXPECT_EQ(code, ErrorCodes::MEMORY_LIMIT_EXCEEDED);
-    EXPECT_FALSE(checksums.files.contains(SSTIndexWriter::FILE_NAME));
 }
+#endif // USE_SSL
 
 #endif  // USE_ROCKSDB
 
@@ -741,6 +678,7 @@ TEST_F(SSTFixture, FinishRefusesBloomFilterPastMemoryLimit)
 #if !USE_ROCKSDB
 
 #include <Storages/MergeTree/UniqueKey/SSTIndexWriter.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeyDenseIndexOps.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyEncoding.h>
 
 #include <Disks/DiskLocal.h>
@@ -775,25 +713,22 @@ TEST(UniqueKeyNoRocksDB, StaticWritersThrowSupportIsDisabled)
     col->insert(Field(UInt64(1)));
     col->insert(Field(UInt64(2)));
     Block block{
-        {col->getPtr(), make_intrusive<DataTypeUInt64>(), "a"}
+        {col->getPtr(), std::make_shared<DataTypeUInt64>(), "a"}
     };
 
     Names uk_names{"a"};
-    MergeTreeDataPartChecksums checksums;
 
     /// Both static entry points must fail loudly on USE_ROCKSDB=0; a silent
     /// success would let the merge-write path skip index creation without the
     /// caller noticing.
     EXPECT_THROW(
         SSTIndexWriter::writeFromBlock(
-            *storage, block, uk_names, /*permutation=*/nullptr, /*max_encoded_size=*/256,
-            checksums, /*fsync=*/false, getContext().context),
+            *storage, block, uk_names, /*permutation=*/nullptr, /*max_encoded_size=*/256, getContext().context),
         DB::Exception);
 
     EXPECT_THROW(
         SSTIndexWriter::writeFromBlockUnsorted(
-            *storage, block, uk_names, /*permutation=*/nullptr, /*max_encoded_size=*/256,
-            checksums, /*fsync=*/false, getContext().context),
+            *storage, block, uk_names, /*permutation=*/nullptr, /*max_encoded_size=*/256, getContext().context),
         DB::Exception);
 
     EXPECT_FALSE(storage->existsFile(SSTIndexWriter::FILE_NAME));
@@ -838,17 +773,15 @@ TEST(UniqueKeyNoRocksDB, WriteDenseIndexOnInsertThrowsSupportIsDisabled)
     col->insert(Field(UInt64(1)));
     col->insert(Field(UInt64(2)));
     Block block{
-        {col->getPtr(), make_intrusive<DataTypeUInt64>(), "a"}
+        {col->getPtr(), std::make_shared<DataTypeUInt64>(), "a"}
     };
 
     auto metadata = std::make_shared<StorageInMemoryMetadata>();
     metadata->unique_key.column_names = {"a"};
-    MergeTreeDataPartChecksums checksums;
 
     EXPECT_THROW(
-        SSTIndexWriter::writeDenseIndexOnInsert(
-            *storage, metadata, block, /*permutation=*/nullptr, /*max_encoded_size=*/256,
-            checksums, /*fsync=*/false, getContext().context),
+        UniqueKeyDenseIndexOps::writeDenseIndexOnInsert(
+            *storage, metadata, block, /*permutation=*/nullptr, /*max_encoded_size=*/256, getContext().context),
         DB::Exception);
 
     EXPECT_FALSE(storage->existsFile(SSTIndexWriter::FILE_NAME));

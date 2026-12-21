@@ -11,10 +11,8 @@
 #include <base/types.h>
 
 #include <atomic>
-#include <bit>
 #include <set>
 #include <string_view>
-#include <Common/SetWithMemoryTracking.h>
 
 class SipHash;
 
@@ -23,14 +21,12 @@ namespace Poco::JSON { class Object; }
 namespace DB
 {
 
-class HiddenSecretsCollector;
-
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
 }
 
-using IdentifierNameSet = SetWithMemoryTracking<String>;
+using IdentifierNameSet = std::set<String>;
 
 class WriteBuffer;
 
@@ -58,10 +54,9 @@ private:
 
 public:
 
-    /// Bit 31 (bit 0 on big endian) of `flags_storage` is reserved for the `parenthesized` flag — see accessors below.
+    /// Bit 31 of `flags_storage` is reserved for the `parenthesized` flag — see accessors below.
     /// Derived `BitfieldStruct` definitions must keep `RESERVED_BITS <= 31`.
-    static constexpr UInt32 PARENTHESIZED_BIT_NUM = std::endian::native == std::endian::big ? 0 : 31;
-    static constexpr UInt32 PARENTHESIZED_BIT_MASK = UInt32{1} << PARENTHESIZED_BIT_NUM;
+    static constexpr UInt32 PARENTHESIZED_BIT_MASK = UInt32{1} << 31;
 
     /// If the element has extra parentheses around it, e.g., in "a + (b)", b has extra parentheses.
     bool isParenthesized() const { return (flags_storage & PARENTHESIZED_BIT_MASK) != 0; }
@@ -163,12 +158,7 @@ public:
     /** Get hash code, identifying this element and its subtree.
      *  Hashing by default ignores aliases (e.g. identifier aliases, function aliases, literal aliases) which is
      *  useful for common subexpression elimination. Set 'ignore_aliases = false' if you don't want that behavior.
-     *
-     *  The default implementation only hashes `getID` and `children`. When adding a member that is
-     *  not a child and is part of the element's meaning, hash it here as well, otherwise two
-     *  elements that differ only in that member get the same hash, and the callers that use the
-     *  hash as an identity of the expression treat them as the same expression.
-     */
+      */
     IASTHash getTreeHash(bool ignore_aliases) const;
     void updateTreeHash(SipHash & hash_state, bool ignore_aliases) const;
     virtual void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const;
@@ -378,8 +368,6 @@ public:
         /// (the `parenthesized` flag), so that `(a)` and `a` produce the same text. Used to store
         /// and to compare table definition expressions - see `formatIgnoringRedundantParentheses`.
         bool ignore_redundant_parentheses = false;
-        /// With `show_secrets` off, the values that are hidden are recorded there.
-        HiddenSecretsCollector * hidden_secrets = nullptr;
 
         explicit FormatSettings(
             bool one_line_,
@@ -424,6 +412,7 @@ public:
         const IAST * current_function = nullptr;  /// Pointer to the function whose arguments are being formatted
         bool parent_has_trailing_settings = false; /// A parent ASTQueryWithOutput will append SETTINGS after this node's output.
         bool has_trailing_output_options = false; /// A parent ASTQueryWithOutput has trailing output options (SETTINGS, FORMAT, INTO OUTFILE).
+        bool disable_from_first_syntax = false; /// Disable FROM-first syntax for SELECTs inside INSERT (to avoid parsing ambiguity).
         /// Set by a parent formatter that has explicitly emitted `(` around this child to indicate
         /// that the child should not emit its own `parenthesized` parens (which would duplicate the parent's).
         /// Consumed (cleared) by `IAST::format` so it only applies one level deep.
@@ -467,8 +456,7 @@ public:
       */
     String formatForLogging(size_t max_length = 0) const;
     String formatForErrorMessage() const;
-    template <typename StringType = String>
-    StringType formatWithSecretsOneLine() const;
+    String formatWithSecretsOneLine() const;
     String formatWithSecretsMultiLine() const;
 
     /** Same as `formatWithSecretsOneLine`, but the redundant parentheses that the user has written

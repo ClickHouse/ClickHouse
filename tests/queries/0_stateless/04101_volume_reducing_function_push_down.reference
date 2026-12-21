@@ -22,16 +22,6 @@ plan: sibling alias below outer sort and limit — not pushed
 0
 plan: small FixedString lengthUTF8 — not pushed
 0
-plan: wide FixedString length — pushed
-1
-plan: wide FixedString lengthUTF8 — pushed
-1
-plan: wide FixedString lengthUTF8 — no pushdown when disabled
-0
-result: wide FixedString lengthUTF8
-64
-64
-58
 plan: array length — not pushed
 0
 plan: nested expression (lengthUTF8(s)+1) below filter — not pushed
@@ -55,7 +45,7 @@ plan: default lift-up not regressed when push-down disabled
 plan: mixed roots keep only volume-reducing functions below sort
 1
 plan: do not push when the lifted expression needs the argument
-1
+0
 plan: mixed filter functions on one argument — not pushed
 1
 eq: filter
@@ -82,14 +72,3 @@ converges: argument computed below the sorting
 1
 6
 13
-converges: sort key reading the argument
-0
-5
-12
-0
-3	5
-0
-1
-1
-plan: wide column removed from the sort whose key reads it
-1

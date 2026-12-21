@@ -44,9 +44,6 @@ struct PartitionCommand
     /// true for ATTACH PART and DROP DETACHED PART (and false for PARTITION)
     bool part = false;
 
-    /// For DROP DETACHED PART LIKE.
-    bool part_like = false;
-
     /// For ATTACH PARTITION partition FROM db.table
     String from_database;
     String from_table;
@@ -78,7 +75,7 @@ struct PartitionCommand
     static std::optional<PartitionCommand> parse(const ASTAlterCommand * command);
     /// Convert type of the command to string (use not only type, but also
     /// different flags)
-    [[nodiscard]] std::string typeToString() const;
+    std::string typeToString() const;
 };
 
 using PartitionCommands = std::vector<PartitionCommand>;

@@ -1,11 +1,9 @@
 #include <Common/quoteString.h>
-#include <Parsers/HiddenSecretsCollector.h>
 #include <IO/Operators.h>
 #include <Parsers/ASTCreateNamedCollectionQuery.h>
 #include <Parsers/formatSettingName.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Common/FieldVisitorToString.h>
-#include <Common/HiddenSecret.h>
 
 
 namespace DB
@@ -18,10 +16,7 @@ ASTPtr ASTCreateNamedCollectionQuery::clone() const
 
 void ASTCreateNamedCollectionQuery::formatImpl(WriteBuffer & ostr, const IAST::FormatSettings & settings, IAST::FormatState &, IAST::FormatStateStacked) const
 {
-    ostr << "CREATE ";
-    if (or_replace)
-        ostr << "OR REPLACE ";
-    ostr << "NAMED COLLECTION ";
+    ostr << "CREATE NAMED COLLECTION ";
     if (if_not_exists)
         ostr << "IF NOT EXISTS ";
     ostr << backQuoteIfNeed(collection_name);
@@ -42,11 +37,7 @@ void ASTCreateNamedCollectionQuery::formatImpl(WriteBuffer & ostr, const IAST::F
         if (settings.show_secrets)
             ostr << " = " << applyVisitor(FieldVisitorToString(), change.value);
         else
-        {
-            ostr << " = " << HIDDEN_SECRET_LITERAL;
-            if (settings.hidden_secrets)
-                settings.hidden_secrets->add(change.value);
-        }
+            ostr << " = '[HIDDEN]'";
         auto override_value = overridability.find(change.name);
         if (override_value != overridability.end())
             ostr << " " << (override_value->second ? "" : "NOT ") << "OVERRIDABLE";

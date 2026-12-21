@@ -1,6 +1,4 @@
 #include <Common/Logger.h>
-#include <Common/ProfileEvents.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -11,7 +9,6 @@
 #include <IO/PeekableReadBuffer.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
-#include <Processors/Formats/DelimitedTextBatchReader.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <Processors/Formats/Impl/BinaryRowInputFormat.h>
 #include <Processors/Formats/Impl/CSVRowInputFormat.h>
@@ -23,11 +20,6 @@
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
-
-namespace ProfileEvents
-{
-    extern const Event TextFormatRowsParsedInBatches;
-}
 
 namespace DB
 {
@@ -41,7 +33,7 @@ namespace ErrorCodes
 
 namespace
 {
-    bool checkIfAllValuesAreTypeNames(const VectorWithMemoryTracking<String> & names)
+    bool checkIfAllValuesAreTypeNames(const std::vector<String> & names)
     {
         for (const auto & name : names)
         {
@@ -51,7 +43,7 @@ namespace
         return true;
     }
 
-    bool isSubsetOf(const UnorderedSetWithMemoryTracking<std::string_view> & subset, const UnorderedSetWithMemoryTracking<std::string_view> & set)
+    bool isSubsetOf(const std::unordered_set<std::string_view> & subset, const std::unordered_set<std::string_view> & set)
     {
         for (const auto & element : subset)
         {
@@ -86,11 +78,7 @@ RowInputFormatWithNamesAndTypes<FormatReaderImpl>::RowInputFormatWithNamesAndTyp
     , allow_variable_number_of_columns(allow_variable_number_of_columns_)
 {
     column_indexes_by_names.initFromBlock(getPort().getHeader());
-    format_reader->setDataTypes(data_types);
 }
-
-template <typename FormatReaderImpl>
-RowInputFormatWithNamesAndTypes<FormatReaderImpl>::~RowInputFormatWithNamesAndTypes() = default;
 
 template <typename FormatReaderImpl>
 void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readPrefix()
@@ -98,8 +86,7 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readPrefix()
     /// Search and remove BOM only in textual formats (CSV, TSV etc), not in binary ones (RowBinary*).
     /// Also, we assume that column name or type cannot contain BOM, so, if format has header,
     /// then BOM at beginning of stream cannot be confused with name or type of field, and it is safe to skip it.
-    /// The same applies if the header can be detected automatically, because the first row can be a header.
-    if (!is_binary && (with_names || with_types || try_detect_header || data_types.at(0)->textCanContainOnlyValidUTF8()))
+    if (!is_binary && (with_names || with_types || data_types.at(0)->textCanContainOnlyValidUTF8()))
     {
         skipBOMIfExists(*in);
     }
@@ -107,8 +94,8 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readPrefix()
     /// Skip prefix before names and types.
     format_reader->skipPrefixBeforeHeader();
 
-    VectorWithMemoryTracking<String> column_names;
-    VectorWithMemoryTracking<String> type_names;
+    std::vector<String> column_names;
+    std::vector<String> type_names;
     if (with_names)
         column_names = format_reader->readNames();
 
@@ -167,7 +154,7 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readPrefix()
 }
 
 template <typename FormatReaderImpl>
-void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::tryDetectHeader(VectorWithMemoryTracking<String> & column_names_out, VectorWithMemoryTracking<String> & type_names_out)
+void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::tryDetectHeader(std::vector<String> & column_names_out, std::vector<String> & type_names_out)
 {
     auto & read_buf = getReadBuffer();
     PeekableReadBuffer * peekable_buf = dynamic_cast<PeekableReadBuffer *>(&read_buf);
@@ -189,8 +176,8 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::tryDetectHeader(VectorWi
     /// that all values from this row is a subset of column names from provided header
     /// or column names from provided header is a subset of values from this row
     auto column_names = getPort().getHeader().getNames();
-    UnorderedSetWithMemoryTracking<std::string_view> column_names_set(column_names.begin(), column_names.end());
-    UnorderedSetWithMemoryTracking<std::string_view> first_row_values_set(first_row_values.begin(), first_row_values.end());
+    std::unordered_set<std::string_view> column_names_set(column_names.begin(), column_names.end());
+    std::unordered_set<std::string_view> first_row_values_set(first_row_values.begin(), first_row_values.end());
     if (!isSubsetOf(first_row_values_set, column_names_set) && !isSubsetOf(column_names_set, first_row_values_set))
     {
         /// Rollback to the beginning of the first row to parse it as data later.
@@ -272,7 +259,7 @@ bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readRow(MutableColumns &
                                 "Cannot insert NULL value into a column type '{}' at index {}",
                                 data_types[*rem_column_index]->getName(),
                                 *rem_column_index);
-                        data_types[*rem_column_index]->insertDefaultInto(*columns[*rem_column_index]);
+                        columns[*rem_column_index]->insertDefault();
                     }
                     ++file_column;
                 }
@@ -290,8 +277,7 @@ bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readRow(MutableColumns &
                     data_types[*column_index],
                     serializations[*column_index],
                     is_last_file_column,
-                    column_mapping->names_of_columns[file_column],
-                    *column_index);
+                    column_mapping->names_of_columns[file_column]);
             else
                 format_reader->skipField(file_column);
         }
@@ -321,8 +307,7 @@ bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readRow(MutableColumns &
                     data_types[*column_index],
                     serializations[*column_index],
                     is_last_file_column,
-                    column_mapping->names_of_columns[file_column],
-                    *column_index);
+                    column_mapping->names_of_columns[file_column]);
             else
                 format_reader->skipField(file_column);
         }
@@ -330,55 +315,13 @@ bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readRow(MutableColumns &
 
     format_reader->skipRowEndDelimiter();
 
-    column_mapping->insertDefaultsForNotSeenColumns(columns, data_types, ext.read_columns);
+    column_mapping->insertDefaultsForNotSeenColumns(columns, ext.read_columns);
 
     /// If defaults_for_omitted_fields is set to 0, we should leave already inserted defaults.
     if (!format_settings.defaults_for_omitted_fields)
         ext.read_columns.assign(ext.read_columns.size(), true);
 
     return true;
-}
-
-template <typename FormatReaderImpl>
-bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::supportsReadRows() const
-{
-    /// Most of the formats, and some of the settings of the others, have no reader of batches:
-    /// it is found out here, for a block, instead of at an attempt to read a batch before every row.
-    return format_settings.text_batch_parsing && !allow_variable_number_of_columns && format_reader->canReadRowsInBatches();
-}
-
-template <typename FormatReaderImpl>
-IRowInputFormat::ReadRowsResult RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readRows(
-    MutableColumns & columns, size_t max_rows, size_t max_bytes, BlockMissingValues & missing_values)
-{
-    if (unlikely(end_of_stream) || !format_reader->canReadNextRowInBatch())
-        return {};
-
-    if (!batch_reader)
-    {
-        /// The creation of the reader costs about as much as reading a row one field at a time,
-        /// and it is lost on an input of one or two rows, such as a message of a queue.
-        if (!DelimitedTextBatchReader::hasRowsForBatches(*in))
-            return {};
-
-        batch_reader = format_reader->createBatchReader(data_types, serializations, *column_mapping);
-    }
-
-    /// If defaults_for_omitted_fields is set to 0, we should leave already inserted defaults.
-    const auto result = batch_reader->read(*in, columns, max_rows, max_bytes, format_settings.defaults_for_omitted_fields ? &missing_values : nullptr);
-    if (result.rows)
-    {
-        ProfileEvents::increment(ProfileEvents::TextFormatRowsParsedInBatches, result.rows);
-        updateDiagnosticInfoAfterBatch(result.rows, result.offset_of_previous_row, result.offset_of_last_row);
-    }
-    return {.rows = result.rows, .rows_to_read_one_by_one = result.rows_to_read_one_by_one};
-}
-
-template <typename FormatReaderImpl>
-void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::setSerializationHints(const SerializationInfoByName & hints)
-{
-    RowInputFormatWithDiagnosticInfo::setSerializationHints(hints);
-    batch_reader.reset();
 }
 
 template <typename FormatReaderImpl>
@@ -414,8 +357,6 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::resetParser()
     column_mapping->not_presented_columns.clear();
     column_mapping->names_of_columns.clear();
     end_of_stream = false;
-    is_header_detected = false;
-    batch_reader.reset();
 }
 
 template <typename FormatReaderImpl>
@@ -426,7 +367,7 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::tryDeserializeField(cons
     {
         format_reader->checkNullValueForNonNullable(type);
         const bool is_last_file_column = file_column + 1 == column_mapping->column_indexes_for_input_fields.size();
-        format_reader->readField(column, type, serializations[*index], is_last_file_column, column_mapping->names_of_columns[file_column], *index);
+        format_reader->readField(column, type, serializations[*index], is_last_file_column, column_mapping->names_of_columns[file_column]);
     }
     else
     {
@@ -464,7 +405,7 @@ bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::parseRowAndPrintDiagnost
         else
         {
             static const String skipped_column_str = "<SKIPPED COLUMN>";
-            static const DataTypePtr skipped_column_type = make_intrusive<DataTypeNothing>();
+            static const DataTypePtr skipped_column_type = std::make_shared<DataTypeNothing>();
             static const MutableColumnPtr skipped_column = skipped_column_type->createColumn();
             if (!deserializeFieldAndPrintDiagnosticInfo(skipped_column_str, skipped_column_type, *skipped_column, out, file_column))
                 return false;
@@ -494,11 +435,6 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::setReadBuffer(ReadBuffer
     IInputFormat::setReadBuffer(in_);
 }
 
-std::unique_ptr<DelimitedTextBatchReader> FormatWithNamesAndTypesReader::createBatchReader(const DataTypes &, const Serializations &, const ColumnMapping &)
-{
-    throw Exception(ErrorCodes::LOGICAL_ERROR, "The format has no reader of batches of rows");
-}
-
 FormatWithNamesAndTypesSchemaReader::FormatWithNamesAndTypesSchemaReader(
     ReadBuffer & in_,
     const FormatSettings & format_settings_,
@@ -513,17 +449,16 @@ FormatWithNamesAndTypesSchemaReader::FormatWithNamesAndTypesSchemaReader(
 
 NamesAndTypesList FormatWithNamesAndTypesSchemaReader::readSchema()
 {
-    /// The first row can be a header, so a BOM before it is skipped, see `RowInputFormatWithNamesAndTypes::readPrefix`.
-    if (with_names || with_types || try_detect_header)
+    if (with_names || with_types)
         skipBOMIfExists(in);
 
     format_reader->skipPrefixBeforeHeader();
 
-    VectorWithMemoryTracking<String> column_names;
+    std::vector<String> column_names;
     if (with_names)
         column_names = format_reader->readNames();
 
-    VectorWithMemoryTracking<String> data_type_names;
+    std::vector<String> data_type_names;
     if (with_types)
     {
         format_reader->skipRowBetweenDelimiter();
@@ -572,7 +507,7 @@ namespace
     }
 }
 
-void FormatWithNamesAndTypesSchemaReader::tryDetectHeader(VectorWithMemoryTracking<String> & column_names, VectorWithMemoryTracking<String> & type_names)
+void FormatWithNamesAndTypesSchemaReader::tryDetectHeader(std::vector<String> & column_names, std::vector<String> & type_names)
 {
     auto first_row = readRowAndGetFieldsAndDataTypes();
 
@@ -624,7 +559,7 @@ void FormatWithNamesAndTypesSchemaReader::tryDetectHeader(VectorWithMemoryTracki
     }
 
     /// Create default names c1,c2,... for better exception messages.
-    VectorWithMemoryTracking<String> default_colum_names;
+    std::vector<String> default_colum_names;
     default_colum_names.reserve(first_row_types.size());
     for (size_t i = 0; i != first_row_types.size(); ++i)
         default_colum_names.push_back("c" + std::to_string(i + 1));
@@ -679,9 +614,9 @@ std::optional<DataTypes> FormatWithNamesAndTypesSchemaReader::readRowAndGetDataT
     return readRowAndGetDataTypesImpl();
 }
 
-VectorWithMemoryTracking<String> FormatWithNamesAndTypesSchemaReader::readNamesFromFields(const VectorWithMemoryTracking<String> & fields)
+std::vector<String> FormatWithNamesAndTypesSchemaReader::readNamesFromFields(const std::vector<String> & fields)
 {
-    VectorWithMemoryTracking<String> names;
+    std::vector<String> names;
     names.reserve(fields.size());
     auto escaping_rule = format_reader->getEscapingRule();
     for (const auto & field : fields)

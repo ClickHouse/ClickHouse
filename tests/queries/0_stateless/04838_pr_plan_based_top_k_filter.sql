@@ -5,8 +5,8 @@
 -- `tryOptimizeTopK` injects an internal `__topKFilter` function that is created on demand with a runtime
 -- threshold tracker and is never registered in `FunctionFactory`. Plan-based parallel replicas serializes a
 -- fragment of the plan to the replicas, so a `__topKFilter` left in that fragment made the replica fail with
--- `Unknown function __topKFilter`. The read is shipped before the filter is installed, as a plain read, and each
--- replica selects it for Top-K again when it optimizes the fragment, so the query is distributed with Top-K.
+-- `Unknown function __topKFilter`. A read carrying Top-K is now kept out of the fragment instead, so the
+-- query runs locally with Top-K rather than being distributed.
 --
 -- The trigger is an `ORDER BY ... LIMIT` on a column that is *not* the primary key, which is what makes
 -- dynamic filtering worthwhile in the first place.
@@ -19,6 +19,7 @@ ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 128;
 INSERT INTO t_pr_top_k SELECT number, number % 1000 FROM numbers(100000);
 OPTIMIZE TABLE t_pr_top_k FINAL;
 
+SET enable_analyzer = 1;
 SET enable_parallel_replicas = 1;
 SET parallel_replicas_for_non_replicated_merge_tree = 1;
 SET max_parallel_replicas = 3;
@@ -60,29 +61,27 @@ SETTINGS use_skip_indexes_on_data_read = 1, use_skip_indexes_for_top_k = 1;
 
 -- The shape assertions below pin every knob that decides whether Top-K applies at all: CI randomizes
 -- `use_top_k_dynamic_filtering`, `use_skip_indexes_for_top_k` and `query_plan_max_limit_for_top_k_optimization`
--- (which can be 0 or 1, both of which disable it for this query).
+-- (which can be 0 or 1, both of which disable it for this query), and without Top-K the read simply
+-- distributes as usual.
 SET use_top_k_dynamic_filtering = 1;
 SET use_skip_indexes_for_top_k = 1;
 SET query_plan_max_limit_for_top_k_optimization = 1000;
 
--- The read is distributed, and the local replica's read keeps Top-K.
+-- Top-K wins over distributing this read: the `__topKFilter` cannot be serialized, so the read is kept out
+-- of the shipped fragment and the query runs locally with Top-K still applied.
 SELECT '--- explain: Top-K kept in the plan ---';
 SELECT countIf(explain LIKE '%topKFilter%') > 0 AS has_top_k
 FROM (EXPLAIN actions = 1 SELECT b, a FROM t_pr_top_k ORDER BY b, a LIMIT 5);
-SELECT '--- explain: read distributed ---';
+SELECT '--- explain: read not distributed ---';
 SELECT countIf(explain LIKE '%ReadFromParallelReplicas%') > 0 AS has_remote_read
 FROM (EXPLAIN SELECT b, a FROM t_pr_top_k ORDER BY b, a LIMIT 5);
 
--- With Top-K disabled the same read is distributed too.
+-- Top-K is not lost merely because the setting is on: with Top-K disabled the same read distributes as usual,
+-- so the exclusion above is scoped to reads that actually carry the filter.
 SELECT '--- explain: read distributed with use_top_k_dynamic_filtering = 0, use_skip_indexes_for_top_k = 0 ---';
 SELECT countIf(explain LIKE '%ReadFromParallelReplicas%') > 0 AS has_remote_read
 FROM (EXPLAIN SELECT b, a FROM t_pr_top_k ORDER BY b, a LIMIT 5)
 SETTINGS use_top_k_dynamic_filtering = 0, use_skip_indexes_for_top_k = 0;
-
-SELECT '--- explain: read distributed when the PREWHERE cannot carry the filter ---';
-SELECT countIf(explain LIKE '%ReadFromParallelReplicas%') > 0 AS has_remote_read
-FROM (EXPLAIN SELECT b, a FROM t_pr_top_k PREWHERE blockSize() > 100 ORDER BY b, a LIMIT 5)
-SETTINGS use_skip_indexes_for_top_k = 0;
 
 -- That distributed read is the shipped-`SortingStep` path for a non-primary-key `ORDER BY`, so check its
 -- results too: the shape assertion above still passes if the per-replica sort or the merge on the initiator
