@@ -107,7 +107,7 @@ SELECT count() FROM x WHERE (i >= 3 AND i <= 6) OR i = 7 SETTINGS log_comment = 
 -- marks. Marks, not rows: on S3 storage a selected granule sometimes holds one row more.
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, ProfileEvents['SelectedMarks'] AS selected_marks FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 1 HOUR AND current_database = currentDatabase()
+WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
     AND type = 'QueryFinish' AND is_initial_query
     AND log_comment IN ('03560_normal_projection_and_parts', '03560_normal_only_projections', '03560_agg_projection_and_parts',
                         '03560_agg_only_projections', '03560_minmax_projection', '03560_exact_count_projection')

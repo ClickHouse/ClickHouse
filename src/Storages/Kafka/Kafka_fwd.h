@@ -5,7 +5,7 @@
 #include <Common/HiddenSecret.h>
 #include <optional>
 
-namespace Kafka
+namespace DB::Kafka
 {
 
 static constexpr auto TABLE_ENGINE_NAME = "Kafka";
