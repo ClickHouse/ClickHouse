@@ -63,6 +63,8 @@ public:
     /// Return the newest CSN loaded, or nullopt if nothing was new.
     std::optional<CSN> reloadCSNLogs(const zkutil::ZooKeeperPtr & zookeeper);
     std::optional<CSN> loadNewEntries(const zkutil::ZooKeeperPtr & zookeeper);
+    /// Every `log_gap_check_interval`, list `/log` and load the entries after a gap, where `loadNewEntries` stops.
+    std::optional<CSN> checkLogGap(const zkutil::ZooKeeperPtr & zookeeper);
     /// Call under the lock `beginTransaction` uses: it pairs this with the local-TID counter, and
     /// an old `start_csn` beside a rewound `local_tid` mints a TID that already exists.
     void publishSnapshot(CSN csn);

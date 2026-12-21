@@ -965,38 +965,40 @@ std::optional<CSN> TransactionLog::loadNewEntries(const zkutil::ZooKeeperPtr & z
     if (zookeeper->exists(fs::path(zookeeper_path_log) / Tx::serializeCSN(next), nullptr, log_updated_event))
         log_updated_event->set();
 
-    size_t new_entries = names.size();
+    /// Last: a Keeper error after this would lose the loaded entries.
     auto result = processCSNLogs(names, data);
-
-    /// A gap would stop the forward reads for good: check with a full listing.
-    const auto now = std::chrono::steady_clock::now();
-    if (now - last_log_gap_check_time >= log_gap_check_interval)
-    {
-        last_log_gap_check_time = now;
-        Strings entries_list = zookeeper->getChildren(zookeeper_path_log);
-
-        const CSN last_loaded = TSA_READ_ONE_THREAD(last_loaded_csn);
-        auto it = std::partition(entries_list.begin(), entries_list.end(),
-            [last_loaded](const String & name) { return Tx::deserializeCSN(name) <= last_loaded; });
-        /// `csn-<last + 1>` in the list is a commit made after the reads, not a gap.
-        const bool gap = it != entries_list.end()
-            && std::none_of(it, entries_list.end(), [last_loaded](const String & name) { return Tx::deserializeCSN(name) == last_loaded + 1; });
-        if (gap)
-        {
-            ::sort(it, entries_list.end(), [](const String & a, const String & b)
-                { return Tx::deserializeCSN(a) < Tx::deserializeCSN(b); });
-            LOG_ERROR(log, "`/log` has no entry csn-{}, but has {} newer entries from {}: loading them from the listing",
-                last_loaded + 1, std::distance(it, entries_list.end()), *it);
-            new_entries += std::distance(it, entries_list.end());
-            if (auto loaded = loadEntries(zookeeper, it, entries_list.end()))
-                result = loaded;
-        }
-    }
 
     ProfileEvents::increment(ProfileEvents::TransactionLogLoadMicroseconds, watch.elapsedMicroseconds());
     ProfileEvents::increment(ProfileEvents::TransactionLogLoads);
-    ProfileEvents::increment(ProfileEvents::TransactionLogLoadedEntries, new_entries);
+    ProfileEvents::increment(ProfileEvents::TransactionLogLoadedEntries, names.size());
     return result;
+}
+
+std::optional<CSN> TransactionLog::checkLogGap(const zkutil::ZooKeeperPtr & zookeeper)
+{
+    auto component_guard = Coordination::setCurrentComponent("TransactionLog::checkLogGap");
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_log_gap_check_time < log_gap_check_interval)
+        return {};
+    last_log_gap_check_time = now;
+
+    Strings entries_list = zookeeper->getChildren(zookeeper_path_log);
+
+    const CSN last_loaded = TSA_READ_ONE_THREAD(last_loaded_csn);
+    auto it = std::partition(entries_list.begin(), entries_list.end(),
+        [last_loaded](const String & name) { return Tx::deserializeCSN(name) <= last_loaded; });
+    /// `csn-<last + 1>` in the list is a commit made after the reads, not a gap.
+    const bool gap = it != entries_list.end()
+        && std::none_of(it, entries_list.end(), [last_loaded](const String & name) { return Tx::deserializeCSN(name) == last_loaded + 1; });
+    if (!gap)
+        return {};
+
+    ::sort(it, entries_list.end(), [](const String & a, const String & b)
+        { return Tx::deserializeCSN(a) < Tx::deserializeCSN(b); });
+    LOG_ERROR(log, "`/log` has no entry csn-{}, but has {} newer entries from {}: loading them from the listing",
+        last_loaded + 1, std::distance(it, entries_list.end()), *it);
+    ProfileEvents::increment(ProfileEvents::TransactionLogLoadedEntries, std::distance(it, entries_list.end()));
+    return loadEntries(zookeeper, it, entries_list.end());
 }
 
 CSN TransactionLog::getLatestSnapshot() const

@@ -408,6 +408,7 @@ void TransactionManager::runUpdatingThread()
             }
 
             publishLoadedSnapshot(txn_log.loadNewEntries(TSA_READ_ONE_THREAD(zookeeper)));
+            publishLoadedSnapshot(txn_log.checkLogGap(TSA_READ_ONE_THREAD(zookeeper)));
             tryFinalizeUnknownStateTransactions();
 
             /// Runs on every replica — durably persist locally-queued TID invalidations.
