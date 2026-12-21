@@ -22,10 +22,14 @@ tx 1 "BEGIN TRANSACTION" > /dev/null
 tx 1 "INSERT INTO t_05494 SETTINGS async_insert = 0 VALUES (1)" > /dev/null
 read -r _ hash < <(tx 1 "SELECT tid_hash FROM system.transactions WHERE tid = transactionID()
     SETTINGS throw_on_unsupported_query_inside_transaction = 0")
+# A running transaction keeps the `/log` entries after its snapshot, so commits of other tests cannot
+# trim the entry of tx 1 before the first check.
+tx 2 "BEGIN TRANSACTION" > /dev/null
 tx 1 "COMMIT" > /dev/null
 
 records() { $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.zookeeper WHERE path = '$SUCCEEDED' AND name = '$hash'"; }
 echo "record after commit: $(records)"
+tx 2 "ROLLBACK" > /dev/null
 
 for _ in $(seq 1 120); do
     [ "$(records)" = "0" ] && break
