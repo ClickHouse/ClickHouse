@@ -289,6 +289,13 @@ CLICKHOUSE_CI_PRE_ARRAY_COUNT_UINT64_VERSION = "26.7"
 
 ZOOKEEPER_CONTAINERS = ("zoo1", "zoo2", "zoo3")
 
+# The default image tags of `docker_compose_kafka.yml` have no ARM build.
+KAFKA_ARM_IMAGE_TAGS = {
+    "KAFKA_IMAGE_TAG": "7.9.0",
+    "KAFKA_SCHEMA_REGISTRY_IMAGE_TAG": "7.9.0",
+    "KAFKA_ZOOKEEPER_IMAGE_TAG": "3.8",
+}
+
 NET_LOCK_PATH = "/tmp/docker_net.lock"
 try:
     os.remove(NET_LOCK_PATH)
@@ -884,6 +891,7 @@ class ClickHouseCluster:
         self.base_azurite_cmd = []
         self.base_gcs_cmd = []
         self.base_nginx_cmd = []
+        self.base_sftp_cmd = []
         self.base_hdfs_cmd = []
         self.base_hdfs3_cmd = []
         self.base_prometheus_cmd = []
@@ -925,6 +933,7 @@ class ClickHouseCluster:
         self.with_ldap = False
         self.with_jdbc_bridge = False
         self.with_nginx = False
+        self.with_sftp = False
         self.with_hive = False
         self.with_coredns = False
         self.with_ytsaurus = False
@@ -1084,6 +1093,15 @@ class ClickHouseCluster:
         self.nginx_ip = None
         self._nginx_port = None
         self.nginx_id = self.get_instance_docker_id(self.nginx_host)
+
+        # available when with_sftp == True: an OpenSSH server, the files of `sftp_user` are in `sftp_home`
+        self.sftp_host = "sftp1"
+        self.sftp_port = 2222
+        # The same as in `compose/docker_compose_sftp.yml`, where they are fixed.
+        self.sftp_user = "clickhouse"
+        self.sftp_password = "p@ss:w/rd"
+        self.sftp_home = "/config"
+        self.sftp_ip = None
 
         # available when with_redis == True
         self.redis_host = "redis1"
@@ -1898,9 +1916,7 @@ class ClickHouseCluster:
             self.schema_registry_auth_port
         )
         if is_arm():
-            env_variables["KAFKA_IMAGE_TAG"] = "7.9.0"
-            env_variables["KAFKA_SCHEMA_REGISTRY_IMAGE_TAG"] = "7.9.0"
-            env_variables["KAFKA_ZOOKEEPER_IMAGE_TAG"] = "3.8"
+            env_variables.update(KAFKA_ARM_IMAGE_TAGS)
             # The `zookeeper:3.4.9` image put `clientPort=2181` into zoo.cfg itself,
             # but starting from 3.5 the only way to set it is the `;<port>` suffix in
             # ZOO_SERVERS. Without it the client port is not bound and Kafka cannot
@@ -2147,6 +2163,8 @@ class ClickHouseCluster:
         env_variables["MINIO_CERTS_DIR"] = cert_d
         env_variables["MINIO_DATA_DIR"] = self.minio_data_dir
         env_variables["MINIO_PORT"] = str(self.minio_port)
+        env_variables["MINIO_UID"] = str(os.getuid())
+        env_variables["MINIO_GID"] = str(os.getgid())
         env_variables["SSL_CERT_FILE"] = p.join(self.base_dir, cert_d, "public.crt")
         env_variables["RESOLVER_LOGS"] = self.resolver_logs_dir
         env_variables["RESOLVER_LOGS_FS"] = "bind"
@@ -2356,6 +2374,19 @@ class ClickHouseCluster:
         )
         return self.base_hdfs3_cmd
 
+    def setup_sftp_cmd(self, instance, env_variables, docker_compose_yml_dir):
+        self.with_sftp = True
+        self.base_cmd.extend(
+            ["--file", p.join(docker_compose_yml_dir, "docker_compose_sftp.yml")]
+        )
+        self.base_sftp_cmd = self.compose_cmd(
+            "--env-file",
+            instance.env_file,
+            "--file",
+            p.join(docker_compose_yml_dir, "docker_compose_sftp.yml"),
+        )
+        return self.base_sftp_cmd
+
     def setup_nginx_cmd(self, instance, env_variables, docker_compose_yml_dir):
         self.with_nginx = True
 
@@ -2495,6 +2526,7 @@ class ClickHouseCluster:
         with_hdfs3=False,
         with_mongo=False,
         with_nginx=False,
+        with_sftp=False,
         with_redis=False,
         with_elasticsearch=False,
         with_mssql=False,
@@ -2878,6 +2910,11 @@ class ClickHouseCluster:
         if with_nginx and not self.with_nginx:
             cmds.append(
                 self.setup_nginx_cmd(instance, env_variables, docker_compose_yml_dir)
+            )
+
+        if with_sftp and not self.with_sftp:
+            cmds.append(
+                self.setup_sftp_cmd(instance, env_variables, docker_compose_yml_dir)
             )
 
         if with_mongo and not self.with_mongo:
@@ -3743,8 +3780,11 @@ class ClickHouseCluster:
     def wait_zookeeper_nodes_to_start(
         self,
         nodes: List[str],
-        timeout: float = 60,
+        timeout: float = 180,
     ) -> None:
+        # The timeout covers the leader election too: a Keeper node does not listen for clients before it,
+        # and after a restart of a part of the ensemble it can take many rounds, each one as long as
+        # the election timeout.
         start = time.time()
         err = Exception("")
         while time.time() - start < timeout:
@@ -4200,6 +4240,26 @@ class ClickHouseCluster:
 
         raise Exception("Can't wait Cassandra to start")
 
+    def wait_sftp_to_start(self, timeout=120, port=None):
+        self.sftp_ip = self.get_instance_ip(self.sftp_host)
+        port = port or self.sftp_port
+        start = time.time()
+        while time.time() - start < timeout:
+            try:
+                # An SSH server introduces itself first.
+                with socket.create_connection(
+                    (self.sftp_ip, port), timeout=5
+                ) as sock:
+                    sock.settimeout(5)
+                    if sock.recv(4) == b"SSH-":
+                        logging.debug("SFTP server is up")
+                        return
+            except Exception as ex:
+                logging.debug("Can't connect to SFTP server: %s", str(ex))
+            time.sleep(0.5)
+
+        raise Exception("Can't wait SFTP server to start")
+
     def run_oracle_sql(self, sql, timeout=120, as_sysdba=False):
         """Runs a script with `sqlplus` inside the Oracle container and returns its output. The script is run
         as the application user, or as `SYS` in the root container of the database if `as_sysdba` is set."""
@@ -4502,12 +4562,15 @@ class ClickHouseCluster:
                                         f"{indentation}{feature_flag}: {get_feature_flag_value(feature_flag)}\n"
                                     )
 
+                                indentation = 4 * " "
+                                ff_config.write(
+                                    f"{indentation}coordination_settings:\n"
+                                )
+                                indentation *= 2
+                                ff_config.write(
+                                    f"{indentation}changelog_prefill_next_file: 1\n"
+                                )
                                 if self.keeper_randomize_feature_flags:
-                                    indentation = 4 * " "
-                                    ff_config.write(
-                                        f"{indentation}coordination_settings:\n"
-                                    )
-                                    indentation *= 2
                                     ff_config.write(
                                         f"{indentation}nuraft_streaming_mode: {nuraft_streaming_mode}\n"
                                     )
@@ -4772,6 +4835,12 @@ class ClickHouseCluster:
                 )
                 self.up_called = True
                 self.nginx_docker_id = self.get_instance_docker_id("nginx")
+
+            if self.with_sftp and self.base_sftp_cmd:
+                logging.debug("Setup SFTP")
+                subprocess_check_call(self.base_sftp_cmd + common_opts)
+                self.up_called = True
+                self.wait_sftp_to_start()
 
             if self.with_mongo and self.base_mongo_cmd:
                 logging.debug("Setup Mongo")
