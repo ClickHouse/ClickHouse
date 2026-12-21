@@ -187,30 +187,33 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
         {
         }
 
-        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(const typename Samples::Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
         {
             if constexpr (exact_rate)
             {
-                addExact(samples);
+                addExact(bucket);
                 return;
             }
 
             Summary summary;
-            samples.forEachSample([&summary](TimestampType timestamp, ValueType value)
+            bucket.forEachChunk([&summary](std::span<const typename Samples::Sample> span)
             {
-                if (summary.count == 0)
+                for (const auto & [timestamp, value] : span)
                 {
-                    summary.first_timestamp = timestamp;
-                    summary.first_value = value;
+                    if (summary.count == 0)
+                    {
+                        summary.first_timestamp = timestamp;
+                        summary.first_value = value;
+                    }
+                    else if constexpr (check_resets)
+                    {
+                        if (summary.last_value > value)
+                            summary.resets += static_cast<Float64>(summary.last_value);
+                    }
+                    summary.last_timestamp = timestamp;
+                    summary.last_value = value;
+                    ++summary.count;
                 }
-                else if constexpr (check_resets)
-                {
-                    if (summary.last_value > value)
-                        summary.resets += static_cast<Float64>(summary.last_value);
-                }
-                summary.last_timestamp = timestamp;
-                summary.last_value = value;
-                ++summary.count;
             });
             add(std::move(summary), bucket_end_timestamp);
         }
@@ -231,21 +234,24 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
         }
 
         /// The exact mode's `add` and `removeBefore`.
-        void addExact(const Samples & samples)
+        void addExact(const typename Samples::Bucket & bucket)
         {
             /// In the exact mode the buckets cover more than the window (see `getBucketsWindow`), so a bucket can be
             /// partly in the window: each sample is added on its own, with its own timestamp, to leave the window exactly.
-            samples.forEachSample([this](TimestampType timestamp, ValueType value)
+            bucket.forEachChunk([this](std::span<const typename Samples::Sample> span)
             {
-                Summary summary;
-                summary.first_timestamp = timestamp;
-                summary.first_value = value;
-                summary.last_timestamp = timestamp;
-                summary.last_value = value;
-                summary.count = 1;
-                /// The sample is in a bucket, so its timestamp converted to the scale of the grid can't overflow.
-                const GridScaleTimestampType grid_timestamp{static_cast<Int64>(timestamp) * column_to_grid_multiplier};
-                sliding_sum.add(std::move(summary), grid_timestamp);
+                for (const auto & [timestamp, value] : span)
+                {
+                    Summary summary;
+                    summary.first_timestamp = timestamp;
+                    summary.first_value = value;
+                    summary.last_timestamp = timestamp;
+                    summary.last_value = value;
+                    summary.count = 1;
+                    /// The sample is in a bucket, so its timestamp converted to the scale of the grid can't overflow.
+                    const GridScaleTimestampType grid_timestamp{static_cast<Int64>(timestamp) * column_to_grid_multiplier};
+                    sliding_sum.add(std::move(summary), grid_timestamp);
+                }
             });
         }
 
@@ -424,8 +430,8 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
         }
     };
 
-    /// The bucket stores raw samples; the aggregator's `add(const Samples &)` preaggregates them into a `Summary`.
-    using Bucket = Samples;
+    /// The bucket is a view over the sorted chunks of the raw samples; the aggregator's `add` preaggregates its samples into a `Summary`.
+    using Bucket = typename Samples::Bucket;
 
     static constexpr UInt16 FORMAT_VERSION = 5;
 };
@@ -448,7 +454,9 @@ public:
     using ValueType = typename Traits::ValueType;
     using Aggregator = typename Traits::Aggregator;
 
-    using Base = AggregateFunctionTimeseriesBase<AggregateFunctionTimeseriesExtrapolatedValue, Traits>;
+    using Base = AggregateFunctionTimeseriesBase<
+        AggregateFunctionTimeseriesExtrapolatedValue<TimestampType_, ValueType_, is_rate_, check_resets_, exact_rate_>,
+        AggregateFunctionTimeseriesExtrapolatedValueTraits<TimestampType_, ValueType_, is_rate_, check_resets_, exact_rate_>>;
 
     /// `exact_rate` comes from the optional fifth parameter, so it is a part of the function's type.
     /// The exact mode also keeps the samples before each window in the state (see `getBucketsWindow`), so the states
@@ -485,7 +493,7 @@ public:
         for (const auto & argument_type : this->argument_types)
             normalized_argument_types.emplace_back(argument_type->getNormalizedType());
 
-        return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, normalized_parameters);
+        return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, normalized_parameters);
     }
 
 private:
