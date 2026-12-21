@@ -3,8 +3,7 @@
 -- A compact part keeps no per-column sizes, so the input-bytes estimate cannot read them off the
 -- part and has to derive the compression ratio. Deriving it by compressing a sample with the
 -- built-in default codec is wrong whenever the data is stored with another one: for `ZSTD` the
--- estimate came out ~1.5x too large, which inflates `effective_max_reading_threads` and flips the
--- decision to enable parallel replicas.
+-- estimate came out ~1.5x too large, which flips the decision to enable parallel replicas.
 
 SET use_uncompressed_cache=0;
 
@@ -48,7 +47,7 @@ FROM (
         ProfileEvents['ReadCompressedBytes'] compressed_bytes,
         ProfileEvents['RuntimeDataflowStatisticsInputBytes'] statistics_input_bytes
     FROM system.query_log
-    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES') AND (current_database = currentDatabase()) AND (log_comment LIKE 'query_%') AND (type = 'QueryFinish')
+    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES') AND (current_database = currentDatabase()) AND (log_comment LIKE 'query_%') AND (type = 'QueryFinish')
     ORDER BY event_time_microseconds
 )
 WHERE greatest(compressed_bytes, statistics_input_bytes) / least(compressed_bytes, statistics_input_bytes) > 1.2;

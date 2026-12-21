@@ -10,7 +10,7 @@ Le cache des requêtes permet de calculer les requêtes `SELECT` une seule fois,
 Selon le type de requêtes, cela peut réduire considérablement la latence et la consommation de ressources du serveur ClickHouse.
 
 <div id="background-design-and-limitations">
-  ## Contexte, conception et limites
+  ## Contexte, conception et limites {#background-design-and-limitations}
 </div>
 
 Les caches de requêtes peuvent généralement être considérés comme cohérents ou incohérents sur le plan transactionnel.
@@ -31,6 +31,10 @@ La mise en cache transactionnellement incohérente est traditionnellement fourni
 [chproxy](https://www.chproxy.org/configuration/caching/)) qui interagissent avec la base de données. Par conséquent, la même logique de mise en cache et la même
 configuration sont souvent dupliquées. Avec le cache de requêtes de ClickHouse, la logique de mise en cache est déplacée côté serveur. Cela réduit les efforts de maintenance
 et évite les redondances.
+
+Le cache de requêtes de ClickHouse est transactionnellement incohérent. Un résultat de requête mis en cache n’est pas invalidé lorsque les données des tables
+sous-jacentes changent, ni lorsque les droits d’accès changent : un utilisateur peut se voir servir un résultat issu du cache de requêtes alors même
+qu’il a perdu l’accès à une table ou à une colonne de la requête (voir [Modifications des droits d’accès](#changes-of-access-rights)).
 
 ## Paramètres de configuration et utilisation {#configuration-settings-and-usage}
 
@@ -90,7 +94,7 @@ lu depuis celui-ci. Les métriques `QueryCacheEntries` et `QueryCacheBytes` dans
 tiennent pas compte des entrées du [cache de requêtes sur disque](#query-cache-on-disk), qui ne dispose actuellement d’aucune métrique d’occupation.
 
 Le cache de requêtes existe en un seul exemplaire par processus serveur ClickHouse. Cependant, les résultats en cache ne sont, par défaut, pas partagés entre les utilisateurs. Cela peut être
-modifié (voir ci-dessous), mais ce n’est pas recommandé pour des raisons de sécurité.
+modifié (voir [Entrées partagées](#shared-entries)), mais ce n’est pas recommandé pour des raisons de sécurité.
 
 Les résultats de requête sont référencés dans le cache de requêtes par l’[arbre syntaxique abstrait (AST)](https://en.wikipedia.org/wiki/Abstract_syntax_tree) de
 leur requête. La mise en cache est donc insensible à la casse : par exemple, `SELECT 1` et `select 1` sont considérées comme une seule et même requête. Pour
@@ -246,10 +250,107 @@ Les résultats des requêtes impliquant des tables système (par exemple [system
 [information&#95;schema.tables](/fr/reference/system-tables/information_schema)) ne sont pas mis en cache par défaut. Pour forcer malgré tout la mise en cache des résultats des requêtes portant sur des
 tables système, utilisez le paramètre [query&#95;cache&#95;system&#95;table&#95;handling](/fr/reference/settings/session-settings/query-cache#query_cache_system_table_handling).
 
-Enfin, les entrées du cache de requêtes ne sont pas partagées entre les utilisateurs pour des raisons de sécurité. Par exemple, l’utilisateur A ne doit pas pouvoir contourner une
-politique de ligne sur une table en exécutant la même requête qu’un autre utilisateur B, pour lequel aucune telle règle n’existe. Cependant, si nécessaire, les entrées du cache peuvent
+## Contrôle d’accès {#access-control}
+
+Les entrées du cache de requêtes ne sont pas partagées entre les utilisateurs pour des raisons de sécurité. Par exemple, l’utilisateur A ne doit pas pouvoir contourner une
+Politique de ligne sur une table en exécutant la même requête qu’un autre utilisateur B, pour lequel aucune telle Politique n’existe. Cependant, si nécessaire, les entrées du cache peuvent
 être rendues accessibles à d’autres utilisateurs (c’est-à-dire partagées) en spécifiant le paramètre
 [query&#95;cache&#95;share&#95;between&#95;users](/fr/reference/settings/session-settings/query-cache#query_cache_share_between_users).
+
+Une entrée non partagée appartient à l’utilisateur qui a exécuté la requête ainsi qu’à l’ensemble des rôles actifs pour cet utilisateur à ce moment-là (les
+rôles actuels). Elle n’est servie qu’à ce même utilisateur, avec le même ensemble de rôles actuels.
+
+### Modifications des droits d’accès {#changes-of-access-rights}
+
+Les droits d’accès sont vérifiés lors de l’exécution d’une requête. Une requête servie depuis le cache de requêtes n’est pas exécutée ; les droits d’accès
+de l’utilisateur aux tables et aux colonnes de la requête ne sont donc pas revérifiés. Tout comme les modifications des données, les modifications des droits d’accès n’invalident
+pas les entrées dans le cache de requêtes. Ainsi, un utilisateur qui a exécuté une requête alors qu’il y était autorisé continue de recevoir son ensemble de résultats
+depuis le cache de requêtes même après avoir perdu l’accès, jusqu’à ce que l’entrée expire (voir le paramètre
+[query&#95;cache&#95;ttl](/fr/reference/settings/session-settings/query-cache#query_cache_ttl)) ou soit supprimée du cache de requêtes. Par exemple :
+
+```sql
+GRANT SELECT ON db.table TO user1;
+
+-- Run by user1: the query is executed and its result is stored in the query cache.
+SELECT count() FROM db.table SETTINGS use_query_cache = true;
+
+REVOKE SELECT ON db.table FROM user1;
+
+-- Run by user1: the result is served from the query cache.
+SELECT count() FROM db.table SETTINGS use_query_cache = true;
+
+-- Run by user1: the query is executed and fails with error ACCESS_DENIED.
+SELECT count() FROM db.table;
+```
+
+En particulier, les changements suivants n’affectent pas les entrées existantes dans le cache de requêtes :
+
+* Un privilège sur une base de données, une table ou une colonne est révoqué pour l’utilisateur ou pour l’un de ses rôles.
+* Une [Politique de ligne](/fr/concepts/features/security/access-rights#row-policy-management) est créée ou modifiée. Le résultat mis en cache
+  contient toujours les lignes que la nouvelle Politique masque.
+* Une table de la requête est supprimée, renommée ou remplacée.
+
+Ce comportement est intentionnel et n’est pas considéré comme une vulnérabilité. Une entrée qui n’est pas partagée entre utilisateurs contient uniquement les données
+que son utilisateur était autorisé à lire au moment de l’exécution de la requête. Il s’agit du résultat que l’utilisateur a déjà reçu, et il n’inclut
+aucune donnée écrite ultérieurement. Seule la même requête est servie depuis le cache de requêtes : toute autre requête, ainsi que la même requête exécutée sans
+le cache de requêtes, est vérifiée au regard des droits d’accès actuels.
+
+Les changements suivants prennent effet immédiatement, y compris dans les sessions déjà ouvertes :
+
+* L’ensemble des rôles actuels de l’utilisateur change, par exemple lorsqu’un rôle lui est révoqué ou qu’il exécute
+  [SET ROLE](/fr/reference/statements/set-role). Les entrées écrites avec un ensemble différent de rôles actuels ne sont pas servies (elles le sont de nouveau
+  si l’utilisateur exécute ultérieurement la requête avec l’ensemble initial de rôles actuels).
+* L’utilisateur est supprimé. Les entrées sont liées à l’identifiant interne de l’utilisateur : un nouvel utilisateur portant le même nom ne peut donc pas les lire.
+
+En revanche, les restrictions d’authentification (par exemple un changement de mot de passe ou de la liste des hôtes autorisés) et les
+[contraintes sur les paramètres](/fr/concepts/features/configuration/settings/constraints-on-settings) (par exemple une contrainte qui interdit à l’utilisateur
+d’activer le paramètre `use_query_cache`) ne s’appliquent qu’aux sessions ouvertes après le changement. Une connexion déjà établie via le protocole
+natif n’est pas authentifiée à nouveau, et une session déjà ouverte conserve les paramètres et les contraintes avec lesquels elle a démarré ; toutes deux peuvent
+donc continuer à recevoir des résultats mis en cache.
+
+Si seule une sous-requête d’une requête est servie depuis le cache de requêtes (voir [Mise en cache des sous-requêtes](#subquery-caching)), le reste de la requête est
+analysé et exécuté avec les droits d’accès actuels. Une telle requête échoue si l’utilisateur a perdu tout accès à une table de la sous-requête
+mise en cache, mais les privilèges au niveau des colonnes et les Politiques de ligne ne sont pas réappliqués au résultat mis en cache de la sous-requête.
+
+Pour supprimer les résultats mis en cache après une modification des droits d’accès, exécutez `SYSTEM CLEAR QUERY CACHE` (le privilège
+`SYSTEM DROP QUERY CACHE` est requis). Tenez compte des points suivants :
+
+* Le statement supprime les entrées présentes à ce moment-là. Une requête déjà en cours d’exécution lors du changement des droits d’accès
+  a passé la vérification d’accès à son démarrage et peut encore stocker son résultat dans le cache de requêtes après l’exécution du statement. Exécutez donc
+  le statement une fois terminées les requêtes de l’utilisateur lancées avant le changement, ou arrêtez d’abord ces requêtes avec
+  [KILL QUERY](/fr/reference/statements/kill#kill-query) et le modificateur `SYNC` (le résultat d’une requête annulée n’est pas stocké dans le
+  cache de requêtes).
+* Le statement supprime les entrées du [cache de requêtes sur disque](#query-cache-on-disk) uniquement dans le cache du système de fichiers sélectionné par
+  le paramètre `query_cache_on_disk_cache_name` de la session qui exécute le statement.
+* Chaque serveur possède son propre cache de requêtes. Dans un cluster, exécutez le statement sur chaque serveur, par exemple avec la clause `ON CLUSTER`.
+
+La durée pendant laquelle un utilisateur peut recevoir des résultats mis en cache après une modification des droits d’accès peut également être limitée à l’avance, à l’aide de
+contraintes sur les paramètres. Une telle contrainte doit être mise en place avant la modification des droits d’accès, car elle ne s’applique qu’aux sessions
+qui démarrent après son affectation (voir ci-dessus).
+
+* Limitez la durée de vie des entrées du cache. La durée de vie par défaut est de 60 secondes, mais un utilisateur peut définir n’importe quelle autre valeur pour le paramètre
+  `query_cache_ttl` dans une requête, sauf si une contrainte la limite :
+
+  ```sql
+  CREATE SETTINGS PROFILE query_cache_short_ttl SETTINGS query_cache_ttl = 60 MAX 300 TO user1;
+  ```
+
+* Interdisez le cache de requêtes aux utilisateurs dont les droits d’accès doivent être vérifiés à chaque requête :
+
+  ```sql
+  CREATE SETTINGS PROFILE no_query_cache SETTINGS use_query_cache = false CONST TO user1;
+  ```
+
+Tout ce qui précède s’applique également au [cache de requêtes sur disque](#query-cache-on-disk). Contrairement à celles du cache de requêtes en mémoire, ses
+entrées ne sont pas supprimées lors d’un redémarrage du serveur.
+
+### Entrées partagées {#shared-entries}
+
+Une entrée écrite avec le paramètre `query_cache_share_between_users = true` est servie à tout utilisateur qui exécute la même requête avec le cache de requêtes
+activé. Les droits d’accès de ces utilisateurs ne sont absolument pas vérifiés : l’entrée est également servie aux utilisateurs qui n’ont jamais eu accès aux
+tables de la requête. N’activez ce paramètre que pour les requêtes dont les résultats peuvent être consultés par tous les utilisateurs du serveur. Pour empêcher un utilisateur
+de partager des résultats de requête, interdisez la modification du paramètre au moyen d’une contrainte, par exemple `query_cache_share_between_users = false CONST` dans un
+settings profile. Comme toute contrainte, elle s’applique aux sessions ouvertes après son affectation.
 
 ## Cache de requêtes sur disque {#query-cache-on-disk}
 
@@ -325,7 +426,7 @@ et d&#39;échecs du cache de requêtes sur disque est exposé par les événemen
 cache en mémoire étant sondé en premier, le nombre de succès en mémoire est égal à « QueryCacheHits » moins « QueryCacheOnDiskHits ».
 
 <div id="related-content">
-  ## Contenu connexe
+  ## Contenu connexe {#related-content}
 </div>
 
 * Blog : [Présentation du cache de requêtes de ClickHouse](https://clickhouse.com/blog/introduction-to-the-clickhouse-query-cache-and-design)
