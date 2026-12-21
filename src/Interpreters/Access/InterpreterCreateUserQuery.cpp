@@ -22,7 +22,7 @@
 #include <Parsers/Access/ASTCreateUserQuery.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ASTUserNameWithHost.h>
-#include <boost/range/algorithm/copy.hpp>
+#include <algorithm>
 
 
 namespace DB
