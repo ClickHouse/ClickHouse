@@ -102,6 +102,10 @@ void registerAggregateFunctionAvg(AggregateFunctionFactory & factory)
 {
     FunctionDocumentation::Description description_avg = R"(
 Calculates the arithmetic mean.
+
+For integer arguments, the sum is accumulated in an integer of the same signedness (`Int64` for `Int8`..`Int64`, `UInt64` for `UInt8`..`UInt64`, the argument type for wider integers) and can overflow, which produces a wrong result, for example for `Int64` values close to the limits of the type.
+To avoid it, cast the argument to a wider type: with `avg(toInt128(x))` the sum is accumulated exactly as long as it fits into `Int128`, with `avg(toFloat64(x))` it is accumulated approximately.
+In both cases the result is a `Float64`, so the mean itself is approximate for values beyond 2^53, e.g. `avg(toInt128(9007199254740993))` returns `9007199254740992`.
     )";
     FunctionDocumentation::Syntax syntax_avg = R"(
 avg(x)
@@ -110,7 +114,7 @@ avg(x)
     FunctionDocumentation::Arguments arguments_avg = {
         {"x", "Input values.", {"(U)Int*", "Float*", "Decimal", "Date", "Date32", "DateTime", "DateTime64(P)", "Time", "Time64(P)", "Interval"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value_avg = {"Returns the arithmetic mean. For a numeric `x` the result is a `Float64`, and `NaN` if `x` is empty. For a date, time or interval `x` the result keeps the type of `x`: the mean is rounded to the nearest representable value, and an empty `x` gives the zero value of that type.", {"Float64", "Date", "Date32", "DateTime", "DateTime64(P)", "Time", "Time64(P)", "Interval"}};
+    FunctionDocumentation::ReturnedValue returned_value_avg = {"Returns the arithmetic mean. For a numeric `x` the result is a `Float64`, and `NaN` if `x` is empty. For a date, time or interval `x` the result keeps the type of `x`: the mean is rounded to the nearest representable value, and an empty `x` gives the zero value of that type. If `x` is [`Nullable`](/reference/data-types/nullable), the result type is `Nullable(T)`, where `T` is the result type for the corresponding non-`Nullable` `x` (`Float64` for numeric inputs); an empty input returns `NULL`.", {"Float64", "Date", "Date32", "DateTime", "DateTime64(P)", "Time", "Time64(P)", "Interval"}};
     FunctionDocumentation::Examples examples_avg = {
     {
         "Basic usage",
@@ -156,6 +160,6 @@ SELECT avg(duration) AS avg_duration, toTypeName(avg_duration) FROM requests;
     FunctionDocumentation::Category category_avg = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation_avg = {description_avg, syntax_avg, arguments_avg, parameters_avg, returned_value_avg, examples_avg, introduced_in_avg, category_avg};
 
-    factory.registerFunction("avg", {createAggregateFunctionAvg, documentation_avg}, AggregateFunctionFactory::Case::Insensitive);
+    factory.registerFunction("avg", {createAggregateFunctionAvg, documentation_avg, {.variant_arguments_conversion = VariantArgumentsConversion::All}}, AggregateFunctionFactory::Case::Insensitive);
 }
 }

@@ -29,7 +29,8 @@ std::vector<Int64> fieldToInt64Array(const Field & value, std::string_view conte
 /// Iceberg stores lower_bounds and upper_bounds serialized with some custom deserialization as bytes array
 /// https://iceberg.apache.org/spec/#appendix-d-single-value-serialization
 /// `compensate_rounding` widens a decimal bound, because Iceberg writes it rounded to the integral
-/// part; pass false to read the value exactly as the manifest declares it.
+/// part; pass false to read the value exactly as the manifest declares it. A widened bound outside
+/// the precision of the type is returned as an infinity.
 std::optional<Field> deserializeFieldFromBinaryRepr(
     const String & str, const DataTypePtr & expected_type, bool lower_bound, bool compensate_rounding = true);
 
@@ -38,6 +39,13 @@ std::optional<Field> deserializeFieldFromBinaryRepr(
 /// that do not fit the type.
 std::optional<Field> deserializeDecimalFromBinaryRepr(
     const String & str, const IDataType & decimal_type, bool lower_bound = false, bool compensate_rounding = false);
+
+/// The `uuid` part of the serialization above: 16 big-endian bytes. Returns nothing for any other length.
+std::optional<Field> deserializeUUIDFromBinaryRepr(const String & str);
+
+/// The value of a `uuid` bound pair that describes a single value, or nothing for any other pair:
+/// the pair is ordered by unsigned byte comparison, which is not the order of ClickHouse `UUID`.
+std::optional<Field> deserializeUUIDPointFromBinaryRepr(const String & lower, const String & upper);
 
 }
 

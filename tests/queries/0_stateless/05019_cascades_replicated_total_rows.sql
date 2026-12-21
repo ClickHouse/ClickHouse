@@ -1,7 +1,6 @@
 -- Tags: zookeeper
 -- zookeeper: the estimated table is ReplicatedMergeTree.
 
-SET enable_analyzer = 1;
 SET enable_cascades_optimizer = 1;
 SET make_distributed_plan = 1;
 SET distributed_plan_execute_locally = 1;
@@ -31,7 +30,7 @@ SELECT k, count() FROM t_cascades_repl PREWHERE x > 10 GROUP BY k ORDER BY k SET
 -- distributed read strategy is named in the plan only when it did. The table is small, so drop the
 -- fixed exchange cost, which would otherwise make the single-node read the cheapest plan. The outer
 -- query runs without the optimizer, which refuses to read an `EXPLAIN`.
-SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead":1}';
+SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead":1,"row_cost":1,"network_weight":1,"hash_table_build_factor":2,"filter_column_read_weight":0,"task_start_overhead":0}';
 
 SELECT countIf(explain LIKE '%ParallelRead%' OR explain LIKE '%ReplicatedRead%') > 0
 FROM (

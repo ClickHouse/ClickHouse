@@ -12,7 +12,9 @@ import tempfile
 import sys
 import textwrap
 import traceback
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import Optional, Set
+from urllib.parse import unquote, urlparse
 
 from ._environment import _Environment
 from .artifact import Artifact
@@ -31,6 +33,7 @@ from .hook_cache import CacheRunnerHooks
 from .hook_html import HtmlRunnerHooks
 from .host_metrics import HostMetricsCollector
 from .info import Info
+from .merge_queue import MergeQueue
 from .native_jobs import _check_and_link_open_issues, _is_praktika_job
 from .result import Result, ResultInfo
 from .runtime import RunConfig
@@ -108,6 +111,26 @@ def _staged_praktika_package_dir() -> str:
 
 def _should_post_commit_status(workflow):
     return workflow.engine != Workflow.Engine.PRAKTIKA
+
+
+def _fails_merge_group(workflow, job, result) -> bool:
+    """Whether the result of this job alone decides that its merge group cannot be merged.
+
+    The verdict belongs to the final job (`_finish_workflow`), and this must never be
+    stricter than it: a group reported as failed is thrown away by the merge queue, and
+    the final job cannot take that back.
+    """
+    if not workflow.enable_merge_ready_status:
+        return False
+    if not result.is_completed() or result.is_ok() or result.is_dropped():
+        return False
+    if job.allow_failure:
+        return False
+    # The final job checks the open issues once more and forgives the failures that
+    # have one by then.
+    if workflow.enable_open_issues_check:
+        return False
+    return True
 
 
 class _TimestampedStream:
@@ -275,7 +298,7 @@ class Runner:
         Result.create_from(name=job.name, status=Result.Status.PENDING).dump()
 
     def _setup_env(self, _workflow, job):
-        # source env file to write data into fs (workflow config json, workflow status json)
+        # source env file to write data into the filesystem (workflow config json, workflow status json)
         Shell.check(f". {Settings.ENV_SETUP_SCRIPT}", verbose=True, strict=True)
 
         # parse the same env script and apply envs from python so that this process sees them
@@ -312,10 +335,31 @@ class Runner:
 
         return 0
 
+    @staticmethod
+    def _last_upload_names(s3_dir, provided_by) -> Optional[Set[str]]:
+        """File names of the provider's last upload to s3_dir, None if its report is unreadable.
+
+        Uploads never delete, so s3_dir also holds files of the provider's earlier runs.
+        """
+        report_name = f"artifact_report_{Utils.normalize_string(provided_by)}.json"
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            if not S3.copy_file_from_s3(
+                s3_path=f"{s3_dir}{report_name}", local_path=tmp_dir, no_strict=True
+            ):
+                return None
+            try:
+                with open(Path(tmp_dir) / report_name, "r", encoding="utf-8") as f:
+                    urls = json.load(f)["build_urls"]
+            except (OSError, ValueError, KeyError, TypeError):
+                return None
+        if not isinstance(urls, list) or not all(isinstance(u, str) for u in urls):
+            return None
+        return {unquote(PurePosixPath(urlparse(u).path).name) for u in urls}
+
     def _pre_run(self, workflow, job, local_job_run=False):
         if job.name == Settings.CI_CONFIG_JOB_NAME:
             GH.print_actions_debug_info()
-        dirty = Shell.get_output("git status --short", verbose=False) or ""
+        dirty = Shell.get_output("git status --short --ignore-submodules=dirty", verbose=False) or ""
         if dirty:
             print(f"NOTE: Dirty repo state before job start:\n{dirty}")
         else:
@@ -387,21 +431,35 @@ class Runner:
                     artifact_paths = [artifact.path]
 
                 for artifact_path in artifact_paths:
-                    recursive = False
-                    include_pattern = ""
                     if "*" in artifact_path:
                         s3_path = f"{Settings.S3_ARTIFACT_BUCKET}/{prefix}/{Utils.normalize_string(artifact._provided_by)}/"
-                        recursive = True
                         include_pattern = Path(artifact_path).name
                         assert "*" in include_pattern
+                        names = self._last_upload_names(
+                            s3_path, artifact._provided_by
+                        )
+                        if names is None:
+                            print(
+                                f"ERROR: no readable artifact report for [{artifact._provided_by}] at [{s3_path}]"
+                            )
+                            downloaded = False
+                        else:
+                            matched = sorted(
+                                n for n in names if Path(n).match(include_pattern)
+                            )
+                            downloaded = bool(matched) and all(
+                                S3.copy_file_from_s3(
+                                    s3_path=s3_path + n,
+                                    local_path=Settings.INPUT_DIR,
+                                )
+                                for n in matched
+                            )
                     else:
                         s3_path = f"{Settings.S3_ARTIFACT_BUCKET}/{prefix}/{Utils.normalize_string(artifact._provided_by)}/{Path(artifact_path).name}"
-                    downloaded = S3.copy_file_from_s3(
-                        s3_path=s3_path,
-                        local_path=Settings.INPUT_DIR,
-                        recursive=recursive,
-                        include_pattern=include_pattern,
-                    )
+                        downloaded = S3.copy_file_from_s3(
+                            s3_path=s3_path,
+                            local_path=Settings.INPUT_DIR,
+                        )
                     if not downloaded:
                         # A missing artifact report is tolerated: its consumers check
                         # whether the file exists. A missing build artifact means the
@@ -493,10 +551,8 @@ class Runner:
             "NOTE: job truncated by a docker daemon failure - "
             "labeling as infrastructure error for auto-retry"
         )
-        # Append the bare label string, not the dict set_label() would store:
-        # retry_infra_failures.yml matches with `any(. == "infra")`, which only
-        # sees a plain string. The other readers (_label_name, json.html
-        # normalizeLabels, gh.py) already accept the string form.
+        # Append the bare label string rather than the dict `set_label` stores:
+        # every reader of `ext["labels"]` accepts the string form.
         labels = result.ext.setdefault("labels", [])
         if Result.Label.INFRA not in labels:
             labels.append(Result.Label.INFRA)
@@ -581,7 +637,7 @@ class Runner:
         if preserve_stdio:
             print("WARNING: Preserving stdio")
 
-        # work around for old clickhouse jobs
+        # workaround for old clickhouse jobs
         os.environ["PRAKTIKA"] = "1"
         if env.WORKFLOW_CONFIG:
             try:
@@ -599,7 +655,7 @@ class Runner:
                 )
 
         if job.enable_gh_auth:
-            if not GHAuth.auth(workflow, no_strict=True):
+            if not GHAuth.auth(workflow, job=job, no_strict=True):
                 Utils.raise_with_error("GH auth failed - required by job")
 
         print("INFO: disk status before running a job:")
@@ -793,7 +849,7 @@ class Runner:
                 host_metrics = host_metrics_collector.stop()
 
                 # When running Docker containers as root (non-rootless mode), any files
-                # created by the job will be owned by root.  Fix ownership here, before
+                # created by the job will be owned by root. Fix ownership here, before
                 # reading the result file or writing the host-side result, so that the
                 # host user can open them without a PermissionError.
                 if job.run_in_docker and not no_docker and from_root:
@@ -801,18 +857,36 @@ class Runner:
                     uid = os.getuid()
                     gid = os.getgid()
                     chown_cmd = f"docker run --rm --user root --volume {host_dir_q}:{current_dir} --workdir={current_dir} {docker} chown -R {uid}:{gid} {Settings.TEMP_DIR}"
-                    Shell.run(chown_cmd)
+                    if Shell.run(chown_cmd) != 0:
+                        # The docker daemon can go away together with the job container.
+                        Shell.run(f"sudo -n chown -R {uid}:{gid} {Settings.TEMP_DIR}")
 
-                self._finalize_job_result(
+                result = self._finalize_job_result(
                     job,
                     process,
                     exit_code,
                     host_metrics,
                     workflow.enable_exit_code_result,
                 )
+                if (
+                    result.is_ok()
+                    and result.is_completed_by_job()
+                    and not process.timeout_exceeded
+                    and self._is_docker_daemon_death(
+                        exit_code, process.get_latest_log(max_lines=20)
+                    )
+                ):
+                    # `complete_job` exits 0 on an OK verdict; the CLI lost that exit code with the daemon.
+                    print(
+                        "NOTE: docker daemon went away after the job completed - keep its result"
+                    )
+                    result.set_label(
+                        "docker_daemon_death",
+                        hint=f"Docker daemon went away after the job completed, exit code [{exit_code}]",
+                    ).dump()
+                    exit_code = 0
         finally:
-            # Idempotent: a no-op if stop() already ran above; guarantees the
-            # sampling thread is always joined even if TeePopen raised.
+            # Idempotent no-op if stop() already ran; still joins the sampling thread if TeePopen raised.
             host_metrics_collector.stop()
 
         return exit_code
@@ -1014,20 +1088,19 @@ class Runner:
                             env.add_workflow_error(error)
                             result.set_status(Result.Status.ERROR)
                             is_ok = False
-                if artifact_links:
-                    artifact_report = {"build_urls": artifact_links}
-                    print(
-                        f"Artifact report will be uploaded: [{artifact_report}]"
-                    )
-                    artifact_report_file = f"{Settings.TEMP_DIR}/artifact_report_{Utils.normalize_string(env.JOB_NAME)}.json"
-                    with open(artifact_report_file, "w", encoding="utf-8") as f:
-                        json.dump(artifact_report, f)
-                    link = S3.copy_file_to_s3(
-                        s3_path=s3_path,
-                        local_path=artifact_report_file,
-                        tags=default_tags,
-                    )
-                    result.set_link(link)
+                # Written even when empty: consumers take the report as the list of
+                # this run's files, so an older report must not survive.
+                artifact_report = {"build_urls": artifact_links}
+                print(f"Artifact report will be uploaded: [{artifact_report}]")
+                artifact_report_file = f"{Settings.TEMP_DIR}/artifact_report_{Utils.normalize_string(env.JOB_NAME)}.json"
+                with open(artifact_report_file, "w", encoding="utf-8") as f:
+                    json.dump(artifact_report, f)
+                link = S3.copy_file_to_s3(
+                    s3_path=s3_path,
+                    local_path=artifact_report_file,
+                    tags=default_tags,
+                )
+                result.set_link(link)
 
         # run after post hooks as they might modify workflow kv data
         base_keys = set(env.JOB_KV_DATA_BASE_KEYS or [])
@@ -1137,6 +1210,11 @@ class Runner:
         info = Info()
         report_url = info.get_job_report_url(latest=False)
 
+        if not is_final_job:
+            # Before the report is generated, so that an error of the removal gets
+            # into the report.
+            self._remove_merge_queue_culprit(workflow, job, result, report_url)
+
         if _should_post_commit_status(workflow) and (
             workflow.enable_commit_status_on_failure
             and not result.is_ok()
@@ -1153,6 +1231,34 @@ class Runner:
                         "Failed to post GH commit status for the job"
                     )
                     print("ERROR: Failed to post commit status for the job")
+
+        # The merge queue reads the merge-ready status, which the final job posts when
+        # every other job has finished. A merge group is lost with its first failed job,
+        # though, and while the queue does not know it, the pull request stays in the
+        # queue and the groups behind it keep building on top of it. Say so at once.
+        # The final job posts the status again, with all the failed jobs.
+        if (
+            info.is_merge_queue_event
+            and not is_final_job
+            and _should_post_commit_status(workflow)
+            and _fails_merge_group(workflow, job, result)
+        ):
+            print(
+                f"Merge group cannot be merged: [{job.name}] is [{result.status}] - "
+                f"report it without waiting for the other jobs"
+            )
+            if not (
+                GHAuth.auth(workflow, no_strict=True)
+                and GH.post_commit_status(
+                    name=Settings.READY_FOR_MERGE_CUSTOM_STATUS_NAME
+                    or f"Ready For Merge [{workflow.name}]",
+                    status=Result.Status.FAIL,
+                    description=f"Failed: {job.name}",
+                    url="",
+                )
+            ):
+                print("ERROR: failed to set ReadyForMerge status")
+                env.add_workflow_error(ResultInfo.GH_STATUS_ERROR)
 
         # Always run report generation at the end to finalize workflow status with latest job result
         if workflow.enable_report:
@@ -1278,13 +1384,71 @@ class Runner:
                     traceback.print_exc()
                     print(f"ERROR: failed to notify Slack users: {e}")
 
-        dirty = Shell.get_output("git status --short", verbose=False) or ""
+        dirty = Shell.get_output("git status --short --ignore-submodules=dirty", verbose=False) or ""
         if dirty:
             print(f"NOTE: Dirty repo state after job:\n{dirty}")
         else:
             print("NOTE: Repo state is clean after job")
 
+        if is_final_job:
+            # The last thing the workflow does: it can wait for the group below, and
+            # the statuses, the report and the usage data must not wait with it.
+            self._remove_merge_queue_culprit(
+                workflow,
+                job,
+                result,
+                info.get_report_url(latest=False),
+                wait_s=MergeQueue.BASE_WAIT_S,
+            )
+
         return is_ok
+
+    @staticmethod
+    def _merge_group_failed_jobs(workflow, job, result):
+        """The jobs whose failure fails the merge group: this job, or, in the final
+        job, all the jobs of the workflow."""
+
+        def fails_merge_group(job_config, job_result):
+            return (
+                job_config is not None
+                and not job_config.allow_failure
+                and job_result.is_completed()
+                and not job_result.is_ok()
+                and not job_result.is_dropped()
+            )
+
+        if job.name != Settings.FINISH_WORKFLOW_JOB_NAME:
+            return [job.name] if fails_merge_group(job, result) else []
+        return [
+            r.name
+            for r in Result.from_fs(workflow.name).results
+            if r.name != job.name
+            and fails_merge_group(next(iter(workflow.find_jobs(r.name)), None), r)
+        ]
+
+    def _remove_merge_queue_culprit(self, workflow, job, result, report_url, wait_s=0):
+        """Remove the pull request of a failed merge group from the merge queue if the
+        failure came with it, see `MergeQueue`.
+
+        A failed job looks at the group below at once. The final job looks again, for
+        all the failed jobs, and gives the group below the time to finish them.
+        """
+        if not (
+            workflow.enable_merge_queue_culprit_removal
+            and Info().is_merge_queue_event
+        ):
+            return
+        failed_job_names = self._merge_group_failed_jobs(workflow, job, result)
+        if not failed_job_names:
+            return
+        if not GHAuth.auth(workflow, no_strict=True):
+            error = "Failed to authenticate to GitHub to look at the merge queue"
+            print(f"ERROR: {error}")
+            _Environment.get().add_workflow_error(error)
+            return
+        MergeQueue.try_remove_culprit(
+            workflow.name, failed_job_names, report_url=report_url, wait_s=wait_s
+        )
 
     LOCAL_ENV_FILE = "ci/local.env"
 

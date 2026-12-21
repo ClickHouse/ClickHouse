@@ -8,11 +8,9 @@
 #include <Poco/Exception.h>
 
 /// A C++ exception thrown from a DOM handler mid-parse (here: `Poco::XML::NamePool` overflow on a
-/// document with more unique element names than the pool holds) unwinds out of `XML_Parse`,
-/// skipping expat's internal handler-call-depth bookkeeping. Without the `ParserEngine` rebalance,
-/// `XML_ParserFree` then silently refuses to free the parser — it believes a handler is still
-/// running — and the whole parser (DTD, pools, hash tables) leaks; LeakSanitizer flags this test
-/// binary. The parser must also stay reusable for a subsequent parse.
+/// document with more unique element names than the pool holds) unwinds out of the parser.
+/// The state of the interrupted parse must be released (LeakSanitizer checks this test binary),
+/// and the parser must stay reusable for a subsequent parse.
 TEST(DOMParserHandlerException, ParserIsFreedAndReusableAfterHandlerThrows)
 {
     std::string xml = "<root>";
