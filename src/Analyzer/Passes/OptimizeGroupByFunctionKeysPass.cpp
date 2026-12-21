@@ -16,7 +16,6 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
-#include <DataTypes/hasNullable.h>
 #include <Functions/IFunction.h>
 #include <Storages/IStorage.h>
 
@@ -184,14 +183,6 @@ bool readsFromRemoteTable(const QueryNode & query)
     }
 
     return false;
-}
-
-/// Whether two values of the type can be one group although a function tells them apart.
-/// The keys `0.` and `-0.` are one group, and so are the NaN values with different bits, but `reinterpretAsUInt64`
-/// or `1 / x` of them differ. A value of `Dynamic`, `Variant` or `JSON` can be a floating point number.
-bool equalKeysCanDiffer(const DataTypePtr & type)
-{
-    return hasTypeThatCanContainFloat(type) || hasRuntimeTypedType(type);
 }
 
 /** A key that the subquery in FROM calculates from other keys is not seen as a function of them:
