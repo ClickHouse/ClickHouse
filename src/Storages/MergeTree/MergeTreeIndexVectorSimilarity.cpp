@@ -168,7 +168,6 @@ void USearchIndexWithSerialization::serialize(WriteBuffer & ostr) const
 
 void USearchIndexWithSerialization::deserialize(ReadBuffer & istr)
 {
-    /// Loading a large index takes long, so check for cancellation at the first call and then after every 1 MiB of read data.
     static constexpr size_t cancellation_check_interval_bytes = 1_MiB;
     size_t bytes_since_cancellation_check = cancellation_check_interval_bytes;
     std::exception_ptr exception;
