@@ -80,6 +80,7 @@ static std::optional<AccessTypeObjects::Source> getColumnsCacheSource(ObjectStor
             return AccessTypeObjects::Source::S3;
         case ObjectStorageType::Azure: return AccessTypeObjects::Source::AZURE;
         case ObjectStorageType::HDFS: return AccessTypeObjects::Source::HDFS;
+        case ObjectStorageType::SFTP: return AccessTypeObjects::Source::SFTP;
         case ObjectStorageType::Web: return AccessTypeObjects::Source::URL;
         case ObjectStorageType::Local: return AccessTypeObjects::Source::FILE;
         case ObjectStorageType::None:
@@ -786,6 +787,7 @@ NamesAndTypesList NativeParquetSchemaReader::readSchema()
 {
     initializeIfNeeded();
     Parquet::SchemaConverter schemer(*file_footer, read_options, /*sample_block*/ nullptr);
+    schemer.column_mapper = column_mapper.get();
     return schemer.inferSchema();
 }
 
