@@ -1,0 +1,11 @@
+a join order from a bundle line:
+Join: pins_fact ⋈ pins_dim ⋈ pins_other
+Join: pins_fact ⋈ pins_dim
+Join: pins_fact ⋈ (pins_dim ⋈ pins_other)
+Join: pins_dim ⋈ pins_other
+a PREWHERE order with a runtime filter of another join:
+1
+the export with the reversed order pinned has the reversed order
+a PREWHERE order that reorders the conditions on the same columns:
+3
+refused: the conditions on the same columns are one step of PREWHERE
