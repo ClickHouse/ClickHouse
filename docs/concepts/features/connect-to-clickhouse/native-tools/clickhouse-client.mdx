@@ -191,6 +191,7 @@ The client runs a few `/`-prefixed commands itself instead of sending them to th
 | `/help <name>`, `/man <name>` | Show the documentation of `<name>`, the same as `help` above  |
 | `/clear`                      | Clear the terminal                                           |
 | `/dialect <name>`, `/lang <name>`, `/language <name>` | Switch the SQL dialect, or print the current one when entered without an argument (see [below](#switching-the-sql-dialect)) |
+| `/watch [<seconds>] [<query>]`, `\watch` | Rerun a query at an interval until Ctrl+C (see [below](#rerunning-a-query)) |
 
 Typing `/` at the beginning of the input lists the commands as [hints](#command-line-options-formatting), and typing more of a name narrows the list down; `Tab` completes the command being typed, which is also how the commands are completed when the hints are disabled. The commands work in the [AI assistant](#ai-sql-generation) mode as well, where they run as commands instead of being sent to the assistant, and a misspelled command is reported as described below rather than sent to the assistant as a question. A `/` submitted on its own is not a command: as in Oracle SQL\*Plus, it repeats the last input. A misspelled command name is reported as such, with the commands it may have meant, instead of being run as a query:
 
@@ -220,6 +221,19 @@ A custom prompt (see the `--prompt` option) does not have to contain the `{displ
 Entering `/dialect` on its own prints the current dialect.
 
 The command is only recognized in interactive mode: a noninteractive script is parsed as SQL from end to end, and the dialect for it is selected with the `--dialect` option or with a `SET dialect = ...` statement. When the whole query text of `clickhouse-local` is the command (for example, `clickhouse-local -q '/dialect kusto'`), it is rejected with a message saying that the command is available in interactive mode only. Inside a longer script the command is not recognized at all and is parsed as a part of the script, like any other text.
+
+### Rerunning a query {#rerunning-a-query}
+
+Since version 27.1, `/watch` reruns a query in the current session at an interval, until you press Ctrl+C:
+
+```text
+/watch 5 SELECT count() FROM system.processes
+```
+
+- The interval is the pause after each run, in seconds: 2 by default, and it may be fractional (`/watch 0.5 ...`).
+- Without a query, the command reruns the last query.
+- Ctrl+C stops the watch and returns to the prompt.
+- The command works in interactive mode only. `\watch` is the same command, as in `psql`.
 
 ### Query processing information {#processing-info}
 

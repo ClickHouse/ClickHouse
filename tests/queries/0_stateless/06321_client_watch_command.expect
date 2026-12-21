@@ -1,0 +1,90 @@
+#!/usr/bin/expect -f
+
+# The interactive `/watch [<seconds>] [<query>]` command (also `\watch`) reruns a query in the current
+# session until Ctrl+C, and Ctrl+C ends the watch, not the client.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+
+log_user 0
+set timeout 60
+match_max -d 100000
+
+expect_after {
+    # Do not ignore eof from expect
+    -i $any_spawn_id eof { exp_continue }
+    # A default timeout action is to do nothing, change it to fail
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT_BINARY \$CLICKHOUSE_CLIENT_EXPECT_OPT --history_file=$history_file"
+expect ":) "
+
+# The runs see the state of the session.
+send -- "SET max_block_size = 1234\r"
+expect ":) "
+send -- "/watch 0.2 SELECT getSetting('max_block_size') * 2\r"
+expect "2468"
+expect "2468"
+send -- "\003"
+expect ":) "
+send -- "SELECT 'still' || 'here'\r"
+expect "stillhere"
+expect ":) "
+
+# Without a query, the last query is rerun: the last SQL query, then the query of the last watch,
+# and a `/`-command does not replace it.
+send -- "/watch 0.2\r"
+expect "stillhere"
+expect "stillhere"
+send -- "\003"
+expect ":) "
+send -- "/watch 0.3\r"
+expect "stillhere"
+expect "stillhere"
+send -- "\003"
+expect ":) "
+send -- "/dialect clickhouse\r"
+expect ":) "
+send -- "/watch 0.2\r"
+expect "stillhere"
+expect "stillhere"
+send -- "\003"
+expect ":) "
+
+# The psql spelling, with the default interval.
+send -- "\\watch SELECT 'psql' || 'alias'\r"
+expect "psqlalias"
+expect "psqlalias"
+send -- "\003"
+expect ":) "
+
+# Ctrl+C during a run ends the watch, not only the run.
+send -- "/watch 0.2 SELECT sleep(2)\r"
+after 500
+send -- "\003"
+expect ":) "
+send -- "SELECT 'after' || 'sleep'\r"
+expect "aftersleep"
+expect ":) "
+
+send -- "/watch 0 SELECT 1\r"
+expect "must be a positive number"
+expect ":) "
+
+# A failed run does not end the watch.
+send -- "/watch 0.2 SELEC 1\r"
+expect "Syntax error"
+expect "Syntax error"
+send -- "\003"
+expect ":) "
+
+send -- "exit\r"
+expect eof

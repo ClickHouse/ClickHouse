@@ -116,6 +116,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <limits>
 #include <map>
@@ -135,6 +136,7 @@
 #include <Common/XDGBaseDirectories.h>
 #include <Common/DateLUTImpl.h>
 #include <base/find_symbols.h>
+#include <base/sleep.h>
 
 #if defined(OS_WINDOWS)
 #include <Poco/UnWindows.h>
@@ -4734,6 +4736,20 @@ bool ClientBase::processQueryText(const String & text)
         }
     }
 
+    /// Interactive `/watch [<seconds>] [<query>]` command, also `\watch` as in `psql`.
+    /// Keep it in sync with `clientSlashCommands`.
+    if (is_interactive)
+    {
+        for (const std::string_view prefix : {"/watch", "\\watch"})
+        {
+            if (boost::iequals(trimmed_input, prefix))
+                return processWatchCommand({});
+            if (trimmed_input.size() > prefix.size() && boost::istarts_with(trimmed_input, prefix)
+                && isWhitespaceASCII(trimmed_input[prefix.size()]))
+                return processWatchCommand(trimmed_input.substr(prefix.size()));
+        }
+    }
+
 
 #if USE_CLIENT_AI
     /// Handle the AI chat command: "? <free text>".
@@ -4756,6 +4772,9 @@ bool ClientBase::processQueryText(const String & text)
         if (auto slash_command_error = diagnoseClientSlashCommand(trimmed_input, is_interactive))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", *slash_command_error);
     }
+
+    if (is_interactive && !reading_queries_file)
+        last_query_text = text;
 
     /// With the AST fuzzer `executeMultiQuery` fuzzes each statement and returns false when the server is gone.
     return executeMultiQuery(text);
@@ -7421,6 +7440,65 @@ bool ClientBase::processHelpCommand(const String & word_arg)
     return true;
 }
 
+bool ClientBase::processWatchCommand(const String & arguments)
+{
+    /// Ctrl+C reaches an embedded client only through the keystroke interceptor, which runs only
+    /// during a query, so nothing could end the wait between the runs.
+    if (isEmbeeddedClient())
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The `/watch` command is not supported for an embedded client");
+
+    const auto is_whitespace = [](char c) { return isWhitespaceASCII(c); };
+    String query = trim(arguments, is_whitespace);
+
+    /// The first word is the interval when it is a number, otherwise it starts the query.
+    Float64 interval_seconds = 2;
+    const auto first_word_end = std::find_if(query.begin(), query.end(), is_whitespace);
+    const String first_word(query.begin(), first_word_end);
+    if (Float64 interval = 0; !first_word.empty() && tryParse(interval, first_word))
+    {
+        if (!std::isfinite(interval) || interval <= 0)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The interval of the `/watch` command must be a positive number of seconds, got `{}`", first_word);
+        interval_seconds = interval;
+        query = trim(String(first_word_end, query.end()), is_whitespace);
+    }
+
+    if (query.empty())
+        query = last_query_text;
+    if (query.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "There is no query for the `/watch` command to run: give one after it, or run it first");
+    last_query_text = query;
+
+    watch_interrupted = false;
+    watch_in_progress = true;
+    SCOPE_EXIT({ watch_in_progress = false; });
+
+    while (true)
+    {
+        if (!executeMultiQuery(query))
+            return false;
+
+#if USE_CLIENT_AI
+        /// Like the separate inputs of the interactive loop, each run is a separate entry.
+        if (ai_query_context)
+            ai_query_context->closeEntry();
+#endif
+
+        Stopwatch wait;
+        while (!watch_interrupted)
+        {
+            const double left_seconds = interval_seconds - wait.elapsedSeconds();
+            if (left_seconds <= 0)
+                break;
+            sleepForMilliseconds(static_cast<UInt64>(std::min(left_seconds, 0.05) * 1000) + 1);
+        }
+
+        if (watch_interrupted)
+            return true;
+    }
+}
+
 #if USE_CLIENT_AI
 bool ClientBase::checkAIProviderAcknowledgment()
 {
@@ -8651,7 +8729,12 @@ bool ClientBase::processMultiQueryFromFile(const String & file_name)
     /// `--queries-file` does not apply `exit_strings` and other text-level metas (avoids silent
     /// behavior changes for batch automation).
     if (supportsLocalMetaCommands())
+    {
+        const bool was_reading_queries_file = reading_queries_file;
+        reading_queries_file = true;
+        SCOPE_EXIT({ reading_queries_file = was_reading_queries_file; });
         return processQueryText(queries_from_file);
+    }
     return executeMultiQuery(queries_from_file);
 }
 

@@ -22,6 +22,7 @@ std::span<const ClientSlashCommand> clientSlashCommands()
         {"/lang", true, true},
         {"/language", true, true},
         {"/man", true, false},
+        {"/watch", true, true},
     };
     return commands;
 }

@@ -148,7 +148,14 @@ public:
     );
     virtual ~ClientBase();
 
-    bool tryStopQuery() { return query_interrupt_handler.tryStop(); }
+    bool tryStopQuery()
+    {
+        const bool stop = query_interrupt_handler.tryStop();
+        /// During a `/watch` the first Ctrl+C ends the watch, not the client, and the second exits.
+        if (watch_in_progress)
+            return watch_interrupted.exchange(true);
+        return stop;
+    }
     void stopQuery() { query_interrupt_handler.stop(); }
 
     ASTPtr parseQuery(const char *& pos, const char * end, const Settings & settings, bool allow_multi_statements, const char * raw_query_begin = nullptr);
@@ -594,6 +601,10 @@ private:
     /// Always returns true: the input was consumed as a meta-command.
     bool processHelpCommand(const String & word);
 
+    /// Implements the interactive `/watch [<seconds>] [<query>]` command: runs the query every
+    /// `<seconds>` until Ctrl+C. Returns false if the client has to exit, like `processQueryText`.
+    bool processWatchCommand(const String & arguments);
+
 protected:
 
     class QueryInterruptHandler : private boost::noncopyable
@@ -709,6 +720,14 @@ protected:
     size_t max_client_network_bandwidth = 0; /// The maximum speed of data exchange over the network for the client in bytes per second.
 
     bool has_vertical_output_suffix = false; /// Is \G present at the end of the query string?
+
+    /// The last SQL text of the interactive session, rerun by `/watch` without a query.
+    String last_query_text;
+    /// Whether `processQueryText` runs the content of a `\i` file.
+    bool reading_queries_file = false;
+    std::atomic_bool watch_in_progress = false;
+    /// Set by an interrupt signal during a `/watch`.
+    std::atomic_bool watch_interrupted = false;
 
     /// We will format query_id in interactive mode in various ways, the default is just to print Query id: ...
     std::vector<std::pair<String, String>> query_id_formats;
