@@ -2496,7 +2496,7 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)
          {
-             static const DB::Strings choices = {"'async'", "'wait'", "'wait_unknown'", "'wait_commit'", "'wait_visible'"};
+             static const DB::Strings choices = {"'wait_unknown'", "'wait_commit'", "'wait_visible'"};
              return rg.pickRandomly(choices);
          },
          {},
