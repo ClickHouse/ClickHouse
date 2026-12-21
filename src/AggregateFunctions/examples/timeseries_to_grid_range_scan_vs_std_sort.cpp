@@ -26,7 +26,7 @@
 /// Run:   `clickhouse-examples timeseries_to_grid_range_scan_vs_std_sort`
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
-#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesLastToGrid.h>
+#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
 
 #include <Common/Stopwatch.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -61,8 +61,7 @@ DateTime64 gridPoint(size_t grid_index)
     return DateTime64(static_cast<Int64>(grid_index) * STEP);
 }
 
-/// The bucket of `timeSeriesLastToGrid`: the latest sample.
-using Bucket = AggregateFunctionTimeseriesLastToGridTraits<DateTime64, Float64, /* return_timestamp_ = */ false>::Summary;
+using Bucket = AggregateFunctionTimeseriesSamples<DateTime64, Float64>;
 using Buckets = TimeSeriesBucketsMap<Bucket>;  /// the production bucket map type
 using Dataset = std::vector<Buckets>;  /// one Buckets map per series; STYLE_CHECK_ALLOW_STD_CONTAINERS
 
@@ -73,10 +72,12 @@ struct IndexedBucket
     const Bucket * bucket;
 };
 
-/// The common per-bucket work: read the bucket's sample, as the real `addBucket` does.
+/// The common per-bucket work: read the bucket's sample(s), as the real `addBucket` does.
 Float64 processBucket(const Bucket & bucket)
 {
-    return bucket.value;
+    Float64 sum = 0;
+    bucket.forEachSample([&sum](DateTime64, Float64 value) { sum += value; });
+    return sum;
 }
 
 /// The slot range the scan walks for a given fill density: `round(BASE_GRID / density)`, so `populated /
