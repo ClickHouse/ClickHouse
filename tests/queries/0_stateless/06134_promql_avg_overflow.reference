@@ -1,0 +1,27 @@
+-- avg(data{test="ten"})
+{}	10
+-- avg(data{test="mixed"})
+{}	2.5
+-- avg(data{test="big"})
+{}	9.98846567431158e307
+-- avg(data{test="-big"})
+{}	-9.98846567431158e307
+-- avg(data{test="bigzero"})
+{}	0
+-- avg by (test) (data)
+{'test':'-big'}	-9.98846567431158e307
+{'test':'big'}	9.98846567431158e307
+{'test':'bigzero'}	0
+{'test':'mixed'}	2.5
+{'test':'ten'}	10
+-- avg_over_time(metric8[1m])
+{}	9.98846567431158e307
+-- avg_over_time(metric9[1m])
+{}	-9.98846567431158e307
+-- avg_over_time(metric10[1m])
+{}	0
+-- sum(data{test="big"}) and sum_over_time(metric8[1m])
+{}	inf
+{}	inf
+-- avg_over_time(metric9[20s]), range query
+{}	[(0,-9.98846567431158e307),(10,-9.98846567431158e307),(20,-9.98846567431158e307),(30,-9.98846567431158e307)]
