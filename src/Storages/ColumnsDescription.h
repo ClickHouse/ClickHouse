@@ -241,7 +241,10 @@ public:
     /// parent storage column and `GRANT SELECT(t)` covers `t.a`, `t.b`, etc. This includes dynamic subcolumns of
     /// `Dynamic` / `JSON` / dynamic `Map` columns (e.g. `json.a.b`), which are resolved by the same type-aware,
     /// first-matching-prefix logic as identifier resolution, so the check authorizes exactly the column the query
-    /// reads from. A grant or revoke on the exact subcolumn name takes precedence over its column, so such a
+    /// reads from. A subcolumn with `SELECT` revoked by its own name (e.g. ``REVOKE SELECT(`t.a`)``) is also returned for
+    /// every name of its column that may read its data: the column itself, its descendants (`t.a.b`, in any spelling) and
+    /// the subcolumns sharing its data; only different `Tuple` elements and `JSON` paths share none. A grant or revoke on
+    /// the exact subcolumn name takes precedence over its column, so such a
     /// subcolumn is returned unchanged. Names that are not subcolumns (real columns, including columns literally
     /// containing a dot, or unknown names such as virtual columns) are returned unchanged. The result is deduplicated
     /// while preserving the order of first appearance.
@@ -421,5 +424,9 @@ class IStorage;
 /// A remote storage ships only query text and would drop it. Wrappers (Merge, Buffer) re-derive it against
 /// their children's types, so every column must be in the PREWHERE contract.
 bool canPushDownRowPolicyFilter(const IStorage & storage, const ColumnsDescription & columns, const Names & required_columns);
+
+/// Whether reads of `lhs` and `rhs`, each a column or a subcolumn of the same column, may return the same data: the rule
+/// by which `ColumnsDescription::getColumnNamesForSelectAccessCheck` applies a revoked subcolumn to other reads.
+bool subcolumnsMayReadSameData(const NameAndTypePair & lhs, const NameAndTypePair & rhs);
 
 }
