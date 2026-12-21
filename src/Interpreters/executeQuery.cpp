@@ -4356,6 +4356,8 @@ static void dropFuzzedCopy(const UUID & uuid, const ContextPtr & context)
         drop_context->makeQueryContext();
         drop_context->setCurrentQueryId("");
         drop_context->setSetting("ignore_drop_queries_probability", Field(0.0));
+        /// The wait for the drop ends with the fuzzed query: on its KILL or at server shutdown.
+        drop_context->setProcessListElement(context->getProcessListElementSafe());
         InterpreterDropQuery(drop, drop_context).execute();
     }
     catch (...)
