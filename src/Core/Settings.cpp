@@ -762,6 +762,8 @@ Max number of requests that can be issued simultaneously before hitting request 
 )", 0) \
     DECLARE(UInt64, s3_max_put_rps, 0, R"(
 Limit on S3 PUT request per second rate before throttling. Zero means unlimited.
+
+`DeleteObjects` counts as one request per key it removes, because S3 counts it this way in its request rate limit.
 )", 0) \
     DECLARE(UInt64, s3_max_put_burst, 0, R"(
 Max number of requests that can be issued simultaneously before hitting request per second limit. By default (0) equals to `s3_max_put_rps`

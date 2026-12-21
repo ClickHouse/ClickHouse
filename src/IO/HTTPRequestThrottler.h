@@ -32,9 +32,9 @@ struct HTTPRequestThrottler
         throttleImpl(get_throttler, get_blocked, disk_get_amount, disk_get_blocked, disk_get_sleep_us);
     }
 
-    void throttleHTTPPut() const
+    void throttleHTTPPut(size_t weight = 1) const
     {
-        throttleImpl(put_throttler, put_blocked, disk_put_amount, disk_put_blocked, disk_put_sleep_us);
+        throttleImpl(put_throttler, put_blocked, disk_put_amount, disk_put_blocked, disk_put_sleep_us, weight);
     }
 
 private:
@@ -43,7 +43,23 @@ private:
         ProfileEvents::Event blocked_event,
         ProfileEvents::Event disk_amount_event,
         ProfileEvents::Event disk_blocked_event,
-        ProfileEvents::Event disk_sleep_event) const;
+        ProfileEvents::Event disk_sleep_event,
+        size_t weight = 1) const;
+};
+
+class HTTPRequestWeightScope
+{
+public:
+    explicit HTTPRequestWeightScope(size_t weight);
+    ~HTTPRequestWeightScope();
+
+    HTTPRequestWeightScope(const HTTPRequestWeightScope &) = delete;
+    HTTPRequestWeightScope & operator=(const HTTPRequestWeightScope &) = delete;
+
+    static size_t getCurrentWeight();
+
+private:
+    const size_t previous_weight;
 };
 
 }

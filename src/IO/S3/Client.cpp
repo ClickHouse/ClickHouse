@@ -42,6 +42,7 @@
 #include <Poco/Exception.h>
 
 #include <IO/Expect404ResponseScope.h>
+#include <IO/HTTPRequestThrottler.h>
 #include <IO/S3/Requests.h>
 #include <IO/S3/PocoHTTPClientFactory.h>
 #include <IO/S3/AWSLogger.h>
@@ -833,7 +834,13 @@ Model::DeleteObjectOutcome Client::DeleteObject(DeleteObjectRequest & request) c
 Model::DeleteObjectsOutcome Client::DeleteObjects(DeleteObjectsRequest & request) const
 {
     return doRequestWithRetryNetworkErrors</*IsReadMethod*/ false>(
-        request, [this](Model::DeleteObjectsRequest & req) { Expect404ResponseScope scope; return DeleteObjects(req); });
+        request,
+        [this](Model::DeleteObjectsRequest & req)
+        {
+            Expect404ResponseScope scope;
+            HTTPRequestWeightScope weight_scope(req.GetDelete().GetObjects().size());
+            return DeleteObjects(req);
+        });
 }
 
 Client::ComposeObjectOutcome Client::ComposeObject(ComposeObjectRequest & request) const

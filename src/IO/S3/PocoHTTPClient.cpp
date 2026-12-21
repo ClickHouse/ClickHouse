@@ -619,7 +619,7 @@ void PocoHTTPClient::makeRequestInternalImpl(
         case Aws::Http::HttpMethod::HTTP_PATCH:
             /// Limits put request per second rate for PUT, COPY, POST, LIST requests
             /// (i.e. throttles PutObject, CopyObject, ListObjects, CreateMultipartUpload, UploadPartCopy, UploadPart, CompleteMultipartUpload)
-            request_throttler.throttleHTTPPut();
+            request_throttler.throttleHTTPPut(request.GetUri().GetQueryStringParameters().contains("delete") ? HTTPRequestWeightScope::getCurrentWeight() : 1);
             break;
         case Aws::Http::HttpMethod::HTTP_DELETE:
             /// DELETE and CANCEL requests are not throttled by either put or get throttler
