@@ -448,7 +448,7 @@ MongoDBSource::MongoDBSource(
     , db_json_format_settings{.json= {.max_depth = 0, .quote_64bit_integers = false}}
     , json_format_settings{db_json_format_settings, 0, true, true}
 {
-    for (const auto & idx : collections::range(0, sample_block.columns()))
+    for (auto idx : collections::range(0, sample_block.columns()))
     {
         auto & sample_column = sample_block.getByPosition(idx);
 

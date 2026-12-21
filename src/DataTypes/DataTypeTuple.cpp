@@ -187,7 +187,7 @@ static void addElementSafe(const DataTypes & elems, IColumn & column, F && impl)
     }
     catch (...)
     {
-        for (const auto & i : collections::range(0, elems.size()))
+        for (auto i : collections::range(0, elems.size()))
         {
             auto & element_column = extractElementColumn(column, i);
 
@@ -226,7 +226,7 @@ void DataTypeTuple::insertDefaultInto(IColumn & column) const
 
     addElementSafe(elems, column, [&]
     {
-        for (const auto & i : collections::range(0, elems.size()))
+        for (auto i : collections::range(0, elems.size()))
             elems[i]->insertDefaultInto(extractElementColumn(column, i));
     });
 }

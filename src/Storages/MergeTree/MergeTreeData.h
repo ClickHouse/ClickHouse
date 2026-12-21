@@ -52,8 +52,9 @@
 #include <boost/multi_index_container.hpp>
 #include <boost/multi_index/ordered_index.hpp>
 #include <boost/multi_index/global_fun.hpp>
-#include <boost/range/iterator_range_core.hpp>
 #include <QueryPipeline/QueryPipeline.h>
+
+#include <ranges>
 
 namespace DB
 {
@@ -2133,19 +2134,22 @@ protected:
     using DataPartIteratorByInfo = DataPartsIndexes::index<TagByInfo>::type::iterator;
     using DataPartIteratorByStateAndInfo = DataPartsIndexes::index<TagByStateAndInfo>::type::iterator;
 
-    boost::iterator_range<DataPartIteratorByStateAndInfo> getDataPartsStateRange(DataPartState state, DataPartKind kind) const
+    std::ranges::subrange<DataPartIteratorByStateAndInfo> getDataPartsStateRange(DataPartState state, DataPartKind kind) const
     {
-        return data_parts_by_state_and_info.equal_range(DataPartStateAndKind{state, kind}, LessStateDataPart());
+        auto [begin, end] = data_parts_by_state_and_info.equal_range(DataPartStateAndKind{state, kind}, LessStateDataPart());
+        return {begin, end};
     }
 
-    boost::iterator_range<DataPartIteratorByStateAndInfo> getDataPartsStateRange(DataPartState state) const
+    std::ranges::subrange<DataPartIteratorByStateAndInfo> getDataPartsStateRange(DataPartState state) const
     {
-        return data_parts_by_state_and_info.equal_range(state, LessStateDataPart());
+        auto [begin, end] = data_parts_by_state_and_info.equal_range(state, LessStateDataPart());
+        return {begin, end};
     }
 
-    boost::iterator_range<DataPartIteratorByInfo> getDataPartsPartitionRange(const String & partition_id) const
+    std::ranges::subrange<DataPartIteratorByInfo> getDataPartsPartitionRange(const String & partition_id) const
     {
-        return data_parts_by_info.equal_range(PartitionID(partition_id), LessDataPart());
+        auto [begin, end] = data_parts_by_info.equal_range(PartitionID(partition_id), LessDataPart());
+        return {begin, end};
     }
 
     std::optional<UInt64> totalRowsByPartitionPredicateImpl(
