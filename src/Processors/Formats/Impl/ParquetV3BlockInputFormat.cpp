@@ -156,6 +156,15 @@ static std::shared_ptr<const Parquet::ColumnsCacheOptions> getColumnsCacheOption
     return options;
 }
 
+static void setMinBytesForSeek(Parquet::ReadOptions & options, size_t min_bytes_for_seek)
+{
+    options.min_bytes_for_seek = min_bytes_for_seek;
+    /// Saturate: `min_bytes_for_seek` comes from an unrestricted setting.
+    options.bytes_per_read_task = min_bytes_for_seek > std::numeric_limits<size_t>::max() / 4
+        ? std::numeric_limits<size_t>::max()
+        : min_bytes_for_seek * 4;
+}
+
 ParquetV3BlockInputFormat::ParquetV3BlockInputFormat(
     ReadBuffer & buf,
     SharedHeader header_,
@@ -174,15 +183,24 @@ ParquetV3BlockInputFormat::ParquetV3BlockInputFormat(
     , metadata_cache(metadata_cache_)
     , object_with_metadata(object_with_metadata_)
 {
-    read_options.min_bytes_for_seek = min_bytes_for_seek;
-    /// Saturate: `min_bytes_for_seek` comes from an unrestricted setting.
-    read_options.bytes_per_read_task = min_bytes_for_seek > std::numeric_limits<size_t>::max() / 4
-        ? std::numeric_limits<size_t>::max()
-        : min_bytes_for_seek * 4;
+    setMinBytesForSeek(read_options, min_bytes_for_seek);
     read_options.is_remote_fs = is_remote_fs_;
 
     if (!format_filter_info)
         format_filter_info = std::make_shared<FormatFilterInfo>();
+}
+
+Parquet::ReadOptions ParquetV3BlockInputFormat::readOptionsForFile(bool entire_file_in_memory) const
+{
+    /// A read from memory costs the same however small, so read only the needed bytes, as from a local file. With the
+    /// thresholds for remote files (e.g. a compressed file in S3), ranges up to 4 MiB apart were read together, and
+    /// more of the file was copied into read buffers.
+    const size_t local_min_bytes_for_seek = format_settings.parquet.local_read_min_bytes_for_seek;
+    if (!entire_file_in_memory || read_options.min_bytes_for_seek <= local_min_bytes_for_seek)
+        return read_options;
+    Parquet::ReadOptions options = read_options;
+    setMinBytesForSeek(options, local_min_bytes_for_seek);
+    return options;
 }
 
 void ParquetV3BlockInputFormat::prefetch()
@@ -227,7 +245,8 @@ void ParquetV3BlockInputFormat::readFileFooterIfNeeded()
             });
 
         auto new_reader = std::make_unique<Parquet::ReadManager>();
-        new_reader->reader.prefetcher.init(in, read_options, parser_shared_resources);
+        new_reader->reader.prefetcher.init(
+            in, readOptionsForFile(!Parquet::Prefetcher::supportsRandomAccess(*in, read_options)), parser_shared_resources);
         /// The code that split the file into buckets may have parsed the footer already.
         const bool has_bucket_footer = buckets_to_read && buckets_to_read->file_footer;
         auto load_footer = [&]
@@ -288,7 +307,8 @@ void ParquetV3BlockInputFormat::initializeIfNeeded()
         {
             std::lock_guard lock(reader_mutex);
             reader = std::move(reader_with_footer);
-            reader->reader.init(read_options, getPort().getHeader(), format_filter_info);
+            reader->reader.init(
+                readOptionsForFile(reader->reader.prefetcher.isEntireFileInMemory()), getPort().getHeader(), format_filter_info);
             /// Of the readers of a split file, only one records the statistics (of all row groups, also of the other buckets).
             if (metadata_cache_cell && format_filter_info->keep_filter_column_statistics && format_filter_info->key_condition
                 && !(buckets_to_read && buckets_to_read->is_split_for_parallel_reading && !buckets_to_read->keeps_filter_column_statistics))
