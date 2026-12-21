@@ -661,6 +661,8 @@ If has_trace == 1:
   [UInt8:    trace_flags]       W3C trace flags
 ```
 
+**Byte order on big-endian platforms.** The fixed-width numbers of `ClientInfo` — `initial_time` (field 5), `trace_id` and `span_id` — are little-endian, like every fixed-width integer of the protocol. Before version 27.1, a client or server on a big-endian platform (s390x) wrote and read these three numbers in its own byte order, so it sent them reversed and misread the ones it received from a little-endian peer. No protocol revision marks the correction, because the layout and the sizes are the same: between a big-endian peer older than 27.1 and a big-endian peer of 27.1 or later, the three values arrive reversed (the start time of the initial query and the trace context are wrong on the receiving side), and the rest of the packet is not affected. Connections between little-endian peers were never affected.
+
 ### Inter-server authentication {#inter-server-authentication}
 
 The Query field 4 (`auth_hash`) is **not** the shared cluster secret on the wire. Sending the raw secret would both fail authentication and leak it. Instead, a server acting as an inter-server client proves it knows the secret with a salted SHA-256 hash:
