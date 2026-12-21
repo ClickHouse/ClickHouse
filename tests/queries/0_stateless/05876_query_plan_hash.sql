@@ -1,11 +1,7 @@
 -- Tags: no-old-analyzer
 
--- Verifies the `ShapeHash` of the plan in `system.query_log.query_plan`: equal for plans that differ
--- only in their constants, and different when the plan differs.
---
--- Queries are told apart by `log_comment` rather than by a marker in the query text, because a
--- marker literal would itself be part of the plan being hashed. Each group of queries is named by
--- the prefix of its comments.
+-- `ShapeHash` is equal for plans that differ only in constants, and different when the plan differs.
+-- Queries are grouped by the prefix of their `log_comment`.
 
 DROP TABLE IF EXISTS t_plan_hash;
 DROP TABLE IF EXISTS t_plan_hash_right;
@@ -55,9 +51,7 @@ INSERT INTO t_plan_hash_join_payload VALUES (0, 10, 20), (1, 15, 25);
 
 SET log_query_plans = 1;
 
--- With parallel replicas, whether a query reads through the replicas can depend on its estimated
--- row count, which differs between the constants below, and the hash would rightly report a
--- different plan.
+-- With parallel replicas, the constants below could change the plan.
 SET enable_parallel_replicas = 0;
 
 -- Same shape, different constants: one hash per group.
@@ -74,8 +68,7 @@ SELECT count() FROM t_plan_hash WHERE a IN (1, 2, 3, 4, 5, 6) SETTINGS log_comme
 SELECT count() FROM t_plan_hash WHERE s = 'x' SETTINGS log_comment = 'same_string_1' FORMAT Null;
 SELECT count() FROM t_plan_hash WHERE s = 'a longer string' SETTINGS log_comment = 'same_string_2' FORMAT Null;
 
--- Without a cap on the limit, both qualify for the same top-K optimizations. With one, a limit below
--- it gets a `__topKFilter` the other does not, which is a different plan.
+-- No cap on the limit, so both get the same top-K optimizations.
 SELECT a FROM t_plan_hash ORDER BY a LIMIT 3
 SETTINGS query_plan_max_limit_for_top_k_optimization = 0, log_comment = 'same_limit_1' FORMAT Null;
 SELECT a FROM t_plan_hash ORDER BY a LIMIT 30 OFFSET 5
@@ -85,9 +78,7 @@ SETTINGS query_plan_max_limit_for_top_k_optimization = 0, log_comment = 'same_li
 SELECT quantile(0.5)(a) FROM t_plan_hash SETTINGS log_comment = 'same_parameter_1' FORMAT Null;
 SELECT quantile(0.9)(a) FROM t_plan_hash SETTINGS log_comment = 'same_parameter_2' FORMAT Null;
 
--- The join choices are pinned: left to the optimizer they can legitimately differ between the two
--- queries, for example when the statistics cache has learned the size of the hash table from the
--- first one, and the hash would rightly report a different plan.
+-- The join choices are pinned, since the optimizer may choose differently for the second query.
 SELECT sum(c) FROM t_plan_hash AS l JOIN t_plan_hash_right AS r ON l.k = r.k WHERE r.c > 5
 SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = 'false', log_comment = 'same_join_1' FORMAT Null;
 SELECT sum(c) FROM t_plan_hash AS l JOIN t_plan_hash_right AS r ON l.k = r.k WHERE r.c > 7
@@ -109,8 +100,7 @@ SELECT sum(arraySum(arrayMap(x -> x + 7, range(a % 5)))) FROM t_plan_hash SETTIN
 SELECT sum(length(mapValues(map(n, 5)))) FROM t_plan_hash SETTINGS log_comment = 'same_map_1' FORMAT Null;
 SELECT sum(length(mapValues(map(n, 500)))) FROM t_plan_hash SETTINGS log_comment = 'same_map_2' FORMAT Null;
 
--- A lambda the JIT compiles: the compiled function is named after its literals. Without the
--- embedded compiler nothing is compiled, and the pairs hold trivially.
+-- A lambda the JIT compiles.
 SELECT sum(arraySum(arrayMap(x -> x * x + 1, range(a % 5)))) FROM t_plan_hash
 SETTINGS compile_expressions = 1, min_count_to_compile_expression = 0, log_comment = 'same_compiled_lambda_1' FORMAT Null;
 SELECT sum(arraySum(arrayMap(x -> x * x + 7, range(a % 5)))) FROM t_plan_hash
@@ -129,8 +119,6 @@ SELECT array(number, 500, 's') FROM numbers(2) SETTINGS use_variant_as_common_ty
 SELECT array(number, 5, 's') FROM numbers(2) SETTINGS use_variant_as_common_type = 1, log_comment = 'same_variant_alternatives_1' FORMAT Null;
 SELECT array(number, 5000000000000000000, 's') FROM numbers(2)
 SETTINGS use_variant_as_common_type = 1, log_comment = 'same_variant_alternatives_2' FORMAT Null;
-
--- The name of an output column is not part of the plan.
 
 -- The same temporary table of the session, read twice.
 SELECT sum(a) FROM t_plan_hash_temporary SETTINGS log_comment = 'same_temporary_table_1' FORMAT Null;

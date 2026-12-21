@@ -10,7 +10,7 @@ namespace DB::PlanJSONKeys
 /// The document.
 constexpr const char * version = "Version";
 constexpr const char * root = "Root";
-/// The hash of the shape of the plan, see `hashQueryPlanShape`.
+/// See `hashQueryPlanShape`.
 constexpr const char * shape_hash = "ShapeHash";
 constexpr const char * execution_time_ns = "ExecutionTimeNs";
 constexpr const char * max_threads = "MaxThreads";

@@ -195,8 +195,7 @@ void QueryPlanLogCapture::dropCapturedPlan()
 
 void QueryPlanLogCapture::captureShapeHash(const QueryPlan & plan)
 {
-    /// Only over the child plans the steps already hold, so that hashing the plan does not change
-    /// the work the query does. A walk that comes back empty leaves no plan to capture either.
+    /// Only the child plans already built, so that hashing does not add work to the query.
     const PlanWalk walk = PlanWalk::of(plan, /*only_built_child_plans=*/ true);
     if (walk.steps.empty())
         return;
@@ -206,7 +205,7 @@ void QueryPlanLogCapture::captureShapeHash(const QueryPlan & plan)
 
 void QueryPlanLogCapture::capturePlanStructure(const PlanWalk & walk, const PrettyNamesPerPlan & pretty_names, size_t max_description_length)
 {
-    /// One plan per query, and nothing but the shape hash is asked of this before it.
+    /// One plan per query, and nothing is asked of this before it.
     chassert(!captured);
 
     /// Without statistics: the query has not run yet. They are filled in by `captureStatistics`.

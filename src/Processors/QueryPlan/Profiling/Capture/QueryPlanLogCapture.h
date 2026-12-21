@@ -33,9 +33,7 @@ public:
     /// Reports why a query that asked for its plan is not going to get one.
     static void declineCapture(const ContextPtr & context, const char * reason);
 
-    /// Records the hash of the shape of the plan (see `hashQueryPlanShape`), which the captured plan
-    /// carries. Called before the pipeline is built, like the pretty names are read: building it
-    /// moves the `ActionsDAG` out of every expression step, and the hash is derived from them.
+    /// Hashes the plan. Called before the pipeline is built, which moves the `ActionsDAG` out of the steps.
     void captureShapeHash(const QueryPlan & plan);
 
     /// Records the shape of the plan as values. Called once the pipeline has been built, which is
@@ -68,7 +66,7 @@ private:
     /// plan itself is not kept: it belongs to the interpreter and dies whenever that does.
     std::optional<CapturedPlan> captured;
 
-    /// Taken before the pipeline is built, and put into `captured` once it exists.
+    /// Set by `captureShapeHash`, copied into `captured`.
     std::optional<UInt64> shape_hash;
 };
 }

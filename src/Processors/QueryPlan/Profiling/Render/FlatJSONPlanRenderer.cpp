@@ -230,7 +230,6 @@ JSONBuilder::ItemPtr capturedStepToJSON(const CapturedStep & step)
     map->add(PlanJSONKeys::node_type, step.type);
     map->add(PlanJSONKeys::node_id, step.id);
 
-
     if (!step.description.empty())
         map->add(PlanJSONKeys::description, step.description);
 

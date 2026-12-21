@@ -270,11 +270,8 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
     /// Read while the `ActionsDAG`s are still in the steps: building the pipeline below moves them
     /// into the `ExpressionActions`, and the names and the shape hash are derived from them. Only
     /// over the child plans the steps already hold, unlike `explainPlan`: asking a step to build one
-    /// would make capturing the plan change the work the query does.
-    ///
-    /// Profiling is a diagnostic and does not get to fail a query that would otherwise run: if this
-    /// throws, the plan is not captured. The names are freed when this function returns, so they are
-    /// not made as the server's, unlike what is captured below.
+    /// would make capturing the plan change the work the query does. If this throws, the plan is not
+    /// captured, and the query runs on.
     PrettyNamesPerPlan pretty_names;
     if (log_capture)
     {

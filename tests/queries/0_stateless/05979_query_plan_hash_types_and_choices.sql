@@ -1,9 +1,6 @@
 -- Tags: no-old-analyzer
 
--- More cases for the `ShapeHash` of the plan in `system.query_log.query_plan` (see
--- `05876_query_plan_hash`): type parameters decided by literals, query parameters, and choices of
--- the optimizer. Queries are told apart by `log_comment`, and each group
--- is named by the prefix of its comments.
+-- More `ShapeHash` cases: type parameters decided by literals, query parameters, optimizer choices.
 
 DROP TABLE IF EXISTS t_plan_hash_types;
 DROP TABLE IF EXISTS t_plan_hash_right_types;
@@ -90,8 +87,7 @@ SETTINGS optimize_use_projections = 0, log_comment = 'different_aggregate_projec
 SELECT b, sum(a) FROM t_plan_hash_aggregate_projection GROUP BY b
 SETTINGS optimize_use_projections = 1, log_comment = 'different_aggregate_projection_2' FORMAT Null;
 
--- One constant used twice is one computed column, two constants are two: the plans differ. Unless
--- the constants are taken out of the aggregates, which leaves `sum(a)` and `max(a)` in both.
+-- One constant used twice is computed once, two constants twice, unless they are moved out of the aggregates.
 SELECT sum(a + 5), max(a + 5) FROM t_plan_hash_types
 SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0, log_comment = 'different_shared_constant_1' FORMAT Null;
 SELECT sum(a + 5), max(a + 6) FROM t_plan_hash_types

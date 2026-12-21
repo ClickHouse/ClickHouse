@@ -65,11 +65,10 @@ extern const int LOGICAL_ERROR;
 namespace
 {
 
-/// Stands in for a column a step names but its input header does not have.
+/// Stands in for a column not found in the input header.
 constexpr size_t COLUMN_NOT_IN_HEADER = std::numeric_limits<size_t>::max();
 
-/// Every string goes in with its length, so that consecutive strings cannot run together: without it
-/// the table `ab`.`c` and the table `a`.`bc` would hash alike.
+/// Hashes the length too, so that `ab`, `c` and `a`, `bc` differ.
 void hashString(std::string_view value, SipHash & hash)
 {
     hash.update(value.size());
@@ -81,15 +80,8 @@ bool isTemporaryTableName(std::string_view table_name)
     return table_name.starts_with("_tmp_");
 }
 
-/// Hashes a type without the parameters a literal can decide. A literal is typed by its value -- `5` is a
-/// `UInt8` and `500` a `UInt16` -- as are the results of functions such as `toDecimal32(x, 2)` or
-/// `toDateTime(x, 'UTC')`, and the type carries over into the result of every function above it. So a number
-/// keeps only whether it is signed, unsigned or floating point, a `Decimal` neither its precision nor its
-/// scale, a `DateTime`, `DateTime64` or `Time64` neither its time zone nor its precision, a `FixedString` not
-/// its size, and a composite type hashes its nested types the same way. Any other type hashes as its name.
-///
-/// This keeps apart the results of `CAST(x, 'Int32')` and `CAST(x, 'String')` once their constant argument is
-/// erased.
+/// Hashes a type without the parameters a literal can decide: the width of a number, the precision and scale of a
+/// `Decimal`, the time zone and precision of a time, the size of a `FixedString`.
 void hashType(const IDataType & type, SipHash & hash)
 {
     const WhichDataType which(type);
@@ -124,7 +116,7 @@ void hashType(const IDataType & type, SipHash & hash)
     }
     else if (const auto * tuple = typeid_cast<const DataTypeTuple *>(&type))
     {
-        /// The names of the elements are left out: those of `tuple(a + 1, b)` are named after the expressions.
+        /// Element names are left out.
         hashString(type.getFamilyName(), hash);
         hash.update(tuple->getElements().size());
         for (const auto & element : tuple->getElements())
@@ -132,9 +124,7 @@ void hashType(const IDataType & type, SipHash & hash)
     }
     else if (const auto * variant = typeid_cast<const DataTypeVariant *>(&type))
     {
-        /// The alternatives are ordered by their names, which carry the parameters, so they are hashed in an order
-        /// that does not depend on them; and `UInt8` and `UInt64` are both an unsigned number once their widths are
-        /// dropped.
+        /// Sorted and deduplicated, since alternatives can become equal once their widths are dropped.
         VectorWithMemoryTracking<UInt128> alternatives;
         alternatives.reserve(variant->getVariants().size());
         for (const auto & alternative : variant->getVariants())
@@ -167,7 +157,7 @@ void hashType(const IDataType & type, SipHash & hash)
     }
     else if (const auto * aggregate_function = typeid_cast<const DataTypeAggregateFunction *>(&type))
     {
-        /// The function without its parameters, which are literals, and the types of its arguments.
+        /// Without the parameters of the function, which are literals.
         hashString(type.getFamilyName(), hash);
         hashString(aggregate_function->getFunctionName(), hash);
         const auto argument_types = aggregate_function->getArgumentsDataTypes();
@@ -179,7 +169,7 @@ void hashType(const IDataType & type, SipHash & hash)
         hashString(type.getName(), hash);
 }
 
-/// A step, or anything it holds, that is null where the plan always has one.
+/// Dereferences a pointer the plan always sets; throws if it is null.
 template <typename T>
 const T & checkedRef(const T * pointer, std::string_view what)
 {
@@ -194,8 +184,7 @@ const T & checkedRef(const std::shared_ptr<T> & pointer, std::string_view what)
     return checkedRef(pointer.get(), what);
 }
 
-/// A table by its database and name. A temporary table is named `_tmp_<UUID>` afresh each time it is
-/// created, so all of them hash alike.
+/// Hashes a table by database and name. Every temporary table hashes as `_tmp_`.
 void hashStorageID(const StorageID & storage_id, SipHash & hash)
 {
     hashString(storage_id.database_name, hash);
@@ -205,12 +194,7 @@ void hashStorageID(const StorageID & storage_id, SipHash & hash)
         hashString(storage_id.table_name, hash);
 }
 
-/// A column a step refers to by name. Within a plan the name is the result name of the expression
-/// that produced the column, which carries the literals of that expression, so the column is
-/// identified by its position in the header instead.
-///
-/// Without a header the names are hashed as they are, which is only right where they are names of
-/// storage columns -- the filters a source step applies while reading.
+/// Hashes a column by its position in `header`, or by its name when there is no header (storage columns).
 void hashColumn(const String & name, const Block * header, SipHash & hash)
 {
     if (!header)
@@ -243,20 +227,7 @@ void hashSortDescription(const SortDescription & description, const Block * head
     }
 }
 
-/// The shape of an expression: which operations, in what arrangement, over which input columns.
-///
-/// Each node hashes as its operation and the hashes of its children, so the hash does not depend on
-/// how the nodes are shared or on what they are named. Unlike `ActionsDAG::updateHash`, which has to
-/// tell two constants apart, this hashes no constant and no name:
-///  - a node holding a constant hashes as "a constant", without its value and without its type,
-///    since `5` and `500` are a `UInt8` and a `UInt16`; that includes a function the planner folded
-///    into a constant;
-///  - no `result_name` is hashed, because a constant's name is its value and is part of the name of
-///    every node above it, and an `ALIAS` hashes as the node it names;
-///  - an `INPUT` is identified by its position in `input_header`.
-/// The result types of functions are kept, without the parameters a literal decides, see
-/// `hashType`.
-/// The body of a lambda is hashed as well.
+/// Hashes an expression: its operations and their arrangement over input positions, without constants or names.
 void hashActionsDAG(const ActionsDAG & dag, const Block * input_header, SipHash & hash);
 
 using NodeHashes = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, UInt128>;
@@ -268,10 +239,7 @@ UInt128 constantHash()
     return hash.get128();
 }
 
-/// The body of a lambda, which is not among the children of the node that holds it, as it was
-/// before the JIT compiled any of it. Its inputs are the lambda's arguments and the columns it
-/// captures, identified by their position among the body's inputs, since the captured columns are
-/// named after their expressions.
+/// Hashes the body of a lambda over the positions of its inputs.
 void hashLambda(const LambdaCapture & capture, const ActionsDAG & body, SipHash & hash)
 {
     hashString("lambda", hash);
@@ -286,8 +254,7 @@ void hashLambda(const LambdaCapture & capture, const ActionsDAG & body, SipHash 
     hashActionsDAG(body, &body_header, hash);
 }
 
-/// The lambda a node holds, if it is one: as a function with captured columns, whose children are
-/// those columns, or folded into a constant when it captures none.
+/// Hashes the lambda a node holds, if it holds one.
 bool tryHashLambda(const ActionsDAG::Node & node, SipHash & hash)
 {
     if (node.type == ActionsDAG::ActionType::FUNCTION)
@@ -416,8 +383,7 @@ void hashActionsDAG(const ActionsDAG & dag, const Block * input_header, SipHash 
     }
 }
 
-/// The position of `name` among the outputs of `dag`: the filter column, named after its own
-/// expression.
+/// Hashes the position of the output `name` of `dag`.
 void hashOutputPosition(const ActionsDAG & dag, const String & name, SipHash & hash)
 {
     const auto & outputs = dag.getOutputs();
@@ -444,8 +410,7 @@ void hashAggregates(const AggregateDescriptions & aggregates, const Block * head
     hash.update(aggregates.size());
     for (const auto & aggregate : aggregates)
     {
-        /// The name without the parameters, which are literals: `quantile(0.9)` and
-        /// `quantile(0.5)` are the same choice.
+        /// The name without the parameters, which are literals.
         hashString(checkedRef(aggregate.function, "aggregate function").getName(), hash);
         hashColumns(aggregate.argument_names, header, hash);
     }
@@ -458,9 +423,7 @@ void hashAggregatorParams(const Aggregator::Params & params, const Block * heade
     hash.update(params.overflow_row);
     hash.update(params.only_merge);
 
-    /// The strategies the plan optimization picks for an aggregation that feeds an `ORDER BY ...
-    /// LIMIT` or a `HAVING`. Which one is used, and on which keys or aggregates, is a choice; the
-    /// limits and the thresholds are literals.
+    /// The top-K and `HAVING` strategies used, without their limits and thresholds.
     hash.update(params.bucket_top_k != 0);
     if (params.bucket_top_k)
     {
@@ -533,16 +496,12 @@ void hashJoin(const IJoin & join, const Block * left_header, const Block * right
             hashColumn(right_condition, right_header, hash);
     }
 
-    /// The columns the join adds from its right side: by position in the right input, like every
-    /// other column a step refers to, and by name for a join against a table it reads itself, such as
-    /// a `Join` table or a key-value storage, which has no right input and whose columns are those of
-    /// the table.
+    /// Columns added from the right side: by position, or by name for a table the join reads itself.
     hash.update(table_join.columnsAddedByJoin().size());
     for (const auto & column : table_join.columnsAddedByJoin())
         hashColumn(column.name, right_header, hash);
 
-    /// The condition that reads both sides, such as `l.a < r.b` in an outer join, is evaluated by
-    /// the join itself, over the columns of both sides.
+    /// A condition over both sides, evaluated by the join.
     if (const auto & mixed_expression = table_join.getMixedJoinExpression())
     {
         hash.update(1);
@@ -561,15 +520,12 @@ void hashJoin(const IJoin & join, const Block * left_header, const Block * right
         hash.update(0);
 }
 
-/// What a source step reads and filters on while reading. The filters run over storage columns, so
-/// their inputs are hashed by name.
+/// Hashes what a source reads: its table, columns, `FINAL` and filters.
 void hashStep(const SourceStepWithFilter & source, SipHash & hash)
 {
     if (const auto & snapshot = source.getStorageSnapshot())
         hashStorageID(snapshot->storage.getStorageID(), hash);
 
-    /// The storage columns it reads. Above the source a column is known by its position only, so
-    /// this is what tells `sum(a)` from `sum(b)` over two columns of the same type.
     hashColumns(source.requiredSourceColumns(), nullptr, hash);
 
     hash.update(source.isQueryWithFinal());
@@ -592,17 +548,14 @@ void hashStep(const ReadFromMergeTree & read, SipHash & hash)
     hashColumns(read.getAllColumnNames(), nullptr, hash);
     hash.update(read.isQueryWithSampling());
 
-    /// The projection the read was given its parts of, if it reads one: a projection part is named after its
-    /// projection. A read of a projection is only built for the parts the projection selected, and none if it
-    /// selected no part (see `MergeTreeDataSelectExecutor::readFromParts`), so it has one at least.
+    /// The projection read, if any. A projection part is named after its projection.
     const auto & analyzed_result = read.getAnalyzedResult();
     const bool reads_projection = analyzed_result && analyzed_result->readFromProjection();
     hash.update(reads_projection);
     if (reads_projection)
         hashString(analyzed_result->parts_with_ranges.front().data_part->name, hash);
 
-    /// The projection indexes that filter the read of the table itself. The ranges they selected depend
-    /// on the data and on the constants, like those of the other indexes below.
+    /// The projection indexes used, without the ranges they selected.
     const auto & projection_index_infos = read.getProjectionIndexReadDescription().read_infos;
     hash.update(projection_index_infos.size());
     for (const auto & info : projection_index_infos)
@@ -626,8 +579,7 @@ void hashStep(const ReadFromMergeTree & read, SipHash & hash)
     else
         hash.update(0);
 
-    /// Which indexes the filter can use. What they selected depends on the data and on the
-    /// constants, so it is left out, as are the conditions themselves, which hold the constants.
+    /// The indexes the filter can use, without what they selected.
     if (const auto & indexes = read.getIndexes())
     {
         hash.update(indexes->key_condition != nullptr);
@@ -644,8 +596,7 @@ void hashStep(const ReadFromMergeTree & read, SipHash & hash)
         hash.update(0);
 }
 
-/// The expressions of `INTERPOLATE`: their inputs are the columns of the step's input, under an
-/// alias, and their results replace columns of it.
+/// Hashes the expressions of `INTERPOLATE`.
 void hashInterpolate(const InterpolateDescription & interpolate, const Block * header, SipHash & hash)
 {
     Block actions_header;
@@ -653,7 +604,6 @@ void hashInterpolate(const InterpolateDescription & interpolate, const Block * h
         actions_header.insert({nullptr, input->result_type, input->result_name});
     hashActionsDAG(interpolate.actions, &actions_header, hash);
 
-    /// Which column of the input each input of the expressions is.
     for (const auto * input : interpolate.actions.getInputs())
     {
         const auto it = std::ranges::find_if(
@@ -680,15 +630,14 @@ void hashOutputNames(const IQueryPlanStep & step, SipHash & hash)
     }
 }
 
-/// The header of the first input of a step, by whose columns the step's own columns are identified.
+/// The header of the first input of a step.
 const Block * firstInputHeader(const IQueryPlanStep & step)
 {
     const auto & input_headers = step.getInputHeaders();
     return input_headers.empty() ? nullptr : input_headers.front().get();
 }
 
-/// What was chosen for a step of each type, apart from its name and its children, which
-/// `hashAnyStep` and `hashNode` hash.
+/// What was chosen for each type of step.
 
 void hashStep(const ExpressionStep & expression, SipHash & hash)
 {
@@ -729,9 +678,7 @@ void hashStep(const AggregatingStep & aggregating, SipHash & hash)
     hash.update(aggregating.isGroupByUseNulls());
     hash.update(aggregating.inOrder());
     hash.update(aggregating.explicitSortingRequired());
-    /// `isMergingSkipped` is left out: it follows from the parts the index analysis selected, so
-    /// a filter whose constant selects no part turns it on, as the selected parts themselves are
-    /// left out (see `hashStep` of `ReadFromMergeTree`).
+    /// `isMergingSkipped` is left out: it depends on which parts were selected.
 }
 
 void hashStep(const MergingAggregatedStep & merging_aggregated, SipHash & hash)
@@ -745,13 +692,13 @@ void hashStep(const SortingStep & sorting, SipHash & hash)
 {
     const Block * header = firstInputHeader(sorting);
 
-    /// The limit pushed into the sort is a literal, but whether there is one is a choice.
+    /// The limit is a literal; whether there is one is not.
     hash.update(sorting.getType());
     hashSortDescription(sorting.getSortDescription(), header, hash);
     hashSortDescription(sorting.getPartitionByDescription(), header, hash);
     hash.update(sorting.isPartialTopN());
 
-    /// The `LIMIT BY` applied to each sorted stream; the number of rows per group is a literal.
+    /// Whether `LIMIT BY` is applied to each sorted stream.
     hash.update(sorting.hasLimitByHint());
 }
 
@@ -759,7 +706,7 @@ void hashStep(const FillingStep & filling, SipHash & hash)
 {
     const Block * header = firstInputHeader(filling);
 
-    /// Which columns are filled; the bounds and the steps of `WITH FILL` are literals.
+    /// The filled columns; the bounds and steps are literals.
     hashSortDescription(filling.getSortDescription(), header, hash);
     if (const auto & interpolate = filling.getInterpolateDescription())
     {
@@ -772,7 +719,7 @@ void hashStep(const FillingStep & filling, SipHash & hash)
 
 void hashStep(const LimitStep & limit, SipHash & hash)
 {
-    /// The limit and the offset are literals.
+    /// The limit and offset are literals.
     hash.update(limit.withTies());
     hash.update(limit.alwaysReadTillEnd());
 }
@@ -828,12 +775,10 @@ void hashStep(const JoinStep & join, SipHash & hash)
 
 void hashStep(const FilledJoinStep & filled_join, SipHash & hash)
 {
-    /// The right side is a table that is already filled, such as a `Join` engine table, and
-    /// its keys are names of its columns.
     const auto & join = checkedRef(filled_join.getJoin(), "join");
     hashJoin(join, firstInputHeader(filled_join), nullptr, hash);
 
-    /// The right side is no step of the plan, so its table is hashed here.
+    /// The `Join` table on the right side.
     const auto storage_join = join.getTableJoin().getStorageJoin();
     hash.update(storage_join != nullptr);
     if (storage_join)
@@ -842,7 +787,6 @@ void hashStep(const FilledJoinStep & filled_join, SipHash & hash)
 
 void hashStep(const ReadFromStorageStep & read_from_storage, SipHash & hash)
 {
-    /// The columns it produces are columns of the table, which no literal names.
     hashStorageID(checkedRef(read_from_storage.getStorage(), "storage").getStorageID(), hash);
     hashOutputNames(read_from_storage, hash);
 }
@@ -853,8 +797,7 @@ void hashOtherSource(const IQueryPlanStep & source, SipHash & hash)
     hashOutputNames(source, hash);
 }
 
-/// The choices made for one step, apart from its children: its name, and what `hashStep` of its
-/// type hashes. A step of a type without a `hashStep` hashes as its name only.
+/// Hashes the name of a step and, for the types handled here, what was chosen for it.
 void hashAnyStep(const IQueryPlanStep & step, SipHash & hash)
 {
     hashString(step.getName(), hash);
@@ -910,9 +853,7 @@ UInt64 hashQueryPlanShape(const PlanWalk & walk)
     for (const auto & visited : walk.steps)
         steps_by_id.emplace(visited.id, &visited);
 
-    /// The hash of the subtree under each step: the step's own choices, then the hashes of its
-    /// children and of the roots of the child plans it holds, in the order the walk lists them. A
-    /// child plan held by several steps is hashed once.
+    /// The hash of the subtree under each step: its own choices, then the hashes of its children.
     UnorderedMapWithMemoryTracking<UInt64, UInt64> hashes;
 
     struct Frame
@@ -939,9 +880,8 @@ UInt64 hashQueryPlanShape(const PlanWalk & walk)
         for (UInt64 child : frame.step->children)
             child_hashes.push_back(hashes.at(child));
 
-        /// The first input of `CreatingSetsStep` is the main query, the others build its sets, in the
-        /// order of a map keyed by a hash of their subqueries, literals included; a literal must not
-        /// reorder them.
+        /// The inputs that build the sets of `CreatingSetsStep` come in an order that depends on literals, so they are
+        /// sorted.
         if (typeid_cast<const CreatingSetsStep *>(frame.step->step) && child_hashes.size() > 2)
             std::sort(child_hashes.begin() + 1, child_hashes.end());
 

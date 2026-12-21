@@ -52,8 +52,7 @@ struct CapturedPlan
 {
     /// Id of the root node
     UInt64 root_id = 0;
-    /// Hash of the shape of the whole plan, see `hashQueryPlanShape`: equal for two plans that differ
-    /// only in their constants.
+    /// See `hashQueryPlanShape`.
     std::optional<UInt64> shape_hash;
     /// Output columns
     VectorWithMemoryTracking<String> output;
