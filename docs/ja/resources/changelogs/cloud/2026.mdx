@@ -10,6 +10,72 @@ rss: true
 
 この ClickHouse Cloud の変更ログに加えて、[Cloud 互換性](/ja/products/cloud/guides/cloud-compatibility)ページも参照してください。
 
+<Update label="2026-12-21">
+  今週のリリースでは、水平オートスケーリングの一般提供開始、CDC ClickPipes でのテーブル単位の再同期、さらにオブザーバビリティワークフローを構築・自動化する新たな手段が加わりました。Managed Postgres には、セルフサービスで設定できるプライベート接続、刷新された概要ページ、そしてストレージを独立してスケーリングできる機能のプライベートプレビューが追加されています。
+
+  ## 新機能 {#2026-12-21-new-features}
+
+  ### 水平オートスケーリングの一般提供を開始 {#horizontal-autoscaling-is-generally-available}
+
+  ClickHouse Cloud で、負荷に応じてレプリカを自動的に追加または削除できるようになりました。コンソール、API、または Terraform から、固定のレプリカサイズと、レプリカ数の最小値と最大値を設定します。Scale および Enterprise ティアで利用可能です。なお、垂直オートスケーリングと水平オートスケーリングを同一のサービスで同時に実行することはできません。 [Gen 2 コンピュート](/ja/products/cloud/features/compute-generations)は、現時点ではオートスケーリングに対応していません。詳細は[水平オートスケーリング](/ja/products/cloud/features/autoscaling/horizontal-autoscaling)を参照してください。
+
+  ### ClickHouse オブザーバビリティアプリがベータ版に {#clickhouse-observability-apps-enters-beta}
+
+  ワークフローを自然言語で記述するだけで、オブザーバビリティデータを活用した対話型アプリを構築できます。さらに会話を通じてアプリを改良し、チームと共有することも可能です。プライベートプレビュー以降、アプリにはコードのエクスポートとインポート、Terraform による管理、プランモードが追加されました。アプリはサンドボックス化されたブラウザの iframe 内で動作し、閲覧ユーザーのアクセス許可に基づいて読み取り専用のクエリを実行します。完全マネージド型のデプロイメントでは `us-east-2` で、セルフマネージドのデプロイメントではすべてのリージョンで利用できます。詳細は [オブザーバビリティアプリ](/ja/clickstack/observability/features/apps/overview) を参照してください。
+
+  ### Managed Postgres 向けマネージドディスクをプライベートプレビューとして提供開始 {#managed-postgres-managed-disks-private-preview}
+
+  Managed Postgres で、Jolt を基盤として、ローカル NVMe をライトバックキャッシュとして利用する EBS または Hyperdisk ベースのストレージを使用できるようになりました。ストレージはコンピュートとは独立してスケールでき、プライベートプレビュー期間中は最大 256 TiB まで拡張可能です。また、Postgres を一時停止したりフェイルオーバーを発生させたりすることなく、サイズを変更できます。AWS および GCP でプライベートプレビューとして提供中です。詳細は [Jolt の発表記事](https://clickhouse.com/blog/introducing-jolt-for-postgres-managed-disks)をご覧ください。
+
+  ## ClickPipes {#2026-12-21-clickpipes}
+
+  ### CDC ClickPipes で個別のテーブルを再同期する {#resync-individual-tables-in-cdc-clickpipes}
+
+  Postgres、MySQL、MongoDB の CDC ClickPipes で、パイプ全体ではなく個別のテーブルを再同期できるようになりました。再同期時には、ターゲットテーブルの順序キー、パーティション化、カラムリストを変更することもできます。これらの変更は以降の再同期でも保持されます。UI、OpenAPI、Terraform プロバイダー v3.50.0 以降で利用できます。
+
+  ## セキュリティ {#2026-12-21-security}
+
+  ### ClickStack MCPサーバーのAPIキー認証 {#clickstack-mcp-api-key-authentication}
+
+  無人で動作するエージェントや自動化されたワークフローが、ClickHouse Cloud APIキーを使用して ClickStack MCPサーバー経由で ClickHouse オブザーバビリティに接続できるようになりました。このキーには **View and Manage ClickStack API** アクセス許可が必要です。このアクセス許可により ClickStack オブジェクトの変更が可能になります。なお、クエリ API エンドポイントは読み取り専用です。この機能は、セルフマネージドのデプロイメントでは一般提供されており、`us-east-2` の完全マネージド型デプロイメントではベータ版として提供されています。詳細は [APIキー認証](/ja/clickstack/observability/mcp#managed-api-key-authentication) を参照してください。
+
+  ### Managed Postgres 向けのセルフサービス AWS PrivateLink {#self-service-aws-privatelink-for-managed-postgres}
+
+  サポートチケットを作成しなくても、コンソール、API、または Terraform から Managed Postgres 向けの AWS PrivateLink を設定できるようになりました。トラフィックは AWS 内にとどまり、接続にはお客様による明示的な承認が必要です。また、フェイルオーバー後もエンドポイントは引き続き機能します。AWS 上の Scale プランおよび Enterprise プランで利用できます。詳細は [Managed Postgres 向け AWS PrivateLink](/ja/products/managed-postgres/aws-privatelink) を参照してください。
+
+  ## API {#2026-12-21-api}
+
+  ### Schema Advisor API をベータ版として提供開始 {#schema-advisor-api-enters-beta}
+
+  クラウド API で、Schema Advisor の推奨事項、実行計画の生成と承認、ベンチマーク、スキーマ変更の適用・破棄がサポートされるようになりました。この API は、Schema Advisor が有効な組織向けにベータ版として提供されています。なお、Schema Advisor 自体は引き続きプライベートプレビュー段階です。組織で AI 機能が無効になっている場合、この API は使用できません。詳細は [Schema Advisor APIリファレンス](/products/cloud/api-reference/schema-advisor/schema-advisor-list-plans) を参照してください。
+
+  ## コンソール / UI {#2026-12-21-console-ui}
+
+  ### Managed Postgres の概要ページを刷新 {#redesigned-managed-postgres-overview-page}
+
+  Managed Postgres の概要ページでは、ClickHouse 接続先へのデータフロー図、CPU・ディスク・接続のチャート、クエリ数とエラー数、そして最も大きいテーブルのサイズマップをまとめて表示するようになりました。また、ヘッダーが簡素化され、**接続** ボタンと主要なサービス統計情報が一か所に配置されています。
+
+  ## 改善 {#2026-12-21-improvements}
+
+  ### ClickHouse Assistant は ClickHouse Agents に移行 {#clickhouse-assistant-moves-to-clickhouse-agents}
+
+  ClickHouse Assistant は ClickHouse Agents プラットフォームへの移行を開始しました。会話履歴は保持され、SQL コンソールで開始した会話は [ClickHouse Agents](https://ai.clickhouse.cloud) で引き続き利用できます。ロールアウトは 12 月 14 日に開始されました。
+
+  ## インテグレーション {#2026-12-21-integrations}
+
+  ### Flink コネクタ v0.3.0 で Table API と Flink SQL に対応 {#flink-connector-030-table-api-and-flink-sql}
+
+  ClickHouse 公式の Flink コネクタが、DataStream API に加えて Table API および Flink SQL によるシンクにも対応しました。また、NULL 許容の Map 値および Tuple 要素をサポートし、Java client-v2 0.11.1 にアップグレードされています。詳細は [v0.3.0 のリリースノート](https://github.com/ClickHouse/flink-connector-clickhouse/releases/tag/v0.3.0)を参照してください。
+
+  ### Encore Cloud SDK が ClickHouse オブザーバビリティと統合 {#encore-cloud-sdk-clickhouse-observability}
+
+  Encore の Cloud SDK は、OTLP 経由でトレース、ログ、メトリクスを ClickHouse オブザーバビリティに送信できます。詳細については、[Encore のインテグレーションに関するお知らせ](https://encore.dev/blog/encore-clickhouse-observability)を参照してください。
+
+  ### 11月のパートナーインテグレーションまとめ {#november-partner-integration-roundup}
+
+  今週のパートナー情報まとめでは、11月にリリースされた4つのインテグレーションを紹介します。[WorkOS Sync Engine](/ja/integrations/connectors/data-ingestion/etl-tools/workos) はアイデンティティデータを ClickHouse にミラーリングします。[Matia](https://www.matia.io/blog/clickhouse-etl-destination) は ETL の宛先として ClickHouse Cloud をサポートします。[Zabbix](https://www.zabbix.com/documentation/8.0/en/manual/appendix/install/clickhouse_setup) はアイテム履歴および OpenTelemetry APM のストレージとして ClickHouse をサポートします。そして [Replit DataCat](https://github.com/replit/datacat) は大量のテレメトリーデータに対応するため ClickHouse を提供します。これらのインテグレーションは各パートナーが保守しています。
+</Update>
+
 <Update label="2026-12-14">
   今週は、Gen 2 コンピュートのプライベートプレビュー提供開始、Heroku Postgres から ClickHouse Managed Postgres へ移行するための新しいツール、そして Langfuse のより柔軟なダッシュボードをお届けします。
 

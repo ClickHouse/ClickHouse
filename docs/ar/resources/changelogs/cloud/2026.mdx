@@ -10,6 +10,72 @@ rss: true
 
 بالإضافة إلى سجل تغييرات ClickHouse Cloud هذا، يُرجى الاطلاع على صفحة [توافق Cloud](/ar/products/cloud/guides/cloud-compatibility).
 
+<Update label="2026-12-21">
+  يشهد هذا الأسبوع وصول التوسّع الأفقي التلقائي إلى مرحلة التوافر العام، وإتاحة إعادة المزامنة على مستوى الجدول في ClickPipes لالتقاط تغييرات البيانات (CDC)، إلى جانب طرق جديدة لبناء سير عمل إمكانية المراقبة وأتمتته. كما يضيف Managed Postgres إمكانية الاتصال عبر شبكة خاصة بنظام الخدمة الذاتية، وصفحة نظرة عامة بتصميم جديد، إلى جانب طرح تخزين قابل للتحجيم بشكل مستقل في مرحلة المعاينة الخاصة.
+
+  ## ميزات جديدة {#2026-12-21-new-features}
+
+  ### التوسّع الأفقي التلقائي متاح الآن عمومًا {#horizontal-autoscaling-is-generally-available}
+
+  أصبح بإمكان ClickHouse Cloud الآن إضافة النسخ المتماثلة أو إزالتها تلقائيًا وفقًا للحمل. يمكنك تحديد حجم ثابت للنسخة المتماثلة، وحدّ أدنى وحدّ أقصى لعدد النسخ المتماثلة، عبر وحدة التحكم أو واجهة برمجة التطبيقات أو Terraform. تتوفر هذه الميزة في مستويات Scale وEnterprise، ولا يمكن تشغيل التحجيم التلقائي الرأسي والأفقي على الخدمة نفسها في آنٍ واحد. [Gen 2 compute](/ar/products/cloud/features/compute-generations) does not yet support autoscaling. See [horizontal autoscaling](/ar/products/cloud/features/autoscaling/horizontal-autoscaling).
+
+  ### إطلاق ClickHouse Observability Apps في مرحلتها التجريبية {#clickhouse-observability-apps-enters-beta}
+
+  صِف سير عمل باللغة الطبيعية لإنشاء تطبيق تفاعلي يعتمد على بيانات إمكانية المراقبة لديك، ثم حسّنه عبر المحادثة وشاركه مع فريقك. منذ مرحلة المعاينة الخاصة، أضافت Apps تصدير الشيفرة واستيرادها، والإدارة عبر Terraform، ووضع الخطة. تعمل Apps داخل iframe معزول في المتصفح، وتنفّذ استعلامات للقراءة فقط بصلاحيات المستخدم الذي يعرضها. متاحة في `us-east-2` لعمليات النشر المُدارة بالكامل، وفي جميع المناطق لعمليات النشر المُدارة ذاتيًا. راجع [Observability Apps](/ar/clickstack/observability/features/apps/overview).
+
+  ### إطلاق الأقراص المُدارة لـ Managed Postgres في مرحلة المعاينة الخاصة {#managed-postgres-managed-disks-private-preview}
+
+  أصبح بإمكان Managed Postgres الآن استخدام تخزين قائم على EBS أو Hyperdisk، مع أقراص NVMe محلية تعمل كذاكرة تخزين مؤقت للكتابة المؤجلة (writeback)، وذلك بدعم من تقنية Jolt. يتوسّع التخزين باستقلالية عن القدرة الحاسوبية، بسعة تصل إلى 256 TiB خلال المعاينة الخاصة، ويمكن تغيير حجمه دون إيقاف Postgres مؤقتًا أو تشغيل عملية تجاوز الفشل. الميزة متاحة حاليًا في المعاينة الخاصة على AWS وGCP. لمزيد من التفاصيل، راجع [إعلان Jolt](https://clickhouse.com/blog/introducing-jolt-for-postgres-managed-disks).
+
+  ## ClickPipes {#2026-12-21-clickpipes}
+
+  ### إعادة مزامنة جداول محددة في ClickPipes لالتقاط تغييرات البيانات (CDC) {#resync-individual-tables-in-cdc-clickpipes}
+
+  أصبح بإمكان ClickPipes لالتقاط تغييرات البيانات (CDC) الخاصة بـ Postgres وMySQL وMongoDB الآن إعادة مزامنة جداول بعينها بدلاً من مسار استيعاب البيانات بأكمله. ويمكنك أيضاً أثناء إعادة المزامنة تغيير مفتاح الترتيب أو التقسيم أو قائمة الأعمدة في جدول الهدف، وتُحفظ هذه التغييرات بشكل دائم في عمليات إعادة المزامنة اللاحقة. تتوفر هذه الميزة عبر UI وOpenAPI وموفّر Terraform بالإصدار v3.50.0 وما بعده.
+
+  ## الأمان {#2026-12-21-security}
+
+  ### المصادقة بمفتاح API على خادم ClickStack MCP {#clickstack-mcp-api-key-authentication}
+
+  أصبح بإمكان الوكلاء العاملين دون إشراف ومسارات سير العمل المؤتمتة الآن الاتصال بـ ClickHouse Observability عبر خادم ClickStack MCP باستخدام مفتاح API لـ ClickHouse Cloud. ويتطلب المفتاح صلاحية **View and Manage ClickStack API**، التي تتيح إجراء تغييرات على كائنات ClickStack، أما نقطة نهاية API للاستعلام فهي للقراءة فقط. هذه الميزة متاحة عمومًا لعمليات النشر المُدارة ذاتيًا، وفي المرحلة التجريبية لعمليات النشر المُدارة بالكامل في `us-east-2`. راجع [المصادقة باستخدام مفتاح API](/ar/clickstack/observability/mcp#managed-api-key-authentication).
+
+  ### AWS PrivateLink بنظام الخدمة الذاتية لـ Managed Postgres {#self-service-aws-privatelink-for-managed-postgres}
+
+  يمكنك الآن تهيئة AWS PrivateLink لخدمة Managed Postgres عبر وحدة التحكم أو واجهة برمجة التطبيقات أو Terraform دون الحاجة إلى فتح تذكرة دعم. تبقى حركة البيانات داخل شبكة AWS، ولا تُقبل الاتصالات إلا بموافقتك الصريحة، وتظل نقطة النهاية تعمل بعد تجاوز الفشل. تتوفر هذه الميزة على AWS لخطتي Scale وEnterprise. لمزيد من التفاصيل، راجع [AWS PrivateLink لخدمة Managed Postgres](/ar/products/managed-postgres/aws-privatelink).
+
+  ## واجهة برمجة التطبيقات {#2026-12-21-api}
+
+  ### واجهة برمجة تطبيقات Schema Advisor تدخل المرحلة التجريبية {#schema-advisor-api-enters-beta}
+
+  تدعم API السحابة الآن توصيات Schema Advisor، وتوليد الخطط والموافقة عليها، واختبارات الأداء المعيارية، وتطبيق تغييرات مخطط قاعدة البيانات أو التراجع عنها. تتوفر هذه الواجهة كإصدار تجريبي للمؤسسات التي فعّلت Schema Advisor، في حين لا يزال Schema Advisor نفسه في مرحلة المعاينة الخاصة. وتكون الواجهة غير متاحة عند تعطيل ميزات الذكاء الاصطناعي في المؤسسة. راجع [مرجع API الخاص بـ Schema Advisor](/products/cloud/api-reference/schema-advisor/schema-advisor-list-plans).
+
+  ## وحدة التحكم / UI {#2026-12-21-console-ui}
+
+  ### صفحة النظرة العامة لـ Managed Postgres بتصميم جديد {#redesigned-managed-postgres-overview-page}
+
+  تجمع صفحة النظرة العامة في Managed Postgres الآن بين مخطط لتدفق البيانات نحو وجهات ClickHouse، ورسوم بيانية لاستخدام CPU والقرص والاتصالات، وأعداد الاستعلامات والأخطاء، وخريطة لأحجام أكبر جداولك. كما تضم ترويسة أبسط زر **اتصال** وأهم إحصاءات الخدمة معًا.
+
+  ## تحسينات {#2026-12-21-improvements}
+
+  ### انتقال ClickHouse Assistant إلى ClickHouse Agents {#clickhouse-assistant-moves-to-clickhouse-agents}
+
+  بدأ نقل ClickHouse Assistant إلى منصة ClickHouse Agents. ويُحتفَظ بسجل المحادثة، كما يمكن متابعة المحادثات التي بدأت في وحدة تحكم SQL عبر [ClickHouse Agents](https://ai.clickhouse.cloud). وقد بدأ الطرح في 14 ديسمبر.
+
+  ## التكاملات {#2026-12-21-integrations}
+
+  ### الإصدار v0.3.0 من موصل Flink يضيف دعم واجهة برمجة تطبيقات الجداول وFlink SQL {#flink-connector-030-table-api-and-flink-sql}
+
+  يدعم موصل ClickHouse الرسمي لـ Flink الآن وجهات البيانات عبر واجهة برمجة تطبيقات الجداول (Table API) وFlink SQL، إلى جانب DataStream API. كما يدعم قيم Map وعناصر Tuple القابلة لقبول قيم NULL، ويُرقّي عميل Java ‏client-v2 إلى الإصدار 0.11.1. راجع [ملاحظات الإصدار v0.3.0](https://github.com/ClickHouse/flink-connector-clickhouse/releases/tag/v0.3.0).
+
+  ### تكامل حزمة Encore Cloud SDK مع ClickHouse Observability {#encore-cloud-sdk-clickhouse-observability}
+
+  يمكن لـ Cloud SDK من Encore إرسال بيانات التتبّع والسجلات والمقاييس إلى ClickHouse Observability عبر OTLP. راجع [إعلان التكامل مع Encore](https://encore.dev/blog/encore-clickhouse-observability).
+
+  ### ملخص تكاملات الشركاء لشهر نوفمبر {#november-partner-integration-roundup}
+
+  يسلّط ملخص الشركاء لهذا الأسبوع الضوء على أربعة تكاملات صدرت في نوفمبر: [WorkOS Sync Engine](/ar/integrations/connectors/data-ingestion/etl-tools/workos) ينسخ بيانات الهوية إلى ClickHouse ويزامنها معه؛ [Matia](https://www.matia.io/blog/clickhouse-etl-destination) يدعم ClickHouse Cloud كوجهة ETL؛ [Zabbix](https://www.zabbix.com/documentation/8.0/en/manual/appendix/install/clickhouse_setup) يدعم ClickHouse لتخزين سجل العناصر وOpenTelemetry APM؛ و[Replit DataCat](https://github.com/replit/datacat) يوفّر ClickHouse للتعامل مع أحجام أكبر من بيانات القياس عن بُعد. يتولى كل شريك صيانة التكامل الخاص به.
+</Update>
+
 <Update label="2026-12-14">
   يشهد هذا الأسبوع إتاحة القدرة الحاسوبية Gen 2 في مرحلة المعاينة الخاصة، وأداة جديدة للترحيل من Heroku Postgres إلى ClickHouse Managed Postgres، ولوحات معلومات أكثر مرونة في Langfuse.
 

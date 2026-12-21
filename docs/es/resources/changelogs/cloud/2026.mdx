@@ -10,6 +10,72 @@ rss: true
 
 Además de este registro de cambios de ClickHouse Cloud, consulte la página [Compatibilidad de Cloud](/es/products/cloud/guides/cloud-compatibility).
 
+<Update label="2026-12-21">
+  Esta semana, el escalado automático horizontal alcanza la disponibilidad general, llegan las resincronizaciones a nivel de tabla para ClickPipes de CDC y se incorporan nuevas formas de crear y automatizar flujos de trabajo de observabilidad. Managed Postgres añade conectividad privada en modalidad de autoservicio, una página de información general rediseñada y una vista previa privada de almacenamiento escalable de forma independiente.
+
+  ## Nuevas características {#2026-12-21-new-features}
+
+  ### El escalado automático horizontal está disponible de forma general {#horizontal-autoscaling-is-generally-available}
+
+  ClickHouse Cloud ahora puede añadir o eliminar réplicas automáticamente en función de la carga. Configure un tamaño de réplica fijo y un número mínimo y máximo de réplicas desde la consola, la API o Terraform. Disponible en los niveles Scale y Enterprise; el escalado automático vertical y el horizontal no pueden funcionar simultáneamente en el mismo servicio. La [capacidad de cómputo Gen 2](/es/products/cloud/features/compute-generations) aún no admite el escalado automático. Consulte [escalado automático horizontal](/es/products/cloud/features/autoscaling/horizontal-autoscaling).
+
+  ### Las aplicaciones de observabilidad de ClickHouse Observability llegan a la fase Beta {#clickhouse-observability-apps-enters-beta}
+
+  Describa un flujo de trabajo en lenguaje natural para crear una aplicación interactiva sobre sus datos de observabilidad; después, perfecciónela a través de la conversación y compártala con su equipo. Desde la vista previa privada, Apps ha incorporado la exportación e importación de código, la administración con Terraform y el modo plan. Las Apps se ejecutan en un iframe del navegador aislado (sandbox), con consultas de solo lectura que utilizan los permisos del usuario que las visualiza. Disponible en `us-east-2` para implementaciones totalmente gestionadas y en todas las regiones para implementaciones autogestionadas. Consulte [Aplicaciones de observabilidad](/es/clickstack/observability/features/apps/overview).
+
+  ### Discos gestionados para Managed Postgres, ya disponibles en vista previa privada {#managed-postgres-managed-disks-private-preview}
+
+  Managed Postgres ahora puede usar almacenamiento basado en EBS o Hyperdisk con NVMe local como caché de escritura diferida (writeback), gracias a Jolt. El almacenamiento escala de forma independiente de la capacidad de cómputo, hasta 256 TiB durante la vista previa privada, y se puede redimensionar sin pausar Postgres ni provocar una conmutación por error. Disponible en vista previa privada en AWS y GCP. Consulte el [anuncio de Jolt](https://clickhouse.com/blog/introducing-jolt-for-postgres-managed-disks).
+
+  ## ClickPipes {#2026-12-21-clickpipes}
+
+  ### Resincronizar tablas individuales en ClickPipes de CDC {#resync-individual-tables-in-cdc-clickpipes}
+
+  Los ClickPipes de CDC para Postgres, MySQL y MongoDB ahora pueden resincronizar tablas individuales en lugar de toda la canalización. Durante una resincronización, también puede cambiar la clave de ordenación, la partición o la lista de columnas de la tabla de destino. Estos cambios se conservan en las resincronizaciones posteriores. Disponible a través de la interfaz de usuario, OpenAPI y el proveedor de Terraform v3.50.0 o posterior.
+
+  ## Seguridad {#2026-12-21-security}
+
+  ### Autenticación con clave de API para el servidor MCP de ClickStack {#clickstack-mcp-api-key-authentication}
+
+  Los agentes desatendidos y los flujos de trabajo automatizados ahora pueden conectarse a ClickHouse Observability a través del servidor MCP de ClickStack con una clave de API de ClickHouse Cloud. La clave requiere el permiso **View and Manage ClickStack API**, que permite realizar cambios en los objetos de ClickStack; el endpoint de la API de consultas es de solo lectura. Esta funcionalidad está disponible de forma general para implementaciones autogestionadas y en Beta para implementaciones totalmente gestionadas en `us-east-2`. Consulte [Autenticación con clave de API](/es/clickstack/observability/mcp#managed-api-key-authentication).
+
+  ### AWS PrivateLink de autoservicio para Managed Postgres {#self-service-aws-privatelink-for-managed-postgres}
+
+  Ahora puede configurar AWS PrivateLink para Managed Postgres a través de la consola, la API o Terraform sin necesidad de una solicitud de soporte. El tráfico permanece dentro de AWS, las conexiones requieren su aprobación explícita y el endpoint sigue funcionando tras una conmutación por error. Disponible en AWS para los planes Scale y Enterprise. Consulte [AWS PrivateLink para Managed Postgres](/es/products/managed-postgres/aws-privatelink).
+
+  ## API {#2026-12-21-api}
+
+  ### La API de Schema Advisor entra en fase Beta {#schema-advisor-api-enters-beta}
+
+  La Cloud API ahora admite recomendaciones de Schema Advisor, generación y aprobación de planes, pruebas de rendimiento, y la aplicación o el descarte de cambios de esquema. La API está en Beta para las organizaciones que tienen Schema Advisor habilitado; Schema Advisor, por su parte, sigue en vista previa privada. La API no está disponible cuando las funcionalidades de IA están deshabilitadas para la organización. Consulte la [Referencia de la API de Schema Advisor](/products/cloud/api-reference/schema-advisor/schema-advisor-list-plans).
+
+  ## Consola / Interfaz de usuario {#2026-12-21-console-ui}
+
+  ### Rediseño de la página de información general de Managed Postgres {#redesigned-managed-postgres-overview-page}
+
+  La página de información general de Managed Postgres ahora reúne un diagrama de flujo de datos para los destinos de ClickHouse, gráficos de CPU, disco y conexiones, recuentos de consultas y errores, y un mapa de tamaño de sus tablas más grandes. Un encabezado simplificado agrupa el botón **Conectar** y las principales estadísticas del servicio.
+
+  ## Mejoras {#2026-12-21-improvements}
+
+  ### ClickHouse Assistant pasa a formar parte de ClickHouse Agents {#clickhouse-assistant-moves-to-clickhouse-agents}
+
+  ClickHouse Assistant ha comenzado a migrar a la plataforma ClickHouse Agents. El historial de conversaciones se conserva y las conversaciones iniciadas en la consola SQL pueden continuarse en [ClickHouse Agents](https://ai.clickhouse.cloud). El despliegue comenzó el 14 de diciembre.
+
+  ## Integraciones {#2026-12-21-integrations}
+
+  ### La versión v0.3.0 del connector de Flink añade compatibilidad con Table API y Flink SQL {#flink-connector-030-table-api-and-flink-sql}
+
+  El connector oficial de ClickHouse para Flink ahora admite destinos mediante la Table API y Flink SQL, además de la API DataStream. También admite valores de Map y elementos de Tuple que admiten valores NULL, y se actualiza a Java client-v2 0.11.1. Consulte las [notas de la versión v0.3.0](https://github.com/ClickHouse/flink-connector-clickhouse/releases/tag/v0.3.0).
+
+  ### El SDK de Encore Cloud se integra con ClickHouse Observability {#encore-cloud-sdk-clickhouse-observability}
+
+  El Cloud SDK de Encore puede enviar trazas, logs y métricas a ClickHouse Observability mediante OTLP. Consulte el [anuncio de la integración de Encore](https://encore.dev/blog/encore-clickhouse-observability).
+
+  ### Resumen de noviembre de integraciones de partners {#november-partner-integration-roundup}
+
+  El resumen de partners de esta semana destaca cuatro integraciones publicadas en noviembre: [WorkOS Sync Engine](/es/integrations/connectors/data-ingestion/etl-tools/workos) replica datos de identidad en ClickHouse; [Matia](https://www.matia.io/blog/clickhouse-etl-destination) supports ClickHouse Cloud as an ETL destination; [Zabbix](https://www.zabbix.com/documentation/8.0/en/manual/appendix/install/clickhouse_setup) supports ClickHouse for item history and OpenTelemetry APM; and [Replit DataCat](https://github.com/replit/datacat) offers ClickHouse for larger telemetry volumes. These integrations are maintained by their respective partners.
+</Update>
+
 <Update label="2026-12-14">
   Esta semana llega la capacidad de cómputo Gen 2 en vista previa privada, una nueva herramienta para migrar de Heroku Postgres a ClickHouse Managed Postgres y dashboards más flexibles en Langfuse.
 

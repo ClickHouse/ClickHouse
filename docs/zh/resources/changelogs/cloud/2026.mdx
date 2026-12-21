@@ -2,13 +2,79 @@
 slug: /whats-new/changelog/cloud
 sidebarTitle: '2026'
 title: '云服务更新日志 - 2026'
-description: 'ClickHouse Cloud 更新日志，介绍每个 ClickHouse Cloud 发行版中的新内容'
+description: 'ClickHouse 云服务更新日志，介绍每个 ClickHouse Cloud 发行版中的新内容'
 doc_type: 'changelog'
 keywords: ['更新日志', '发行说明', '更新', '新功能', 'Cloud 变更']
 rss: true
 ---
 
-除本 ClickHouse Cloud 更新日志外，另请参阅 [Cloud 兼容性](/zh/products/cloud/guides/cloud-compatibility) 页面。
+除本 ClickHouse 云服务更新日志外，另请参阅 [Cloud 兼容性](/zh/products/cloud/guides/cloud-compatibility) 页面。
+
+<Update label="2026-12-21">
+  本周，横向自动扩缩容正式可用，CDC ClickPipes 支持表级重新同步，此外还提供了构建和自动化可观测性工作流的新方式。Managed Postgres 新增自助服务式私有连接和全新设计的概览页面，并推出可独立扩缩容存储的私有预览。
+
+  ## 新功能 {#2026-12-21-new-features}
+
+  ### 横向自动扩缩容现已正式可用 {#horizontal-autoscaling-is-generally-available}
+
+  ClickHouse Cloud 现在可以根据负载自动添加或移除副本。您可以通过控制台、API 或 Terraform 设置固定的副本大小以及最小和最大副本数量。该功能适用于 Scale 和 Enterprise 层级；纵向自动扩缩容与横向自动扩缩容不能在同一服务上同时运行。[第 2 代计算资源](/zh/products/cloud/features/compute-generations)尚不支持自动扩缩容。请参阅[横向自动扩缩容](/zh/products/cloud/features/autoscaling/horizontal-autoscaling)。
+
+  ### ClickHouse 可观测性应用开启 Beta 测试 {#clickhouse-observability-apps-enters-beta}
+
+  用自然语言描述工作流，即可基于可观测性数据构建交互式应用，再通过对话不断完善，并与团队共享。自私有预览以来，Apps 新增了代码导出与导入、Terraform 管理以及计划模式。Apps 运行在沙箱化的浏览器 iframe 中，并以查看者的权限执行只读查询。全托管部署可在 `us-east-2` 区域使用，自管理部署则支持所有区域。详见[可观测性应用](/zh/clickstack/observability/features/apps/overview)。
+
+  ### Managed Postgres 的托管磁盘进入私有预览阶段 {#managed-postgres-managed-disks-private-preview}
+
+  Managed Postgres 现已支持由 Jolt 提供技术支持的存储方案：以 EBS 或 Hyperdisk 作为底层存储，并将本地 NVMe 用作回写缓存。存储可独立于计算资源扩展，私有预览期间最高可达 256 TiB，且调整容量时无需暂停 Postgres，也不会触发故障转移。该功能目前已在 AWS 和 GCP 上开放私有预览。详情请参阅 [Jolt 发布公告](https://clickhouse.com/blog/introducing-jolt-for-postgres-managed-disks)。
+
+  ## ClickPipes {#2026-12-21-clickpipes}
+
+  ### 在 CDC ClickPipes 中重新同步单个表 {#resync-individual-tables-in-cdc-clickpipes}
+
+  Postgres、MySQL 和 MongoDB CDC ClickPipes 现已支持仅重新同步单个表，无需重新同步整个管道。重新同步时，您还可以更改 target table 的排序键、分区或列列表，这些更改在后续的重新同步中会持久保留。该功能可通过 UI、OpenAPI 以及 Terraform provider v3.50.0 及更高版本使用。
+
+  ## 安全 {#2026-12-21-security}
+
+  ### ClickStack MCP 服务器的 API key 身份验证 {#clickstack-mcp-api-key-authentication}
+
+  无人值守的智能体和自动化工作流现在可以使用 ClickHouse Cloud API 密钥，通过 ClickStack MCP 服务器连接到 ClickHouse Observability。 该密钥需要具备 **View and Manage ClickStack API** 权限，此权限允许修改 ClickStack 对象；查询 API 端点则为只读。 此功能已在自管理部署中正式可用，在 `us-east-2` 区域的全托管部署中则处于 Beta 阶段。请参阅 [API key 身份验证](/zh/clickstack/observability/mcp#managed-api-key-authentication).
+
+  ### 为 Managed Postgres 自助配置 AWS PrivateLink {#self-service-aws-privatelink-for-managed-postgres}
+
+  现在，您无需提交支持工单，即可通过控制台、API 或 Terraform 为 Managed Postgres 配置 AWS PrivateLink。流量始终保留在 AWS 内部，所有连接均需经您明确批准，且发生故障转移后端点仍可正常工作。该功能适用于 AWS 上的 Scale 和 Enterprise 计划。详情请参阅[适用于 Managed Postgres 的 AWS PrivateLink](/zh/products/managed-postgres/aws-privatelink)。
+
+  ## API {#2026-12-21-api}
+
+  ### Schema Advisor API 推出 Beta 版 {#schema-advisor-api-enters-beta}
+
+  云 API 现已支持 Schema Advisor 建议、执行计划的生成与批准、基准测试，以及应用或放弃 schema 变更。该 API 目前以 Beta 形式面向已启用 Schema Advisor 的组织提供；Schema Advisor 本身仍处于私有预览阶段。当组织禁用 AI 功能时，该 API 不可用。请参阅 [Schema Advisor API 参考文档](/products/cloud/api-reference/schema-advisor/schema-advisor-list-plans)。
+
+  ## 控制台 / UI {#2026-12-21-console-ui}
+
+  ### 全新设计的 Managed Postgres 概览页面 {#redesigned-managed-postgres-overview-page}
+
+  Managed Postgres 概览页面现已整合以下内容：ClickHouse 目标端的数据流图，CPU、磁盘和连接图表，查询与错误计数，以及展示最大表的大小分布图。页面顶部栏也更加简洁，将 **Connect** 按钮与关键服务统计信息集中展示。
+
+  ## 改进 {#2026-12-21-improvements}
+
+  ### ClickHouse Assistant 迁移至 ClickHouse 智能体 {#clickhouse-assistant-moves-to-clickhouse-agents}
+
+  ClickHouse Assistant 已开始迁移至 ClickHouse 智能体平台。会话历史将完整保留，在 SQL 控制台中发起的对话可在 [ClickHouse 智能体](https://ai.clickhouse.cloud)中继续。此次滚动发布已于 12 月 14 日启动。
+
+  ## 集成 {#2026-12-21-integrations}
+
+  ### Flink 连接器 v0.3.0 新增对 Table API 和 Flink SQL 的支持 {#flink-connector-030-table-api-and-flink-sql}
+
+  官方 ClickHouse Flink 连接器在 DataStream API 之外，现已支持通过 Table API 和 Flink SQL 使用数据接收端。此外，它还支持可为空的 Map 值和 Tuple 元素，并将依赖升级至 Java client-v2 0.11.1。详见 [v0.3.0 发行说明](https://github.com/ClickHouse/flink-connector-clickhouse/releases/tag/v0.3.0)。
+
+  ### Encore Cloud SDK 现已集成 ClickHouse Observability {#encore-cloud-sdk-clickhouse-observability}
+
+  Encore 的 Cloud SDK 可以通过 OTLP 将链路追踪、日志和指标发送到 ClickHouse Observability。请参阅 [Encore 集成公告](https://encore.dev/blog/encore-clickhouse-observability)。
+
+  ### 11 月合作伙伴集成汇总 {#november-partner-integration-roundup}
+
+  本周合作伙伴动态汇总重点介绍 11 月发布的四项集成：[WorkOS Sync Engine](/zh/integrations/connectors/data-ingestion/etl-tools/workos) 将身份数据镜像同步到 ClickHouse；[Matia](https://www.matia.io/blog/clickhouse-etl-destination) 支持将 ClickHouse Cloud 作为 ETL 目标端；[Zabbix](https://www.zabbix.com/documentation/8.0/en/manual/appendix/install/clickhouse_setup) 支持使用 ClickHouse 存储监控项历史记录，并支持 OpenTelemetry APM；[Replit DataCat](https://github.com/replit/datacat) 则借助 ClickHouse 处理更大规模的遥测数据。这些集成均由各合作伙伴自行维护。
+</Update>
 
 <Update label="2026-12-14">
   本周，Gen 2 计算资源进入私有预览，我们推出了从 Heroku Postgres 迁移到 ClickHouse Managed Postgres 的新工具，Langfuse 中的仪表盘也变得更加灵活。
