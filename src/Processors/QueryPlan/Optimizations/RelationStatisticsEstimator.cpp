@@ -293,8 +293,18 @@ std::optional<RelationStats> estimateUnaryStepStats(const IQueryPlanStep & step,
         case UnaryStepStatsKind::Limit:
         {
             const auto & limit_step = static_cast<const LimitStep &>(step);
+            const auto input_rows = input_stats.estimated_rows;
+            UInt64 distinct_keys = 0;
+            for (const auto & column : limit_step.getTiesDescription())
+                if (const auto it = input_stats.column_stats.find(column.column_name); it != input_stats.column_stats.end())
+                    distinct_keys = std::max(distinct_keys, it->second.num_distinct_values);
+
             if (applyRowLimit(input_stats, limit_step.getLimit(), limit_step.getOffset(), limit_step.withTies()))
                 input_stats.addTransformation(RowSubset);
+
+            /// with ties the limit also keeps the rows of its last key, rows / distinct keys on average
+            if (limit_step.withTies() && distinct_keys && input_rows && input_stats.estimated_rows)
+                input_stats.estimated_rows = std::min(*input_rows, *input_stats.estimated_rows + *input_rows / distinct_keys);
             /// A limit used to erase the value ranges, also when it cannot drop a row. It keeps only enclosing ones.
             keepOnlyEnclosingValueRanges(input_stats.column_stats);
             return input_stats;
