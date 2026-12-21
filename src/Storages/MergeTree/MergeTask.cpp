@@ -18,6 +18,7 @@
 #include <Disks/SingleDiskVolume.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
@@ -1851,7 +1852,19 @@ bool MergeTask::canVerticalTTLDelete(const GlobalRuntimeContext & global_ctx)
     if (metadata.hasRowsTTL() && reads_missing_column(metadata.getRowsTTL()))
         return false;
 
-    return std::ranges::none_of(metadata.getRowsWhereTTLs(), reads_missing_column);
+    if (!std::ranges::none_of(metadata.getRowsWhereTTLs(), reads_missing_column))
+        return false;
+
+    /// `TTLTransform` also recomputes the `MATERIALIZED` columns that read such a column, but only those in its block.
+    if (!expired_columns.empty())
+    {
+        MaterializedColumnDependencies materialized_dependencies(metadata.getColumns(), global_ctx.data->getContext());
+        for (const auto & column : metadata.getColumns())
+            if (!materialized_dependencies.findColumnsToRecalculate(column.name, expired_columns).empty())
+                return false;
+    }
+
+    return true;
 }
 
 
