@@ -24,15 +24,13 @@ public:
     WriteBufferFromAzureDataLakeStorage(
         const AzureBlobStorage::Endpoint & endpoint_,
         const AzureBlobStorage::AuthMethod & auth_method_,
-        bool drop_credentials_,
         const Azure::Storage::Blobs::BlobClientOptions & blob_client_options_,
         const String & blob_path_,
         size_t buf_size_,
         const WriteSettings & write_settings_,
         std::shared_ptr<const AzureBlobStorage::RequestSettings> settings_,
         const String & container_for_logging_ = {},
-        BlobStorageLogWriterPtr blob_log_ = {},
-        Azure::Storage::Metadata metadata_ = {});
+        BlobStorageLogWriterPtr blob_log_ = {});
 
     ~WriteBufferFromAzureDataLakeStorage() override;
 
@@ -67,14 +65,11 @@ private:
 
     String container_for_logging;
     BlobStorageLogWriterPtr blob_log;
-    const Azure::Storage::Metadata metadata;
 };
 
-/// `drop_credentials` ignores `auth_method` and builds a client that sends no credentials.
 Azure::Storage::Files::DataLake::DataLakeFileClient makeAdlsGen2FileClient(
     const AzureBlobStorage::Endpoint & endpoint,
     const AzureBlobStorage::AuthMethod & auth_method,
-    bool drop_credentials,
     const Azure::Storage::Blobs::BlobClientOptions & blob_client_options,
     const String & blob_path);
 
@@ -82,9 +77,6 @@ bool isAdlsGen2Endpoint(const AzureBlobStorage::Endpoint & endpoint);
 
 /// The host that the clients of `makeAdlsGen2FileClient` built from a URL on `host` send requests to.
 String getAdlsGen2WriteHost(const String & host);
-
-/// The URL of the service that the clients of `makeAdlsGen2FileClient` send requests to.
-String getAdlsGen2Url(const AzureBlobStorage::Endpoint & endpoint, const AzureBlobStorage::AuthMethod & auth_method);
 
 /// Build the ADLS Gen2 (DFS) write URL for a blob path. Exposed for unit testing.
 String buildAdlsGen2FileUrl(const AzureBlobStorage::Endpoint & endpoint, const String & blob_path);

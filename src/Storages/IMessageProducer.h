@@ -30,10 +30,6 @@ public:
     /// Cancel producer.
     virtual void cancel() noexcept = 0;
 
-    /// Called from another thread when the query is cancelled, possibly while `produce` or `finish`
-    /// is in progress: makes them stop waiting for the broker. It has to be thread-safe.
-    virtual void interrupt() noexcept {}
-
     virtual ~IMessageProducer() = default;
 
 protected:

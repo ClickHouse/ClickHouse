@@ -11,13 +11,9 @@
 #include <Interpreters/JoinSwitcher.h>
 #include <Common/JSONBuilder.h>
 #include <Interpreters/ActionsDAG.h>
-#include <Columns/IColumn.h>
-#include <DataTypes/IDataType.h>
 
 #include <span>
 #include <unordered_set>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -81,55 +77,14 @@ ExpressionStep::ExpressionStep(SharedHeader input_header_, ActionsDAG actions_da
 {
 }
 
-/// `blocksHaveEqualStructure` ignores the values of constants, so a header with constants is the same only as itself.
-static bool isSameHeader(const Block & lhs, const Block & rhs)
-{
-    if (&lhs == &rhs)
-        return true;
-    return blocksHaveEqualStructure(lhs, rhs)
-        && std::ranges::none_of(lhs, [](const auto & column) { return column.column && isColumnConst(*column.column); });
-}
-
-/// A header computed earlier can be stale: `IN` with a constant left side becomes a constant once its set is built
-/// (also inside a lambda), a non-deterministic constant can differ, and the JIT replaces nodes.
-static bool headerCanChange(const ActionsDAG & actions_dag)
-{
-    for (const auto & node : actions_dag.getNodes())
-    {
-        WhichDataType which(node.result_type);
-        if (which.isSet() || which.isFunction() || !node.isDeterministic()
-            || (node.type == ActionsDAG::ActionType::FUNCTION && node.is_function_compiled))
-            return true;
-    }
-    return false;
-}
-
-ExpressionStep::ExpressionStep(SharedHeader input_header_, ActionsDAG actions_dag_, SharedHeader output_header_)
-    : ITransformingStep(input_header_, std::move(output_header_), getTraits(actions_dag_))
-    , actions_dag(std::move(actions_dag_))
-{
-    if (headerCanChange(actions_dag))
-        ExpressionStep::updateOutputHeader();
-    chassert(blocksHaveEqualStructure(*output_header, ExpressionTransform::transformHeader(*input_headers.front(), actions_dag)));
-}
-
 void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
-    auto actions_settings = settings.getActionsSettings();
-    actions_settings.can_compile_expressions = actions_settings.can_compile_expressions && can_compile_expressions;
-    auto expression = std::make_shared<ExpressionActions>(std::move(actions_dag), actions_settings);
+    auto expression = std::make_shared<ExpressionActions>(std::move(actions_dag), settings.getActionsSettings());
 
     /// All streams of the pipe have the same header, so compute the transformed header once
     /// instead of in every ExpressionTransform instance: the computation is linear in the size
     /// of the DAG, and there is one transform per stream.
-    SharedHeader transformed_header;
-    if (isSameHeader(pipeline.getHeader(), *input_headers.front()) && !headerCanChange(expression->getActionsDAG()))
-    {
-        transformed_header = output_header;
-        chassert(blocksHaveEqualStructure(*output_header, ExpressionTransform::transformHeader(pipeline.getHeader(), expression->getActionsDAG())));
-    }
-    else
-        transformed_header = std::make_shared<const Block>(ExpressionTransform::transformHeader(pipeline.getHeader(), expression->getActionsDAG()));
+    auto transformed_header = std::make_shared<const Block>(ExpressionTransform::transformHeader(pipeline.getHeader(), expression->getActionsDAG()));
     pipeline.addSimpleTransform([&](const SharedHeader & header)
                                 { return std::make_shared<ExpressionTransform>(header, transformed_header, expression, dataflow_cache_updater); });
 
@@ -142,7 +97,7 @@ void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
             ActionsDAG::MatchColumnsMode::Name,
             nullptr, false, false, nullptr,
             &columns_contain_compiled_function);
-        auto convert_actions = std::make_shared<ExpressionActions>(std::move(convert_actions_dag), actions_settings);
+        auto convert_actions = std::make_shared<ExpressionActions>(std::move(convert_actions_dag), settings.getActionsSettings());
 
         auto converted_header = std::make_shared<const Block>(ExpressionTransform::transformHeader(pipeline.getHeader(), convert_actions->getActionsDAG()));
         pipeline.addSimpleTransform([&](const SharedHeader & header)
@@ -174,12 +129,12 @@ void ExpressionStep::updateOutputHeader()
 
 void ExpressionStep::serialize(Serialization & ctx) const
 {
-    actions_dag.serialize(ctx.out, ctx.actions_dag_version, ctx.registry, ctx.input_header);
+    actions_dag.serialize(ctx.out, ctx.registry, ctx.input_header);
 }
 
 QueryPlanStepPtr ExpressionStep::deserialize(Deserialization & ctx)
 {
-    ActionsDAG actions_dag = ActionsDAG::deserialize(ctx.in, ctx.actions_dag_version, ctx.registry, ctx.context, ctx.max_type_complexity);
+    ActionsDAG actions_dag = ActionsDAG::deserialize(ctx.in, ctx.registry, ctx.context, ctx.max_type_complexity);
     if (ctx.input_headers.size() != 1)
         throw Exception(ErrorCodes::INCORRECT_DATA, "ExpressionStep must have one input stream");
 
@@ -208,9 +163,9 @@ ActionsDAG::NodeRawConstPtrs ExpressionStep::UnneededColumnsPlan::neededDAGOutpu
     return needed;
 }
 
-VectorWithMemoryTracking<size_t> ExpressionStep::UnneededColumnsPlan::unneededInputPositions() const
+std::vector<size_t> ExpressionStep::UnneededColumnsPlan::unneededInputPositions() const
 {
-    VectorWithMemoryTracking<size_t> positions;
+    std::vector<size_t> positions;
     for (size_t position = 0; position < input_columns.size(); ++position)
     {
         const auto column = input_columns[position];
@@ -222,7 +177,7 @@ VectorWithMemoryTracking<size_t> ExpressionStep::UnneededColumnsPlan::unneededIn
 }
 
 ExpressionStep::UnneededColumnsPlan
-ExpressionStep::analyzeUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const
+ExpressionStep::analyzeUnneededColumns(const std::vector<size_t> & unneeded_output_positions) const
 {
     if (output_header == nullptr)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Output header is not set in ExpressionStep");
@@ -274,8 +229,8 @@ ExpressionStep::analyzeUnneededColumns(const VectorWithMemoryTracking<size_t> & 
 
     /// A dropped column the child keeps is consumed by a new input, and inputs are paired with header columns by name,
     /// in order. So a pass-through column after a needed one of the same name cannot be consumed, and is kept.
-    UnorderedSetWithMemoryTracking<std::string_view> needed_passthrough_names;
-    VectorWithMemoryTracking<size_t> kept_unneeded_positions;
+    std::unordered_set<std::string_view> needed_passthrough_names;
+    std::vector<size_t> kept_unneeded_positions;
 
     for (size_t position = 0; position < header_columns.size(); ++position)
     {
@@ -319,13 +274,13 @@ ExpressionStep::analyzeUnneededColumns(const VectorWithMemoryTracking<size_t> & 
     return plan;
 }
 
-ExpressionStep::UnneededInputPositions ExpressionStep::getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const
+ExpressionStep::UnneededInputPositions ExpressionStep::getUnneededColumns(const std::vector<size_t> & unneeded_output_positions) const
 {
     return {analyzeUnneededColumns(unneeded_output_positions).unneededInputPositions()};
 }
 
 ExpressionStep::RemoveUnusedColumnsResult
-ExpressionStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs)
+ExpressionStep::removeUnusedColumns(const std::vector<size_t> & unneeded_output_positions, const std::vector<PrunedInput> & inputs)
 {
     const auto plan = analyzeUnneededColumns(unneeded_output_positions);
     const auto & pruned = inputs.at(0);
@@ -346,16 +301,6 @@ ExpressionStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unn
     return result;
 }
 
-VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> ExpressionStep::getNeededSubcolumns(const ColumnsToSubcolumns & needed) const
-{
-    return {getSubcolumnsNeededOfInputs(actions_dag, *input_headers.front(), needed)};
-}
-
-IQueryPlanStep::ReplacedColumns ExpressionStep::replaceColumnsWithSubcolumns(
-    const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced)
-{
-    return readSubcolumnsOfInputs(actions_dag, *input_headers.front(), needed, replaced.front());
-}
 
 QueryPlanStepPtr ExpressionStep::clone() const
 {

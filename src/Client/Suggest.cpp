@@ -150,7 +150,7 @@ static String getLoadSuggestionQuery(IServerConnection & connection, Int32 sugge
 template <typename ConnectionType>
 void Suggest::load(ContextPtr context, const ConnectionParameters & connection_parameters, Int32 suggestion_limit, bool wait_for_load)
 {
-    loading_thread = LoadingThread([my_context=Context::createCopy(context), connection_parameters, suggestion_limit, this]
+    loading_thread = std::thread([my_context=Context::createCopy(context), connection_parameters, suggestion_limit, this]
     {
         /// Creates new QueryScope/ThreadStatus to avoid sharing global context, which settings can be modified by the client in another thread.
         ThreadStatus thread_status;
@@ -181,8 +181,8 @@ void Suggest::load(ContextPtr context, const ConnectionParameters & connection_p
                     continue;
                 if (e.code() != ErrorCodes::USER_SESSION_LIMIT_EXCEEDED)
                 {
-                    /// This method works concurrently with the main thread, so it does not share a buffer with it:
-                    /// `WriteBufferFromFileDescriptor` writes directly to the file descriptor.
+                    /// We should not use std::cerr here, because this method works concurrently with the main thread.
+                    /// WriteBufferFromFileDescriptor will write directly to the file descriptor, avoiding data race on std::cerr.
                     ///
                     /// USER_SESSION_LIMIT_EXCEEDED is ignored here. The client will try to receive
                     /// suggestions using the main connection later.
@@ -214,7 +214,7 @@ void Suggest::load(IServerConnection & connection,
                    Int32 suggestion_limit,
                    const ClientInfo & client_info,
                    const Settings & settings,
-                   WriteBuffer & error_stream)
+                   std::ostream & error_stream)
 {
     try
     {
@@ -224,7 +224,7 @@ void Suggest::load(IServerConnection & connection,
     }
     catch (...)
     {
-        error_stream << "Suggestions loading exception: " << getCurrentExceptionMessage(false, true) << "\n" << flush;
+        error_stream << "Suggestions loading exception: " << getCurrentExceptionMessage(false, true) << std::endl;
         last_error = getCurrentExceptionCode();
     }
 }

@@ -14,29 +14,22 @@ SET explain_query_plan_default = 'legacy';
 SET max_rows_to_group_by = 0;
 
 DROP TABLE IF EXISTS t_cascades_bucket_order;
--- The shards plan with the default cost model: a cost config of the query does not reach them. The key is a
--- string of 320 characters, so the read is large for the cost model with few rows to aggregate. The split of
--- the aggregation starts to win between 50000 and 60000 rows, so 200000 rows give it a large margin.
-CREATE TABLE t_cascades_bucket_order (k String, v UInt64) ENGINE = MergeTree ORDER BY tuple()
-    SETTINGS index_granularity = 256, auto_statistics_types = 'uniq';
--- The statistics of the inserted part give the planner the group count (see `use_statistics` below).
-INSERT INTO t_cascades_bucket_order SELECT leftPad(toString(number % 2000), 320, '0'), number FROM numbers(200000)
-    SETTINGS materialize_statistics_on_insert = 1;
+CREATE TABLE t_cascades_bucket_order (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY tuple()
+    SETTINGS index_granularity = 256, auto_statistics_types = '';
+INSERT INTO t_cascades_bucket_order SELECT number % 50000, number FROM numbers(200000);
 
 SET make_distributed_plan = 1;
 SET enable_cascades_optimizer = 1;
 SET distributed_plan_execute_locally = 1;
 -- Two planning nodes, so the shard has a multi-node partial aggregation to choose from.
 SET distributed_plan_workers_num = 2;
--- The column statistics give the real group count, 2000 for 200000 rows, so splitting the shard's
--- aggregation over the nodes is clearly cheaper than keeping it on one node. Without statistics the
--- optimizer estimates a tenth of the rows as groups and keeps the aggregation on one node.
-SET use_statistics = 1;
+-- No statistics, so the plan does not depend on an estimated group count.
+SET use_statistics = 0;
 -- A shard plan otherwise carries `BlocksMarshallingStep`, which cannot run on a worker, and a plan
 -- holding it is executed with its exchanges turned into no-ops instead of being distributed.
 SET enable_parallel_blocks_marshalling = 0;
 -- Two-level aggregation states in every producer, so the merge consumes several buckets per input.
-SET group_by_two_level_threshold = 1000;
+SET group_by_two_level_threshold = 10000;
 SET group_by_two_level_threshold_bytes = 1;
 -- Enough to flush a producer's two-level states in parallel. The producers the merge interleaves
 -- come from `distributed_plan_workers_num`, so a larger value here only multiplies the flaky
@@ -102,8 +95,8 @@ SELECT k, sum(v) FROM remote('127.0.0.{2,3}', currentDatabase(), t_cascades_buck
 -- sums complete. Both shards read the same table, hence twice the sum of the inserted values.
 SELECT count(), sum(s) = 2 * (SELECT sum(number) FROM numbers(200000))
     FROM (SELECT k, sum(v) AS s FROM remote('127.0.0.{2,3}', currentDatabase(), t_cascades_bucket_order) GROUP BY k);
-SELECT toUInt64(k), sum(v) FROM remote('127.0.0.{2,3}', currentDatabase(), t_cascades_bucket_order) GROUP BY k HAVING toUInt64(k) = 7;
-SELECT toUInt64(k), sum(v) FROM remote('127.0.0.{2,3}', currentDatabase(), t_cascades_bucket_order) GROUP BY k HAVING toUInt64(k) = 7
+SELECT k, sum(v) FROM remote('127.0.0.{2,3}', currentDatabase(), t_cascades_bucket_order) GROUP BY k HAVING k = 7;
+SELECT k, sum(v) FROM remote('127.0.0.{2,3}', currentDatabase(), t_cascades_bucket_order) GROUP BY k HAVING k = 7
     SETTINGS make_distributed_plan = 0, enable_cascades_optimizer = 0;
 
 DROP TABLE t_cascades_bucket_order;

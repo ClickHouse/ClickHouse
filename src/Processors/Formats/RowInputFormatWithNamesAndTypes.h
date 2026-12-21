@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Core/CaseAwareBlockNameMap.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/Formats/RowInputFormatWithDiagnosticInfo.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <Formats/FormatSettings.h>
@@ -15,8 +14,6 @@ namespace ErrorCodes
 }
 
 class FormatWithNamesAndTypesReader;
-class DelimitedTextBatchReader;
-struct ColumnMapping;
 
 /// Base class for input formats with -WithNames and -WithNamesAndTypes suffixes.
 /// It accepts 2 parameters in constructor - with_names and with_types and implements
@@ -49,14 +46,11 @@ protected:
         bool try_detect_header_,
         bool allow_variable_number_of_columns_);
 
-    ~RowInputFormatWithNamesAndTypes() override;
-
     void resetParser() override;
     bool isGarbageAfterField(size_t index, ReadBuffer::Position pos) override;
     void setReadBuffer(ReadBuffer & in_) override;
     void readPrefix() override;
     bool supportsCustomSerializations() const override { return true; }
-    void setSerializationHints(const SerializationInfoByName & hints) override;
 
     const FormatSettings format_settings;
     DataTypes data_types;
@@ -65,15 +59,12 @@ protected:
 private:
     bool readRow(MutableColumns & columns, RowReadExtension & ext) override;
 
-    ReadRowsResult readRows(MutableColumns & columns, size_t max_rows, size_t max_bytes, BlockMissingValues & missing_values) override;
-    bool supportsReadRows() const override;
-
     size_t countRows(size_t max_block_size) override;
 
     bool parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out) override;
     void tryDeserializeField(const DataTypePtr & type, IColumn & column, size_t file_column) override;
 
-    void tryDetectHeader(VectorWithMemoryTracking<String> & column_names, VectorWithMemoryTracking<String> & type_names);
+    void tryDetectHeader(std::vector<String> & column_names, std::vector<String> & type_names);
 
 protected:
     bool with_names;
@@ -87,9 +78,6 @@ private:
     bool try_detect_header;
     bool allow_variable_number_of_columns;
     bool is_header_detected = false;
-
-    /// Created by `readRows`, when the mapping of the columns is known and the input has more than a few rows.
-    std::unique_ptr<DelimitedTextBatchReader> batch_reader;
 };
 
 /// Base class for parsing data in input formats with -WithNames and -WithNamesAndTypes suffixes.
@@ -108,16 +96,6 @@ public:
     /// `column_index` is the index of the column in the header, i.e. the index `setDataTypes` saw.
     virtual bool readField(IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, bool is_last_file_column, const String & column_name, size_t column_index) = 0;
 
-    /// Whether the format, with its settings, can be read in batches of rows, and not only row by row.
-    [[nodiscard]] virtual bool canReadRowsInBatches() const { return false; }
-
-    /// Returns a reader of batches of rows for the columns of the header mapped to the fields of the input.
-    /// It is called only if `canReadRowsInBatches`. The references must stay valid while the reader is used.
-    virtual std::unique_ptr<DelimitedTextBatchReader> createBatchReader(const DataTypes & /*data_types*/, const Serializations & /*serializations*/, const ColumnMapping & /*column_mapping*/);
-
-    /// Whether the next row can be read in a batch. It can be false for a row that needs a check which is done only when the rows are read one by one.
-    [[nodiscard]] virtual bool canReadNextRowInBatch() const { return true; }
-
     /// Methods for parsing with diagnostic info.
     virtual void checkNullValueForNonNullable(DataTypePtr) {}
     virtual bool parseRowStartWithDiagnosticInfo(WriteBuffer &) { return true; }
@@ -128,12 +106,12 @@ public:
     virtual bool isGarbageAfterField(size_t, ReadBuffer::Position) { return false; }
 
     /// Read row with names and return the list of them.
-    virtual VectorWithMemoryTracking<String> readNames() = 0;
+    virtual std::vector<String> readNames() = 0;
     /// Read row with types and return the list of them.
-    virtual VectorWithMemoryTracking<String> readTypes() = 0;
+    virtual std::vector<String> readTypes() = 0;
 
     /// Read row with raw values.
-    virtual VectorWithMemoryTracking<String> readRowForHeaderDetection()
+    virtual std::vector<String> readRowForHeaderDetection()
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method readRowAndGetFieldsAndDataTypes is not implemented for format reader");
     }
@@ -168,13 +146,13 @@ public:
     /// Check if we are at the end of row, not between fields.
     virtual bool checkForEndOfRow() { throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method checkForEndOfRow is not implemented"); }
 
-    [[nodiscard]] const FormatSettings & getFormatSettings() const { return format_settings; }
+    const FormatSettings & getFormatSettings() const { return format_settings; }
 
     virtual void setReadBuffer(ReadBuffer & in_) { in = &in_; }
 
     virtual ~FormatWithNamesAndTypesReader() = default;
 
-    [[nodiscard]] virtual FormatSettings::EscapingRule getEscapingRule() const
+    virtual FormatSettings::EscapingRule getEscapingRule() const
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Format reader doesn't have an escaping rule");
     }
@@ -215,7 +193,7 @@ protected:
     }
 
     /// Return column fields with inferred types. In case of no more rows, return nullopt.
-    virtual std::optional<std::pair<VectorWithMemoryTracking<String>, DataTypes>> readRowAndGetFieldsAndDataTypes()
+    virtual std::optional<std::pair<std::vector<String>, DataTypes>> readRowAndGetFieldsAndDataTypes()
     {
         throw Exception{ErrorCodes::NOT_IMPLEMENTED, "Method readRowAndGetFieldsAndDataTypes is not implemented"};
     }
@@ -224,8 +202,8 @@ protected:
     bool with_types;
 
 private:
-    void tryDetectHeader(VectorWithMemoryTracking<String> & column_names_out, VectorWithMemoryTracking<String> & type_names_out);
-    VectorWithMemoryTracking<String> readNamesFromFields(const VectorWithMemoryTracking<String> & fields);
+    void tryDetectHeader(std::vector<String> & column_names_out, std::vector<String> & type_names_out);
+    std::vector<String> readNamesFromFields(const std::vector<String> & fields);
 
     FormatWithNamesAndTypesReader * format_reader;
     bool try_detect_header;

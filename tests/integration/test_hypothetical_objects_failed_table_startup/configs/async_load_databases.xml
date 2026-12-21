@@ -1,4 +1,0 @@
-<clickhouse>
-    <!-- the server must start with a table that fails to load -->
-    <async_load_databases>true</async_load_databases>
-</clickhouse>

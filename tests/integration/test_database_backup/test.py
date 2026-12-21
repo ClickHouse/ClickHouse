@@ -284,51 +284,6 @@ def test_database_backup_unavailable_but_server_starts(backup_destination):
     cleanup_backup_files(instance)
 
 
-def test_database_backup_created_again_at_same_path_loads_without_tables():
-    # A `Backup` database reads only the backup it was created over. A backup created again at the same path is
-    # another backup: after a restart the server starts, and the database is loaded without tables.
-    cleanup_backup_files(instance)
-
-    instance.query(
-        """
-        DROP DATABASE IF EXISTS test_database SYNC;
-        DROP DATABASE IF EXISTS test_database_backup SYNC;
-
-        CREATE DATABASE test_database;
-
-        CREATE TABLE test_database.test_table (id UInt64, value String) ENGINE=MergeTree ORDER BY id;
-        INSERT INTO test_database.test_table VALUES (0, 'test_database.test_table');
-
-        BACKUP DATABASE test_database TO File('test_database_backup_file');
-        CREATE DATABASE test_database_backup ENGINE = Backup('test_database', File('test_database_backup_file'));
-    """
-    )
-
-    # The backup is unchanged: the database loads with its tables.
-    instance.restart_clickhouse()
-    assert (
-        instance.query("SELECT id, value FROM test_database_backup.test_table")
-        == "0\ttest_database.test_table\n"
-    )
-
-    cleanup_backup_files(instance)
-    instance.query("BACKUP DATABASE test_database TO File('test_database_backup_file')")
-    instance.restart_clickhouse()
-
-    assert instance.query("SELECT 1") == "1\n"
-    assert (
-        instance.query(
-            "SELECT count() FROM system.tables WHERE database = 'test_database_backup'"
-        )
-        == "0\n"
-    )
-    assert instance.contains_in_log("BACKUP_METADATA_MISMATCH")
-
-    instance.query("DROP DATABASE IF EXISTS test_database_backup SYNC")
-    instance.query("DROP DATABASE IF EXISTS test_database SYNC")
-    cleanup_backup_files(instance)
-
-
 def test_database_backup_metadata_with_quoted_locator_loads_on_restart():
     # Regression test for https://github.com/ClickHouse/ClickHouse/issues/118349
     # An older server regenerated the definition of a `Backup` database with the locator quoted into a
@@ -416,34 +371,5 @@ def test_database_backup_metadata_with_quoted_locator_loads_on_restart():
         == "written by this server\n"
     )
 
-    # The definition of a database an older server created has no `backup_metadata_sha256`. Its backup restores, and the
-    # restored database pins the backup it opens with the rights of the user who restores it.
-    assert "backup_metadata_sha256" not in instance.query(
-        "SHOW CREATE DATABASE test_database_backup FORMAT TSVRaw"
-    )
-    instance.query(
-        "BACKUP DATABASE test_database_backup TO File('test_database_backup_definition')"
-    )
-    instance.query(
-        "RESTORE DATABASE test_database_backup AS test_database_restored FROM File('test_database_backup_definition')"
-    )
-    assert (
-        instance.query("SELECT id, value FROM test_database_restored.test_table")
-        == "0\ttest_database.test_table\n"
-    )
-    assert "SETTINGS backup_metadata_sha256 = '" in instance.query(
-        "SHOW CREATE DATABASE test_database_restored FORMAT TSVRaw"
-    )
-
-    # The other way round is refused: the existing database has no pin, so it can read other backups.
-    instance.query(
-        "BACKUP DATABASE test_database_restored TO File('test_database_backup_pinned_definition')"
-    )
-    error = instance.query_and_get_error(
-        "RESTORE DATABASE test_database_restored AS test_database_backup FROM File('test_database_backup_pinned_definition')"
-    )
-    assert "CANNOT_RESTORE_DATABASE" in error and "The database has a different definition" in error
-
-    instance.query("DROP DATABASE test_database_restored SYNC")
     instance.query("DROP DATABASE test_database_backup SYNC")
     instance.query("DROP DATABASE test_database SYNC")
