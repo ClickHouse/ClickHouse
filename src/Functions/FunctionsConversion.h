@@ -1119,7 +1119,7 @@ struct FormatImpl
 {
     /// Inlined into the per-value loops of every conversion, whichever translation unit instantiates them.
     template <typename ReturnType = void>
-    ALWAYS_INLINE static ReturnType execute(IntTextArgument<typename DataType::FieldType> x, WriteBuffer & wb, const DataType *, const DateLUTImpl *)
+    ALWAYS_INLINE static ReturnType execute(const typename DataType::FieldType x, WriteBuffer & wb, const DataType *, const DateLUTImpl *)
     {
         if constexpr (is_floating_point<typename DataType::FieldType>)
             writeFloatText(x, wb);

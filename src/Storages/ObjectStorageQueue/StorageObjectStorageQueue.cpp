@@ -590,11 +590,7 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         (*queue_settings_)[ObjectStorageQueueSetting::metadata_cache_size_bytes],
         (*queue_settings_)[ObjectStorageQueueSetting::metadata_cache_size_elements]);
 
-    const size_t task_count = runsParallelInserts(parallel_inserts, *temp_metadata)
-        ? temp_metadata->getTableMetadata().processing_threads_num.load()
-        : 1;
-
-    if (parallel_inserts && isOrderedWithoutBuckets(*temp_metadata))
+    if (task_count > 1 && isOrderedWithoutBuckets(*temp_metadata))
         LOG_WARNING(log, "Setting `parallel_inserts` has no effect in ordered mode without buckets: files are inserted by one INSERT");
 
     setStreamingTasks(createStreamingTasks(task_count));
@@ -1313,9 +1309,10 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 
     const auto & table_metadata = metadata->getTableMetadata();
     const size_t processing_threads_num = table_metadata.processing_threads_num;
-    const bool runs_parallel_inserts = runsParallelInserts(parallel_inserts, *metadata);
-    /// A queue migrated to buckets keeps the single task it was created with, so that task runs all threads.
-    const size_t threads = runs_parallel_inserts && streaming_tasks_count > 1 ? 1 : processing_threads_num;
+    const bool use_parallel_inserts = parallel_inserts;
+    const size_t threads = use_parallel_inserts ? 1 : processing_threads_num;
+    const bool use_parallel_inserts = parallel_inserts && !isOrderedWithoutBuckets(*metadata);
+    const size_t threads = use_parallel_inserts ? 1 : processing_threads_num;
 
     LOG_TRACE(log, "Using {} processing threads (processing_threads_num: {}, parallel_inserts: {}, async deduplicate: {})",
         threads, processing_threads_num, runs_parallel_inserts, is_deduplication_v2);

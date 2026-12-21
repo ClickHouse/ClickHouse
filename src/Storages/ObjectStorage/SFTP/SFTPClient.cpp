@@ -9,7 +9,7 @@
 #include <Common/clibssh.h>
 #include <Common/logger_useful.h>
 #include <Core/BackgroundSchedulePool.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <base/scope_guard.h>
 
 #include <boost/algorithm/string/classification.hpp>
