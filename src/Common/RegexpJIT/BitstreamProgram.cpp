@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <compare>
 #include <memory>
 #include <tuple>
 
@@ -26,6 +27,16 @@ constexpr size_t MAX_DEPTH = 1000;
 /// The most bytes matched at once: the bytes of a run are read up to 63 bytes before its last byte.
 constexpr size_t MAX_RUN_WIDTH = 64;
 constexpr size_t MAX_STEP_ALTERNATIVES = 4;
+/// Bounds the pieces of the alternatives of an alternation, which repeat the common starts that RE2 groups.
+constexpr size_t MAX_PIECES = 4 * MAX_OPS;
+
+#if defined(__aarch64__)
+/// NEON has no `movemask`, so moving a class at a shift from shift 0 can cost less than comparing the bytes again: see `estimateNeonCost`.
+constexpr bool CHOOSE_MOVED_CLASSES = true;
+#else
+/// x86 compares the bytes at a shift right from memory.
+constexpr bool CHOOSE_MOVED_CLASSES = false;
+#endif
 
 constexpr uint32_t MAX_CODE_POINT = 0x10FFFF;
 
@@ -266,8 +277,9 @@ bool matchesEmpty(re2::Regexp * re)
 class Builder
 {
 public:
-    explicit Builder(BitstreamProgram & program_)
+    Builder(BitstreamProgram & program_, bool move_shifted_classes_)
         : program(program_)
+        , move_shifted_classes(move_shifted_classes_)
     {
         cse_scopes.emplace_back();
         zero = cls(CharSet{});
@@ -289,6 +301,8 @@ public:
     {
         if (shift && (set.count() == 0 || set.count() == 256))
             return cls(set);
+        if (shift && move_shifted_classes)
+            return advance(cls(set), /* carry_init */ false, shift);
         auto [it, inserted] = class_ids.try_emplace({set.bitmap, shift}, 0);
         if (inserted)
         {
@@ -404,6 +418,7 @@ private:
     using Key = std::tuple<StreamOpKind, StreamId, StreamId, bool, uint8_t>;
 
     BitstreamProgram & program;
+    const bool move_shifted_classes;
     MapWithMemoryTracking<std::pair<std::array<uint64_t, 4>, uint8_t>, StreamId> class_ids;
     VectorWithMemoryTracking<MapWithMemoryTracking<Key, StreamId>> cse_scopes;
     MapWithMemoryTracking<Key, StreamId> non_ascii_cse;
@@ -521,10 +536,22 @@ public:
             }
             case re2::kRegexpAlternate:
             {
-                Markers result{b.zero, b.zero};
-                for (int i = 0; i < re->nsub(); ++i)
-                    result = unite(result, compile(re->sub()[i], m, depth + 1));
-                return result;
+                bool expand = true;
+                auto count = countAlternatives(re, 0, expand, depth + 1);
+                if (count.pieces > MAX_PIECES)
+                {
+                    expand = false;
+                    count = countAlternatives(re, 0, expand, depth + 1);
+                }
+                /// `appendAlternatives` recurses as `countAlternatives`, which checks the depth.
+                if (failed)
+                    return m;
+                VectorWithMemoryTracking<Piece> pieces;
+                pieces.reserve(count.pieces);
+                VectorWithMemoryTracking<Alternative> alternatives;
+                alternatives.reserve(count.alternatives);
+                appendAlternatives(re, 0, 0, expand, pieces, alternatives, depth + 1);
+                return alternate(pieces.data(), alternatives, m, depth + 1);
             }
             case re2::kRegexpCapture:
                 return compile(re->sub()[0], m, depth + 1);
@@ -554,6 +581,348 @@ private:
         VectorWithMemoryTracking<FixedWidthStep> steps;
         size_t width = 0;
     };
+
+    /// A step of an alternative: a code point of a literal, or a subexpression.
+    struct Piece
+    {
+        re2::Regexp * re = nullptr;
+        /// The code point, if `re` is a literal or a literal string, else -1.
+        int rune = -1;
+    };
+
+    /// The pieces `[first, second)` of the pieces of an alternation.
+    using Alternative = std::pair<size_t, size_t>;
+
+    static bool foldCase(re2::Regexp * re) { return (re->parse_flags() & re2::Regexp::FoldCase) != 0; }
+
+    /// Equal for pieces that match the same: code points, classes, `.`, `^` and `$`; another subexpression only to itself.
+    static std::strong_ordering comparePieces(const Piece & x, const Piece & y)
+    {
+        auto kind = [](const Piece & piece)
+        {
+            if (piece.rune >= 0)
+                return 0;
+            switch (piece.re->op())
+            {
+                case re2::kRegexpCharClass:
+                    return 1;
+                case re2::kRegexpAnyChar:
+                    return 2;
+                case re2::kRegexpBeginText:
+                    return 3;
+                case re2::kRegexpEndText:
+                    return 4;
+                default:
+                    return 5;
+            }
+        };
+        if (auto order = kind(x) <=> kind(y); order != 0)
+            return order;
+        switch (kind(x))
+        {
+            case 0:
+                return std::tuple(x.rune, foldCase(x.re)) <=> std::tuple(y.rune, foldCase(y.re));
+            case 1:
+                return std::lexicographical_compare_three_way(
+                    x.re->cc()->begin(), x.re->cc()->end(), y.re->cc()->begin(), y.re->cc()->end(),
+                    [](const re2::RuneRange & u, const re2::RuneRange & v) { return std::tie(u.lo, u.hi) <=> std::tie(v.lo, v.hi); });
+            case 5:
+                return std::compare_three_way()(x.re, y.re);
+            default:
+                return std::strong_ordering::equal;
+        }
+    }
+
+    /// Appends the pieces of `re` in order, through concatenations and groups, and returns their number; only counts them without `pieces`.
+    size_t appendPieces(re2::Regexp * re, VectorWithMemoryTracking<Piece> * pieces, size_t depth)
+    {
+        if (depth > MAX_DEPTH)
+        {
+            failed = true;
+            return 0;
+        }
+        switch (re->op())
+        {
+            case re2::kRegexpConcat:
+            {
+                size_t count = 0;
+                for (int i = 0; i < re->nsub(); ++i)
+                    count += appendPieces(re->sub()[i], pieces, depth + 1);
+                return count;
+            }
+            case re2::kRegexpCapture:
+                return appendPieces(re->sub()[0], pieces, depth + 1);
+            case re2::kRegexpEmptyMatch:
+                return 0;
+            case re2::kRegexpLiteralString:
+                if (pieces)
+                    for (int i = 0; i < re->nrunes(); ++i)
+                        pieces->push_back({re, re->runes()[i]});
+                return re->nrunes();
+            default:
+                if (pieces)
+                    pieces->push_back({re, re->op() == re2::kRegexpLiteral ? re->rune() : -1});
+                return 1;
+        }
+    }
+
+    /// The alternation at the end of `re`, through concatenations and groups, or nullptr.
+    static re2::Regexp * trailingAlternation(re2::Regexp * re)
+    {
+        while (true)
+        {
+            if (re->op() == re2::kRegexpConcat && re->nsub() > 0)
+                re = re->sub()[re->nsub() - 1];
+            else if (re->op() == re2::kRegexpCapture)
+                re = re->sub()[0];
+            else
+                return re->op() == re2::kRegexpAlternate ? re : nullptr;
+        }
+    }
+
+    struct AlternativesCount
+    {
+        size_t pieces = 0;
+        size_t alternatives = 0;
+    };
+
+    /// At least the pieces and the alternatives that `appendAlternatives` appends.
+    AlternativesCount countAlternatives(re2::Regexp * re, size_t prefix_size, bool expand, size_t depth)
+    {
+        AlternativesCount count;
+        if (depth > MAX_DEPTH)
+        {
+            failed = true;
+            return count;
+        }
+        for (int i = 0; i < re->nsub(); ++i)
+        {
+            const size_t size = prefix_size + appendPieces(re->sub()[i], nullptr, depth + 1);
+            /// Past the depth limit `appendPieces` counts nothing, not even the trailing alternation that `size - 1` takes off.
+            if (failed)
+                return count;
+            count.pieces += size;
+            re2::Regexp * alternation = expand ? trailingAlternation(re->sub()[i]) : nullptr;
+            if (!alternation)
+            {
+                ++count.alternatives;
+                continue;
+            }
+            const auto branches = countAlternatives(alternation, size - 1, expand, depth + 1);
+            count.pieces += branches.pieces;
+            count.alternatives += branches.alternatives;
+        }
+        return count;
+    }
+
+    /// Appends an alternative per branch of `re`, after the `prefix_size` pieces from `prefix` on.
+    /// With `expand`, also one per branch of an alternation at the end of a branch: RE2 groups alternatives with a common start, which hides their common end.
+    void appendAlternatives(
+        re2::Regexp * re, size_t prefix, size_t prefix_size, bool expand,
+        VectorWithMemoryTracking<Piece> & pieces, VectorWithMemoryTracking<Alternative> & alternatives, size_t depth)
+    {
+        for (int i = 0; i < re->nsub(); ++i)
+        {
+            const size_t begin = pieces.size();
+            for (size_t j = 0; j < prefix_size; ++j)
+                pieces.push_back(pieces[prefix + j]);
+            appendPieces(re->sub()[i], &pieces, depth + 1);
+            re2::Regexp * alternation = expand ? trailingAlternation(re->sub()[i]) : nullptr;
+            if (!alternation)
+            {
+                alternatives.emplace_back(begin, pieces.size());
+                continue;
+            }
+            pieces.pop_back();
+            appendAlternatives(alternation, begin, pieces.size() - begin, expand, pieces, alternatives, depth + 1);
+        }
+    }
+
+    /// Matches the pieces in `[begin, end)` one after another, as `consumeSequence` matches a concatenation.
+    Markers sequence(const Piece * begin, const Piece * end, Markers m, size_t depth)
+    {
+        Run run;
+        run.steps.reserve(static_cast<size_t>(end - begin));
+        for (const Piece * piece = begin; piece != end; ++piece)
+        {
+            if (piece->rune >= 0)
+                m = appendStep(m, run, literalSet(static_cast<uint32_t>(piece->rune), foldCase(piece->re)));
+            else
+                m = consumeSequence(piece->re, m, run, depth + 1);
+        }
+        return consumeRun(m, run);
+    }
+
+    /// Alternatives that end with the same pieces match them once, after the rest: `a.ru|bc.ru` as `(?:a|bc).ru`; see `alternateStarts` for the others.
+    Markers alternate(const Piece * pieces, const VectorWithMemoryTracking<Alternative> & alternatives, Markers m, size_t depth)
+    {
+        if (failed || b.overflow() || depth > MAX_DEPTH)
+        {
+            failed = true;
+            return m;
+        }
+
+        Markers result{b.zero, b.zero};
+        /// The alternatives that are not empty, by their last piece and then in order.
+        VectorWithMemoryTracking<size_t> order;
+        order.reserve(alternatives.size());
+        for (size_t i = 0; i < alternatives.size(); ++i)
+        {
+            if (alternatives[i].first == alternatives[i].second)
+                result = unite(result, m);
+            else
+                order.push_back(i);
+        }
+        auto last = [&](size_t i) -> const Piece & { return pieces[alternatives[i].second - 1]; };
+        std::sort(order.begin(), order.end(), [&](size_t i, size_t j)
+        {
+            const auto by_last = comparePieces(last(i), last(j));
+            return by_last != 0 ? by_last < 0 : i < j;
+        });
+
+        /// The runs of `order` with the same last piece, in the order of their first alternative.
+        VectorWithMemoryTracking<std::pair<size_t, size_t>> groups;
+        groups.reserve(order.size());
+        for (size_t begin = 0, end = 0; begin < order.size(); begin = end)
+        {
+            end = begin + 1;
+            while (end < order.size() && comparePieces(last(order[begin]), last(order[end])) == 0)
+                ++end;
+            groups.emplace_back(begin, end);
+        }
+        std::sort(groups.begin(), groups.end(), [&](const auto & x, const auto & y) { return order[x.first] < order[y.first]; });
+
+        VectorWithMemoryTracking<size_t> singles;
+        for (const auto & [begin, end] : groups)
+        {
+            const Alternative & first = alternatives[order[begin]];
+            /// The number of pieces at the end of every alternative of the group.
+            size_t common = 0;
+            auto shared = [&](size_t from_end)
+            {
+                if (end - begin < 2 || first.second - first.first <= from_end)
+                    return false;
+                const Piece & piece = pieces[first.second - 1 - from_end];
+                for (size_t k = begin + 1; k < end; ++k)
+                {
+                    const Alternative & alternative = alternatives[order[k]];
+                    if (alternative.second - alternative.first <= from_end
+                        || comparePieces(pieces[alternative.second - 1 - from_end], piece) != 0)
+                        return false;
+                }
+                return true;
+            };
+            while (shared(common))
+                ++common;
+
+            if (common == 0)
+            {
+                singles.push_back(order[begin]);
+                continue;
+            }
+            VectorWithMemoryTracking<Alternative> prefixes;
+            prefixes.reserve(end - begin);
+            for (size_t k = begin; k < end; ++k)
+                prefixes.emplace_back(alternatives[order[k]].first, alternatives[order[k]].second - common);
+            const Markers before = alternate(pieces, prefixes, m, depth + 1);
+            result = unite(result, sequence(pieces + first.second - common, pieces + first.second, before, depth));
+        }
+        if (!singles.empty())
+            result = unite(result, alternateStarts(pieces, alternatives, std::move(singles), 0, m, depth + 1));
+        return result;
+    }
+
+    /// The ops of a piece in bytes of a run: `.` matches a code point of any length, with about 10 times as many.
+    static size_t weight(const Piece & piece) { return piece.rune < 0 && piece.re->op() == re2::kRegexpAnyChar ? 10 : 1; }
+
+    /// Matches the alternatives of `group`, which begin with the same `known` pieces: a longer common start once, where that saves ops.
+    Markers alternateStarts(
+        const Piece * pieces, const VectorWithMemoryTracking<Alternative> & alternatives, VectorWithMemoryTracking<size_t> group,
+        size_t known, Markers m, size_t depth)
+    {
+        if (failed || b.overflow() || depth > MAX_DEPTH)
+        {
+            failed = true;
+            return m;
+        }
+
+        Markers result{b.zero, b.zero};
+        auto size = [&](size_t i) { return alternatives[i].second - alternatives[i].first; };
+        auto piece = [&](size_t i, size_t k) -> const Piece & { return pieces[alternatives[i].first + k]; };
+        auto alone = [&](size_t i) { result = unite(result, sequence(pieces + alternatives[i].first, pieces + alternatives[i].second, m, depth)); };
+
+        /// The alternatives that go on after the known start, by their next piece and then in order.
+        VectorWithMemoryTracking<size_t> order;
+        order.reserve(group.size());
+        for (size_t i : group)
+        {
+            if (size(i) == known)
+                alone(i);
+            else
+                order.push_back(i);
+        }
+        std::sort(order.begin(), order.end(), [&](size_t i, size_t j)
+        {
+            const auto by_next = comparePieces(piece(i, known), piece(j, known));
+            return by_next != 0 ? by_next < 0 : i < j;
+        });
+
+        /// The runs of `order` with the same next piece, in the order of their first alternative.
+        VectorWithMemoryTracking<std::pair<size_t, size_t>> runs;
+        runs.reserve(order.size());
+        for (size_t begin = 0, end = 0; begin < order.size(); begin = end)
+        {
+            end = begin + 1;
+            while (end < order.size() && comparePieces(piece(order[begin], known), piece(order[end], known)) == 0)
+                ++end;
+            runs.emplace_back(begin, end);
+        }
+        std::sort(runs.begin(), runs.end(), [&](const auto & x, const auto & y) { return order[x.first] < order[y.first]; });
+
+        for (const auto & [begin, end] : runs)
+        {
+            if (end - begin == 1)
+            {
+                alone(order[begin]);
+                continue;
+            }
+            /// The number of pieces at the start of every alternative of the run.
+            size_t common = known + 1;
+            auto shared = [&](size_t k)
+            {
+                for (size_t q = begin; q < end; ++q)
+                    if (size(order[q]) <= k || comparePieces(piece(order[q], k), piece(order[begin], k)) != 0)
+                        return false;
+                return true;
+            };
+            while (shared(common))
+                ++common;
+
+            /// Once, the start costs a run: about `2 w + 3` ops for `w` bytes. It saves `2 w - 2` per alternative that goes on, `2 w + 3` per one that ends there, 2 more each where markers are not at every position.
+            size_t w = 0;
+            for (size_t k = 0; k < common; ++k)
+                w += weight(piece(order[begin], k));
+            const size_t moved = m.in == b.ones ? 0 : 2;
+            size_t saved = 0;
+            for (size_t q = begin; q < end; ++q)
+                saved += size(order[q]) == common ? 2 * w + 3 + moved : 2 * w - 2 + moved;
+            if (saved <= 2 * w + 3 + moved)
+            {
+                VectorWithMemoryTracking<size_t> run(order.begin() + begin, order.begin() + end);
+                result = unite(result, alternateStarts(pieces, alternatives, std::move(run), common, m, depth + 1));
+                continue;
+            }
+
+            const Alternative & first = alternatives[order[begin]];
+            const Markers start = sequence(pieces + first.first, pieces + first.first + common, m, depth);
+            VectorWithMemoryTracking<Alternative> rests;
+            rests.reserve(end - begin);
+            for (size_t q = begin; q < end; ++q)
+                rests.emplace_back(alternatives[order[q]].first + common, alternatives[order[q]].second);
+            result = unite(result, alternate(pieces, rests, start, depth + 1));
+        }
+        return result;
+    }
 
     /// Matches `re` after the steps of `run`, which it extends with its steps of fixed width.
     Markers consumeSequence(re2::Regexp * re, Markers m, Run & run, size_t depth)
@@ -822,6 +1191,93 @@ struct RegexpDeleter
     void operator()(re2::Regexp * re) const { re->Decref(); }
 };
 
+/// Roughly the NEON instructions of a block: 4 for a comparison of its bytes or a bitwise op of such vectors, about 20 for the mask
+/// of a vector that another op takes, 3 for an `Advance` and 1 for a bitwise op of masks.
+size_t estimateNeonCost(const BitstreamProgram & program)
+{
+    const auto & ops = program.ops;
+    auto is_constant = [&](size_t id)
+    {
+        const size_t count = ops[id].set.count();
+        return ops[id].kind == StreamOpKind::Class && (count == 0 || count == 256);
+    };
+    VectorWithMemoryTracking<uint8_t> is_vector(ops.size());
+    VectorWithMemoryTracking<uint8_t> needs_mask(ops.size());
+    auto vector_or_constant = [&](size_t id) { return is_vector[id] || is_constant(id); };
+    size_t cost = 0;
+    for (size_t id = 0; id < ops.size(); ++id)
+    {
+        const StreamOp & op = ops[id];
+        switch (op.kind)
+        {
+            case StreamOpKind::Class:
+                if (!is_constant(id))
+                {
+                    is_vector[id] = true;
+                    cost += 4;
+                }
+                break;
+            case StreamOpKind::And:
+            case StreamOpKind::Or:
+            case StreamOpKind::AndNot:
+                if ((is_vector[op.a] || is_vector[op.b]) && vector_or_constant(op.a) && vector_or_constant(op.b))
+                {
+                    is_vector[id] = true;
+                    cost += 4;
+                }
+                else
+                {
+                    needs_mask[op.a] = true;
+                    needs_mask[op.b] = true;
+                    cost += 1;
+                }
+                break;
+            case StreamOpKind::MatchStar:
+                needs_mask[op.a] = true;
+                needs_mask[op.b] = true;
+                break;
+            case StreamOpKind::Advance:
+                needs_mask[op.a] = true;
+                cost += 3;
+                break;
+            case StreamOpKind::InRow:
+                needs_mask[op.a] = true;
+                break;
+            default:
+                break;
+        }
+    }
+    for (const auto & loop : program.loops)
+    {
+        for (StreamId id : loop.inits)
+            needs_mask[id] = true;
+        for (StreamId id : loop.nexts)
+            needs_mask[id] = true;
+    }
+    needs_mask[program.result] = true;
+    for (size_t id = 0; id < ops.size(); ++id)
+        if (is_vector[id] && needs_mask[id])
+            cost += 20;
+    return cost;
+}
+
+std::optional<BitstreamProgram> compileProgram(re2::Regexp * re, bool move_shifted_classes)
+{
+    BitstreamProgram program;
+    Builder builder(program, move_shifted_classes);
+    Compiler compiler(builder);
+
+    /// Matches start anywhere in a row, as after the byte loop of RE2, and empty ones also after its last byte.
+    Markers result = compiler.compile(re, {builder.ones, builder.last, /* starts_anywhere */ true}, 0);
+    if (compiler.failed || builder.overflow())
+        return std::nullopt;
+
+    program.result = builder.bor(result.in, result.end);
+    program.matches_empty = matchesEmpty(re);
+    program.anchored_start = isAnchoredStart(re);
+    return program;
+}
+
 }
 
 std::optional<BitstreamProgram> tryCompileToBitstreamProgram(std::string_view pattern, bool case_insensitive, bool dot_all)
@@ -847,18 +1303,14 @@ std::optional<BitstreamProgram> tryCompileToBitstreamProgram(std::string_view pa
     if (simplified->op() == re2::kRegexpLiteral || simplified->op() == re2::kRegexpLiteralString)
         return std::nullopt;
 
-    BitstreamProgram program;
-    Builder builder(program);
-    Compiler compiler(builder);
-
-    /// Matches start anywhere in a row, as after the byte loop of RE2, and empty ones also after its last byte.
-    Markers result = compiler.compile(simplified.get(), {builder.ones, builder.last, /* starts_anywhere */ true}, 0);
-    if (compiler.failed || builder.overflow())
-        return std::nullopt;
-
-    program.result = builder.bor(result.in, result.end);
-    program.matches_empty = matchesEmpty(simplified.get());
-    program.anchored_start = isAnchoredStart(simplified.get());
+    auto program = compileProgram(simplified.get(), /* move_shifted_classes */ false);
+    if (CHOOSE_MOVED_CLASSES && program
+        && std::ranges::any_of(program->ops, [](const StreamOp & op) { return op.kind == StreamOpKind::Class && op.shift; }))
+    {
+        auto moved = compileProgram(simplified.get(), /* move_shifted_classes */ true);
+        if (moved && estimateNeonCost(*moved) < estimateNeonCost(*program))
+            return moved;
+    }
     return program;
 }
 
