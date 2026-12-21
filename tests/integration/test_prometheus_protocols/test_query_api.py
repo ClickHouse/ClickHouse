@@ -259,6 +259,8 @@ def test_error_while_parsing():
         node.ip_address, 9093, "/api/v1/query", "((", 150,
     )
     error_message = extract_error_from_http_api_response(response)
+    assert response.status_code == 400, response.text
+    assert response.json()["errorType"] == "bad_data", response.text
     assert "while parsing PromQL query" in error_message
 
 
@@ -297,15 +299,69 @@ def test_unknown_table_before_query():
         assert error in extract_error_from_http_api_response(response)
 
 
+def test_error_while_validating():
+    response = get_response_to_http_api_query(
+        node.ip_address, 9093, "/api/v1/query", "clamp(foo, 0)", 150,
+    )
+    assert response.status_code == 400, response.text
+    assert response.json()["errorType"] == "bad_data", response.text
+    error_message = extract_error_from_http_api_response(response)
+    assert "expects 3 arguments" in error_message
+
+
+def test_unsupported_execution_error():
+    response = get_response_to_http_api_range_query(
+        node.ip_address,
+        9093,
+        "/api/v1/query_range",
+        "quantile_over_time(time(), foo[3m] @ 150)",
+        160,
+        170,
+        10,
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["errorType"] == "execution", response.text
+    error_message = extract_error_from_http_api_response(response)
+    assert "does not support a time-varying first argument" in error_message
+
+
 # Checks the case when an exception appears before any block has been written to the response buffer.
 # The response must be a well-formed Prometheus error response `{"status":"error",...}`
-def test_error_before_first_block():
+@pytest.mark.parametrize(
+    ("query", "expected_error"),
+    [
+        ("topk(+Inf, last_over_time(foo[10]))[50:10]", ("k of aggregation operator is too large",)),
+        ("topk(1 / 0, foo)", ("Cannot convert", "k of aggregation operator is too large")),
+        (
+            'label_replace(label_replace(foo, "shape", "same", "", ""), "size", "same", "", "")',
+            ("Multiple series have the same tags",),
+        ),
+    ],
+)
+def test_error_before_first_block(query, expected_error):
     response = get_response_to_http_api_query(
-        node.ip_address, 9093, "/api/v1/query",
-        "topk(+Inf, last_over_time(foo[10]))[50:10]", 150,
+        node.ip_address, 9093, "/api/v1/query", query, 150,
     )
+    assert response.status_code == 422, response.text
+    assert response.json()["errorType"] == "execution", response.text
     error_message = extract_error_from_http_api_response(response)
-    assert "k of aggregation operator is too large" in error_message
+    assert any(message in error_message for message in expected_error), error_message
+
+
+@pytest.mark.parametrize(
+    ("query", "params"),
+    [
+        ('label_replace(foo, "dst", "$1", "shape", "[")', {}),
+        ("foo", {"max_rows_to_read": 1}),
+    ],
+)
+def test_runtime_error(query, params):
+    response = get_response_to_http_api_query(
+        node.ip_address, 9093, "/api/v1/query", query, 150, params=params,
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["errorType"] == "execution", response.text
+    assert extract_error_from_http_api_response(response)
 
 
 # Checks the case when an exception appears after some blocks have been written
@@ -325,6 +381,8 @@ def test_error_after_first_block():
     )
     response = requests.get(url)
     error_message = extract_error_from_http_api_response(response)
+    assert response.status_code == 422, response.text
+    assert response.json()["errorType"] == "execution", response.text
     assert "Limit for result exceeded" in error_message
 
 
@@ -469,6 +527,8 @@ def test_error_after_first_block_compressed():
     )
     response = requests.get(url, headers={"Accept-Encoding": "gzip"})
     assert response.headers["Content-Encoding"] == "gzip"
+    assert response.status_code == 422, response.status_code
+    assert response.json()["errorType"] == "execution"
     assert "Limit for result exceeded" in extract_error_from_http_api_response(response)
 
 
@@ -486,7 +546,8 @@ def test_error_after_compressor_flush():
         f"&result_overflow_mode=throw"
     )
     response = requests.get(url, headers={"Accept-Encoding": "gzip"})
-    assert response.status_code == 400, response.status_code
+    assert response.status_code == 422, response.status_code
+    assert response.json()["errorType"] == "execution"
     assert "Content-Encoding" not in response.headers
     assert "Limit for result exceeded" in extract_error_from_http_api_response(response)
 

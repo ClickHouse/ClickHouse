@@ -44,6 +44,7 @@
 #include <Parsers/Prometheus/PrometheusQueryTree.h>
 #include <Storages/TimeSeries/PrometheusRemoteReadProtocol.h>
 #include <Storages/TimeSeries/PrometheusRemoteWriteProtocol.h>
+#include <Storages/TimeSeries/PrometheusAPIException.h>
 #include <Storages/TimeSeries/PrometheusHTTPProtocolAPI.h>
 
 #if USE_PROMETHEUS_PROTOBUFS
@@ -72,7 +73,6 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_WRITE_TO_OSTREAM;
     extern const int FAULT_INJECTED;
-    extern const int INCOMPATIBLE_SCHEMA;
     extern const int SUPPORT_IS_DISABLED;
     extern const int NOT_IMPLEMENTED;
     extern const int PROMETHEUS_REMOTE_WRITE_TIMEOUT;
@@ -767,17 +767,12 @@ public:
             if (parent().thread_trace_context)
                 parent().thread_trace_context->root_span.addAttribute(e);
 
-            /// A schema-version rejection (see TimeSeriesVersion.h) is a problem with the server or the table,
-            /// not with the query: report it as an internal error so that clients don't attribute it
-            /// to the PromQL expression.
-            bool server_side_error = (e.code() == ErrorCodes::INCOMPATIBLE_SCHEMA);
-            /// The error body is JSON, also for endpoints whose success body is not.
+            auto api_error = PrometheusAPIException::fromException(e, PrometheusAPIErrorType::BadData);
             response.setContentType("application/json");
-            response.setStatusAndReason(
-                server_side_error ? Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR : Poco::Net::HTTPResponse::HTTP_BAD_REQUEST);
+            response.setStatusAndReason(api_error.getHTTPStatus());
             String error_str;
             WriteBufferFromString error_buf(error_str);
-            writePrometheusError(error_buf, server_side_error ? "internal" : "bad_data", e.message());
+            writePrometheusError(error_buf, api_error.getErrorTypeName(), api_error.message());
             error_buf.finalize();
             writeString(error_str, out);
 
