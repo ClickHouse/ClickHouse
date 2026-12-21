@@ -6,7 +6,6 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Interpreters/SelectQueryOptions.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Transforms/ExpressionTransform.h>
@@ -18,7 +17,6 @@ namespace DB
 
 namespace Setting
 {
-    extern const SettingsBool allow_experimental_analyzer;
     extern const SettingsDouble limit;
     extern const SettingsDouble offset;
     extern const SettingsUInt64 max_result_rows;
@@ -87,17 +85,8 @@ void ObfuscateSource::rebuildInnerPipeline()
 
     SelectQueryOptions options(QueryProcessingStage::Complete);
 
-    QueryPipelineBuilder builder;
-    if (context->getSettingsRef()[Setting::allow_experimental_analyzer])
-    {
-        InterpreterSelectQueryAnalyzer interpreter(inner_query, context, options, column_names);
-        builder = interpreter.buildQueryPipeline();
-    }
-    else
-    {
-        InterpreterSelectWithUnionQuery interpreter(inner_query, context, options, column_names);
-        builder = interpreter.buildQueryPipeline();
-    }
+    InterpreterSelectQueryAnalyzer interpreter(inner_query, context, options, column_names);
+    QueryPipelineBuilder builder = interpreter.buildQueryPipeline();
 
     /// The inner query is analyzed again on every pass, while the header of this source was derived when the table
     /// function was analyzed. The types can differ: for example, a setting of the inner query is applied in another
