@@ -284,6 +284,30 @@ TEST(InlinedVector, EmplaceBackWhileGrowingUsesTheChosenConstructor)
     EXPECT_EQ(refused[0].value, 42);
 }
 
+/// Trivially copyable, but its copy constructor is explicit, so copy-initialization picks the converting constructor.
+struct ExplicitCopy
+{
+    int value = 0;
+    char padding[12] = {};
+
+    explicit ExplicitCopy(int value_) : value(value_) {}
+    explicit ExplicitCopy(const ExplicitCopy &) = default;
+    ExplicitCopy(ExplicitCopy &&) = default;
+    template <typename U>
+    requires std::is_same_v<std::remove_cvref_t<U>, ExplicitCopy>
+    ExplicitCopy(U & other) : value(other.value + 100) {} /// NOLINT(google-explicit-constructor)
+};
+
+TEST(InlinedVector, EmplaceBackWhileGrowingKeepsExplicitCopy)
+{
+    InlinedVector<ExplicitCopy, 1> v;
+    const ExplicitCopy source(7);
+    v.emplace_back(source);
+    v.emplace_back(source);
+    EXPECT_EQ(v[0].value, 7);
+    EXPECT_EQ(v[1].value, 7);
+}
+
 TEST(InlinedVector, ReserveBeyondMaxSizeThrowsLengthError)
 {
     DB::InlinedVectorWithMemoryTracking<UInt8, 4> v;

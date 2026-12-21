@@ -111,7 +111,7 @@ public:
             /// The element is made before the allocation only if that is trivial, so a refused allocation has nothing to undo.
             if constexpr (pass_by_value && sizeof...(Args) == 1 && (std::is_same_v<std::remove_cvref_t<Args>, T> && ...)
                 && std::is_trivially_constructible_v<T, Args &&...>)
-                return growAndEmplaceBackValue(std::forward<Args>(args)...);
+                return growAndEmplaceBackValue(T(std::forward<Args>(args)...));
             else
                 return growAndEmplaceBack(std::forward<Args>(args)...);
         }
