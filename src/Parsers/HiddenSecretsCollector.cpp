@@ -4,6 +4,7 @@
 #include <Common/HiddenSecret.h>
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
+#include <Common/StringUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/find_symbols.h>
 #include <IO/ReadBufferFromMemory.h>
@@ -49,8 +50,11 @@ void HiddenSecretsCollector::addScalar(const Field & scalar)
         const auto & value = scalar.safeGet<String>();
         addEscaped(value, quoteString);
         /// A `JSON` value is a string literal cast to `JSON`, and a message can show any of its members on its own.
-        if (value.starts_with('{') || value.starts_with('['))
-            addJSONMembers(value);
+        if ((value.starts_with('{') || value.starts_with('[')) && addJSONMembers(value))
+            return;
+        /// A composite with `JSON` values, like a `Tuple(JSON)` parameter, is its text, with each `JSON` value quoted.
+        if (value.starts_with('(') || value.starts_with('[') || value.starts_with('{'))
+            addQuotedJSONMembers(value);
         return;
     }
     const String text = applyVisitor(FieldVisitorToString(), scalar);
@@ -60,28 +64,77 @@ void HiddenSecretsCollector::addScalar(const Field & scalar)
         addValue(std::string_view(text).substr(1, text.size() - 2));
 }
 
-void HiddenSecretsCollector::addJSONMembers(std::string_view text)
+bool HiddenSecretsCollector::addJSONMembers(std::string_view text)
 {
     const FormatSettings::JSON settings;
+    Strings members;
+    VectorWithMemoryTracking<const char *> open;
     const char * pos = text.data();
     const char * const end = text.data() + text.size();
-    while (pos != end)
+    do
     {
-        if (*pos == '"')
+        if (pos == end)
+            return false;
+        const char c = *pos;
+        if (c == '{' || c == '[')
+        {
+            open.push_back(pos++);
+        }
+        else if (c == '}' || c == ']')
+        {
+            if (open.empty() || *open.back() != (c == '}' ? '{' : '['))
+                return false;
+            members.emplace_back(open.back(), pos + 1);
+            open.pop_back();
+            ++pos;
+        }
+        else if (c == ':' || c == ',' || isWhitespaceASCII(c))
+        {
+            ++pos;
+        }
+        else if (c == '"')
         {
             ReadBufferFromMemory buf(pos, end - pos);
             String member;
             if (!tryReadJSONStringInto(member, buf, settings))
-                return;
-            addValue(std::string_view(pos + 1, buf.count() - 2));
-            addEscaped(member, quoteString);
+                return false;
+            members.emplace_back(pos + 1, pos + buf.count() - 1);
+            members.push_back(std::move(member));
             pos += buf.count();
-            continue;
         }
-        /// A number or a literal like `true`.
-        const char * token_end = find_first_symbols<'{', '}', '[', ']', ':', ',', ' ', '\t', '\n', '\r', '"'>(pos, end);
-        addValue(std::string_view(pos, token_end - pos));
-        pos = token_end == pos ? pos + 1 : token_end;
+        else
+        {
+            const char * token_end = find_first_symbols<'{', '}', '[', ']', ':', ',', ' ', '\t', '\n', '\r', '"'>(pos, end);
+            const std::string_view token(pos, token_end - pos);
+            const bool is_number = (isNumericASCII(c) || c == '-')
+                && std::ranges::all_of(token, [](char t) { return isNumericASCII(t) || t == '-' || t == '+' || t == '.' || t == 'e' || t == 'E'; });
+            if (!is_number && token != "true" && token != "false" && token != "null")
+                return false;
+            members.emplace_back(token);
+            pos = token_end;
+        }
+    } while (!open.empty());
+
+    if (std::any_of(pos, end, [](char c) { return !isWhitespaceASCII(c); }))
+        return false;
+    for (const auto & member : members)
+        addEscaped(member, quoteString);
+    return true;
+}
+
+void HiddenSecretsCollector::addQuotedJSONMembers(std::string_view text)
+{
+    const char * pos = text.data();
+    const char * const end = text.data() + text.size();
+    while ((pos = find_first_symbols<'\''>(pos, end)) != end)
+    {
+        ReadBufferFromMemory buf(pos, end - pos);
+        String part;
+        if (!tryReadQuotedStringInto<false>(part, buf))
+            return;
+        if ((part.starts_with('{') || part.starts_with('[')) && addJSONMembers(part))
+            addEscaped(part, quoteString);
+        pos += buf.count();
     }
 }
 
