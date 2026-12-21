@@ -171,7 +171,17 @@ void SerializationObjectDistinctPaths::deserializeBinaryBulkStatePrefix(
     DeserializeBinaryBulkSettings & settings, DeserializeBinaryBulkStatePtr & state, SubstreamsDeserializeStatesCache * cache) const
 {
     auto object_distinct_paths_state = std::make_shared<DeserializeBinaryBulkStateObjectDistinctPaths>();
-    object_distinct_paths_state->object_structure_state = SerializationObject::deserializeObjectStructureStatePrefix(settings, cache);
+    if (settings.data_part_type == MergeTreeDataPartType::Wide)
+    {
+        /// Queries do not read the statistics of Wide parts, so a structure cached by another subcolumn may lack them.
+        const bool read_statistics = std::exchange(settings.read_statistics, true);
+        object_distinct_paths_state->object_structure_state = SerializationObject::deserializeObjectStructureStatePrefix(settings, nullptr);
+        settings.read_statistics = read_statistics;
+    }
+    else
+    {
+        object_distinct_paths_state->object_structure_state = SerializationObject::deserializeObjectStructureStatePrefix(settings, cache);
+    }
     if (!object_distinct_paths_state->object_structure_state)
         return;
 

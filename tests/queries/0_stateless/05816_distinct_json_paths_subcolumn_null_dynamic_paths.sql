@@ -18,6 +18,8 @@ INSERT INTO replacing_wide VALUES (1, '{"b":2}');
 OPTIMIZE TABLE replacing_wide FINAL;
 SELECT 'replacing wide', distinctJSONPaths(j) FROM replacing_wide SETTINGS optimize_functions_to_subcolumns = 1;
 SELECT 'replacing wide', distinctJSONPaths(j) FROM replacing_wide SETTINGS optimize_functions_to_subcolumns = 0;
+-- Another subcolumn of j is read first.
+SELECT 'replacing wide with j.b', groupArray(j.b), distinctJSONPaths(j) FROM replacing_wide SETTINGS optimize_functions_to_subcolumns = 1;
 SELECT 'rewrite applied', count() FROM (EXPLAIN QUERY TREE SELECT distinctJSONPaths(j) FROM replacing_wide SETTINGS optimize_functions_to_subcolumns = 1)
 WHERE explain ILIKE '%__special_subcolumn_name_for_distinct_paths_calculation%';
 

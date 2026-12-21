@@ -1,5 +1,6 @@
 replacing wide	['b']
 replacing wide	['b']
+replacing wide with j.b	[2]	['b']
 rewrite applied	1
 alter delete wide	['b']
 alter delete wide	['b']
