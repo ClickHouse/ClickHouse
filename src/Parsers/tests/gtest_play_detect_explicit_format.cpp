@@ -13,11 +13,10 @@
   * `programs/server/play.html`.
   *
   * The Web UI decides whether a query has a real `FORMAT` clause - to know whether the page's
-  * default format applies (and hence whether to request extremes) and whether to opt out of framing
-  * for `JSONCompactColumns`. The download handler additionally strips only that real clause span, so
-  * the download's `default_format` applies while the rest of the query stays byte-for-byte intact
-  * (a raw regex would rewrite a `FORMAT ...` that is only text or ordinary SQL and download the
-  * result of a different query).
+  * default format applies (and hence whether to request extremes). The download handler
+  * additionally strips only that real clause span, so the download's `default_format` applies
+  * while the rest of the query stays byte-for-byte intact (a raw regex would rewrite a
+  * `FORMAT ...` that is only text or ordinary SQL and download the result of a different query).
   *
   * The detection tokenizes the query with the ClickHouse `Lexer` (compiled to WebAssembly from
   * `src/Parsers/Lexer.cpp` - the very same source exercised here) and counts `FORMAT` only as a real
@@ -30,7 +29,7 @@
   * `SELECT 'FORMAT JSONCompactColumns'`, and - crucially - by a column named `format` in the query
   * body, e.g. `SELECT format JSONCompactColumns FROM values('format UInt8', (1))` (a column aliased
   * as `JSONCompactColumns`). Either would be taken as a real clause and silently drop the page's own
-  * `EventStream` request. Walking the lexer tokens with the trailing-clause constraint ignores such
+  * request for extremes. Walking the lexer tokens with the trailing-clause constraint ignores such
   * occurrences.
   *
   * There is no JavaScript/WebAssembly runtime in CI, so we cannot run the browser code directly.
@@ -375,7 +374,7 @@ bool detectIntoOutfile(const std::vector<Tok> & all_tokens)
 /// tokenizer (the no-WebAssembly path). The regex heuristic the fallback replaced reintroduced
 /// exactly the context bugs the walk fixes - `WITH 1 AS format SELECT format JSONCompactColumns
 /// SETTINGS max_threads = 1` and `SELECT 1 -- FORMAT JSON` both looked like a real trailing clause,
-/// so the page suppressed its own framing or the download stripped bytes out of ordinary SQL.
+/// so the page did not request extremes or the download stripped bytes out of ordinary SQL.
 /// Running the same walk over fallback tokens keeps the two paths in agreement by construction, and
 /// these assertions pin it for the whole corpus (negatives included).
 void expectFormat(const std::string & query, const std::optional<std::string> & expected)
@@ -450,8 +449,8 @@ TEST(PlayDetectExplicitFormat, QuotedFormatNameIsARealClause)
 {
     /// The reported bug: the server parses the format name with an identifier parser, so a quoted
     /// spelling of the name is a real clause. A detector that requires a bare word would miss it:
-    /// the page would then add its own framing (losing e.g. the chart path of `JSONCompactColumns`)
-    /// and the download would fail to strip the clause. The reported name is unquoted, while the
+    /// the page would then request extremes for a query with a format of its own, and the download
+    /// would fail to strip the clause. The reported name is unquoted, while the
     /// stripped span covers the quotes.
     expectFormat("SELECT 1 FORMAT `JSON`", "JSON");
     expectFormat("SELECT * FROM system.numbers LIMIT 1 FORMAT `JSONCompactColumns`", "JSONCompactColumns");
@@ -472,8 +471,8 @@ TEST(PlayDetectExplicitFormat, NoLexerFallbackRunsTheSameWalk)
 {
     /// The reported bug: a browser without WebAssembly used to fall back to a raw regex, which
     /// reintroduced exactly the context bugs the token walk fixes - an aliased identifier or a
-    /// comment mention looked like a real trailing clause, so the page suppressed its own
-    /// `EventStream` framing and the download stripped bytes out of ordinary SQL. The fallback now
+    /// comment mention looked like a real trailing clause, so the page did not request
+    /// extremes and the download stripped bytes out of ordinary SQL. The fallback now
     /// runs the SAME walk over `fallbackTokenize`'s tokens (`expectFormat` / `expectStrip` above
     /// exercise every corpus case through it); these are the reported false positives, pinned
     /// explicitly.
@@ -492,7 +491,7 @@ TEST(PlayDetectExplicitFormat, NoLexerFallbackRunsTheSameWalk)
 TEST(PlayDetectExplicitFormat, StringLiteralIsNotAFormatClause)
 {
     /// The reported bug: a `FORMAT` mention inside a string literal must not be treated as a real
-    /// clause, otherwise the page opts out of its own framing.
+    /// clause, otherwise the page does not request extremes.
     expectFormat("SELECT 'FORMAT JSONCompactColumns'", std::nullopt);
     expectFormat("SELECT 'FORMAT JSON' AS x", std::nullopt);
 }
