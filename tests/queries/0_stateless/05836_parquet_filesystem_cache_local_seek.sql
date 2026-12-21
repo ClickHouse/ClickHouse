@@ -42,7 +42,8 @@ SET filesystem_cache_name = 'cache_for_readbigat', enable_filesystem_cache = 1, 
     remote_read_min_bytes_for_seek = 4194304, input_format_parquet_filesystem_cache_min_bytes_for_seek = 1048576,
     input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read = 1048576, input_format_parquet_footer_read_size = 0,
     remote_filesystem_read_prefetch = 0, use_page_cache_for_object_storage = 0, use_columns_cache = 0, use_parquet_metadata_cache = 0,
-    enable_parallel_replicas = 0, optimize_count_from_files = 1, optimize_trivial_count_query = 1, use_cache_for_count_from_files = 0;
+    enable_parallel_replicas = 0, optimize_count_from_files = 1, optimize_trivial_count_query = 1, use_cache_for_count_from_files = 0,
+    filesystem_cache_boundary_alignment = 1048576;
 
 SELECT count() FROM s3(s3_conn, filename = currentDatabase() || '_05836_f1.parquet', format = Parquet, structure = 'a UInt64, b String, c UInt64')
 SETTINGS log_comment = 'cached_read_1_count_cold';
