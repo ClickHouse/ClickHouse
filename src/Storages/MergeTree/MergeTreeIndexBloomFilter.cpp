@@ -886,7 +886,8 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
     {
         /// A bloom filter only answers "may be present", so a negated set atom holds for any granule
         /// that has one other value and can never skip one.
-        if (function_name == "notIn" || function_name == "globalNotIn")
+        if (function_name == "notIn" || function_name == "globalNotIn" || function_name == "notNullIn"
+            || function_name == "globalNotNullIn")
             return false;
 
         if (auto future_set = rhs_argument.tryGetPreparedSet(); future_set)
@@ -1016,8 +1017,12 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
 
         /// A NULL of a set built for `toNullable(key)` does not cast to the key type and matches no stored value.
         const auto * nullable_column = typeid_cast<const ColumnNullable *>(column.get());
-        if (nullable_column && !index_type->isNullable() && std::ranges::any_of(nullable_column->getNullMapData(), [](UInt8 is_null) { return is_null != 0; }))
-            return false;
+        if (nullable_column && !index_type->isNullable())
+        {
+            auto null_map = nullable_column->tryGetNullMapData();
+            if (null_map && std::ranges::any_of(*null_map, [](UInt8 is_null) { return is_null != 0; }))
+                return false;
+        }
 
         const auto & converted_column = castColumn(ColumnWithTypeAndName{column, type, ""}, index_type);
 
@@ -1210,8 +1215,9 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
 
     /// A NULL of a set, e.g. inside a tuple element, does not cast to a non-`Nullable` element type and matches no element.
     const auto * nullable_column = typeid_cast<const ColumnNullable *>(column.get());
-    if (nullable_column && !canContainNull(*array_nested_type)
-        && std::ranges::any_of(nullable_column->getNullMapData(), [](UInt8 is_null) { return is_null != 0; }))
+    auto null_map = nullable_column ? nullable_column->tryGetNullMapData() : std::nullopt;
+    if (null_map && !canContainNull(*array_nested_type)
+        && std::ranges::any_of(*null_map, [](UInt8 is_null) { return is_null != 0; }))
         return false;
 
     const auto & converted_column = castColumn(ColumnWithTypeAndName{column, type, ""}, array_nested_type);

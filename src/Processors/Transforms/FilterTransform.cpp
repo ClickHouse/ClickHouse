@@ -468,6 +468,11 @@ FilterTransform::FilterTransform(
 
         if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->getName() == "ignore")
             always_false = true;
+
+        count_rows_before_filtering = std::ranges::any_of(
+            expression->getActionsDAG().getNodes(),
+            [](const ActionsDAG::Node & dag_node)
+            { return dag_node.type == ActionsDAG::ActionType::FUNCTION && dag_node.function_base->getName() == "__applyFilter"; });
     }
 
     filter_column_position = transformed_header.getPositionByName(filter_column_name);
@@ -667,7 +672,9 @@ void FilterTransform::doTransform(Chunk & chunk)
         }
 
         columns = block.getColumns();
-        types = block.getDataTypes();
+        /// Without the types the loop below picks no column to filter first, so the survivors are counted in the mask.
+        if (!count_rows_before_filtering)
+            types = block.getDataTypes();
     }
 
     size_t num_columns = columns.size();
@@ -724,7 +731,7 @@ void FilterTransform::doTransform(Chunk & chunk)
       */
     size_t first_non_constant_column = num_columns;
     size_t min_size_in_memory = std::numeric_limits<size_t>::max();
-    for (size_t i = 0; i < num_columns; ++i)
+    for (size_t i = 0; i < types.size(); ++i)
     {
         DataTypePtr type_not_null = removeNullableOrLowCardinalityNullable(types[i]);
         if (i != filter_column_position && !isColumnConst(*columns[i]) && type_not_null->isValueRepresentedByNumber())

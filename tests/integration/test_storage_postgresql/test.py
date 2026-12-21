@@ -1008,6 +1008,22 @@ def test_limit_pushdown(started_cluster):
     assert result == "5"
     assert len(queries) == 1 and "LIMIT" not in queries[0]
 
+    # `SHUFFLE` samples from all rows, so its LIMIT must stay local. This table is read in insertion order, so a
+    # sample of its first 10 rows would have `max(id) = 10`.
+    result, queries = run(
+        "SELECT count(), max(id) > 10 FROM (SELECT id FROM pg_limit_pushdown SHUFFLE LIMIT 10)",
+        allow_experimental_shuffle_query=1,
+    )
+    assert result == "10\t1"
+    assert len(queries) == 1 and "LIMIT" not in queries[0]
+
+    result, queries = run(
+        "SELECT count() FROM (SELECT id FROM pg_limit_pushdown SHUFFLE LIMIT 5 OFFSET 3)",
+        allow_experimental_shuffle_query=1,
+    )
+    assert result == "5"
+    assert len(queries) == 1 and "LIMIT" not in queries[0]
+
     # `arrayJoin` multiplies the rows after they have been read, so the LIMIT must stay local. The
     # same holds when it is hidden inside a SQL UDF that is inlined into the query later.
     node1.query("DROP FUNCTION IF EXISTS pg_limit_pushdown_array_join")
@@ -1821,6 +1837,13 @@ def test_postgres_query_passing(started_cluster):
     )
     assert node1.query(f"SELECT big FROM {q_wide}").rstrip() == big_value
     assert node1.query(f"SELECT arr2 FROM {q_wide}").rstrip() == "[[1,2],[3,4]]"
+
+    # A query that ends with a comment: the structure, the array dimensions and the data are all read through it.
+    q_comment = (
+        f"postgresql('{host}', 'postgres', query('SELECT arr2 FROM {wide_name} -- the arrays'), "
+        f"'postgres', '{pg_pass}')"
+    )
+    assert node1.query(f"SELECT arr2 FROM {q_comment}").rstrip() == "[[1,2],[3,4]]"
 
     # When the first sampled row of an array column is NULL or an empty array, the number of dimensions
     # cannot be inferred. The query path must fail early during schema inference with a clear error (as the

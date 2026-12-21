@@ -23,6 +23,7 @@ namespace DB
     M(ASYNC_METRICS, "AsyncMetrics") \
     M(ASYNC_TABLE_LOADER, "AsyncTblLoader") \
     M(ASYNC_TEXT_LOG, "AsyncTextLog") \
+    M(AUTOCOMPLETE, "Autocomplete") \
     M(AZURE_BACKUP_READER, "BackupRDAzure") \
     M(AZURE_BACKUP_WRITER, "BackupWRAzure") \
     M(AZURE_COPY_POOL, "AzureObjCopy") \
@@ -74,6 +75,7 @@ namespace DB
     M(EXTERNAL_LOADER, "ExternalLoader") \
     M(FILE_LOG_WATCH, "FileLogWatch") \
     M(FILESYSTEM_CACHE_DROP, "FSCacheDropKeys") \
+    M(FORMAT_ENCODER, "FormatEncoder") \
     M(GRPC_SERVER_CALL, "gRPCServerCall") \
     M(GRPC_SERVER_QUEUE, "gRPCServerQueue") \
     M(HASHED_DICT_DTOR, "HashedDictDtor") \
@@ -92,8 +94,10 @@ namespace DB
     M(KEEPER_RESPONSE, "KeeperResponse") \
     M(KEEPER_SNAPSHOT, "KeeperSnapshot") \
     M(KEEPER_SNAPSHOT_S3, "KeeperSnapS3") \
+    M(KEEPER_SNAPSHOT_LOAD, "KeeperSnapLoad") \
     M(KEEPER_COMMIT, "KeeperCommit") \
     M(KEEPER_APPEND, "KeeperAppend") \
+    M(KEEPER_ZERO_FILL, "KeeperZeroFill") \
     M(KEEPER_READ, "KeeperRead") \
     M(KEEPER_TTL_GARBAGE_COLLECTOR, "KeeperTTLGC") \
     M(KEEPER_CONTAINER_GARBAGE_COLLECTOR, "KeeperCntrGC") \
@@ -131,7 +135,6 @@ namespace DB
     M(PARALLEL_READ, "ParallelRead") \
     M(PARALLEL_WITH_QUERY, "ParallelWithQry") \
     M(PARQUET_DECODER, "ParquetDecoder") \
-    M(PARQUET_ENCODER, "ParquetEncoder") \
     M(PARQUET_PREFETCH, "ParquetPrefetch") \
     M(PLAIN_REWRITABLE_META_LOAD, "PlainRWMetaLoad") \
     M(POLYGON_DICT_LOAD, "PolygonDict") \
@@ -168,6 +171,7 @@ namespace DB
     M(SIGNAL_LISTENER, "SignalListnr") \
     M(SNAPSHOT_ASYNC, "SnapshotAsync") \
     M(SSH_HANDLER, "SSHHandler") \
+    M(STATELESS_WORKER_QUERY_EXPIRY, "SWQueryExpiry") \
     M(SUGGEST, "Suggest") \
     M(SYSTEM_LOG_FLUSH, "SystemLogFlush") \
     M(SYSTEM_REPLICAS, "SysReplicas") \
@@ -183,7 +187,6 @@ namespace DB
     M(UNIQ_EXACT_MERGER, "UniqExactMerger") \
     M(USER_DEFINED_WATCH, "UserDefWatch") \
     M(VORTEX_DECODER, "VortexDecoder") \
-    M(VORTEX_ENCODER, "VortexEncoder") \
     M(VORTEX_READER, "VortexReader") \
     M(WORKLOAD_ENTRY_WATCH, "WrkldEntWatch") \
     M(WORKLOAD_RESOURCE_MANAGER, "WorkloadResMgr") \

@@ -197,7 +197,9 @@ std::optional<DataTypes> RegexpSchemaReader::readRowAndGetDataTypes()
     if (buf.eof())
         return {};
 
-    field_extractor.parseRow(buf);
+    /// A skipped row determines no types: the extractor still holds the previous row's fields, which may point to reused memory.
+    if (!field_extractor.parseRow(buf))
+        return DataTypes(field_extractor.getMatchedFieldsSize());
 
     DataTypes data_types;
     data_types.reserve(field_extractor.getMatchedFieldsSize());
@@ -213,6 +215,11 @@ std::optional<DataTypes> RegexpSchemaReader::readRowAndGetDataTypes()
 void RegexpSchemaReader::transformTypesIfNeeded(DataTypePtr & type, DataTypePtr & new_type)
 {
     transformInferredTypesByEscapingRuleIfNeeded(type, new_type, format_settings, format_settings.regexp.escaping_rule, &json_inference_info);
+}
+
+void RegexpSchemaReader::transformFinalTypeIfNeeded(DataTypePtr & type)
+{
+    transformFinalInferredTypeByEscapingRuleIfNeeded(type, format_settings, format_settings.regexp.escaping_rule, &json_inference_info);
 }
 
 
