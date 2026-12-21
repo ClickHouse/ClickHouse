@@ -307,7 +307,7 @@ workflow = Workflow.Config(
         # TEMPORARY (revert before merge), see `CFI_TEMP_INTEGRATION_RELEASE_JOBS`.
         *[
             job.set_run_after(CORE_BLOCKING_JOB_NAMES)
-            for job in JobConfigs.functional_tests_master_release_jobs
+            for job in JobConfigs.functional_tests_full_mq_jobs
         ],
         *[
             job.set_run_after(CORE_BLOCKING_JOB_NAMES)
