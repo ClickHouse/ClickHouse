@@ -1147,8 +1147,9 @@ def test_skip_broken_messages_budget_is_per_block(pulsar_cluster):
     for name in budget_tables:
         instance.query(f"DROP TABLE IF EXISTS test.{name} SYNC")
 
-    # One block must contain all three messages, so let it wait for them long enough.
-    block_settings = ", pulsar_flush_interval_ms = 30000, pulsar_poll_timeout_ms = 5000"
+    # One block must contain all three messages, so let it wait for them long enough. A broken
+    # message gives no row, so a block of one row ends at the valid message, the third.
+    block_settings = ", pulsar_max_block_size = 1, pulsar_flush_interval_ms = 30000, pulsar_poll_timeout_ms = 5000"
     instance.query(
         pulsar_table(
             "test.pulsar_budget_strict",
