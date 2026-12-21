@@ -5,15 +5,22 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # https://github.com/ClickHouse/ClickHouse/issues/143811
-# `initializeAggregation` leaked the states created so far when the arena failed to allocate the next one.
+# `initializeAggregation`, `arrayReduce` and `arrayReduceInRanges` leaked the states created so far when the arena failed
+# to allocate the next one.
 # `covarPopMatrix` allocates its state outside the arena. The memory limits are swept, so some of the queries fail in
 # the arena and others in `create`. A leak reports only at process exit, so the queries run in a short-lived
 # `clickhouse-local` and the leak reports in its own sanitizer log are counted. The count is 0 on a build without a
 # leak sanitizer, so one reference matches every build.
 queries=""
-for limit in $(seq 1000000 50000 6000000); do
-    queries+="SELECT initializeAggregation('covarPopMatrixState', number, number + 1) FROM numbers(10000)
-        SETTINGS max_memory_usage = $limit, max_untracked_memory = 1, max_threads = 1, max_block_size = 10000 FORMAT Null;"
+for function in \
+    "initializeAggregation('covarPopMatrixState', number, number + 1)" \
+    "arrayReduce('covarPopMatrixState', [number], [number + 1])" \
+    "arrayReduceInRanges('covarPopMatrixState', [(1, 1)], [number], [number + 1])"
+do
+    for limit in $(seq 1000000 50000 6000000); do
+        queries+="SELECT $function FROM numbers(10000)
+            SETTINGS max_memory_usage = $limit, max_untracked_memory = 1, max_threads = 1, max_block_size = 10000 FORMAT Null;"
+    done
 done
 
 log="${CLICKHOUSE_TMP}/06300_${CLICKHOUSE_TEST_UNIQUE_NAME}"
