@@ -31,6 +31,15 @@ WHERE __table1.id = 7
 WHERE (__table1.id = 7) OR (__table1.y = 3)
 WHERE (__table1.id = 7) AND (__table1.y = 3)
 WHERE 0
+-- a Bool constant makes the result Bool, so the function stays unless the type is the same without it
+WHERE (__table1.x = 1) AND true
+WHERE __table1.p AND (__table1.s = \'a\')
+WHERE false OR (__table1.id = 7)
+true	Bool	true	Bool	true	Bool
+c	Bool
+d	Bool
+e	Bool
+f	UInt8
 -- the optimization is switched off
 WHERE __table1.p AND (NOT __table1.p)
 WHERE (__table1.s LIKE \'%1%\') AND (__table1.s LIKE \'%1%\')

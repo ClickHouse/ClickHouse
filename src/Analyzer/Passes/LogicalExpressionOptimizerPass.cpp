@@ -2505,22 +2505,24 @@ private:
             return;
         }
 
+        /// The type depends on the operands: a `Bool` operand makes the result `Bool`, which `equals` takes for `UInt8`.
+        const auto is_result_type = [&](const DataTypePtr & type) { return type->equals(*result_type) && type->getName() == result_type->getName(); };
+
         if (operands.size() == 1)
         {
             /// The function converts its operands to 0 or 1, so the only operand replaces it if it is 0 or 1 already.
             const auto * operand_function = operands[0]->as<FunctionNode>();
             const auto operand_function_base = operand_function ? operand_function->getFunction() : nullptr;
-            if (operand_function_base && operand_function_base->isBooleanValued() && operands[0]->getResultType()->equals(*result_type))
+            if (operand_function_base && operand_function_base->isBooleanValued() && is_result_type(operands[0]->getResultType()))
                 node = std::move(operands[0]);
             return;
         }
 
-        /// The type depends on the operands: a `Bool` constant makes the result `Bool`, for example.
         auto new_function_node = std::make_shared<FunctionNode>(function_node.getFunctionName());
         new_function_node->markAsOperator();
         new_function_node->getArguments().getNodes() = std::move(operands);
         resolveOrdinaryFunctionNodeByName(*new_function_node, function_node.getFunctionName(), getContext());
-        if (new_function_node->getResultType()->equals(*result_type))
+        if (is_result_type(new_function_node->getResultType()))
             node = std::move(new_function_node);
     }
 

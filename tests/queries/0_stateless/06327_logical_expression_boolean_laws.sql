@@ -17,7 +17,7 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE x < y AND x >= y) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE f < y AND f >= y) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE x AND x = 0) WHERE explain LIKE 'WHERE%';
-SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE (p AND NOT p) OR id = 7) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE (x = y AND x != y) OR id = 7) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE (p AND NOT p) AND y >= 0) WHERE explain LIKE 'WHERE%';
 
 SELECT '-- complement in OR';
@@ -25,7 +25,7 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE x = y OR s = 'a' OR x != y) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE n IS NULL OR n IS NOT NULL) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE n IS NULL OR n IS NOT NULL SETTINGS optimize_functions_to_subcolumns = 0) WHERE explain LIKE 'WHERE%';
-SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE (p OR NOT p) AND id = 7) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE (x = y OR x != y) AND id = 7) WHERE explain LIKE 'WHERE%';
 
 SELECT '-- not a complement: a comparison of a NaN, a NULL, a non-deterministic function';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE f < y OR f >= y) WHERE explain LIKE 'WHERE%';
@@ -46,6 +46,13 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE (x > 5 AND x < 3) OR id = 7 OR y = 3) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE ((x > 5 AND x < 3) OR id = 7) AND y = 3) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE (x > 5 AND x < 3) AND (y = 3 OR s = 'a')) WHERE explain LIKE 'WHERE%';
+
+SELECT '-- a Bool constant makes the result Bool, so the function stays unless the type is the same without it';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE x = 1 AND true) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE p AND s = 'a' AND true) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE (p AND NOT p) OR id = 7) WHERE explain LIKE 'WHERE%';
+SELECT (x = 1) AND true AS c, toTypeName(c), (x = 1) AND (y = 1) AND true AS d, toTypeName(d), (x = 1) OR false AS e, toTypeName(e) FROM t_boolean_laws WHERE id = 1;
+DESCRIBE (SELECT (x = 1) AND true AS c, (x = 1) AND (y = 1) AND true AS d, (x = 1) OR false AS e, (x = 1) AND 1 AS f FROM t_boolean_laws) SETTINGS describe_compact_output = 1;
 
 SELECT '-- the optimization is switched off';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE p AND NOT p SETTINGS optimize_redundant_logical_operands = 0) WHERE explain LIKE 'WHERE%';
