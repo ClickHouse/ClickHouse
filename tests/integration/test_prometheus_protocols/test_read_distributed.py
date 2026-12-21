@@ -105,6 +105,7 @@ def test_sharding_key_splits_the_metric_across_both_shards():
     "promql, expected_series",
     [
         ("m", 4),
+        ("m[40s]", 4),
         ("solo", 1),
         ("rate(m[40s])", 4),
         ("sum by (job) (m)", 2),

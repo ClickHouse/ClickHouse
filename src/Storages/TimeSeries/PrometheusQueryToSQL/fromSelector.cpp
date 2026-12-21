@@ -139,6 +139,19 @@ namespace
             makeASTFunction("view", typed_builder.getSelectQuery()),
             std::move(cluster_settings));
 
+        /// Only the shard read needs the wider bounds. Restore the exact window after the cast to the `Distributed` type
+        /// because a raw range selector returns every sample it receives.
+        cluster_builder.where = makeASTFunction(
+            "and",
+            makeASTFunction(
+                "greaterOrEquals",
+                make_intrusive<ASTIdentifier>(ColumnNames::Timestamp),
+                timeSeriesTimestampToAST(min_time, context.result_timestamp_type)),
+            makeASTFunction(
+                "lessOrEquals",
+                make_intrusive<ASTIdentifier>(ColumnNames::Timestamp),
+                timeSeriesTimestampToAST(max_time, context.result_timestamp_type)));
+
         /// Group numbers are node-local, so view() keeps this part on the initiator instead of the shards.
         SelectQueryBuilder builder;
 

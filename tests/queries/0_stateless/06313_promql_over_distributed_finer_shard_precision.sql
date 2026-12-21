@@ -7,9 +7,11 @@
 
 SET allow_experimental_time_series_table = 1;
 
-DROP TABLE IF EXISTS ts_fine, ts_dist_fine, ts_ref_fine, ts_dist_u;
+DROP TABLE IF EXISTS ts_fine, ts_dist_fine, ts_ref_fine, ts_dist_same, ts_dist_u;
 CREATE TABLE ts_fine (samples Array(Tuple(DateTime64(6), Float64))) ENGINE = TimeSeries;
 INSERT INTO ts_fine (metric_name, tags, samples) VALUES
+    ('edge', {}, [(fromUnixTimestamp64Micro(100000999), 1), (fromUnixTimestamp64Micro(100001000), 2),
+                  (fromUnixTimestamp64Micro(140000999), 3), (fromUnixTimestamp64Micro(140001000), 4)]),
     ('m', {}, [(fromUnixTimestamp64Micro(140000123), 7), (fromUnixTimestamp64Micro(140001500), 9)]),
     ('n', {}, [(fromUnixTimestamp64Micro(-439999500), 11)]),
     ('u', {}, [(fromUnixTimestamp64Micro(140000123), 13)]);
@@ -24,6 +26,12 @@ SELECT value FROM prometheusQuery(ts_dist_fine, 'm', 140);
 SELECT value FROM prometheusQuery(ts_dist_fine, 'm', 141);
 SELECT count() FROM prometheusQueryRange(ts_dist_fine, 'm', 130, 140, 10);
 
+-- A raw range selector keeps exactly (100, 140] after conversion to milliseconds.
+-- Check both a microsecond shard and the same data already stored in milliseconds.
+CREATE TABLE ts_dist_same AS ts_ref_fine ENGINE = Distributed(test_shard_localhost, currentDatabase(), ts_ref_fine);
+SELECT arrayMap(s -> s.2, samples) FROM prometheusQuery(ts_dist_fine, 'edge[40s]', 140);
+SELECT arrayMap(s -> s.2, samples) FROM prometheusQuery(ts_dist_same, 'edge[40s]', 140);
+
 -- The lower edge of the window is negative here, and the conversion of a negative timestamp truncates towards zero.
 SELECT 'distributed', count() FROM prometheusQuery(ts_dist_fine, 'n', -140);
 SELECT 'reference', count() FROM prometheusQuery(ts_ref_fine, 'n', -140);
@@ -34,8 +42,10 @@ CREATE TABLE ts_dist_u (metric_name String, tags Map(String, String), samples Ar
     ENGINE = Distributed(test_shard_localhost, currentDatabase(), ts_fine);
 SELECT 'distributed', count() FROM prometheusQuery(ts_dist_u, 'u', 140);
 SELECT value FROM prometheusQuery(ts_dist_u, 'u', 140);
+-- The lower bound is 140.001 at the result precision. The only sample converts to 140.
+SELECT count() FROM prometheusQuery(ts_dist_u, 'u[1s]', 141);
 -- A range entirely below or above what the unsigned type can hold clips to a range that yields no rows, not a wrapped one.
 SELECT 'distributed', count() FROM prometheusQuery(ts_dist_u, 'u', -140);
 SELECT 'distributed', count() FROM prometheusQuery(ts_dist_u, 'u', 6400000000);
 
-DROP TABLE ts_fine, ts_dist_fine, ts_ref_fine, ts_dist_u;
+DROP TABLE ts_fine, ts_dist_fine, ts_ref_fine, ts_dist_same, ts_dist_u;
