@@ -265,6 +265,17 @@ void collectIdentifierNames(const ASTPtr & ast, NameSet & names)
         collectIdentifierNames(child, names);
 }
 
+/// The names that a fresh name must not collide with: the names in `ast` and the first parts of the names of the block
+/// columns, which an identifier with this name could read instead.
+NameSet collectUsedNames(const ASTPtr & ast, const Block & block)
+{
+    NameSet names;
+    collectIdentifierNames(ast, names);
+    for (const auto & column : block)
+        names.insert(column.name.substr(0, column.name.find('.')));
+    return names;
+}
+
 /// Rename the references to the parameter or the alias `old_name` of a lambda in its body.
 /// `sibling_parameters` are the other names bound by this lambda, `nested_parameters` are the names bound by the lambdas
 /// nested in it down to `ast` (their parameters and the aliases in their bodies).
@@ -373,6 +384,7 @@ void replaceIdentifierWithSubcolumnExtraction(
     const String & subcolumn_name,
     const NameSet & lambda_parameters,
     const NameSet & callable_names,
+    const Block & block,
     SubcolumnExtractions & extractions)
 {
     checkStackSize();
@@ -409,8 +421,7 @@ void replaceIdentifierWithSubcolumnExtraction(
         /// Give another name to the parameter or the alias `old_name` of this lambda.
         auto rename_binding = [&](const String & old_name)
         {
-            NameSet used_names;
-            collectIdentifierNames(ast, used_names);
+            NameSet used_names = collectUsedNames(ast, block);
             String new_name = "__lambda_parameter_" + old_name;
             while (used_names.contains(new_name))
                 new_name += "_";
@@ -449,12 +460,12 @@ void replaceIdentifierWithSubcolumnExtraction(
         if (lambda_aliases.contains("getSubcolumn"))
             rename_binding("getSubcolumn");
 
-        replaceIdentifierWithSubcolumnExtraction(body, name, column_name, subcolumn_name, parameters, body_callable_names, extractions);
+        replaceIdentifierWithSubcolumnExtraction(body, name, column_name, subcolumn_name, parameters, body_callable_names, block, extractions);
         return;
     }
 
     for (auto & child : ast->children)
-        replaceIdentifierWithSubcolumnExtraction(child, name, column_name, subcolumn_name, lambda_parameters, callable_names, extractions);
+        replaceIdentifierWithSubcolumnExtraction(child, name, column_name, subcolumn_name, lambda_parameters, callable_names, block, extractions);
 }
 
 /// Add all required expressions for missing columns calculation
@@ -518,7 +529,7 @@ void addDefaultRequiredExpressionsRecursively(
             NameSet callable_names;
             collectLambdaBodyLambdaAliases(column_default_expr, callable_names);
             replaceIdentifierWithSubcolumnExtraction(
-                column_default_expr, name, column_name, subcolumn->getSubcolumnName(), {}, callable_names, extractions);
+                column_default_expr, name, column_name, subcolumn->getSubcolumnName(), {}, callable_names, block, extractions);
             required_columns_names.erase(name);
             required_columns_names.insert(column_name);
         }
@@ -607,8 +618,7 @@ DefaultRequiredExpressions defaultRequiredExpressions(
     collectLambdaBodyLambdaAliases(default_expr_list, callable_aliases);
     if (!extractions.empty() && callable_aliases.contains("getSubcolumn"))
     {
-        NameSet used_names;
-        collectIdentifierNames(default_expr_list, used_names);
+        NameSet used_names = collectUsedNames(default_expr_list, block);
         String new_name = "__alias_getSubcolumn";
         while (used_names.contains(new_name))
             new_name += "_";
@@ -632,10 +642,7 @@ DefaultRequiredExpressions defaultRequiredExpressions(
 
         if (res.table_alias.empty())
         {
-            NameSet used_names;
-            collectIdentifierNames(default_expr_list, used_names);
-            for (const auto & column : block)
-                used_names.insert(column.name.substr(0, column.name.find('.')));
+            NameSet used_names = collectUsedNames(default_expr_list, block);
             res.table_alias = "__columns";
             while (used_names.contains(res.table_alias))
                 res.table_alias += "_";

@@ -153,3 +153,39 @@ ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_shadow_column_function_name (id, p, `getSubcolumn`) VALUES (1, [7], 10);
 SELECT id, d1, d2 FROM t_shadow_column_function_name ORDER BY id;
 DROP TABLE t_shadow_column_function_name;
+
+SELECT '-- a lambda with the alias getSubcolumn and a column with the name it is renamed to';
+DROP TABLE IF EXISTS t_shadow_column_renamed_alias;
+CREATE TABLE t_shadow_column_renamed_alias
+(
+    id UInt64,
+    p Array(UInt64),
+    `__alias_getSubcolumn` UInt64,
+    d UInt64 DEFAULT arrayMap(((x, y) -> 42) AS getSubcolumn, [1], [2])[1] + arrayMap(getSubcolumn, [1], [2])[1] + `p.size0`
+)
+ENGINE = MergeTree ORDER BY id;
+SET prefer_column_name_to_alias = 0;
+INSERT INTO t_shadow_column_renamed_alias (id, p, `__alias_getSubcolumn`) VALUES (1, [7], 10);
+SET prefer_column_name_to_alias = 1;
+INSERT INTO t_shadow_column_renamed_alias (id, p, `__alias_getSubcolumn`) VALUES (2, [7], 10);
+SET prefer_column_name_to_alias = 0;
+SELECT id, d FROM t_shadow_column_renamed_alias ORDER BY id;
+DROP TABLE t_shadow_column_renamed_alias;
+
+SELECT '-- a lambda with the alias getSubcolumn in the body of another lambda and a column with the name it is renamed to';
+DROP TABLE IF EXISTS t_shadow_column_renamed_lambda_alias;
+CREATE TABLE t_shadow_column_renamed_lambda_alias
+(
+    id UInt64,
+    p Array(UInt64),
+    `__lambda_parameter_getSubcolumn` UInt64,
+    d UInt64 DEFAULT arrayMap(z -> (arrayMap(((u, v) -> 42) AS getSubcolumn, [1], [2])[1] + arrayMap(getSubcolumn, [1], [2])[1] + `p.size0`), [1])[1]
+)
+ENGINE = MergeTree ORDER BY id;
+SET prefer_column_name_to_alias = 0;
+INSERT INTO t_shadow_column_renamed_lambda_alias (id, p, `__lambda_parameter_getSubcolumn`) VALUES (1, [7], 10);
+SET prefer_column_name_to_alias = 1;
+INSERT INTO t_shadow_column_renamed_lambda_alias (id, p, `__lambda_parameter_getSubcolumn`) VALUES (2, [7], 10);
+SET prefer_column_name_to_alias = 0;
+SELECT id, d FROM t_shadow_column_renamed_lambda_alias ORDER BY id;
+DROP TABLE t_shadow_column_renamed_lambda_alias;
