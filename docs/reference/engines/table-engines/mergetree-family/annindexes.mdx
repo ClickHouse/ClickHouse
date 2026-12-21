@@ -876,7 +876,7 @@ In ClickHouse, an IVF table is a table with the `ClusteredVectorMergeTree` engin
 
 - **The clusters are ranges of the primary key.** A search is restricted to the nearest clusters by ordinary primary key pruning, so it reads a small, contiguous fraction of the table.
 - **No index to build or hold in memory.** Only the centroids are kept in memory; the vectors stay on disk (or object storage) and parts merge as usual.
-- **Combines with the rest of ClickHouse.** Filters in the `WHERE` clause, the [Quantized codec](#vector-search-with-quantized-codecs) for scanning compact codes, parallel and distributed execution all apply to the probed clusters.
+- **Combines with the rest of ClickHouse.** Filters in the `WHERE` clause, the [Quantized codec](#vector-search-with-quantized-codecs) for scanning compact codes and parallel execution all apply to the probed clusters.
 
 ClickHouse trains the centroids from a sample table, keeps them in an internal table owned by the IVF table and in memory, and rewrites vector search queries to probe the nearest clusters.
 
@@ -1033,6 +1033,7 @@ which new rows are assigned, and the coarse level.
 - An IVF table can be renamed or exchanged with `EXCHANGE TABLES` within its database, for example to replace it by a re-indexed copy. It cannot be moved to another database, and its database cannot be renamed.
 - If the server stops during `CREATE TABLE`, the table is not created. After an abnormal termination, the internal objects of the table may remain.
 - Cluster ids supplied by `INSERT` are not checked against the centroids.
+- Searches through a `Distributed` table or the `remote` table function are not restricted to the nearest clusters yet: the query on each shard reads all clusters of the shard. A search of the IVF table on each shard is restricted.
 - Not supported yet: `BACKUP` and `RESTORE` of IVF tables (the backup of a table would not contain its centroids), `UNDROP TABLE`, `DETACH TABLE` and `ATTACH TABLE` (`DETACH DATABASE` and `ATTACH DATABASE` work), and `ClusteredVectorMergeTree` as the engine of the inner table of a materialized view (a materialized view with `TO` an IVF table works).
 
 ### References {#references}

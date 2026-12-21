@@ -6969,12 +6969,23 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     if (old_metadata.hasIvfOrganization())
     {
         const String vector_column = parseIvfOrganization(old_metadata.ivf_organization).vector_column;
+        /// A name which is the vector column or its Nested group (renaming the group renames its columns).
+        auto names_vector_column = [&](const String & name)
+        { return name == vector_column || (!name.empty() && vector_column.starts_with(name + ".")); };
         for (const AlterCommand & command : commands)
+        {
             if (command.type == AlterCommand::MODIFY_COLUMN && command.column_name == vector_column && command.data_type
                 && !command.data_type->equals(*old_metadata.getColumns().get(vector_column).type))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                     "Changing the type of the vector column {} is not supported for ClusteredVectorMergeTree tables",
                     backQuoteIfNeed(vector_column));
+            /// Renaming another column to the vector column would give the rows other vectors under the cluster ids of the old ones.
+            if (command.type == AlterCommand::RENAME_COLUMN
+                && (names_vector_column(command.column_name) || names_vector_column(command.rename_to)))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "RENAME COLUMN of or to the vector column {} is not supported for ClusteredVectorMergeTree tables",
+                    backQuoteIfNeed(vector_column));
+        }
     }
 
     /// `ALTER CLEAR COLUMN` is a `DROP_COLUMN` with `clear` set, and it keeps the column in the metadata,

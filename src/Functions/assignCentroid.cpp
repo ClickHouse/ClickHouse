@@ -896,6 +896,47 @@ ColumnPtr toFloat32Array(const ColumnWithTypeAndName & arg)
     return castColumn(full, target);
 }
 
+/// The vectors of a column `Array(<integer or float>)` scaled to unit length in `Float64` and converted to `Array(Float32)`. The cosine
+/// distance does not depend on the norm of a vector, but in `Float32` a vector of a norm far from that of the centroids loses its
+/// direction (e.g. it rounds to zero), or the differences between the centroids in the reconstruction of the cosine distance from the
+/// squared L2 distance. A zero vector stays zero.
+ColumnPtr toNormalizedFloat32Array(const ColumnWithTypeAndName & arg)
+{
+    static const DataTypePtr float64_array = make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
+    const ColumnPtr full = castColumn({arg.column->convertToFullColumnIfConst(), arg.type, arg.name}, float64_array);
+    const auto & array = assert_cast<const ColumnArray &>(*full);
+    const auto & values = assert_cast<const ColumnFloat64 &>(array.getData()).getData();
+    const auto & offsets = array.getOffsets();
+
+    auto result_values = ColumnFloat32::create(values.size());
+    auto & normalized = result_values->getData();
+    size_t start = 0;
+    for (const auto end : offsets)
+    {
+        /// The norm is computed with a scale, so that the squares neither overflow nor underflow.
+        Float64 max_abs = 0;
+        for (size_t i = start; i < end; ++i)
+            max_abs = std::max(max_abs, std::abs(values[i]));
+        if (max_abs > 0 && std::isfinite(max_abs))
+        {
+            Float64 scaled_sq_norm = 0;
+            for (size_t i = start; i < end; ++i)
+                scaled_sq_norm += (values[i] / max_abs) * (values[i] / max_abs);
+            const Float64 scaled_norm = std::sqrt(scaled_sq_norm);
+            for (size_t i = start; i < end; ++i)
+                normalized[i] = static_cast<Float32>(values[i] / max_abs / scaled_norm);
+        }
+        else
+        {
+            /// A zero vector, or one with non-finite values, which the check of the input refuses.
+            for (size_t i = start; i < end; ++i)
+                normalized[i] = static_cast<Float32>(values[i]);
+        }
+        start = end;
+    }
+    return ColumnArray::create(std::move(result_values), array.getOffsetsPtr());
+}
+
 bool isVectorType(const DataTypePtr & type)
 {
     const auto * array = typeid_cast<const DataTypeArray *>(type.get());
@@ -1024,7 +1065,7 @@ public:
             if (!std::isfinite(epsilon) || epsilon < 0)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Fourth argument of {} (epsilon) must be a non-negative number", name);
 
-            ColumnPtr vec_full = toFloat32Array(arguments[0]);
+            ColumnPtr vec_full = table->cosine ? toNormalizedFloat32Array(arguments[0]) : toFloat32Array(arguments[0]);
             const auto & vec = assert_cast<const ColumnArray &>(*vec_full);
             const auto & vec_data = assert_cast<const ColumnFloat32 &>(vec.getData()).getData();
             const auto & offsets = vec.getOffsets();
@@ -1079,19 +1120,6 @@ private:
         Float64 vec_sq_norm = 0;
         for (size_t i = 0; i < dim; ++i)
             vec_sq_norm += static_cast<Float64>(vec[i]) * static_cast<Float64>(vec[i]);
-
-        /// The cosine distance does not depend on the norm of the reference vector, but its reconstruction from the squared L2
-        /// distance in `Float32` loses the differences between the centroids when that norm is far from theirs: scale it to 1.
-        VectorWithMemoryTracking<Float32> normalized;
-        if (table.cosine && vec_sq_norm > 0)
-        {
-            const Float64 scale = 1 / std::sqrt(vec_sq_norm);
-            normalized.resize(dim);
-            for (size_t i = 0; i < dim; ++i)
-                normalized[i] = static_cast<Float32>(static_cast<Float64>(vec[i]) * scale);
-            vec = normalized.data();
-            vec_sq_norm = 1;
-        }
 
         VectorWithMemoryTracking<Float32> scores;
         VectorWithMemoryTracking<Candidate> candidates;

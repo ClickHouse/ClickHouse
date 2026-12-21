@@ -140,7 +140,7 @@ SELECT * FROM tab ORDER BY id, vec LIMIT 1;
 
 SELECT 'The vector and cluster id columns can not be dropped, renamed or change their type';
 ALTER TABLE tab DROP COLUMN vec; -- { serverError ILLEGAL_COLUMN }
-ALTER TABLE tab RENAME COLUMN vec TO vec2; -- { serverError NO_SUCH_COLUMN_IN_TABLE }
+ALTER TABLE tab RENAME COLUMN vec TO vec2; -- { serverError NOT_IMPLEMENTED }
 ALTER TABLE tab MODIFY COLUMN vec Array(Float32); -- { serverError NOT_IMPLEMENTED }
 ALTER TABLE tab DROP COLUMN cid; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE tab ADD COLUMN extra String;

@@ -5,7 +5,8 @@
 # Cases of ClusteredVectorMergeTree found in review: the probe of a cosine table with a reference vector of a large norm or equal to a
 # centroid with ivf_epsilon, INSERT with column-level grants, the internal functions with the UUID of a table the user may not see, the
 # cluster pruning of a table in a database with lazy loading, DROP TABLE under max_table_size_to_drop and with SYNC, reference vectors
-# of integers or NULL, and CLEAR COLUMN of a Nested group with the vector column.
+# of integers or NULL or of a norm out of the range of Float32, CLEAR COLUMN of a Nested group with the vector column, and RENAME COLUMN
+# of another column to the vector column.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -75,6 +76,10 @@ small_uuid=$($CLICKHOUSE_CLIENT -q "SELECT uuid FROM system.tables WHERE databas
 $CLICKHOUSE_CLIENT -q "DROP TABLE small SETTINGS max_table_size_to_drop = 1"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = '_ivf_quantizer_$small_uuid'"
 
+echo "-- A cosine reference vector of a norm out of the range of Float32 keeps its direction"
+$CLICKHOUSE_CLIENT -q "SELECT id FROM cos ORDER BY cosineDistance(vec, [1e-50, 0.]), id LIMIT 1 SETTINGS ivf_nprobe = 1"
+$CLICKHOUSE_CLIENT -q "SELECT id FROM cos ORDER BY cosineDistance(vec, [1e20, 0.]), id LIMIT 1 SETTINGS ivf_nprobe = 1"
+
 echo "-- A reference vector of integers is probed, a NULL one is left to the distance function"
 $CLICKHOUSE_CLIENT -q "SELECT id FROM cos ORDER BY cosineDistance(vec, [1000, 0]), id LIMIT 1 SETTINGS ivf_nprobe = 1"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM (SELECT id FROM cos ORDER BY cosineDistance(vec, NULL) LIMIT 1 SETTINGS ivf_nprobe = 1)"
@@ -90,6 +95,10 @@ INSERT INTO nested VALUES (1, [0, 0]);
 "
 $CLICKHOUSE_CLIENT -q "ALTER TABLE nested CLEAR COLUMN n SETTINGS mutations_sync = 2" 2>&1 | grep -o -m1 "NOT_IMPLEMENTED"
 $CLICKHOUSE_CLIENT -q "SELECT \`n.vec\` FROM nested"
+
+echo "-- Another column can not be renamed to the vector column"
+$CLICKHOUSE_CLIENT -q "ALTER TABLE cos ADD COLUMN replacement Array(Float32)"
+$CLICKHOUSE_CLIENT -q "ALTER TABLE cos RENAME COLUMN vec TO old_vec, RENAME COLUMN replacement TO vec" 2>&1 | grep -o -m1 "NOT_IMPLEMENTED"
 
 echo "-- DROP TABLE SYNC drops the centroids table synchronously"
 $CLICKHOUSE_CLIENT -q "DROP TABLE line SYNC"

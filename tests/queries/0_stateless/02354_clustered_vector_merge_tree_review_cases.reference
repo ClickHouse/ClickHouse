@@ -12,11 +12,16 @@ ACCESS_DENIED
 1
 -- DROP TABLE drops the centroids table regardless of max_table_size_to_drop, which applies to the table
 0
+-- A cosine reference vector of a norm out of the range of Float32 keeps its direction
+2
+2
 -- A reference vector of integers is probed, a NULL one is left to the distance function
 2
 1
 -- CLEAR COLUMN of the Nested group of the vector column is refused
 NOT_IMPLEMENTED
 [0,0]
+-- Another column can not be renamed to the vector column
+NOT_IMPLEMENTED
 -- DROP TABLE SYNC drops the centroids table synchronously
 0
