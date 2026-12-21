@@ -3,6 +3,8 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 
+#include <Columns/ColumnVariant.h>
+
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
@@ -1381,26 +1383,19 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
             for (const auto & elem : src_container)
             {
-                if (dst_element_size == 8)
-                {
-                    /// Int8 QBit accepts any numeric field; the value is converted to Int8 below.
-                    if (elem.getType() != Field::Types::Int64 && elem.getType() != Field::Types::UInt64
-                        && elem.getType() != Field::Types::Float64)
-                        throw Exception(
-                            ErrorCodes::TYPE_MISMATCH,
-                            "QBit(Int8) can only be constructed from numeric values, got {}",
-                            elem.getTypeName());
-                }
-                else if (elem.getType() != Field::Types::Float64)
+                const auto elem_type = elem.getType();
+                if (elem_type != Field::Types::Int64 && elem_type != Field::Types::UInt64 && elem_type != Field::Types::Int128
+                    && elem_type != Field::Types::UInt128 && elem_type != Field::Types::Int256 && elem_type != Field::Types::UInt256
+                    && elem_type != Field::Types::Int512 && elem_type != Field::Types::UInt512 && elem_type != Field::Types::Float64)
                     throw Exception(
                         ErrorCodes::TYPE_MISMATCH,
-                        "QBit can only be constructed from BFloat16, Float32 and Float64 values, got {}",
+                        "QBit can only be constructed from numeric values, got {}",
                         elem.getTypeName());
             }
 
             Tuple res(dst_num_columns);
 
-            auto transpose_bits = [&]<typename Word, typename ElementType>()
+            auto transpose_bits = [&]<typename Word, typename ElementType>() -> bool
             {
                 /// Prepare output tuple buffers
                 std::vector<std::string> out(dst_num_columns, std::string(bytes_per_fixedstring, '\0'));
@@ -1414,32 +1409,67 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                 {
                     Word w = 0;
                     ElementType v;
-                    if constexpr (std::is_same_v<ElementType, Int8>)
+                    const Field & elem = src_container[i];
+                    if (elem.getType() != Field::Types::Float64)
+                    {
+                        bool converted = true;
+                        auto convert_integer = [&]<typename From>()
+                        {
+                            const From value = elem.safeGet<From>();
+                            if constexpr (std::is_same_v<ElementType, Int8>)
+                            {
+                                if (strict)
+                                    converted = accurate::convertNumeric<From, Int8, true>(value, v);
+                                else
+                                    v = static_cast<Int8>(value);
+                            }
+                            else if (strict || !convert_inexact_floats)
+                                converted = accurate::convertNumeric<From, ElementType, true>(value, v);
+                            else
+                                converted = accurate::convertNumeric<From, ElementType, false>(value, v);
+                        };
+
+                        switch (elem.getType())
+                        {
+                            case Field::Types::UInt64: convert_integer.template operator()<UInt64>(); break;
+                            case Field::Types::Int64: convert_integer.template operator()<Int64>(); break;
+                            case Field::Types::UInt128: convert_integer.template operator()<UInt128>(); break;
+                            case Field::Types::Int128: convert_integer.template operator()<Int128>(); break;
+                            case Field::Types::UInt256: convert_integer.template operator()<UInt256>(); break;
+                            case Field::Types::Int256: convert_integer.template operator()<Int256>(); break;
+                            case Field::Types::UInt512: convert_integer.template operator()<UInt512>(); break;
+                            default: convert_integer.template operator()<Int512>(); break;
+                        }
+
+                        /// `VALUES` and the `values` table function store the result and would turn a Null into the
+                        /// column default, so an out-of-range element throws there instead of returning Null.
+                        if (!converted && convert_inexact_floats && !strict)
+                            throw Exception(
+                                ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
+                                "Value {} is out of range of the {} element of QBit",
+                                applyVisitor(FieldVisitorToString(), elem),
+                                type_qbit->getElementType()->getName());
+                        if (!converted)
+                            return false;
+                    }
+                    else if constexpr (std::is_same_v<ElementType, Int8>)
                     {
                         /// Truncate (wrap) the numeric field to Int8 so QBit(Int8) construction has a single
                         /// contract, matching how `toInt8` / `CAST(... AS Int8)` and the VALUES / Array(Int8)
                         /// conversions handle out-of-range values (e.g. 128 -> -128). Non-finite or absurdly
                         /// large Float64 values cannot be wrapped (and casting them to a narrow integer is
                         /// undefined behaviour), so reject them explicitly, as `toInt8` does for inf/nan.
-                        const Field & elem = src_container[i];
-                        if (elem.getType() == Field::Types::Float64)
-                        {
-                            const Float64 f = elem.safeGet<Float64>();
-                            if (!isFinite(f) || f < static_cast<Float64>(std::numeric_limits<Int64>::min())
-                                || f >= static_cast<Float64>(std::numeric_limits<Int64>::max()))
-                                throw Exception(
-                                    ErrorCodes::TYPE_MISMATCH,
-                                    "Cannot convert {} to the Int8 element of QBit",
-                                    applyVisitor(FieldVisitorToString(), elem));
-                            v = static_cast<Int8>(static_cast<Int64>(f));
-                        }
-                        else if (elem.getType() == Field::Types::UInt64)
-                            v = static_cast<Int8>(elem.safeGet<UInt64>());
-                        else
-                            v = static_cast<Int8>(elem.safeGet<Int64>());
+                        const Float64 f = elem.safeGet<Float64>();
+                        if (!isFinite(f) || f < static_cast<Float64>(std::numeric_limits<Int64>::min())
+                            || f >= static_cast<Float64>(std::numeric_limits<Int64>::max()))
+                            throw Exception(
+                                ErrorCodes::TYPE_MISMATCH,
+                                "Cannot convert {} to the Int8 element of QBit",
+                                applyVisitor(FieldVisitorToString(), elem));
+                        v = static_cast<Int8>(static_cast<Int64>(f));
                     }
                     else
-                        v = static_cast<const ElementType>(src_container[i].template safeGet<ElementType>());
+                        v = static_cast<ElementType>(elem.safeGet<Float64>());
                     std::memcpy(&w, &v, sizeof(Word));
 
                     const size_t group = i / dst_stride;
@@ -1450,17 +1480,21 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                 /// Move into Fields
                 for (size_t i = 0; i < dst_num_columns; ++i)
                     res[i] = Field(std::move(out[i]));
+                return true;
             };
 
+            bool transposed = false;
             if (dst_element_size == 8)
-                transpose_bits.template operator()<uint8_t, Int8>();
+                transposed = transpose_bits.template operator()<uint8_t, Int8>();
             else if (dst_element_size == 16)
-                transpose_bits.template operator()<UInt16, BFloat16>();
+                transposed = transpose_bits.template operator()<UInt16, BFloat16>();
             else if (dst_element_size == 32)
-                transpose_bits.template operator()<UInt32, Float32>();
+                transposed = transpose_bits.template operator()<UInt32, Float32>();
             else
-                transpose_bits.template operator()<UInt64, Float64>();
+                transposed = transpose_bits.template operator()<UInt64, Float64>();
 
+            if (!transposed)
+                return {};
             return Field(res);
         };
 
@@ -1538,7 +1572,27 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// If we can insert, no need to convert anything.
         auto col = type_variant->createColumn();
         if (col->tryInsert(src))
-            return src;
+        {
+            /// A date or time `Field` is a plain number, so it can land in another date or time alternative
+            /// as is, e.g. a `Date` day number read as `DateTime` seconds. Convert it to that alternative.
+            const auto discriminator = assert_cast<const ColumnVariant &>(*col).globalDiscriminatorAt(0);
+            const auto & alternative = type_variant->getVariant(discriminator);
+            const WhichDataType which_alternative(removeLowCardinality(alternative));
+            if (!which_from_type.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()
+                || !which_alternative.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64())
+                return src;
+
+            Field converted = convertFieldToType(src, *alternative, from_type_hint, format_settings, strict, convert_inexact_floats);
+            /// `fromDayNum` returns a signed timestamp, which the `DateTime` column of a `Variant` does not accept.
+            if (converted.getType() == Field::Types::Int64 && which_alternative.isDateTime())
+            {
+                const Int64 seconds = converted.safeGet<Int64>();
+                if (strict && !seconds_representable_as_datetime(seconds))
+                    return {};
+                return seconds_to_datetime(seconds);
+            }
+            return converted;
+        }
 
         /// Note: the exact-alternative preference below applies only to fields that fall through to
         /// the conversion loop. A field accepted by the two fast paths above keeps `ColumnVariant`'s
