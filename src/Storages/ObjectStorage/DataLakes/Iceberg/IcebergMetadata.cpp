@@ -2827,7 +2827,7 @@ void IcebergMetadata::drop(ContextPtr context)
 
         auto files = listFiles(*object_storage, persistent_components.table_path, "", "");
         for (const auto & file : files)
-            object_storage->removeObjectIfExists(StoredObject(file));
+            removeObjectThroughCacheLayers(object_storage, StoredObject(file));
     }
 }
 

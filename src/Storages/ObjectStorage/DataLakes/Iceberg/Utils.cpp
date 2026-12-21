@@ -614,6 +614,16 @@ void removeRejectedMetadataFile(
     object_storage->removeObjectIfExists(StoredObject(resolver.resolve(metadata_file_info.path)));
 }
 
+void removeObjectThroughCacheLayers(const ObjectStoragePtr & object_storage, const StoredObject & object)
+{
+    std::vector<ObjectStoragePtr> layers{object_storage};
+    while (auto underlying = layers.back()->getUnderlying())
+        layers.push_back(std::move(underlying));
+
+    for (auto layer = layers.rbegin(); layer != layers.rend(); ++layer)
+        (*layer)->removeObjectIfExists(object);
+}
+
 bool hasSnapshot(const Poco::JSON::Object::Ptr & metadata, Int64 snapshot_id)
 {
     if (!metadata->has(f_snapshots))

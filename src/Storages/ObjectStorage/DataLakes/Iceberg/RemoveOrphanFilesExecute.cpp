@@ -202,7 +202,7 @@ DeleteOrphanResult deleteOrphanFiles(
     {
         try
         {
-            object_storage->removeObjectIfExists(StoredObject(path));
+            removeObjectThroughCacheLayers(object_storage, StoredObject(path));
             LOG_DEBUG(log, "Deleted orphan file {}", path);
             result.deleted_paths.push_back(path);
         }
