@@ -665,7 +665,8 @@ public:
                 storage_snapshot->metadata->getColumns(),
                 storage_snapshot->metadata->getSortingKeyColumns(),
                 partition_column_name,
-                context);
+                context,
+                /* calculate_conditions = */ !query_info.row_level_filter);
             row_selector = nullptr;
             if (selector->isUseful())
                 row_selector = std::move(selector);
@@ -725,7 +726,8 @@ private:
         ExpressionActionsSettings actions_settings(context);
 
         /// The filter of a row policy is the first, so that the conditions of the query are never calculated
-        /// for the rows that the policy hides.
+        /// for the rows that the policy hides. For the same reason the partitions and the groups of `p#` are chosen
+        /// without calculating the conditions when there is a row policy: see `choosePartitions` and `RowSelector`.
         if (query_info.row_level_filter)
         {
             const auto & row_level_filter = *query_info.row_level_filter;
@@ -784,37 +786,51 @@ private:
         if (!columns.hasPhysical(partition_column_name))
             return;
 
-        /// The conditions that need this column and nothing else. The table can declare the column with another type
-        /// than the one of the values of the partitions, and the conditions of the query are on the type of the table.
+        /// The values of the partitions, as a query reads them from the column. The table can declare the column with another
+        /// type than the one of the values of the partitions, and the conditions of the query are on the type of the table.
         DataTypePtr declared_type = columns.getPhysical(partition_column_name).type;
-        Block block;
-        block.insert({declared_type->createColumn(), declared_type, partition_column_name});
-        auto partition_filter_dag
-            = VirtualColumnUtils::splitFilterDagForAllowedInputs(filter_actions_dag->getOutputs().at(0), &block, context);
-        if (!partition_filter_dag)
-            return;
-        auto partition_filter = VirtualColumnUtils::buildFilterExpression(std::move(*partition_filter_dag), context);
-
-        /// The values of the partitions, as a query reads them from the column, and the positions of the partitions.
         DataTypePtr partition_type = getPartitionDataType(location->partition_kind);
-        auto partition_values = partition_type->createColumn();
-        auto positions = ColumnUInt64::create();
-        for (size_t i = 0; i < location->parts.size(); ++i)
+        auto values_of_partitions = partition_type->createColumn();
+        for (const auto & part : location->parts)
+            values_of_partitions->insert(Field(part.partition_value));
+        ColumnPtr partition_values = convertColumn(std::move(values_of_partitions), partition_type, declared_type);
+
+        VectorWithMemoryTracking<size_t> kept_positions;
+        if (query_info.row_level_filter)
         {
-            partition_values->insert(Field(location->parts[i].partition_value));
-            positions->insertValue(i);
+            /// The conditions of a query are not calculated for the rows that a row policy hides, and a partition can have
+            /// only such rows: a condition that fails for the value of a partition, as `throwIf` does, would tell that
+            /// there is such a partition. So the conditions are only analysed, as for the partitions of a `MergeTree` table.
+            kept_positions = selectValuesByAnalysis(*filter_actions_dag, partition_column_name, declared_type, *partition_values, context);
+        }
+        else
+        {
+            /// The conditions that need this column and nothing else are calculated for the values of the partitions.
+            Block block;
+            block.insert({declared_type->createColumn(), declared_type, partition_column_name});
+            auto partition_filter_dag
+                = VirtualColumnUtils::splitFilterDagForAllowedInputs(filter_actions_dag->getOutputs().at(0), &block, context);
+            if (!partition_filter_dag)
+                return;
+            auto partition_filter = VirtualColumnUtils::buildFilterExpression(std::move(*partition_filter_dag), context);
+
+            auto positions = ColumnUInt64::create();
+            for (size_t i = 0; i < location->parts.size(); ++i)
+                positions->insertValue(i);
+
+            /// The conditions were taken for a block of the first column alone, so they do not see the second one,
+            /// whatever columns the table has.
+            block.getByPosition(0).column = partition_values;
+            block.insert({std::move(positions), make_intrusive<DataTypeUInt64>(), "_position"});
+            VirtualColumnUtils::filterBlockWithExpression(partition_filter, block);
+
+            const auto & positions_left = assert_cast<const ColumnUInt64 &>(*block.getByPosition(1).column).getData();
+            kept_positions.assign(positions_left.begin(), positions_left.end());
         }
 
-        /// The conditions were taken for a block of the first column alone, so they do not see the second one,
-        /// whatever columns the table has.
-        block.getByPosition(0).column = convertColumn(std::move(partition_values), partition_type, declared_type);
-        block.insert({std::move(positions), make_intrusive<DataTypeUInt64>(), "_position"});
-        VirtualColumnUtils::filterBlockWithExpression(partition_filter, block);
-
-        const auto & kept_positions = assert_cast<const ColumnUInt64 &>(*block.getByPosition(1).column).getData();
         VectorWithMemoryTracking<TablePart> parts;
         parts.reserve(kept_positions.size());
-        for (UInt64 position : kept_positions)
+        for (size_t position : kept_positions)
             parts.push_back(std::move(location->parts[position]));
         location->parts = std::move(parts);
     }
@@ -1536,7 +1552,7 @@ An `INSERT` appends rows to the files of the columns, and creates the table, the
 - Only the files of the columns that a query needs are read, and only the partitions that the conditions on the column of the partition allow.
 - `count()` over the whole table, without conditions, reads no column: the number of the rows of a table is told by the file of its first column, in every partition (the setting [optimize_trivial_count_query](/reference/settings/session-settings/optimize-trivial#optimize_trivial_count_query)). A table in one file is loaded for it. The column of the partitions is not a file either, so a query that takes only this column, such as the number of the rows of every partition, reads no file of a column. Another query that takes no column of the table, such as a query that selects only constants, reads one column to count the rows: the column of the partitions in a partitioned table, and the column of the smallest type in another one.
 - If a column has the attribute `s#` or `p#`, or the table has a key, only the rows that the conditions of the query can hold for are read: see [Sorted tables](#sorted-tables).
-- `PREWHERE` is supported, and the conditions of `WHERE` are moved to it as for a `MergeTree` table (the setting [optimize_move_to_prewhere](/reference/settings/session-settings/optimize-move-to-prewhere#optimize_move_to_prewhere)). The columns of a condition are read first, and the other columns of the query are read only for the rows that the condition holds for: if a few rows of a block of the table are left, only the pieces of the files with these rows are read, and if none is left, the other columns of the block are not read at all. The files of all columns of a query are still opened in every part of the table that is read: a file that is not there, is not a column, or has less rows than the table, and a list of symbols that is not there, fail the query whatever rows are left, so if a query fails does not depend on where its conditions are calculated. What is wrong with the rows that are not read is not found: a row that refers to a symbol that the list of symbols does not have, or a row of another type in a column of lists. The conditions on the columns that take less are calculated first, each for the rows that the previous ones left (the setting [enable_multiple_prewhere_read_steps](/reference/settings/session-settings/enable#enable_multiple_prewhere_read_steps)). A file does not tell what a column takes without being read, so the types tell it: a number takes its size, a symbol takes 8 bytes, a string or a list is taken for 64 bytes. The filter of a row policy is calculated the same way, before `PREWHERE`.
+- `PREWHERE` is supported, and the conditions of `WHERE` are moved to it as for a `MergeTree` table (the setting [optimize_move_to_prewhere](/reference/settings/session-settings/optimize-move-to-prewhere#optimize_move_to_prewhere)). The columns of a condition are read first, and the other columns of the query are read only for the rows that the condition holds for: if a few rows of a block of the table are left, only the pieces of the files with these rows are read, and if none is left, the other columns of the block are not read at all. The files of all columns of a query are still opened in every part of the table that is read: a file that is not there, is not a column, or has less rows than the table, and a list of symbols that is not there, fail the query whatever rows are left, so if a query fails does not depend on where its conditions are calculated. What is wrong with the rows that are not read is not found: a row that refers to a symbol that the list of symbols does not have, or a row of another type in a column of lists. The conditions on the columns that take less are calculated first, each for the rows that the previous ones left (the setting [enable_multiple_prewhere_read_steps](/reference/settings/session-settings/enable#enable_multiple_prewhere_read_steps)). A file does not tell what a column takes without being read, so the types tell it: a number takes its size, a symbol takes 8 bytes, a string or a list is taken for 64 bytes. The filter of a row policy is calculated the same way, before `PREWHERE`. The conditions of a query are not calculated for the rows that a row policy hides. A partition, and a group of a column with the attribute `p#`, can have only such rows, so when a query has a row policy, the partitions and the groups are chosen by the analysis of its conditions, as the parts of a `MergeTree` table are, and not by calculating the conditions for the values of the partitions and of the groups. A condition that the analysis tells nothing about, such as `sym LIKE '%A%'`, does not choose them then.
 - A table is read by several threads, and the rows of different parts of it come in any order. Use `ORDER BY`, or [max_threads](/reference/settings/session-settings/max-threads#max_threads) `= 1` to get the rows in the order of the table.
 - A list of symbols is loaded as a whole, once for a query, whatever number of threads reads the table: the list of the database, such as `sym`, for a column of symbols, and the file with the names of the symbols of a column of lists of symbols (the name of the column with `##` appended), if the query takes such a column. Besides the list, a thread takes memory for a column of symbols by the rows that it reads at once, not by the size of the list.
 - kdb+ appends to a list in a file without changing the number of the items in the header of the file: the lists of symbols and the logs of a tickerplant are such files. So in a file with a serialized list, what follows the items of the list is more items of it, and they are read. What follows an object of another kind, such as a table in one file, is not a part of it: the file is incorrect, and the query fails.

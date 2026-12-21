@@ -350,6 +350,29 @@ OrderedColumn makeOrderedColumn(const String & name, ColumnReader * reader, cons
     return res;
 }
 
+/// The positions of the values that the condition can hold for. The values are what a query reads from the column
+/// of the condition. The condition is not calculated for them: it tells the ranges of the values that it can hold for.
+VectorWithMemoryTracking<size_t> selectValuesByAnalysis(const KeyCondition & condition, const DataTypePtr & type, const IColumn & values)
+{
+    DataTypes types{type};
+    VectorWithMemoryTracking<size_t> res;
+    size_t size = values.size();
+    for (size_t i = 0; i < size; ++i)
+    {
+        /// A NULL is an infinity for the condition: that is how it tells a NULL from the values.
+        Field field = values[i];
+        FieldRef value;
+        if (field.isNull())
+            value = NEGATIVE_INFINITY;
+        else
+            value = std::move(field);
+
+        if (condition.checkInRange(1, &value, &value, types).can_be_true)
+            res.push_back(i);
+    }
+    return res;
+}
+
 /// The groups of a column with the attribute `p#` that the condition holds for.
 VectorWithMemoryTracking<size_t> selectGroups(
     const ColumnReader::PartedIndex & index, const ColumnReader & reader, const String & name, const DataTypePtr & type, const ExpressionActions & condition)
@@ -378,7 +401,8 @@ RowSelector::RowSelector(
     const ColumnsDescription & columns,
     const Names & sorting_key,
     const String & partition_column,
-    const ContextPtr & context)
+    const ContextPtr & context,
+    bool calculate_conditions)
 {
     const ActionsDAG::Node * predicate = filter.getOutputs().at(0);
 
@@ -437,12 +461,15 @@ RowSelector::RowSelector(
         condition.type = columns.getPhysical(name).type;
         condition.sorted = make_condition({{name, condition.type}});
 
-        Block block;
-        block.insert({condition.type->createColumn(), condition.type, name});
-        /// The sets of the conditions (`IN`) are built here, while the query is planned: they cannot be built later.
-        auto column_filter = VirtualColumnUtils::splitFilterDagForAllowedInputs(predicate, &block, context);
-        if (column_filter && VirtualColumnUtils::buildSetsForDAG(*column_filter, context))
-            condition.parted = std::make_shared<ExpressionActions>(std::move(*column_filter), ExpressionActionsSettings(context));
+        if (calculate_conditions)
+        {
+            Block block;
+            block.insert({condition.type->createColumn(), condition.type, name});
+            /// The sets of the conditions (`IN`) are built here, while the query is planned: they cannot be built later.
+            auto column_filter = VirtualColumnUtils::splitFilterDagForAllowedInputs(predicate, &block, context);
+            if (column_filter && VirtualColumnUtils::buildSetsForDAG(*column_filter, context))
+                condition.parted = std::make_shared<ExpressionActions>(std::move(*column_filter), ExpressionActionsSettings(context));
+        }
 
         if (condition.sorted || condition.parted)
             column_conditions.push_back(std::move(condition));
@@ -516,6 +543,9 @@ RowRanges RowSelector::select(
         const ColumnCondition * condition = find_column_condition(name);
         if (condition && condition->parted)
             return selectGroups(index, reader, name, type, *condition->parted);
+        /// The conditions are not calculated for the values of the groups, and they still tell what the values can be.
+        if (condition && condition->sorted)
+            return selectValuesByAnalysis(*condition->sorted, type, *convertColumn(index.values, reader.getKind(), type));
 
         VectorWithMemoryTracking<size_t> all(index.values->size());
         iota(all.data(), all.size(), size_t(0));
@@ -619,12 +649,12 @@ RowRanges RowSelector::select(
             OrderSearch(*condition.sorted, std::move(column), table_path, std::move(what)).run(0, rows, selected);
             ranges = intersect(ranges, selected);
         }
-        else if (attribute == Attribute::Parted && condition.parted)
+        else if (attribute == Attribute::Parted)
         {
             if (auto index = reader->readPartedIndex())
             {
                 RowRanges selected;
-                for (size_t group : selectGroups(*index, *reader, condition.name, condition.type, *condition.parted))
+                for (size_t group : select_groups(*index, *reader, condition.name, condition.type))
                     addRange(selected, index->starts[group], index->starts[group + 1]);
                 ranges = intersect(ranges, selected);
             }
@@ -641,6 +671,22 @@ RowRanges RowSelector::select(
             selected_rows, rows, table_path, ranges.size());
 
     return ranges;
+}
+
+VectorWithMemoryTracking<size_t> selectValuesByAnalysis(
+    const ActionsDAG & filter, const String & name, const DataTypePtr & type, const IColumn & values, const ContextPtr & context)
+{
+    ActionsDAGWithInversionPushDown inverted_filter(filter.getOutputs().at(0), context, /* boolean_context = */ true);
+    NamesAndTypesList key{{name, type}};
+    auto key_expression = std::make_shared<ExpressionActions>(ActionsDAG(key), ExpressionActionsSettings(context));
+    KeyCondition condition(inverted_filter, context, key.getNames(), key_expression);
+    if (condition.alwaysUnknownOrTrue())
+    {
+        VectorWithMemoryTracking<size_t> all(values.size());
+        iota(all.data(), all.size(), size_t(0));
+        return all;
+    }
+    return selectValuesByAnalysis(condition, type, values);
 }
 
 }
