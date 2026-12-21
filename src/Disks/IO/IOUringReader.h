@@ -7,7 +7,6 @@
 #include <Common/Exception.h>
 #include <Common/ThreadPool_fwd.h>
 #include <IO/AsynchronousReader.h>
-#include <IO/SynchronousReader.h>
 #include <cstddef>
 #include <deque>
 #include <unordered_map>
@@ -81,7 +80,7 @@ public:
     std::future<Result> submit(Request request) override;
     Result execute(Request request) override
     {
-        return SynchronousReader::read(request);
+        return submit(request).get();
     }
 
     void wait() override {}
