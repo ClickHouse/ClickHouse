@@ -15524,11 +15524,14 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
                 "Tables have different projections: projection {} is sorted by ({}) in the source table and by ({}) in the "
                 "destination table. Declare the columns in the same order in both tables, or drop the projection",
                 src_projection.name, fmt::join(src_key, ", "), fmt::join(my_key, ", "));
-        if (query_to_string(my_projection.where_clause_ast) != query_to_string(src_projection.where_clause_ast))
+        if (!sameAST(my_projection.where_clause_ast, src_projection.where_clause_ast))
+        {
+            const auto where_to_string = [](const ASTPtr & ast) { return ast ? ast->formatForErrorMessage() : String{}; };
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Tables have different projections: projection {} filters rows by ({}) in the source table and by ({}) in the "
                 "destination table. Declare the columns in the same order in both tables, or drop the projection",
-                src_projection.name, query_to_string(src_projection.where_clause_ast), query_to_string(my_projection.where_clause_ast));
+                src_projection.name, where_to_string(src_projection.where_clause_ast), where_to_string(my_projection.where_clause_ast));
+        }
     }
 
     return *src_data;
