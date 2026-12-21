@@ -881,8 +881,8 @@ TEST_P(CoordinationTest, SnapshotableHashMapPrefetchLookups)
     EXPECT_TRUE(map.insert("", -1).second);
     EXPECT_EQ(map.size(), keys.size() + 1);
     check_round(map);
-    for (size_t i = 0; i < keys.size(); ++i)
-        EXPECT_TRUE(map.find(keys[i], map.hash(keys[i])) != map.end());
+    for (const auto & key : keys)
+        EXPECT_TRUE(map.find(key, map.hash(key)) != map.end());
 
     /// Erase half of the keys. The probe keys include the erased ones.
     std::vector<std::string> live_keys;
