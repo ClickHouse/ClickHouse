@@ -93,7 +93,6 @@ void MergedData::initialize(const Block & header, const IMergingAlgorithm::Input
         else
             deferred_columns.push_back(i);
     }
-    updateInsertRowsAtOnce();
 }
 
 bool MergedData::hasReplicatedColumns(const Chunk & chunk)
@@ -160,7 +159,15 @@ void MergedData::insertRow(const ColumnRawPtrs & raw_columns, size_t row, size_t
 
 void MergedData::insertRowsDeferred(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size)
 {
-    if (insert_rows_at_once)
+    /// With a limit of bytes, the size of the columns is checked after each insertion. A `ColumnReplicated` source can
+    /// require wrapping the destination column first.
+    if (max_block_size_bytes || may_have_replicated_columns)
+    {
+        insertRows(raw_columns, start_index, length, block_size);
+        return;
+    }
+
+    if (!immediate_columns.empty())
     {
         insertRowsDeferredSlow(raw_columns, start_index, length, block_size);
         return;
@@ -182,9 +189,7 @@ ALWAYS_INLINE void MergedData::deferRows(const ColumnRawPtrs & raw_columns, size
 
 NO_INLINE void MergedData::insertRowsDeferredSlow(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size)
 {
-    /// With a limit of bytes, the size of the columns is checked after each insertion. A `ColumnReplicated` source can
-    /// require wrapping the destination column first.
-    if (max_block_size_bytes || may_have_replicated_columns || deferred_columns.empty())
+    if (deferred_columns.empty())
     {
         insertRows(raw_columns, start_index, length, block_size);
         return;

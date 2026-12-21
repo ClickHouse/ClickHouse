@@ -64,11 +64,7 @@ public:
     /// `true`, so every algorithm keeps the wrapping behavior unless it explicitly opts out. An
     /// algorithm that lowers this to `false` MUST raise it back to `true` before any replicated
     /// column can reach `insertRow` (e.g. from a late-arriving chunk in `consume`).
-    void setMayHaveReplicatedColumns(bool value)
-    {
-        may_have_replicated_columns = value;
-        updateInsertRowsAtOnce();
-    }
+    void setMayHaveReplicatedColumns(bool value) { may_have_replicated_columns = value; }
     [[nodiscard]] bool mayHaveReplicatedColumns() const { return may_have_replicated_columns; }
 
     /// Whether some column of the chunk, or of the chunk of some input, is a `ColumnReplicated`.
@@ -116,10 +112,6 @@ private:
 
     VectorWithMemoryTracking<size_t> immediate_columns;
     VectorWithMemoryTracking<size_t> deferred_columns;
-
-    /// Whether `insertRowsDeferred` inserts some or all columns at once instead of deferring them.
-    bool insert_rows_at_once = true;
-    void updateInsertRowsAtOnce() { insert_rows_at_once = max_block_size_bytes || may_have_replicated_columns || !immediate_columns.empty(); }
 
     void insertRowsDeferredSlow(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size);
     void deferRows(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size);
