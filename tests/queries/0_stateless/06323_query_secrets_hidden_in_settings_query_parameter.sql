@@ -6,13 +6,26 @@
 -- and the other bindings stay visible.
 
 SELECT length(encrypt('aes-128-ecb', 'x', {k:String})), {v:String}
-SETTINGS param_k = 'K06323_SETTING16', param_v = 'visible_06323'
+SETTINGS param_k = 'K06323_SETTING16', param_v = 'visible_06323', log_formatted_queries = 1
 FORMAT Null;
+
+-- The settings of `INSERT ... SELECT` are also formatted before the `SELECT`.
+CREATE TABLE t_06323 (s String) ENGINE = Memory;
+INSERT INTO t_06323 SELECT encrypt('aes-128-ecb', 'x', {k:String}) SETTINGS param_k = 'K06323_INSERT_16';
+DROP TABLE t_06323;
+
+-- A query that fails because another parameter is not set.
+SELECT encrypt('aes-128-ecb', 'x', {k:String}), {missing:UInt64} SETTINGS param_k = 'K06323_FAILING16'; -- { serverError UNKNOWN_QUERY_PARAMETER }
 
 SYSTEM FLUSH LOGS query_log;
 
-SELECT extract(query, 'SETTINGS .*')
+SELECT type, extract(query, 'SETTINGS .*'), extract(formatted_query, 'SETTINGS .*')
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type != 'QueryStart'
-    AND query LIKE 'SELECT length(encrypt%'
+    AND (query LIKE 'SELECT length(encrypt%' OR query LIKE 'INSERT INTO t_06323%' OR query LIKE 'SELECT encrypt%')
 ORDER BY event_time_microseconds;
+
+SELECT 'leaks', count()
+FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase()
+    AND (query LIKE '%K06323\_%' OR formatted_query LIKE '%K06323\_%');

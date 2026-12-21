@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/Types.h>
+#include <Parsers/IAST.h>
 
 #include <string_view>
 
@@ -29,6 +30,8 @@ public:
 
     /// Whether `text` contains one of the values added so far.
     bool containsAddedValue(std::string_view text) const;
+    /// A `SETTINGS` binding of a query parameter was formatted as it is.
+    void addVisibleBinding() { has_visible_binding = true; }
 
     Strings extractValues() &&;
 
@@ -41,6 +44,13 @@ private:
     void addMembers(const Field & composite);
 
     Strings values;
+    bool has_visible_binding = false;
+
+    friend String formatHidingSecrets(const IAST & ast, IAST::FormatSettings settings, HiddenSecretsCollector & hidden_secrets);
 };
+
+/// The format of `ast` with its secrets hidden, adding them to `hidden_secrets`. A `SETTINGS` binding formatted before the
+/// placeholder it binds, like the copy of the settings of `INSERT ... SELECT`, is hidden by formatting a second time.
+String formatHidingSecrets(const IAST & ast, IAST::FormatSettings settings, HiddenSecretsCollector & hidden_secrets);
 
 }

@@ -176,6 +176,21 @@ bool HiddenSecretsCollector::containsAddedValue(std::string_view text) const
     return std::ranges::any_of(values, [&](const String & value) { return text.contains(value); });
 }
 
+String formatHidingSecrets(const IAST & ast, IAST::FormatSettings settings, HiddenSecretsCollector & hidden_secrets)
+{
+    settings.show_secrets = false;
+    settings.hidden_secrets = &hidden_secrets;
+    WriteBufferFromOwnString buf;
+    ast.format(buf, settings);
+    if (!hidden_secrets.has_visible_binding || hidden_secrets.values.empty())
+        return buf.str();
+
+    hidden_secrets.has_visible_binding = false;
+    WriteBufferFromOwnString second_buf;
+    ast.format(second_buf, settings);
+    return second_buf.str();
+}
+
 Strings HiddenSecretsCollector::extractValues() &&
 {
     /// A statement can repeat a value many times, like one password per authentication method.

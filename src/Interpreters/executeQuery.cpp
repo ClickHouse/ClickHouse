@@ -984,15 +984,11 @@ static String maskQueryTextForLogging(const String & query, size_t max_length)
 /// The one-line format of `ast` with its secrets hidden, but without `query_masking_rules`, and the values it hides.
 static String formatHidingSecretsOnly(const IAST & ast, HiddenSecretsCollector & hidden_secrets)
 {
-    WriteBufferFromOwnString buf;
     IAST::FormatSettings settings(/*one_line=*/ true);
-    settings.show_secrets = false;
-    settings.hidden_secrets = &hidden_secrets;
     settings.print_pretty_type_names = false;
     settings.identifier_quoting_rule = IdentifierQuotingRule::WhenNecessary;
     settings.identifier_quoting_style = IdentifierQuotingStyle::Backticks;
-    ast.format(buf, settings);
-    return buf.str();
+    return formatHidingSecrets(ast, settings, hidden_secrets);
 }
 
 /// The document is written into a buffer that grows from here up to the limit, rather than

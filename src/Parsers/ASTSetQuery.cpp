@@ -200,7 +200,11 @@ void ASTSetQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & format, 
             format.hidden_secrets->addText(value);
         }
         else
+        {
             ostr << " = " << quoteString(value);
+            if (format.hidden_secrets)
+                format.hidden_secrets->addVisibleBinding();
+        }
     }
 }
 
