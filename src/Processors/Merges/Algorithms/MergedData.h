@@ -33,8 +33,12 @@ public:
     /// must not change until then: call `flushRows` before the chunk of a source is replaced.
     void insertRowsDeferred(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size);
 
-    /// Inserts the rows of `insertRowsDeferred` into the columns.
-    void flushRows();
+    /// Inserts the rows of `insertRowsDeferred` into the columns. Inline: `insertRow` and `insertRows` call it for every row.
+    void flushRows()
+    {
+        if (num_deferred_ranges)
+            flushDeferredRows();
+    }
 
     void insertRows(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size);
 
@@ -114,6 +118,7 @@ private:
     VectorWithMemoryTracking<size_t> deferred_columns;
 
     void insertRowsDeferredSlow(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size);
+    void flushDeferredRows();
     void deferRows(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size);
 };
 

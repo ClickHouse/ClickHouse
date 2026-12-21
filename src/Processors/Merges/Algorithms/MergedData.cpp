@@ -180,7 +180,7 @@ ALWAYS_INLINE void MergedData::deferRows(const ColumnRawPtrs & raw_columns, size
 {
     deferred_ranges[num_deferred_ranges++] = {.columns = &raw_columns, .start = start_index, .length = length};
     if (num_deferred_ranges == max_deferred_ranges)
-        flushRows();
+        flushDeferredRows();
 
     total_merged_rows += length;
     merged_rows += length;
@@ -206,11 +206,8 @@ NO_INLINE void MergedData::insertRowsDeferredSlow(const ColumnRawPtrs & raw_colu
     deferRows(raw_columns, start_index, length, block_size);
 }
 
-void MergedData::flushRows()
+void MergedData::flushDeferredRows()
 {
-    if (num_deferred_ranges == 0)
-        return;
-
     for (size_t i : deferred_columns)
     {
         for (size_t j = 0; j < num_deferred_ranges; ++j)
