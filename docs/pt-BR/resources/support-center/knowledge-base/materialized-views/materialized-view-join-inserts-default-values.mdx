@@ -1,0 +1,144 @@
+---
+title: 'Por que minha visão materializada com um JOIN insere strings vazias, zeros ou 1970-01-01?'
+sidebarTitle: 'Visão materializada com JOIN insere valores default'
+slug: /resources/support-center/knowledge-base/materialized-views/materialized-view-join-inserts-default-values
+description: 'Uma visão materializada associa as colunas do seu SELECT às da tabela de destino pelo nome. Uma coluna de JOIN com um nome como o.order_id não corresponde a nenhuma delas, e o destino recebe valores default.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Errors and Exceptions']
+keywords: ['materialized view', 'JOIN', 'default values', 'empty string', '1970-01-01', 'THERE_IS_NO_COLUMN', 'column alias']
+---
+
+Uma visão materializada associa as colunas retornadas pelo seu `SELECT` às colunas da tabela de destino pelo nome, e não pela posição. Quando as duas tabelas da junção têm uma coluna com o mesmo nome e você a seleciona da tabela do lado direito, a coluna do resultado passa a se chamar `o.order_id`, e não `order_id`. Como nenhuma coluna de destino tem esse nome, ela é preenchida com o valor default do seu tipo: uma string vazia, `0` ou `1970-01-01`. Para corrigir o problema, atribua um alias com `AS` a cada coluna do `SELECT`.
+
+## Reproduzindo o problema {#reproduce-the-problem}
+
+As tabelas `orders` e `payments` têm as colunas `order_id` e `created_at`. A visão deve armazenar cada pagamento junto com o ID, a data e o cliente do pedido correspondente:
+
+```sql
+CREATE TABLE orders
+(
+    order_id String,
+    created_at Date,
+    customer String
+)
+ENGINE = MergeTree
+ORDER BY order_id;
+
+CREATE TABLE payments
+(
+    payment_id UInt64,
+    order_id String,
+    created_at Date,
+    amount Decimal(10, 2)
+)
+ENGINE = MergeTree
+ORDER BY payment_id;
+
+CREATE TABLE payments_enriched
+(
+    payment_id UInt64,
+    order_id String,
+    created_at Date,
+    customer String,
+    amount Decimal(10, 2)
+)
+ENGINE = MergeTree
+ORDER BY payment_id;
+
+INSERT INTO orders VALUES ('A-100', '2026-03-01', 'Alice');
+
+CREATE MATERIALIZED VIEW payments_enriched_mv TO payments_enriched AS
+SELECT
+    p.payment_id,
+    o.order_id,
+    o.created_at,
+    o.customer,
+    p.amount
+FROM payments AS p
+INNER JOIN orders AS o ON p.order_id = o.order_id;
+```
+
+O que acontece em seguida depende da versão. A partir do ClickHouse 25.4, a instrução `CREATE MATERIALIZED VIEW` é rejeitada, e a mensagem de erro indica a correção:
+
+```text
+Code: 8. DB::Exception: SELECT query outputs column with name 'o.order_id', which is not found in the target table. Use 'AS' to assign alias that matches a column name. (THERE_IS_NO_COLUMN)
+```
+
+Antes da versão 25.4, ou com a configuração [`allow_materialized_view_with_bad_select`](/pt-BR/reference/settings/session-settings/allow#allow_materialized_view_with_bad_select) habilitada, a visão é criada sem erro. A verificação ocorre apenas no momento em que uma visão é criada, portanto uma visão como esta continua funcionando da mesma forma após um upgrade. Para acompanhar o restante do exemplo em uma versão atual, execute `SET allow_materialized_view_with_bad_select = 1` antes da instrução `CREATE MATERIALIZED VIEW` e depois volte a configuração para `0`.
+
+A partir daí, cada insert em `payments` grava uma linha com valores default em `order_id` e `created_at`:
+
+```sql
+INSERT INTO payments VALUES (1, 'A-100', '2026-03-05', 25.50);
+
+SELECT * FROM payments_enriched;
+```
+
+```text
+   ┌─payment_id─┬─order_id─┬─created_at─┬─customer─┬─amount─┐
+1. │          1 │          │ 1970-01-01 │ Alice    │   25.5 │
+   └────────────┴──────────┴────────────┴──────────┴────────┘
+```
+
+## Por que isso acontece {#why-this-happens}
+
+Execute o `SELECT` da visão isoladamente e observe os nomes de colunas do resultado:
+
+```sql
+SELECT
+    p.payment_id,
+    o.order_id,
+    o.created_at,
+    o.customer,
+    p.amount
+FROM payments AS p
+INNER JOIN orders AS o ON p.order_id = o.order_id;
+```
+
+```text
+   ┌─payment_id─┬─o.order_id─┬─o.created_at─┬─customer─┬─amount─┐
+1. │          1 │ A-100      │   2026-03-01 │ Alice    │   25.5 │
+   └────────────┴────────────┴──────────────┴──────────┴────────┘
+```
+
+Os valores estão corretos, mas duas colunas se chamam `o.order_id` e `o.created_at`. Como `order_id` e `created_at` existem nas duas tabelas, as colunas vindas da tabela à direita mantêm o qualificador no resultado (`p.order_id` se chamaria `order_id`). A visão ignora qualquer coluna do resultado sem correspondente na tabela de destino e preenche com o valor default qualquer coluna de destino que o resultado não forneça, mesmo que a coluna não seja `Nullable`.
+
+## Corrija a visão {#fix-the-view}
+
+Adicione um alias a cada coluna para que os nomes deixem de depender da forma como o ClickHouse nomeia as expressões. Para alterar a consulta de uma visão existente, use [`ALTER TABLE ... MODIFY QUERY`](/pt-BR/reference/statements/alter/view):
+
+```sql
+ALTER TABLE payments_enriched_mv MODIFY QUERY
+SELECT
+    p.payment_id AS payment_id,
+    o.order_id AS order_id,
+    o.created_at AS created_at,
+    o.customer AS customer,
+    p.amount AS amount
+FROM payments AS p
+INNER JOIN orders AS o ON p.order_id = o.order_id;
+
+INSERT INTO payments VALUES (2, 'A-100', '2026-03-06', 10.00);
+
+SELECT * FROM payments_enriched ORDER BY payment_id;
+```
+
+```text
+   ┌─payment_id─┬─order_id─┬─created_at─┬─customer─┬─amount─┐
+1. │          1 │          │ 1970-01-01 │ Alice    │   25.5 │
+2. │          2 │ A-100    │ 2026-03-01 │ Alice    │     10 │
+   └────────────┴──────────┴────────────┴──────────┴────────┘
+```
+
+As novas linhas estão corretas. A visão não reescreve as linhas que gravou antes da correção: exclua-as da tabela de destino e insira no lugar delas o resultado do `SELECT` corrigido.
+
+## O que mais verificar {#what-else-to-check}
+
+* `ALTER TABLE ... MODIFY QUERY` não faz a verificação que o `CREATE MATERIALIZED VIEW` faz. Ele aceita uma consulta cujos nomes de colunas não correspondem aos da tabela de destino, e a visão volta a gravar valores default. Execute o novo `SELECT` e compare os nomes de colunas dele com os da tabela de destino antes de aplicá-lo.
+* Uma coluna de destino que o `SELECT` simplesmente não retorna é preenchida com seu valor default, sem nenhum erro. Esse comportamento é intencional: ele permite adicionar uma coluna à tabela de destino antes de alterar a visão.
+
+## Páginas relacionadas {#related-pages}
+
+* [`CREATE MATERIALIZED VIEW`](/pt-BR/reference/statements/create/view#materialized-view): como as colunas são associadas pelo nome.
+* [Boas práticas para JOINs em visões materializadas](/pt-BR/concepts/features/materialized-views/incremental-materialized-view#join-best-practices)
