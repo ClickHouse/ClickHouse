@@ -2094,9 +2094,9 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::calculateProjections(const Blo
     /// projection. This avoids retaining unrelated wide source columns in the
     /// pre-calculate squash buffer.
     Block slim_block;
+    const auto & storage_columns = global_ctx->metadata_snapshot->getColumns();
     for (const auto & name : ctx->pre_calculate_required_columns)
-        if (block.has(name))
-            slim_block.insert(block.getByName(name));
+        ProjectionDescription::insertRequiredColumn(slim_block, block, name, storage_columns);
 
     auto & pre_squash = *ctx->pre_calculate_squash;
     pre_squash.setHeader(slim_block.cloneEmpty());
@@ -2509,8 +2509,12 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::finalize() const
     if (ctx->need_remove_expired_values && global_ctx->ttl_merges_blocker->isCancelled())
         throw Exception(ErrorCodes::ABORTED, "Cancelled merging parts with expired TTL");
 
+    /// A transactional commit stores the removal of the source parts durably, so the merged part must be durable too.
+    const bool commit_records_removal = global_ctx->txn || global_ctx->data->transactions_enabled.load(std::memory_order_relaxed);
     const size_t sum_compressed_bytes_upper_bound = global_ctx->merge_list_element_ptr->total_size_bytes_compressed;
-    ctx->need_sync = global_ctx->data_settings->needSyncPart(ctx->sum_input_rows_upper_bound, sum_compressed_bytes_upper_bound);
+    ctx->need_sync = commit_records_removal
+        || global_ctx->data_settings->needSyncPart(ctx->sum_input_rows_upper_bound, sum_compressed_bytes_upper_bound);
+    global_ctx->new_data_part->sync_before_commit = commit_records_removal;
 }
 
 namespace
