@@ -126,6 +126,9 @@ struct DeferredObjectSplit : public IObjectIterator
 
     std::optional<UInt64> getSnapshotVersion() const override { return iterator->getSnapshotVersion(); }
 
+    /// No `requestScanTotals`: this iterator is put over one that was already asked (or not).
+    [[nodiscard]] std::optional<ObjectIteratorScanTotals> takeScanTotals() override { return iterator->takeScanTotals(); }
+
     void setEmitProfileEvents(bool value) override
     {
         emit_profile_events = value;
@@ -679,8 +682,9 @@ ObjectInfos DeferredObjectSplit::splitObject(const ObjectInfoPtr & object_info)
     if (object.metadata->getContentCacheToken().has_value())
         object_with_metadata.emplace(object);
 
-    /// Several buckets per source, so that a source that finishes early takes more. A source takes its next bucket while
-    /// still reading the current one, so with one bucket per source one source could take two and another none.
+    /// Several buckets per source, so that a source that finishes early takes more: the buckets can take very different
+    /// times to read. The readers of the next buckets are created ahead and shared by the sources (see
+    /// `StorageObjectStorageSource::createReaderAhead`), so a bucket taken ahead goes to the source that is free first.
     static constexpr size_t buckets_per_source = 4;
     auto object_buckets = FormatFactory::instance().getSplitter(configuration->format)->splitForParallelReading(
         num_sources * buckets_per_source, *read_buf, format_settings ? *format_settings : getFormatSettings(context),
