@@ -4,12 +4,14 @@
 #include <DataTypes/IDataType_fwd.h>
 #include <Formats/FormatSettings.h>
 
+#include <optional>
 #include <string_view>
 
 
 namespace DB
 {
 
+class DataTypeVariant;
 class IDataType;
 
 /** Used to interpret expressions in a set in IN,
@@ -71,7 +73,11 @@ class IDataType;
   * The strictness checks apply recursively inside composite types (Tuple, Array, Map), so e.g. a
   * Tuple(Decimal64(2)) element inside an Array is also checked for precision loss, and a Float32 element
   * is rounded only when `convert_inexact_floats` is set. An element that does not fit makes the whole
-  * composite Null in both modes, also when the element type is `Nullable`.
+  * composite Null in both modes, also when the element type is `Nullable`. For a caller with
+  * `convert_inexact_floats` (and not `strict`), an element of type `Time` / `Time64` is converted from the
+  * element type of `from_type_hint`, as for a plain column of that type. With `null_elements_as_default`, a NULL
+  * element of a `Tuple`, `Array` or `Map` (also nested in one another) that its element type cannot hold becomes
+  * that type's default instead, as `input_format_null_as_default` puts it.
   *
   * This makes the IN operator use exact value semantics:
   *   CAST(1, 'Bool') IN (1)   -> 1  (1 is representable as Bool, matches true)
@@ -89,10 +95,17 @@ Field convertFieldToType(
     const IDataType * from_type_hint = nullptr,
     const FormatSettings & format_settings = {},
     bool strict = false,
-    bool convert_inexact_floats = false);
+    bool convert_inexact_floats = false,
+    bool null_elements_as_default = false);
 
 /// Same as convertFieldToType but returns empty Field in case of an exception.
 Field tryConvertFieldToType(const Field & from_value, const IDataType & to_type, const IDataType * from_type_hint = nullptr, const FormatSettings & format_settings = {}, bool strict = false, bool convert_inexact_floats = false);
+
+/// Converts a non-NULL `src` to the first alternative of `type` that holds it exactly, else (not `strict`) to the first that
+/// converts it at all; returns its global discriminator and the value in `result`, nullopt when none converts `src`.
+std::optional<size_t> convertFieldToVariantAlternative(
+    const Field & src, const DataTypeVariant & type, const IDataType * from_type_hint, const FormatSettings & format_settings,
+    bool strict, bool convert_inexact_floats, Field & result);
 
 /// Does the same, but throws ARGUMENT_OUT_OF_BOUND if value does not fall into the range.
 /// `convert_inexact_floats` is off by default so that callers resolving an exact target (e.g.

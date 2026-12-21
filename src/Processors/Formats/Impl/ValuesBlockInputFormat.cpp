@@ -1,7 +1,9 @@
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnVariant.h>
 #include <IO/ReadHelpers.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/normalizeDivision.h>
+#include <Interpreters/convertColumnToType.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
@@ -13,6 +15,7 @@
 #include <Formats/ParseError.h>
 #include <Core/Block.h>
 #include <base/find_symbols.h>
+#include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <Common/checkStackSize.h>
 #include <Common/CurrentThread.h>
@@ -27,6 +30,7 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <IO/ReadBufferFromString.h>
 
 namespace DB
@@ -737,14 +741,13 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
 
     Field & expression_value = value_raw.first;
 
-    if (format_settings.null_as_default)
-        tryToReplaceNullFieldsInComplexTypesWithDefaultValues(expression_value, type);
-
     /// This materializes a value into a column (the `INSERT` VALUES expression fallback), so convert
     /// to the nearest representable floating-point value like CAST, consistent with the streaming
     /// literal path and the `values` table function (issue #43144). This is not a pruning/comparison
     /// path, so the lossy float conversion is safe here. See `convert_inexact_floats` in the header.
-    Field value = convertFieldToType(expression_value, type, value_raw.second.get(), format_settings, /*strict=*/false, /*convert_inexact_floats=*/true);
+    Field value = convertFieldToType(
+        expression_value, type, value_raw.second.get(), format_settings, /*strict=*/false, /*convert_inexact_floats=*/true,
+        /*null_elements_as_default=*/format_settings.null_as_default);
 
     /// Check that we are indeed allowed to insert a NULL.
     if (value.isNull() && !canContainNull(type))
@@ -765,12 +768,34 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     /// Instead try to create a column with single element and cast it to the destination type.
     if (type.hasDynamicStructure())
     {
+        if (format_settings.null_as_default)
+            tryToReplaceNullFieldsInComplexTypesWithDefaultValues(expression_value, type);
         ColumnPtr const_column = value_raw.second->createColumnConst(1, expression_value);
         auto casted_column = castColumn(ColumnWithTypeAndName(const_column, value_raw.second, ""), type.getPtr(), nullptr);
         column.insertFrom(*casted_column->convertToFullColumnIfConst(), 0);
     }
     else
     {
+        /// A materialized `Variant` holds what a plain column of its alternative gets, see `variantAlternativeOfField`.
+        const auto * variant_type = typeid_cast<const DataTypeVariant *>(&type);
+        if (variant_type && !value.isNull() && !isVariant(*value_raw.second) && !isDynamic(*value_raw.second)
+            && !variant_type->tryGetVariantDiscriminator(value_raw.second->getName()))
+        {
+            const auto discriminator = variantAlternativeOfField(value, expression_value, value_raw.second.get(), *variant_type, format_settings);
+            const auto & alternative_type = variant_type->getVariant(discriminator);
+            Field alternative_value = convertFieldToType(
+                expression_value, *alternative_type, value_raw.second.get(), format_settings, /*strict=*/false, /*convert_inexact_floats=*/true);
+            if (alternative_value.isNull())
+            {
+                buf->rollbackToCheckpoint();
+                throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Cannot convert value '{}' from {}: it cannot be represented as {}",
+                    fieldToString(expression_value), value_raw.second->getName(), alternative_type->getName());
+            }
+            auto alternative = alternative_type->createColumn();
+            alternative->insert(alternative_value);
+            assert_cast<ColumnVariant &>(column).insertIntoVariantFrom(discriminator, *alternative, 0);
+            return true;
+        }
         column.insert(value);
     }
     return true;
