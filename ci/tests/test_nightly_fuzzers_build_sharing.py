@@ -7,12 +7,11 @@ things have to line up for that, and all three were wrong:
 
   - The job digest covers `command` and the `provides` artifact configs
     (ci/praktika/digest.py drops only requires/enable_commit_status/
-    allow_failure/force_success/digest_config). MasterCI takes
-    release_build_jobs_with_examples, which appends --build-examples and
-    CLICKHOUSE_EXAMPLES to the ARM release job, so a workflow taking the plain
-    release_build_jobs variant hashes differently for that job. The shared build
-    is the AMD one, where the two lists still agree, so the arms below pin that
-    agreement rather than assume it.
+    allow_failure/force_success/digest_config). Both workflows take the plain
+    release_build_jobs: `clickhouse-examples` is built by `arm_debug`
+    (build_jobs_with_examples), without ThinLTO, so no release build appends
+    --build-examples and CLICKHOUSE_EXAMPLES. The arms below pin that agreement
+    rather than assume it.
 
   - The long-retention tags are part of those artifact configs, so an untagged
     upload misses the cache. It cannot damage MasterCI's own upload: the S3 prefix
@@ -53,7 +52,6 @@ from ci.defs.job_configs import JobConfigs  # noqa: E402
 from ci.praktika.native_jobs import _publish_latest_docker_manifest  # noqa: E402
 from ci.workflows.master import workflow as master_workflow  # noqa: E402
 from ci.workflows.nightly_fuzzers import workflow as nightly_workflow  # noqa: E402
-from ci.workflows.nightly_sqlancer import workflow as sqlancer_workflow  # noqa: E402
 from ci.workflows.release_branches import (  # noqa: E402
     workflow as release_workflow,
 )
@@ -61,7 +59,7 @@ from ci.workflows.weekly_fuzzers_corpus import (  # noqa: E402
     workflow as corpus_workflow,
 )
 
-_SHARED_BUILD = "Build (amd_release)"
+_SHARED_BUILD = "Build (arm_release)"
 
 # ci/praktika/digest.py's drop list, mirrored so a change there surfaces here.
 _DROPPED_FROM_DIGEST = [
@@ -176,16 +174,25 @@ class TestBuildIsSharedWithMasterCI:
         )
         assert _config_digest(job, untagged) != _config_digest(job, nightly_workflow)
 
-    def test_the_examples_wiring_does_not_reach_the_shared_build(self):
-        # It is appended to the ARM release job only, which is why the plain and
-        # the with-examples list agree on the AMD job the two workflows share.
-        with_examples = [
-            j.name
-            for j in JobConfigs.release_build_jobs_with_examples
-            if "--build-examples" in j.command
+    def test_the_examples_are_built_without_thinlto(self):
+        # `clickhouse-examples` costs a second ThinLTO backend run over the same
+        # modules when linked by a ThinLTO build, so only the non-ThinLTO `arm_debug`
+        # build builds it, and the release build the two workflows share does not.
+        assert not [
+            j.name for j in JobConfigs.release_build_jobs if "--build-examples" in j.command
         ]
-        assert with_examples, "no job takes the examples: this arm is vacuous"
-        assert _SHARED_BUILD not in with_examples
+        assert [
+            j.name
+            for j in JobConfigs.build_jobs_with_examples
+            if "--build-examples" in j.command
+        ] == ["Build (arm_debug)"]
+        nightly, master = _mangled("NightlyFuzzers"), _mangled("MasterCI")
+        assert (
+            _job(nightly, _SHARED_BUILD).command == _job(master, _SHARED_BUILD).command
+        )
+        assert sorted(_job(nightly, _SHARED_BUILD).provides) == sorted(
+            _job(master, _SHARED_BUILD).provides
+        )
 
     def test_what_the_shared_build_provides_is_declared(self):
         # An artifact a job provides but the workflow does not declare has
@@ -225,9 +232,9 @@ class TestLatestTagIsBaseBranchOnly:
         )
 
     def test_a_workflow_that_does_not_tag_latest_never_publishes(self):
-        assert not sqlancer_workflow.set_latest_for_docker_merged_manifest
-        for branch in (*sqlancer_workflow.branches, "some/other-branch"):
-            assert not _publish_latest_docker_manifest(sqlancer_workflow, branch)
+        assert not corpus_workflow.set_latest_for_docker_merged_manifest
+        for branch in (*corpus_workflow.branches, "some/other-branch"):
+            assert not _publish_latest_docker_manifest(corpus_workflow, branch)
 
     def _add_latest_reaching_the_merge(self, monkeypatch, branch):
         """The argument `Docker.merge_manifest` receives, not the decision alone.
@@ -308,25 +315,30 @@ class TestConsumerRequiresTheReleaseBinary:
     binary to run and the sharing asserted above is pointless.
     """
 
-    _CONSUMER = "libFuzzer tests"
+    # One job per shard.
+    _CONSUMERS = ["libFuzzer tests (1/2)", "libFuzzer tests (2/2)"]
 
     def test_job_config_requires_the_release_binary(self):
-        assert ArtifactNames.CH_AMD_RELEASE in JobConfigs.libfuzzer_job.requires
+        assert JobConfigs.libfuzzer_jobs
+        for job in JobConfigs.libfuzzer_jobs:
+            assert ArtifactNames.CH_ARM_RELEASE in job.requires
 
-    def test_the_workflow_job_requires_it_too(self):
+    @pytest.mark.parametrize("consumer", _CONSUMERS)
+    def test_the_workflow_job_requires_it_too(self, consumer):
         # The workflow takes the shared config, but a workflow is free to
         # substitute a job, so assert the instance the workflow will run.
         assert (
-            ArtifactNames.CH_AMD_RELEASE
-            in _job(nightly_workflow, self._CONSUMER).requires
+            ArtifactNames.CH_ARM_RELEASE
+            in _job(nightly_workflow, consumer).requires
         )
 
-    def test_the_workflow_produces_what_the_consumer_requires(self):
+    @pytest.mark.parametrize("consumer", _CONSUMERS)
+    def test_the_workflow_produces_what_the_consumer_requires(self, consumer):
         # An edge naming an artifact no job in this workflow provides would
         # never resolve.
         provided = {a for job in nightly_workflow.jobs for a in job.provides}
-        required = set(_job(nightly_workflow, self._CONSUMER).requires)
-        assert ArtifactNames.CH_AMD_RELEASE in provided
+        required = set(_job(nightly_workflow, consumer).requires)
+        assert ArtifactNames.CH_ARM_RELEASE in provided
         assert required <= provided, sorted(required - provided)
 
     def test_dictionary_inputs_are_in_the_consumer_digest(self):
@@ -334,7 +346,7 @@ class TestConsumerRequiresTheReleaseBinary:
         # update_dict.sh in turn runs generate_source_dict.sh for the
         # source-vs-binary coverage check, so a change to any of the three has
         # to re-run it rather than take a cache hit.
-        include_paths = JobConfigs.libfuzzer_job.digest_config.include_paths
+        include_paths = JobConfigs.libfuzzer_jobs[0].digest_config.include_paths
         missing = [
             path
             for path in (
@@ -381,7 +393,7 @@ class TestOnlyTheGeneratingJobNeedsTheBinary:
             job.name
             for job in self._script_jobs()
             if ("--minimize-only" in job.command)
-            == (ArtifactNames.CH_AMD_RELEASE in job.requires)
+            == (ArtifactNames.CH_ARM_RELEASE in job.requires)
         ]
         assert mismatched == [], mismatched
 
@@ -395,7 +407,7 @@ class TestOnlyTheGeneratingJobNeedsTheBinary:
         # The other half: a job cannot be given an artifact its workflow never
         # produces, so this is what makes the requirement above unsatisfiable.
         provided = {a for job in corpus_workflow.jobs for a in job.provides}
-        assert ArtifactNames.CH_AMD_RELEASE not in provided
+        assert ArtifactNames.CH_ARM_RELEASE not in provided
 
 
 class TestLongRetentionTags:

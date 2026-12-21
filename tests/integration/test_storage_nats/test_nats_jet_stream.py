@@ -15,8 +15,14 @@ from helpers.test_tools import TSV
 
 from . import common as nats_helpers
 from . import nats_pb2
-
-from nats.js import api
+from .jet_stream_common import (
+    add_durable_consumer,
+    add_stream,
+    delete_stream,
+    get_consumer_info,
+    get_stream_info,
+    publish_messages,
+)
 
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
@@ -35,20 +41,7 @@ instance = cluster.add_instance(
 
 # Helpers
 
-async def publish_messages(cluster_inst, stream, subject, messages=(), bytes=None):
-    nc = await nats_helpers.nats_connect_ssl(cluster_inst)
-    logging.debug("NATS connection status: " + str(nc.is_connected))
-
-    for message in messages:
-        await nc.jetstream().publish(subject, message.encode(), stream=stream)
-    if bytes is not None:
-        await nc.jetstream().publish(subject, bytes, stream=stream)
-    await nc.flush()
-    logging.debug("Finished publishing to " + subject)
-
-    await nc.close()
-
-async def receive_messages(cluster_inst, stream_name, consumer_name, subject, decode_data=True):
+async def receive_messages(cluster_inst, stream_name, consumer_name, subject, decode_data=True, expected_count=None):
     nc = await nats_helpers.nats_connect_ssl(cluster_inst)
     js = nc.jetstream()
 
@@ -58,7 +51,9 @@ async def receive_messages(cluster_inst, stream_name, consumer_name, subject, de
 
     try:
         while True:
-            msgs = await sub.fetch(1)
+            # An `INSERT` returns after the stream has stored all its messages, so an extra one is delivered at once.
+            timeout = 0.5 if expected_count is not None and len(result) >= expected_count else 5
+            msgs = await sub.fetch(1, timeout=timeout)
             for msg in msgs:
                 result.append(msg.data.decode() if decode_data else msg.data)
                 await msg.ack()
@@ -71,89 +66,6 @@ async def receive_messages(cluster_inst, stream_name, consumer_name, subject, de
     await nc.close()
 
     return result
-
-
-async def add_stream(cluster_inst, stream_name, stream_subjects):
-    nc = await nats_helpers.nats_connect_ssl(cluster_inst)
-    logging.debug("NATS connection status: " + str(nc.is_connected))
-
-    # Create JetStream context.
-    js = nc.jetstream()
-
-    stream_info = await js.add_stream(name=stream_name, subjects=stream_subjects)
-    logging.debug("added NATS jet stream: " + str(stream_info))
-
-    await nc.close()
-
-async def get_stream_info(cluster_inst, stream_name) -> api.StreamInfo:
-    nc = await nats_helpers.nats_connect_ssl(cluster_inst)
-    logging.debug("NATS connection status: " + str(nc.is_connected))
-
-    # Create JetStream context.
-    js = nc.jetstream()
-
-    stream_info = await js.stream_info(stream_name)
-    logging.debug("recived NATS jet stream info: " + str(stream_info))
-
-    await nc.close()
-    return stream_info
-
-async def delete_stream(cluster_inst, stream_name):
-    nc = await nats_helpers.nats_connect_ssl(cluster_inst)
-    logging.debug("NATS connection status: " + str(nc.is_connected))
-
-    # Create JetStream context.
-    js = nc.jetstream()
-
-    # Persist messages on 'foo's subject.
-    await js.delete_stream(name=stream_name)
-
-    await nc.close()
-
-
-async def add_durable_consumer(cluster_inst, stream_name, consumer_name):
-    nc = await nats_helpers.nats_connect_ssl(cluster_inst)
-    logging.debug("NATS connection status: " + str(nc.is_connected))
-
-    # Create JetStream context.
-    js = nc.jetstream()
-
-    consumer_config = api.ConsumerConfig(name=consumer_name, durable_name=consumer_name)
-
-    # Persist messages on 'foo's subject.
-    consumer_info = await js.add_consumer(stream=stream_name, config=consumer_config)
-    logging.debug("added durable NATS jet stream consumer: " + str(consumer_info))
-
-    await nc.close()
-
-
-async def get_consumer_info(cluster_inst, stream_name, consumer_name):
-    nc = await nats_helpers.nats_connect_ssl(cluster_inst)
-    consumer_info = await nc.jetstream().consumer_info(stream_name, consumer_name)
-    await nc.close()
-    return consumer_info
-
-async def delete_durable_consumer(cluster_inst, stream_name, consumer_name):
-    nc = await nats_helpers.nats_connect_ssl(cluster_inst)
-    logging.debug("NATS connection status: " + str(nc.is_connected))
-
-    # Create JetStream context.
-    js = nc.jetstream()
-
-    # Persist messages on 'foo's subject.
-    await js.delete_consumer(stream_name, consumer_name)
-
-    await nc.close()
-
-
-async def get_num_waiting(cluster_inst, stream_name, consumer_name):
-    nc = await nats_helpers.nats_connect_ssl(cluster_inst)
-    js = nc.jetstream()
-
-    consumer_info = await js.consumer_info(stream_name, consumer_name)
-
-    await nc.close()
-    return consumer_info.num_waiting
 
 
 # Fixtures
@@ -205,6 +117,7 @@ def test_nats_select_empty(nats_cluster):
         """
     )
 
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
     assert int(instance.query("SELECT count() FROM test.nats")) == 0
 
 
@@ -591,6 +504,7 @@ def test_nats_big_message(nats_cluster):
 
     nats_helpers.wait_query_result(instance, "SELECT count() FROM test.view", batch_messages * nats_messages)
 
+
 def test_nats_mv_combo(nats_cluster):
 
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
@@ -697,10 +611,81 @@ def test_nats_insert(nats_cluster):
 
     instance.query_with_retry("INSERT INTO test.nats VALUES {}".format(values))
 
-    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject"))
+    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject", expected_count=50))
 
     result = "\n".join(insert_messages)
     nats_helpers.check_result(result, True)
+
+
+def test_nats_insert_into_missing_stream(nats_cluster):
+    instance.query(
+        """
+        CREATE TABLE test.nats (key UInt64, value UInt64)
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_stream = 'missing_stream',
+                     nats_subjects = 'missing_subject',
+                     nats_format = 'JSONEachRow';
+        """
+    )
+
+    # 5000 messages do not fit into the queue of the producer.
+    for rows in [1, 5000]:
+        error = instance.query_and_get_error(
+            f"INSERT INTO test.nats SELECT number, number FROM numbers({rows})", timeout=60
+        )
+        assert "there is no JetStream stream for this subject" in error, error
+
+    # The producer fails too, but the INSERT reports the error of its SELECT.
+    error = instance.query_and_get_error(
+        "INSERT INTO test.nats SELECT number, throwIf(number = 1) FROM numbers(2) "
+        "SETTINGS max_block_size = 1, min_insert_block_size_rows = 1",
+        timeout=60,
+    )
+    assert "Value passed to 'throwIf' function is non-zero" in error, error
+
+
+def test_nats_insert_message_over_max_payload(nats_cluster):
+    instance.query(
+        """
+        CREATE TABLE test.nats (key UInt64, value String)
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_stream = 'test_stream',
+                     nats_subjects = 'test_subject',
+                     nats_format = 'JSONEachRow';
+        """
+    )
+
+    # The first message is larger than the server's max_payload (1 MiB by default),
+    # and 5000 messages do not fit into the queue of the producer.
+    error = instance.query_and_get_error(
+        "INSERT INTO test.nats SELECT number, repeat('aa', if(number = 0, 1000000, 0)) FROM numbers(5000)",
+        timeout=60,
+    )
+    assert "Cannot publish to NATS subject test_subject: Maximum Payload Exceeded" in error, error
+
+    # The stream rejects a message over its max_msg_size.
+    asyncio.run(add_stream(cluster, "small_stream", ["small_subject"], max_msg_size=100))
+    try:
+        instance.query(
+            """
+            CREATE TABLE test.nats_small (key UInt64, value String)
+                ENGINE = NATS
+                SETTINGS nats_url = 'nats1:4444',
+                         nats_stream = 'small_stream',
+                         nats_subjects = 'small_subject',
+                         nats_format = 'JSONEachRow';
+            """
+        )
+        error = instance.query_and_get_error(
+            "INSERT INTO test.nats_small SELECT number, repeat('a', if(number = 0, 1000, 0)) FROM numbers(5000)",
+            timeout=60,
+        )
+        assert "Cannot publish to NATS subject small_subject" in error, error
+        assert "message size exceeds maximum allowed" in error, error
+    finally:
+        asyncio.run(delete_stream(cluster, "small_stream"))
 
 
 def test_fetching_messages_without_mv(nats_cluster):
@@ -726,7 +711,7 @@ def test_fetching_messages_without_mv(nats_cluster):
 
     instance.query_with_retry("INSERT INTO test.nats VALUES {}".format(values))
 
-    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject"))
+    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject", expected_count=50))
     result = "\n".join(insert_messages)
     nats_helpers.check_result(result, True)
 
@@ -804,7 +789,7 @@ def test_nats_many_subjects_insert_right(nats_cluster):
 
     instance.query_with_retry("INSERT INTO test.nats SETTINGS stream_like_engine_insert_queue='right_insert1' VALUES {}".format(values))
 
-    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "right_insert1"))
+    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "right_insert1", expected_count=50))
     result = "\n".join(insert_messages)
     nats_helpers.check_result(result, True)
 
@@ -1042,6 +1027,41 @@ def test_nats_virtual_column_with_materialized_view(nats_cluster):
     assert TSV(result) == TSV(expected)
 
 
+def test_nats_jet_stream_physical_column_overrides_virtual_column(nats_cluster):
+
+    asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
+
+    instance.query(
+        """
+        CREATE TABLE test.nats (key UInt64, _subject UInt64)
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_stream = 'test_stream',
+                     nats_consumer_name = 'test_consumer',
+                     nats_subjects = 'test_subject',
+                     nats_format = 'JSONEachRow',
+                     nats_commit_on_select = 1;
+        CREATE TABLE test.view (key UInt64, subject UInt64)
+            ENGINE = MergeTree()
+            ORDER BY key;
+        """
+    )
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+
+    asyncio.run(publish_messages(nats_cluster, "test_stream", "test_subject", [json.dumps({"key": 1, "_subject": 101})]))
+    assert TSV(instance.query("SELECT key, _subject FROM test.nats SETTINGS rabbitmq_max_wait_ms = 60000")) == TSV("1\t101")
+
+    instance.query(
+        """
+        CREATE MATERIALIZED VIEW test.refresh REFRESH EVERY 1 YEAR APPEND TO test.view EMPTY AS
+            SELECT key, _subject AS subject FROM test.nats SETTINGS rabbitmq_max_wait_ms = 60000;
+        """
+    )
+    asyncio.run(publish_messages(nats_cluster, "test_stream", "test_subject", [json.dumps({"key": 2, "_subject": 102})]))
+    instance.query("SYSTEM REFRESH VIEW test.refresh; SYSTEM WAIT VIEW test.refresh;")
+    assert TSV(instance.query("SELECT key, subject FROM test.view")) == TSV("2\t102")
+
+
 def test_nats_many_consumers_to_each_queue(nats_cluster):
 
     instance.query(
@@ -1098,293 +1118,12 @@ def test_nats_many_consumers_to_each_queue(nats_cluster):
     nats_helpers.wait_query_result(instance, "SELECT count() FROM test.destination", messages_num * threads_num * num_tables)
 
 
-def test_nats_restore_failed_connection_without_losses_on_write(nats_cluster):
-
-    asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
-
-    instance.query(
-        """
-        CREATE TABLE test.view (key UInt64, value UInt64)
-            ENGINE = MergeTree
-            ORDER BY key;
-        CREATE TABLE test.consume (key UInt64, value UInt64)
-            ENGINE = NATS
-            SETTINGS nats_url = 'nats1:4444',
-                     nats_stream = 'test_stream',
-                     nats_consumer_name = 'test_consumer',
-                     nats_subjects = 'test_subject',
-                     nats_format = 'JSONEachRow',
-                     nats_num_consumers = 2,
-                     nats_row_delimiter = '\\n';
-        CREATE TABLE test.producer_reconnect (key UInt64, value UInt64)
-            ENGINE = NATS
-            SETTINGS nats_url = 'nats1:4444',
-                     nats_stream = 'test_stream',
-                     nats_subjects = 'test_subject',
-                     nats_format = 'JSONEachRow',
-                     nats_row_delimiter = '\\n';
-        CREATE MATERIALIZED VIEW test.consumer TO test.view AS
-            SELECT * FROM test.consume;
-        """
-    )
-
-    messages_num = 100000
-    values = []
-    for i in range(messages_num):
-        values.append("({i}, {i})".format(i=i))
-    values = ",".join(values)
-
-    instance.query_with_retry("INSERT INTO test.producer_reconnect VALUES {}".format(values))
-
-    result = instance.query_with_retry("SELECT count() FROM test.view", sleep_time = 0.1, check_callback = lambda num_rows: int(num_rows) != 0)
-    assert(int(result) != 0)
-
-    nats_helpers.kill_nats(nats_cluster)
-    time.sleep(4)
-    nats_helpers.revive_nats(nats_cluster)
-
-    result = instance.query_with_retry(
-        "SELECT count(DISTINCT key) FROM test.view",
-        retry_count = 300,
-        sleep_time = 1,
-        check_callback = lambda num_rows: int(num_rows) == messages_num)
-    assert int(result) == messages_num, "ClickHouse lost some messages: {}".format(result)
-
-
-RESUBSCRIBE_LOG_LINE = "A subscription was closed by the NATS server, resubscribing"
-SUBSCRIBED_LOG_LINE = "Subscribed to subject test_subject"
-
-
-def _setup_restart_table(subject, consumer_name):
-    asyncio.run(add_durable_consumer(cluster, "test_stream", consumer_name))
-
-    instance.query(
-        """
-        CREATE TABLE test.view (key UInt64, value UInt64)
-            ENGINE = MergeTree
-            ORDER BY key;
-        CREATE TABLE test.consume (key UInt64, value UInt64)
-            ENGINE = NATS
-            SETTINGS nats_url = 'nats1:4444',
-                     nats_stream = 'test_stream',
-                     nats_consumer_name = '{consumer_name}',
-                     nats_subjects = '{subject}',
-                     nats_format = 'JSONEachRow',
-                     nats_row_delimiter = '\\n';
-        CREATE MATERIALIZED VIEW test.consumer TO test.view AS
-            SELECT * FROM test.consume;
-        """.format(subject=subject, consumer_name=consumer_name)
-    )
-    nats_helpers.wait_for_streaming_started(instance, "test.consume")
-
-
-def _publish_and_expect(subject, keys, total_expected):
-    """Publish `keys` and wait until the view holds `total_expected` distinct keys."""
-    messages = [json.dumps({"key": key, "value": key}) for key in keys]
-    asyncio.run(publish_messages(cluster, "test_stream", subject, messages))
-
-    result = instance.query_with_retry(
-        "SELECT count(DISTINCT key) FROM test.view",
-        retry_count = 60,
-        sleep_time = 1,
-        check_callback = lambda num_rows: int(num_rows) == total_expected)
-    assert int(result) == total_expected, "consumption did not resume, view holds {} of {} keys".format(
-        result, total_expected)
-
-
-def _wait_for_parked_pull_request(consumer_name = "test_consumer", time_limit_sec = 60):
-    # Waits until the consumer has a pull request parked server side. `num_waiting` counts exactly
-    # those, so this reads the precondition off the broker rather than inferring it, and observes the
-    # parked request without publishing anything.
-    deadline = time.monotonic() + time_limit_sec
-    num_waiting = 0
-    while time.monotonic() < deadline:
-        num_waiting = asyncio.run(get_num_waiting(cluster, "test_stream", consumer_name))
-        if num_waiting >= 1:
-            return
-        time.sleep(0.2)
-
-    raise AssertionError(
-        "no pull request is parked for consumer {}: num_waiting is {}".format(consumer_name, num_waiting))
-
-
-def _restart_nats(nats_cluster, attempts = 4):
-    # Restarts the broker with a pull request parked, retrying until the restart lands outside the
-    # window this fix does not cover.
-    #
-    # This fix recovers a subscription that the NATS client has closed, which happens when the server
-    # answers our outstanding pull request while shutting down. A restart landing in the milliseconds
-    # between a re-subscribe and its request being parked instead leaves the client holding a
-    # subscription it has no status for, so nothing reports it as closed and it never consumes again -
-    # the residual this fix deliberately does not cover, which a hard kill or a network partition
-    # reaches the same way.
-    #
-    # Such a restart cannot be excluded in advance. Delivering the backlog these tests drain to reach
-    # the idle state is itself followed by a re-subscribe at an unpredictable delay, and `num_waiting`
-    # cannot rule one out because it counts parked requests broker side without saying which
-    # subscription parked them: it reads one for the previous request while a fresh subscription has
-    # none parked yet.
-    #
-    # So it is detected afterwards instead. A re-subscribe logs before it can park a request, so a
-    # subscribe line written between the parked-request check and the restart marks a restart that
-    # never exercised the recovery, and that attempt is retried. Every measured failure has such a
-    # line within tens of milliseconds of the restart and no passing run has one. This decides which
-    # restarts count as a trial and cannot mask the bug it tests for: without the fix, the restart
-    # still lands with no subscribe line in between, so the attempt proceeds and the consumption
-    # assertion fails, which is what the pristine-master arm confirms.
-    for attempt in range(attempts):
-        # Anchored before the wait rather than after it: `num_waiting` can be satisfied by the
-        # previous request while a re-subscribe is already under way, and a window opened only after
-        # the wait returns would not contain that subscribe line at all.
-        anchor = nats_helpers.log_line_count(instance)
-        _wait_for_parked_pull_request()
-
-        nats_helpers.kill_nats(nats_cluster)
-        time.sleep(4)
-        resubscribed = nats_helpers.count_in_log_after(instance, SUBSCRIBED_LOG_LINE, anchor)
-        nats_helpers.revive_nats(nats_cluster)
-        if not resubscribed:
-            return
-
-        logging.info(
-            "restart attempt %s raced a re-subscribe, retrying so the restart exercises the recovery",
-            attempt)
-
-        # The discarded attempt leaves the subscription it raced holding no request: the restart
-        # destroyed that request broker side while the client kept a handle it has no status for, so
-        # nothing reports it closed and the recovery this fix adds never fires for it. Retrying
-        # against it would poll `num_waiting` forever, so rebuild the subscription first and require
-        # a fresh streaming cycle before the next attempt reads the precondition again.
-        instance.query("SYSTEM STOP test.consume")
-        instance.query("SYSTEM START test.consume")
-        nats_helpers.wait_for_streaming_started(instance, "test.consume")
-
-    raise AssertionError(
-        "every one of {} restarts raced a re-subscribe, so the recovery was never exercised".format(
-            attempts))
-
-
-def test_nats_jet_stream_resumes_consuming_after_broker_restart(nats_cluster):
-    # An asynchronous JetStream pull request is renewed only when a message is delivered, and a
-    # reconnect resends the `SUB` line but not the outstanding request, so a broker restart with
-    # nothing in flight used to leave the table subscribed and permanently silent. Draining the
-    # backlog first is what puts the pull chain in that idle state deterministically.
-    _setup_restart_table("test_subject", "test_consumer")
-
-    total_expected = 10
-    _publish_and_expect("test_subject", range(0, 10), total_expected)
-
-    _restart_nats(nats_cluster)
-
-    total_expected += 10
-    _publish_and_expect("test_subject", range(100, 110), total_expected)
-
-
-def test_nats_jet_stream_resumes_consuming_after_two_broker_restarts(nats_cluster):
-    # A one-shot recovery would pass the single-restart test above, so require it to work twice.
-    _setup_restart_table("test_subject", "test_consumer")
-
-    total_expected = 10
-    _publish_and_expect("test_subject", range(0, 10), total_expected)
-
-    for round_index in range(2):
-        first_key = 100 + round_index * 100
-        _restart_nats(nats_cluster)
-
-        total_expected += 10
-        _publish_and_expect("test_subject", range(first_key, first_key + 10), total_expected)
-
-
-def test_nats_jet_stream_does_not_resubscribe_while_healthy(nats_cluster):
-    # The recovery keys on a subscription the client has closed, so a healthy consumer must never
-    # trigger it: an ordinary reconnect does not close a subscription, and firing per streaming
-    # cycle would tear down and rebuild the subscription every few hundred milliseconds.
-    _setup_restart_table("test_subject", "test_consumer")
-
-    # The count is anchored to an absolute log offset, so zero means zero: no such line was written
-    # after this point, however much else the instance logged meanwhile.
-    anchor = nats_helpers.log_line_count(instance)
-    assert anchor > 0, "log offset anchor is not a line number: {}".format(anchor)
-
-    for round_index in range(3):
-        first_key = round_index * 10
-        _publish_and_expect("test_subject", range(first_key, first_key + 10), first_key + 10)
-
-    time.sleep(5)
-
-    assert nats_helpers.log_line_count(instance) >= anchor, "the log rotated, the offset is stale"
-    resubscribes = nats_helpers.count_in_log_after(instance, RESUBSCRIBE_LOG_LINE, anchor)
-    assert resubscribes == 0, "resubscribed {} times without a broker restart".format(resubscribes)
-
-
-def test_nats_jet_stream_settles_after_one_broker_restart(nats_cluster):
-    # After recovering, the table must stop resubscribing. A detector that keeps reporting a dead
-    # subscription would fire on every streaming cycle instead, so bound the count over a quiet
-    # period rather than only checking that consumption resumed.
-    _setup_restart_table("test_subject", "test_consumer")
-
-    total_expected = 10
-    _publish_and_expect("test_subject", range(0, 10), total_expected)
-
-    recovery_anchor = nats_helpers.log_line_count(instance)
-    _restart_nats(nats_cluster)
-
-    total_expected += 10
-    _publish_and_expect("test_subject", range(100, 110), total_expected)
-
-    # Positive control for the zero-count assertions below and in the healthy-consumer test: the
-    # restart above must have recovered through this exact line, so if the production message ever
-    # changes those assertions start failing here instead of silently passing on a literal nothing
-    # emits any more.
-    assert nats_helpers.count_in_log_after(instance, RESUBSCRIBE_LOG_LINE, recovery_anchor) > 0, (
-        "consuming resumed without recovering through {!r}, so a zero count proves nothing".format(
-            RESUBSCRIBE_LOG_LINE))
-
-    # A closure queued while the broker was still coming up can arrive shortly after consuming
-    # resumed, so let that pass before measuring. What is asserted is that recovery then STAYS
-    # quiet: a detector that keeps reporting a dead subscription fires on every streaming cycle and
-    # so keeps adding lines here.
-    time.sleep(5)
-
-    # The count is anchored to an absolute log offset, so zero means zero: no such line was written
-    # after this point, however much else the instance logged meanwhile.
-    anchor = nats_helpers.log_line_count(instance)
-    assert anchor > 0, "log offset anchor is not a line number: {}".format(anchor)
-
-    time.sleep(10)
-
-    # The streaming task reschedules about twice a second, so a detector stuck reporting a dead
-    # subscription would add tens of lines over this window.
-    assert nats_helpers.log_line_count(instance) >= anchor, "the log rotated, the offset is stale"
-    resubscribes = nats_helpers.count_in_log_after(instance, RESUBSCRIBE_LOG_LINE, anchor)
-    assert resubscribes == 0, "kept resubscribing after recovery: {} more lines".format(resubscribes)
-
-
-def test_nats_jet_stream_resumes_consuming_multiple_subjects_after_broker_restart(nats_cluster):
-    # One pull subscription per subject, and both have to resume: recovery keys on any of them
-    # being closed and then re-subscribes the consumer as a whole.
-    _setup_restart_table("test_subject,right_insert1", "test_consumer")
-
-    total_expected = 10
-    _publish_and_expect("test_subject", range(0, 10), total_expected)
-
-    _restart_nats(nats_cluster)
-
-    # Both subjects are asserted separately, so recovering only the one that reported closed would
-    # leave the other silent and fail here.
-    total_expected += 10
-    _publish_and_expect("test_subject", range(100, 110), total_expected)
-
-    total_expected += 10
-    _publish_and_expect("right_insert1", range(200, 210), total_expected)
-
-
 def test_nats_no_connection_at_startup_1(nats_cluster):
 
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
 
     assert(
-        "Cannot connect to Nats"
+        "Cannot connect to NATS"
         in
         instance.query_and_get_error(
             """
@@ -1416,6 +1155,7 @@ def test_nats_no_connection_at_startup_2(nats_cluster):
                      nats_subjects = 'test_subject',
                      nats_format = 'JSONEachRow',
                      nats_num_consumers = '5',
+                     nats_startup_connect_tries = 1,
                      nats_row_delimiter = '\\n';
         CREATE TABLE test.view (key UInt64, value UInt64)
             ENGINE = MergeTree
@@ -1629,7 +1369,7 @@ def test_format_with_prefix_and_suffix(nats_cluster):
         "INSERT INTO test.nats select number*10 as key, number*100 as value from numbers(2) settings format_custom_result_before_delimiter='<prefix>\n', format_custom_result_after_delimiter='<suffix>\n'"
     )
 
-    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject"))
+    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject", expected_count=2))
     assert (
         "".join(insert_messages)
         == "<prefix>\n0\t0\n<suffix>\n<prefix>\n10\t100\n<suffix>\n"
@@ -1663,7 +1403,7 @@ def test_max_rows_per_message(nats_cluster):
         f"INSERT INTO test.nats select number*10 as key, number*100 as value from numbers({num_rows}) settings format_custom_result_before_delimiter='<prefix>\n', format_custom_result_after_delimiter='<suffix>\n'"
     )
 
-    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "external_consumer", "test_subject"))
+    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "external_consumer", "test_subject", expected_count=2))
     assert (
         "".join(insert_messages)
         == "<prefix>\n0\t0\n10\t100\n20\t200\n<suffix>\n<prefix>\n30\t300\n40\t400\n<suffix>\n"
@@ -1724,7 +1464,7 @@ def test_row_based_formats(nats_cluster):
             f"INSERT INTO test.nats select number*10 as key, number*100 as value from numbers({num_rows})"
         )
 
-        insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "external_consumer", 'test_subject', decode_data=False))
+        insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "external_consumer", 'test_subject', decode_data=False, expected_count=num_rows))
         assert len(insert_messages) == num_rows
 
         rows = instance.query_with_retry("SELECT count() FROM test.view", retry_count = 100, check_callback = lambda result: int(result) == num_rows)
@@ -1759,7 +1499,7 @@ def test_block_based_formats_1(nats_cluster):
         retry_count=100)
 
     data = []
-    for message in asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject")):
+    for message in asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject", expected_count=3)):
         splitted = message.split("\n")
 
         assert len(splitted) >= 3
@@ -1819,7 +1559,7 @@ def test_block_based_formats_2(nats_cluster):
             f"INSERT INTO test.nats SELECT number * 10 as key, number * 100 as value FROM numbers({num_rows}) settings max_block_size=12, optimize_trivial_insert_select=0;"
         )
 
-        insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "external_consumer", "test_subject", decode_data=False))
+        insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "external_consumer", "test_subject", decode_data=False, expected_count=9))
         assert len(insert_messages) == 9
 
         rows = instance.query_with_retry("SELECT count() FROM test.view", retry_count = 100, check_callback = lambda result: int(result) == num_rows)
