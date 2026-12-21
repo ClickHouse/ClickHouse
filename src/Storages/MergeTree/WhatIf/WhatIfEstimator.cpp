@@ -16,12 +16,10 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/ProcessList.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
-#include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromRecursiveCTEStep.h>
-#include <Processors/QueryPlan/ReadFromTimeSeries.h>
 #include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageProxy.h>
@@ -94,28 +92,16 @@ std::vector<ReadFromMergeTree *> collectReadSteps(const QueryPlan::Node * root)
     return steps;
 }
 
-template <typename Step>
-size_t countSteps(const QueryPlan::Node * root, bool skip_sets)
-{
-    std::vector<Step *> steps;
-    collectReadSteps(root, steps, skip_sets);
-    return steps.size();
-}
-
 /// the projection half of a read that the optimizer split, as only some parts have the projection it chose
-ReadFromMergeTree * findProjectionHalfOfSplitRead(const std::vector<ReadFromMergeTree *> & read_steps, size_t reads_before_optimization)
+ReadFromMergeTree * findProjectionHalfOfSplitRead(const std::vector<ReadFromMergeTree *> & read_steps)
 {
-    /// a union or a self-join has two reads before optimization too
-    if (read_steps.size() != 2 || reads_before_optimization != 1)
+    if (read_steps.size() != 2)
         return nullptr;
-
-    auto reads_projection = [](const ReadFromMergeTree * step)
-    {
-        const auto analysis = step->getAnalyzedResult();
-        return analysis && analysis->readFromProjection();
-    };
-    const bool first = reads_projection(read_steps[0]);
-    return first == reads_projection(read_steps[1]) ? nullptr : read_steps[first ? 0 : 1];
+    if (read_steps[0]->getSplitFrom() == read_steps[1])
+        return read_steps[0];
+    if (read_steps[1]->getSplitFrom() == read_steps[0])
+        return read_steps[1];
+    return nullptr;
 }
 
 /// optimizes `plan` with the `IN` sets that earlier plans of the statement built, then keeps the sets that it builds
@@ -447,12 +433,6 @@ WhatIfResult estimateHypotheticalObjects(
 
     /// each plan of the statement runs an `IN` subquery only if no earlier plan built its set
     const auto built_sets = std::make_shared<BuiltSetsByHash>();
-    /// as in `collectReadSteps`, the steps in the `IN` sets count only when the query reads no table outside them
-    const bool reads_only_in_sets = countSteps<ReadFromMergeTree>(plan.getRootNode(), /* skip_sets */ true) == 0;
-    /// a materialized CTE and a `TimeSeries` read keep their plan, with any number of reads, out of the tree until optimization
-    const bool has_plan_outside_tree = countSteps<DelayedMaterializingCTEsStep>(plan.getRootNode(), !reads_only_in_sets)
-        + countSteps<ReadFromTimeSeriesStep>(plan.getRootNode(), !reads_only_in_sets) > 0;
-    const size_t reads_before_optimization = collectReadSteps(plan.getRootNode()).size();
     optimizeSharingSets(plan, plan_context, built_sets);
 
     const auto read_steps = collectReadSteps(plan.getRootNode());
@@ -504,10 +484,7 @@ WhatIfResult estimateHypotheticalObjects(
             "EXPLAIN WHATIF requires a query reading from a MergeTree family table");
     }
 
-    /// an optimization can remove the reads outside the sets, as a `minmax_count` projection does, and then the reads to estimate are others
-    const bool same_reads = reads_only_in_sets == (countSteps<ReadFromMergeTree>(plan.getRootNode(), /* skip_sets */ true) == 0);
-    auto * projection_read
-        = has_plan_outside_tree || !same_reads ? nullptr : findProjectionHalfOfSplitRead(read_steps, reads_before_optimization);
+    auto * projection_read = findProjectionHalfOfSplitRead(read_steps);
 
     if (read_steps.size() > 1 && !projection_read)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -584,6 +561,15 @@ WhatIfResult estimateHypotheticalObjects(
         for (const auto & stat : analysis.index_stats)
             if (stat.type == ReadFromMergeTree::IndexType::Skip)
                 satisfied.insert(stat.name);
+        /// a real read checks the forced indexes in the read of the projection parts too
+        if (projection_read)
+        {
+            NameSet used_by_projection;
+            for (const auto & stat : projection_read->getAnalyzedResult()->index_stats)
+                if (stat.type == ReadFromMergeTree::IndexType::Skip)
+                    used_by_projection.insert(stat.name);
+            std::erase_if(satisfied, [&](const auto & name) { return !used_by_projection.contains(name); });
+        }
         for (const auto & idx : result.candidates)
             if (idx.status == WhatIfCandidateResult::Applicable)
                 satisfied.insert(idx.name);

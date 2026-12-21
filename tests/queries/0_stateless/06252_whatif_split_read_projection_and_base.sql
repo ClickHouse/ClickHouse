@@ -51,6 +51,26 @@ EXPLAIN WHATIF SELECT max(x) FROM t3 HAVING max(x) IN (SELECT a FROM t2 WHERE b 
 -- an `IN` subquery that reads another table does not change the split read of t2
 EXPLAIN WHATIF SELECT * FROM t2 WHERE b = 42 AND b IN (SELECT x FROM t3) AND b IN (SELECT toUInt64(metric_name) FROM ts);
 
+-- a correlated subquery gets a copy of the read during optimization: two real reads of one part, one of them from p
+DROP TABLE IF EXISTS t4;
+CREATE TABLE t4 (a UInt64, b UInt64, PROJECTION p (SELECT * ORDER BY b)) ENGINE = MergeTree ORDER BY a
+SETTINGS index_granularity = 100, index_granularity_bytes = 0;
+INSERT INTO t4 SELECT number, number % 100 FROM numbers(10000);
+CREATE HYPOTHETICAL INDEX i ON t4 (a) TYPE minmax GRANULARITY 1;
+EXPLAIN WHATIF SELECT a FROM t4 WHERE EXISTS (SELECT 1 WHERE t4.b = 42) SETTINGS correlated_subqueries_use_in_memory_buffer = 0; -- { serverError NOT_IMPLEMENTED }
+
+-- the read from the projection does not use the forced index of the base table, so the query fails, and EXPLAIN WHATIF too
+DROP TABLE IF EXISTS t5;
+CREATE TABLE t5 (a UInt64, b UInt64, c UInt64, INDEX ic c TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY a
+SETTINGS index_granularity = 10, index_granularity_bytes = 0, add_minmax_index_for_numeric_columns = 0;
+SYSTEM STOP MERGES t5;
+INSERT INTO t5 SELECT number, number % 100, number FROM numbers(1000);
+ALTER TABLE t5 ADD PROJECTION p (SELECT * ORDER BY b);
+INSERT INTO t5 SELECT number, number % 100, number FROM numbers(1000, 1000);
+EXPLAIN WHATIF SELECT * FROM t5 WHERE b = 42 AND c > 5 SETTINGS force_data_skipping_indices = 'ic'; -- { serverError INDEX_NOT_USED }
+
+DROP TABLE t5;
+DROP TABLE t4;
 DROP TABLE ts;
 DROP TABLE t3;
 DROP TABLE t2;
