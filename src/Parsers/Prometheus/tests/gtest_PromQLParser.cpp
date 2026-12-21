@@ -2230,6 +2230,61 @@ PrometheusQueryTree(INSTANT_VECTOR):
 }
 
 
+TEST(PromQLParser, HistogramTrimOperators)
+{
+    /// The parser knows the trim operators, so a query with one fails later as an operator that isn't implemented,
+    /// not here as a syntax error.
+    EXPECT_EQ(parse("up >/ 1"), R"(
+up >/ 1
+
+PrometheusQueryTree(INSTANT_VECTOR):
+    BinaryOperator(>/)
+        InstantSelector:
+            __name__ EQ 'up'
+        Scalar(1)
+)");
+
+    EXPECT_EQ(parse("up </ 1"), R"(
+up </ 1
+
+PrometheusQueryTree(INSTANT_VECTOR):
+    BinaryOperator(</)
+        InstantSelector:
+            __name__ EQ 'up'
+        Scalar(1)
+)");
+
+    /// Vector matching is written as for the other binary operators.
+    expectRoundTrip("foo >/ on(job) bar", "foo >/ on(job) bar");
+    expectRoundTrip("foo </ ignoring(job) bar", "foo </ ignoring(job) bar");
+
+    /// The precedence is that of the comparison operators: lower than `+`, higher than `and`.
+    expectRoundTrip("a + b >/ c", "a + b >/ c");
+    expectRoundTrip("(a + b) >/ c", "a + b >/ c");
+    expectRoundTrip("a + (b >/ c)", "a + (b >/ c)");
+    expectRoundTrip("a </ b and c", "a </ b and c");
+    expectRoundTrip("a </ (b and c)", "a </ (b and c)");
+
+    /// `>` and `<` followed by another operand are still comparisons.
+    expectRoundTrip("a > b / c", "a > b / c");
+    expectRoundTrip("a < b / c", "a < b / c");
+
+    /// The trim operators aren't comparisons, so they don't take the `bool` modifier.
+    for (const auto & [query, expected_error_pos] : std::initializer_list<std::pair<std::string_view, size_t>>{
+             {"up >/ bool 1", 6},
+             {"up </ bool 1", 6},
+         })
+    {
+        PrometheusQueryTree query_tree;
+        String error_message;
+        size_t error_pos = String::npos;
+
+        EXPECT_FALSE(query_tree.tryParse(query, 3, &error_message, &error_pos)) << query;
+        EXPECT_EQ(error_message, "bool modifier can only be used on comparison operators") << query;
+        EXPECT_EQ(error_pos, expected_error_pos) << query;
+    }
+}
+
 TEST(PromQLParser, StandaloneStepRangeFunctions)
 {
     for (const auto * query :
@@ -2259,5 +2314,60 @@ TEST(PromQLParser, InvalidStandaloneStepRangeFunctions)
         size_t error_pos = 0;
         EXPECT_FALSE(tree.tryParse(query, 3, &error_message, &error_pos)) << query;
         EXPECT_FALSE(error_message.empty()) << query;
+    }
+}
+
+
+TEST(PromQLParser, HistogramFunctionNames)
+{
+    /// The parser knows these functions, so a call fails later as a function that isn't implemented,
+    /// not here as a syntax error.
+    for (const auto * const function_name : {"histogram_avg", "histogram_stddev", "histogram_stdvar"})
+    {
+        EXPECT_EQ(parse(fmt::format("{}(up)", function_name)), fmt::format(R"(
+{0}(up)
+
+PrometheusQueryTree(INSTANT_VECTOR):
+    Function({0}):
+        InstantSelector:
+            __name__ EQ 'up'
+)", function_name));
+    }
+
+    EXPECT_EQ(parse(R"(histogram_quantiles(up, "q", 0.5, 0.9))"), R"(
+histogram_quantiles(up, "q", 0.5, 0.9)
+
+PrometheusQueryTree(INSTANT_VECTOR):
+    Function(histogram_quantiles):
+        InstantSelector:
+            __name__ EQ 'up'
+        StringLiteral('q')
+        Scalar(0.5)
+        Scalar(0.9)
+)");
+
+    /// `histogram_quantile` is a prefix of `histogram_quantiles`, and both stay separate functions.
+    EXPECT_EQ(parse("histogram_quantile(0.5, up)"), R"(
+histogram_quantile(0.5, up)
+
+PrometheusQueryTree(INSTANT_VECTOR):
+    Function(histogram_quantile):
+        Scalar(0.5)
+        InstantSelector:
+            __name__ EQ 'up'
+)");
+
+    /// A function name without a call is still a metric name.
+    for (const auto * const function_name : {"histogram_avg", "histogram_stddev", "histogram_stdvar", "histogram_quantiles"})
+    {
+        EXPECT_EQ(parse(function_name), fmt::format(R"(
+{0}
+
+PrometheusQueryTree(INSTANT_VECTOR):
+    InstantSelector:
+        __name__ EQ '{0}'
+)", function_name));
+
+        expectRoundTrip(fmt::format(R"({}{{job="x"}})", function_name), fmt::format(R"({}{{job="x"}})", function_name));
     }
 }

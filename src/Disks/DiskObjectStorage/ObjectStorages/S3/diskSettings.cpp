@@ -212,6 +212,7 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
     /// Non-disk S3 access (table functions, S3/S3Queue engines, DataLake reads) is user SQL and must not use
     /// server credentials. Server disks may; user dynamic S3 disks are handled earlier in getDiskConfigurationFromAST.
     credentials_configuration.forbid_implicit_credentials = !for_disk_s3 && context->shouldRestrictUserQueryS3Credentials();
+    credentials_configuration.use_server_web_identity = auth_settings.use_server_web_identity;
 
     /// A Google credential counts as explicit below only when the query, a named collection or a BigLake catalog supplied
     /// it (see `S3AuthSettings::google_credentials_explicit`). One merged from the server `<s3>`/endpoint config, e.g.

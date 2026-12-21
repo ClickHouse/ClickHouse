@@ -192,13 +192,13 @@ namespace ErrorCodes
 
 void validateSystemUserQueryLog(ContextPtr context, const IDatabase & system_database)
 {
-    if (!context->getConfigRef().getBool("query_log.enable_user_query_log", true))
+    if (!context->getConfigRefSlow().getBool("query_log.enable_user_query_log", true))
         return;
 
     /// The query log table is always created in the `system` database: `SystemLog::createSystemLog` coerces any
     /// other configured `query_log.database` back to `system`. So the collision with `system.user_query_log`
     /// happens for `query_log.table = user_query_log` regardless of the configured `query_log.database`.
-    if (context->getConfigRef().getString("query_log.table", "query_log") == "user_query_log")
+    if (context->getConfigRefSlow().getString("query_log.table", "query_log") == "user_query_log")
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "The `query_log.table` server setting cannot be set to `user_query_log`: "
             "the query log table is always created in the `system` database, where `system.user_query_log` "
@@ -1197,9 +1197,9 @@ SELECT * FROM system.build_options LIMIT 5
 ┌─name─────────────┬─value─┐
 │ USE_AWS_S3       │ 1     │
 │ USE_BROTLI       │ 1     │
-│ USE_BZIP2        │ 1     │
 │ USE_CASSANDRA    │ 1     │
 │ USE_DATASKETCHES │ 1     │
+│ USE_ICU          │ 1     │
 └──────────────────┴───────┘
 ```
 )DOCS_MD");
@@ -1547,6 +1547,8 @@ The following kinds of entities are collected (the value of the `type` column is
 - Asynchronous metrics (`Asynchronous Metric`)
 - System tables (`System Table`)
 - SQL statements (`Statement`)
+
+For regular functions, the documentation ends with the declarative signature of the function: the types of the arguments it accepts and the type of its result, as in the `signature` column of [`system.functions`](/reference/system-tables/functions), with the alternatives of the signature on separate lines. A function without a declarative signature, an alias, and a function whose `description` is the entire reference page do not have this section.
 
 For settings (of any kind), the documentation is the setting's description, together with its type and default value; obsolete settings are not exposed. It also carries the history of the changes of the setting's default value across ClickHouse versions: the version in which the setting was introduced and every later change of its default, with the previous value, the new value and the reason for the change. This is the same data that backs the `compatibility` setting and [`system.settings_changes`](/reference/system-tables/settings_changes), so it covers the changes recorded since that mechanism was introduced: an older setting whose default never changed has no history, and neither do server settings, which `compatibility` does not cover. The records are part of the declaration of a setting, so the history of a setting that was renamed is not cut at the rename. An alias carries the history of its own name: the records of its setting that name it as an alias or as a former name of the setting.
 
@@ -1949,6 +1951,8 @@ ORDER BY event_time_microseconds;
 .description
 Contains information about existing data skipping indices in all the tables.
 
+The `type_full` and `expr` columns are empty unless you have the `SHOW COLUMNS` privilege on the table, the privilege that `DESCRIBE` and `SHOW CREATE TABLE` require. Indices created implicitly (for example by `add_minmax_index_for_numeric_columns`) are listed only with `SHOW COLUMNS`. Before version 27.1, `SHOW TABLES` was enough.
+
 .examples
 ```sql
 SELECT * FROM system.data_skipping_indices LIMIT 2 FORMAT Vertical;
@@ -1990,6 +1994,8 @@ Contains information about existing projections in all tables.
 
 The `total_rows`, `data_compressed_bytes` and `data_uncompressed_bytes` columns are summed over the active parts of the table that contain the projection, so they are zero until the projection is built, for example by inserts made after it was added or by `ALTER TABLE ... MATERIALIZE PROJECTION`. For the size of each projection part, see [system.projection_parts](/operations/system-tables/projection_parts).
 
+The `sorting_key` and `query` columns are empty unless you have the `SHOW COLUMNS` privilege on the table, the privilege that `DESCRIBE` and `SHOW CREATE TABLE` require. Before version 27.1, `SHOW TABLES` was enough.
+
 .examples
 ```sql
 SELECT * FROM system.projections LIMIT 2 FORMAT Vertical;
@@ -2028,6 +2034,8 @@ settings:                {}
 Contains information about existing constraints in all tables.
 
 Constraints defined on [temporary tables](/reference/statements/create/table/temporary-table) are visible in `system.constraints` only in the session where they were created. They are shown with an empty `database` field.
+
+The `expression` column is empty unless you have the `SHOW COLUMNS` privilege on the table, the privilege that `DESCRIBE` and `SHOW CREATE TABLE` require. Constraints of the temporary tables of your own session are always shown. Before version 27.1, `SHOW TABLES` was enough.
 
 .examples
 ```sql
@@ -2215,6 +2223,8 @@ table_dropped_time:    2023-03-16 23:43:31
 Contains information about parts of [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) dropped tables from [system.dropped_tables](/reference/system-tables/dropped_tables)
 
 The schema of this table is the same as [system.parts](/reference/system-tables/parts)
+
+Its TTL columns follow the same privilege rules as in `system.parts`.
 
 .see_also
 - [MergeTree family](/reference/engines/table-engines/mergetree-family/mergetree)
@@ -2489,6 +2499,16 @@ Contains a list of all keywords used in ClickHouse parser.
 Contains information about parts of [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) tables.
 
 Each row describes one data part.
+
+Some TTL columns depend on your privileges on the table:
+
+- `move_ttl_info.expression`, `recompression_ttl_info.expression`, `group_by_ttl_info.expression` and
+  `rows_where_ttl_info.expression` hold empty strings without the `SHOW COLUMNS` privilege, which `DESCRIBE` and
+  `SHOW CREATE TABLE` also require.
+- The `min` and `max` values of these TTL rules, `delete_ttl_info_min` and `delete_ttl_info_max` are zero without
+  the `SELECT` privilege, because they are computed from the table's rows.
+
+Before version 27.1, `SHOW TABLES` was enough.
 
 .examples
 ```sql
@@ -3370,6 +3390,8 @@ Contains information about parameters [graphite_rollup](/reference/settings/serv
     attach<StorageSystemMacros>(context, system_database, "macros", R"DOCS_MD(
 .description
 Contains a list of all macros defined in server configuration.
+
+Every user can read this table, but a user without the `SELECT` grant on it sees only the macros of the server setting [`public_macros`](/reference/settings/server-settings/settings/other#public_macros).
 )DOCS_MD");
     attach<StorageSystemReplicatedFetches>(context, system_database, "replicated_fetches", R"DOCS_MD(
 .description
@@ -4109,12 +4131,12 @@ SELECT code_point, code_point_value, notation FROM system.unicode WHERE code_poi
         attachSystemTablesGatedOnKeeperServer(context, system_database);
 #endif
 
-    if (context->getConfigRef().getInt("allow_experimental_transactions", 0))
+    if (context->getConfigRefSlow().getInt("allow_experimental_transactions", 0))
         attachSystemTablesGatedOnTransactions(context, system_database);
 
     validateSystemUserQueryLog(context, system_database);
 
-    if (context->getConfigRef().getBool("query_log.enable_user_query_log", true))
+    if (context->getConfigRefSlow().getBool("query_log.enable_user_query_log", true))
     {
         attach<StorageSystemUserQueryLog>(context, system_database, "user_query_log",
             R"DOCS_MD(
