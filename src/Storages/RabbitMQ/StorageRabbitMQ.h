@@ -42,8 +42,10 @@ public:
 
     void startup() override;
     void shutdown(bool is_drop) override;
+    /// Stops consuming but keeps `shutdown_called` unset, so inserts into the table still publish.
+    void stopBackgroundWrites() override;
+    bool hasBackgroundWrites() const override { return true; }
 
-    void renameInMemory(const StorageID & new_table_id) override;
     void checkTableCanBeRenamed(const StorageID & new_name) const override;
     void checkTableCanBeRenamedByDatabaseRename(const String & new_database_name) const override;
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
@@ -165,6 +167,7 @@ private:
     ContextMutablePtr addSettings(ContextPtr context) const;
     size_t getMaxBlockSize() const;
     void deactivateTask(BackgroundSchedulePoolTaskHolder & task, bool wait);
+    void stopConsumption();
 
     /// Declares the exchanges and the queues using a new connection, then creates the consumers.
     void initRabbitMQ();

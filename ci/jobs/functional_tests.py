@@ -1480,9 +1480,10 @@ def main():
             )
 
         elif is_targeted_check:
-            # The merge-queue run gets the same budget as the PR run, equal to the one
-            # of the merge-queue integration targeted check: its reduced rerun_count
-            # usually ends the run earlier anyway. Reaching the limit is not a failure
+            # The merge-queue run gets the same budget as the PR run: its reduced
+            # rerun_count usually ends the run earlier anyway (the merge-queue
+            # integration targeted check has a tighter one, see
+            # `MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT`). Reaching the limit is not a failure
             # (see `GLOBAL_TIME_LIMIT_EXIT_CODE` in `FTResultsProcessor`).
             TARGETED_CHECK_TIME_LIMIT = 30 * 60
             global_time_limit = max(
@@ -2094,7 +2095,10 @@ def main():
                     # The job's goal is only to collect coverage: once the
                     # profile of a completed run is published, failed tests do
                     # not make the job fail. They stay visible in sub-results.
-                    reset_success = True
+                    # Except in a pull request, where a shard can be the only run of its
+                    # configuration: there failed tests must fail the merge check.
+                    if info.pr_number <= 0:
+                        reset_success = True
                 else:
                     print(f"ERROR: coverage merge produced no profile:\n{merge_output}")
 
