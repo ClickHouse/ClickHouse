@@ -287,8 +287,7 @@ ActionsDAG::NodeRawConstPtrs getConjunctsInWrittenOrder(const ActionsDAG::Node *
     return conjuncts;
 }
 
-/// The plan is optimized with the top-level query's settings, so the mode is read from the comparison,
-/// which captured the setting of its own query.
+/// Plan optimizations see the top-level query's settings; the comparison captured the setting of its own query.
 bool comparesVariantValues(const IFunctionBase & equals)
 {
     if (typeid_cast<const FunctionBaseVariantAdaptor *>(&equals))
