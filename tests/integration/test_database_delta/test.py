@@ -241,7 +241,6 @@ def _run_spark_query_once(node, query_text, timeout):
             f"""
     cd /spark-3.5.4-bin-hadoop3 && bin/spark-sql --name "s3-uc-test" \\
         --master "local[1]" \\
-        --packages "org.apache.hadoop:hadoop-aws:3.3.4,io.delta:delta-spark_2.12:3.2.1,io.unitycatalog:unitycatalog-spark_2.12:0.2.0" \\
         --conf "spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension" \\
         --conf "spark.databricks.delta.schema.autoMerge.enabled=true" \\
         --conf "spark.sql.catalog.spark_catalog=io.unitycatalog.spark.UCSingleCatalog" \\
