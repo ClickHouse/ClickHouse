@@ -1189,6 +1189,13 @@ void FuzzConfig::loadServerConfigurations(RandomGenerator & rg)
         this->failpoints = std::move(shuffled);
     }
     loadServerSettings<String>(this->tokenizers, "tokenizers", R"(SELECT "name" FROM "system"."tokenizers")");
+    /// `system.tokenizers` lists `japanese` also when the server has no dictionary for it, and then every use of it fails
+    if (std::ranges::find(this->tokenizers, "japanese") != this->tokenizers.end()
+        && !processServerQuery(false, helperQuery(R"(SELECT tokens('日本語', 'japanese'))")))
+    {
+        std::erase(this->tokenizers, "japanese");
+        LOG_INFO(log, "Not using the japanese tokenizer: the server cannot load its dictionary");
+    }
     loadFunctions();
 }
 
