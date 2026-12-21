@@ -47,13 +47,10 @@
 #include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
 #include <Common/setThreadName.h>
-#include <Common/threadPoolCallbackRunner.h>
 
 #include <boost/algorithm/string/join.hpp>
-#include <boost/range/adaptor/map.hpp>
 #include <Poco/String.h>
 
-#include <future>
 #include <ranges>
 
 #include <boost/algorithm/string.hpp>
@@ -181,7 +178,7 @@ RestorerFromBackup::RestorerFromBackup(
     , restore_query_elements(restore_query_elements_)
     , restore_coordination(restore_coordination_)
     , after_task_callback(after_task_callback_)
-    , create_table_timeout(context->getConfigRef().getUInt64("backups.create_table_timeout", 300000))
+    , create_table_timeout(context->getConfigRefSlow().getUInt64("backups.create_table_timeout", 300000))
     , zookeeper_retries_info(
           context->getSettingsRef()[Setting::backup_restore_keeper_max_retries],
           context->getSettingsRef()[Setting::backup_restore_keeper_retry_initial_backoff_ms],
@@ -228,7 +225,7 @@ void RestorerFromBackup::run(Mode mode_)
     if (mode == Mode::CHECK_ACCESS_ONLY)
     {
         std::lock_guard lock{mutex};
-        for (const auto & table_name : table_infos | boost::adaptors::map_keys)
+        for (const auto & table_name : table_infos | std::views::keys)
             if (table_name.database == DatabaseCatalog::TEMPORARY_DATABASE)
                 throw Exception(
                     ErrorCodes::INCORRECT_QUERY, "Temporary table {} cannot be restored ON CLUSTER", backQuoteIfNeed(table_name.table));
@@ -313,28 +310,15 @@ void RestorerFromBackup::setStage(const String & new_stage, const String & messa
 
 void RestorerFromBackup::schedule(std::function<void()> && task_, ThreadName thread_name_)
 {
-    if (exception_caught)
-        return;
-
-    checkIsQueryCancelled();
-
-    auto future = scheduleFromThreadPoolUnsafe<void>(
+    BackupMetadataFinder::schedule(
         [this, task = std::move(task_)]() mutable
         {
-            if (exception_caught)
-                return;
-            checkIsQueryCancelled();
-
             std::move(task)();
 
             if (after_task_callback)
                 after_task_callback();
         },
-        thread_pool,
         thread_name_);
-
-    std::lock_guard lock{mutex};
-    futures.push_back(std::move(future));
 }
 
 void RestorerFromBackup::findDatabasesAndTablesInBackup()
@@ -912,7 +896,7 @@ void RestorerFromBackup::createAndCheckDatabases()
     {
         std::lock_guard lock{mutex};
         database_names.reserve(database_infos.size());
-        std::ranges::copy(database_infos | boost::adaptors::map_keys, std::back_inserter(database_names));
+        std::ranges::copy(database_infos | std::views::keys, std::back_inserter(database_names));
     }
 
     /// An `Overlay` database checks on creation that its sources exist, and they cannot be other `Overlay` databases,
@@ -1531,6 +1515,9 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
                     existing_table_def->formatForErrorMessage(),
                     table_def_from_backup->formatForErrorMessage());
             }
+
+            std::lock_guard lock{mutex};
+            tables_with_same_definition.insert(storage.get());
         }
     }
     catch (Exception & e)
@@ -1540,13 +1527,19 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
     }
 }
 
+bool RestorerFromBackup::isTableDefinitionSameAsInBackup(const IStorage & storage) const
+{
+    std::lock_guard lock{mutex};
+    return tables_with_same_definition.contains(&storage);
+}
+
 void RestorerFromBackup::insertDataToTables()
 {
     std::vector<QualifiedTableName> table_names;
     {
         std::lock_guard lock{mutex};
         table_names.reserve(table_infos.size());
-        std::ranges::copy(table_infos | boost::adaptors::map_keys, std::back_inserter(table_names));
+        std::ranges::copy(table_infos | std::views::keys, std::back_inserter(table_names));
     }
 
     for (const auto & table_name : table_names)
