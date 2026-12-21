@@ -323,7 +323,7 @@ std::string HedgedConnections::dumpAddresses() const
     return addresses;
 }
 
-void HedgedConnections::sendCancel()
+void HedgedConnections::sendCancel(bool no_wait)
 {
     std::lock_guard lock(cancel_mutex);
 
@@ -343,9 +343,17 @@ void HedgedConnections::sendCancel()
     cancelled = true;
 
     for (auto & offset_status : offset_states)
+    {
         for (auto & replica : offset_status.replicas)
-            if (replica.connection)
+        {
+            if (!replica.connection)
+                continue;
+            if (no_wait)
+                replica.connection->sendCancelNoWait();
+            else
                 replica.connection->sendCancel();
+        }
+    }
 }
 
 Packet HedgedConnections::drain()
@@ -521,6 +529,9 @@ Packet HedgedConnections::receivePacketFromReplica(const ReplicaLocation & repli
     Packet packet = std::move(last_received_packet);
     /// Take the revision before `finishProcessReplica` below releases the connection.
     server_revision_of_last_packet = replica.connection->getServerRevision(hedged_connections_factory.getConnectionTimeouts());
+    if (packet.type == Protocol::Server::Data && packet.block.columns() > 0)
+        replica.sent_columns = true;
+    columns_from_sender_of_last_packet = replica.sent_columns;
     switch (packet.type)
     {
         case Protocol::Server::Data:
