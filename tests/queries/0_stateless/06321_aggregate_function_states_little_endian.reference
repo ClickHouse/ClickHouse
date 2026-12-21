@@ -91,3 +91,5 @@ uniqUpTo of two numbers, merged	1
 uniq of a tuple of numbers, merged	1
 uniqUpTo, merged	1
 uniqUpTo of Int64, merged	1
+cramersV of 512-bit numbers, merged	1
+uniq of 256-bit and 512-bit numbers, merged	1

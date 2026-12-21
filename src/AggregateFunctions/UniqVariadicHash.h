@@ -48,8 +48,8 @@ inline UInt64 uniqVariadicHashOfValue(const IColumn & column, size_t row_num)
 
     if constexpr (std::endian::native != std::endian::little)
     {
-        /// The widest number has 32 bytes. `FixedString` and `IPv6` are bytes in the same order on every platform.
-        constexpr size_t max_number_size = 32;
+        /// The widest number has 64 bytes. `FixedString` and `IPv6` are bytes in the same order on every platform.
+        constexpr size_t max_number_size = 64;
         if (value.size() > 1 && value.size() <= max_number_size && column.isFixedAndContiguous()
             && column.getDataType() != TypeIndex::FixedString && column.getDataType() != TypeIndex::IPv6)
         {
