@@ -307,8 +307,15 @@ void HardwareCodecDeflateQpl::flushAsynchronousDecompressRequests()
             it = decomp_async_job_map.erase(it);
             DeflateQplJobHWPool::instance().releaseJob(job_id);
             n_jobs_processing--;
+            if (n_jobs_processing <= 0)
+                break;
         }
-        _tpause(1, __rdtsc() + 1000);
+
+        if (it == decomp_async_job_map.end())
+        {
+            it = decomp_async_job_map.begin();
+            _tpause(1, __rdtsc() + 1000);
+        }
     }
 
     for (const auto & request : failed_jobs)
