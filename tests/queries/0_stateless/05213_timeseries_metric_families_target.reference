@@ -1,6 +1,6 @@
 --- a new table: the METRIC FAMILIES keyword, the .inner_id.metricfamilies inner table ---
 METRIC FAMILIES INNER COLUMNS
-METRIC FAMILIES INNER ENGINE = ReplacingMergeTree ORDER BY metric_family_name
+METRIC FAMILIES INNER ENGINE = ReplacingMergeTree ORDER BY metric_family
 1
 0
 http_requests_total	counter	requests	Total HTTP requests
@@ -32,3 +32,7 @@ the inner tables are renamed together with the table and keep the version-specif
 v3
 latest
 0
+--- a table of version 0 is printed with its version and the METRICS keyword, so SHOW CREATE TABLE creates the same table ---
+version = 0
+METRICS INNER COLUMNS
+time_series

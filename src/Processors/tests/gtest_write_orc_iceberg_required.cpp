@@ -17,7 +17,8 @@
 #    include <QueryPipeline/QueryPipelineBuilder.h>
 #    include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 
-#    include <orc/OrcFile.hh>
+#    include <IO/ReadBufferFromFile.h>
+#    include <Processors/Formats/Impl/NativeORCBlockInputFormat.h>
 
 #    include <Poco/JSON/Object.h>
 #    include <Poco/JSON/Parser.h>
@@ -66,26 +67,26 @@ const char * kIcebergSchema = R"JSON(
 /// the ORC writer on an INSERT into such a table.
 Block makeHeader()
 {
-    auto nint = makeNullable(std::make_shared<DataTypeInt32>());
-    auto nlong = makeNullable(std::make_shared<DataTypeInt64>());
+    auto nint = makeNullable(DB::make_intrusive<DataTypeInt32>());
+    auto nlong = makeNullable(DB::make_intrusive<DataTypeInt64>());
 
     Block header;
     header.insert(ColumnWithTypeAndName(nlong, "id"));
-    header.insert(ColumnWithTypeAndName(std::make_shared<DataTypeArray>(nint), "arr"));
-    header.insert(ColumnWithTypeAndName(std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt32>()), "arr_req"));
+    header.insert(ColumnWithTypeAndName(DB::make_intrusive<DataTypeArray>(nint), "arr"));
+    header.insert(ColumnWithTypeAndName(DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeInt32>()), "arr_req"));
     header.insert(ColumnWithTypeAndName(
-        std::make_shared<DataTypeTuple>(DataTypes{nint, std::make_shared<DataTypeInt32>()}, Names{"a", "b"}), "st"));
+        DB::make_intrusive<DataTypeTuple>(DataTypes{nint, DB::make_intrusive<DataTypeInt32>()}, Names{"a", "b"}), "st"));
     header.insert(ColumnWithTypeAndName(
-        std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), nint), "m"));
+        DB::make_intrusive<DataTypeMap>(DB::make_intrusive<DataTypeString>(), nint), "m"));
     // nested: Array(Tuple(x Int32, y Nullable(Int32), inner Tuple(p Int32))) — optional list of
     // required structs, where `inner` is an OPTIONAL struct nested inside. `inner` is a complex node
     // whose optionality cannot come from Nullable-ness (Tuple is never Nullable), so it only reads
     // false if the collector descended into the nested struct and applied its own `required` bit.
-    auto inner_tuple = std::make_shared<DataTypeTuple>(DataTypes{std::make_shared<DataTypeInt32>()}, Names{"p"});
+    auto inner_tuple = DB::make_intrusive<DataTypeTuple>(DataTypes{DB::make_intrusive<DataTypeInt32>()}, Names{"p"});
     header.insert(ColumnWithTypeAndName(
-        std::make_shared<DataTypeArray>(
-            std::make_shared<DataTypeTuple>(
-                DataTypes{std::make_shared<DataTypeInt32>(), nint, inner_tuple}, Names{"x", "y", "inner"})),
+        DB::make_intrusive<DataTypeArray>(
+            DB::make_intrusive<DataTypeTuple>(
+                DataTypes{DB::make_intrusive<DataTypeInt32>(), nint, inner_tuple}, Names{"x", "y", "inner"})),
         "nested"));
     return header;
 }
@@ -122,24 +123,24 @@ void writeOneEmptyBlock(const Block & header, ColumnMapperPtr mapper, const Stri
 
 /// Walk the ORC footer type tree, recording iceberg.required for every path (dotted convention:
 /// t.field, arr.element, m.key, m.value) that carries the attribute.
-void collectRequired(const orc::Type & type, const String & path, std::map<String, String> & out)
+void collectRequired(const ORC::Type & type, const String & path, std::map<String, String> & out)
 {
     if (type.hasAttributeKey("iceberg.required"))
         out[path] = type.getAttributeValue("iceberg.required");
 
     switch (type.getKind())
     {
-        case orc::TypeKind::STRUCT:
+        case ORC::TypeKind::STRUCT:
             for (uint64_t i = 0; i < type.getSubtypeCount(); ++i)
             {
                 const String child = path.empty() ? type.getFieldName(i) : path + "." + type.getFieldName(i);
                 collectRequired(*type.getSubtype(i), child, out);
             }
             break;
-        case orc::TypeKind::LIST:
+        case ORC::TypeKind::LIST:
             collectRequired(*type.getSubtype(0), path + ".element", out);
             break;
-        case orc::TypeKind::MAP:
+        case ORC::TypeKind::MAP:
             collectRequired(*type.getSubtype(0), path + ".key", out);
             collectRequired(*type.getSubtype(1), path + ".value", out);
             break;
@@ -150,8 +151,9 @@ void collectRequired(const orc::Type & type, const String & path, std::map<Strin
 
 std::map<String, String> readIcebergRequired(const String & path)
 {
-    orc::ReaderOptions options;
-    auto reader = orc::createReader(orc::readLocalFile(path), options);
+    ReadBufferFromFile in(path);
+    std::atomic<int> is_cancelled{0};
+    auto reader = createORCReader(asORCInputStreamLoadIntoMemory(in, is_cancelled), ORC::ReaderOptions{});
     std::map<String, String> out;
     // The root is the file struct; descend into its top-level columns with an empty prefix.
     collectRequired(reader->getType(), "", out);
@@ -210,9 +212,9 @@ TEST(ORCIcebergRequired, NoInfoFallsBackToNullable)
     ASSERT_FALSE(mapper->hasIcebergRequiredInfo());
 
     Block header;
-    header.insert(ColumnWithTypeAndName(makeNullable(std::make_shared<DataTypeInt64>()), "id"));
+    header.insert(ColumnWithTypeAndName(makeNullable(DB::make_intrusive<DataTypeInt64>()), "id"));
     header.insert(ColumnWithTypeAndName(
-        std::make_shared<DataTypeArray>(makeNullable(std::make_shared<DataTypeInt32>())), "arr"));
+        DB::make_intrusive<DataTypeArray>(makeNullable(DB::make_intrusive<DataTypeInt32>())), "arr"));
 
     const String path = "/tmp/test_orc_iceberg_required_fallback.orc";
     writeOneEmptyBlock(header, mapper, path);
