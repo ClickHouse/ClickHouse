@@ -45,6 +45,7 @@
 #include <Access/AccessControl.h>
 #include <Access/ContextAccess.h>
 #include <Common/quoteString.h>
+#include <Common/StringUtils.h>
 #include <Access/User.h>
 #include <Access/Role.h>
 
@@ -75,6 +76,7 @@ namespace Setting
     extern const SettingsMilliseconds parallel_replicas_connect_timeout_ms;
     extern const SettingsUInt64 max_network_bandwidth;
     extern const SettingsUInt64 max_network_bytes;
+    extern const SettingsBool enable_case_insensitive_syntax;
 }
 
 namespace ErrorCodes
@@ -435,7 +437,7 @@ RemoteQueryExecutor::~RemoteQueryExecutor()
 /** If we receive a block with slightly different column types, or with excessive columns,
   *  we will adapt it to expected structure.
   */
-static Block adaptBlockStructure(Block block, const Block & header)
+static Block adaptBlockStructure(Block block, const Block & header, bool accept_lower_cased_names)
 {
     /// Columns may be moved out of `block` below, so compute the number of rows up front.
     /// The block can have rows and no columns: the columns synthesized below are sized from that number.
@@ -456,13 +458,21 @@ static Block adaptBlockStructure(Block block, const Block & header)
         UnorderedMapWithMemoryTracking<std::string_view, size_t> occurrences;
         for (const auto & elem : header)
         {
-            const size_t occurrence = occurrences[elem.name]++;
             auto it = block_positions_by_name.find(elem.name);
+            /// A shard applying `enable_case_insensitive_syntax` lower-cases its result names, so a name of
+            /// `header` missing from `block` is taken from the column named by its lower-cased spelling.
+            String lower_cased_name;
+            if (it == block_positions_by_name.end() && accept_lower_cased_names)
+            {
+                lower_cased_name = toLowerCopyASCII(elem.name);
+                it = block_positions_by_name.find(lower_cased_name);
+            }
             if (it == block_positions_by_name.end())
             {
                 source_positions.emplace_back();
                 continue;
             }
+            const size_t occurrence = occurrences[it->first]++;
             const size_t position = it->second[std::min(occurrence, it->second.size() - 1)];
             source_positions.emplace_back(position);
             ++remaining_uses[position];
@@ -543,7 +553,7 @@ Block RemoteQueryExecutor::adaptBlock(Block block) const
     if (!header)
         return block;
 
-    return adaptBlockStructure(std::move(block), *header);
+    return adaptBlockStructure(std::move(block), *header, context->getSettingsRef()[Setting::enable_case_insensitive_syntax]);
 }
 
 OpenTelemetry::SpanAttributes RemoteQueryExecutor::getFragmentSpanAttributes() const

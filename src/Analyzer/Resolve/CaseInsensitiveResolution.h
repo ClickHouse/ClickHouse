@@ -18,8 +18,8 @@ namespace DB
 
 struct IdentifierResolveScope;
 
-/// `enable_case_insensitive_syntax` applies: it is on, the query is not a secondary one whose names the initiator has
-/// resolved, and the context does not read identifiers as written (a stored definition, or names compared outside the analyzer).
+/// `enable_case_insensitive_syntax` applies: it is on and the context does not read identifiers as written (a stored
+/// definition, or names compared outside the analyzer). A shard applies it too, so it resolves the query it receives.
 /// The only gate: used by `QueryTreeBuilder` to lower-case a tree and by the resolver to compare names ignoring case.
 bool isCaseInsensitiveSyntaxSettingActive(const ContextPtr & context);
 

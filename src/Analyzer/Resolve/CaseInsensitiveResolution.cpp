@@ -35,7 +35,6 @@ namespace ErrorCodes
 bool isCaseInsensitiveSyntaxSettingActive(const ContextPtr & context)
 {
     return context->getSettingsRef()[Setting::enable_case_insensitive_syntax]
-        && context->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY
         && !context->areIdentifiersReadAsWritten();
 }
 

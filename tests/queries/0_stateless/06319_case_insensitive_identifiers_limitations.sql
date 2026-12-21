@@ -6,6 +6,8 @@ DROP TABLE IF EXISTS t_both;
 DROP TABLE IF EXISTS t_json;
 DROP TABLE IF EXISTS foo;
 DROP TABLE IF EXISTS Foo;
+DROP TABLE IF EXISTS lowt;
+DROP TABLE IF EXISTS t2;
 
 CREATE TABLE t_lim (Id UInt64) ENGINE = MergeTree ORDER BY Id;
 INSERT INTO t_lim VALUES (1), (2);
@@ -93,6 +95,17 @@ SELECT Id FROM (SELECT Id FROM t_lim SETTINGS enable_case_insensitive_syntax = 1
 SELECT '-- a subquery that lower-cases its identifiers does not reach a column of an outer query that does not';
 SELECT (SELECT count() FROM numbers(3) WHERE number = t_lim.Id SETTINGS enable_case_insensitive_syntax = 1) FROM t_lim SETTINGS enable_case_insensitive_syntax = 0; -- { serverError UNKNOWN_IDENTIFIER }
 
+SELECT '-- name clashes on a shard';
+-- The shard lower-cases result names, so two that differ only in case collide; `*` over columns that
+-- differ only in case is ambiguous there.
+CREATE TABLE lowt (id UInt32, name String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO lowt VALUES (1, 'a'), (2, 'A');
+CREATE TABLE t2 (id UInt32, Id UInt32) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t2 VALUES (1, 2);
+SELECT countIf(name = 'A'), countIf(name = 'a') FROM lowt;
+SELECT countIf(name = 'A'), countIf(name = 'a') FROM remote('127.0.0.2', currentDatabase(), 'lowt'); -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+SELECT * FROM remote('127.0.0.2', currentDatabase(), 't2'); -- { serverError AMBIGUOUS_IDENTIFIER }
+
 DROP TABLE t_lim;
 DROP TABLE t_map;
 DROP TABLE t_both;
@@ -100,4 +113,6 @@ DROP TABLE t_json;
 DROP TABLE r1_o;
 DROP TABLE r1_t;
 DROP TABLE t_dot;
+DROP TABLE lowt;
+DROP TABLE t2;
 DROP TABLE foo;

@@ -38,3 +38,5 @@ j.abc
 1
 2
 -- a subquery that lower-cases its identifiers does not reach a column of an outer query that does not
+-- name clashes on a shard
+1	1

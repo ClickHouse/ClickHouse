@@ -1,12 +1,13 @@
 -- Remote / distributed execution under `enable_case_insensitive_syntax`.
--- A shard or parallel-replica query is read as written: the initiator resolves and lower-cases the names, the
--- real names reach the shard, and the shard does not lower-case again. `prefer_localhost_replica = 0` forces
--- real remote execution so these exercise the shard path, not a local shortcut.
+-- The initiator resolves and lower-cases the names, the generated query text reaches the shard, and the shard
+-- applies the setting too, resolving it ignoring case. `prefer_localhost_replica = 0` forces real remote
+-- execution so these exercise the shard path, not a local shortcut.
 
 DROP TABLE IF EXISTS t_base;
 DROP TABLE IF EXISTS t_ids;
 DROP TABLE IF EXISTS t_dist;
 DROP TABLE IF EXISTS t_dist2;
+DROP TABLE IF EXISTS lowt;
 DROP VIEW IF EXISTS v_base;
 
 SET enable_case_insensitive_syntax = 1;
@@ -16,6 +17,8 @@ CREATE TABLE t_base (Id UInt64, UserName String) ENGINE = MergeTree ORDER BY Id;
 INSERT INTO t_base VALUES (1, 'alice'), (2, 'bob');
 CREATE TABLE t_ids (Id UInt64) ENGINE = MergeTree ORDER BY Id;
 INSERT INTO t_ids VALUES (1);
+CREATE TABLE lowt (id UInt32, name String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO lowt VALUES (1, 'a'), (2, 'A');
 CREATE TABLE t_dist AS t_base ENGINE = Distributed('test_shard_localhost', currentDatabase(), t_base);
 CREATE TABLE t_dist2 AS t_base ENGINE = Distributed('test_shard_localhost', currentDatabase(), t_dist);
 CREATE VIEW v_base AS SELECT Id, UserName FROM t_base;
@@ -49,8 +52,8 @@ SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3,
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
     parallel_replicas_for_non_replicated_merge_tree = 1;
 
-SELECT '-- parallel_replicas_custom_key: the exact-case key works; another case fails on the replica';
--- The custom key becomes part of the per-replica query, read as written, so it must be in the real case.
+SELECT '-- parallel_replicas_custom_key: the key resolves ignoring case on the replica';
+-- The custom key becomes part of the per-replica query; the replica applies the setting, so another case resolves too.
 -- Replicas return partial counts, so aggregate on top for a deterministic total.
 CREATE TABLE t_pr (Key UInt64, Val UInt64) ENGINE = MergeTree ORDER BY Key;
 INSERT INTO t_pr SELECT number, number * 2 FROM numbers(1000);
@@ -68,15 +71,15 @@ SELECT sum(c) FROM (SELECT count() AS c FROM t_pr)
 SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3,
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
     parallel_replicas_for_non_replicated_merge_tree = 1, serialize_query_plan = 0,
-    parallel_replicas_custom_key = 'key', parallel_replicas_mode = 'custom_key_sampling'; -- { serverError UNKNOWN_IDENTIFIER }
+    parallel_replicas_custom_key = 'key', parallel_replicas_mode = 'custom_key_sampling';
 
-SELECT '-- a view() subquery inside cluster() is lower-cased on the initiator, then read as written on the shard';
--- The initiator lower-cases the body before shipping it, so a mixed-case column cannot be read on the shard
--- whatever case it is written in (a clear error, never a wrong result).
-SELECT count() FROM cluster('test_cluster_two_shards', view(SELECT Id FROM {CLICKHOUSE_DATABASE:Identifier}.t_base)); -- { serverError UNKNOWN_IDENTIFIER }
-SELECT count() FROM cluster('test_cluster_two_shards', view(SELECT id FROM {CLICKHOUSE_DATABASE:Identifier}.t_base)); -- { serverError UNKNOWN_IDENTIFIER }
+SELECT '-- a view() subquery inside cluster() is resolved on the shard';
+-- The shard applies the setting, so the view body is resolved there ignoring case, whichever case the
+-- mixed-case column is written in. `test_cluster_two_shards` reads `t_base` twice, so the count doubles.
+SELECT count() FROM cluster('test_cluster_two_shards', view(SELECT Id FROM {CLICKHOUSE_DATABASE:Identifier}.t_base));
+SELECT count() FROM cluster('test_cluster_two_shards', view(SELECT id FROM {CLICKHOUSE_DATABASE:Identifier}.t_base));
 
-SELECT '-- distributed INSERT ... SELECT ships the original query text: real-case identifiers work, a different case fails on the shard';
+SELECT '-- distributed INSERT ... SELECT ships the original query text; the shard resolves identifiers ignoring case';
 -- Source and destination share one cluster so parallel_distributed_insert_select ships the SELECT to each shard.
 CREATE TABLE t_src (Id UInt64, UserName String) ENGINE = MergeTree ORDER BY Id;
 INSERT INTO t_src VALUES (1, 'a'), (2, 'b');
@@ -85,7 +88,22 @@ CREATE TABLE t_dst (Id UInt64, UserName String) ENGINE = MergeTree ORDER BY Id;
 CREATE TABLE t_dst_dist AS t_dst ENGINE = Distributed('test_shard_localhost', currentDatabase(), t_dst);
 INSERT INTO t_dst_dist SELECT Id, UserName FROM t_src_dist SETTINGS parallel_distributed_insert_select = 2;
 SELECT count() FROM t_dst;
-INSERT INTO t_dst_dist SELECT id, username FROM t_src_dist SETTINGS parallel_distributed_insert_select = 2; -- { serverError UNKNOWN_IDENTIFIER }
+INSERT INTO t_dst_dist SELECT id, username FROM t_src_dist SETTINGS parallel_distributed_insert_select = 2;
+SELECT count() FROM t_dst;
+
+SELECT '-- the shard lower-cases result names and literals in them; the initiator maps them back by name';
+-- Run each both with and without `prefer_localhost_replica` to cover the remote shard and the local-plan shard.
+SET prefer_localhost_replica = 0;
+SELECT s FROM cluster('test_shard_localhost', view(SELECT TOSTRING(number) AS s FROM numbers(2))) ORDER BY s;
+SELECT * FROM remote('127.0.0.2', currentDatabase(), 'lowt') ORDER BY id FORMAT TSVWithNames;
+SELECT toString(id), concat(name, 'ABC') FROM remote('127.0.0.2', currentDatabase(), 'lowt') ORDER BY id FORMAT TSVWithNames;
+SELECT toString(id), count() FROM remote('127.0.0.{1,2}', currentDatabase(), 'lowt') GROUP BY id ORDER BY id;
+SET prefer_localhost_replica = 1;
+SELECT s FROM cluster('test_shard_localhost', view(SELECT TOSTRING(number) AS s FROM numbers(2))) ORDER BY s;
+SELECT * FROM remote('127.0.0.2', currentDatabase(), 'lowt') ORDER BY id FORMAT TSVWithNames;
+SELECT toString(id), concat(name, 'ABC') FROM remote('127.0.0.2', currentDatabase(), 'lowt') ORDER BY id FORMAT TSVWithNames;
+SELECT toString(id), count() FROM remote('127.0.0.{1,2}', currentDatabase(), 'lowt') GROUP BY id ORDER BY id;
+SET prefer_localhost_replica = 0;
 
 DROP TABLE t_dst_dist;
 DROP TABLE t_dst;
@@ -95,5 +113,6 @@ DROP TABLE t_pr;
 DROP VIEW v_base;
 DROP TABLE t_dist2;
 DROP TABLE t_dist;
+DROP TABLE lowt;
 DROP TABLE t_ids;
 DROP TABLE t_base;

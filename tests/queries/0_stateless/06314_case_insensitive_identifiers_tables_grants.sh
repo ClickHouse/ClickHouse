@@ -114,6 +114,9 @@ ${CLICKHOUSE_CLIENT} -q "CREATE DATABASE ${mixed_db2}"
 echo "-- database-level ambiguity: two databases differ only in case and both hold the table"
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE ${mixed_db2}.MixedTab (id UInt64) ENGINE = Memory"
 ${CLICKHOUSE_CLIENT} -q "${set_ci} SELECT count() FROM ${mixed_db_lower}.mixedtab" 2>&1 | grep -o -m1 "AMBIGUOUS_IDENTIFIER"
+# The sibling database was created only for the ambiguity above. Drop it, otherwise the shard applies the
+# setting to the Distributed read below and the real database name becomes ambiguous ignoring case there.
+${CLICKHOUSE_CLIENT} -q "DROP DATABASE ${mixed_db2}"
 
 # A query over a Distributed table sends the real table name to the shard (is_initial_query = 0).
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE ${mixed_db}.Dist AS ${mixed_db}.MixedTab ENGINE = Distributed('test_cluster_two_shards', '${mixed_db}', 'MixedTab')"
@@ -155,4 +158,3 @@ ${CLICKHOUSE_CLIENT} -q "DROP FUNCTION ${fn_in_both}"
 ${CLICKHOUSE_CLIENT} -q "DROP FUNCTION ${fn_args}"
 ${CLICKHOUSE_CLIENT} -q "DROP USER ${user_granted}, ${user_denied}"
 ${CLICKHOUSE_CLIENT} -q "DROP DATABASE ${mixed_db}"
-${CLICKHOUSE_CLIENT} -q "DROP DATABASE ${mixed_db2}"

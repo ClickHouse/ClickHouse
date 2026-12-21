@@ -26,8 +26,11 @@ std::unique_ptr<QueryPlan> createLocalPlan(
 
     auto query_plan = std::make_unique<QueryPlan>();
     auto new_context = Context::createCopy(context);
-    /// Table names in the query are printed from the initiator's resolved query tree: read them as written.
+    /// Table names in the query are printed from the initiator's resolved query tree: compound names are read as written.
     new_context->setAllowCompoundTableIdentifierQualification(false);
+    /// This plan stands in for a remote shard, which applies `enable_case_insensitive_syntax` to the text it receives,
+    /// so resolve the generated text the same way here (the above call left identifiers read as written).
+    new_context->setIdentifiersReadAsWritten(false);
 
     /// The local shard reads the table itself, like the remote shards do: the inserted block
     /// of a materialized view (whose query contains this `remote` or `Distributed` read) must not
