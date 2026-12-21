@@ -2941,8 +2941,8 @@ namespace
             field_infos.reserve(field_descs_.size());
             for (auto & desc : field_descs_)
             {
-                if (desc.field_descriptor && desc.field_descriptor->message_type() && !desc.field_descriptor->is_repeated())
-                    has_singular_message_fields = true;
+                if (desc.field_descriptor && desc.field_descriptor->message_type())
+                    has_message_fields = true;
                 field_infos.emplace_back(std::move(desc.column_indices), desc.field_descriptor, std::move(desc.field_serializer));
             }
 
@@ -3124,7 +3124,7 @@ namespace
                 addDefaultsToMissingColumns(row_num);
 
                 /// A later occurrence of a singular parent message can still replace the values.
-                if ((has_pending_errors || has_singular_message_fields) && (!parent_field_descriptor || parent_field_descriptor->is_repeated()))
+                if ((has_pending_errors || has_message_fields) && (!parent_field_descriptor || parent_field_descriptor->is_repeated()))
                     throwPendingErrors();
             }
             catch (...)
@@ -3190,7 +3190,7 @@ namespace
 
         void throwPendingErrors() override
         {
-            if (!has_pending_errors && !has_singular_message_fields)
+            if (!has_pending_errors && !has_message_fields)
                 return;
             for (auto & info : field_infos)
             {
@@ -3357,8 +3357,8 @@ namespace
         UnorderedMapWithMemoryTracking<int, size_t> field_index_by_field_tag;
         MutableColumns mutable_columns;
         bool has_missing_columns = false;
-        /// A nested message under a singular field keeps its conversion errors until this message throws them.
-        bool has_singular_message_fields = false;
+        /// A nested message, singular or repeated, can keep conversion errors that only this message throws.
+        bool has_message_fields = false;
         bool has_pending_errors = false;
         int last_field_tag = 0;
         size_t last_field_index = static_cast<size_t>(-1);

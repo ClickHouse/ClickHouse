@@ -53,6 +53,11 @@ SELECT * FROM format(ProtobufSingle, '`q.p.x` UInt64, `q.p.k` Int32', unhex('0A0
 SELECT * FROM format(ProtobufSingle, '`q.p.x` UInt64, `q.p.k` Int32', unhex('0A000A050A030A0132'));
 -- q {}
 SELECT * FROM format(ProtobufSingle, '`q.p.x` UInt64, `q.p.k` Int32', unhex('0A00')); -- { serverError PROTOBUF_BAD_CAST }
+-- The default of a message under an absent repeated field does not fit either: y: 1 / q { p { x: 2 } }, y: 1
+SET format_schema = 'syntax = "proto2"; message P { optional int32 x = 1 [default = 300]; } message Q { optional P p = 1; } message M { repeated Q q = 1; optional int32 y = 2; optional P z = 3; }', format_schema_message_name = 'M';
+SELECT * FROM format(ProtobufSingle, '`q.p.x` UInt8, y Int32', unhex('1001')); -- { serverError PROTOBUF_BAD_CAST }
+SELECT * FROM format(ProtobufSingle, '`q.p.x` UInt8, y Int32, `z.x` UInt32', unhex('1001')); -- { serverError PROTOBUF_BAD_CAST }
+SELECT * FROM format(ProtobufSingle, '`q.p.x` UInt8, y Int32', unhex('0A040A0208021001'));
 SET format_schema = 'syntax = "proto3"; message S { string x = 1; int32 k = 2; }', format_schema_message_name = 'S';
 -- x: "-1", x: "2", k: 1
 SELECT * FROM format(ProtobufSingle, 'x UInt64, k Int32', unhex('0A022D310A01321001'));
