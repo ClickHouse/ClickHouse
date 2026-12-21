@@ -594,7 +594,8 @@ std::optional<String> maskQuerySecretsInText(std::string_view text)
 namespace
 {
 
-/// The values of `values` in `text`, not as part of a longer word.
+/// The values of `values` in `text`, not as part of a longer word. A value that starts or ends with a non-word character,
+/// like `\t` escaped, cannot be a part of a longer word on that side.
 void findOneByOne(const Strings & values, std::string_view text, std::vector<SecretRange> & ranges)
 {
     for (std::string_view value : values)
@@ -604,7 +605,8 @@ void findOneByOne(const Strings & values, std::string_view text, std::vector<Sec
         for (size_t begin = text.find(value); begin != std::string_view::npos; begin = text.find(value, begin + 1))
         {
             const size_t end = begin + value.size();
-            if ((begin == 0 || !isWordCharASCII(text[begin - 1])) && (end == text.size() || !isWordCharASCII(text[end])))
+            if ((begin == 0 || !isWordCharASCII(value.front()) || !isWordCharASCII(text[begin - 1]))
+                && (end == text.size() || !isWordCharASCII(value.back()) || !isWordCharASCII(text[end])))
                 ranges.emplace_back(begin, end);
         }
     }
@@ -629,8 +631,8 @@ struct QuerySecrets::Automaton
     VectorWithMemoryTracking<UInt32> depth;
     /// The node of the longest proper suffix that is a node too.
     VectorWithMemoryTracking<UInt32> fail;
-    /// The size of the longest value that is a proper suffix of the node and follows a byte of it that is not a word
-    /// character, or 0.
+    /// The size of the longest value that is a proper suffix of the node and starts with or follows a byte that is not a
+    /// word character, or 0.
     VectorWithMemoryTracking<UInt32> word_suffix_value_size;
 
     [[nodiscard]] UInt32 child(UInt32 node, UInt8 byte) const
@@ -651,6 +653,7 @@ struct QuerySecrets::Automaton
     {
         VectorWithMemoryTracking<UInt32> parent{0};
         VectorWithMemoryTracking<UInt8> last_byte{0};
+        VectorWithMemoryTracking<UInt8> first_byte{0};
         flags.push_back(0);
         next_child_byte.push_back(0);
         depth.push_back(0);
@@ -682,6 +685,7 @@ struct QuerySecrets::Automaton
                 }
                 parent.push_back(node);
                 last_byte.push_back(byte);
+                first_byte.push_back(node == 0 ? byte : first_byte[node]);
                 flags.push_back(0);
                 next_child_byte.push_back(0);
                 depth.push_back(depth[node] + 1);
@@ -724,7 +728,8 @@ struct QuerySecrets::Automaton
             /// The suffix of the parent that `suffix` extends follows the byte that it follows in a node it is the `fail` of.
             const UInt8 before = link == 0 ? last_byte[node_parent] : byte_before_fail[link_owner];
             byte_before_fail[node] = before;
-            word_suffix_value_size[node] = (flags[suffix] & IS_VALUE) && !isWordCharASCII(static_cast<char>(before))
+            word_suffix_value_size[node] = (flags[suffix] & IS_VALUE)
+                    && (!isWordCharASCII(static_cast<char>(before)) || !isWordCharASCII(static_cast<char>(first_byte[suffix])))
                 ? depth[suffix]
                 : word_suffix_value_size[suffix];
         }
@@ -771,12 +776,14 @@ void QuerySecrets::find(std::string_view text, std::vector<std::pair<size_t, siz
         }
         node = next;
 
-        /// The longest value that ends here and starts a word covers the shorter ones.
+        /// The longest value that ends here and starts a word covers the shorter ones. They all end with `text[i]`.
         const size_t end = i + 1;
-        if (node == 0 || (end < text.size() && isWordCharASCII(text[end])))
+        if (node == 0 || (end < text.size() && isWordCharASCII(text[i]) && isWordCharASCII(text[end])))
             continue;
         const size_t node_size = a.depth[node];
-        if ((a.flags[node] & Automaton::IS_VALUE) && (end == node_size || !isWordCharASCII(text[end - node_size - 1])))
+        const size_t begin = end - node_size;
+        if ((a.flags[node] & Automaton::IS_VALUE)
+            && (begin == 0 || !isWordCharASCII(text[begin]) || !isWordCharASCII(text[begin - 1])))
             ranges.emplace_back(end - node_size, end);
         else if (const size_t size = a.word_suffix_value_size[node])
             ranges.emplace_back(end - size, end);
