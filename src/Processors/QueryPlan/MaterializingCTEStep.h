@@ -84,7 +84,7 @@ public:
 
     [[nodiscard]] String getName() const override { return "DelayedMaterializingCTEs"; }
 
-    bool isSafetyNet() const { return is_safety_net; }
+    [[nodiscard]] bool isSafetyNet() const { return is_safety_net; }
 
     QueryPipelineBuilderPtr updatePipeline(QueryPipelineBuilders, const BuildQueryPipelineSettings &) override;
 
