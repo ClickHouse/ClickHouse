@@ -186,6 +186,9 @@ public:
     NamesAndTypesList getEphemeral() const;
     NamesAndTypesList getAllPhysical() const; /// ordinary + materialized.
     NamesAndTypesList getAll() const; /// ordinary + materialized + aliases + ephemeral
+    /// A copy with the `EPHEMERAL` columns made ordinary. A `StorageSnapshot` does not resolve `EPHEMERAL` columns, so an
+    /// expression evaluated on insert (`DEFAULT`, `MATERIALIZED`), which can read them, is analyzed over a `StorageDummy` of these.
+    ColumnsDescription withEphemeralColumnsAsOrdinary() const;
     /// Returns .size0/.null/...
     NamesAndTypesList getSubcolumns(const String & name_in_storage) const;
     /// Returns column_name.*

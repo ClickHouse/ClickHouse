@@ -593,12 +593,13 @@ std::vector<std::pair<String, String>> getMergeColumnAndSubcolumnPairs(const Str
 bool childResolvesSubcolumnToAnotherColumn(
     const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
 {
-    auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
+    /// `EPHEMERAL` columns are not readable, so a name of one means the subcolumn of the same name, if any.
+    auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, column_name);
     if (!merge_column)
         return false;
 
     String child_name_in_storage;
-    if (auto child_column = child_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
+    if (auto child_column = child_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, column_name))
     {
         if (!child_column->isSubcolumn())
             return false;

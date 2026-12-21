@@ -243,7 +243,8 @@ void StorageSnapshot::check(const Names & column_names, bool list_columns_in_err
 
 std::optional<ColumnDefault> StorageSnapshot::getDefault(const String & column_name) const
 {
-    if (auto column_default = metadata->getColumns().getDefault(column_name))
+    /// The default of an `EPHEMERAL` column is not the default of the subcolumn of the same name, which is read instead.
+    if (auto column_default = metadata->getColumns().getDefault(column_name); column_default && column_default->kind != ColumnDefaultKind::Ephemeral)
         return column_default;
 
     return metadata->virtuals.getDefault(column_name);
