@@ -429,6 +429,15 @@ static bool isGreaterThanCompare(ComparisonFunction f)
     return f == ComparisonFunction::GREATER || f == ComparisonFunction::GREATER_OR_EQUALS;
 }
 
+/// Types whose every pair of values is ordered by the comparison functions, so `NOT (a < b)` is `a >= b`.
+/// A float is not one of them because of NaN, and a composite type can hold a float or a NULL.
+static bool isTotallyOrderedType(const DataTypePtr & type)
+{
+    const WhichDataType which(removeLowCardinality(type));
+    return which.isInteger() || which.isDecimal() || which.isDateOrDate32() || which.isDateTimeOrDateTime64()
+        || which.isStringOrFixedString() || which.isEnum() || which.isUUID() || which.isIPv4() || which.isIPv6();
+}
+
 static ComparisonFunction flipComparisonFunction(ComparisonFunction f)
 {
     switch (f)
@@ -501,15 +510,6 @@ static ComparisonFunction negateComparisonFunction(ComparisonFunction f)
         return ComparisonFunction::GREATER;
     }
     UNREACHABLE();
-}
-
-/// Types whose every pair of values is ordered by the comparison functions, so `NOT (a < b)` is `a >= b`.
-/// A float is not one of them because of NaN, and a composite type can hold a float or a NULL.
-static bool isTotallyOrderedType(const DataTypePtr & type)
-{
-    const WhichDataType which(removeLowCardinality(type));
-    return which.isInteger() || which.isDecimal() || which.isDateOrDate32() || which.isDateTimeOrDateTime64()
-        || which.isStringOrFixedString() || which.isEnum() || which.isUUID() || which.isIPv4() || which.isIPv6();
 }
 
 /// Result of comparing two filters on the same expression.
