@@ -7817,137 +7817,93 @@ Aggregator::AggregatedChunk Aggregator::mergeBlocks(
 }
 
 template <typename Method>
-void NO_INLINE Aggregator::convertBlockToTwoLevelImpl(
-    Method & method,
-    Arena * pool,
-    ColumnRawPtrs & key_columns,
-    const Columns & source,
-    size_t rows,
-    std::vector<AggregatedChunk> & destinations) const
+static void NO_INLINE selectAggregationBuckets(
+    const ColumnRawPtrs & key_columns,
+    const Sizes & key_sizes,
+    const HashMethodContextPtr & state_cache,
+    bool is_simple_count,
+    IColumn::Selector & selector,
+    VectorWithMemoryTracking<Aggregator::AggregatedChunk> & destinations)
 {
-    size_t num_columns = source.size();
+    using Table = typename Method::Data;
+    /// All buckets use the same hash function. One subtable suffices to hash the keys without building a two-level table.
+    const typename Table::Impl hasher{};
+    Arena pool;
 
-    /// Create a 'selector' that will contain bucket index for every row. It will be used to scatter rows to buckets.
-    IColumn::Selector selector(rows);
+    /// Scatter to consecutive destinations, keeping the original bucket numbers for the merge.
+    /// Store the destination index plus one so zero denotes an unseen bucket.
+    std::array<size_t, Table::NUM_BUCKETS> slots{};
+    destinations.reserve(std::min<size_t>(selector.size(), Table::NUM_BUCKETS));
 
-    /// Disable cache for simple count aggregation
+    auto select = [&]<typename State>()
+    {
+        State state(key_columns, key_sizes, state_cache);
+        for (size_t i = 0; i < selector.size(); ++i)
+        {
+            size_t bucket = 0;
+            if constexpr (Method::low_cardinality_optimization || Method::one_key_nullable_optimization)
+            {
+                if (!state.isNullAt(i))
+                    bucket = Table::getBucketFromHash(state.getHash(hasher, i, pool));
+            }
+            else
+                bucket = Table::getBucketFromHash(state.getHash(hasher, i, pool));
+
+            auto & slot = slots[bucket];
+            if (!slot)
+            {
+                destinations.emplace_back().bucket_num = static_cast<Int32>(bucket);
+                slot = destinations.size();
+            }
+            selector[i] = slot - 1;
+        }
+    };
+
     if (is_simple_count)
-    {
-        typename Method::StateNoCache state(key_columns, key_sizes, aggregation_state_cache);
-        for (size_t i = 0; i < rows; ++i)
-        {
-            if constexpr (Method::low_cardinality_optimization || Method::one_key_nullable_optimization)
-            {
-                if (state.isNullAt(i))
-                {
-                    selector[i] = 0;
-                    continue;
-                }
-            }
-
-            /// Calculate bucket number from row hash.
-            auto hash = state.getHash(method.data, i, *pool);
-            auto bucket = method.data.getBucketFromHash(hash);
-
-            selector[i] = bucket;
-        }
-    }
+        select.template operator()<typename Method::StateNoCache>();
     else
-    {
-        typename Method::State state(key_columns, key_sizes, aggregation_state_cache);
-        for (size_t i = 0; i < rows; ++i)
-        {
-            if constexpr (Method::low_cardinality_optimization || Method::one_key_nullable_optimization)
-            {
-                if (state.isNullAt(i))
-                {
-                    selector[i] = 0;
-                    continue;
-                }
-            }
-
-            /// Calculate bucket number from row hash.
-            auto hash = state.getHash(method.data, i, *pool);
-            auto bucket = method.data.getBucketFromHash(hash);
-
-            selector[i] = bucket;
-        }
-    }
-
-    UInt32 num_buckets = static_cast<UInt32>(destinations.size());
-
-    for (size_t column_idx = 0; column_idx < num_columns; ++column_idx)
-    {
-        auto scattered_columns = source[column_idx]->scatter(num_buckets, selector);
-
-        for (UInt32 bucket = 0, size = num_buckets; bucket < size; ++bucket)
-        {
-            if (!scattered_columns[bucket]->empty())
-            {
-                destinations[bucket].bucket_num = static_cast<Int32>(bucket);
-                destinations[bucket].chunk.addColumn(std::move(scattered_columns[bucket]));
-            }
-
-            /** Inserted columns of type ColumnAggregateFunction will own states of aggregate functions
-              *  by holding shared_ptr to source column. See ColumnAggregateFunction.h
-              */
-        }
-    }
+        select.template operator()<typename Method::State>();
 }
 
 
-std::vector<Aggregator::AggregatedChunk> Aggregator::convertBlockToTwoLevel(const Columns & columns, size_t rows) const
+VectorWithMemoryTracking<Aggregator::AggregatedChunk> Aggregator::convertBlockToTwoLevel(Columns columns, size_t rows) const
 {
     if (columns.empty() || rows == 0)
         return {};
 
-    AggregatedDataVariants data;
-
     Columns materialized_key_columns;
-    ColumnRawPtrs key_columns = makeRawKeyColumnsForMerging(columns, params.keys_size, materialized_key_columns);
+    const auto key_columns = makeRawKeyColumnsForMerging(columns, params.keys_size, materialized_key_columns);
+    IColumn::Selector selector(rows);
+    VectorWithMemoryTracking<AggregatedChunk> destinations;
 
-    AggregatedDataVariants::Type type = method_chosen;
-    data.keys_size = params.keys_size;
-    data.key_sizes = key_sizes;
-
+    switch (method_chosen)
+    {
 #define M(NAME) \
-    else if (type == AggregatedDataVariants::Type::NAME) \
-        type = AggregatedDataVariants::Type::NAME ## _two_level;
-
-    if (false) {} // NOLINT
-    APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+        case AggregatedDataVariants::Type::NAME: \
+            selectAggregationBuckets<decltype(AggregatedDataVariants::NAME ## _two_level)::element_type>( \
+                key_columns, key_sizes, aggregation_state_cache, is_simple_count, selector, destinations); \
+            break;
+        APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
 #undef M
-    else
-        throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant.");
+        default:
+            throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant.");
+    }
 
-    data.init(type);
+    if (destinations.size() == 1)
+    {
+        destinations.front().chunk = Chunk(std::move(columns), rows);
+        return destinations;
+    }
 
-    size_t num_buckets = 0;
+    /// Scattered `ColumnAggregateFunction` columns keep the source states alive through a shared pointer.
+    for (const auto & column : columns)
+    {
+        auto scattered = column->scatter(destinations.size(), selector);
+        for (size_t i = 0; i < destinations.size(); ++i)
+            destinations[i].chunk.addColumn(std::move(scattered[i]));
+    }
 
-#define M(NAME) \
-    else if (data.type == AggregatedDataVariants::Type::NAME) \
-        num_buckets = data.NAME->data.NUM_BUCKETS;
-
-    if (false) {} // NOLINT
-    APPLY_FOR_VARIANTS_TWO_LEVEL(M)
-#undef M
-    else
-        throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant.");
-
-    std::vector<AggregatedChunk> split_chunks(num_buckets);
-
-#define M(NAME) \
-    else if (data.type == AggregatedDataVariants::Type::NAME) \
-        convertBlockToTwoLevelImpl(*data.NAME, data.aggregates_pool, \
-            key_columns, columns, rows, split_chunks);
-
-    if (false) {} // NOLINT
-    APPLY_FOR_VARIANTS_TWO_LEVEL(M)
-#undef M
-    else
-        throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant.");
-
-    return split_chunks;
+    return destinations;
 }
 
 

@@ -791,10 +791,8 @@ public:
         std::atomic<bool> & is_cancelled,
         const RuntimeDataflowStatisticsCacheUpdaterPtr & dataflow_cache_updater);
 
-    /** Split block with partially-aggregated data to many blocks, as if two-level method of aggregation was used.
-      * This is needed to simplify merging of that data with other results, that are already two-level.
-      */
-    std::vector<AggregatedChunk> convertBlockToTwoLevel(const Columns & columns, size_t rows) const;
+    /// Split single-level data for merging with two-level results. Return only nonempty buckets, identified by `bucket_num`.
+    VectorWithMemoryTracking<AggregatedChunk> convertBlockToTwoLevel(Columns columns, size_t rows) const;
 
     /// For external aggregation. With `capture_kept_keys_seed` the flush snapshots the keys it
     /// writes out, for the caller to put back into the emptied table (see `keepsKeysAcrossSpills`).
@@ -2222,15 +2220,6 @@ private:
     template <typename Method>
     void mergeBucketImpl(
         ManyAggregatedDataVariants & data, Int32 bucket, Arena * arena, std::atomic<bool> & is_cancelled) const;
-
-    template <typename Method>
-    void convertBlockToTwoLevelImpl(
-        Method & method,
-        Arena * pool,
-        ColumnRawPtrs & key_columns,
-        const Columns & source,
-        size_t rows,
-        std::vector<AggregatedChunk> & destinations) const;
 
     template <typename Method, typename Table>
     void destroyImpl(Table & table) const;
