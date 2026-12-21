@@ -724,6 +724,9 @@ StorageURLSource::StorageURLSource(
     , hive_partition_columns_read_by_defaults(info.hive_partition_columns_read_by_defaults)
     , allow_query_condition_cache((http_method.empty() || http_method == Poco::Net::HTTPRequest::HTTP_GET) && !callback && params.empty())
 {
+    if (getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files] && canUseNumRowsFromSchemaCache(format_settings, getContext()))
+        num_rows_cache_header_hash = getColumnNamesHashForNumRowsCache(format, format_settings, block_for_format, getContext());
+
     /// Lazy initialization. We should not perform requests in constructor, because we need to do it in query pipeline.
     initialize = [=, this]()
     {
@@ -1394,6 +1397,7 @@ std::pair<Poco::URI, std::unique_ptr<ReadWriteBufferFromHTTP>> StorageURLSource:
                            .withSettings(read_settings)
                            .withTimeouts(timeouts)
                            .withHostFilter(&context_->getRemoteHostFilter())
+                           .withHeaderFilter(&context_->getHTTPHeaderFilter())
                            .withBufSize(settings[Setting::max_read_buffer_size])
                            .withRedirects(settings[Setting::max_http_get_redirects])
                            .withRedirectCallback(redirect_callback)
@@ -1487,8 +1491,7 @@ void StorageURLSource::addNumRowsToCache(const String & uri, size_t num_rows)
         return;
 
     auto cache_key = getKeyForSchemaCache(uri, format, format_settings, getContext());
-    StorageURL::getSchemaCache(getContext()).addNumRows(
-        cache_key, num_rows, getColumnNamesHashForNumRowsCache(format, format_settings, block_for_format, getContext()));
+    StorageURL::getSchemaCache(getContext()).addNumRows(cache_key, num_rows, num_rows_cache_header_hash);
 }
 
 std::optional<size_t> StorageURLSource::tryGetNumRowsFromCache(const String & uri, std::optional<time_t> last_mod_time)
@@ -1511,8 +1514,7 @@ std::optional<size_t> StorageURLSource::tryGetNumRowsFromCache(const String & ur
         return last_mod_time;
     };
 
-    return StorageURL::getSchemaCache(getContext()).tryGetNumRows(
-        cache_key, get_last_mod_time, getColumnNamesHashForNumRowsCache(format, format_settings, block_for_format, getContext()));
+    return StorageURL::getSchemaCache(getContext()).tryGetNumRows(cache_key, get_last_mod_time, num_rows_cache_header_hash);
 }
 
 StorageURLSink::StorageURLSink(
@@ -2580,6 +2582,7 @@ std::optional<time_t> IStorageURLBase::tryGetLastModificationTime(
                    .withSettings(context->getReadSettings())
                    .withTimeouts(getHTTPTimeouts(context))
                    .withHostFilter(&context->getRemoteHostFilter())
+                   .withHeaderFilter(&context->getHTTPHeaderFilter())
                    .withBufSize(settings[Setting::max_read_buffer_size])
                    .withRedirects(settings[Setting::max_http_get_redirects])
                    .withRedirectCallback(check_redirect_access ? makeRedirectAccessCheck(context) : nullptr)
