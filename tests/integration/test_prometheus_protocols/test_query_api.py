@@ -306,7 +306,7 @@ def test_error_while_validating():
     assert response.status_code == 400, response.text
     assert response.json()["errorType"] == "bad_data", response.text
     error_message = extract_error_from_http_api_response(response)
-    assert "expects 3 arguments" in error_message
+    assert "expects 3 argument(s)" in error_message
 
 
 def test_unsupported_execution_error():
@@ -322,7 +322,7 @@ def test_unsupported_execution_error():
     assert response.status_code == 422, response.text
     assert response.json()["errorType"] == "execution", response.text
     error_message = extract_error_from_http_api_response(response)
-    assert "does not support a time-varying first argument" in error_message
+    assert "does not support a time-varying quantile" in error_message
 
 
 # Checks the case when an exception appears before any block has been written to the response buffer.
