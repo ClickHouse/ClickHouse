@@ -4,11 +4,14 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/GraceHashJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
+#include <Interpreters/HashJoin/JoinBloomFilterBuild.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
+#include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/SharedMutex.h>
+#include <Common/ThreadStatus.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
@@ -425,7 +428,10 @@ bool GraceHashJoin::addBlockToJoin(const Block & block, size_t /*num_rows*/, Joi
     if (stop_after_current_bucket)
         return false;
 
-    addBlockToJoinImpl(materializeBlock(block), context);
+    Block materialized = materializeBlock(block);
+    if (join_bloom_filter)
+        join_bloom_filter->insert(materialized);
+    addBlockToJoinImpl(std::move(materialized), context);
 
     /// In legacy mode these limits make us spill instead (see `hasMemoryOverflow`), so don't fail on them.
     if (!context.joinChecksLimits() || table_join->legacyJoinSizeLimitsTriggerSpilling())
@@ -1328,9 +1334,31 @@ GraceHashJoin::Buckets GraceHashJoin::getCurrentBuckets() const
 void GraceHashJoin::onBuildPhaseFinish()
 {
     // It cannot be called concurrently with other IJoin methods
+    if (auto filter = std::exchange(join_bloom_filter, nullptr))
+        filter->publish();
+
     if (!hash_join)
         return;
 
     hash_join->onBuildPhaseFinish();
+}
+
+void GraceHashJoin::takeOverJoinBloomFilters()
+{
+    prepareJoinBloomFilter(leaveBloomFiltersToJoin(*table_join, *right_sample_block, /*decides_from_probed_rows=*/false));
+}
+
+void GraceHashJoin::prepareJoinBloomFilter(VectorWithMemoryTracking<JoinBloomFilterCandidate> candidates)
+{
+    if (candidates.empty())
+        return;
+    auto query_context = CurrentThread::get().tryGetQueryContext();
+    if (!query_context)
+        return;
+    /// A standalone `grace_hash` join in legacy mode has no threshold. Its cap is `max_bytes_in_join`, and zero does not
+    /// mean unlimited here: the filter starts at the stream filter's size.
+    const size_t max_filter_bytes = external_join_threshold ? external_join_threshold / 2 : table_join->sizeLimits().max_bytes;
+    join_bloom_filter
+        = std::make_unique<GraceJoinBloomFilter>(query_context->getRuntimeFilterLookup(), std::move(candidates), max_filter_bytes);
 }
 }
