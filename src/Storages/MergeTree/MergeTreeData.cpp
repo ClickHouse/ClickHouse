@@ -13868,7 +13868,8 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
     const NamesAndTypesList & columns_list,
     const MergeTreeSettings & settings,
     MergeTreeMapSerializationVersion map_serialization_version,
-    MergeTreeObjectSharedDataSerializationVersion object_shared_data_serialization_version)
+    MergeTreeObjectSharedDataSerializationVersion object_shared_data_serialization_version,
+    bool shared_typed_paths_separately)
 {
     SerializationInfo::Settings serialization_settings
     {
@@ -13885,6 +13886,7 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
     ISerialization::EnumerateStreamsSettings enumerate_settings;
     enumerate_settings.object_serialization_version = settings[MergeTreeSetting::object_serialization_version];
     enumerate_settings.object_shared_data_serialization_version = object_shared_data_serialization_version;
+    enumerate_settings.enumerate_shared_typed_paths_separately = shared_typed_paths_separately;
     /// Dynamic streams stay enumerated (the default), so the typed paths and the typed shared data of JSON take part in
     /// the check.
 
@@ -13948,13 +13950,21 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
     MergeTreeMapSerializationVersion zero_level_map_version = settings[MergeTreeSetting::map_serialization_version_for_zero_level_parts];
     MergeTreeObjectSharedDataSerializationVersion zero_level_shared_data_version = settings[MergeTreeSetting::object_shared_data_serialization_version_for_zero_level_parts];
 
-    auto collision = findStreamFileNameCollision(columns_list, settings, map_version, shared_data_version);
+    /// The SHARED typed paths of JSON are also checked stored in streams of their own, as Compact parts of later versions
+    /// store them, so that the type stays valid after an upgrade.
+    std::optional<StreamFileNameCollision> collision;
+    for (bool shared_typed_paths_separately : {false, true})
+    {
+        if (!collision)
+            collision = findStreamFileNameCollision(columns_list, settings, map_version, shared_data_version, shared_typed_paths_separately);
 
-    /// Zero-level parts (written by `INSERT`) may use different serialization versions than merged parts, and a
-    /// collision under either corrupts the parts written with it. Checked separately, as parts of different
-    /// configurations never share a file.
-    if (!collision && (zero_level_map_version != map_version || zero_level_shared_data_version != shared_data_version))
-        collision = findStreamFileNameCollision(columns_list, settings, zero_level_map_version, zero_level_shared_data_version);
+        /// Zero-level parts (written by `INSERT`) may use different serialization versions than merged parts, and a
+        /// collision under either corrupts the parts written with it. Checked separately, as parts of different
+        /// configurations never share a file.
+        if (!collision && (zero_level_map_version != map_version || zero_level_shared_data_version != shared_data_version))
+            collision = findStreamFileNameCollision(
+                columns_list, settings, zero_level_map_version, zero_level_shared_data_version, shared_typed_paths_separately);
+    }
 
     if (!collision)
         return;
