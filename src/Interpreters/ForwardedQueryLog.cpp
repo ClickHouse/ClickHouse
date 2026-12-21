@@ -86,15 +86,12 @@ Block convertForwardedQueryLogRows(const Block & worker_rows, const String & tas
         if (const auto * source = worker_rows.findByName(target.name))
         {
             if (source->type->equals(*target.type))
-            {
                 target.column = source->column;
-            }
             else
-            {
                 target.column = castColumn(*source, target.type);
-                checkEnumValues<Int8>(target);
-                checkEnumValues<Int16>(target);
-            }
+            /// A column of the same enum type can hold any value of its underlying integer type too.
+            checkEnumValues<Int8>(target);
+            checkEnumValues<Int16>(target);
         }
         else
             target.column = target.type->createColumnConstWithDefaultValue(num_rows)->convertToFullColumnIfConst();

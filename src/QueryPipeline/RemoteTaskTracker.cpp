@@ -569,7 +569,8 @@ void RemoteTaskTracker::handleWorkerQueryLog(const RunningTaskInfo & task, const
     }
 
     ProfileEvents::increment(ProfileEvents::DistributedPlanForwardedQueryLogRejectedPayloads);
-    LOG_WARNING(logger, "The rows of system.query_log of task {} on {} are not written: {}", task.task_id, task.endpoint_uri, error);
+    /// Not a warning: the poll runs in the query's thread group, so a warning would reach the client for every task.
+    LOG_INFO(logger, "The rows of system.query_log of task {} on {} are not written: {}", task.task_id, task.endpoint_uri, error);
 }
 
 bool RemoteTaskTracker::isTerminalTaskStatus(const String & status)

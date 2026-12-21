@@ -526,6 +526,17 @@ TEST(ForwardedQueryLog, ConvertsByColumnName)
     EXPECT_ANY_THROW(convertForwardedQueryLogRows(worker, task_query_id, initial_query_id));
 }
 
+/// A column of the same enum type as this server's can still hold a value that is not in the enum.
+TEST(ForwardedQueryLog, UnknownEnumValueOfTheSameTypeIsRejected)
+{
+    Block worker = renderTaskRows();
+    auto & type_column = worker.getByName("type");
+    auto type_values = IColumn::mutate(type_column.column);
+    typeid_cast<ColumnInt8 &>(*type_values).getData()[1] = 100;
+    type_column.column = std::move(type_values);
+    EXPECT_ANY_THROW(convertForwardedQueryLogRows(worker, task_query_id, initial_query_id));
+}
+
 /// A row of another query never reaches this query's log.
 TEST(ForwardedQueryLog, RowsOfAnotherQueryAreRejected)
 {

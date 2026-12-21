@@ -52,6 +52,7 @@ DISTRIBUTED_SETTINGS = (
     "distributed_plan_default_reader_bucket_count = 2, "
     "distributed_plan_max_rows_to_broadcast = 0"
 )
+QUERY_LOG_SETTINGS = f"{DISTRIBUTED_SETTINGS}, distributed_plan_forward_worker_query_log = 1"
 
 # A dispatched worker task runs under current_query_id = '<initiator_uuid>::<stage_name>'.
 TASK_LOG_LINE = re.compile(r"\{[0-9a-f-]+::stage_[0-9_]+\}")
@@ -156,8 +157,8 @@ def test_worker_query_log_reaches_coordinator(started_cluster):
     query = "SELECT sum(id) FROM t_worker_logs"
     workers_query_id = f"qlog_workers_{uuid.uuid4().hex}"
     local_query_id = f"qlog_local_{uuid.uuid4().hex}"
-    run_query(workers_query_id, query, DISTRIBUTED_SETTINGS)
-    run_query(local_query_id, query, f"{DISTRIBUTED_SETTINGS}, distributed_plan_execute_locally = 1")
+    run_query(workers_query_id, query, QUERY_LOG_SETTINGS)
+    run_query(local_query_id, query, f"{QUERY_LOG_SETTINGS}, distributed_plan_execute_locally = 1")
 
     worker_hostname = node2.query("SELECT FQDN()").strip()
     rows = [line.split("\t") for line in task_rows(workers_query_id).splitlines()]
@@ -204,7 +205,7 @@ def test_worker_query_log_of_failed_task(started_cluster):
     query_id = f"qlog_failed_{uuid.uuid4().hex}"
     error = node1.query_and_get_error(
         "SELECT sum(id + throwIf(id = 999999, 'boom on worker')) FROM t_worker_logs "
-        f"SETTINGS {DISTRIBUTED_SETTINGS}",
+        f"SETTINGS {QUERY_LOG_SETTINGS}",
         query_id=query_id,
     )
     assert "boom on worker" in error
