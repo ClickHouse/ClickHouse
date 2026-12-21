@@ -1,7 +1,9 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnCompressed.h>
+#include <Columns/ColumnConst.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
+#include <Columns/findEqualRangeEndOfValuesAssumeSorted.h>
 
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferFromString.h>
@@ -11,6 +13,7 @@
 #include <Common/assert_cast.h>
 #include <base/memcmpSmall.h>
 #include <Common/memcpySmall.h>
+#include <base/arithmeticOverflow.h>
 
 #if USE_EMBEDDED_COMPILER
 #    include <llvm/IR/Function.h>
@@ -30,6 +33,30 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+namespace
+{
+
+/// Returns `n * num_elements` - the number of bytes occupied by `num_elements` values of `FixedString(n)`.
+/// The number of elements may come from array sizes (e.g. in `replicate` for `ARRAY JOIN`), which can be
+/// arbitrarily large without allocating memory, so the multiplication must not silently wrap around.
+size_t fixedStringBytes(size_t n, size_t num_elements)
+{
+    size_t res = 0;
+    if (common::mulOverflow(n, num_elements, res))
+        throw Exception(
+            ErrorCodes::TOO_LARGE_STRING_SIZE,
+            "Too large size of FixedString column: {} elements of size {}",
+            num_elements, n);
+    return res;
+}
+
+}
+
+
+void ColumnFixedString::resize(size_t size)
+{
+    chars.resize(fixedStringBytes(n, size));
+}
 
 MutableColumnPtr ColumnFixedString::cloneResized(size_t size) const
 {
@@ -38,7 +65,7 @@ MutableColumnPtr ColumnFixedString::cloneResized(size_t size) const
     if (size > 0)
     {
         auto & new_col = assert_cast<ColumnFixedString &>(*new_col_holder);
-        new_col.chars.resize_exact(size * n);
+        new_col.chars.resize_exact(fixedStringBytes(n, size));
 
         size_t count = std::min(this->size(), size);
         memcpy(new_col.chars.data(), chars.data(), count * n * sizeof(chars[0]));
@@ -107,7 +134,9 @@ void ColumnFixedString::doInsertManyFrom(const IColumn & src, size_t position, s
         throw Exception(ErrorCodes::SIZE_OF_FIXED_STRING_DOESNT_MATCH, "Size of FixedString doesn't match");
 
     const size_t old_size = chars.size();
-    const size_t new_size = old_size + n * length;
+    size_t new_size = 0;
+    if (common::addOverflow(old_size, fixedStringBytes(n, length), new_size))
+        throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too large size of FixedString column");
     chars.resize(new_size);
 
     for (size_t offset = old_size; offset < new_size; offset += n)
@@ -201,7 +230,7 @@ struct ColumnFixedString::ComparatorBase
     {
     }
 
-    ALWAYS_INLINE int compare(size_t lhs, size_t rhs) const
+    [[nodiscard]] ALWAYS_INLINE int compare(size_t lhs, size_t rhs) const
     {
         int res = memcmpSmallAllowOverflow15(parent.chars.data() + lhs * parent.n, parent.chars.data() + rhs * parent.n, parent.n);
 
@@ -224,13 +253,33 @@ void ColumnFixedString::getPermutation(IColumn::PermutationSortDirection directi
 
 size_t ColumnFixedString::getEqualRangeEndAssumeSorted(size_t begin, size_t end, int /*nan_direction_hint*/) const
 {
+    switch (n)
+    {
+        case 1:
+            return findEqualRangeEndOfValuesAssumeSorted<UInt8>(chars.data(), begin, end);
+        case 2:
+            return findEqualRangeEndOfValuesAssumeSorted<UInt16>(chars.data(), begin, end);
+        case 4:
+            return findEqualRangeEndOfValuesAssumeSorted<UInt32>(chars.data(), begin, end);
+        case 8:
+            return findEqualRangeEndOfValuesAssumeSorted<UInt64>(chars.data(), begin, end);
+        case 16:
+            return findEqualRangeEndOfValuesAssumeSorted<UInt128>(chars.data(), begin, end);
+        case 32:
+            return findEqualRangeEndOfValuesAssumeSorted<UInt256>(chars.data(), begin, end);
+        case 64:
+            return findEqualRangeEndOfValuesAssumeSorted<UInt512>(chars.data(), begin, end);
+        default:
+            break;
+    }
+
     if (begin >= end)
         return begin;
 
     const UInt8 * ref = chars.data() + begin * n;
-    auto equals = [&](size_t i) { return 0 == memcmpSmallAllowOverflow15(chars.data() + i * n, ref, n); };
+    auto equals = [&](size_t i) { return memequalSmallAllowOverflow15(chars.data() + i * n, n, ref, n); };
 
-    /// A fixed-size memcmp is cheap, so use a longer linear probe (the default is 8).
+    /// A fixed-size comparison is cheap, so use a longer linear probe (the default is 8).
     static constexpr size_t linear_probe = 16;
     return findEqualRangeEndAssumeSorted(begin, end, linear_probe, equals);
 }
@@ -268,7 +317,7 @@ void ColumnFixedString::updatePermutation(IColumn::PermutationSortDirection dire
         updatePermutationImpl(limit, res, equal_ranges, ComparatorDescendingStable(*this), comparator_equal, DefaultSort(), DefaultPartialSort());
 }
 
-size_t ColumnFixedString::estimateCardinalityInPermutedRange(const Permutation & permutation, const EqualRange & equal_range) const
+size_t ColumnFixedString::estimateCardinalityInPermutedRange(PermutationView permutation, const EqualRange & equal_range) const
 {
     const size_t range_size = equal_range.size();
     if (range_size <= 1)
@@ -303,7 +352,59 @@ void ColumnFixedString::doInsertRangeFrom(const IColumn & src, size_t start, siz
     memcpy(chars.data() + old_size, &src_concrete.chars[start * n], length * n);
 }
 
-ColumnPtr ColumnFixedString::filter(const IColumn::Filter & filt, ssize_t result_size_hint) const
+void ColumnFixedString::insertRangesFrom(std::span<const SourceRange> ranges)
+{
+    size_t num_rows = 0;
+    for (const auto & range : ranges)
+        num_rows += range.length;
+
+    const size_t old_size = chars.size();
+    chars.resize(old_size + num_rows * n);
+    UInt8 * dst = chars.data() + old_size;
+    for (const auto & range : ranges)
+    {
+        const ColumnFixedString & src = assert_cast<const ColumnFixedString &>(*range.column);
+        chassert(src.n == n && range.start + range.length <= src.size());
+
+        const UInt8 * src_data = src.chars.data() + range.start * n;
+        if (range.length == 1)
+            memcpySmallAllowReadWriteOverflow15(dst, src_data, n);
+        else
+            memcpy(dst, src_data, range.length * n);
+        dst += range.length * n;
+    }
+}
+
+void ColumnFixedString::insertFromEither(
+    const IColumn & src_true_, bool src_true_is_const, const IColumn & src_false_, bool src_false_is_const, IColumn::FilterView condition)
+{
+    const ColumnFixedString & src_true = assert_cast<const ColumnFixedString &>(src_true_);
+    const ColumnFixedString & src_false = assert_cast<const ColumnFixedString &>(src_false_);
+
+    if (n != src_true.getN() || n != src_false.getN())
+        throw Exception(ErrorCodes::SIZE_OF_FIXED_STRING_DOESNT_MATCH, "Size of FixedString doesn't match");
+
+    const size_t rows = condition.size();
+    const size_t old_size = chars.size();
+    chars.resize(old_size + rows * n);
+
+    UInt8 * out = chars.data() + old_size;
+    const UInt8 * true_data = src_true.chars.data();
+    const UInt8 * false_data = src_false.chars.data();
+    const size_t true_step = src_true_is_const ? 0 : n;
+    const size_t false_step = src_false_is_const ? 0 : n;
+    const UInt8 * condition_data = condition.data();
+
+    /// The writes overflow into the next values, which are written later, and into the padding of `chars`.
+    for (size_t i = 0; i < rows; ++i)
+    {
+        const UInt8 * value_true = true_data + i * true_step;
+        const UInt8 * value_false = false_data + i * false_step;
+        memcpySmallAllowReadWriteOverflow15(out + i * n, condition_data[i] ? value_true : value_false, n);
+    }
+}
+
+ColumnPtr ColumnFixedString::filter(IColumn::FilterView filt, ssize_t result_size_hint) const
 {
     size_t col_size = size();
     if (col_size != filt.size())
@@ -368,7 +469,7 @@ ColumnPtr ColumnFixedString::filter(const IColumn::Filter & filt, ssize_t result
     return res;
 }
 
-void ColumnFixedString::filter(const IColumn::Filter & filt)
+void ColumnFixedString::filter(IColumn::FilterView filt)
 {
     size_t col_size = size();
     if (col_size != filt.size())
@@ -427,13 +528,13 @@ void ColumnFixedString::filter(const IColumn::Filter & filt)
     chars.resize_assume_reserved(res_chars_size);
 }
 
-void ColumnFixedString::expand(const IColumn::Filter & mask, bool inverted)
+void ColumnFixedString::expand(IColumn::FilterView mask, bool inverted)
 {
     if (mask.size() < size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Mask size should be no less than data size.");
 
-    ssize_t index = mask.size() - 1;
-    ssize_t from = size() - 1;
+    ssize_t index = static_cast<ssize_t>(mask.size()) - 1;
+    ssize_t from = static_cast<ssize_t>(size()) - 1;
     chars.resize_fill(mask.size() * n);
     while (index >= 0)
     {
@@ -445,6 +546,8 @@ void ColumnFixedString::expand(const IColumn::Filter & mask, bool inverted)
             memcpy(&chars[index * n], &chars[from * n], n);
             --from;
         }
+        else
+            memset(&chars[index * n], 0, n);
 
         --index;
     }
@@ -453,7 +556,7 @@ void ColumnFixedString::expand(const IColumn::Filter & mask, bool inverted)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Not enough bytes in mask");
 }
 
-ColumnPtr ColumnFixedString::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnFixedString::permute(PermutationView perm, size_t limit) const
 {
     return permuteImpl(*this, perm, limit);
 }
@@ -466,7 +569,7 @@ ColumnPtr ColumnFixedString::index(const IColumn & indexes, size_t limit) const
 
 
 template <typename Type>
-ColumnPtr ColumnFixedString::indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const
+ColumnPtr ColumnFixedString::indexImpl(PaddedSpan<const Type> indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
     if (limit == 0)
@@ -485,7 +588,7 @@ ColumnPtr ColumnFixedString::indexImpl(const PaddedPODArray<Type> & indexes, siz
     return res;
 }
 
-ColumnPtr ColumnFixedString::replicate(const Offsets & offsets) const
+ColumnPtr ColumnFixedString::replicate(OffsetsView offsets) const
 {
     size_t col_size = size();
     if (col_size != offsets.size())
@@ -497,7 +600,7 @@ ColumnPtr ColumnFixedString::replicate(const Offsets & offsets) const
         return res;
 
     Chars & res_chars = res->chars;
-    res_chars.resize(n * offsets.back());
+    res_chars.resize_exact(fixedStringBytes(n, offsets.back()));
 
     Offset curr_offset = 0;
     for (size_t i = 0; i < col_size; ++i)
@@ -577,6 +680,44 @@ std::span<char> ColumnFixedString::insertRawUninitialized(size_t count)
 bool ColumnFixedString::hasOnlyTypeDefaults() const
 {
     return memoryIsZero(chars.data(), 0, chars.size());
+}
+
+ColumnPtr ColumnFixedString::createWithOffsets(OffsetsView offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
+{
+    if (offsets.size() + shift != size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Incompatible sizes of offsets ({}), shift ({}) and size of column {}", offsets.size(), shift, size());
+
+    const auto & default_column = assert_cast<const ColumnFixedString &>(column_with_default_value.getDataColumn());
+    if (default_column.getN() != n)
+        throw Exception(ErrorCodes::SIZE_OF_FIXED_STRING_DOESNT_MATCH, "Size of FixedString doesn't match");
+
+    const size_t total_bytes = fixedStringBytes(n, total_rows);
+    auto res = ColumnFixedString::create(n);
+    auto & res_chars = res->getChars();
+    res_chars.reserve_exact(total_bytes);
+
+    if (default_column.isDefaultAt(0))
+    {
+        res_chars.resize_fill(total_bytes);
+    }
+    else
+    {
+        res_chars.resize(total_bytes);
+        for (size_t pos = 0; pos < res_chars.size(); pos += n)
+            memcpySmallAllowReadWriteOverflow15(&res_chars[pos], default_column.chars.data(), n);
+    }
+
+    /// Plain memcpy: an overflowing copy would overwrite the following rows.
+    for (size_t i = 0; i < offsets.size(); ++i)
+    {
+        const size_t position = offsets[i];
+        if (position >= total_rows) [[unlikely]]
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Offset of a non-default value {} is out of range [0, {})", position, total_rows);
+        memcpy(&res_chars[position * n], &chars[(i + shift) * n], n);
+    }
+
+    return res;
 }
 
 void ColumnFixedString::serializeAsComparable(size_t row, String & out) const

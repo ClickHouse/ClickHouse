@@ -18,6 +18,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/ThreadStatus.h>
+#include <Common/typeid_cast.h>
 
 #include <algorithm>
 #include <mutex>
@@ -30,6 +31,7 @@
 #include <Processors/QueryPlan/MergeRuntimeFiltersStep.h>
 #include <Processors/ResizeProcessor.h>
 #include <Processors/Transforms/MergeRuntimeFiltersTransform.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -43,7 +45,6 @@ namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 static ITransformingStep::Traits getTraits()
@@ -356,7 +357,7 @@ void BuildRuntimeFilterStep::transformPipelineForTransport(QueryPipelineBuilder 
 
             /// A persisted exchange has no serializer.
             SharedHeader stream_header = partials_header;
-            if (auto serializer = settings.exchange_lookup->createSerializer(partials_header, destination_stream.exchange_id))
+            if (auto serializer = settings.exchange_lookup->createSerializer(partials_header, destination_stream.exchange_id, /*advisory=*/ true))
             {
                 connect(*partial_output, serializer->getInputs().front());
                 partial_output = &serializer->getOutputs().front();
@@ -398,7 +399,7 @@ bool BuildRuntimeFilterStep::canRemoveUnusedColumns() const
     return std::ranges::count_if(header, [&](const auto & column) { return column.name == filter_column_name; }) == 1;
 }
 
-IQueryPlanStep::UnneededInputPositions BuildRuntimeFilterStep::getUnneededColumns(const std::vector<size_t> & unneeded_output_positions) const
+IQueryPlanStep::UnneededInputPositions BuildRuntimeFilterStep::getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const
 {
     auto unneeded = unneeded_output_positions;
     std::erase(unneeded, input_headers.front()->getPositionByName(filter_column_name));
@@ -406,7 +407,7 @@ IQueryPlanStep::UnneededInputPositions BuildRuntimeFilterStep::getUnneededColumn
 }
 
 IQueryPlanStep::RemoveUnusedColumnsResult
-BuildRuntimeFilterStep::removeUnusedColumns(const std::vector<size_t> & /*unneeded_output_positions*/, const std::vector<PrunedInput> & inputs)
+BuildRuntimeFilterStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & /*unneeded_output_positions*/, const VectorWithMemoryTracking<PrunedInput> & inputs)
 {
     const auto & pruned = inputs.at(0);
 
@@ -428,7 +429,7 @@ void BuildRuntimeFilterStep::serializeSettings(QueryPlanSerializationSettings & 
 void BuildRuntimeFilterStep::serialize(Serialization & ctx) const
 {
     ctx.writeColumnName(filter_column_name);
-    encodeDataType(filter_column_type, ctx.out);
+    encodeDataType(filter_column_type, ctx.out, ctx.data_type_encoding_version);
     /// `filter_name` is `_runtime_filter_<fingerprint>` and `calculateJoinFingerprint` folds the join
     /// keys' composed names, so the id reads differently in the two plan builds exactly when the keys do
     /// (`__table1.k` here, `__table2.k` there). It is a per-build rendezvous id between the build and the
@@ -442,19 +443,7 @@ void BuildRuntimeFilterStep::serialize(Serialization & ctx) const
     writeStringBinary(ctx.for_cache_key ? String{} : filter_name, ctx.out);
     writeBinary(build_options.polarity == RuntimeFilterPolarity::Contains, ctx.out);
 
-    /// Step version 1 carries the filter exchange topology and the key. The registry picks version 0
-    /// for a peer whose release predates the transport. Such a peer would run the step as a local
-    /// build, and the filter would silently never arrive. So the topology is refused, not dropped.
-    if (ctx.step_version < 1)
-    {
-        if (hasFilterExchanges())
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "make_distributed_plan: cannot serialize a BuildRuntimeFilterStep with filter exchanges "
-                "at step version {}; all nodes must run the same version",
-                ctx.step_version);
-        return;
-    }
-
+    /// Step version 1 carries the filter exchange topology and the key.
     writeBinary(UInt8(tree_exchange ? 1 : 0), ctx.out);
     if (tree_exchange)
     {
@@ -488,26 +477,23 @@ QueryPlanStepPtr BuildRuntimeFilterStep::deserialize(Deserialization & ctx)
     Strings tree_source_buckets;
     size_t tree_fan_in = 0;
     String filter_key;
-    if (ctx.step_version >= 1)
+    readBinary(has_tree_exchange, ctx.in);
+    if (has_tree_exchange > 1)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep has a malformed tree exchange flag");
+    if (has_tree_exchange)
     {
-        readBinary(has_tree_exchange, ctx.in);
-        if (has_tree_exchange > 1)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep has a malformed tree exchange flag");
-        if (has_tree_exchange)
-        {
-            readStringBinary(tree_exchange_id, ctx.in);
-            readVectorBinary(tree_source_buckets, ctx.in);
-            readVarUInt(tree_fan_in, ctx.in);
-            if (tree_exchange_id.empty() || tree_source_buckets.empty() || tree_fan_in == 0)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep has a malformed tree exchange");
-        }
-
-        readStringBinary(filter_key, ctx.in);
-        /// Only a build with filter exchanges carries its key. A local build must stay inert.
-        if (filter_key.empty() == static_cast<bool>(has_tree_exchange))
-            throw Exception(
-                ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep must carry a rendezvous key exactly when it has filter exchanges");
+        readStringBinary(tree_exchange_id, ctx.in);
+        readVectorBinary(tree_source_buckets, ctx.in);
+        readVarUInt(tree_fan_in, ctx.in);
+        if (tree_exchange_id.empty() || tree_source_buckets.empty() || tree_fan_in == 0)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep has a malformed tree exchange");
     }
+
+    readStringBinary(filter_key, ctx.in);
+    /// Only a build with filter exchanges carries its key. A local build must stay inert.
+    if (filter_key.empty() == static_cast<bool>(has_tree_exchange))
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep must carry a rendezvous key exactly when it has filter exchanges");
 
     auto geometry = RuntimeFilterGeometry::fromSettings(ctx.settings);
     if (has_tree_exchange)
@@ -564,14 +550,76 @@ void BuildRuntimeFilterStep::describeActions(FormatSettings & format_settings) c
     }
 }
 
+namespace
+{
+
+StepAnalysisReport runtimeFilterAnalysisReport(const RuntimeFilter & filter)
+{
+    const auto description = filter.describe();
+
+    /// `printRuntimeFilterGroup` expects the type first and the reason right after it.
+    MetricList filter_metrics;
+    filter_metrics.emplace_back(MetricKey::FilterType, std::string(toString(description.kind)));
+    if (description.disabled_reason != RuntimeFilterDisabledReason::None)
+        filter_metrics.emplace_back(MetricKey::Reason, std::string(toString(description.disabled_reason)));
+    if (description.replaced_kind)
+        filter_metrics.emplace_back(MetricKey::ReplacedFilterType, std::string(toString(*description.replaced_kind)));
+    if (description.keys)
+        filter_metrics.emplace_back(MetricKey::UniqueKeys, *description.keys);
+    if (description.bytes)
+        filter_metrics.emplace_back(MetricKey::Size, *description.bytes);
+    if (description.set_bits_ratio)
+        filter_metrics.emplace_back(MetricKey::SetBits, 100.0 * *description.set_bits_ratio);
+
+    /// Summed over every `__applyFilter` of the filter.
+    const auto & stats = filter.getStats();
+    const auto rows_checked = static_cast<UInt64>(stats.rows_checked.load());
+    const auto rows_passed = static_cast<UInt64>(stats.rows_passed.load());
+
+    MetricList probe_metrics;
+    probe_metrics.emplace_back(MetricKey::RowsChecked, rows_checked);
+    probe_metrics.emplace_back(MetricKey::RowsPassed, rows_passed);
+    if (rows_checked != 0)
+        probe_metrics.emplace_back(MetricKey::PassRate, 100.0 * static_cast<double>(rows_passed) / static_cast<double>(rows_checked));
+    /// Let through unchecked: every row of a disabled filter, and the blocks skipped after it passed too many rows.
+    probe_metrics.emplace_back(MetricKey::RowsSkipped, static_cast<UInt64>(stats.rows_skipped.load()));
+    probe_metrics.emplace_back(MetricKey::RowsBeforeReady, static_cast<UInt64>(stats.rows_before_ready.load()));
+
+    StepAnalysisReport report;
+    report.push_back({MetricGroupKey::RuntimeFilter, std::move(filter_metrics)});
+    report.push_back({MetricGroupKey::Probe, std::move(probe_metrics)});
+    return report;
+}
+
+}
+
+StepAnalyzer BuildRuntimeFilterStep::makeAnalyzer() const
+{
+    StepAnalyzer analyzer = IQueryPlanStep::makeAnalyzer();
+
+    /// The build streams merge into one filter under one key, so the first transform reports for the whole step.
+    analyzer.reporter = [](StepProcessors step_processors) -> StepAnalysisReport
+    {
+        for (const auto * processor : step_processors)
+        {
+            const auto * transform = typeid_cast<const BuildRuntimeFilterTransform *>(processor);
+            if (!transform)
+                continue;
+            if (const auto filter = transform->getRegisteredFilter())
+                return runtimeFilterAnalysisReport(*filter);
+            return {};
+        }
+        return {};
+    };
+
+    return analyzer;
+}
+
 void registerBuildRuntimeFilterStep(QueryPlanStepRegistry & registry);
 void registerBuildRuntimeFilterStep(QueryPlanStepRegistry & registry)
 {
     /// Version 1 adds the filter exchange topology.
-    registry.registerStep(
-        "BuildRuntimeFilter",
-        BuildRuntimeFilterStep::deserialize,
-        {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_EXCHANGES}});
+    registry.registerStep("BuildRuntimeFilter", BuildRuntimeFilterStep::deserialize, {{1, 0}});
 }
 
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QueryPipeline/SizeLimits.h>
 #include <optional>
 #include <Columns/ColumnsNumber.h>
 #include <Interpreters/Context_fwd.h>
@@ -14,6 +15,7 @@ namespace DB
 {
 
 struct FormatSettings;
+struct Map;
 class Block;
 class Chunk;
 class NamesAndTypesList;
@@ -46,18 +48,23 @@ void filterBlockWithPredicate(const ActionsDAG::Node * predicate, Block & block,
 
 
 /// Just filters block. Block should contain all the required columns.
-ExpressionActionsPtr buildFilterExpression(ActionsDAG dag, ContextPtr context);
+/// See `buildSetsForDAG` for `keep_set_elements_within_limits`.
+ExpressionActionsPtr
+buildFilterExpression(ActionsDAG dag, ContextPtr context, const std::optional<SizeLimits> & keep_set_elements_within_limits = {});
 void filterBlockWithExpression(const ExpressionActionsPtr & actions, Block & block);
 
 /// Builds sets used by ActionsDAG inplace.
 /// Returns false if some set could not be built and is still not ready. Executing the DAG then throws
 /// "Not-ready Set is passed as the second argument", so a caller that executes the DAG right away must
 /// check the result.
-bool buildSetsForDAG(const ActionsDAG & dag, const ContextPtr & context);
+/// `keep_set_elements_within_limits`: a set built from a subquery keeps its elements, up to these limits, see
+/// `FutureSetFromSubquery::buildSetInplace`.
+bool buildSetsForDAG(
+    const ActionsDAG & dag, const ContextPtr & context, const std::optional<SizeLimits> & keep_set_elements_within_limits = {});
 
 /// The same, but a set built from a subquery keeps its explicit elements when
 /// `use_index_for_in_with_subqueries` allows it (the way `buildOrderedSetsForDAG` builds it), so a
-/// condition on the set can still be read back afterwards - `extractConstantStringValuesForColumn`
+/// condition on the set can still be read back afterwards - `extractConstantValuesForColumn`
 /// finds nothing in a set built without them. When the setting forbids that, the sets are built
 /// the plain way and stay ready for the filter to run.
 void buildSetsForDAGKeepingElements(const ActionsDAG & dag, const ContextPtr & context);
@@ -134,7 +141,7 @@ std::optional<ActionsDAG> createPathAndFileFilterDAG(
     const ContextPtr & context,
     const NamesAndTypesList & hive_columns = {});
 
-/// If `predicate` pins the String column read through `column_node` down to a finite set of
+/// If `predicate` pins the `T` column read through `column_node` down to a finite set of
 /// constant values, return that set. This covers `col = 'x'`, `col IN ('x', 'y')`, `IN` over a
 /// prepared set, and conjunctions and disjunctions of those; it gives up (returns `nullopt`)
 /// when the column is left open-ended - no predicate on it, a range comparison, a `LIKE`, a
@@ -145,11 +152,13 @@ std::optional<ActionsDAG> createPathAndFileFilterDAG(
 /// good for pruning an enumeration - looking the candidates up directly instead of walking
 /// everything - and the caller must still apply the real filter to what it enumerated. An
 /// empty set means the predicate cannot be satisfied at all.
-std::optional<Strings> extractConstantStringValues(
+template <typename T>
+std::optional<std::vector<T>> extractConstantValues(
     const ActionsDAG::Node * predicate, const ActionsDAG::Node * column_node, const ContextPtr & context, size_t limit);
 
 /// Same, for the column read through the `predicate`'s input named `column_name`.
-std::optional<Strings> extractConstantStringValuesForColumn(
+template <typename T>
+std::optional<std::vector<T>> extractConstantValuesForColumn(
     const ActionsDAG::Node * predicate, const String & column_name, const ContextPtr & context, size_t limit);
 
 /// Extracts constant values expected for `_path` input from the query filter DAG.
@@ -216,6 +225,8 @@ struct VirtualsForFileLikeStorage
     std::optional<UInt64> first_row_id = std::nullopt;
     ColumnPtr materialized_row_ids = {};
     ColumnPtr materialized_last_updated_sequence_numbers = {};
+    /// The HTTP response headers of the read: the value of the `_headers` virtual column of the storages which read over HTTP.
+    const Map * http_response_headers { nullptr };
 };
 
 void addRequestedFileLikeStorageVirtualsToChunk(
