@@ -11,10 +11,14 @@
 
 #include <base/getL2CacheSize.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <memory>
+#include <type_traits>
 #include <utility>
+#include <variant>
 
 namespace DB
 {
@@ -31,11 +35,137 @@ enum class SetLevelHint
     unknown,
 };
 
-template <typename SingleLevelSet, typename TwoLevelSet>
+template <typename Key, typename Hash>
 class UniqExactSet
 {
-    static_assert(std::is_same_v<typename SingleLevelSet::value_type, typename TwoLevelSet::value_type>);
-    static_assert(std::is_same_v<typename SingleLevelSet::Cell::State, HashTableNoState>);
+    static constexpr size_t initial_size_degree = std::is_same_v<Hash, UInt128TrivialHash> ? 3 : 4;
+    static constexpr size_t slot_count = size_t{1} << initial_size_degree;
+    static constexpr size_t inline_capacity = slot_count / 2;
+    /// The upper byte of `InlineSet::occupied` counts the keys, so that a full set is found by one comparison.
+    static constexpr size_t count_shift = 24;
+    static_assert(slot_count < count_shift, "The slot bits and the key count must not overlap");
+
+    /// Use the same probe sequence as the initial hash table. A bit per occupied
+    /// slot lets a merge visit only live keys, in hash table order. Bit zero
+    /// represents the zero key, which the hash table stores separately.
+    struct InlineSet
+    {
+        using Cell = HashTableCell<Key, Hash>;
+        std::array<Cell, slot_count + 1> cells;
+        /// The bits below `count_shift` mark the slots, the bits above count the keys, the zero key included.
+        /// After the cells, so that it shares a cache line with the index of the `std::variant` that holds the set.
+        UInt32 occupied = 0;
+
+        InlineSet()
+        {
+            for (auto & cell : cells)
+                cell.setZero();
+        }
+
+        [[nodiscard]] size_t size() const { return occupied >> count_shift; }
+        [[nodiscard]] bool empty() const { return !occupied; }
+        /// The initial hash table grows when an insertion makes it more than half full.
+        [[nodiscard]] bool full() const { return occupied >= (UInt32{inline_capacity} << count_shift); }
+        [[nodiscard]] UInt32 slots() const { return occupied & ((UInt32{1} << count_shift) - 1); }
+
+        /// Return zero for a duplicate and the empty slot for a new nonzero key.
+        [[nodiscard]] size_t ALWAYS_INLINE emptySlot(const Key & key) const
+        {
+            size_t pos = Hash{}(key) & (slot_count - 1);
+            while (!cells[pos + 1].keyEquals(key))
+            {
+                if (ZeroTraits::check(cells[pos + 1].getKey()))
+                    return pos + 1;
+                pos = (pos + 1) & (slot_count - 1);
+            }
+            return 0;
+        }
+
+        [[nodiscard]] bool has(const Key & key) const { return ZeroTraits::check(key) ? (occupied & 1) != 0 : emptySlot(key) == 0; }
+
+        struct Iterator
+        {
+            const Cell * cells;
+            UInt32 mask;
+
+            const Cell & operator*() const { return cells[std::countr_zero(mask)]; }
+            const Cell * operator->() const { return &**this; }
+            Iterator & operator++()
+            {
+                mask &= mask - 1;
+                return *this;
+            }
+            bool operator==(const Iterator &) const = default;
+        };
+
+        [[nodiscard]] Iterator begin() const { return {cells.data(), slots()}; }
+        [[nodiscard]] Iterator end() const { return {cells.data(), 0}; }
+    };
+
+    using Grower = HashTableGrower<initial_size_degree>;
+
+    struct Table : HashSet<Key, Hash, Grower>
+    {
+        using Base = HashSet<Key, Hash, Grower>;
+        using Base::Base;
+
+        Table(const InlineSet & small, size_t slot, const Key & key) : Base(grownSize())
+        {
+            std::copy_n(small.cells.begin() + 1, slot_count, this->buf);
+            this->buf[slot - 1].key = key;
+            relocate(small.slots() | (1U << slot));
+        }
+
+        /// Allocate the final buffer once. An empty destination copies the source slots
+        /// directly. Otherwise use the same size and probe order as `HashSetTable::merge`.
+        Table(const InlineSet & small, const Table & rhs) : Base(mergeGrower(small, rhs))
+        {
+            if (!small.empty())
+            {
+                std::copy_n(small.cells.begin() + 1, slot_count, this->buf);
+                relocate(small.slots());
+            }
+            this->merge(rhs);
+        }
+
+    private:
+        static Grower mergeGrower(const InlineSet & small, const Table & rhs)
+        {
+            if (small.empty())
+                return rhs.grower;
+            Grower grower;
+            grower.set(small.size() + rhs.size());
+            return grower;
+        }
+
+        /// Match the relocation order of `HashTable` so colliding keys keep their serialization order.
+        void relocate(UInt32 occupied)
+        {
+            if (occupied & 1)
+                this->setHasZero();
+            this->m_size = static_cast<size_t>(std::popcount(occupied));
+            for (auto mask = occupied >> 1; mask; mask &= mask - 1)
+            {
+                auto & cell = this->buf[std::countr_zero(mask)];
+                this->reinsert(this->buf, this->grower, cell, this->hash(cell.getKey()));
+            }
+            /// A probe chain can wrap around the end of the original buffer.
+            for (size_t i = slot_count; i < this->grower.bufSize() && !ZeroTraits::check(this->buf[i].getKey()); ++i)
+            {
+                auto & cell = this->buf[i];
+                this->reinsert(this->buf, this->grower, cell, this->hash(cell.getKey()));
+            }
+        }
+
+        static Grower grownSize()
+        {
+            Grower grower;
+            grower.increaseSize();
+            return grower;
+        }
+    };
+
+    using TwoLevelSet = TwoLevelHashSet<Key, Hash>;
 
     /// Two-level set plus a flag marking whether it has been handed out to another `UniqExactSet`.
     /// `getTwoLevelSet` sets it before the pointee escapes; `doDeepCopyIfNeeded` forks when it is set instead of
@@ -52,47 +182,45 @@ class UniqExactSet
         explicit SharedTwoLevelSet(const Source & src) : set(src) {}
     };
 
+    /// Only large groups need a shared two-level set. Reuse the space for the
+    /// inline keys instead of reserving a shared pointer in every group.
+    using TwoLevelPtr = std::shared_ptr<SharedTwoLevelSet>;
+    using Storage = std::variant<InlineSet, Table, TwoLevelPtr>;
+
 public:
-    using value_type = typename SingleLevelSet::value_type;
+    using value_type = Key;
 
     /// Estimates buffer bytes per distinct value at the maximum load of a single-level set. This
     /// excludes fixed state storage and the spare capacity immediately after a buffer grows.
     static size_t getEstimatedBytesPerValue()
     {
-        const typename SingleLevelSet::grower_type grower;
-        return sizeof(typename SingleLevelSet::cell_type) * grower.bufSize() / grower.maxFill();
+        const typename Table::grower_type grower;
+        return sizeof(typename Table::cell_type) * grower.bufSize() / grower.maxFill();
     }
 
     template <typename Arg, SetLevelHint hint>
     auto ALWAYS_INLINE insert(Arg && arg)
     {
-        if constexpr (hint == SetLevelHint::singleLevel)
-        {
-            asSingleLevel().insert(std::forward<Arg>(arg));
-        }
-        else if constexpr (hint == SetLevelHint::twoLevel)
-        {
+        if constexpr (hint == SetLevelHint::twoLevel)
             asTwoLevel().insert(std::forward<Arg>(arg));
-        }
         else
         {
-            if (isSingleLevel())
+            if constexpr (hint == SetLevelHint::unknown)
             {
-                auto && [_, inserted] = asSingleLevel().insert(std::forward<Arg>(arg));
-                if (inserted && worthConvertingToTwoLevel(asSingleLevel().size()))
-                    convertToTwoLevel();
+                if (isTwoLevel())
+                {
+                    asTwoLevel().insert(std::forward<Arg>(arg));
+                    return;
+                }
             }
-            else
-            {
-                asTwoLevel().insert(std::forward<Arg>(arg));
-            }
+            insertSingleLevel<hint>(arg);
         }
     }
 
     /// Batch-inserts a run of keys.
     ///
     /// Once the set spills out of L2 the inserts become cache-miss bound and mutually independent, so
-    /// while inserting the current key we software-prefetch the destination cell of a look-ahead key,
+    /// while inserting the current key we software-prefetch the destination cell of a look-ahead key.
     template <SetLevelHint hint>
     void ALWAYS_INLINE insertMany(const value_type * values, size_t n)
     {
@@ -100,22 +228,26 @@ public:
         {
             insertManyIntoSet(asTwoLevel(), values, n, /*prefetch=*/ true);
         }
-        else if constexpr (hint == SetLevelHint::singleLevel)
-        {
-            auto & set = asSingleLevel();
-            insertManyIntoSet(set, values, n, set.getBufferSizeInBytes() > getL2CacheSize());
-        }
         else
         {
-            if (isTwoLevel())
+            if constexpr (hint == SetLevelHint::unknown)
             {
-                insertManyIntoSet(asTwoLevel(), values, n, /*prefetch=*/ true);
+                if (isTwoLevel())
+                    return insertManyIntoSet(asTwoLevel(), values, n, /*prefetch=*/ true);
             }
-            else
-            {
-                auto & set = asSingleLevel();
-                insertManyIntoSet(set, values, n, set.getBufferSizeInBytes() > getL2CacheSize());
 
+            while (n && std::holds_alternative<InlineSet>(storage))
+            {
+                insertSingleLevel(*values++);
+                --n;
+            }
+            if (!n)
+                return;
+
+            auto & set = std::get<Table>(storage);
+            insertManyIntoSet(set, values, n, set.getBufferSizeInBytes() > getL2CacheSize());
+            if constexpr (hint == SetLevelHint::unknown)
+            {
                 if (worthConvertingToTwoLevel(set.size()))
                     convertToTwoLevel();
             }
@@ -268,9 +400,32 @@ public:
 
     auto merge(const UniqExactSet & other, ThreadPool * thread_pool = nullptr, std::atomic<bool> * is_cancelled = nullptr)
     {
+        if (const auto * small = std::get_if<InlineSet>(&other.storage))
+        {
+            if (small->empty())
+                return;
+            if (auto * dst = std::get_if<InlineSet>(&storage); dst && dst->empty())
+            {
+                *dst = *small;
+                return;
+            }
+            if (isSingleLevel())
+            {
+                for (const auto & cell : *small)
+                    insertSingleLevel(cell.getKey());
+            }
+            else
+            {
+                auto & dst = asTwoLevelChecked();
+                for (const auto & cell : *small)
+                    dst.insert(cell.getKey());
+            }
+            return;
+        }
+
         if (size() == 0 && worthConvertingToTwoLevel(other.size()))
         {
-            two_level_set = other.getTwoLevelSet();
+            storage.template emplace<TwoLevelPtr>(other.getTwoLevelSet());
             return;
         }
 
@@ -279,14 +434,22 @@ public:
 
         if (isSingleLevel())
         {
-            asSingleLevel().merge(other.asSingleLevel());
+            const auto & rhs = std::get<Table>(other.storage);
+            if (const auto * small = std::get_if<InlineSet>(&storage))
+            {
+                /// Keep the inline state intact if the allocation fails.
+                Table merged(*small, rhs);
+                storage.template emplace<Table>(std::move(merged));
+            }
+            else
+                std::get<Table>(storage).merge(rhs);
         }
         else
         {
             auto & lhs = asTwoLevelChecked();
 
             if (other.isSingleLevel())
-                return lhs.merge(other.asSingleLevel());
+                return lhs.merge(std::get<Table>(other.storage));
 
             /// `getTwoLevelSet` marked the pointee shared, so no other holder mutates it in place while we read it.
             const auto rhs_ptr = other.getTwoLevelSet();
@@ -347,14 +510,15 @@ public:
 
         if (iterated.isSingleLevel())
         {
-            SingleLevelSet result;
-            for (const auto & cell : iterated.asSingleLevel())
-                if (probed.has(cell.getKey()))
-                    result.insert(cell.getKey());
+            UniqExactSet result;
+            iterated.visitSingleLevel([&](const auto & src)
+            {
+                for (const auto & cell : src)
+                    if (probed.has(cell.getKey()))
+                        result.insertSingleLevel(cell.getKey());
+            });
 
-            two_level_set.reset();
-            /// Copy-assigned, because moving a set with stack memory is not possible.
-            single_level_set = result;
+            storage = std::move(result.storage);
         }
         else
         {
@@ -365,16 +529,17 @@ public:
                     if (probed.has(cell.getKey()))
                         result->set.impls[bucket].insert(cell.getKey());
 
-            single_level_set.clear();
-            two_level_set = std::move(result);
+            storage.template emplace<TwoLevelPtr>(std::move(result));
         }
     }
 
     [[nodiscard]] bool has(const value_type & key) const
     {
-        if (isSingleLevel())
-            return asSingleLevel().has(key);
-        return asTwoLevel().find(key) != nullptr;
+        if (isTwoLevel())
+            return asTwoLevel().find(key) != nullptr;
+        if (const auto * small = std::get_if<InlineSet>(&storage))
+            return small->has(key);
+        return std::get<Table>(storage).has(key);
     }
 
     void read(ReadBuffer & in)
@@ -387,23 +552,24 @@ public:
 
         if (worthConvertingToTwoLevel(new_size))
         {
-            two_level_set = std::make_shared<SharedTwoLevelSet>(new_size);
+            storage.template emplace<TwoLevelPtr>(std::make_shared<SharedTwoLevelSet>(new_size));
             for (size_t i = 0; i < new_size; ++i)
             {
-                typename SingleLevelSet::Cell x;
+                typename Table::Cell x;
                 x.read(in);
                 asTwoLevel().insert(x.getValue());
             }
         }
         else
         {
-            asSingleLevel().reserve(new_size);
+            if (new_size > inline_capacity)
+                ensureTable(new_size);
 
             for (size_t i = 0; i < new_size; ++i)
             {
-                typename SingleLevelSet::Cell x;
+                typename Table::Cell x;
                 x.read(in);
-                asSingleLevel().insert(x.getValue());
+                insertSingleLevel(x.getValue());
             }
         }
     }
@@ -411,30 +577,53 @@ public:
     void write(WriteBuffer & out) const
     {
         if (isSingleLevel())
-            asSingleLevel().write(out);
+        {
+            if (const auto * small = std::get_if<InlineSet>(&storage))
+            {
+                DB::writeVarUInt(small->size(), out);
+                for (const auto & cell : *small)
+                    cell.write(out);
+            }
+            else
+                std::get<Table>(storage).write(out);
+        }
         else
             /// We have to preserve compatibility with the old implementation that used only single level hash sets.
             asTwoLevel().writeAsSingleLevel(out);
     }
 
-    [[nodiscard]] size_t size() const { return isSingleLevel() ? asSingleLevel().size() : asTwoLevel().size(); }
+    [[nodiscard]] size_t size() const
+    {
+        if (const auto * small = std::get_if<InlineSet>(&storage))
+            return small->size();
+        if (const auto * table = std::get_if<Table>(&storage))
+            return table->size();
+        return asTwoLevel().size();
+    }
 
     /// Hand out the two-level pointee for reading or merging. It is `const` and may run concurrently for the same
     /// source (ROLLUP/CUBE/GROUPING SETS merge one state into several destinations at once), so it must not mutate the
     /// buckets. Marking the pointee shared before it escapes lets `doDeepCopyIfNeeded` fork before any later in-place
     /// mutation, keeping the shared instance read-only. A freshly built pointee is solely owned by the caller, so it
     /// stays unshared and mutable in place.
-    [[nodiscard]] std::shared_ptr<SharedTwoLevelSet> getTwoLevelSet() const
+    [[nodiscard]] TwoLevelPtr getTwoLevelSet() const
     {
-        if (two_level_set)
+        if (const auto * ptr = std::get_if<TwoLevelPtr>(&storage))
         {
-            two_level_set->is_shared.store(true, std::memory_order_release);
-            return two_level_set;
+            (*ptr)->is_shared.store(true, std::memory_order_release);
+            return *ptr;
         }
-        return std::make_shared<SharedTwoLevelSet>(asSingleLevel());
+        if (const auto * small = std::get_if<InlineSet>(&storage))
+        {
+            auto result = std::make_shared<SharedTwoLevelSet>();
+            for (const auto & cell : *small)
+                result->set.insert(cell.getKey());
+            return result;
+        }
+        return std::make_shared<SharedTwoLevelSet>(std::get<Table>(storage));
     }
 
-    static bool worthConvertingToTwoLevel(size_t size) { return size > 100'000; }
+    static constexpr bool worthConvertingToTwoLevel(size_t size) { return size > 100'000; }
 
     /// Whether merging `other` into this set is heavy enough to be worth handing over to a thread pool
     /// (via `parallelizeMergeMulti`) instead of merging serially in place.
@@ -455,18 +644,24 @@ public:
 
     void convertToTwoLevel()
     {
-        /// Already two-level: rebuilding from the cleared single-level set would drop the data.
-        if (two_level_set)
-            return;
-        two_level_set = std::make_shared<SharedTwoLevelSet>(asSingleLevel());
-        single_level_set.clear();
+        if (isSingleLevel())
+            storage.template emplace<TwoLevelPtr>(getTwoLevelSet());
     }
 
-    [[nodiscard]] bool isSingleLevel() const { return !two_level_set; }
-    [[nodiscard]] bool isTwoLevel() const { return !!two_level_set; }
+    [[nodiscard]] bool isSingleLevel() const { return !isTwoLevel(); }
+    [[nodiscard]] bool isTwoLevel() const { return std::holds_alternative<TwoLevelPtr>(storage); }
 
 private:
     static constexpr size_t insert_prefetch_look_ahead = 16;
+
+    template <typename F>
+    void visitSingleLevel(F && visit) const
+    {
+        if (const auto * small = std::get_if<InlineSet>(&storage))
+            visit(*small);
+        else
+            visit(std::get<Table>(storage));
+    }
 
     /// The keys of a single-level set grouped by the bucket of the two-level set they belong to:
     /// the keys of bucket `b` are `keys[offsets[b]] .. keys[offsets[b + 1] - 1]`.
@@ -478,7 +673,8 @@ private:
         std::array<size_t, TwoLevelSet::NUM_BUCKETS + 1> offsets{};
     };
 
-    static void scatterByBucket(const SingleLevelSet & src, const TwoLevelSet & dst, ScatteredSet & res)
+    template <typename Source>
+    static void scatterByBucket(const Source & src, const TwoLevelSet & dst, ScatteredSet & res)
     {
         constexpr size_t NUM_BUCKETS = TwoLevelSet::NUM_BUCKETS;
         const size_t size = src.size();
@@ -523,16 +719,13 @@ private:
 
         /// The single-level sets to scatter. If the destination is single-level, it becomes an empty
         /// two-level set, and its former content is scattered as one more source.
-        VectorWithMemoryTracking<const SingleLevelSet *> single_level_sources;
-        VectorWithMemoryTracking<std::shared_ptr<SharedTwoLevelSet>> two_level_sources;
+        VectorWithMemoryTracking<const UniqExactSet *> single_level_sources;
+        VectorWithMemoryTracking<TwoLevelPtr> two_level_sources;
         single_level_sources.reserve(places.size());
         two_level_sources.reserve(places.size());
 
         if (first->isSingleLevel())
-        {
-            first->two_level_set = std::make_shared<SharedTwoLevelSet>();
-            single_level_sources.push_back(&first->single_level_set);
-        }
+            single_level_sources.push_back(first);
 
         for (size_t i = 1; i < places.size(); ++i)
         {
@@ -540,7 +733,7 @@ private:
             if (src->isSingleLevel())
             {
                 if (src->size() != 0)
-                    single_level_sources.push_back(&src->asSingleLevel());
+                    single_level_sources.push_back(src);
             }
             else
             {
@@ -549,7 +742,11 @@ private:
             }
         }
 
-        auto & dst = first->asTwoLevelChecked();
+        /// Keep the destination's original keys alive until all scatter jobs finish.
+        TwoLevelPtr new_destination;
+        if (first->isSingleLevel())
+            new_destination = std::make_shared<SharedTwoLevelSet>();
+        auto & dst = new_destination ? new_destination->set : first->asTwoLevelChecked();
         VectorWithMemoryTracking<ScatteredSet> scattered(single_level_sources.size());
 
         {
@@ -568,7 +765,7 @@ private:
                         if (i >= single_level_sources.size())
                             return;
 
-                        scatterByBucket(*single_level_sources[i], dst, scattered[i]);
+                        single_level_sources[i]->visitSingleLevel([&](const auto & src) { scatterByBucket(src, dst, scattered[i]); });
                     }
                 };
 
@@ -589,11 +786,11 @@ private:
             runner.cancelScheduledAndWaitForStartedAndRethrowFirstError();
         }
 
-        /// The former content of a single-level destination now lives in `scattered`.
-        first->single_level_set.clear();
-
         if (is_cancelled.load(std::memory_order_seq_cst))
             return;
+
+        if (new_destination)
+            first->storage.template emplace<TwoLevelPtr>(std::move(new_destination));
 
         ThreadPoolCallbackRunnerLocal<void> runner(thread_pool, ThreadName::UNIQ_EXACT_MERGER);
         try
@@ -654,24 +851,73 @@ private:
             set.insert(values[i]);
     }
 
-    SingleLevelSet & asSingleLevel() { return single_level_set; }
-    [[nodiscard]] const SingleLevelSet & asSingleLevel() const { return single_level_set; }
+    void ensureTable(size_t reserve)
+    {
+        if (auto * table = std::get_if<Table>(&storage))
+        {
+            table->reserve(reserve);
+            return;
+        }
+
+        Table table(reserve);
+        for (const auto & cell : std::get<InlineSet>(storage))
+            table.insert(cell.getKey());
+        storage.template emplace<Table>(std::move(table));
+    }
+
+    void NO_INLINE grow(const InlineSet & small, size_t slot, const Key & key)
+    {
+        /// Keep the inline state intact until the allocation succeeds.
+        Table table(small, slot, key);
+        storage.template emplace<Table>(std::move(table));
+    }
+
+    template <SetLevelHint hint = SetLevelHint::singleLevel>
+    void ALWAYS_INLINE insertSingleLevel(const Key & key)
+    {
+        if (auto * small = std::get_if<InlineSet>(&storage))
+        {
+            if (ZeroTraits::check(key))
+            {
+                /// The zero key uses no probe slot and cannot trigger a resize.
+                if (!(small->occupied & 1))
+                    small->occupied += (UInt32{1} << count_shift) | 1;
+                return;
+            }
+            if (const size_t slot = small->emptySlot(key))
+            {
+                if (unlikely(small->full()))
+                    return grow(*small, slot, key);
+                small->cells[slot].key = key;
+                small->occupied += (UInt32{1} << count_shift) | (UInt32{1} << slot);
+            }
+            return;
+        }
+        auto & table = std::get<Table>(storage);
+        const bool inserted = table.insert(key).second;
+        if constexpr (hint == SetLevelHint::unknown)
+        {
+            if (inserted && worthConvertingToTwoLevel(table.size()))
+                convertToTwoLevel();
+        }
+    }
 
     TwoLevelSet & asTwoLevelChecked()
     {
         doDeepCopyIfNeeded();
-        return two_level_set->set;
+        return std::get<TwoLevelPtr>(storage)->set;
     }
 
-    TwoLevelSet & asTwoLevel() { return two_level_set->set; }
-    [[nodiscard]] const TwoLevelSet & asTwoLevel() const { return two_level_set->set; }
+    TwoLevelSet & asTwoLevel() { return std::get<TwoLevelPtr>(storage)->set; }
+    [[nodiscard]] const TwoLevelSet & asTwoLevel() const { return std::get<TwoLevelPtr>(storage)->set; }
 
     /// Fork a private copy before mutating a pointee that may be shared (adopted by another `UniqExactSet` via the fast
     /// path in `merge`, or handed out for reading). Forks on the pointee's `is_shared` flag, not `shared_ptr::use_count()`,
     /// which is not a cross-thread synchronization primitive. The fork is solely owned, so later mutations stay in place.
     void doDeepCopyIfNeeded()
     {
-        if (two_level_set && two_level_set->is_shared.load(std::memory_order_acquire))
+        auto & two_level_set = std::get<TwoLevelPtr>(storage);
+        if (two_level_set->is_shared.load(std::memory_order_acquire))
         {
             const auto & src = two_level_set->set;
             auto copy = std::make_shared<SharedTwoLevelSet>(src.size());
@@ -681,7 +927,6 @@ private:
         }
     }
 
-    SingleLevelSet single_level_set;
-    std::shared_ptr<SharedTwoLevelSet> two_level_set;
+    Storage storage;
 };
 }
