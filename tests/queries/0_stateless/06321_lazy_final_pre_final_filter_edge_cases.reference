@@ -1,0 +1,6 @@
+prewhere	[1,2,10]
+split	1
+rand	[1,2,10]
+rand split	0
+bare prewhere	[(1,2),(2,1),(10,1)]
+bare row policy and prewhere	[1]
