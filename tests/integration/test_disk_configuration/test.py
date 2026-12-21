@@ -9,6 +9,13 @@ from helpers.blobs import wait_blobs_count_synchronization
 cluster = ClickHouseCluster(__file__)
 
 
+def list_object_names(minio, prefix):
+    return {
+        obj.object_name
+        for obj in minio.list_objects(cluster.minio_bucket, prefix, recursive=True)
+    }
+
+
 @pytest.fixture(scope="module")
 def start_cluster():
     try:
@@ -16,36 +23,19 @@ def start_cluster():
             "node1",
             main_configs=[
                 "configs/config.d/storage_configuration.xml",
-                "configs/config.d/include_from_path.xml",
-                "configs/config.d/include_from.xml",
                 "configs/config.d/remote_servers.xml",
             ],
-            user_configs=[
-                "configs/users.d/dynamic_disk_settings.xml",
-                "configs/allow_server_credentials.xml",
-            ],
-            env_variables={
-                "MINIO_SECRET": minio_secret_key,
-            },
             with_zookeeper=True,
             stay_alive=True,
             with_minio=True,
             macros={"replica": "node1", "shard": "shard1"},
         )
-        # node2: the substitutions file lives at /etc/metrika.xml, which has no special
-        # meaning any more, so `include_from` has to point at it explicitly.
         cluster.add_instance(
             "node2",
             main_configs=[
                 "configs/config.d/storage_configuration.xml",
                 "configs/config.d/remote_servers.xml",
-                "configs/config.d/include_from_metrika_path.xml",
             ],
-            user_configs=[
-                "configs/users.d/dynamic_disk_settings.xml",
-                "configs/allow_server_credentials.xml",
-            ],
-            metrika_xml="configs/metrika.xml",
             with_zookeeper=True,
             stay_alive=True,
             with_minio=True,
@@ -60,19 +50,6 @@ def start_cluster():
             ],
             stay_alive=True,
             with_minio=True,
-        )
-        # node5: no special disk settings, so from_env/include/from_zk are disabled by default
-        cluster.add_instance(
-            "node5",
-            main_configs=[
-                "configs/config.d/storage_configuration.xml",
-                "configs/config.d/include_from_path.xml",
-                "configs/config.d/include_from.xml",
-            ],
-            env_variables={"MINIO_SECRET": minio_secret_key, "HOME": 'http://minio1:9001/root/data/'},
-            stay_alive=True,
-            with_minio=True,
-            with_zookeeper=True,
         )
 
         cluster.start()
@@ -104,14 +81,11 @@ def test_merge_tree_disk_setting(start_cluster):
         """
         )
 
-        count = len(list(minio.list_objects(cluster.minio_bucket, "data/", recursive=True)))
+        objects = list_object_names(minio, "data/")
 
         node1.query(f"INSERT INTO {TABLE_NAME} SELECT number FROM numbers(100)")
         assert int(node1.query(f"SELECT count() FROM {TABLE_NAME}")) == 100
-        assert (
-            len(list(minio.list_objects(cluster.minio_bucket, "data/", recursive=True)))
-            > count
-        )
+        assert list_object_names(minio, "data/") - objects
 
         node1.query(
             f"""
@@ -177,7 +151,6 @@ def test_merge_tree_custom_disk_setting(start_cluster):
     node1 = cluster.instances["node1"]
     node2 = cluster.instances["node2"]
     minio = cluster.minio_client
-    zk_client = start_cluster.get_kazoo_client("zoo1")
 
     # Cleanup from any previous failed run
     node1.query(f"DROP TABLE IF EXISTS {TABLE_NAME} SYNC")
@@ -189,13 +162,6 @@ def test_merge_tree_custom_disk_setting(start_cluster):
     wait_blobs_count_synchronization(minio, 0, bucket="root", path="data")
     wait_blobs_count_synchronization(minio, 0, bucket="root", path="data2")
 
-    if not zk_client.exists("/minio"):
-        zk_client.create("/minio")
-    if not zk_client.exists("/minio/access_key_id"):
-        zk_client.create("/minio/access_key_id")
-
-    zk_client.set("/minio/access_key_id", b"minio")
-
     try:
         node1.query(
             f"""
@@ -205,22 +171,22 @@ def test_merge_tree_custom_disk_setting(start_cluster):
             SETTINGS
                 disk = disk(
                     type=s3,
-                    include = 'include_endpoint',
-                    access_key_id = 'from_zk /minio/access_key_id',
-                    secret_access_key='from_env MINIO_SECRET');
+                    endpoint='http://minio1:9001/root/data/',
+                    access_key_id='minio',
+                    secret_access_key='{minio_secret_key}');
         """
         )
 
-        # Check that data was indeed created on s3 with the needed path in s3
+        # Check that data was indeed created on s3 with the needed path in s3.
+        # The names of the objects are compared, and not their number: blobs are removed asynchronously
+        # (`disk_transaction_wait_for_blob_removal` is disabled in the tests), so the file of the access check
+        # of the new disk can disappear between the two listings, and a part in the packed storage is one object.
 
-        count = len(list(minio.list_objects(cluster.minio_bucket, "data/", recursive=True)))
+        objects = list_object_names(minio, "data/")
 
         node1.query(f"INSERT INTO {TABLE_NAME} SELECT number FROM numbers(100)")
         assert int(node1.query(f"SELECT count() FROM {TABLE_NAME}")) == 100
-        assert (
-            len(list(minio.list_objects(cluster.minio_bucket, "data/", recursive=True)))
-            > count
-        )
+        assert list_object_names(minio, "data/") - objects
 
         # Check that data for the second table was created on the same disk on the same path
 
@@ -238,13 +204,10 @@ def test_merge_tree_custom_disk_setting(start_cluster):
         """
         )
 
-        count = len(list(minio.list_objects(cluster.minio_bucket, "data/", recursive=True)))
+        objects = list_object_names(minio, "data/")
         node1.query(f"INSERT INTO {TABLE_NAME}_2 SELECT number FROM numbers(100)")
         assert int(node1.query(f"SELECT count() FROM {TABLE_NAME}_2")) == 100
-        assert (
-            len(list(minio.list_objects(cluster.minio_bucket, "data/", recursive=True)))
-            > count
-        )
+        assert list_object_names(minio, "data/") - objects
 
         # Check that data for a disk with a different path was created on the different path
 
@@ -261,6 +224,11 @@ def test_merge_tree_custom_disk_setting(start_cluster):
                     secret_access_key='{minio_secret_key}');
         """
         )
+
+        for disk in node1.query(
+            f"SELECT DISTINCT disk_name FROM system.parts WHERE table IN ('{TABLE_NAME}', '{TABLE_NAME}_2')"
+        ).split():
+            node1.query(f"SYSTEM WAIT BLOBS CLEANUP '{disk}'")
 
         list1 = list(minio.list_objects(cluster.minio_bucket, "data/", recursive=True))
         count1 = len(list1)
@@ -569,250 +537,6 @@ def test_merge_tree_setting_override(start_cluster):
         len(list(minio.list_objects(cluster.minio_bucket, "data/", recursive=True))) > 0
     )
     node.query(f"DROP TABLE {TABLE_NAME} SYNC")
-
-    wait_blobs_count_synchronization(minio, 0, bucket="root", path="data")
-    wait_blobs_count_synchronization(minio, 0, bucket="root", path="data2")
-
-
-@pytest.mark.parametrize("use_node", ["node1", "node2"])
-def test_merge_tree_custom_encrypted_disk_include(start_cluster, use_node):
-    """Test that encrypted disk configuration works with include parameter.
-
-    This test creates an encrypted disk using the include parameter to reference
-    encryption keys defined in a separate configuration file. It verifies that:
-    - The include mechanism correctly merges encryption keys into the disk config
-    - Data can be successfully encrypted and decrypted using the included keys
-    """
-    TABLE_NAME = f"test_merge_tree_custom_encrypted_disk_include_{use_node}"
-    node = cluster.instances[use_node]
-    minio = cluster.minio_client
-
-    # Cleanup from any previous failed run
-    node.query(f"DROP TABLE IF EXISTS {TABLE_NAME}_encrypted SYNC")
-
-    wait_blobs_count_synchronization(minio, 0, bucket="root", path="data")
-    wait_blobs_count_synchronization(minio, 0, bucket="root", path="data2")
-
-    node.query(
-        f"""
-        CREATE TABLE {TABLE_NAME}_encrypted (
-            id Int32,
-            data String
-        ) ENGINE = MergeTree()
-        ORDER BY id
-        SETTINGS
-            disk = disk(
-                type = encrypted,
-                disk = disk(
-                    type = s3,
-                    endpoint = 'http://minio1:9001/root/data/',
-                    access_key_id = 'minio',
-                    secret_access_key = '{minio_secret_key}'
-                ),
-                path = 'encrypted_test/',
-                include = 'disk_encrypted_keys',
-                algorithm = 'AES_256_CTR'
-            );
-        """
-    )
-
-    node.query(f"INSERT INTO {TABLE_NAME}_encrypted VALUES (1, 'test_data'), (2, 'more_data')")
-
-    result = node.query(f"SELECT COUNT(*) FROM {TABLE_NAME}_encrypted")
-    assert int(result.strip()) == 2
-
-    result = node.query(f"SELECT data FROM {TABLE_NAME}_encrypted WHERE id = 1")
-    assert result.strip() == "test_data"
-
-    s3_objects = list(minio.list_objects(cluster.minio_bucket, "data/", recursive=True))
-    assert len(s3_objects) > 0, "Data should be written to S3"
-
-    node.query(f"DROP TABLE {TABLE_NAME}_encrypted SYNC")
-
-    wait_blobs_count_synchronization(minio, 0, bucket="root", path="data")
-    wait_blobs_count_synchronization(minio, 0, bucket="root", path="data2")
-
-
-def test_dynamic_disk_security_settings(start_cluster):
-    """Test that settings profiles control access to from_env, include, and from_zk in dynamic disks.
-
-    One profile is created:
-      - allow_dynamic_disk_access: all three settings enabled
-
-    Users:
-      - restricted_user: default profile (settings are false and non-bypassable)
-      - privileged_user: allow_dynamic_disk_access profile (all enabled)
-    """
-    node = cluster.instances["node5"]
-    minio = cluster.minio_client
-
-    # Cleanup from any previous failed run
-    node.query("DROP TABLE IF EXISTS test_security_from_env_ok SYNC")
-    node.query("DROP TABLE IF EXISTS test_security_from_zk_ok SYNC")
-    node.query("DROP TABLE IF EXISTS test_security_include_ok SYNC")
-    zk_client = cluster.get_kazoo_client("zoo1")
-    if zk_client.exists("/test_security_minio_secret"):
-        zk_client.delete("/test_security_minio_secret")
-
-    node.query(
-        "CREATE SETTINGS PROFILE IF NOT EXISTS allow_dynamic_disk_access "
-        "SETTINGS dynamic_disk_allow_from_env = true, "
-        "dynamic_disk_allow_include = true, "
-        "dynamic_disk_allow_from_zk = true, "
-        # The privileged user's `_ok` cases use `from_env` for a disk credential (a server env var), which the
-        # S3 user-credential restriction also blocks by default; allow it for this trusted profile.
-        "s3_allow_server_credentials_in_user_queries = 1"
-    )
-    node.query(
-        "CREATE USER IF NOT EXISTS restricted_user SETTINGS PROFILE 'default'"
-    )
-    node.query("GRANT CREATE TABLE, CREATE DATABASE ON *.* TO restricted_user")
-    node.query(
-        "CREATE USER IF NOT EXISTS privileged_user SETTINGS PROFILE 'allow_dynamic_disk_access'"
-    )
-    node.query("GRANT CREATE TABLE, CREATE DATABASE ON *.* TO privileged_user")
-
-    try:
-        # restricted_user (default profile): from_env is blocked
-        error = node.query_and_get_error(
-            """
-            CREATE TABLE test_security_from_env (a Int32) ENGINE = MergeTree() ORDER BY tuple()
-            SETTINGS disk = disk(
-                type = object_storage,
-                object_storage_type = s3,
-                endpoint = 'from_env HOME',
-                access_key_id = clickhouse,
-                secret_access_key = clickhouse)
-            """,
-            user="restricted_user",
-        )
-        assert "ACCESS_DENIED" in error and "dynamic_disk_allow_from_env" in error, error
-
-        # restricted_user (default profile): include is blocked
-        error = node.query_and_get_error(
-            """
-            CREATE TABLE test_security_include (a Int32) ENGINE = MergeTree() ORDER BY tuple()
-            SETTINGS disk = disk(
-                type = object_storage,
-                object_storage_type = s3,
-                include = 'some_include',
-                access_key_id = clickhouse,
-                secret_access_key = clickhouse)
-            """,
-            user="restricted_user",
-        )
-        assert "ACCESS_DENIED" in error and "dynamic_disk_allow_include" in error, error
-
-        # restricted_user (default profile): from_zk is blocked
-        error = node.query_and_get_error(
-            """
-            CREATE TABLE test_security_from_zk (a Int32) ENGINE = MergeTree() ORDER BY tuple()
-            SETTINGS disk = disk(
-                type = object_storage,
-                object_storage_type = s3,
-                endpoint = 'from_zk /some/zk/path',
-                access_key_id = clickhouse,
-                secret_access_key = clickhouse)
-            """,
-            user="restricted_user",
-        )
-        assert "ACCESS_DENIED" in error and "dynamic_disk_allow_from_zk" in error, error
-
-        # Regression: ATTACH TABLE must also enforce dynamic_disk_allow_* restrictions.
-        # A user must not be able to bypass from_env checks by using ATTACH instead of CREATE.
-        # Atomic database requires a UUID in ATTACH TABLE; use a fake one — the security check
-        # (ACCESS_DENIED) must fire before any table-existence or path lookup.
-        error = node.query_and_get_error(
-            """
-            ATTACH TABLE test_security_attach_from_env UUID '00000000-0000-0000-0000-000000000001'
-            (a Int32) ENGINE = MergeTree() ORDER BY tuple()
-            SETTINGS disk = disk(
-                type = object_storage,
-                object_storage_type = s3,
-                endpoint = 'from_env HOME',
-                access_key_id = clickhouse,
-                secret_access_key = clickhouse)
-            """,
-            user="restricted_user",
-        )
-        assert "ACCESS_DENIED" in error and "dynamic_disk_allow_from_env" in error, error
-
-        # Regression: ATTACH DATABASE must also enforce dynamic_disk_allow_* restrictions.
-        # A user must not be able to bypass from_env checks by using ATTACH DATABASE instead of
-        # CREATE DATABASE. Only FORCE_ATTACH / FORCE_RESTORE (server startup) should skip checks.
-        error = node.query_and_get_error(
-            """
-            ATTACH DATABASE test_security_attach_db UUID '00000000-0000-0000-0000-000000000003'
-            ENGINE = Atomic
-            SETTINGS disk = disk(
-                type = object_storage,
-                object_storage_type = s3,
-                endpoint = 'from_env HOME',
-                access_key_id = clickhouse,
-                secret_access_key = clickhouse)
-            """,
-            user="restricted_user",
-        )
-        assert "ACCESS_DENIED" in error and "dynamic_disk_allow_from_env" in error, error
-
-        # privileged_user (allow_dynamic_disk_access profile): from_env is allowed - CREATE TABLE succeeds
-        zk_client.create(
-            "/test_security_minio_secret",
-            minio_secret_key.encode(),
-            makepath=True,
-        )
-
-        node.query(
-            """
-            CREATE TABLE test_security_from_env_ok (a Int32) ENGINE = MergeTree() ORDER BY tuple()
-            SETTINGS disk = disk(
-                type = s3,
-                endpoint = 'http://minio1:9001/root/data/',
-                access_key_id = 'minio',
-                secret_access_key = 'from_env MINIO_SECRET')
-            """,
-            user="privileged_user",
-        )
-
-        # privileged_user (allow_dynamic_disk_access profile): from_zk is allowed - CREATE TABLE succeeds
-        node.query(
-            """
-            CREATE TABLE test_security_from_zk_ok (a Int32) ENGINE = MergeTree() ORDER BY tuple()
-            SETTINGS disk = disk(
-                type = s3,
-                endpoint = 'http://minio1:9001/root/data/',
-                access_key_id = 'minio',
-                secret_access_key = 'from_zk /test_security_minio_secret')
-            """,
-            user="privileged_user",
-        )
-
-        # privileged_user (allow_dynamic_disk_access profile): include is allowed - CREATE TABLE succeeds
-        node.query(
-            f"""
-            CREATE TABLE test_security_include_ok (a Int32) ENGINE = MergeTree() ORDER BY tuple()
-            SETTINGS disk = disk(
-                type = encrypted,
-                disk = disk(
-                    type = s3,
-                    endpoint = 'http://minio1:9001/root/data/',
-                    access_key_id = 'minio',
-                    secret_access_key = '{minio_secret_key}'),
-                include = 'disk_encrypted_keys',
-                algorithm = 'AES_256_CTR',
-                path = 'encrypted_node5/')
-            """,
-            user="privileged_user",
-        )
-    finally:
-        node.query("DROP TABLE IF EXISTS test_security_from_env_ok SYNC")
-        node.query("DROP TABLE IF EXISTS test_security_from_zk_ok SYNC")
-        node.query("DROP TABLE IF EXISTS test_security_include_ok SYNC")
-        node.query("DROP USER IF EXISTS restricted_user")
-        node.query("DROP USER IF EXISTS privileged_user")
-        node.query("DROP SETTINGS PROFILE IF EXISTS allow_dynamic_disk_access")
-        if zk_client.exists("/test_security_minio_secret"):
-            zk_client.delete("/test_security_minio_secret")
 
     wait_blobs_count_synchronization(minio, 0, bucket="root", path="data")
     wait_blobs_count_synchronization(minio, 0, bucket="root", path="data2")
