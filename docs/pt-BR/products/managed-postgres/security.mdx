@@ -25,28 +25,69 @@ Os filtros de IP controlam quais endereços IP de origem têm permissão para se
 
 Para configurar filtros de IP:
 
-1. Navegue até a aba **Configurações**
-2. Em **Filtros de IP**, clique em **Editar**
-3. Adicione endereços IP ou faixas CIDR que devem ter permissão para se conectar
-4. Clique em **Salvar** para aplicar as alterações
-
-Você pode especificar:
-
-* Endereços IP individuais (por exemplo, `203.0.113.5`)
-* Faixas CIDR de redes (por exemplo, `192.168.1.0/24`)
-* **Anywhere** para permitir todos os endereços IP (não recomendado para produção)
-* **Nowhere** para bloquear todas as conexões
+1. Abra seu serviço gerenciado de Postgres e acesse **Configurações** → **Segurança**.
+2. Em **Lista de acesso por IP**, clique em **Adicionar IPs** para abrir o painel lateral **Lista de Acesso por IP**.
+3. Em **Permitir acesso a este serviço de**, selecione uma das seguintes opções:
+   * **Anywhere**: permite todos os endereços IP. Não recomendado para produção.
+   * **Specific locations**: permite apenas as entradas que você listar.
+   * **Nowhere**: bloqueia todas as conexões.
+4. Se você selecionou **Specific locations**, adicione entradas [manualmente](#adding-entries-manually), [importe-as de um arquivo JSON](#importing-ip-list-json) ou faça as duas coisas.
+5. Clique em **Salvar** para aplicar as alterações ou em **Cancelar** para descartá-las.
 
 <Warning>
   **Boas práticas para produção**
 
-  Se nenhum filtro de IP for configurado, conexões de todos os endereços IP serão permitidas. Para cargas de trabalho de produção, restrinja o acesso a endereços IP ou faixas CIDR conhecidas. Considere limitar o acesso a:
+  Com **Anywhere** selecionado, conexões de todos os endereços IP serão permitidas. Para cargas de trabalho de produção, selecione **Specific locations** e restrinja o acesso a endereços IP ou intervalos CIDR conhecidos. Considere limitar o acesso a:
 
   * Seus servidores de aplicação
   * Endereços IP do gateway da VPN
   * Servidores bastion para acesso administrativo
   * IPs de pipelines de CI/CD para implantações automatizadas
 </Warning>
+
+### Adicionando entradas manualmente {#adding-entries-manually}
+
+Os controles de entrada só são exibidos quando a opção **Specific locations** está selecionada. Clique em **Add new IP** para adicionar uma linha. Cada linha contém os seguintes campos:
+
+| Campo                  | Obrigatório | Descrição                                                                                                                                                                                    |
+| ---------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **IP address or CIDR** | Sim         | Um endereço IPv4 individual (por exemplo, `203.0.113.5`) ou um intervalo CIDR IPv4 (por exemplo, `192.168.1.0/24`). Endereços e intervalos IPv6 não são aceitos.                             |
+| **Port range**         | Sim         | Uma única porta (por exemplo, `5432`) ou um intervalo no formato `start..end` (por exemplo, `5432..6432`). As portas devem estar entre 1 e 65535, e o início deve ser menor ou igual ao fim. |
+| **Descrição**        | Não         | Uma observação em texto livre, como &quot;Office VPN&quot;.                                                                                                                                  |
+
+O botão **Salvar** permanece desabilitado até que todas as linhas sejam válidas.
+
+Clique em **Use current IP** para adicionar uma linha com o seu endereço IP atual e o intervalo de portas `5432..6432`.
+
+### Importar uma lista de IPs a partir de um JSON {#importing-ip-list-json}
+
+Para adicionar várias entradas de uma só vez, selecione **Specific locations** no painel lateral **Lista de Acesso por IP**, clique em **Import IP list (.json)** e selecione um arquivo. O botão não aparece quando a opção **Anywhere** ou **Nowhere** está selecionada.
+
+O arquivo deve ser um array JSON de objetos:
+
+```json
+[
+  { "source": "203.0.113.10", "port": "5432..6432", "description": "Office VPN" },
+  { "source": "10.0.0.0/24", "port": "6432", "description": "App subnet" },
+  { "source": "198.51.100.24", "port": 5432 }
+]
+```
+
+Cada objeto aceita os seguintes campos:
+
+| Campo         | Tipo             | Obrigatório | Descrição                                                                                                                                    |
+| ------------- | ---------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `source`      | string           | Sim         | Um endereço IPv4 ou um intervalo CIDR IPv4. Endereços e intervalos IPv6 não são aceitos.                                                     |
+| `port`        | string ou number | Sim         | Uma única porta ou um intervalo escrito como a string `"start..end"`. Não há valor padrão, portanto toda entrada deve especificar uma porta. |
+| `description` | string           | Não         | Uma observação sobre a entrada. Descrições com mais de 100 caracteres são truncadas nos primeiros 100.                                       |
+
+As importações funcionam da seguinte forma:
+
+* As entradas importadas são anexadas à lista existente, sem substituí-la. Linhas vazias são descartadas.
+* Uma entrada é considerada duplicada quando seu `source` e sua `port` correspondem aos de uma entrada que já está na lista ou que aparece antes no arquivo. Entradas duplicadas são ignoradas. O mesmo endereço IP com uma porta diferente é mantido.
+* Se alguma entrada for inválida, nada é importado e o primeiro erro é exibido, por exemplo, `Missing or invalid "port" field.` ou `Invalid IP address or CIDR: <value>.`
+* Espaços em branco no início e no final são removidos de `source`, `port` e `description`.
+* As entradas importadas só são aplicadas quando você clica em **Salvar**.
 
 ## Criptografia {#encryption}
 

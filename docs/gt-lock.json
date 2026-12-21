@@ -14473,47 +14473,47 @@
     },
     {
       "fileId": "e8499f991cb07ef9c66212d6ccc58a71ddef8b8a880f0753f6526f9e7d260c74",
-      "versionId": "fb0a71dd0ed28d962d1e5e8fc2e323e45370c0c14b0b1157d43e0378a633a302",
+      "versionId": "eea61da1b03796df28ec95d2f6d625b988bdab9eb4fd45722dca9b18c7d23aef",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-19T06:37:26.803Z",
+          "updatedAt": "2026-12-21T07:49:59.599Z",
           "fileName": "es/products/managed-postgres/security.mdx",
-          "postProcessHash": "4474f7171c48043f352e43a3406929dd7ba7500a03b155880d039d91b68aba39"
-        },
-        "ja": {
-          "updatedAt": "2026-12-19T06:37:26.803Z",
-          "fileName": "ja/products/managed-postgres/security.mdx",
-          "postProcessHash": "1f8b3bbf8c48b23809096c15467a45c9c52196c580875f6c41a7187980a66121"
-        },
-        "ko": {
-          "updatedAt": "2026-12-19T06:37:26.804Z",
-          "fileName": "ko/products/managed-postgres/security.mdx",
-          "postProcessHash": "828d8f83d63b07ea88eb435b9929131d85402b298c8fec3706dce69f390af67a"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-19T06:37:26.804Z",
-          "fileName": "pt-BR/products/managed-postgres/security.mdx",
-          "postProcessHash": "2274cdb05fbba5ca3027ebc9a9c4a81fe09ccf4f2ab45332f7cfaf8b5fbb6ca0"
-        },
-        "ru": {
-          "updatedAt": "2026-12-19T06:37:26.804Z",
-          "fileName": "ru/products/managed-postgres/security.mdx",
-          "postProcessHash": "ca8f7263756a0c51d8b3ebc3bdd08f42fd29dd1de9c4e415b4e7b5792056ac2f"
+          "postProcessHash": "1f621aca9c6703bff1b06745a0b9db679758248d291eb6d7ba6352b4d1a6c4e6"
         },
         "zh": {
-          "updatedAt": "2026-12-19T06:37:26.804Z",
+          "updatedAt": "2026-12-21T07:49:59.600Z",
           "fileName": "zh/products/managed-postgres/security.mdx",
-          "postProcessHash": "2cc02bc931ed7e57df494074e2b357eff4538cf69d41c96b34fb2d797efe6afc"
+          "postProcessHash": "d3cf74ed700ac78d7a53047e449b2f6fb9b502329480006d4eb5f3608f6ddacb"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-21T07:49:59.600Z",
+          "fileName": "pt-BR/products/managed-postgres/security.mdx",
+          "postProcessHash": "e2f19cf01a21a7a55b432c71b9d4005ceb40902711d026fd0613f83d8859eeb9"
+        },
+        "ko": {
+          "updatedAt": "2026-12-21T07:49:59.600Z",
+          "fileName": "ko/products/managed-postgres/security.mdx",
+          "postProcessHash": "c47f76da72ed36e0c83e331efda354e88e2b5005b292b9873fa658931f120616"
+        },
+        "ja": {
+          "updatedAt": "2026-12-21T07:49:59.600Z",
+          "fileName": "ja/products/managed-postgres/security.mdx",
+          "postProcessHash": "206eda08fa99863b53347154f42d9add3497e77d030fd9437b00f18a134f7f11"
+        },
+        "ru": {
+          "updatedAt": "2026-12-21T07:49:59.600Z",
+          "fileName": "ru/products/managed-postgres/security.mdx",
+          "postProcessHash": "b02e100dce5c6945fc0294b74c8608ff1af5760b064b82153e72ec4031d70ed5"
         },
         "ar": {
-          "updatedAt": "2026-12-19T06:37:26.804Z",
+          "updatedAt": "2026-12-21T07:49:59.601Z",
           "fileName": "ar/products/managed-postgres/security.mdx",
-          "postProcessHash": "a7165fa6978e4af8ecb07e2886a076913d8b7105fcd93b1f83828303ef521467"
+          "postProcessHash": "1d8b0e0ad1ff4684f3a404bdc75e64e3513a4a4a191b92340817df3e7cd836f6"
         },
         "fr": {
-          "updatedAt": "2026-12-19T06:37:26.804Z",
+          "updatedAt": "2026-12-21T07:49:59.601Z",
           "fileName": "fr/products/managed-postgres/security.mdx",
-          "postProcessHash": "377edb9889e3c8c5ceae2d9813f1573f480e5d09a5bb09d71fcdc3966b43cdf9"
+          "postProcessHash": "e46c0d63c24b21cf4de8dc10fdbdf05aa9499a43fd38656b6106f2016f7d1a8e"
         }
       },
       "fileName": "products/managed-postgres/security.mdx"

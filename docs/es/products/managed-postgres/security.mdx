@@ -25,28 +25,69 @@ Los filtros IP determinan qué direcciones IP de origen pueden conectarse a su i
 
 Para configurar los filtros IP:
 
-1. Ve a la pestaña **Settings**
-2. En **IP Filters**, haz clic en **Edit**
-3. Agrega las direcciones IP o los rangos CIDR a los que se permitirá la conexión
-4. Haz clic en **Save** para aplicar los cambios
-
-Puedes especificar:
-
-* Direcciones IP individuales (p. ej., `203.0.113.5`)
-* Rangos CIDR de red (p. ej., `192.168.1.0/24`)
-* **Anywhere** para permitir todas las direcciones IP (no se recomienda en producción)
-* **Nowhere** para bloquear todas las conexiones
+1. Abre tu servicio de Managed Postgres y ve a **Settings** → **Seguridad**.
+2. En **Lista de acceso IP**, haz clic en **Add IPs** para abrir el panel desplegable **Lista de acceso IP**.
+3. En **Allow access to this service from**, selecciona una de las siguientes opciones:
+   * **Anywhere**: permite todas las direcciones IP. No se recomienda en producción.
+   * **Specific locations**: permite solo las entradas que indiques.
+   * **Nowhere**: bloquea todas las conexiones.
+4. Si seleccionaste **Specific locations**, agrega entradas [manualmente](#adding-entries-manually), [impórtalas desde un archivo JSON](#importing-ip-list-json) o combina ambas opciones.
+5. Haz clic en **Guardar** para aplicar los cambios o en **Cancel** para descartarlos.
 
 <Warning>
   **Buenas prácticas para producción**
 
-  Si no se configura ningún filtro IP, se permiten conexiones desde cualquier dirección IP. Para cargas de trabajo de producción, restringe el acceso a direcciones IP conocidas o rangos CIDR. Considera limitar el acceso a:
+  Si seleccionas **Anywhere**, se permiten conexiones desde cualquier dirección IP. Para cargas de trabajo de producción, selecciona **Specific locations** y restringe el acceso a direcciones IP conocidas o rangos CIDR. Considera limitar el acceso a:
 
   * Tus servidores de aplicaciones
   * Direcciones IP del gateway de VPN
   * Hosts bastión para acceso administrativo
   * Direcciones IP de pipelines de CI/CD para implementaciones automatizadas
 </Warning>
+
+### Agregar entradas manualmente {#adding-entries-manually}
+
+Los controles para agregar entradas solo se muestran cuando está seleccionada la opción **Specific locations**. Haga clic en **Add new IP** para agregar una fila. Cada fila contiene los siguientes campos:
+
+| Campo                  | Obligatorio | Descripción                                                                                                                                                                                         |
+| ---------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **IP address or CIDR** | Sí          | Una dirección IPv4 individual (por ejemplo, `203.0.113.5`) o un rango CIDR IPv4 (por ejemplo, `192.168.1.0/24`). No se admiten direcciones ni rangos IPv6.                                          |
+| **Port range**         | Sí          | Un único puerto (por ejemplo, `5432`) o un rango con el formato `start..end` (por ejemplo, `5432..6432`). Los puertos deben estar entre 1 y 65535, y el inicio debe ser menor o igual que el final. |
+| **Description**        | No          | Una nota de texto libre, como «VPN de la oficina».                                                                                                                                                  |
+
+El botón **Guardar** permanece deshabilitado hasta que todas las filas sean válidas.
+
+Haga clic en **Use current IP** para agregar una fila con su dirección IP actual y el rango de puertos `5432..6432`.
+
+### Importación de una lista de IP desde JSON {#importing-ip-list-json}
+
+Para agregar muchas entradas a la vez, seleccione **Specific locations** en el panel desplegable **Lista de acceso IP**, haga clic en **Import IP list (.json)** y seleccione un archivo. El botón no aparece mientras esté seleccionada la opción **Anywhere** o **Nowhere**.
+
+El archivo debe ser un array JSON de objetos:
+
+```json
+[
+  { "source": "203.0.113.10", "port": "5432..6432", "description": "Office VPN" },
+  { "source": "10.0.0.0/24", "port": "6432", "description": "App subnet" },
+  { "source": "198.51.100.24", "port": 5432 }
+]
+```
+
+Cada objeto admite los siguientes campos:
+
+| Campo         | Tipo            | Obligatorio | Descripción                                                                                                                                        |
+| ------------- | --------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `source`      | string          | Sí          | Una dirección IPv4 o un rango CIDR IPv4. No se admiten direcciones ni rangos IPv6.                                                                 |
+| `port`        | string o number | Sí          | Un único puerto o un rango escrito como la cadena `"start..end"`. No hay valor predeterminado, por lo que cada entrada debe especificar un puerto. |
+| `description` | string          | No          | Una nota para la entrada. Las descripciones de más de 100 caracteres se truncan a los primeros 100.                                                |
+
+Las importaciones funcionan de la siguiente manera:
+
+* Las entradas importadas se añaden al final de la lista existente, sin reemplazarla. Las filas vacías se descartan.
+* Una entrada se considera duplicada cuando tanto su `source` como su `port` coinciden con los de una entrada que ya está en la lista o que aparece antes en el archivo. Las entradas duplicadas se omiten. Una misma dirección IP con un puerto distinto se conserva.
+* Si alguna entrada no es válida, no se importa nada y se muestra el primer error; por ejemplo, `Missing or invalid "port" field.` o `Invalid IP address or CIDR: <value>.`
+* Se eliminan los espacios en blanco iniciales y finales de `source`, `port` y `description`.
+* Las entradas importadas no se aplican hasta que haga clic en **Guardar**.
 
 ## Cifrado {#encryption}
 

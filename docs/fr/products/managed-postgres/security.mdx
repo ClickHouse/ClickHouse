@@ -23,30 +23,71 @@ Les filtres IP déterminent quelles adresses IP source sont autorisées à se co
   ### Configuration des filtres IP {#configuring-ip-filters}
 </div>
 
-Pour configurer les filtres IP :
+Pour configurer les filtres IP :
 
-1. Accédez à l’onglet **Paramètres**
-2. Sous **Filtres IP**, cliquez sur **Modifier**
-3. Ajoutez les adresses IP ou plages CIDR autorisées à se connecter
-4. Cliquez sur **Enregistrer** pour appliquer les modifications
-
-Vous pouvez spécifier :
-
-* Des adresses IP individuelles (par ex. `203.0.113.5`)
-* Des plages CIDR pour les réseaux (par ex. `192.168.1.0/24`)
-* **Partout** pour autoriser toutes les adresses IP (non recommandé en production)
-* **Nulle part** pour bloquer toutes les connexions
+1. Ouvrez votre service Postgres géré et accédez à **Paramètres** → **Sécurité**.
+2. Sous **Liste d’accès IP**, cliquez sur **Ajouter des IP** pour ouvrir le panneau déroulant **Liste d’accès IP**.
+3. Sous **Autoriser l’accès à ce service depuis**, sélectionnez l’une des options suivantes :
+   * **Partout** : autorise toutes les adresses IP. Non recommandé en production.
+   * **Specific locations** : autorise uniquement les entrées que vous indiquez.
+   * **Nulle part** : bloque toutes les connexions.
+4. Si vous avez sélectionné **Specific locations**, ajoutez des entrées [manuellement](#adding-entries-manually), [importez-les depuis un fichier JSON](#importing-ip-list-json), ou combinez les deux.
+5. Cliquez sur **Enregistrer** pour appliquer les modifications, ou sur **Annuler** pour les abandonner.
 
 <Warning>
   **Bonnes pratiques en production**
 
-  Si aucun filtre IP n’est configuré, les connexions provenant de toutes les adresses IP sont autorisées. Pour les charges de travail de production, limitez l’accès aux adresses IP ou plages CIDR connues. Envisagez de limiter l’accès aux éléments suivants :
+  Lorsque l’option **Partout** est sélectionnée, les connexions provenant de toutes les adresses IP sont autorisées. Pour les charges de travail en production, sélectionnez **Specific locations** et limitez l’accès aux adresses IP ou plages CIDR connues. Envisagez de limiter l’accès aux éléments suivants :
 
   * Vos serveurs d’application
   * Les adresses IP de la passerelle VPN
   * Les hôtes bastion pour l’accès administratif
   * Les adresses IP des pipelines CI/CD pour les déploiements automatisés
 </Warning>
+
+### Ajouter des entrées manuellement {#adding-entries-manually}
+
+Les commandes de saisie ne s&#39;affichent que lorsque l&#39;option **Specific locations** est sélectionnée. Cliquez sur **Add new IP** pour ajouter une ligne. Chaque ligne comporte les champs suivants :
+
+| Champ                  | Obligatoire | Description                                                                                                                                                                                                                    |
+| ---------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **IP address or CIDR** | Oui         | Une adresse IPv4 individuelle (par exemple, `203.0.113.5`) ou une plage CIDR IPv4 (par exemple, `192.168.1.0/24`). Les adresses et plages IPv6 ne sont pas acceptées.                                                          |
+| **Port range**         | Oui         | Un port unique (par exemple, `5432`) ou une plage au format `start..end` (par exemple, `5432..6432`). Les ports doivent être compris entre 1 et 65535, et la valeur de début doit être inférieure ou égale à la valeur de fin. |
+| **Description**        | Non         | Une note en texte libre, par exemple « Office VPN ».                                                                                                                                                                           |
+
+Le bouton **Enregistrer** reste désactivé tant que toutes les lignes ne sont pas valides.
+
+Cliquez sur **Use current IP** pour ajouter une ligne contenant votre adresse IP actuelle et la plage de ports `5432..6432`.
+
+### Importer une liste d’adresses IP depuis un fichier JSON {#importing-ip-list-json}
+
+Pour ajouter plusieurs entrées à la fois, sélectionnez **Specific locations** dans le panneau déroulant **Liste d’accès IP**, cliquez sur **Import IP list (.json)**, puis sélectionnez un fichier. Ce bouton n&#39;apparaît pas lorsque l’option **Partout** ou **Nulle part** est sélectionnée.
+
+Le fichier doit contenir un tableau JSON d’objets :
+
+```json
+[
+  { "source": "203.0.113.10", "port": "5432..6432", "description": "Office VPN" },
+  { "source": "10.0.0.0/24", "port": "6432", "description": "App subnet" },
+  { "source": "198.51.100.24", "port": 5432 }
+]
+```
+
+Chaque objet prend en charge les champs suivants :
+
+| Champ         | Type             | Obligatoire | Description                                                                                                                                                            |
+| ------------- | ---------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `source`      | string           | Oui         | Une adresse IPv4 ou une plage CIDR IPv4. Les adresses et plages IPv6 ne sont pas acceptées.                                                                            |
+| `port`        | string ou nombre | Oui         | Un port unique, ou une plage indiquée sous la forme de la chaîne `"start..end"`. Il n&#39;existe pas de valeur par défaut : chaque entrée doit donc spécifier un port. |
+| `description` | string           | Non         | Une remarque associée à l&#39;entrée. Les descriptions de plus de 100 caractères sont tronquées aux 100 premiers.                                                      |
+
+L&#39;importation fonctionne comme suit :
+
+* Les entrées importées sont ajoutées à la fin de la liste existante, sans la remplacer. Les lignes vides sont supprimées.
+* Une entrée est considérée comme un doublon lorsque sa `source` et son `port` correspondent tous deux à une entrée déjà présente dans la liste ou figurant plus haut dans le fichier. Les doublons sont ignorés. Une même adresse IP associée à un port différent est conservée.
+* Si une entrée est invalide, rien n&#39;est importé et la première erreur est affichée, par exemple `Missing or invalid "port" field.` ou `Invalid IP address or CIDR: <value>.`
+* Les caractères d&#39;espacement en début et en fin de valeur sont supprimés des champs `source`, `port` et `description`.
+* Les entrées importées ne sont appliquées qu&#39;une fois que vous avez cliqué sur **Enregistrer**.
 
 ## Chiffrement {#encryption}
 
