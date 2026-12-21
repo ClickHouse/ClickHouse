@@ -4292,8 +4292,7 @@ static bool isReadOnlyQuery(const ASTPtr & ast)
         || kind == IAST::QueryKind::Exists;
 }
 
-/// A copy to drop after its statement. A database engine without UUIDs ignores the one chosen for the copy,
-/// so a database copy also keeps its name, if no database had that name before the statement.
+/// A database engine without UUIDs ignores `uuid`, so a database copy also keeps its name if it was free before the statement.
 struct FuzzedCopy
 {
     UUID uuid;
