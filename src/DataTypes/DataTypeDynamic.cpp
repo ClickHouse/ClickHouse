@@ -923,6 +923,9 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
         return nullptr;
     }
 
+    /// The name of the subcolumn is parsed without `allow_experimental_nullable_array_type`.
+    ColumnDynamic::checkTypeIsSupported(*subcolumn_type);
+
     const auto & dynamic_serialization = removeNamedSerializationAndCast<SerializationDynamic>(data.serialization);
     auto subcolumn_serialization = dynamic_serialization.createSerializationForType(subcolumn_type);
     auto res = std::make_unique<SubcolumnInfo>();

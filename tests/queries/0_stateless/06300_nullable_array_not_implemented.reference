@@ -4,6 +4,7 @@
 -- ARRAY JOIN needs an array
 -- Aggregate functions
 -- Dynamic and JSON choose the types they store, and would store this one in any engine
+0
 -- Functions that take a type by name
 -- Formats other than Native, RowBinary and the text formats
 -- Query parameters

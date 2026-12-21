@@ -52,6 +52,23 @@ SELECT '-- Dynamic and JSON choose the types they store, and would store this on
 SELECT CAST(CAST([1] AS Nullable(Array(UInt8))) AS Dynamic); -- { serverError NOT_IMPLEMENTED }
 SELECT CAST([CAST(NULL AS Nullable(Array(UInt8)))] AS Dynamic); -- { serverError NOT_IMPLEMENTED }
 SELECT CAST(CAST(([1], 'a') AS Tuple(x Nullable(Array(UInt8)), y String)) AS JSON); -- { serverError NOT_IMPLEMENTED }
+-- A type that comes with the data, here `Array(Nullable(Array(Nullable(UInt8))))` with the value [NULL, [NULL, 1]] in `RowBinary`.
+SELECT * FROM format(RowBinary, 'd Dynamic', unhex('1e231e230102010002010001')); -- { serverError NOT_IMPLEMENTED }
+-- The same value in the path `a` of `JSON`: a dynamic path, or the shared data.
+SELECT * FROM format(RowBinary, 'j JSON', unhex('0101611e231e230102010002010001')); -- { serverError NOT_IMPLEMENTED }
+SELECT * FROM format(RowBinary, 'j JSON(max_dynamic_paths = 0)', unhex('0101611e231e230102010002010001')); -- { serverError NOT_IMPLEMENTED }
+-- The type `Array(Nullable(Array(UInt8)))` in the structure of `Dynamic` in `Native`: the list of variants, the flattened list of types.
+SELECT * FROM format(Native, 'd Dynamic', unhex('010101640744796e616d6963010000000000000001011d4172726179284e756c6c61626c652841727261792855496e74382929290000000000000000000100000000000000010000000000000001')); -- { serverError NOT_IMPLEMENTED }
+SELECT * FROM format(Native, 'd Dynamic', unhex('010101640744796e616d69630300000000000000011d4172726179284e756c6c61626c652841727261792855496e7438292929000100000000000000010000000000000001')); -- { serverError NOT_IMPLEMENTED }
+-- `Native` input does not decode the values of the shared variant of `Dynamic`: a part decodes their types for its statistics.
+DROP TABLE IF EXISTS t_nullable_array_dynamic;
+CREATE TABLE t_nullable_array_dynamic (d Dynamic(max_types = 0)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_nullable_array_dynamic SELECT * FROM format(Native, 'd Dynamic(max_types = 0)', unhex('010101641444796e616d6963286d61785f74797065733d302901000000000000000000000000000000000000081e231e0101000101')); -- { serverError NOT_IMPLEMENTED }
+SELECT count() FROM t_nullable_array_dynamic;
+DROP TABLE t_nullable_array_dynamic;
+-- A subcolumn of `Dynamic` named by the type.
+SELECT d.`Array(Nullable(Array(UInt8)))` FROM (SELECT [1]::Dynamic AS d); -- { serverError NOT_IMPLEMENTED }
+SELECT j.a.:`Nullable(Array(UInt8))` FROM (SELECT '{"a" : [1]}'::JSON AS j); -- { serverError NOT_IMPLEMENTED }
 
 SELECT '-- Functions that take a type by name';
 SELECT JSONExtract('[1]', 'Nullable(Array(UInt8))'); -- { serverError NOT_IMPLEMENTED }

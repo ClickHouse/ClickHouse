@@ -27,6 +27,10 @@
 4	[]	Nullable(Array(UInt8))
 1	[300]	Nullable(Array(UInt16))
 2	[2]	Nullable(Array(UInt16))
+-- identity returns its argument as it is
+1	\N	Nullable(Array(UInt8))
+2	[]	Nullable(Array(UInt8))
+3	[1]	Nullable(Array(UInt8))
 -- Memory engine
 1	[1,2]	0	[['x'],NULL]	Nullable(Array(UInt8))	Array(Nullable(Array(String)))
 2	\N	1	[]	Nullable(Array(UInt8))	Array(Nullable(Array(String)))
@@ -99,6 +103,9 @@
 1	[]	Array(UInt8)
 2	[]	Array(UInt8)
 3	[3]	Array(UInt8)
+1	\N	Nullable(Array(Dynamic))	\N	Nullable(Array(Nullable(Int64)))
+2	[]	Nullable(Array(Dynamic))	[]	Nullable(Array(Nullable(Int64)))
+3	[1]	Nullable(Array(Dynamic))	[42]	Nullable(Array(Nullable(Int64)))
 -- Subqueries and views
 1	[1,2]
 2	\N

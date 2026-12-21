@@ -53,6 +53,11 @@ public:
     /// such as `Geometry`, which would no longer match the passed-through column.
     [[nodiscard]] bool useDefaultImplementationForVariant() const override { return false; }
 
+    /// Same reasoning for `Nullable`: the default implementation unwraps the argument and wraps the result
+    /// again only where the result can be inside `Nullable`, so the experimental `Nullable(Array(T))` would
+    /// come out as `Array(T)`, with an empty array in place of each NULL.
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         return arguments.front();
@@ -95,6 +100,8 @@ public:
     /// array-returning convention deliberately strips nested LowCardinality. Restore the default
     /// behavior so the base-class override applies only to user-facing identity()/__scalarSubqueryResult.
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return true; }
+    /// The adapter forwards this one too: `mapKeys(NULL)` is NULL through the default implementation.
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return true; }
 };
 
 

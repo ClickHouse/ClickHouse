@@ -505,6 +505,10 @@ public:
 
     static const DataTypePtr & getSharedVariantDataType();
 
+    /// Throws `NOT_IMPLEMENTED` for a type that `Dynamic` does not support yet, one that holds the experimental `Nullable(Array)`.
+    /// For the readers of the types that come with the data, which no setting covers.
+    static void checkTypeIsSupported(const IDataType & type);
+
     ColumnVariant::Discriminator getSharedVariantDiscriminator() const
     {
         return variant_info.shared_variant_discriminator;

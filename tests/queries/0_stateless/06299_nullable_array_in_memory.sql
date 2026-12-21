@@ -38,6 +38,11 @@ SELECT n, ifNull(a, b) AS c, toTypeName(c)
 FROM values('n UInt8, a Nullable(Array(UInt8)), b Nullable(Array(UInt16))', (1, NULL, [300]), (2, [2], NULL))
 ORDER BY n;
 
+SELECT '-- identity returns its argument as it is';
+SELECT n, identity(a) AS b, toTypeName(b)
+FROM values('n UInt8, a Nullable(Array(UInt8))', (1, NULL), (2, []), (3, [1]))
+ORDER BY n;
+
 DROP TABLE IF EXISTS t_nullable_array;
 CREATE TABLE t_nullable_array (id UInt32, a Nullable(Array(UInt8)), b Array(Nullable(Array(String)))) ENGINE = Memory;
 
@@ -84,6 +89,12 @@ FROM t_nullable_array_subcolumns ORDER BY n;
 -- Below `Nullable(Tuple(...))`, an array subcolumn stays an `Array`, as before the type existed.
 SELECT n, d.x, toTypeName(d.x) FROM t_nullable_array_subcolumns ORDER BY n;
 DROP TABLE t_nullable_array_subcolumns;
+-- Dynamic subcolumns too: a path of `JSON`, a type of `Dynamic`.
+DROP TABLE IF EXISTS t_nullable_array_dynamic_subcolumns;
+CREATE TABLE t_nullable_array_dynamic_subcolumns (n UInt8, a Nullable(Array(JSON)), b Nullable(Array(Dynamic))) ENGINE = Memory;
+INSERT INTO t_nullable_array_dynamic_subcolumns VALUES (1, NULL, NULL), (2, [], []), (3, ['{"x" : 1}'], [42]);
+SELECT n, a.x, toTypeName(a.x), b.Int64, toTypeName(b.Int64) FROM t_nullable_array_dynamic_subcolumns ORDER BY n;
+DROP TABLE t_nullable_array_dynamic_subcolumns;
 
 SELECT '-- Subqueries and views';
 SELECT id, a FROM (SELECT * FROM t_nullable_array WHERE id <= 3) ORDER BY id;

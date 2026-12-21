@@ -35,3 +35,5 @@ SELECT * FROM generateRandom('a Nullable(Array(UInt8))') LIMIT 1; -- { serverErr
 
 -- A type read from the data is not a way in either: schema inference does not support the type yet.
 SELECT * FROM format(TSVWithNamesAndTypes, 'a\nNullable(Array(UInt8))\n[1]\n'); -- { serverError NOT_IMPLEMENTED }
+-- Nor does `Dynamic`, which takes the type of each value from `RowBinary`: here `Array(Nullable(Array(Nullable(UInt8))))`.
+SELECT * FROM format(RowBinary, 'd Dynamic', unhex('1e231e230102010002010001')); -- { serverError NOT_IMPLEMENTED }

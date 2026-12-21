@@ -141,7 +141,11 @@ static std::unique_ptr<IDataType::SubcolumnInfo> wrapNullableElementsSubcolumn(
     if (!nested_subcolumn_info)
         return nullptr;
 
-    auto creator = NullableSubcolumnCreator(data.column ? assert_cast<const ColumnNullable &>(*data.column).tryGetNullMapColumnPtr() : nullptr);
+    /// As in `SerializationNullable::enumerateStreams`: below the experimental `Nullable(Array)`, an array subcolumn
+    /// becomes a `Nullable(Array)` too, so that it keeps the NULLs of the outer column.
+    const bool nested_is_array = isArray(assert_cast<const DataTypeNullable &>(*data.type).getNestedType());
+    auto creator = NullableSubcolumnCreator(
+        data.column ? assert_cast<const ColumnNullable &>(*data.column).tryGetNullMapColumnPtr() : nullptr, nested_is_array);
     auto res = std::make_unique<IDataType::SubcolumnInfo>();
     res->data.serialization = creator.create(nested_subcolumn_info->data.serialization, nested_subcolumn_info->data.type);
     res->data.type = creator.create(nested_subcolumn_info->data.type);
