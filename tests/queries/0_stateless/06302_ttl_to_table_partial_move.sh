@@ -263,3 +263,9 @@ $CLICKHOUSE_CLIENT -q "
     SELECT 'src_r1 after DROP PARTITION', groupArraySorted(10)(x) FROM src_r1;
     SELECT 'src_r2 after DROP PARTITION', groupArraySorted(10)(x) FROM src_r2;
 "
+
+disarm
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE src SYNC; DROP TABLE src_r1 SYNC; DROP TABLE src_r2 SYNC;
+    DROP TABLE dst SYNC; DROP TABLE dst_r1 SYNC; DROP TABLE dst_r2 SYNC;
+"

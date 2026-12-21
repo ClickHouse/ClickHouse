@@ -134,3 +134,8 @@ wait_for "SELECT count() FROM dst_r1 WHERE x = 14" 1
 wait_for "SELECT count() FROM alt_r1" 0
 wait_for "SELECT count() FROM alt_r2" 0
 $CLICKHOUSE_CLIENT -q "SYSTEM SYNC REPLICA dst_r1; SYSTEM SYNC REPLICA dst_r2; SELECT count() FROM dst_r1 WHERE x = 14; SELECT count() FROM dst_r2 WHERE x = 14"
+
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE alt_r1 SYNC; DROP TABLE alt_r2 SYNC; DROP TABLE src_r1 SYNC; DROP TABLE src_r2 SYNC;
+    DROP TABLE dst_r1 SYNC; DROP TABLE dst_r2 SYNC;
+"

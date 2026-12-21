@@ -132,3 +132,8 @@ $CLICKHOUSE_CLIENT -q "DROP ROW POLICY $policy ON ${CLICKHOUSE_DATABASE}.src3; D
 echo "RENAME of the source keeps the destination"
 $CLICKHOUSE_CLIENT -q "RENAME TABLE src TO src_renamed"
 destination src_renamed
+
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE src_renamed; DROP TABLE src_m; DROP TABLE src2; DROP TABLE src3; DROP TABLE src_bk1; DROP TABLE src_bk3; DROP TABLE src_rs2;
+    DROP TABLE dst; DROP TABLE dst_m; DROP TABLE dst2; DROP TABLE dst3;
+"
