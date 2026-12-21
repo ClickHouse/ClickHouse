@@ -112,10 +112,19 @@ DataTypes bindLagLeadArgumentTypes(DataTypes argument_types, const Settings &)
 }
 
 /// Without a default, standard `lag` and `lead` return NULL for a row outside the partition.
+/// The argument is cast to the bound type, and `WindowFunctionFactory::get` removes `LowCardinality` from it anyway, so
+/// the bound type has no `LowCardinality` at any level: a cast to `LowCardinality(Nullable(UInt32))` or to
+/// `Nullable(Tuple(LowCardinality(UInt32)))` is rejected without `allow_suspicious_low_cardinality_types`.
+/// A type that can already hold NULL is kept, so that its argument is not cast at all.
 DataTypes bindStandardLagLeadArgumentTypes(DataTypes argument_types, const Settings & settings)
 {
-    if (!argument_types.empty() && argument_types.size() < 3 && settings[Setting::lag_lead_use_nulls])
-        argument_types[0] = makeNullableSafe(removeLowCardinality(argument_types[0]));
+    if (!argument_types.empty() && argument_types.size() < 3 && settings[Setting::lag_lead_use_nulls]
+        && !isNullableOrLowCardinalityNullable(argument_types[0]))
+    {
+        auto type_without_low_cardinality = recursiveRemoveLowCardinality(argument_types[0]);
+        if (type_without_low_cardinality->canBeInsideNullable())
+            argument_types[0] = makeNullable(type_without_low_cardinality);
+    }
 
     return bindLagLeadArgumentTypes(std::move(argument_types), settings);
 }
