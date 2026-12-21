@@ -10,6 +10,9 @@ SET use_query_condition_cache = 1;
 -- Pin (randomized in CI): seal-gated reading skips the read-time index analysis by the runtime
 -- filter that one control below checks.
 SET enable_join_seal_gated_reading = 0;
+-- Pin (randomized in CI): without an exact set, a randomized join order can leave the runtime filter consulting no rows,
+-- which the `RuntimeFilterRowsChecked` and `RuntimeFilterRowsPassed` checks below need.
+SET join_runtime_filter_exact_values_limit = 10000;
 
 DROP VIEW IF EXISTS v_tab;
 DROP TABLE IF EXISTS tab;
