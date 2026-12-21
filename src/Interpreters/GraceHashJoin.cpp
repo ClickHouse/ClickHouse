@@ -1382,7 +1382,10 @@ size_t GraceHashJoin::spill(size_t at_least_bytes)
 
 void GraceHashJoin::addTakenBlock(HashJoin::TakenStoredBlock taken_block, JoinBuildContext context)
 {
-    addBlockToJoinImpl(taken_block.materialize(), context, &taken_block);
+    Block block = taken_block.materialize();
+    if (join_bloom_filter)
+        join_bloom_filter->insert(block);
+    addBlockToJoinImpl(std::move(block), context, &taken_block);
 }
 
 void GraceHashJoin::recordFailureFromCurrentException() noexcept

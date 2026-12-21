@@ -150,7 +150,7 @@ public:
     size_t spill(size_t at_least_bytes);
 
     /// Scatters a block taken from the `HashJoin` of `SpillingHashJoin`, releasing its budget charge right before storing
-    /// bucket 0's share.
+    /// bucket 0's share. Like `addBlockToJoin`, adds its keys to the join Bloom filter.
     void addTakenBlock(HashJoin::TakenStoredBlock taken_block, JoinBuildContext context);
 
 private:
