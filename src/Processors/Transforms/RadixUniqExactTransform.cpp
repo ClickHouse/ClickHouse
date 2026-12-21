@@ -4,6 +4,7 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
@@ -11,6 +12,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <base/arithmeticOverflow.h>
 #include <Common/Arena.h>
+#include <Common/ColumnsHashing/Hash128ManyRows.h>
 #include <Common/CurrentThread.h>
 #include <Common/MemoryTrackerSwitcher.h>
 #include <Common/formatReadable.h>
@@ -24,9 +26,9 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <base/getL2CacheSize.h>
+#include <base/simd.h>
 #include <base/unaligned.h>
 #include <Interpreters/AggregationCommon.h>
-#include <Interpreters/HashJoin/KeyGetter.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Interpreters/TemporaryFileFrameReader.h>
@@ -56,6 +58,7 @@ namespace ProfileEvents
     extern const Event ExternalAggregationCompressedBytes;
     extern const Event ExternalAggregationUncompressedBytes;
     extern const Event ExternalAggregationWritePart;
+    extern const Event ReplicatedColumnsRepeatedRowsSkipped;
 }
 
 namespace CurrentMetrics
@@ -338,7 +341,7 @@ constexpr size_t DUPLICATES_BLOCK_BYTES = 16; /// SSE2, NEON
 /// The size of the cache of the recent keys (see `routeValues`): a few frequent keys fit, and it stays in L1.
 constexpr size_t RECENT_KEYS_BITS = 6;
 
-#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSSE3__) || CH_SIMD_ARM
 /// Appends to `keys` the values (zero-extended to `Key`) of the rows from `row` (> 0) that differ from their previous rows,
 /// four vectors at a time, and advances `row` past them. Stores whole vectors, so `keys` needs room for all the rows.
 template <typename T, typename Key>
@@ -350,13 +353,12 @@ ALWAYS_INLINE size_t appendDistinctFromPrevious(const char * bytes, size_t & row
     constexpr size_t lanes = COMPRESS_ROWS<sizeof(Key)>;
     constexpr size_t vector_bytes = lanes * sizeof(Key);
     using Unit = std::conditional_t<COMPRESS_DWORDS<sizeof(Key)>, UInt32, UInt8>;
-    using Units = Unit __attribute__((vector_size(vector_bytes)));
-    using Control = UInt8 __attribute__((vector_size(vector_bytes / sizeof(Unit))));
+    using Units = VectorType<Unit, vector_bytes / sizeof(Unit)>;
+    using Control = UInt8VectorType<vector_bytes / sizeof(Unit)>;
     constexpr size_t vectors = 4;
     constexpr size_t rows_per_step = vectors * lanes;
-    using Values = T __attribute__((ext_vector_type(lanes)));
-    using Keys = Key __attribute__((ext_vector_type(lanes)));
-    using Lanes = bool __attribute__((ext_vector_type(lanes)));
+    using Values = VectorType<T, lanes>;
+    using Keys = VectorType<Key, lanes>;
 
     for (; row + rows_per_step <= end; row += rows_per_step)
     {
@@ -365,15 +367,12 @@ ALWAYS_INLINE size_t appendDistinctFromPrevious(const char * bytes, size_t & row
         UInt32 any = 0;
         if constexpr (sizeof(T) < 4)
         {
-            using StepValues = T __attribute__((ext_vector_type(rows_per_step)));
-            using StepRows = bool __attribute__((ext_vector_type(rows_per_step)));
-            using StepMask = std::conditional_t<rows_per_step <= 16, UInt16, UInt32>;
-            static_assert(sizeof(StepRows) == sizeof(StepMask));
+            using StepValues = VectorType<T, rows_per_step>;
             StepValues current;
             StepValues previous;
-            memcpy(&current, position, sizeof(current));
-            memcpy(&previous, position - sizeof(T), sizeof(previous));
-            any = __builtin_bit_cast(StepMask, __builtin_convertvector(current != previous, StepRows));
+            SIMD::load(current, position);
+            SIMD::load(previous, position - sizeof(T));
+            any = SIMD::bitMask<rows_per_step>(SIMD::notEqual(current, previous));
             for (size_t i = 0; i < vectors; ++i)
                 masks[i] = (any >> (i * lanes)) & ((1U << lanes) - 1);
         }
@@ -383,9 +382,9 @@ ALWAYS_INLINE size_t appendDistinctFromPrevious(const char * bytes, size_t & row
             {
                 Values current;
                 Values previous;
-                memcpy(&current, position + i * sizeof(Values), sizeof(current));
-                memcpy(&previous, position + i * sizeof(Values) - sizeof(T), sizeof(previous));
-                masks[i] = __builtin_bit_cast(UInt8, __builtin_convertvector(current != previous, Lanes)) & ((1U << lanes) - 1);
+                SIMD::load(current, position + i * sizeof(Values));
+                SIMD::load(previous, position + i * sizeof(Values) - sizeof(T));
+                masks[i] = SIMD::bitMaskOfNonZero(Values(current ^ previous));
                 any |= masks[i];
             }
         }
@@ -396,12 +395,12 @@ ALWAYS_INLINE size_t appendDistinctFromPrevious(const char * bytes, size_t & row
         for (size_t i = 0; i < vectors; ++i)
         {
             Values values;
-            memcpy(&values, position + i * sizeof(Values), sizeof(values));
+            SIMD::load(values, position + i * sizeof(Values));
             Control control;
-            memcpy(&control, compress_table<sizeof(Key)>[masks[i]].data(), sizeof(control));
+            SIMD::load(control, compress_table<sizeof(Key)>[masks[i]].data());
             const Units compacted
                 = permute(__builtin_bit_cast(Units, __builtin_convertvector(values, Keys)), __builtin_convertvector(control, Units));
-            memcpy(keys + num_keys, &compacted, sizeof(compacted));
+            SIMD::store(keys + num_keys, compacted);
             num_keys += std::popcount(masks[i]);
         }
     }
@@ -425,7 +424,7 @@ Columns packedTupleColumns(const ColumnTuple & tuple)
         }
 
         const size_t num_rows = nullable->size();
-        const UInt8 * nulls = nullable->getNullMapData().data();
+        const UInt8 * nulls = nullable->getNullMapRawDataOrZeros();
         auto flags = ColumnUInt8::create(num_rows);
         auto & flags_data = flags->getData();
         for (size_t row = 0; row < num_rows; ++row)
@@ -663,7 +662,7 @@ public:
             }
             else if (skip_duplicates)
             {
-#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSSE3__) || CH_SIMD_ARM
                 if constexpr ((std::is_same_v<Key, UInt32> && sizeof(T) <= 4) || (std::is_same_v<Key, UInt64> && sizeof(T) == 8))
                 {
                     size_t row = begin;
@@ -1814,9 +1813,9 @@ void RadixUniqExactState<UInt128>::routeColumn(size_t stream, const IColumn & co
             [chars, n](size_t begin, const UInt32 * positions, size_t count, UInt128 * row_keys) NO_INLINE
             { sipHash128PaddedFixedStringRows(chars + begin * n, n, positions, count, row_keys); });
     }
-    else if (HashedJoinKey key({&column}); key.hashesRowsInBatches())
+    else if (ColumnsHashing::Hash128ManyRows key({&column}); key.hashesRowsInBatches())
     {
-        /// The hashes of `uniqExact` (`ColumnsHashing::hash128`), which `HashedJoinKey` computes for many rows at once for
+        /// The hashes of `uniqExact` (`ColumnsHashing::hash128`), which `Hash128ManyRows` computes for many rows at once for
         /// tuples, `Nullable` values, strings and numbers. The rows that repeat the bytes of the previous routed row are
         /// skipped before they are hashed, as their hash is the same.
         /// Allocated exactly, as `resize` would round it up to a power of two.
@@ -1979,7 +1978,7 @@ RadixUniqExactStatePtr createRadixUniqExactState(
     const StatsCollectingParams & stats_collecting_params,
     const RadixUniqExactSpillParams & spill_params)
 {
-    const auto type = removeNullable(removeLowCardinality(argument_type.shared_from_this()));
+    const auto type = removeNullable(removeLowCardinality(argument_type.getPtr()));
     const bool pack_tuples = packedTupleSize(*type).has_value();
     switch (keySize(*type))
     {
@@ -2065,6 +2064,15 @@ void RadixUniqExactRouteTransform::work()
     /// A constant is routed once. An empty chunk of it routes nothing, so that the rows stay at zero.
     if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
         column = column_const->empty() ? column_const->getDataColumnPtr()->cloneEmpty() : column_const->getDataColumnPtr();
+    /// Only the values that the rows of a replicated column refer to are routed, each of them once,
+    /// if the rows repeat enough for it to pay off. Otherwise the column is converted to a full one below.
+    if (const auto * column_replicated = typeid_cast<const ColumnReplicated *>(column.get());
+        column_replicated && column_replicated->hasManyRepeatedRows(0, column_replicated->size()))
+    {
+        const size_t num_rows = column_replicated->size();
+        column = column_replicated->getUsedValues(0, num_rows);
+        ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, num_rows - column->size());
+    }
     /// Only the values of a sparse column are routed: the default value is at position 0, followed by the other ones.
     if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(column.get()))
     {
@@ -2079,7 +2087,10 @@ void RadixUniqExactRouteTransform::work()
     {
         RADIX_UNIQ_EXACT_TRACK_MEMORY(state);
         if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(column.get()))
-            state->route(stream, column_nullable->getNestedColumn(), column_nullable->getNullMapData().data());
+        {
+            auto null_map = column_nullable->tryGetNullMapData();
+            state->route(stream, column_nullable->getNestedColumn(), null_map ? null_map->data() : nullptr);
+        }
         else
             state->route(stream, *column, nullptr);
     }
