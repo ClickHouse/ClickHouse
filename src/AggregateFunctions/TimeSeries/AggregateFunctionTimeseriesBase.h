@@ -699,9 +699,6 @@ private:
     /// (which define the bucket type).
     static constexpr UInt16 FORMAT_VERSION = Traits::FORMAT_VERSION;
 
-    /// How many buckets `deserialize` reserves before reading the data. Bigger states grow while they are read.
-    static constexpr size_t MAX_BUCKETS_TO_RESERVE = 4096;
-
     /// Validates and normalizes the grid step. For a single-point grid (`start == end`) the step is irrelevant, so it
     /// is normalized to 0 (making each window a single bucket); otherwise it must be positive.
     static GridScaleIntervalType checkStep(GridScaleTimestampType grid_start, GridScaleTimestampType grid_end, GridScaleIntervalType grid_step)
