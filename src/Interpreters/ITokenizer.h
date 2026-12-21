@@ -238,19 +238,22 @@ private:
 namespace detail
 {
 
-/// Bit `i` of the result is set iff byte `i` of the `block_length` bytes at `block` is in `separators`.
+/// Bit `i * ByteSetLookup::MATCH_STRIDE` of the result is set iff byte `i` of the `block_length` bytes at `block` is in `separators`,
+/// and the other bits are zero.
 /// The whole block is read even past the end of the data, which is fine because
 /// the data passed to `forEachToken` must be padded from the right with at least 15 bytes.
-inline ALWAYS_INLINE UInt32 separatorBits(const ByteSetLookup & separators, const char * block, size_t block_length)
+inline ALWAYS_INLINE UInt64 separatorBits(const ByteSetLookup & separators, const char * block, size_t block_length)
 {
 #if !defined(MEMORY_SANITIZER) /// MSan cannot see that the bits of the uninitialized padding bytes are discarded
-    UInt32 bits = separators.matchBlock(block);
+    UInt64 bits = separators.matchBlock(block);
 #else
-    UInt32 bits = 0;
+    UInt64 bits = 0;
     for (size_t i = 0; i < block_length; ++i)
-        bits |= static_cast<UInt32>(separators.contains(block[i])) << i;
+        bits |= static_cast<UInt64>(separators.contains(block[i])) << (i * ByteSetLookup::MATCH_STRIDE);
 #endif
-    return bits & ((1u << block_length) - 1);
+    if (block_length < ByteSetLookup::BLOCK_SIZE)
+        bits &= (UInt64{1} << (block_length * ByteSetLookup::MATCH_STRIDE)) - 1;
+    return bits;
 }
 
 /// Calls `callback` for every token split by bytes in `separators`.
@@ -259,23 +262,33 @@ void forEachTokenSplitByBytes(const ByteSetLookup & separators, const char * __r
 {
     const char * end = data + length;
     const char * token_start = data;
+    const char * block = data;
 
-    for (const char * block = data; block < end; block += ByteSetLookup::BLOCK_SIZE)
+    /// Calls `callback` for the tokens ending at the separators of `block`. Returns true if `callback` asked to stop.
+    auto split_block = [&](UInt64 separator_bits) ALWAYS_INLINE
     {
-        const size_t block_length = std::min<size_t>(end - block, ByteSetLookup::BLOCK_SIZE);
-        UInt32 separator_bits = separatorBits(separators, block, block_length);
-
         while (separator_bits != 0)
         {
-            const char * separator = block + std::countr_zero(separator_bits);
+            const char * separator = block + std::countr_zero(separator_bits) / ByteSetLookup::MATCH_STRIDE;
             separator_bits &= separator_bits - 1;
 
             if (separator > token_start && callback(token_start, separator - token_start))
-                return;
+                return true;
 
             token_start = separator + 1;
         }
+        return false;
+    };
+
+    /// Whole blocks first, so that only the last one pays for clearing the bits past the end of the data.
+    for (; end - block >= static_cast<ptrdiff_t>(ByteSetLookup::BLOCK_SIZE); block += ByteSetLookup::BLOCK_SIZE)
+    {
+        if (split_block(separatorBits(separators, block, ByteSetLookup::BLOCK_SIZE)))
+            return;
     }
+
+    if (block < end && split_block(separatorBits(separators, block, end - block)))
+        return;
 
     if (token_start < end)
         callback(token_start, end - token_start);
@@ -372,13 +385,13 @@ private:
         while (block < end)
         {
             const size_t block_length = std::min<size_t>(end - block, ByteSetLookup::BLOCK_SIZE);
-            UInt32 candidates = detail::separatorBits(separator_first_bytes, block, block_length);
+            UInt64 candidates = detail::separatorBits(separator_first_bytes, block, block_length);
             const char * block_end = block + block_length;
             const char * resume = block;
 
             while (candidates != 0)
             {
-                const char * candidate = block + std::countr_zero(candidates);
+                const char * candidate = block + std::countr_zero(candidates) / ByteSetLookup::MATCH_STRIDE;
                 candidates &= candidates - 1;
 
                 if (candidate < resume)
