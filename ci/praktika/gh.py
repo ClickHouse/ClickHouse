@@ -1633,9 +1633,11 @@ class GH:
         return Shell.get_output(cmd, verbose=True)
 
     @classmethod
-    def get_change_diff(cls, pr, head_sha="", repo=None) -> Dict[str, str]:
+    def get_change_diff(cls, pr, head_sha="", repo=None, base_sha="") -> Dict[str, str]:
         """The change of pull request `pr` up to `head_sha`, as GitHub compares it with
         the base branch. An empty `head_sha` is the current head of the pull request.
+        A non-empty `base_sha` replaces the base branch commit of the pull request,
+        e.g. the queue base of a merge-group commit.
 
         Returns the unified diff as `diff` and the commits it is between: `head_sha`,
         `base_sha` (the base branch commit of the pull request) and `merge_base_sha`
@@ -1643,11 +1645,14 @@ class GH:
         """
         if not repo:
             repo = _Environment.get().REPOSITORY
-        metadata = json.loads(
-            cls.get_output_with_retries(f"gh api repos/{repo}/pulls/{pr}", strict=True)
-        )
-        base_sha = metadata["base"]["sha"]
-        head_sha = head_sha or metadata["head"]["sha"]
+        if not base_sha or not head_sha:
+            metadata = json.loads(
+                cls.get_output_with_retries(
+                    f"gh api repos/{repo}/pulls/{pr}", strict=True
+                )
+            )
+            base_sha = base_sha or metadata["base"]["sha"]
+            head_sha = head_sha or metadata["head"]["sha"]
         compare = f"gh api repos/{repo}/compare/{base_sha}...{head_sha}"
         merge_base_sha = cls.get_output_with_retries(
             f"{compare} --jq .merge_base_commit.sha", strict=True

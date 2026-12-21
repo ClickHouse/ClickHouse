@@ -784,10 +784,23 @@ def _store_change_diff(env):
         if env.PR_NUMBER > 0:
             change_diff = GH.get_change_diff(env.PR_NUMBER, head_sha=env.SHA)
         else:
-            # The merge group commit is the PR merged onto the queue base, not the
-            # PR head, and a PR cannot change while it is queued (a push removes it
-            # from the queue). Store the PR's own diff.
-            change_diff = GH.get_change_diff(env.LINKED_PR_NUMBER)
+            # The merge-group commit is the PR merged onto the queue base (`master`
+            # with the entries ahead), its first parent. Diff it against that parent,
+            # not the PR against its own merge base: the merge base of a PR that has
+            # not merged `master` for weeks is far behind, so the old-file line
+            # numbers of its diff do not match the coverage of current `master`, and
+            # the targeted selection looks up the wrong lines. E.g. the queue entry of
+            # https://github.com/ClickHouse/ClickHouse/pull/125411 (based on a
+            # `master` two months older) looked 23 lines off its change, found no
+            # coverage, and missed `05628_aggregate_function_explicit_state_version_0`,
+            # which then failed on `master`.
+            queue_base = GH.get_output_with_retries(
+                f"gh api repos/{env.REPOSITORY}/commits/{env.SHA} --jq '.parents[0].sha'",
+                strict=True,
+            ).strip()
+            change_diff = GH.get_change_diff(
+                env.LINKED_PR_NUMBER, head_sha=env.SHA, base_sha=queue_base
+            )
         info = Info()
         info.store_change_diff(change_diff)
         # Cache the change diff hash here, once, so the jobs that read it (the review
