@@ -120,9 +120,7 @@ String CostConfig::dump() const
     obj.set("row_cost", row_cost);
     obj.set("task_start_overhead", task_start_overhead);
     obj.set("filter_column_read_weight", filter_column_read_weight);
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    obj.stringify(oss);
-    return oss.str();
+    return obj.stringify();
 }
 
 namespace ErrorCodes
