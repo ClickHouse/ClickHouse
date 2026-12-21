@@ -1,0 +1,165 @@
+---
+title: '如何使用单个 materialized view 将数据聚合到多个时间桶'
+sidebarTitle: '用一个 materialized view 生成多个时间桶'
+slug: /resources/support-center/knowledge-base/materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view
+description: '在单个 materialized view 中使用 ARRAY JOIN，将 5 分钟、每小时和每天的聚合结果写入同一张 AggregatingMergeTree 表，并与源表进行核对。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Modelling', 'Use Cases']
+keywords: ['materialized view', 'time buckets', 'rollup', 'ARRAY JOIN', 'AggregatingMergeTree', 'avgState', 'downsampling']
+---
+
+您无需为每种桶大小分别创建一个 materialized view 和一张 target table，也无需构建级联视图组成的事件链。只需一个 materialized view，即可借助 `ARRAY JOIN` 将每一条已插入的行按桶大小各复制一份，并把所有桶写入同一张 [`AggregatingMergeTree`](/zh/reference/engines/table-engines/mergetree-family/aggregatingmergetree) 表中，该表的 sorting key 以桶大小作为第一列。
+
+## 创建表和视图 {#create-the-tables-and-the-view}
+
+```sql
+CREATE TABLE requests
+(
+    ts DateTime('UTC'),
+    duration_ms UInt32
+)
+ENGINE = MergeTree
+ORDER BY ts;
+
+CREATE TABLE requests_by_bucket
+(
+    resolution Enum8('5 minutes' = 1, '1 hour' = 2, '1 day' = 3),
+    bucket_start DateTime('UTC'),
+    requests SimpleAggregateFunction(sum, UInt64),
+    avg_duration_ms AggregateFunction(avg, UInt32)
+)
+ENGINE = AggregatingMergeTree
+ORDER BY (resolution, bucket_start);
+
+CREATE MATERIALIZED VIEW requests_by_bucket_mv TO requests_by_bucket AS
+SELECT
+    resolution,
+    bucket_start,
+    count() AS requests,
+    avgState(duration_ms) AS avg_duration_ms
+FROM requests
+ARRAY JOIN
+    ['5 minutes', '1 hour', '1 day'] AS resolution,
+    [toStartOfFiveMinutes(ts), toStartOfHour(ts), toStartOfDay(ts)] AS bucket_start
+GROUP BY
+    resolution,
+    bucket_start;
+```
+
+工作原理：
+
+* 对两个长度相同的数组执行 [`ARRAY JOIN`](/zh/reference/statements/select/array-join) 时，会并行遍历这两个数组。每个源行都会展开为三行，每种分辨率各占一行，且每行都带有其所属桶的起始时间。
+* 随后，`GROUP BY resolution, bucket_start` 会对每种分辨率下的每个桶进行聚合。
+* `avgState` 存储的是中间状态而非最终平均值，这样由不同插入操作写入的桶才能被正确合并。计数可以直接求和，因此使用 `SimpleAggregateFunction(sum, UInt64)` 即可。
+* `ts` 显式指定了时区，因为 `toStartOfDay` 和 `toStartOfHour` 计算出的桶边界取决于该列的时区。
+
+## 插入数据并读取单一分辨率 {#insert-data-and-read-one-resolution}
+
+插入两天的数据，每 10 秒一个请求：
+
+```sql
+INSERT INTO requests
+SELECT
+    toDateTime('2026-01-01 00:00:00', 'UTC') + number * 10 AS ts,
+    50 + intDiv(number, 360) * 3 + number % 6 AS duration_ms
+FROM numbers(17280);
+```
+
+读取某个分辨率的数据时，按该分辨率进行筛选，并使用 [`-Merge`](/zh/reference/functions/aggregate-functions/combinators#-merge) 和 `sum` 完成聚合。针对 `resolution` 和 `bucket_start` 的过滤器会利用 target table 的主键：
+
+```sql
+SELECT
+    bucket_start,
+    sum(requests) AS requests,
+    avgMerge(avg_duration_ms) AS avg_duration_ms
+FROM requests_by_bucket
+WHERE resolution = '1 hour'
+    AND bucket_start >= '2026-01-02 00:00:00'
+    AND bucket_start < '2026-01-02 04:00:00'
+GROUP BY bucket_start
+ORDER BY bucket_start;
+```
+
+```text
+   ┌────────bucket_start─┬─requests─┬─avg_duration_ms─┐
+1. │ 2026-01-02 00:00:00 │      360 │           124.5 │
+2. │ 2026-01-02 01:00:00 │      360 │           127.5 │
+3. │ 2026-01-02 02:00:00 │      360 │           130.5 │
+4. │ 2026-01-02 03:00:00 │      360 │           133.5 │
+   └─────────────────────┴──────────┴─────────────────┘
+```
+
+在源表上执行相同的聚合，同样会返回这四行：
+
+```sql
+SELECT
+    toStartOfHour(ts) AS bucket_start,
+    count() AS requests,
+    avg(duration_ms) AS avg_duration_ms
+FROM requests
+WHERE ts >= '2026-01-02 00:00:00'
+    AND ts < '2026-01-02 04:00:00'
+GROUP BY bucket_start
+ORDER BY bucket_start;
+```
+
+## 获取每种分辨率的最新桶 {#get-the-latest-bucket-of-every-resolution}
+
+`LIMIT 1 BY` 会保留每种分辨率的第一行；由于数据按降序排列，该行即为当天最新的桶：
+
+```sql
+SELECT
+    resolution,
+    bucket_start,
+    sum(requests) AS requests,
+    avgMerge(avg_duration_ms) AS avg_duration_ms
+FROM requests_by_bucket
+WHERE bucket_start >= '2026-01-02 00:00:00'
+    AND bucket_start < '2026-01-03 00:00:00'
+GROUP BY
+    resolution,
+    bucket_start
+ORDER BY
+    resolution ASC,
+    bucket_start DESC
+LIMIT 1 BY resolution;
+```
+
+```text
+   ┌─resolution─┬────────bucket_start─┬─requests─┬─avg_duration_ms─┐
+1. │ 5 minutes  │ 2026-01-02 23:55:00 │       30 │           193.5 │
+2. │ 1 hour     │ 2026-01-02 23:00:00 │      360 │           193.5 │
+3. │ 1 day      │ 2026-01-02 00:00:00 │     8640 │             159 │
+   └────────────┴─────────────────────┴──────────┴─────────────────┘
+```
+
+## 成本与限制 {#costs-and-limits}
+
+* 该视图会针对每个分辨率对每个已插入的行各聚合一次，在本示例中即聚合三次。
+* 每个插入块会为其涉及的每个分辨率和桶各向 target table 写入一行，`AggregatingMergeTree` 则在后台合并属于同一桶的各行。在合并完成之前，一个桶可能对应多行，因此上述查询始终将 `GROUP BY` 与 `sum` 和 `avgMerge` 搭配使用。
+* 所有分辨率共用一张表、一个 sorting key 和一组列。如果不同的桶大小需要各自不同的表、sorting key 或列，请改用[级联物化视图](/zh/concepts/features/materialized-views/cascading-materialized-views)，为每种桶大小分别配置一个 target table。
+
+## 缩短细粒度桶的保留时间 {#keep-fine-buckets-for-a-shorter-time}
+
+单个表仍然可以为每个分辨率分别设置过期时间，只需使用表级 [生存时间 (TTL)](/zh/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl)，并为每个分辨率各指定一个条件：
+
+```sql
+ALTER TABLE requests_by_bucket
+    MODIFY TTL
+        bucket_start + INTERVAL 7 DAY DELETE WHERE resolution = '5 minutes',
+        bucket_start + INTERVAL 90 DAY DELETE WHERE resolution = '1 hour';
+```
+
+`MODIFY TTL` 只会更改规则；现有的 parts 将在后续的生存时间 (TTL) 合并中被删除。如需让新规则立即作用于现有数据，请物化该 生存时间 (TTL)：
+
+```sql
+ALTER TABLE requests_by_bucket MATERIALIZE TTL;
+```
+
+示例数据的时间早于这两个时限，因此 生存时间 (TTL) 物化后，只会保留按天聚合的桶。
+
+## 相关页面 {#related-pages}
+
+* [使用物化视图构建 rollup，实现快速的时间序列数据分析](/zh/guides/use-cases/real-time-analytics/time-series/materialized-view-rollup)
+* [增量物化视图](/zh/concepts/features/materialized-views/incremental-materialized-view)
