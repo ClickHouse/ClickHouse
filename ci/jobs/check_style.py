@@ -945,17 +945,16 @@ def check_server_settings_reloadability():
     #
     # The Style container has no .git history (see `fetch_file_at` in store_data.py) and its checkout
     # is the synthetic PR merge commit (which also contains master's changes), so the added set
-    # cannot be computed here. Instead the store_data.py workflow hook records, in the kv data:
-    #   - `changed_files`: whether ServerSettings.cpp changed at all, and
-    #   - `server_settings_added_names` / `server_settings_base_fetch_error`: the settings this PR
-    #     adds (head vs merge base, through the GitHub API) or the reason it could not be computed
-    #     (fail-close: exactly one is present when the file changed).
-    # When ServerSettings.cpp did not change (or there is no PR diff, e.g. push/master runs) there
-    # are no added settings, so only the lists are validated (`--lists-only`). On a local run the kv
-    # data is absent; then the script derives the added set from the working tree and git itself.
+    # cannot be computed here. Instead, for every PR / merge-queue run the store_data.py workflow
+    # hook records in the kv data either `server_settings_added_names` (the settings this change
+    # adds - head vs merge base, through the GitHub API, pinned to this run's revision; an empty list
+    # when the file is untouched) or `server_settings_base_fetch_error` (the reason it could not be
+    # computed). The decision therefore does NOT consult the live changed-file list, which is keyed
+    # on the PR rather than this run's revision. Non-PR runs (push/master/release) get no added set,
+    # so only the lists are validated. On a local run the kv data is absent; then the script derives
+    # the added set from the working tree and git itself.
     info = Info()
     kv = info.get_kv_data() or {}
-    changed_files = kv.get("changed_files")
     extra = ""
     tmp_added_file = None
     if not kv:
@@ -964,22 +963,15 @@ def check_server_settings_reloadability():
         # cannot.
         extra = ""
     elif not (info.pr_number or info.is_merge_queue_event):
-        # Non-PR runs (push/master/release): there is no PR diff and the hook only computes an added
-        # set for PR and merge-queue events, so only validate the lists - regardless of whether the
-        # event happens to carry a populated changed-file list.
-        extra = " --lists-only"
-    elif not changed_files or "src/Core/ServerSettings.cpp" not in changed_files:
-        # PR/merge-queue run that did not change ServerSettings.cpp: no added settings, only validate
-        # the lists and do not touch the (unavailable) git history.
+        # Non-PR runs (push/master/release): the hook computes no added set, so only validate lists.
         extra = " --lists-only"
     else:
         added_names = kv.get("server_settings_added_names")
         if added_names is None:
-            # ServerSettings.cpp changed but the hook could not compute the added set - fail closed.
+            # The hook could not compute the added set for this PR - fail closed.
             return (
-                "ServerSettings.cpp changed but the settings added by this change could not be "
-                "determined, so it cannot be checked for newly added, unclassified settings. "
-                "Error: "
+                "The settings added to ServerSettings.cpp by this change could not be determined, "
+                "so it cannot be checked for newly added, unclassified settings. Error: "
                 + (
                     kv.get("server_settings_base_fetch_error")
                     or "no added names recorded by the store_data.py workflow hook."

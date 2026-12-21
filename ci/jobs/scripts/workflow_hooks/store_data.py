@@ -285,9 +285,11 @@ def store_server_settings_added_names(info):
     """Record the non-obsolete server settings that THIS change adds to `src/Core/ServerSettings.cpp`
     relative to its merge base, so the reloadability style check (check_style.py) requires only those
     to be classified. Computed as `head_non_obsolete - base_declared` (the `<base>...<head>` diff),
-    so settings independently added on master are excluded. Both revisions are fetched through the
-    GitHub API, because the Style container has no .git history and its checkout is the synthetic PR
-    merge commit (which also contains master's changes); the added set must not be derived there.
+    so settings independently added on master are excluded; a run that does not touch the file yields
+    an empty set. Both revisions are fetched through the GitHub API, because the Style container has
+    no .git history and its checkout is the synthetic PR merge commit (which also contains master's
+    changes); the added set must not be derived there. The head is pinned to this run's triggering
+    revision (`info.sha`), not the live PR head, so the diff matches what the Style job checks.
 
     Fail-close: the check refuses to pass without one of the two keys. Never raises - that would
     break the changed_files storage other merge-queue jobs depend on."""
@@ -388,12 +390,13 @@ if __name__ == "__main__":
     ):
         store_settings_declaration_changes(info, changed_files)
 
-    # For the server-settings reloadability style check (check_style.py): when ServerSettings.cpp
-    # changed in a PR or merge-queue run, record the settings this change adds so the check can
-    # require only those to be classified. Fail-close like the settings-history block above.
-    if (info.pr_number or info.is_merge_queue_event) and SERVER_SETTINGS_FILE in (
-        changed_files or []
-    ):
+    # For the server-settings reloadability style check (check_style.py): on every PR / merge-queue
+    # run, record the settings this change adds so the check can require only those to be classified.
+    # This is NOT gated on the live changed-file list: that list is keyed on the PR, not on this
+    # run's revision, so a later push could make it disagree with the revision the Style job checks.
+    # Pinning the diff to `info.sha` here (and yielding an empty set when the file is untouched)
+    # keeps the decision and the diff on the same revision. Fail-close like the blocks above.
+    if info.pr_number or info.is_merge_queue_event:
         store_server_settings_added_names(info)
 
     # hack to get build digest
