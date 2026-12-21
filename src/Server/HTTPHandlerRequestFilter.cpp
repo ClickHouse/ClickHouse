@@ -215,6 +215,12 @@ HTTPRequestFilter hostFilter(const Poco::Util::AbstractConfiguration & config, c
                 "Host name '{}' in {} for http handling rule must not contain a port: the host name of a request "
                 "is matched without the port. An IPv6 address must be enclosed in square brackets", host_name, config_path);
 
+        /// Names are compared as they are, so a wildcard would silently never match as well.
+        if (host_name.contains('*'))
+            throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+                "Host name '{}' in {} for http handling rule must not contain a wildcard: "
+                "use host_regexp to match host names against a regular expression", host_name, config_path);
+
         const auto host_name_without_trailing_dot = removeTrailingDot(host_name);
         if (host_name_without_trailing_dot.empty())
             throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
@@ -240,7 +246,10 @@ HTTPRequestFilter hostRegexpFilter(const Poco::Util::AbstractConfiguration & con
     /// Host names are case-insensitive.
     return [regex = compileRegex(config.getString(config_path), /* case_sensitive= */ false)](const HTTPServerRequest & request)
     {
-        return checkRegexExpression(getHostName(request), regex);
+        /// A request without a host name is not addressed to any host, so it does not match
+        /// even if the regular expression accepts an empty string (like `.*`).
+        const auto request_host_name = getHostName(request);
+        return !request_host_name.empty() && checkRegexExpression(request_host_name, regex);
     };
 }
 

@@ -2055,7 +2055,7 @@
                    separate multiple host names; the port, the letter case and the trailing dot are ignored,
                    e.g. example.com matches "Host: Example.COM:8443" (optional)
             host_regexp - to match the host name of the request (without the port) against a case-insensitive
-                          regular expression (optional)
+                          regular expression; a request without a host name does not match (optional)
             empty_query_string - check that there is no query string in the URL
             methods - to match request method, you can use commas to separate multiple method matches(optional)
             headers - to match request headers, match each child element (child element name is header name)(optional)

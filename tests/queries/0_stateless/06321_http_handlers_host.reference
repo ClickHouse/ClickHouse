@@ -31,5 +31,10 @@ other.host-rule.test -> any host
 --- the host name the client connected to, and no host name at all
 default -> any host
 none -> any host
+--- a regular expression that accepts an empty string does not match a request without a host name
+other.host-rule.test -> some host name
+:8123 -> no host name
+default -> some host name
+none -> no host name
 --- other URLs are not affected
 single.host-rule.test /ping -> Ok.

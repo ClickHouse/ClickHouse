@@ -6,8 +6,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # The `host` and `host_regexp` conditions of an HTTP handler rule limit the rule to requests addressed to
 # particular host names (the `Host` header), so that one port can serve different handlers for different
-# host names. The rules are in tests/config/config.d/http_host_handlers.xml: they all serve the URL
-# `/http_handlers_host`, and the last of them has no host condition and answers "any host".
+# host names. The rules are in tests/config/config.d/http_host_handlers.xml: most of them serve the URL
+# `/http_handlers_host`, and the last of those has no host condition and answers "any host".
 
 URL="${CLICKHOUSE_PORT_HTTP_PROTO}://${CLICKHOUSE_HOST}:${CLICKHOUSE_PORT_HTTP}/http_handlers_host"
 
@@ -55,6 +55,15 @@ request 'post.host-rule.test'
 request 'other.host-rule.test' -d ''
 
 echo "--- the host name the client connected to, and no host name at all"
+echo -n "default -> "
+${CLICKHOUSE_CURL} -sS -w '\n' "${URL}"
+echo -n "none -> "
+${CLICKHOUSE_CURL} -sS -w '\n' --http1.0 -H 'Host:' "${URL}"
+
+echo "--- a regular expression that accepts an empty string does not match a request without a host name"
+URL="${CLICKHOUSE_PORT_HTTP_PROTO}://${CLICKHOUSE_HOST}:${CLICKHOUSE_PORT_HTTP}/http_handlers_host_name"
+request 'other.host-rule.test'
+request ':8123'
 echo -n "default -> "
 ${CLICKHOUSE_CURL} -sS -w '\n' "${URL}"
 echo -n "none -> "

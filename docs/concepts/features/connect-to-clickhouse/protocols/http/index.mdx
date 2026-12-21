@@ -1119,7 +1119,7 @@ Each of these are discussed below:
   It allows serving different handlers for different host names on the same port ("virtual hosts").
   The value is a host name or a comma-separated list of host names, for example `example.com, www.example.com`.
   The port, the letter case, and the trailing dot of a fully qualified domain name are ignored, so the request with
-  `Host: Example.COM:8443` matches `example.com`. A host name in the configuration must not contain a port.
+  `Host: Example.COM:8443` matches `example.com`. A host name in the configuration must not contain a port or a wildcard.
   An IPv6 address is written in square brackets, as in the `Host` header, for example `[::1]`.
   An internationalized domain name is written in the ASCII (Punycode) form, as clients send it.
   A request without the `Host` header doesn't match.
@@ -1140,6 +1140,7 @@ Each of these are discussed below:
 
 - `host_regexp` same as `host`, but the host name of the request (without the port and the trailing dot) is matched as a whole against
   an [RE2](https://github.com/google/re2) regular expression, case-insensitively. For example, `.*\.example\.com` matches every subdomain of `example.com`.
+  A request without a host name doesn't match, even if the regular expression accepts an empty string.
   Named capturing groups of `host_regexp` aren't passed to the query of a `predefined_query_handler`; use `headers` with the `Host` header for that.
 
 - `empty_query_string` - ensures that there is no query string (`?query_string`) in the request

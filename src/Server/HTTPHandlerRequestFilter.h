@@ -55,11 +55,12 @@ HTTPRequestFilter fullUrlFilter(const Poco::Util::AbstractConfiguration & config
 /// of host names (e.g. "example.com, www.example.com"). It allows serving different handlers for different
 /// host names on the same port ("virtual hosts"). The port, the letter case and the trailing dot of a fully
 /// qualified name are ignored: "Example.COM.:8443" matches "example.com". A request without the `Host` header
-/// does not match. Throws if the list has an empty name or a name with a port.
+/// does not match. Throws if the list has an empty name, a name with a port or a name with a wildcard.
 HTTPRequestFilter hostFilter(const Poco::Util::AbstractConfiguration & config, const std::string & config_path);
 
 /// Matches the host name that the request is addressed to (see `hostFilter`: without the port and the trailing
-/// dot) against a regular expression. The match is case-insensitive.
+/// dot) against a regular expression. The match is case-insensitive. A request without a host name does not match,
+/// even if the regular expression accepts an empty string.
 HTTPRequestFilter hostRegexpFilter(const Poco::Util::AbstractConfiguration & config, const std::string & config_path);
 
 /// Matches requests whose URI has no query string.
