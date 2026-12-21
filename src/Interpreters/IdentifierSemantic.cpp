@@ -333,14 +333,22 @@ void splitConjunctionsAst(const ASTPtr & node, ASTs & result)
         return;
 
     /// Keep the left-to-right order: rewritten queries must list aggregates in the same order as the original one.
-    if (const auto * function = node->as<ASTFunction>(); function && function->name == "and")
+    /// No recursion: rewritten predicates are left-deep `and` chains, as deep as the number of conjuncts.
+    ASTs stack{node};
+    while (!stack.empty())
     {
-        for (const auto & child : function->arguments->children)
-            splitConjunctionsAst(child, result);
-        return;
-    }
+        ASTPtr expression = std::move(stack.back());
+        stack.pop_back();
 
-    result.emplace_back(node);
+        if (const auto * function = expression->as<ASTFunction>(); function && function->name == "and")
+        {
+            const auto & children = function->arguments->children;
+            stack.insert(stack.end(), children.rbegin(), children.rend());
+            continue;
+        }
+
+        result.emplace_back(std::move(expression));
+    }
 }
 
 ASTs splitConjunctionsAst(const ASTPtr & node)
