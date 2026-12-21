@@ -222,12 +222,24 @@ private:
         return res;
     }
 
-    /// In the order of kdb+: a null is before every value.
-    static int compare(const Row & left, const Row & right, size_t size)
+    /// In the order of kdb+, by the values as the files have them: a null is before every value.
+    /// Two rows that are read with one value of a column can have different values of it in the file, and then
+    /// this column tells which of the rows is the first one, and not the columns after it.
+    [[nodiscard]] int compare(const Row & left, const Row & right, size_t size) const
     {
         for (size_t i = 0; i < size; ++i)
-            if (int res = left.values[i]->compareAt(0, 0, *right.values[i], -1))
+        {
+            if (left.raw[i] == right.raw[i])
+                continue;
+
+            /// The symbols are in the order of their names, which is how they are read. Two indices can be one name.
+            UInt8 type = columns[i].reader->getKind().type;
+            int res = type == TypeCode::Symbol
+                ? left.values[i]->compareAt(0, 0, *right.values[i], -1)
+                : compareValues(type, left.raw[i].data(), right.raw[i].data());
+            if (res)
                 return res;
+        }
         return 0;
     }
 

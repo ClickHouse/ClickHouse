@@ -103,6 +103,30 @@ write('late/id', ids)
 write('long/.d', names_of_columns(['a', 'id']))
 write('long/a', column(16, 'q', [3628800000000000, 3628800000000001, 3628800000000002], attribute=1))
 write('long/id', ids)
+
+# The same first columns with a second column that goes down: the rows are in the order of the first column of the files,
+# where its values are different, and not out of the order because they are read with one value of it.
+ids_down = column(7, 'q', [500, 200, 100])
+write('datetime_down/.d', names_of_columns(['d', 'id']))
+write('datetime_down/d', column(15, 'd', days, attribute=1))
+write('datetime_down/id', ids_down)
+write('late_down/.d', names_of_columns(['t', 'id']))
+write('late_down/t', column(12, 'q', [2 ** 63 - 1000, 2 ** 63 - 900, 2 ** 63 - 800], attribute=1))
+write('late_down/id', ids_down)
+write('long_down/.d', names_of_columns(['a', 'b']))
+write('long_down/a', column(16, 'q', [3628800000000000, 3628800000000001, 3628800000000002], attribute=1))
+write('long_down/b', column(7, 'q', [30, 10, 20]))
+
+# Two groups of rows with two values of the first column, which are read as one. The second column starts anew, with lesser
+# values, in the second group.
+write('datetime_groups/.d', names_of_columns(['d', 'id']))
+write('datetime_groups/d', column(15, 'd', [days[0]] * 10000 + [days[1]] * 10000, attribute=1))
+write('datetime_groups/id', column(7, 'q', list(range(10000, 20000)) + list(range(10000))))
+
+# And rows that are out of the order: the second column goes down in the rows with one value of the first one in the file.
+write('disorder/.d', names_of_columns(['d', 'id']))
+write('disorder/d', column(15, 'd', [days[0]] * 3, attribute=1))
+write('disorder/id', ids_down)
 EOF
 
 $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
@@ -123,6 +147,30 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT uniqExact(a), count() FROM long;
     SELECT count() FROM long WHERE id = 500 SETTINGS use_kdb_sort_order = 1;
     SELECT count() FROM long WHERE id = 500 SETTINGS use_kdb_sort_order = 0;
+
+    SELECT '--- Rows with different values of the file are in its order, whatever the next column is';
+    CREATE TABLE datetimes_down (d Nullable(DateTime64(3, 'UTC')), id Int64) ENGINE = KDB('$DIR/datetime_down') ORDER BY (d, id);
+    SELECT count() FROM datetimes_down WHERE id = 500 SETTINGS use_kdb_sort_order = 1;
+    SELECT count() FROM datetimes_down WHERE id = 500 SETTINGS use_kdb_sort_order = 0;
+    CREATE TABLE late_down (t Nullable(DateTime64(9, 'UTC')), id Int64) ENGINE = KDB('$DIR/late_down') ORDER BY (t, id);
+    SELECT count() FROM late_down WHERE id = 200 SETTINGS use_kdb_sort_order = 1;
+    SELECT count() FROM late_down WHERE id = 200 SETTINGS use_kdb_sort_order = 0;
+    CREATE TABLE long_down (a Time64(9), b Int64) ENGINE = KDB('$DIR/long_down') ORDER BY (a, b);
+    SELECT count() FROM long_down WHERE b = 10 SETTINGS use_kdb_sort_order = 1;
+    SELECT count() FROM long_down WHERE b = 10 SETTINGS use_kdb_sort_order = 0;
+
+    SELECT '--- The rows of a value of the next column are searched for among the rows with one value of the file';
+    CREATE TABLE datetime_groups (d Nullable(DateTime64(3, 'UTC')), id Int64) ENGINE = KDB('$DIR/datetime_groups') ORDER BY (d, id);
+    SELECT uniqExact(d), count() FROM datetime_groups;
+    SELECT count(), min(id), max(id) FROM datetime_groups WHERE id BETWEEN 5000 AND 5009 SETTINGS use_kdb_sort_order = 1, max_rows_to_read = 6000;
+    SELECT count(), min(id), max(id) FROM datetime_groups WHERE id BETWEEN 15000 AND 15009 SETTINGS use_kdb_sort_order = 1, max_rows_to_read = 6000;
+    SELECT count(), min(id), max(id) FROM datetime_groups WHERE id BETWEEN 5000 AND 5009 SETTINGS use_kdb_sort_order = 0;
+    SELECT count() FROM datetime_groups WHERE id = 5000 SETTINGS use_kdb_sort_order = 0, max_rows_to_read = 6000; -- { serverError TOO_MANY_ROWS }
+
+    SELECT '--- Rows with one value of the file that are out of the order of the next column are still found out';
+    CREATE TABLE disorder (d Nullable(DateTime64(3, 'UTC')), id Int64) ENGINE = KDB('$DIR/disorder') ORDER BY (d, id);
+    SELECT count() FROM disorder WHERE id = 500 SETTINGS use_kdb_sort_order = 1; -- { serverError INCORRECT_DATA }
+    SELECT count() FROM disorder WHERE id = 500 SETTINGS use_kdb_sort_order = 0;
 "
 
 rm -rf "$DIR"
