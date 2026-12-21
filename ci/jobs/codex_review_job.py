@@ -14,8 +14,11 @@ whole job, or just the model pass, when the change was already reviewed. When th
 summary's Final Verdict is `✅ Approve`, the job also
 submits an `APPROVE` review on the reviewed commit, so the approval is recorded
 on GitHub (needed for compliance); any other verdict dismisses the app's earlier
-approvals of the PR. A review whose sessions the provider stopped as a cybersecurity risk does not
-approve: its summary comes from the fallback model and can miss a finding.
+approvals of the PR.
+
+When a review session is stopped as a cybersecurity risk, the review is re-run with the
+daybreak cyber-access program, which reaches the finding, and the PR is labeled
+`cybersecurity-review` for visibility.
 
 The agent occasionally hits transient GitHub authorization errors mid-run
 ("Authorization error, you may need to run /login"). The whole attempt is
@@ -70,15 +73,17 @@ APPROVAL_ATTEMPTS = 7
 OPENAI_KEY_SECRET = "/ci/llm/openai_api_key"
 
 MODEL = "gpt-6.1-sol"
-# `gpt-6.1-sol` refuses some reviews with "This content was flagged for possible
-# cybersecurity risk"; the remaining attempts then use `FALLBACK_MODEL`. When it is
-# at capacity, only the last attempt does: a same-model retry usually recovers.
+# When `gpt-6.1-sol` is at capacity, the last attempt uses `FALLBACK_MODEL` instead:
+# a same-model retry usually recovers.
 FALLBACK_MODEL = "gpt-5.4"
-CYBER_RISK_FLAG = "flagged for possible cybersecurity risk"
 MODEL_AT_CAPACITY = "Selected model is at capacity"
 
+# `gpt-6.1-sol` stops some reviews with "This content was flagged for possible
+# cybersecurity risk" at a security finding. The remaining attempts then re-run the same
+# model with the `daybreak_blue` cyber-access program, which reaches the finding instead
+# of losing it, and the PR is labeled `cybersecurity-review` for visibility.
+CYBER_RISK_FLAG = "flagged for possible cybersecurity risk"
 DAYBREAK_CYBER_ACCESS_PROGRAM = "daybreak_blue"
-PUBLIC_REPO = "ClickHouse/ClickHouse"
 REVIEW_HEADER = "#### AI Review"
 STATUS_PREFIX = "Status:"
 VERDICT_APPROVE = "✅ Approve"
@@ -346,7 +351,7 @@ def _review_approves():
     return True
 
 
-def _update_approval_once(info, cyber_risk_flagged):
+def _update_approval_once(info):
     """Record the verdict as a GitHub review of the app: approve the reviewed commit on `✅ Approve`,
     otherwise dismiss the app's approvals left by earlier runs, so that a PR which needs changes does not
     keep an approval. A run for a commit that is no longer the PR head changes nothing: overlapping runs
@@ -371,9 +376,7 @@ def _update_approval_once(info, cyber_risk_flagged):
         print(f"Commit {info.sha} is superseded by the PR head {pr['headRefOid']}, keeping the approval state")
         return
 
-    if cyber_risk_flagged:
-        print("Not approving: a review session was stopped as a cybersecurity risk")
-    elif _review_approves():
+    if _review_approves():
         if any((r.get("commit") or {}).get("oid") == info.sha for r in own_approvals):
             print(f"Commit {info.sha} is already approved")
             return
@@ -404,12 +407,12 @@ def _update_approval_once(info, cyber_risk_flagged):
         )
 
 
-def _update_approval(info, cyber_risk_flagged):
+def _update_approval(info):
     """Run `_update_approval_once` until it succeeds. Each attempt re-reads the reviews, so a write that GitHub
     applied but answered with an error is not sent again. Raises on persistent failure, failing the job."""
     for attempt in range(1, APPROVAL_ATTEMPTS + 1):
         try:
-            _update_approval_once(info, cyber_risk_flagged)
+            _update_approval_once(info)
             return
         except Exception as e:  # noqa: BLE001 - a GitHub 5xx burst can outlast the retries of one call
             if attempt == APPROVAL_ATTEMPTS:
@@ -417,32 +420,6 @@ def _update_approval(info, cyber_risk_flagged):
             delay = min(15 * 2 ** (attempt - 1), 120)
             print(f"WARNING: Approval update attempt {attempt}/{APPROVAL_ATTEMPTS} failed: {e}, retrying in {delay}s")
             time.sleep(delay)
-
-
-def _add_cyber_risk_note(flagged_sessions, review_model):
-    """Put the sessions that the provider stopped as a cybersecurity risk at the top of `REVIEW_FILE`.
-
-    A session is typically stopped when it reaches a memory-safety finding, which is then missing from
-    the posted summary. Only the attempt and the model are listed: the partial output can describe an
-    unfixed vulnerability, and the PR may be public.
-    """
-    sessions = "\n".join(f"- attempt {attempt}: `{model}`" for attempt, model in flagged_sessions)
-    note = f"""\
-##### ⚠️ Review sessions stopped as a cybersecurity risk
-The model provider stopped these review sessions as a possible cybersecurity risk:
-{sessions}
-
-This summary comes from a session with `{review_model}`. A session is typically stopped when it reaches \
-a memory-safety finding, and the finding is lost with it, so this review can miss a real defect. \
-Please review the change in detail, and run the review internally with a model that has cyber access.
-
-"""
-    with open(REVIEW_FILE, encoding="utf-8") as f:
-        lines = f.readlines()
-    position = next((i + 1 for i, line in enumerate(lines) if line.startswith(REVIEW_HEADER)), 0)
-    lines.insert(position, note)
-    with open(REVIEW_FILE, "w", encoding="utf-8") as f:
-        f.writelines(lines)
 
 
 def _drop_stale_review_file():
@@ -481,8 +458,8 @@ def _run_codex_once(prompt, model, daybreak):
             env={**os.environ, "CODEX_HOME": codex_home},
         )
 
-        # The daybreak cyber-access program lets the review reach memory-safety
-        # findings instead of being stopped as a cybersecurity risk.
+        # On a cybersecurity-risk stop, `daybreak` re-runs with the cyber-access
+        # program so the review reaches the finding instead of losing it.
         cyber_access = ""
         if daybreak:
             cyber_access = f"--cyber-access-program {DAYBREAK_CYBER_ACCESS_PROGRAM} "
@@ -529,16 +506,18 @@ def _restore_job_state(path, saved):
         f.write(saved)
 
 
-def _run(prompt, flagged_sessions, daybreak):
+def _run(prompt, cyber_risk):
     """Run the Codex agent with retries, then post the review comment.
 
     Each attempt re-fetches secrets and re-runs the agent. The attempt counts
     as success only if the subprocess exits 0 AND `REVIEW_FILE` was written
-    with non-empty content.
+    with non-empty content. A session stopped as a cybersecurity risk switches the
+    remaining attempts to the daybreak cyber-access program and is recorded in
+    `cyber_risk`, so the caller labels the PR even if the run then fails.
     """
     last_error = None
     model = MODEL
-    review_model = model
+    daybreak = False
     # Make sure that the environment of this job is on disk before the agent can touch it.
     _Environment.get()
     environment_file = _Environment.file_name_static()
@@ -546,21 +525,22 @@ def _run(prompt, flagged_sessions, daybreak):
         environment = f.read()
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
-            review_model = model
             try:
                 result = _run_codex_once(prompt, model, daybreak)
             finally:
                 _restore_job_state(environment_file, environment)
-            if CYBER_RISK_FLAG in result.info:
-                flagged_sessions.append((attempt, model))
-                print(f"WARNING: {model} flagged the review as a cybersecurity risk")
-                if model != FALLBACK_MODEL:
-                    print(f"Switching to {FALLBACK_MODEL}")
-                    model = FALLBACK_MODEL
+            if not daybreak and CYBER_RISK_FLAG in result.info:
+                # Reached a security finding; the remaining attempts use daybreak,
+                # which reaches it instead of being stopped.
+                cyber_risk.append(attempt)
+                daybreak = True
+                last_error = f"{model} was stopped as a cybersecurity risk, retrying with daybreak"
+                print(f"WARNING: Codex attempt {attempt}/{MAX_ATTEMPTS}: {last_error}")
             elif model != FALLBACK_MODEL and attempt == MAX_ATTEMPTS - 1 and MODEL_AT_CAPACITY in result.info:
                 print(f"WARNING: {model} is at capacity, the last attempt uses {FALLBACK_MODEL}")
                 model = FALLBACK_MODEL
-            if not result.is_ok():
+                last_error = f"{model} was at capacity"
+            elif not result.is_ok():
                 last_error = (
                     f"Codex subprocess exited with non-OK status [{result.status}]"
                 )
@@ -588,9 +568,6 @@ def _run(prompt, flagged_sessions, daybreak):
         raise RuntimeError(
             f"Codex review failed after {MAX_ATTEMPTS} attempts: {last_error}"
         )
-
-    if flagged_sessions:
-        _add_cyber_risk_note(flagged_sessions, review_model)
     # The summary is posted by `review`, after the approval is reconciled, so its
     # completion marker is written only once the whole review has finished.
 
@@ -620,35 +597,11 @@ def _review_threads_gate(info, bypass):
     return True, f"{count} unresolved review thread(s)", verdict
 
 
-def _daybreak_enabled(info):
-    """Whether to run `codex exec` with the daybreak cyber-access program.
-
-    It is turned on only when the PR carries the `cybersecurity-review` label, and
-    never in the public `ClickHouse/ClickHouse`: a cyber review can describe an unfixed
-    vulnerability, and that PR is public. Raises on API failure (the caller fails open
-    on an infrastructure error)."""
-    repo = _pr_repository(info)
-    if repo == PUBLIC_REPO:
-        print(f"Daybreak disabled for the public repo [{repo}]")
-        return False
-    if Labels.CYBERSECURITY_REVIEW not in fetch_live_labels(info):
-        print(f"No `{Labels.CYBERSECURITY_REVIEW}` label - regular review")
-        return False
-    print("Daybreak enabled: review runs with the cyber-access program")
-    return True
-
-
 def _flag_for_cybersecurity_review(info):
-    """Add the `cybersecurity-review` label after a session was stopped as a
-    cybersecurity risk, so the change gets a review with cyber access (the daybreak
-    program). Only in the public `ClickHouse/ClickHouse`: the stop happens here because
-    daybreak is disabled for it, and the label routes the change to a cyber review.
-    Best-effort: the cyber-risk note is the human-facing signal, so a labeling failure
-    only warns."""
+    """Label the PR `cybersecurity-review` for visibility after a review session was
+    stopped as a cybersecurity risk and re-run with daybreak. Best-effort: the finding
+    is in the review itself, so a labeling failure only warns."""
     repo = _pr_repository(info)
-    if repo != PUBLIC_REPO:
-        print(f"Not labeling for repo [{repo}], only the public repo is flagged")
-        return
     try:
         GH.api(
             f"/repos/{repo}/issues/{info.pr_number}/labels",
@@ -657,7 +610,7 @@ def _flag_for_cybersecurity_review(info):
             strict=True,
         )
         print(f"Added the `{Labels.CYBERSECURITY_REVIEW}` label")
-    except Exception as e:  # noqa: BLE001 - labeling is best-effort, the note is the signal
+    except Exception as e:  # noqa: BLE001 - labeling is best-effort, the finding is the signal
         print(f"WARNING: could not add the label: {e}")
 
 
@@ -670,20 +623,19 @@ def review(info, skip_model):
     if skip_model:
         print("This change was already reviewed - skipping the codex pass, evaluating the review threads only")
         return
-    daybreak = _daybreak_enabled(info)
     prompt = _pre_review_prompt(info)
-    flagged_sessions = []
+    cyber_risk = []
     try:
-        _run(prompt, flagged_sessions, daybreak)
+        _run(prompt, cyber_risk)
     except Exception:
-        # A stopped session must not leave an earlier approval behind when the retries then fail.
-        if flagged_sessions:
+        # A session stopped as a cybersecurity risk must still label the PR, even when
+        # the daybreak retries then fail.
+        if cyber_risk:
             _flag_for_cybersecurity_review(info)
-            _update_approval(info, cyber_risk_flagged=True)
         raise
-    if flagged_sessions:
+    if cyber_risk:
         _flag_for_cybersecurity_review(info)
-    _update_approval(info, bool(flagged_sessions))
+    _update_approval(info)
 
 
 if __name__ == "__main__":

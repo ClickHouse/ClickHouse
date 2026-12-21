@@ -10,7 +10,6 @@
 #include <Poco/Net/HTTPRequest.h>
 
 #include <algorithm>
-#include <sstream>
 
 namespace DB::ErrorCodes
 {
@@ -90,10 +89,7 @@ String ClickHouseCatalog::sendRequest(
     bool ignore_result,
     bool /* allow_retries */) const
 {
-    std::ostringstream oss;  // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    if (request_body)
-        request_body->stringify(oss);
-    const std::string body = DB::removeEscapedSlashes(oss.str());
+    const std::string body = request_body ? DB::removeEscapedSlashes(request_body->stringify()) : std::string{};
 
     /// Skip URL encoding. Catalog expects encoded names, like `foo%2Fbar`.
     Poco::URI uri(endpoint, /* enable_url_encoding */ false);
