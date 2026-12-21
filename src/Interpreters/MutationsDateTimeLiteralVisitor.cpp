@@ -1,8 +1,8 @@
 #include <Interpreters/MutationsDateTimeLiteralVisitor.h>
 #include <Analyzer/SetUtils.h>
 #include <Columns/ColumnConst.h>
-#include <Interpreters/InDepthNodeVisitor.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/InDepthNodeVisitor.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
