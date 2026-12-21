@@ -298,9 +298,9 @@ private:
     mutable std::atomic<size_t> num_read_files = 0;
     mutable std::atomic<UInt64> num_read_bytes = 0;
     int version{};
-    mutable std::optional<BackupInfo> base_backup_info;
-    mutable std::shared_ptr<const IBackup> base_backup;
-    mutable std::optional<UUID> base_backup_uuid;
+    mutable std::optional<BackupInfo> base_backup_info TSA_GUARDED_BY(mutex);
+    mutable std::shared_ptr<const IBackup> base_backup TSA_GUARDED_BY(mutex);
+    mutable std::optional<UUID> base_backup_uuid TSA_GUARDED_BY(mutex);
     /// Whether metadata has a marker to copy `S3` credentials from this backup locator to the base backup locator.
     bool base_backup_copy_s3_credentials_from_backup = false;
     std::shared_ptr<IArchiveReader> archive_reader;

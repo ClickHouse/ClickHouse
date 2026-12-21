@@ -554,7 +554,17 @@ private:
 
 std::shared_ptr<const IBackup> BackupImpl::getBaseBackup() const
 {
+    /// An incremental RESTORE asks for the base backup once per file that has data in it, so the common
+    /// case - the base is already open - must not take the lock exclusively: a writer blocks every new
+    /// shared locker, and these calls sit between the lookups that this mutex is shared for.
+    {
+        SharedLockGuard lock{mutex};
+        if (base_backup || !base_backup_info)
+            return base_backup;
+    }
     std::lock_guard lock{mutex};
+    /// `getBaseBackupUnlocked` re-checks the same condition, so two threads that both miss here still
+    /// open the base once, and a base that failed its checks is still retried on the next call.
     return getBaseBackupUnlocked();
 }
 
