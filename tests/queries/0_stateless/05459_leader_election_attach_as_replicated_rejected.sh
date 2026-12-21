@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-replicated-database, no-shared-merge-tree
-# no-replicated-database: `ATTACH TABLE ... AS REPLICATED` is supported only for `Atomic` and `Ordinary` databases.
+# Tag no-fasttest: requires S3
+# Tag no-replicated-database: `ATTACH TABLE ... AS REPLICATED` is supported only for `Atomic` and `Ordinary` databases
+# Tag no-shared-merge-tree: `leader_election` is a setting of the non-replicated `MergeTree`
 
 # `ATTACH TABLE ... AS REPLICATED` of a `leader_election` table must be refused before it rewrites the stored
 # definition: `ReplicatedMergeTree` does not support `leader_election`, and a persisted replicated definition
@@ -17,6 +19,8 @@ $CLICKHOUSE_CLIENT -q "
         disk = disk(
             name = '05459_le_${CLICKHOUSE_DATABASE}',
             type = s3_plain_rewritable,
+            enable_hard_links = 0,
+            metadata_snapshot_enabled = 0,
             endpoint = 'http://localhost:11111/test/05459_le_${CLICKHOUSE_DATABASE}/',
             access_key_id = clickhouse,
             secret_access_key = clickhouse),
@@ -39,6 +43,8 @@ $CLICKHOUSE_CLIENT -q "
         disk = disk(
             name = '05459_le_repeated_${CLICKHOUSE_DATABASE}',
             type = s3_plain_rewritable,
+            enable_hard_links = 0,
+            metadata_snapshot_enabled = 0,
             endpoint = 'http://localhost:11111/test/05459_le_repeated_${CLICKHOUSE_DATABASE}/',
             access_key_id = clickhouse,
             secret_access_key = clickhouse),
