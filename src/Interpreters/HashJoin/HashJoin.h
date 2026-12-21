@@ -41,6 +41,8 @@ using Sizes = std::vector<size_t>;
 
 class MatchedRowsStats;
 class HashJoinTable;
+class HashJoinBloomFilter;
+struct JoinBloomFilterCandidate;
 
 namespace JoinStuff
 {
@@ -317,6 +319,9 @@ public:
 
     bool hasPostBuildPhase() const override;
     void runPostBuildPhase() override;
+
+    void takeOverJoinBloomFilters() override;
+    VectorWithMemoryTracking<JoinBloomFilterCandidate> takeJoinBloomFilterCandidates();
 
     /// Number of unique keys in all built JOIN maps.
     size_t getTotalRowCount() const final;
@@ -848,6 +853,9 @@ private:
 
     /// Track if shared runtime filters were already published to keep publication one-shot.
     bool shared_runtime_filters_publish_attempted = false;
+
+    VectorWithMemoryTracking<JoinBloomFilterCandidate> join_bloom_filter_candidates;
+    std::unique_ptr<HashJoinBloomFilter> join_bloom_filter;
 
     const HashJoinStatsCollectingParams stats_collecting_params;
     bool build_phase_finished = false;
