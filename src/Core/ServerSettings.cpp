@@ -660,15 +660,15 @@ Changing this setting affects only tables created afterwards; the stored definit
 </Note>
 )", 0)  \
     DECLARE(Bool, create_table_as_table_function_with_engine, true, R"(
-If true, a new `CREATE TABLE t AS f(...)` query is stored as `CREATE TABLE t (columns) ENGINE = E(...)`, where `E` is the table engine of the table function `f`. This applies to the table functions `merge`, `null`, `generateRandom`, `dictionary`, `url`, `s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage`, `hdfs`, `file`, `redis`, `jdbc`, `odbc`, `elasticsearch`, `arrowFlight`, `bigquery`, `iceberg`, `icebergS3`, `icebergAzure`, `icebergHDFS`, `icebergLocal`, `deltaLake`, `deltaLakeS3`, `deltaLakeAzure`, `deltaLakeLocal`, `hudi`, `mysql`, `postgresql`, `mssql`, `oracle`, `mongodb`, `ytsaurus`, `executable`, `fuzzQuery` and `fuzzJSON`. The arguments are evaluated once, by the server that receives the query. The other hosts of `ON CLUSTER` and the other replicas of a `Replicated` database get the rewritten query. A query for a database that this server does not have (the initiator of `ON CLUSTER` may lack it) and a table in a `DataLakeCatalog` database are stored as written.
+If true, a new `CREATE TABLE t AS f(...)` query is stored as `CREATE TABLE t (columns) ENGINE = E(...)`, where `E` is the table engine of the table function `f`. This applies to the table functions `merge`, `null`, `generateRandom`, `dictionary`, `url`, `s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage`, `hdfs`, `sftp`, `file`, `redis`, `jdbc`, `odbc`, `elasticsearch`, `arrowFlight`, `bigquery`, `iceberg`, `icebergS3`, `icebergAzure`, `icebergHDFS`, `icebergLocal`, `deltaLake`, `deltaLakeS3`, `deltaLakeAzure`, `deltaLakeLocal`, `hudi`, `mysql`, `postgresql`, `mssql`, `oracle`, `mongodb`, `ytsaurus`, `executable`, `fuzzQuery` and `fuzzJSON`. The arguments are evaluated once, by the server that receives the query. The other hosts of `ON CLUSTER` and the other replicas of a `Replicated` database get the rewritten query. A query for a database that this server does not have (the initiator of `ON CLUSTER` may lack it) and a table in a `DataLakeCatalog` database are stored as written.
 
 For `null`, `generateRandom` and `dictionary`, a query with a column list, and a copy `AS` such a table, is stored as written.
 
-For `url`, `s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage` and `hdfs`, the engine (`URL`, `S3`, `GCS`, `COSN`, `OSS`, `AzureBlobStorage`, `HDFS`) takes the same arguments without `structure`. For these, a query with a column list, a call with `SETTINGS`, a relative URL (`url_base`, `s3_base`), and a `url` that has a `*` in its path or a `Range` header, or names another backend (`s3://`, `file://`, ...) is stored as written.
+For `url`, `s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage`, `hdfs` and `sftp`, the engine (`URL`, `S3`, `GCS`, `COSN`, `OSS`, `AzureBlobStorage`, `HDFS`, `SFTP`) takes the same arguments without `structure`. For these, a query with a column list, a call with `SETTINGS`, a relative URL (`url_base`, `s3_base`), and a `url` that has a `*` in its path or a `Range` header, or names another backend (`s3://`, `file://`, ...) is stored as written.
 
 For `file`, the engine is `File(format, path[, compression])`. A query with a column list, an array of paths, a file of the `Distributed` format, and a file descriptor (`clickhouse-local`) is stored as written.
 
-For `redis`, the engine is `Redis(host:port[, db_index[, password[, pool_size]]]) PRIMARY KEY key`. For `jdbc` and `odbc`, it is `JDBC` or `ODBC(datasource, external_database, external_table)`. For `elasticsearch`, `arrowFlight` and `bigquery`, the engine (`Elasticsearch`, `ArrowFlight`, `BigQuery`) takes the same arguments, `elasticsearch` without `structure` and with its `SETTINGS` as the `SETTINGS` of the table. For these, a query with a column list, `jdbc` and `odbc` over a named collection, and a named collection with a key that is set to an expression is stored as written.
+For `redis`, the engine is `Redis(host:port[, db_index[, password[, pool_size]]]) PRIMARY KEY key`. For `jdbc` and `odbc`, it is `JDBC` or `ODBC(datasource, external_database, external_table)`. For `elasticsearch`, `arrowFlight` and `bigquery`, the engine (`Elasticsearch`, `ArrowFlight`, `BigQuery`) takes the same arguments, `elasticsearch` without `structure` and with its `SETTINGS` as the `SETTINGS` of the table. For these, a query with a column list, `jdbc` and `odbc` over a named collection, and a named collection with a key that is set to an expression is stored as written. An argument `key = <expression>` of `elasticsearch` and `bigquery` is stored as the expression and evaluated again when the table is loaded.
 
 For the `iceberg*`, `deltaLake*` and `hudi` functions, the engine (`Iceberg*`, `DeltaLake*`, `Hudi`) takes the same arguments without `structure`. An `Iceberg` or `DeltaLake` table reads its columns from the existing table when it is created. For these, a query with a column list, a call with `SETTINGS`, a relative URL (`s3_base`), an `iceberg*` or `deltaLake*` call with a `structure` or in a `CREATE OR REPLACE` or `REPLACE` query, a session that reads a change data feed (`delta_lake_snapshot_start_version`), and every `paimon*` call is stored as written.
 
@@ -2369,6 +2369,13 @@ The server will not exit if IPv6 or IPv4 networks are unavailable while trying t
 )", 0) \
     DECLARE(Bool, mysql_require_secure_transport, false, R"(If set to true, secure communication is required with clients over [mysql_port](/reference/settings/server-settings/settings/mysql#mysql_port). Connection with option `<--ssl-mode=none>` will be refused. Use it with [OpenSSL](/reference/settings/server-settings/settings/other#openssl) settings.)", 0) \
     DECLARE(Bool, postgresql_require_secure_transport, false, R"(If set to true, secure communication is required with clients over [postgresql_port](/reference/settings/server-settings/settings/postgresql#postgresql_port). Connection with option `<sslmode=disable>` will be refused. Use it with [OpenSSL](/reference/settings/server-settings/settings/other#openssl) settings.)", 0) \
+    DECLARE(String, sftp_known_hosts_file, "", R"(
+The path to a file with the host keys of the SFTP servers that the [sftp](/reference/functions/table-functions/sftp) table function and the [SFTP](/reference/engines/table-engines/integrations/sftp) table engine can connect to, in the format of the `known_hosts` file of OpenSSH. A server that is not in this file is refused, unless its host key is specified in the `host_key` argument, or, for a table function only, the `sftp_strict_host_key_checking` setting is disabled. A table always verifies the host key.
+
+If it is not specified, the server knows no host keys besides the ones in the `host_key` arguments: the `known_hosts` files of the OS account of the server are never used. Only `clickhouse-local` uses `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts` in this case, the same as `ssh` does.
+
+The file is read on every connection, so a change of it does not require a restart of the server.
+)", 0) \
     DECLARE(Bool, skip_check_for_incorrect_settings, false, R"(
 If set to true, server settings will not be checked for correctness.
 
@@ -2952,6 +2959,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "schema_inference_cache_max_elements_for_url",
         "schema_inference_cache_max_elements_for_azure",
         "schema_inference_cache_max_elements_for_hdfs",
+        "schema_inference_cache_max_elements_for_sftp",
         "schema_inference_cache_max_elements_for_local",
 
         /// Config processing

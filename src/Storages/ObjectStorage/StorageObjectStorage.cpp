@@ -159,6 +159,12 @@ String StorageObjectStorage::getPathSample(ContextPtr context)
             return *first + archive_suffix;
     }
 
+    if (!local_distributed_processing)
+    {
+        if (auto sample = tryGetHivePartitioningSamplePathOfFileNameGlobs(*configuration))
+            return *sample;
+    }
+
     auto query_settings = configuration->getQuerySettings(context);
     /// We don't want to throw an exception if there are no files with specified path.
     query_settings.throw_on_zero_files_match = false;
@@ -832,7 +838,7 @@ StoragePtr StorageObjectStorage::getStorageForParallelReplicasRead(const Storage
 
 bool StorageObjectStorage::isReadOnReplicaForInitiator(const ContextPtr & context, const SelectQueryInfo & query_info) const
 {
-    if (!has_cluster_variant || is_table_function)
+    if (!has_cluster_variant)
         return false;
 
     const auto & client_info = context->getClientInfo();
@@ -1435,6 +1441,12 @@ SchemaCache & StorageObjectStorage::getSchemaCache(const ContextPtr & context, c
     {
         static SchemaCache schema_cache(
             context->getConfigRefSlow().getUInt("schema_inference_cache_max_elements_for_hdfs", DEFAULT_SCHEMA_CACHE_ELEMENTS));
+        return schema_cache;
+    }
+    if (storage_engine_name == "sftp")
+    {
+        static SchemaCache schema_cache(
+            context->getConfigRefSlow().getUInt("schema_inference_cache_max_elements_for_sftp", DEFAULT_SCHEMA_CACHE_ELEMENTS));
         return schema_cache;
     }
     if (storage_engine_name == "azure")
