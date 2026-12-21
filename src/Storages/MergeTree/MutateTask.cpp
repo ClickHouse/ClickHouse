@@ -556,6 +556,11 @@ bool partAllowsHardlinkOnlyMutation(const MergeTreeData & data, const MergeTreeD
     if ((*data.getSettings())[MergeTreeSetting::always_use_copy_instead_of_hardlinks])
         return false;
 
+    /// A UNIQUE KEY part copies the delete bitmaps it holds into the result instead of hardlinking them.
+    const auto metadata_snapshot = data.getInMemoryMetadataPtr(data.getContext(), false);
+    if (metadata_snapshot->hasUniqueKey())
+        return false;
+
     /// The packed skip-index archive is rebuilt entry by entry, copying an unbounded amount of data, so
     /// require it to be absent. Read from the in-memory checksums so the predicate does no IO.
     /// Statistics need no such condition: DROP INDEX and DROP PROJECTION cannot change which ones the
