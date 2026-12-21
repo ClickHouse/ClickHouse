@@ -992,6 +992,7 @@ bool optimizePlanForExists(QueryPlan & query_plan, bool is_correlated)
     auto * node = query_plan.getRootNode();
     /// `arrayJoin` can make the result empty, so the plan is kept from the topmost such step.
     QueryPlan::Node * changes_number_of_rows = nullptr;
+    bool ignored_changes_number_of_rows = false;
     while (true)
     {
         if (auto * expression = typeid_cast<ExpressionStep *>(node->step.get()))
@@ -1004,11 +1005,21 @@ bool optimizePlanForExists(QueryPlan & query_plan, bool is_correlated)
         if (auto * aggregation = typeid_cast<AggregatingStep *>(node->step.get()))
         {
             const auto & params = aggregation->getParams();
-            bool always_one_row = params.keys_size == 0 && !params.empty_result_for_aggregation_by_empty_set;
+            bool keyless_one_row = params.keys_size == 0 && !params.empty_result_for_aggregation_by_empty_set;
             /// Decorrelation loses the row of an empty input of a keyless aggregate and applies `max_rows_to_group_by`
             /// to all outer rows at once, so for a correlated subquery the steps above such an aggregate are ignored.
-            if (is_correlated && (always_one_row || params.max_rows_to_group_by != 0))
+            if (is_correlated && (keyless_one_row || params.max_rows_to_group_by != 0))
+            {
+                ignored_changes_number_of_rows |= changes_number_of_rows != nullptr;
                 changes_number_of_rows = nullptr;
+            }
+            /// A grouping set without keys returns a row for an empty input, like an aggregation without keys,
+            /// but an ignored step above could have removed that row.
+            bool always_one_row = keyless_one_row
+                || (!params.empty_result_for_aggregation_by_empty_set && !ignored_changes_number_of_rows
+                    && std::ranges::any_of(
+                        aggregation->getGroupingSetsParamsList(),
+                        [](const GroupingSetsParams & grouping_set) { return grouping_set.used_keys.empty(); }));
             if (always_one_row)
             {
                 /// Subquery will always produce at least one row.
