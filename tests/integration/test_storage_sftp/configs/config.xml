@@ -1,0 +1,13 @@
+<clickhouse>
+    <sftp_known_hosts_file>/tmp/sftp_known_hosts</sftp_known_hosts_file>
+    <remote_servers>
+        <cluster_simple>
+            <shard>
+                <replica>
+                    <host>node</host>
+                    <port>9000</port>
+                </replica>
+            </shard>
+        </cluster_simple>
+    </remote_servers>
+</clickhouse>

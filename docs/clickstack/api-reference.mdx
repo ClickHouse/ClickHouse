@@ -7,7 +7,6 @@ doc_type: 'guide'
 keywords: ['ClickStack', 'observability', 'API', 'REST API', 'dashboards', 'alerts', 'ClickStack UI']
 ---
 
-import { Image } from "/snippets/components/Image.jsx";
 
 ClickStack exposes a REST API for programmatically managing dashboards, alerts, and data sources.
 
@@ -30,20 +29,84 @@ The following endpoints are available:
 
 ## Authentication {#authentication}
 
-ClickStack Open Source uses a **Bearer token** for authentication via a **Personal API Access Key**.
+In ClickStack Open Source, send your API key as a bearer token in the `Authorization` header. Choose a key based on who owns the integration:
 
-To obtain an API key:
+- **Personal access key**: Use your own account for interactive requests and local scripts.
+- **Organization API key**: Use a team-owned key for CI jobs, services, and shared MCP clients. Each key has its own identity and stays valid if its creator leaves the team. Create a separate key for each integration so you can revoke one without disrupting the others.
 
-1. Open ClickStack UI at your ClickStack URL (e.g., http://localhost:8080)
-2. Create an account or log in if needed
-3. Navigate to **Team Settings → API Keys**
-4. Copy your **Personal API Access Key**
+The **Ingestion API key** authenticates telemetry sent to the OpenTelemetry collector. It can't authenticate REST API or MCP requests.
 
-<Image img="/images/clickstack/api-key-personal.webp" alt="ClickStack API Key"/>
+### Get an API key {#create-organization-api-key}
 
-<Note>
-This is different from the **Ingestion API Key** found in Team Settings, which is used to authenticate telemetry data sent to the OpenTelemetry collector.
-</Note>
+<Tabs>
+<Tab title="Organization API key">
+
+1. In ClickStack, open **Team settings** and select **API keys** under **Developer**.
+2. Under **Organization API keys**, click **Create API key**.
+
+<div className="ch-image-lg">
+
+<Frame>
+
+![API keys in Team settings, showing where to create an organization API key](/images/clickstack/api-keys.webp)
+
+</Frame>
+
+</div>
+
+3. Enter a **Description** that identifies the integration, such as `Dashboard deployment`.
+4. Set **Expires** to **30 days** (the default), **1 year** (365 days), or **Never**.
+5. By default, the key works with both the REST API and the MCP server. To limit it to one, select **Restrict where this key can be used** and clear the checkbox for the interface you don't need.
+
+<div className="ch-image-md">
+
+<Frame>
+
+![Create API key dialog with a 30-day expiry and access restricted to the External API](/images/clickstack/create-organization-api-key.webp)
+
+</Frame>
+
+</div>
+
+6. Click **Create**, copy the key into your secret manager, then click **Done**. **You can't view the key again.**
+
+**Choose an access scope**
+
+| Scope | When to select it |
+|---|---|
+| **External API** | Your integration calls the REST endpoints in the OpenAPI specification, such as `GET /api/v2/dashboards`. Select this for the examples on this page. |
+| **MCP server** | Your client connects to the [ClickStack MCP server](/clickstack/mcp) at `/api/mcp` on the frontend. |
+
+Scopes control where the key works. They don't limit individual operations or make the key read-only. For example, an MCP-only key can still create dashboards through MCP tools. Organization keys can't invite team members.
+
+If you use a key on an interface outside its scope, ClickStack returns `403 Forbidden`. An expired or revoked key returns `401 Unauthorized`.
+
+**Rotate or revoke an organization API key**
+
+In **Team settings → API keys**, review each key's **Access**, **Last used**, and **Expires** columns. **Last used** updates at most once every five minutes.
+
+To rotate a key or change its scope or expiration, create a replacement, update the integration, and verify that it works. Then click **Revoke** next to the old key and confirm. Revocation takes effect immediately.
+
+</Tab>
+<Tab title="Personal access key">
+
+ClickStack creates a personal access key for your account. You can copy it at any time and use it with both the REST API and the [MCP server](/clickstack/mcp).
+
+1. In ClickStack, open **Team settings** and select **API keys** under **Developer**.
+2. In the **Personal access key** row, click the copy icon next to the masked key.
+
+<Frame>
+
+![Team settings with the Personal access key and its copy icon below the Ingestion API key](/images/clickstack/api-keys.webp)
+
+</Frame>
+
+To replace your personal key, click **Rotate key** in the **Personal access key** row and confirm. This immediately invalidates the old key. Copy the new key and update any scripts or clients that use it.
+
+</Tab>
+</Tabs>
+
+### Authenticate a REST request {#authenticate-rest-request}
 
 The API server runs on port `8000` by default (separate from the UI on port `8080`). When using the all-in-one Docker image, ensure you map this port explicitly:
 

@@ -20,7 +20,6 @@
 #include <Parsers/Lexer.h>
 #include <Parsers/ParserPreparedStatement.h>
 #include <Poco/RandomStream.h>
-#include <Poco/SHA1Engine.h>
 #include <Access/Credentials.h>
 #include <algorithm>
 #include <array>
@@ -300,13 +299,19 @@ public:
     {
         out->next();
     }
+
+    /// A failed write cancels the output buffer. After that no message can be sent to the client.
+    [[nodiscard]] bool isOutputCanceled() const
+    {
+        return out->isCanceled();
+    }
 };
 
 /** Basic class for messages sent by client or server. */
 class IMessage
 {
 public:
-    virtual MessageType getMessageType() const = 0;
+    [[nodiscard]] virtual MessageType getMessageType() const = 0;
 
     virtual ~IMessage() = default;
 };
@@ -318,7 +323,7 @@ public:
     virtual void serialize(WriteBuffer & out) const = 0;
 
     /** Size of the message in bytes including message length part (4 bytes) */
-    virtual Int32 size() const = 0;
+    [[nodiscard]] virtual Int32 size() const = 0;
 
     ISerializable() = default;
 
@@ -409,7 +414,7 @@ public:
         readBinaryBigEndian(secret_key, in);
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::CANCEL_REQUEST;
     }
@@ -427,7 +432,7 @@ private:
 
     String enum_to_string[8] = {"ERROR", "FATAL", "PANIC", "WARNING", "NOTICE", "DEBUG", "INFO", "LOG"};
 
-    char isErrorOrNotice() const
+    [[nodiscard]] char isErrorOrNotice() const
     {
         switch (severity)
         {
@@ -468,7 +473,7 @@ public:
         out.write(0);
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         // message length part + (1 + sizes of other fields + 1) + null byte in the end of the message
         return static_cast<Int32>(
@@ -479,7 +484,7 @@ public:
             1);
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         if (isErrorOrNotice() == 'E')
             return MessageType::ERROR_RESPONSE;
@@ -498,12 +503,12 @@ public:
         out.write('I');
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         return 4 + 1;
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::READY_FOR_QUERY;
     }
@@ -517,7 +522,7 @@ public:
         deserializePayload(in, "Terminate message", [](ReadBuffer &) {});
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::TERMINATE;
     }
@@ -586,7 +591,7 @@ public:
         }
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::STARTUP_MESSAGE;
     }
@@ -602,13 +607,13 @@ public:
         writeBinaryBigEndian(static_cast<Int32>(3), out); // specifies that a clear-text password is required (by protocol)
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         // length of message + special int32
         return 4 + 4;
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::AUTHENTICATION_CLEARTEXT_PASSWORD;
     }
@@ -628,12 +633,12 @@ public:
         out.write(0);
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         return 4 + 4 + supported_method.size() + 1 + 1;
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::AUTHENTICATION_SASL;
     }
@@ -661,7 +666,7 @@ public:
         }, max_unauthenticated_message_size);
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::SASL_INITIAL_RESPONSE;
     }
@@ -685,12 +690,12 @@ public:
         out.write(data.data(), data.size());
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         return 4 + 4 + static_cast<Int32>(data.size());
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::AUTHENTICATION_SASL_CONTINUE;
     }
@@ -709,7 +714,7 @@ public:
         }, max_unauthenticated_message_size);
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::SASL_RESPONSE;
     }
@@ -725,13 +730,13 @@ public:
         writeBinaryBigEndian(0, out); // specifies that the authentication was successful (by protocol)
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         // length of message + special int32
         return 4 + 4;
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::AUTHENTICATION_OK;
     }
@@ -750,7 +755,7 @@ public:
         }, max_unauthenticated_message_size);
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::PASSWORD_MESSAGE;
     }
@@ -776,12 +781,12 @@ public:
         writeNullTerminatedString(value, out);
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         return static_cast<Int32>(4 + name.size() + 1 + value.size() + 1);
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::PARAMETER_STATUS;
     }
@@ -807,12 +812,12 @@ public:
         writeBinaryBigEndian(secret_key, out);
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         return 4 + 4 + 4;
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::BACKEND_KEY_DATA;
     }
@@ -831,7 +836,7 @@ public:
         });
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::QUERY;
     }
@@ -866,7 +871,7 @@ public:
         });
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::PARSE;
     }
@@ -883,12 +888,12 @@ public:
         writeBinaryBigEndian(size(), out);
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         return 4;
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::PARSE_COMPLETE;
     }
@@ -966,7 +971,7 @@ public:
         });
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::BIND;
     }
@@ -983,12 +988,12 @@ public:
         writeBinaryBigEndian(size(), out);
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         return 4;
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::BIND_COMPLETE;
     }
@@ -1009,7 +1014,7 @@ public:
         });
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::DESCRIBE;
     }
@@ -1031,7 +1036,7 @@ public:
         });
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::BIND;
     }
@@ -1047,12 +1052,12 @@ public:
         writeBinaryBigEndian(size(), out);
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         return 4;
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::EMPTY_QUERY_RESPONSE;
     }
@@ -1082,7 +1087,7 @@ public:
         });
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::CLOSE;
     }
@@ -1101,12 +1106,12 @@ public:
         writeBinaryBigEndian(size(), out);
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         return 4;
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::CLOSE_COMPLETE;
     }
@@ -1124,7 +1129,7 @@ public:
                             "Wrong message length {} in Sync message, it must be 4", size);
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::SYNC;
     }
@@ -1155,7 +1160,7 @@ public:
         writeBinaryBigEndian(static_cast<Int16>(format_code), out);
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         // size of name (C string)
         // + object ID of the table (Int32 and always zero) + attribute number of the column (Int16 and always zero)
@@ -1182,7 +1187,7 @@ public:
             field.serialize(out);
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         Int32 sz = 4 + 2; // size of message + number of fields
         for (const FieldDescription & field : fields_descr)
@@ -1190,7 +1195,7 @@ public:
         return sz;
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::ROW_DESCRIPTION;
     }
@@ -1208,7 +1213,7 @@ public:
         writeString(str, out);
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         return static_cast<Int32>(str.size());
     }
@@ -1219,7 +1224,7 @@ class NullField : public ISerializable
 public:
     void serialize(WriteBuffer & /* out */) const override {}
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         return -1;
     }
@@ -1247,7 +1252,7 @@ public:
         }
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         Int32 sz = 4 + 2; // size of message + number of fields
         /// If values is NULL, field size is -1 and data not added.
@@ -1256,7 +1261,7 @@ public:
         return sz;
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::DATA_ROW;
     }
@@ -1275,7 +1280,7 @@ public:
         });
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::COPY_DATA;
     }
@@ -1301,12 +1306,12 @@ public:
             writeBinaryBigEndian(static_cast<Int16>(FormatCode::TEXT), out);
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         return 4 + 1 + 2 + 2 * num_columns;
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::COPY_IN_RESPONSE;
     }
@@ -1331,12 +1336,12 @@ public:
             writeBinaryBigEndian(static_cast<Int16>(FormatCode::TEXT), out);
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         return 4 + 1 + 2 + 2 * num_columns;
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::COPY_OUT_RESPONSE;
     }
@@ -1355,7 +1360,7 @@ public:
         });
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::COPY_DATA;
     }
@@ -1373,7 +1378,7 @@ public:
                             "Wrong message length {} in CopyDone message, it must be 4", size);
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::COPY_DONE;
     }
@@ -1400,7 +1405,7 @@ public:
             message.pop_back();
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::COPY_FAIL;
     }
@@ -1422,12 +1427,12 @@ public:
         out.write(data.data(), data.size());
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         return 4 + static_cast<Int32>(data.size());
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::COPY_DATA;
     }
@@ -1442,12 +1447,12 @@ public:
         writeBinaryBigEndian(size(), out);
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         return 4;
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::COPY_DATA;
     }
@@ -1462,12 +1467,12 @@ public:
         writeBinaryBigEndian(size(), out);
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         return 4;
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::COPY_DONE;
     }
@@ -1549,12 +1554,12 @@ public:
         writeNullTerminatedString(value, out);
     }
 
-    Int32 size() const override
+    [[nodiscard]] Int32 size() const override
     {
         return static_cast<Int32>(4 + value.size() + 1);
     }
 
-    MessageType getMessageType() const override
+    [[nodiscard]] MessageType getMessageType() const override
     {
         return MessageType::COMMAND_COMPLETE;
     }
@@ -1671,7 +1676,7 @@ public:
         Messaging::MessageTransport & mt,
         const Poco::Net::SocketAddress & address) = 0;
 
-    virtual AuthenticationType getType() const = 0;
+    [[nodiscard]] virtual AuthenticationType getType() const = 0;
 
     virtual ~AuthenticationMethod() = default;
 };
@@ -1688,7 +1693,7 @@ public:
         setPassword(user_name, "", session, address);
     }
 
-    AuthenticationType getType() const override
+    [[nodiscard]] AuthenticationType getType() const override
     {
         return AuthenticationType::NO_PASSWORD;
     }
@@ -1717,11 +1722,44 @@ public:
                     static_cast<Int32>(type));
     }
 
-    AuthenticationType getType() const override
+    [[nodiscard]] AuthenticationType getType() const override
     {
         return AuthenticationType::PLAINTEXT_PASSWORD;
     }
 };
+
+/// The position after the first occurrence of `pattern` (an attribute name with `=`, such as `r=`) in a SCRAM message
+/// of the client. Throws if there is none.
+inline size_t findScramAttributePosition(const String & key, const String & pattern)
+{
+    size_t pos = key.size();
+    for (size_t i = 0; i + 1 < key.size(); ++i)
+    {
+        if (key.substr(i, 2) == pattern)
+        {
+            pos = i + 2;
+            break;
+        }
+    }
+    if (pos == key.size())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Client response should contain nonce");
+
+    return pos;
+}
+
+/// The value of the attribute `pattern` in a SCRAM message of the client: the bytes up to the next comma.
+inline String parseScramAttribute(const String & key, const String & pattern)
+{
+    String result;
+    auto pos = findScramAttributePosition(key, pattern);
+
+    while (pos < key.size() && key[pos] != ',')
+    {
+        result.push_back(key[pos]);
+        ++pos;
+    }
+    return result;
+}
 
 class ScrambleSHA256Auth : public AuthenticationMethod
 {
@@ -1866,54 +1904,24 @@ class ScrambleSHA256Auth : public AuthenticationMethod
         return result;
     }
 
-    static size_t findPatternPosition(const String & key, const String & pattern)
-    {
-        size_t pos = key.size();
-        for (size_t i = 0; i + 1 < key.size(); ++i)
-        {
-            if (key.substr(i, 2) == pattern)
-            {
-                pos = i + 2;
-                break;
-            }
-        }
-        if (pos == key.size())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Client response should contain nonce");
-
-        return pos;
-    }
-
-    static String parseResponse(const String & key, const String & pattern)
-    {
-        String result;
-        auto pos = findPatternPosition(key, pattern);
-
-        while (pos < key.size() && key[pos] != ',')
-        {
-            result.push_back(key[pos]);
-            ++pos;
-        }
-        return result;
-    }
-
     static String parseClientNonce(const String & key)
     {
-        return parseResponse(key, "r=");
+        return parseScramAttribute(key, "r=");
     }
 
     static String parseProof(const String & key)
     {
-        return parseResponse(key, "p=");
+        return parseScramAttribute(key, "p=");
     }
 
     static String parseUsername(const String & key)
     {
-        return parseResponse(key, "n=");
+        return parseScramAttribute(key, "n=");
     }
 
     static size_t findProofPosition(const String & key)
     {
-        return findPatternPosition(key, "p=");
+        return findScramAttributePosition(key, "p=");
     }
 
 public:
@@ -2019,7 +2027,7 @@ public:
         session.authenticate(credentials, address);
     }
 
-    AuthenticationType getType() const override
+    [[nodiscard]] AuthenticationType getType() const override
     {
         return AuthenticationType::SCRAM_SHA256_PASSWORD;
     }
@@ -2063,6 +2071,13 @@ public:
         }
         catch (const Exception & e)
         {
+            /// A failed write to the client (it went away in the middle of the authentication) cancels the
+            /// output buffer, and nothing can be written into a canceled buffer any more. There is nobody
+            /// to deliver `ErrorResponse` to, so rethrow the exception being handled and let the
+            /// connection be torn down. See `PostgreSQLHandler::sendErrorResponseOrRethrow`.
+            if (mt.isOutputCanceled())
+                throw;
+
             const bool unsupported_authentication_configuration = e.code() == ErrorCodes::NOT_IMPLEMENTED;
             mt.send(Messaging::ErrorOrNoticeResponse(
                 Messaging::ErrorOrNoticeResponse::ERROR,
