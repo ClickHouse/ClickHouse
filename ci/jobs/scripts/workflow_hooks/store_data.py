@@ -299,18 +299,27 @@ def store_server_settings_added_names(info):
             pr_number = info.linked_pr_number
         if pr_number <= 0:
             raise RuntimeError("could not resolve the PR number for the server-settings diff")
-        # Pin the head to THIS workflow's triggering revision (`info.sha`), not the live PR head,
-        # which may have advanced by a later push - otherwise the added set could reflect a commit
-        # other than the one the Style job is checking. Only the base BRANCH is taken from the PR;
-        # the merge base of a pinned head with it is the stable fork point regardless of base drift.
+        # Pin both sides of the diff to THIS workflow's triggering event, so a later update to the
+        # PR cannot change what is compared:
+        #   - head = `info.sha`, the triggering revision (not the live PR head, which a later push
+        #     could advance past the commit the Style job checks), and
+        #   - base = `info.base_branch` (from GITHUB_BASE_REF, fixed by the triggering event), not
+        #     the live PR target, which a retarget could point at a branch that already contains the
+        #     new setting. Its merge base with the pinned head is the fork point; that is stable when
+        #     the base branch merely advances (the head is pinned), and a retarget no longer moves it
+        #     because this run keeps its original base.
+        # The merge-queue event carries no GITHUB_BASE_REF, so fall back to the linked PR's base
+        # there (a retarget is not a concern for a queued entry).
         head = info.sha
         if not _is_commit_sha(head):
             raise RuntimeError(f"the triggering revision is not a commit id: {head!r}")
-        base_ref = GH.get_output_with_retries(
-            f"gh api repos/{info.repo_name}/pulls/{pr_number} --jq .base.ref",
-            verbose=True,
-            strict=True,
-        ).strip()
+        base_ref = info.base_branch
+        if not base_ref:
+            base_ref = GH.get_output_with_retries(
+                f"gh api repos/{info.repo_name}/pulls/{pr_number} --jq .base.ref",
+                verbose=True,
+                strict=True,
+            ).strip()
         if not base_ref:
             raise RuntimeError(f"could not resolve the base ref of PR {pr_number}")
         merge_base = GH.get_output_with_retries(

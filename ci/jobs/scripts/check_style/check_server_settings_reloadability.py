@@ -252,9 +252,9 @@ def _normalize_code(text):
             # contents are blanked - a char literal like '"' would otherwise have its inner
             # double-quote mistaken for the start of a string literal and swallow following code.
             k = i - 1
-            while k >= 0 and (text[k].isalnum() or text[k] in "_."):
+            while k >= 0 and (text[k].isalnum() or text[k] in "_.'"):
                 k -= 1
-            run = text[k + 1 : i]
+            run = text[k + 1 : i]  # includes any earlier separators, e.g. 0xFF'FF before the 2nd '
             nxt = text[i + 1] if i + 1 < n else ""
             if run and run[0] in "0123456789" and nxt in _HEX_DIGITS:
                 out.append("'")
