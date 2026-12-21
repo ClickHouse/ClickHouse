@@ -31,7 +31,6 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StreamingSQLSecurity.h>
-#include <Storages/StreamingStorageRegistry.h>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <Common/Exception.h>
@@ -54,7 +53,6 @@ namespace DB
 namespace Setting
 {
     extern const SettingsNonZeroUInt64 max_insert_block_size;
-    extern const SettingsUInt64 output_format_avro_rows_in_file;
     extern const SettingsMilliseconds stream_flush_interval_ms;
     extern const SettingsBool stream_like_engine_allow_direct_select;
 }
@@ -826,15 +824,11 @@ SinkToStoragePtr StorageRabbitMQ::write(const ASTPtr &, const StorageMetadataPtr
 {
     auto modified_context = addSettings(local_context);
     auto producer = std::make_unique<RabbitMQProducer>(publisher_pool, shutdown_called, log);
-    size_t max_rows = max_rows_per_message;
-    /// Need for backward compatibility.
-    if (format_name == "Avro" && modified_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].changed)
-        max_rows = modified_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].value;
     return std::make_shared<MessageQueueSink>(
         std::make_shared<const Block>(metadata_snapshot->getSampleBlock()),
         std::make_shared<const Block>(metadata_snapshot->getSampleBlockNonMaterialized()),
         getFormatName(),
-        max_rows,
+        max_rows_per_message,
         std::move(producer),
         getName(),
         modified_context);
@@ -849,7 +843,6 @@ void StorageRabbitMQ::startup()
 
     if (getContext()->getMessageQueueDisableInsertion())
     {
-        StreamingStorageRegistry::instance().registerTable(getStorageID());
         LOG_INFO(log, "Streaming to views is disabled");
         return;
     }
@@ -863,7 +856,6 @@ void StorageRabbitMQ::startup()
         streaming_task->activate();
         init_task->activateAndSchedule();
     }
-    StreamingStorageRegistry::instance().registerTable(getStorageID());
 }
 
 void StorageRabbitMQ::publisherCleanupFunc()
@@ -888,12 +880,8 @@ void StorageRabbitMQ::scheduleStreamingTasksImpl()
 }
 
 
-void StorageRabbitMQ::shutdown(bool is_drop)
+void StorageRabbitMQ::stopConsumption()
 {
-    /// Needed to make this method idempotent
-    if (shutdown_called.exchange(true))
-        return;
-
     LOG_TRACE(log, "Deactivating init task");
     deactivateTask(init_task, true);
 
@@ -914,6 +902,22 @@ void StorageRabbitMQ::shutdown(bool is_drop)
 
     LOG_TRACE(log, "Deactivating streaming task");
     deactivateTask(streaming_task, true);
+}
+
+void StorageRabbitMQ::stopBackgroundWrites()
+{
+    /// Without it the in-flight cycle would keep streaming from the stopped consumers until the time limit.
+    auto lock = stream_control.block();
+    stopConsumption();
+}
+
+void StorageRabbitMQ::shutdown(bool is_drop)
+{
+    /// Needed to make this method idempotent
+    if (shutdown_called.exchange(true))
+        return;
+
+    stopConsumption();
 
     /// Inserts are possible even if streaming to views is disabled, so close their idle connections in any case.
     publisher_cleanup_task->deactivate();
@@ -921,7 +925,6 @@ void StorageRabbitMQ::shutdown(bool is_drop)
 
     if (getContext()->getMessageQueueDisableInsertion())
     {
-        StreamingStorageRegistry::instance().unregisterTable(getStorageID(), /* if_exists */ true);
         LOG_TRACE(log, "Shutdown finished");
         return;
     }
@@ -957,15 +960,7 @@ void StorageRabbitMQ::shutdown(bool is_drop)
         tryLogCurrentException(log);
     }
 
-    StreamingStorageRegistry::instance().unregisterTable(getStorageID(), /* if_exists */ true);
     LOG_TRACE(log, "Shutdown finished");
-}
-
-void StorageRabbitMQ::renameInMemory(const StorageID & new_table_id)
-{
-    const auto prev_storage_id = getStorageID();
-    IStorage::renameInMemory(new_table_id);
-    StreamingStorageRegistry::instance().renameTable(prev_storage_id, getStorageID(), /* if_exists */ true);
 }
 
 void StorageRabbitMQ::checkTableCanBeRenamed(const StorageID & new_name) const

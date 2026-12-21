@@ -64,6 +64,7 @@
 #include <Storages/MaterializedView/RefreshSet.h>
 #include <Storages/MaterializedView/RefreshTask.h>
 #include <Storages/IndicesDescription.h>
+#include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDictionary.h>
@@ -273,6 +274,27 @@ size_t getNumberOfTablesToCreate(const ASTCreateQuery & create, LoadingStrictnes
     }
 
     return result;
+}
+
+/// Whether `path` is a directory without data: it holds only directories and a top-level `format_version.txt`,
+/// which is all a MergeTree, Log, Set or Join table writes on `CREATE` before its first insert.
+bool holdsNoTableData(const fs::path & path)
+{
+    std::error_code ec;
+    if (!fs::is_directory(fs::symlink_status(path, ec)))
+        return false;
+    for (fs::recursive_directory_iterator it(path, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+    {
+        const auto status = it->symlink_status(ec);
+        if (ec)
+            return false;
+        if (fs::is_directory(status))
+            continue;
+        if (it.depth() == 0 && fs::is_regular_file(status) && it->path().filename() == MergeTreeData::FORMAT_VERSION_FILE_NAME)
+            continue;
+        return false;
+    }
+    return !ec;
 }
 
 }
@@ -691,8 +713,9 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
         column_type = makeNullable(column_type);
     }
     else if (auto default_expr = col_decl.getDefaultExpression();
-        !hasNullable(column_type) && col_decl.default_specifier == ColumnDefaultSpecifier::Default && default_expr
-        && default_expr->as<ASTLiteral>() && default_expr->as<ASTLiteral>()->value.isNull())
+        col_decl.default_specifier == ColumnDefaultSpecifier::Default && default_expr
+        && default_expr->as<ASTLiteral>() && default_expr->as<ASTLiteral>()->value.isNull()
+        && !canContainNull(*column_type) && !hasNullable(column_type))
     {
         if (column_type->lowCardinality())
         {
@@ -906,7 +929,7 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
             {
                 column.type = defaults_sample_block.getByName(column.name).type;
                 /// set nullability for case of column declaration w/o type but with default expression
-                if ((col_decl.null_modifier && *col_decl.null_modifier) || make_columns_nullable)
+                if (col_decl.null_modifier.value_or(make_columns_nullable))
                     column.type = makeNullable(column.type);
             }
 
@@ -2770,6 +2793,19 @@ AccessType getDropAccessType(const IStorage & table)
     return AccessType::DROP_TABLE;
 }
 
+/// `CREATE OR REPLACE VIEW` refuses to replace a table and its data, as `DROP VIEW` does.
+/// A dictionary keeps no data of its own and may still be replaced by a view.
+bool canBeReplacedByView(const IStorage & table)
+{
+    return table.isView() || table.isDictionary();
+}
+
+void checkCanBeReplacedByView(const IStorage & table)
+{
+    if (!canBeReplacedByView(table))
+        throw Exception(ErrorCodes::INCORRECT_QUERY, "Table {} is not a View", table.getStorageID().getNameForLogs());
+}
+
 /// A stub ATTACH has no definition of its own, the table is attached from its stored metadata.
 bool isStubAttach(const ASTCreateQuery & create)
 {
@@ -3069,6 +3105,8 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     if (create.refresh_strategy)
     {
         AddDefaultDatabaseVisitor visitor(getContext(), current_database);
+        if (!isFreshDefinition(mode))
+            visitor.allowTemporaryTableRefreshDependencies();
         visitor.visit(*create.refresh_strategy);
     }
 
@@ -3552,6 +3590,8 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
             return false;
         if (create.replace_view)
         {
+            checkCanBeReplacedByView(*database->getTable(create.getTable(), getContext()));
+
             /// when executing CREATE OR REPLACE VIEW, drop current existing view
             auto drop_ast = make_intrusive<ASTDropQuery>();
             drop_ast->setDatabase(create.getDatabase());
@@ -3617,7 +3657,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
             !getContext()->getZooKeeperMetadataTransaction()->isInitialQuery() &&
             !DatabaseCatalog::instance().hasUUIDMapping(create.uuid) &&
             Context::getGlobalContextInstance()->isServerCompletelyStarted() &&
-            Context::getGlobalContextInstance()->getConfigRefSlow().getBool("allow_moving_table_directory_to_trash", false))
+            (Context::getGlobalContextInstance()->getConfigRefSlow().getBool("allow_moving_table_directory_to_trash", false) || holdsNoTableData(full_data_path)))
         {
             /// This is a secondary query from a Replicated database. It cannot be retried with another UUID, we must execute it as is.
             /// We don't have a table with this UUID (and all metadata is loaded),
@@ -4041,6 +4081,12 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
             }
         }
 
+        /// Fail before the replacement is created and populated. The name has no `DDLGuard` here,
+        /// so `pre_swap_check` below checks again before the swap.
+        if (create.replace_view)
+            if (auto table = database->tryGetTable(table_to_replace_name, current_context))
+                checkCanBeReplacedByView(*table);
+
         if (isFreshDefinition(mode))
             database->checkTableNameLength(table_to_replace_name);
     }
@@ -4231,10 +4277,15 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         InterpreterRenameQuery interpreter_rename{ast_rename, rename_context};
         interpreter_rename.setSkipAccessCheck(true);
         interpreter_rename.setPreSwapCheck(
-            [&current_context](const StorageID & to_drop_id)
+            [&current_context, &create](const StorageID & to_drop_id)
             {
-                if (auto to_drop = DatabaseCatalog::instance().tryGetTable(to_drop_id, current_context))
+                /// Look the name up in the database, not through the query's storage cache, so this checks
+                /// the object the `EXCHANGE` swaps out even if the cache holds an older one for the name.
+                auto database = DatabaseCatalog::instance().tryGetDatabase(to_drop_id.getDatabaseName());
+                if (auto to_drop = database ? database->tryGetTable(to_drop_id.getTableName(), current_context) : nullptr)
                 {
+                    if (create.replace_view)
+                        checkCanBeReplacedByView(*to_drop);
                     /// The replaced table is dropped after the swap, under an internal temporary name that
                     /// grants cannot cover, so check the drop privilege for its kind here, on its real name.
                     current_context->checkAccess(getDropAccessType(*to_drop), to_drop_id);
@@ -4975,11 +5026,13 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
 
     /// Replicated and ON CLUSTER replays run with full access, so the drop privilege for the replaced
     /// table's kind must be required here, on its real name, while the query still runs as the user.
+    /// A view never replaces a table, so that query drops nothing and needs no drop privilege for it.
     if ((create.replace_table || create.create_or_replace || create.replace_view) && !create.isTemporary())
     {
         String database_name = getContext()->resolveDatabase(create.getDatabase());
         if (auto database = DatabaseCatalog::instance().tryGetDatabase(database_name))
-            if (auto table = database->tryGetTable(create.getTable(), getContext()))
+            if (auto table = database->tryGetTable(create.getTable(), getContext());
+                table && (!create.replace_view || canBeReplacedByView(*table)))
                 required_access.emplace_back(getDropAccessType(*table), database_name, create.getTable());
     }
 
@@ -5123,6 +5176,19 @@ void InterpreterCreateQuery::addColumnsDescriptionToCreateQueryIfNecessary(ASTCr
         || storage->getName() == "Alias"
         || (create.columns_list && create.columns_list->columns && !create.columns_list->columns->children.empty()))
         return;
+
+    if (storage->isMergeTree() && storage->supportsReplication())
+    {
+        /// A replica took these columns from ZooKeeper, which compares them (codecs included) with the local ones on every load.
+        auto metadata = storage->getInMemoryMetadataPtr(getContext(), false);
+        if (!create.columns_list)
+            create.set(create.columns_list, make_intrusive<ASTColumns>());
+        create.columns_list->setOrReplace(create.columns_list->columns, formatColumns(metadata->columns));
+        auto codec_declarations = formatCodecDeclarations(metadata->columns);
+        if (!codec_declarations->children.empty())
+            create.columns_list->setOrReplace(create.columns_list->codec_declarations, codec_declarations);
+        return;
+    }
 
     auto ast_storage = make_intrusive<ASTStorage>();
     unsigned max_parser_depth_v = static_cast<unsigned>(getContext()->getSettingsRef()[Setting::max_parser_depth]);
