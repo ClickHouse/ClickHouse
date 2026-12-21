@@ -1068,6 +1068,19 @@ private:
         for (size_t i = 0; i < dim; ++i)
             vec_sq_norm += static_cast<Float64>(vec[i]) * static_cast<Float64>(vec[i]);
 
+        /// The cosine distance does not depend on the norm of the reference vector, but its reconstruction from the squared L2
+        /// distance in `Float32` loses the differences between the centroids when that norm is far from theirs: scale it to 1.
+        VectorWithMemoryTracking<Float32> normalized;
+        if (table.cosine && vec_sq_norm > 0)
+        {
+            const Float64 scale = 1 / std::sqrt(vec_sq_norm);
+            normalized.resize(dim);
+            for (size_t i = 0; i < dim; ++i)
+                normalized[i] = static_cast<Float32>(static_cast<Float64>(vec[i]) * scale);
+            vec = normalized.data();
+            vec_sq_norm = 1;
+        }
+
         VectorWithMemoryTracking<Float32> scores;
         VectorWithMemoryTracking<Candidate> candidates;
         const auto & cluster_ids = *table.cluster_ids;

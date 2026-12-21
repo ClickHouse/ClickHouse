@@ -45,6 +45,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int LOGICAL_ERROR;
     extern const int UNKNOWN_TABLE;
 }
 
@@ -231,7 +232,11 @@ public:
         if (!centroids_storage)
             throw Exception(ErrorCodes::UNKNOWN_TABLE,
                 "Centroids table {} of IVF table {} does not exist", centroids_id.getNameForLogs(), data_table_id.getNameForLogs());
-        const auto centroids_rows = centroids_storage->totalRows(context);
+        /// A table of a database with lazy loading is a proxy, which does not know its rows until it is loaded.
+        const auto centroids_table = castStorage<MergeTreeData>(centroids_storage, DeferredTable::Load);
+        if (!centroids_table)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Centroids table {} is not a MergeTree table", centroids_id.getNameForLogs());
+        const auto centroids_rows = centroids_table->totalRows(context);
         if (!centroids_rows || *centroids_rows == 0)
             return;
 

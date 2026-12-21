@@ -658,6 +658,9 @@ void dropInnerObject(const StorageID & inner_id, ContextPtr context)
     auto drop_context = Context::createCopy(context->getGlobalContext());
     drop_context->setSettings(context->getSettingsRef());
     drop_context->setSetting("database_atomic_wait_for_drop_and_detach_synchronously", false);
+    /// The size guard was enforced on the table, which is already dropped: the centroids table is part of it.
+    drop_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
+    drop_context->setSetting("max_partition_size_to_drop", Field(UInt64{0}));
 
     /// The table depends on the centroids table (see getLoadingDependenciesFromCreateQuery); the dependency only protects it from
     /// being dropped on its own and must not stop dropping it with the table.
@@ -1087,6 +1090,12 @@ IvfTraining prepareIvfTraining(const StorageID & table_id, const StorageInMemory
 
 static Block buildIvfCentroids(const IvfTraining & training, const ColumnWithTypeAndName & clustering_result, ContextPtr context)
 {
+    /// The query is analyzed again when it runs, after the samples table may have been replaced: its result is checked again, as
+    /// in prepareIvfTraining, before its columns are read.
+    if (checkClusteringResultType(clustering_result.type, clustering_result.name).is_tree != training.is_tree)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The clustering function {} returned {} while the centroids were trained, unlike when the CREATE query was analyzed",
+            clustering_result.name, clustering_result.type->getName());
     IvfTrainedCentroids centroids = readClusteringResult(clustering_result);
     checkTrainedCentroids(centroids, training.dimensions, training.num_clusters, training.is_tree && training.with_coarse_level);
     if (training.cosine)
@@ -1389,7 +1398,10 @@ std::shared_ptr<const IIvfCentroids> getIvfCentroids(
 
     const StorageID table_id = table->getStorageID();
     const IvfOrganization organization = parseIvfOrganization(metadata->ivf_organization);
-    if (!for_insert || !context->getAccess()->isGranted(AccessType::INSERT, table_id.getDatabaseName(), table_id.getTableName()))
+    /// A writer inserts the vector column (the cluster id is computed from it), so `INSERT` on that column is enough.
+    if (!for_insert
+        || !context->getAccess()->isGranted(
+            AccessType::INSERT, table_id.getDatabaseName(), table_id.getTableName(), organization.vector_column))
         context->checkAccess(AccessType::SELECT, table_id.getDatabaseName(), table_id.getTableName(), organization.vector_column);
 
     const StorageID centroids_table_id = getIvfCentroidsTableID(table_id);

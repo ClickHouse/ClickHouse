@@ -3600,7 +3600,9 @@ BlockIO InterpreterCreateQuery::createIvfTableWithTraining(
     auto add_table = [table, query = query_ptr, context = getContext()]
     {
         auto & create_query = query->as<ASTCreateQuery &>();
-        table->ddl_guard = DatabaseCatalog::instance().getDDLGuard(create_query.getDatabase(), create_query.getTable(), nullptr);
+        /// The guard was released during the training: the database may have been detached and attached again, and the table
+        /// must not be added to the object which is no longer attached.
+        table->ddl_guard = DatabaseCatalog::instance().getDDLGuard(create_query.getDatabase(), create_query.getTable(), table->database.get());
         if (table->database->isTableExist(create_query.getTable(), context))
         {
             if (create_query.if_not_exists)

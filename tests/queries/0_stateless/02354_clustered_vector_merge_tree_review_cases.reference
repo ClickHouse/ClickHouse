@@ -1,0 +1,9 @@
+-- The cosine distance does not depend on the norm of the reference vector
+2
+2
+-- INSERT on the columns is enough to insert
+3
+-- The clusters are pruned in a database with lazy loading after it is attached again
+1
+-- DROP TABLE drops the centroids table regardless of max_table_size_to_drop, which applies to the table
+1
