@@ -35,7 +35,7 @@ public:
           * argument being blamed is a perfectly good argument of `sum`. Name what the argument is for and
           * what it has to be.
           */
-        if (!isUInt8(arguments.back()) && !arguments.back()->onlyNull())
+        if (!isUInt8(removeNullable(arguments.back())) && !arguments.back()->onlyNull())
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                             "Illegal type {} of the last argument of an aggregate function with the {} "
                             "suffix: the last argument is the condition and must be UInt8. If the condition "

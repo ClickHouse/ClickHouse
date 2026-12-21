@@ -178,12 +178,28 @@ public:
     /// but they are different types in C++ and this affects function overload resolution).
     using Time = Int64;
 
-    /// The time zone names ClickHouse supports: the names of the time zone database linked into the
-    /// binary, which is what `system.time_zones` lists, and the fixed UTC offsets a time zone can
-    /// really have. `cctz` on its own resolves unboundedly many more names, and constructing a
-    /// `DateLUTImpl` for one of them costs ~4.6 MiB that is never released. Validators that want to
-    /// reject a time zone name early call this in addition to `cctz::load_time_zone`, so that they
-    /// cannot start accepting names that the lookup itself rejects. See the definition for details.
+    /// The names under which a time zone is loaded: the names of the time zone database linked into
+    /// the binary, which is what `system.time_zones` lists, and the fixed UTC offsets a time zone can
+    /// really have, spelled `Fixed/UTC±HH:MM:SS`. `cctz` on its own resolves unboundedly many more
+    /// names, and constructing a `DateLUTImpl` for one of them costs ~4.6 MiB that is never released.
+    /// See the definition for details.
+    static bool isCanonicalTimeZoneName(std::string_view time_zone_name);
+
+    /// The canonical name of the time zone that `time_zone_name` denotes, or an empty string if the
+    /// name is not supported. On top of the canonical names, which are returned as they are, a name
+    /// can be an alias of a canonical one:
+    /// - an offset from UTC in the ISO 8601 sense (positive is east of Greenwich), optionally after
+    ///   `UTC` or `GMT`: `+03:00`, `-0530`, `+3`, `UTC+3`, `GMT-05:00` - the alias of `Fixed/UTC+03:00:00`
+    ///   and so on, and of `UTC` if the offset is zero;
+    /// - a common abbreviation: `PST`, `CEST`, `MSK` - the alias of the fixed offset that the
+    ///   abbreviation stands for; `Z` and `UT` are aliases of `UTC`.
+    /// An alias never gets a `DateLUTImpl` of its own, so the aliases do not add to what the cache of
+    /// `DateLUT` can hold. See the definition for details.
+    static std::string normalizeTimeZoneName(std::string_view time_zone_name);
+
+    /// Whether `DateLUT::instance` accepts the name: a canonical name or an alias of one. Validators
+    /// that want to reject a time zone name early call this, so that they cannot start accepting
+    /// names that the lookup itself rejects.
     static bool isSupportedTimeZoneName(std::string_view time_zone_name);
 
     /// The order of fields matters for alignment and sizeof.
@@ -2189,10 +2205,19 @@ public:
         return { .year = values.year, .month = values.month, .day = values.day_of_month };
     }
 
+    /// `check_range == false` is the caller's promise that `t` is inside
+    /// [`lut_in_range_min`, `lut_in_range_max`). It is the same property that
+    /// `may_be_out_of_lut_range` decides for the accessors taking a `DateOrTime`.
+    template <bool check_range = true>
     [[nodiscard]] DateTimeComponents toDateTimeComponents(Time t) const
     {
-        if (unlikely(isOutOfLUTRange(t)))
-            return toDateTimeComponentsOutOfRange(t);
+        if constexpr (check_range)
+        {
+            if (unlikely(isOutOfLUTRange(t)))
+                return toDateTimeComponentsOutOfRange(t);
+        }
+        else
+            chassert(!isOutOfLUTRange(t));
 
         const LUTIndex index = findIndexInRange(t);
         const Values & values = lut[index];
@@ -2227,32 +2252,16 @@ public:
         return res;
     }
 
-    [[nodiscard]] TimeComponents toTimeComponents(Time t) const
-    {
-        constexpr Time max_time = 1000 * 3600 - 1;
-
-        TimeComponents res;
-        res.is_negative = t < 0;
-
-        t = std::clamp(t, -max_time, max_time);
-        if (res.is_negative)
-            t = -t;
-
-        res.hour = t / 3600;
-        res.minute = t / 60 % 60;
-        res.second = t % 60;
-        return res;
-    }
-
     template <typename DateOrTime>
     [[nodiscard]] DateTimeComponents toDateTimeComponents(DateOrTime v) const
     {
         return toDateTimeComponents(getValues(v).date);
     }
 
+    template <bool check_range = true>
     [[nodiscard]] UInt64 toNumYYYYMMDDhhmmss(Time t) const
     {
-        DateTimeComponents components = toDateTimeComponents(t);
+        DateTimeComponents components = toDateTimeComponents<check_range>(t);
 
         return
               components.time.second

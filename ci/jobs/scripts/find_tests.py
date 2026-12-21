@@ -670,6 +670,7 @@ class Targeting:
             f"Stateless tests changed on master after the PR head {pr_head[:12]} "
             f"({pr_head_time}) and after {since}: {base[:12]}..{queue_base[:12]}"
         )
+        cls.prefetch_trees(base, queue_base)
         # One record per first-parent commit, newest first: `\0<commit>`, then the
         # files it changed relative to its first parent. Deleted files count too: a
         # deleted fixture changes the test that reads it, and `tests_from_changed_files`
@@ -699,6 +700,41 @@ class Targeting:
             "base": base[: cls.MERGE_QUEUE_COMMIT_PREFIX],
             "lookback_bound": lookback_bound,
         }
+
+    # Tree objects requested per `git fetch` by `prefetch_trees`.
+    PREFETCH_TREES_BATCH = 500
+
+    @classmethod
+    def prefetch_trees(cls, base, head):
+        """Fetch the trees of the first-parent commits `base`..`head` and of `base`
+        at once, when the repository is a partial clone without them.
+
+        The `Config Workflow` unshallows the repository with `--filter=tree:0`
+        (`ci/praktika/native_jobs.py`), so it has the commits but no trees, and the
+        per-commit diff of `get_merge_queue_master_tests` would fetch every missing
+        tree from GitHub lazily, one request per tree: about 8 minutes for 4 days of
+        `master`, on the path of every job of the merge queue. One request for the
+        root trees with `--filter=blob:none` brings their subtrees too: about 20 s.
+        """
+        if Shell.get_output("git config --get remote.origin.promisor").strip() != "true":
+            return
+        trees = sorted(
+            set(
+                Shell.get_output_or_raise(f"git log -1 --format=%T {base}").split()
+                + Shell.get_output_or_raise(
+                    f"git log --first-parent --format=%T {base}..{head}"
+                ).split()
+            )
+        )
+        started = time.monotonic()
+        for i in range(0, len(trees), cls.PREFETCH_TREES_BATCH):
+            Shell.check(
+                "git -c fetch.negotiationAlgorithm=noop fetch --quiet --no-tags"
+                " --no-write-fetch-head --recurse-submodules=no --filter=blob:none origin "
+                + " ".join(trees[i : i + cls.PREFETCH_TREES_BATCH]),
+                strict=True,
+            )
+        print(f"Fetched {len(trees)} trees in {time.monotonic() - started:.0f} s")
 
     def get_master_uncovered_tests_with_info(self):
         """The tests of `get_merge_queue_master_tests`, stored by the `Config
@@ -1240,7 +1276,8 @@ class Targeting:
 
     def get_change_diff(self):
         """The change diff that the Config Workflow stored for this run, see
-        `Info.get_change_diff`. In the merge queue it is the diff of the linked PR."""
+        `Info.get_change_diff`. In the merge queue it is the diff of the merge-group
+        commit against the queue base, so its line numbers are those of current `master`."""
         change_diff = self.info.get_change_diff()
         if change_diff is None:
             raise GitHubUnavailableError(
@@ -1338,6 +1375,22 @@ class Targeting:
         if include_changed_tests and self.job_type == self.STATELESS_JOB_TYPE:
             changed, result = self.get_changed_or_new_tests_with_info(strict=True)
             results.append(result)
+        durations = None
+        if self.job_type == self.INTEGRATION_JOB_TYPE:
+            from ci.jobs.scripts.integration_tests_configs import TEST_DURATIONS
+
+            durations = TEST_DURATIONS
+            # The modules `integration_test_job.py` runs whatever the selection, so
+            # that the time budget does not count them.
+            changed_files = self.info.get_changed_files() or []
+            changed = [
+                f.removeprefix("tests/integration/")
+                for f in changed_files
+                if self.is_integration_test_file(f)
+            ]
+            changed += [
+                m for m in self.owning_test_modules(changed_files) if m not in changed
+            ]
         failed = []
         # The merge queue reruns the selection against the merged state to catch
         # conflicts with `master` changes that landed after the PR's last CI run.
@@ -1365,6 +1418,7 @@ class Targeting:
             normalize,
             self.config,
             master_uncovered=master_uncovered,
+            durations=durations,
         )
         self.selection_diagnostics.update(
             {
@@ -1376,7 +1430,11 @@ class Targeting:
             }
         )
         ranked = [record["test"] for record in selection["selected"]]
-        details = f"Found {len(ranked)} relevant tests; {len(selection['rejected'])} excluded by temporary ceiling"
+        if self.config.coverage_time_budget_ms:
+            limit = f"the time budget of {self.config.coverage_time_budget_ms // 60000} min"
+        else:
+            limit = "temporary ceiling"
+        details = f"Found {len(ranked)} relevant tests; {len(selection['rejected'])} excluded by {limit}"
         if selection["mandatory_overflow"]:
             details += f"; mandatory tests exceed ceiling by {selection['mandatory_overflow']} (all retained)"
         print(details)
