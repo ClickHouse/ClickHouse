@@ -83,17 +83,21 @@ std::string_view metricTypeToString(prometheus::MetricMetadata::MetricType metri
 
 std::string_view metricTypeToString(io::prometheus::write::v2::Metadata::MetricType metric_type)
 {
-    using V1 = prometheus::MetricMetadata;
-    using V2 = io::prometheus::write::v2::Metadata;
-    static_assert(static_cast<int>(V2::METRIC_TYPE_UNSPECIFIED) == static_cast<int>(V1::UNKNOWN));
-    static_assert(static_cast<int>(V2::METRIC_TYPE_COUNTER) == static_cast<int>(V1::COUNTER));
-    static_assert(static_cast<int>(V2::METRIC_TYPE_GAUGE) == static_cast<int>(V1::GAUGE));
-    static_assert(static_cast<int>(V2::METRIC_TYPE_HISTOGRAM) == static_cast<int>(V1::HISTOGRAM));
-    static_assert(static_cast<int>(V2::METRIC_TYPE_GAUGEHISTOGRAM) == static_cast<int>(V1::GAUGEHISTOGRAM));
-    static_assert(static_cast<int>(V2::METRIC_TYPE_SUMMARY) == static_cast<int>(V1::SUMMARY));
-    static_assert(static_cast<int>(V2::METRIC_TYPE_INFO) == static_cast<int>(V1::INFO));
-    static_assert(static_cast<int>(V2::METRIC_TYPE_STATESET) == static_cast<int>(V1::STATESET));
-    return metricTypeToString(static_cast<V1::MetricType>(metric_type));
+    using namespace std::literals;
+    using Metadata = io::prometheus::write::v2::Metadata;
+    switch (metric_type)
+    {
+        case Metadata::METRIC_TYPE_UNSPECIFIED: return "unknown"sv;
+        case Metadata::METRIC_TYPE_COUNTER: return "counter"sv;
+        case Metadata::METRIC_TYPE_GAUGE: return "gauge"sv;
+        case Metadata::METRIC_TYPE_HISTOGRAM: return "histogram"sv;
+        case Metadata::METRIC_TYPE_GAUGEHISTOGRAM: return "gaugehistogram"sv;
+        case Metadata::METRIC_TYPE_SUMMARY: return "summary"sv;
+        case Metadata::METRIC_TYPE_INFO: return "info"sv;
+        case Metadata::METRIC_TYPE_STATESET: return "stateset"sv;
+        default: break;
+    }
+    return "";
 }
 
 template <typename TimeSeriesProto>
