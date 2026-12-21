@@ -6,7 +6,7 @@
 
 -- The engines whose settings are all inherited are listed too.
 SELECT name FROM system.table_engines
-WHERE name IN ('S3', 'AzureBlobStorage', 'HDFS', 'COSN', 'OSS', 'GCS', 'PostgreSQL')
+WHERE name IN ('S3', 'AzureBlobStorage', 'HDFS', 'COSN', 'OSS', 'GCS', 'SFTP', 'PostgreSQL')
     AND name NOT IN (SELECT DISTINCT engine_name FROM system.engine_settings);
 
 -- Settings taken from the query or server settings, the server configuration or the creating session.
