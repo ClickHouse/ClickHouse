@@ -4,10 +4,10 @@ Simulated leadership loss between the publishing renames and the commit
 1
 -- the merged part is loaded from the storage: no row is lost or duplicated
 7	28
-all_1_2_1	6
-all_3_3_0	1
+1	6
+0	1
 -- the same after the table is loaded from the storage again
 8	36
-all_1_2_1	6
-all_3_3_0	1
-all_4_4_0	1
+1	6
+0	1
+0	1
