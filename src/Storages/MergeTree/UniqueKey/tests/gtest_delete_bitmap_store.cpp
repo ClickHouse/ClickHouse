@@ -616,7 +616,7 @@ void retire(TableFixture & tbl, DeleteBitmapStore & store, DataPartPtr & part)
         tbl.table->removePartsFromWorkingSet(
             NO_TRANSACTION_RAW, {part}, /*clear_without_timeout=*/ true, lock);
     }
-    store.dropPart(*part, tbl.table->readLockParts());
+    store.dropParts({part}, tbl.table->readLockParts());
     part.reset();
     tbl.table->grabOldParts(/*force=*/ true);
 }
@@ -947,4 +947,32 @@ TEST(DeleteBitmapStoreTest, AnOutdatedTargetWithNoRemovalRecordedPinsItsHolderAn
 
     EXPECT_TRUE(isPinned(store, *tbl.table, *holder));
     EXPECT_EQ(store.selectCarriedBitmaps({holder->info}).size(), 1);
+}
+
+/// Red if the cached bitmaps of a dropped part stay, or those of a part that was not dropped go.
+TEST(DeleteBitmapStoreTest, DroppingPartsTakesEveryCachedVersionOfThosePartsOnly)
+{
+    TableFixture tbl;
+    auto cache = std::make_shared<DeleteBitmapCache>(
+        "SLRU", CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes=*/ 64 << 20,
+        /*size_ratio=*/ 0.5);
+    DeleteBitmapStore store{*tbl.table, cache};
+
+    const auto first = tbl.addPart("all_1_1_0", /*first_id=*/ 0, /*rows=*/ 1);
+    const auto second = tbl.addPart("all_2_2_0", /*first_id=*/ 100, /*rows=*/ 1);
+    const auto survivor = tbl.addPart("all_3_3_0", /*first_id=*/ 200, /*rows=*/ 1);
+
+    auto key = [](const DataPartPtr & part, BitmapVersion version)
+    {
+        return DeleteBitmapCache::makeKey(part->getDeleteBitmapCacheIdentity(), version);
+    };
+    for (const auto & cached : {key(first, 7), key(first, 12), key(second, 7), key(survivor, 7)})
+        cache->getOrSet(cached, [] { return std::make_shared<DeleteBitmap>(); });
+
+    store.dropParts({first, second}, tbl.table->readLockParts());
+
+    EXPECT_EQ(cache->get(key(first, 7)), nullptr);
+    EXPECT_EQ(cache->get(key(first, 12)), nullptr);
+    EXPECT_EQ(cache->get(key(second, 7)), nullptr);
+    EXPECT_NE(cache->get(key(survivor, 7)), nullptr);
 }
