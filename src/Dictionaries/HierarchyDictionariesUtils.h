@@ -2,6 +2,7 @@
 
 #include <base/types.h>
 #include <Common/PODArray.h>
+#include <Common/HashTable/ClearableHashSet.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/HashTable/HashSet.h>
 
@@ -48,7 +49,7 @@ public:
         }
     }
 
-    size_t getSizeInBytes() const
+    [[nodiscard]] size_t getSizeInBytes() const
     {
         return parent_to_children_keys_range.getBufferSizeInBytes() + (keys.size() * sizeof(UInt64));
     }
@@ -83,7 +84,7 @@ namespace detail
       * greater or equal than DBMS_HIERARCHICAL_DICTIONARY_MAX_DEPTH.
       * IsKeyValidFunc used for each input hierarchy key, if it returns false result hierarchy for that key will have size 0.
       * Hierarchy result is ElementsAndOffsets structure, for each element there is hierarchy array,
-      * with size offset[element_index] - (element_index > 0 ? offset[element_index - 1] : 0).
+      * with size offset[element_index] - (element_index > 0 ? offset[static_cast<ssize_t>(element_index) - 1] : 0).
       *
       * Example:
       * id  parent_id
@@ -99,7 +100,7 @@ namespace detail
       */
     template <typename IsKeyValidFunc, typename GetParentKeyFunc>
     ElementsAndOffsets getHierarchy(
-        const PaddedPODArray<UInt64> & keys,
+        PaddedSpan<const UInt64> keys,
         IsKeyValidFunc && is_key_valid_func,
         GetParentKeyFunc && get_parent_key_func)
     {
@@ -150,7 +151,7 @@ namespace detail
 
                     size_t array_element_offset = index.array_element_offset;
 
-                    size_t previous_offset_size = offsets[offset - 1];
+                    size_t previous_offset_size = offsets[static_cast<ssize_t>(offset) - 1];
                     size_t start_index = previous_offset_size + array_element_offset;
                     size_t end_index = offsets[offset];
 
@@ -190,8 +191,8 @@ namespace detail
       */
     template <typename IsKeyValidFunc, typename GetParentKeyFunc>
     PaddedPODArray<UInt8> getIsInHierarchy(
-        const PaddedPODArray<UInt64> & keys,
-        const PaddedPODArray<UInt64> & in_keys,
+        PaddedSpan<const UInt64> keys,
+        PaddedSpan<const UInt64> in_keys,
         IsKeyValidFunc && is_key_valid_func,
         GetParentKeyFunc && get_parent_func)
     {
@@ -210,7 +211,7 @@ namespace detail
 
         for (size_t i = 0; i < offsets.size(); ++i)
         {
-            size_t i_elements_start = i > 0 ? offsets[i - 1] : 0;
+            size_t i_elements_start = i > 0 ? offsets[static_cast<ssize_t>(i) - 1] : 0;
             size_t i_elements_end = offsets[i];
 
             const auto & key_to_find = in_keys[i];
@@ -234,7 +235,7 @@ namespace detail
       * GetAllDescendantsStrategy get all descendants for key
       * GetDescendantsAtSpecificLevelStrategy get descendants only for specific hierarchy level.
       * Hierarchy result is ElementsAndOffsets structure, for each element there is descendants array,
-      * with size offset[element_index] - (element_index > 0 ? offset[element_index - 1] : 0).
+      * with size offset[element_index] - (element_index > 0 ? offset[static_cast<ssize_t>(element_index) - 1] : 0).
       *
       * @param valid_keys - number of keys that are valid in parent_to_child map
       *
@@ -258,7 +259,7 @@ namespace detail
       */
     template <typename Strategy>
     ElementsAndOffsets getDescendants(
-        const PaddedPODArray<UInt64> & keys,
+        PaddedSpan<const UInt64> keys,
         const DictionaryHierarchicalParentToChildIndex & parent_to_child_index,
         Strategy strategy,
         size_t & valid_keys)
@@ -295,7 +296,8 @@ namespace detail
             Int64 depth;
         };
 
-        HashSet<UInt64> already_processed_keys_during_loop;
+        /// Cleared after every requested key that has children, so clearing must not cost O(capacity).
+        ClearableHashSet<UInt64> already_processed_keys_during_loop;
         already_processed_keys_during_loop.reserve(keys_size);
 
         PaddedPODArray<KeyAndDepth> next_keys_to_process_stack;
@@ -435,7 +437,7 @@ namespace detail
 /// Returns hierarchy array column for keys
 template <typename KeyType, typename IsKeyValidFunc, typename GetParentKeyFunc>
 ColumnPtr getKeysHierarchyArray(
-    const PaddedPODArray<KeyType> & keys,
+    PaddedSpan<const KeyType> keys,
     IsKeyValidFunc && is_key_valid_func,
     GetParentKeyFunc && get_parent_func)
 {
@@ -450,8 +452,8 @@ ColumnPtr getKeysHierarchyArray(
 /// Returns is in hierarchy column for keys
 template <typename KeyType, typename IsKeyValidFunc, typename GetParentKeyFunc>
 ColumnUInt8::Ptr getKeysIsInHierarchyColumn(
-    const PaddedPODArray<KeyType> & hierarchy_keys,
-    const PaddedPODArray<KeyType> & hierarchy_in_keys,
+    PaddedSpan<const KeyType> hierarchy_keys,
+    PaddedSpan<const KeyType> hierarchy_in_keys,
     IsKeyValidFunc && is_key_valid_func,
     GetParentKeyFunc && get_parent_func)
 {
@@ -471,7 +473,7 @@ ColumnUInt8::Ptr getKeysIsInHierarchyColumn(
 ///
 /// @param valid_keys - number of keys that are valid in parent_to_child map
 ColumnPtr getKeysDescendantsArray(
-    const PaddedPODArray<UInt64> & requested_keys,
+    PaddedSpan<const UInt64> requested_keys,
     const DictionaryHierarchicalParentToChildIndex & parent_to_child_index,
     size_t level,
     size_t & valid_keys);

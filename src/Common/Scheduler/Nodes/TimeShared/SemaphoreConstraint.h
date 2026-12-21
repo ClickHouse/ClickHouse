@@ -52,6 +52,7 @@ public:
         if (child.get() == child_)
         {
             child_active = false; // deactivate
+            flushThroughputOnDeactivation();
             child->setParentNode(nullptr); // detach
             child.reset();
         }
@@ -66,6 +67,15 @@ public:
 
     std::pair<ResourceRequest *, bool> dequeueRequest() override
     {
+        if (unlikely(limit_lowered))
+        {
+            // The parent still counts this node active, but the lowered limit may be exceeded
+            limit_lowered = false;
+            std::unique_lock lock(mutex);
+            if (!satisfied())
+                return {nullptr, false};
+        }
+
         // Dequeue request from the child
         auto [request, child_now_active] = child->dequeueRequest();
 
@@ -74,7 +84,7 @@ public:
         // Deactivate if necessary
         child_active = child_now_active;
         if (!active())
-            busy_periods++;
+            incrementCounter(busy_periods);
 
         if (request)
         {
@@ -86,9 +96,10 @@ public:
                 SCHED_DBG("{} -- acquired(cost={}, requests={}/{}, cost={}/{})",
                     getPath(), request->cost, requests, max_requests, cost, max_cost);
             }
-            incrementDequeued(request->cost);
+            incrementDequeued(request->cost, active());
             return {request, active()};
         }
+        flushThroughputOnDeactivation();
         return {nullptr, false};
     }
 
@@ -117,7 +128,7 @@ public:
 
     /// Update limits.
     /// Should be called from the scheduler thread because it could lead to activation or deactivation
-    void updateConstraints(const SchedulerNodePtr & self, Int64 new_max_requests, UInt64 new_max_cost)
+    void updateConstraints(Int64 new_max_requests, UInt64 new_max_cost)
     {
         std::unique_lock lock(mutex);
         bool was_active = active();
@@ -129,14 +140,14 @@ public:
             // Activate on transition from inactive state
             if (!was_active && active())
                 castParent().activateChild(*this);
-            // Deactivate on transition into inactive state
+            // Deactivate on transition into inactive state.
+            // The parent drops this node on its next `dequeueRequest`, which returns nothing while the limit is exceeded.
             else if (was_active && !active())
             {
-                // Node deactivation is usually done in dequeueRequest(), but we do not want to
-                // do extra call to active() on every request just to make sure there was no update().
-                // There is no interface method to do deactivation, so we do the following trick.
-                parent->removeChild(this);
-                parent->attachChild(self); // This call is the only reason we have `recursive_mutex`
+                limit_lowered = true;
+                // Drop any activation a concurrent finishRequest queued under the old limit
+                cancelActivation();
+                flushThroughputOnDeactivation();
             }
         }
     }
@@ -189,6 +200,9 @@ private:
     Int64 requests = 0;
     Int64 cost = 0;
     bool child_active = false;
+
+    /// Set by `updateConstraints` when it deactivates this node. Accessed only from the scheduler thread, so not under `mutex`.
+    bool limit_lowered = false;
 
     TimeSharedNodePtr child;
 };
