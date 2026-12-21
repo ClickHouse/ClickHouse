@@ -691,6 +691,9 @@ static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters
     /// A filter that is split from the chain removes rows from the block of the conditions after it, and it can change
     /// the representation of a column (see `optimize_constant_columns_after_filter`).
     /// A block-dependent function (`blockSize`, `rowNumberInBlock`, `isConstant`) would then return another result.
+    /// So such a chain stays one `and`, as a chain with a stateful function always did: without short-circuit evaluation,
+    /// every condition of it is evaluated on all rows, also on the ones that the conditions before it reject.
+    /// For the same reason `tryMergeFilters` does not merge such a filter with another one.
     if (dag.hasBlockDependentFunctions())
         return {};
 
