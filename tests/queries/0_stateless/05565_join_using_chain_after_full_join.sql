@@ -37,3 +37,6 @@ SELECT k FROM (SELECT toDate32('2020-01-01') AS k) AS d1 FULL JOIN (SELECT toDat
 SELECT k FROM (SELECT (toDate32('2020-01-01'), 1::UInt8) AS k) AS d1 FULL JOIN (SELECT (toDate32('2020-01-02'), 2::UInt8) AS k) AS d2 USING (k) INNER JOIN (SELECT (toDate32('2020-01-02'), 2::Nullable(UInt8)) AS k) AS d3 USING (k);
 SELECT 'join_use_nulls = 1';
 SELECT k, t1.k, t2.k, a, b, c FROM t1 FULL JOIN t2 USING (k) INNER JOIN t3 USING (k) ORDER BY c SETTINGS join_use_nulls = 1;
+DROP TABLE t1;
+DROP TABLE t2;
+DROP TABLE t3;
