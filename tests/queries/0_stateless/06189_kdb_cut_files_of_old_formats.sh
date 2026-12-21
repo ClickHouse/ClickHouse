@@ -82,4 +82,9 @@ echo "--- Whole values after the last list are not a part of a row, and the colu
 head -c 8 /dev/zero >> "$DIR/db/t/l#"
 $CLICKHOUSE_CLIENT --enable_kdb 1 -q "SELECT * FROM old ORDER BY id"
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE old;
+"
+
 rm -rf "$DIR"

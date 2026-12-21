@@ -88,4 +88,11 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
 "
 echo "symbols: $(symbols "$DIR/blocks/sym")"
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE blocks;
+    DROP TABLE existing;
+    DROP TABLE new_table;
+"
+
 rm -rf "$DIR"

@@ -85,4 +85,10 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 --max_memory_usage 1000000000 -q "
     SELECT id FROM kdb('$DIR/small') PREWHERE big >= 20 ORDER BY id;
 "
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE first_only_id;
+    DROP TABLE second;
+"
+
 rm -rf "$DIR"

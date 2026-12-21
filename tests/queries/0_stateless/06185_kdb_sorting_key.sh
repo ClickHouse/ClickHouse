@@ -186,4 +186,18 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 --max_threads 1 -q "
     SELECT count(), any(v) FROM kdb('$DIR/numbers_table') WHERE k = 77777 SETTINGS max_rows_to_read = 8192, use_kdb_sort_order = 0; -- { serverError TOO_MANY_ROWS }
 "
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE compressed;
+    DROP TABLE good;
+    DROP TABLE numbers_table;
+    DROP TABLE quotes;
+    DROP TABLE small;
+    DROP TABLE trades;
+    DROP TABLE two;
+    DROP TABLE two_with_zeros;
+    DROP TABLE with_nulls;
+    DROP TABLE with_zeros;
+"
+
 rm -rf "$DIR"

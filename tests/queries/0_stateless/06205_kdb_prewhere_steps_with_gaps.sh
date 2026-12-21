@@ -68,4 +68,10 @@ check "k != 2 AND id % 1000 = 999 AND m > 10"
 check "m = 5 AND k = 0"
 check "k = 0 AND m = 999 AND id > 50000"
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE big;
+    DROP TABLE t;
+"
+
 rm -rf "$DIR"

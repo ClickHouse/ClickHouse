@@ -97,4 +97,11 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     DROP ROW POLICY visible ON groups;
 "
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE days;
+    DROP TABLE groups;
+    DROP TABLE open_groups;
+"
+
 rm -rf "$DIR"

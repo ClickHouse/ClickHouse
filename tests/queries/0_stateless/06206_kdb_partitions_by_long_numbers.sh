@@ -57,4 +57,10 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT count(), uniqExact(int), max(int) FROM t WHERE int != 7;
 "
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE t;
+    DROP TABLE unsigned;
+"
+
 rm -rf "$DIR"

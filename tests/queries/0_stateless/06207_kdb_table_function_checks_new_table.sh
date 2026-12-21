@@ -88,4 +88,14 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT * FROM later; -- { serverError NO_SUCH_COLUMN_IN_TABLE }
 "
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE inferred;
+    DROP TABLE later;
+    DROP TABLE new;
+    DROP TABLE p_part;
+    DROP TABLE part;
+    DROP TABLE reordered;
+"
+
 rm -rf "$DIR"

@@ -186,4 +186,26 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT uniqExact(b) FROM nullable_bools;
 "
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE bools;
+    DROP TABLE bytes;
+    DROP TABLE coarse;
+    DROP TABLE coarse_groups;
+    DROP TABLE datetime_groups;
+    DROP TABLE datetimes;
+    DROP TABLE datetimes_down;
+    DROP TABLE disorder;
+    DROP TABLE fine;
+    DROP TABLE fine_groups;
+    DROP TABLE late;
+    DROP TABLE late_down;
+    DROP TABLE long;
+    DROP TABLE long_down;
+    DROP TABLE millis_groups;
+    DROP TABLE nullable_bools;
+    DROP TABLE with_nulls;
+    DROP TABLE without_nulls;
+"
+
 rm -rf "$DIR"

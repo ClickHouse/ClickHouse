@@ -47,4 +47,11 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT name FROM system.tables WHERE database = currentDatabase() ORDER BY name;
 "
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE good;
+    DROP TABLE read_as_string;
+    DROP TABLE read_only_partition;
+"
+
 rm -rf "$DIR"

@@ -90,4 +90,13 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     $(count_equal ts PREWHERE "use_kdb_sort_order = 0")
 "
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE expected;
+    DROP TABLE sorted;
+    DROP TABLE src;
+    DROP TABLE trade;
+    DROP TABLE ts;
+"
+
 rm -rf "$DIR"

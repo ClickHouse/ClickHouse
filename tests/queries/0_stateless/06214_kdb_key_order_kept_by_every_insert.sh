@@ -117,4 +117,17 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT a, b FROM bytes SETTINGS max_threads = 1, use_kdb_sort_order = 0;
 "
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE bytes;
+    DROP TABLE equal;
+    DROP TABLE floats;
+    DROP TABLE greater;
+    DROP TABLE greater_without_key;
+    DROP TABLE names;
+    DROP TABLE smallest;
+    DROP TABLE symbols;
+    DROP TABLE tied;
+"
+
 rm -rf "$DIR"

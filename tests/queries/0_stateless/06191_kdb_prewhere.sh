@@ -87,4 +87,11 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT count(), sum(id), sum(length(str)) FROM kdb('$DIR/t') WHERE k = 3 AND sym = 's3' SETTINGS optimize_move_to_prewhere = 1;
 "
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE expected;
+    DROP TABLE src;
+    DROP TABLE t;
+"
+
 rm -rf "$DIR"

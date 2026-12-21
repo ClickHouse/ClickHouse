@@ -85,4 +85,10 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT 'k IN', count(), sum(id) FROM sorted WHERE k IN (5, 19999, 20000, 39999);
 "
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE sorted;
+    DROP TABLE t;
+"
+
 rm -rf "$DIR"

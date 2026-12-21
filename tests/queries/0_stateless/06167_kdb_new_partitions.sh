@@ -89,4 +89,15 @@ ls "$DIR/years" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $/\n/'
 ls "$DIR/numbers" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $/\n/'
 ls "$DIR/small" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $/\n/'
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE all_columns;
+    DROP TABLE by_number;
+    DROP TABLE by_year;
+    DROP TABLE by_year_signed;
+    DROP TABLE fewer;
+    DROP TABLE more;
+    DROP TABLE other_order;
+"
+
 rm -rf "$DIR"

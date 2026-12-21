@@ -44,4 +44,11 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
 "
 find "$DIR" -name .d -type f | sed "s|$DIR/||" | sort
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE by_path;
+    DROP TABLE in_database;
+    DROP TABLE partitioned;
+"
+
 rm -rf "$DIR"

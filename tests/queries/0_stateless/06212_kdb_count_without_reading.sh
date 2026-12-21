@@ -121,4 +121,11 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT count() FROM splayed SETTINGS optimize_trivial_count_query = 0; -- { serverError FILE_DOESNT_EXIST }
 "
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE no_files;
+    DROP TABLE quote;
+    DROP TABLE splayed;
+"
+
 rm -rf "$DIR"
