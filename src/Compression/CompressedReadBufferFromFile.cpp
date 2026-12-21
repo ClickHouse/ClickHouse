@@ -128,7 +128,7 @@ size_t CompressedReadBufferFromFile::readBig(char * to, size_t n)
             size_t size_decompressed = 0;
             size_t size_compressed_without_checksum = 0;
 
-            size_t new_size_compressed = readCompressedData(size_decompressed, size_compressed_without_checksum, false);
+            size_t new_size_compressed = readCompressedDataBlockForAsynchronous(size_decompressed, size_compressed_without_checksum);
             if (new_size_compressed)
             {
                 /// Current block is entirely located in a single 'compressed_in->' buffer.
