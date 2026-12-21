@@ -64,13 +64,13 @@ ColumnPtr makeTestColumn(const DataTypePtr & type, size_t num_rows)
     return std::move(column);
 }
 
-Streams serializeWithBuckets(const DataTypePtr & type, const IColumn & column)
+Streams serializeWithBuckets(const DataTypePtr & type, const IColumn & column, size_t max_buckets = NUM_BUCKETS)
 {
     std::map<String, std::unique_ptr<WriteBufferFromOwnString>> buffers;
 
     ISerialization::SerializeBinaryBulkSettings settings;
     settings.write_statistics = ISerialization::SerializeBinaryBulkSettings::StatisticsMode::PREFIX;
-    settings.max_buckets_in_map = NUM_BUCKETS;
+    settings.max_buckets_in_map = max_buckets;
     settings.map_buckets_strategy = MergeTreeMapBucketsStrategy::CONSTANT;
     settings.getter = [&](const ISerialization::SubstreamPath & path) -> WriteBuffer *
     {
@@ -350,6 +350,33 @@ Streams serializeWithBasic(const DataTypePtr & type, const IColumn & column)
     return streams;
 }
 
+using ReadBuffers = std::map<String, std::unique_ptr<ReadBufferFromString>>;
+
+ISerialization::DeserializeBinaryBulkSettings makeReadSettings(
+    const Streams & streams, ReadBuffers & buffers, std::set<String> * accessed_streams = nullptr)
+{
+    ISerialization::DeserializeBinaryBulkSettings settings;
+    settings.read_statistics = true;
+    settings.getter = [&streams, &buffers, accessed_streams](const ISerialization::SubstreamPath & path) -> ReadBuffer *
+    {
+        auto name = ISerialization::getSubcolumnNameForStream(path);
+        auto stream_it = streams.find(name);
+        if (stream_it == streams.end())
+            return nullptr;
+        if (accessed_streams)
+            accessed_streams->insert(name);
+        auto it = buffers.find(name);
+        if (it == buffers.end())
+            it = buffers.emplace(name, std::make_unique<ReadBufferFromString>(stream_it->second)).first;
+        return it->second.get();
+    };
+    settings.check_stream_exists_callback = [&streams](const ISerialization::SubstreamPath & path)
+    {
+        return streams.contains(ISerialization::getSubcolumnNameForStream(path));
+    };
+    return settings;
+}
+
 ColumnPtr deserializeTrackingStreams(
     const SerializationPtr & serialization,
     const DataTypePtr & column_type,
@@ -358,26 +385,8 @@ ColumnPtr deserializeTrackingStreams(
     std::set<String> & accessed_streams,
     size_t chunk_size = 0)
 {
-    std::map<String, std::unique_ptr<ReadBufferFromString>> buffers;
-
-    ISerialization::DeserializeBinaryBulkSettings settings;
-    settings.read_statistics = true;
-    settings.getter = [&](const ISerialization::SubstreamPath & path) -> ReadBuffer *
-    {
-        auto name = ISerialization::getSubcolumnNameForStream(path);
-        auto stream_it = streams.find(name);
-        if (stream_it == streams.end())
-            return nullptr;
-        accessed_streams.insert(name);
-        auto it = buffers.find(name);
-        if (it == buffers.end())
-            it = buffers.emplace(name, std::make_unique<ReadBufferFromString>(stream_it->second)).first;
-        return it->second.get();
-    };
-    settings.check_stream_exists_callback = [&](const ISerialization::SubstreamPath & path)
-    {
-        return streams.contains(ISerialization::getSubcolumnNameForStream(path));
-    };
+    ReadBuffers buffers;
+    auto settings = makeReadSettings(streams, buffers, &accessed_streams);
 
     ISerialization::DeserializeBinaryBulkStatePtr state;
     serialization->deserializeBinaryBulkStatePrefix(settings, state, nullptr);
@@ -387,6 +396,50 @@ ColumnPtr deserializeTrackingStreams(
     for (size_t requested = 0; requested < limit; requested += rows_per_call)
         serialization->deserializeBinaryBulkWithMultipleStreams(*column, rows_per_call, settings, state, nullptr);
     return std::move(column);
+}
+
+void verifySharedSubstreamsCacheOrders(
+    const DataTypePtr & type,
+    const ColumnPtr & column,
+    const Streams & streams,
+    const SerializationPtr & map_ser,
+    const std::vector<std::vector<String>> & read_orders,
+    const std::vector<size_t> & chunks)
+{
+    for (const auto & order : read_orders)
+    {
+        ReadBuffers buffers;
+        auto settings = makeReadSettings(streams, buffers);
+
+        std::vector<SerializationPtr> sers;
+        std::vector<DataTypePtr> types;
+        std::vector<ISerialization::DeserializeBinaryBulkStatePtr> states;
+        std::vector<MutableColumnPtr> cols;
+        ISerialization::SubstreamsDeserializeStatesCache states_cache;
+
+        for (const auto & target : order)
+        {
+            types.push_back(target == "map" ? type : type->getSubcolumnType(target));
+            sers.push_back(target == "map" ? map_ser : type->getSubcolumnSerialization(target, map_ser));
+            states.emplace_back();
+            sers.back()->deserializeBinaryBulkStatePrefix(settings, states.back(), &states_cache);
+            cols.push_back(types.back()->createColumn());
+        }
+
+        for (size_t chunk : chunks)
+        {
+            ISerialization::SubstreamsCache cache;
+            for (size_t i = 0; i < order.size(); ++i)
+                sers[i]->deserializeBinaryBulkWithMultipleStreams(*cols[i], chunk, settings, states[i], &cache);
+        }
+
+        for (size_t i = 0; i < order.size(); ++i)
+        {
+            SCOPED_TRACE(order[i]);
+            ColumnPtr expected = order[i] == "map" ? column : type->getSubcolumn(order[i], column);
+            assertColumnsEqual(*expected, *cols[i]);
+        }
+    }
 }
 
 }
@@ -453,9 +506,10 @@ TEST(MapBucketedSerialization, ReadExistsSubcolumnBasicNoValues)
 }
 
 /// For float-zero keys on `WITH_BUCKETS`, `-0.0` and `+0.0` may hash to different buckets.
-/// `exists_0` and `exists_-0` must read all buckets' keys without touching `values` or `bucket_indexes`
-/// (key presence is order-independent), match both signs of zero, and reject truncated buckets.
-TEST(MapBucketedSerialization, ReadExistsSubcolumnFloatZeroReadsAllBucketsWithoutValuesOrBucketIndexes)
+/// `exists_0` and `exists_-0` read all buckets' keys via `SerializationMapKeysOrValues` without
+/// touching `values`, match both signs of zero, work with shared `SubstreamsCache` orders, and
+/// reject truncated buckets; non-zero `exists_1.5` still reads only one bucket without `bucket_indexes`.
+TEST(MapBucketedSerialization, ReadExistsSubcolumnFloatZeroReadsAllBucketsWithoutValues)
 {
     auto type = DataTypeFactory::instance().get("Map(Float64, String)");
     auto column = type->createColumn();
@@ -478,7 +532,32 @@ TEST(MapBucketedSerialization, ReadExistsSubcolumnFloatZeroReadsAllBucketsWithou
         auto expected = type->getSubcolumn(subcolumn, col_ptr);
         assertColumnsEqual(*expected, *actual);
 
-        ASSERT_FALSE(accessed.contains("bucket_indexes"));
+        if (subcolumn == "exists_1.5")
+            ASSERT_FALSE(accessed.contains("bucket_indexes"));
+        for (const auto & s : accessed)
+            ASSERT_EQ(s.find("values"), String::npos) << "Unexpected values stream read: " << s;
+    }
+
+    verifySharedSubstreamsCacheOrders(
+        type, col_ptr, streams, map_serialization,
+        {
+            {"exists_0", "key_0", "exists_-0"},
+            {"key_0", "exists_0", "exists_1.5"},
+            {"map", "exists_0", "key_0"},
+            {"exists_0", "map", "exists_-0"},
+        },
+        {2, 2});
+
+    /// Legacy multi-bucket parts without `bucket_indexes` and single-bucket `WITH_BUCKETS` parts must also work without touching `values`.
+    auto sub_type = type->getSubcolumnType("exists_0");
+    auto sub_ser = type->getSubcolumnSerialization("exists_0", map_serialization);
+    auto expected_zero = type->getSubcolumn("exists_0", col_ptr);
+    for (auto variant_streams : {streams, serializeWithBuckets(type, *col_ptr, /*max_buckets=*/ 1)})
+    {
+        variant_streams.erase("bucket_indexes");
+        std::set<String> accessed;
+        auto actual = deserializeTrackingStreams(sub_ser, sub_type, variant_streams, col_ptr->size(), accessed, /*chunk_size=*/ 2);
+        assertColumnsEqual(*expected_zero, *actual);
         for (const auto & s : accessed)
             ASSERT_EQ(s.find("values"), String::npos) << "Unexpected values stream read: " << s;
     }
@@ -486,8 +565,6 @@ TEST(MapBucketedSerialization, ReadExistsSubcolumnFloatZeroReadsAllBucketsWithou
     /// Truncated bucket sizes must fail with `CANNOT_READ_ALL_DATA` on multi-bucket `exists_0`.
     auto damaged = streams;
     damaged["1.size0"].resize(sizeof(UInt64) * 2);
-    auto sub_type = type->getSubcolumnType("exists_0");
-    auto sub_ser = type->getSubcolumnSerialization("exists_0", map_serialization);
     expectReadError(sub_ser, sub_type, damaged, col_ptr->size(), ErrorCodes::CANNOT_READ_ALL_DATA);
 }
 
@@ -506,58 +583,33 @@ TEST(MapBucketedSerialization, EnumerateExistsSubcolumnTupleKeyWithSerialization
     auto uint8_info = sub_type->createSerializationInfo({});
 
     /// Initialize bucketed deserialize state so `enumerateStreams` actually delegates into `SerializationTuple`.
-    std::map<String, std::unique_ptr<ReadBufferFromString>> buffers;
-    ISerialization::DeserializeBinaryBulkSettings read_settings;
-    read_settings.read_statistics = true;
-    read_settings.getter = [&](const ISerialization::SubstreamPath & path) -> ReadBuffer *
-    {
-        auto name = ISerialization::getSubcolumnNameForStream(path);
-        auto stream_it = streams.find(name);
-        if (stream_it == streams.end())
-            return nullptr;
-        auto it = buffers.find(name);
-        if (it == buffers.end())
-            it = buffers.emplace(name, std::make_unique<ReadBufferFromString>(stream_it->second)).first;
-        return it->second.get();
-    };
+    ReadBuffers buffers;
+    auto read_settings = makeReadSettings(streams, buffers);
     ISerialization::DeserializeBinaryBulkStatePtr bucketed_state;
     sub_ser->deserializeBinaryBulkStatePrefix(read_settings, bucketed_state, nullptr);
 
     ISerialization::EnumerateStreamsSettings enum_settings;
-    ISerialization::SubstreamData data(sub_ser);
-    data.type = sub_type;
-    data.serialization_info = uint8_info;
-    data.deserialize_state = bucketed_state;
+    auto check_enumerate = [&](const SerializationPtr & ser, const ISerialization::DeserializeBinaryBulkStatePtr & state, size_t min_streams)
+    {
+        ISerialization::SubstreamData data(ser);
+        data.type = sub_type;
+        data.serialization_info = uint8_info;
+        data.deserialize_state = state;
+        std::vector<String> enumerated;
+        EXPECT_NO_THROW(ser->enumerateStreams(
+            enum_settings,
+            [&](const ISerialization::SubstreamPath & path)
+            {
+                enumerated.push_back(ISerialization::getSubcolumnNameForStream(path));
+            },
+            data));
+        ASSERT_GE(enumerated.size(), min_streams);
+        for (const auto & s : enumerated)
+            ASSERT_EQ(s.find("values"), String::npos) << "Unexpected values stream enumerated: " << s;
+    };
 
-    std::vector<String> enumerated;
-    EXPECT_NO_THROW(sub_ser->enumerateStreams(
-        enum_settings,
-        [&](const ISerialization::SubstreamPath & path)
-        {
-            enumerated.push_back(ISerialization::getSubcolumnNameForStream(path));
-        },
-        data));
-    ASSERT_GT(enumerated.size(), 1u);
-    for (const auto & s : enumerated)
-        ASSERT_EQ(s.find("values"), String::npos) << "Unexpected values stream enumerated: " << s;
-
-    /// Also verify BASIC serialization (which delegates immediately into `SerializationTuple::enumerateStreams`).
-    auto basic_ser = getBasicSerialization(type);
-    auto basic_sub_ser = type->getSubcolumnSerialization("exists_(1,'a',2)", basic_ser);
-    ISerialization::SubstreamData basic_data(basic_sub_ser);
-    basic_data.type = sub_type;
-    basic_data.serialization_info = uint8_info;
-    enumerated.clear();
-    EXPECT_NO_THROW(basic_sub_ser->enumerateStreams(
-        enum_settings,
-        [&](const ISerialization::SubstreamPath & path)
-        {
-            enumerated.push_back(ISerialization::getSubcolumnNameForStream(path));
-        },
-        basic_data));
-    ASSERT_FALSE(enumerated.empty());
-    for (const auto & s : enumerated)
-        ASSERT_EQ(s.find("values"), String::npos) << "Unexpected values stream enumerated: " << s;
+    check_enumerate(sub_ser, bucketed_state, 2);
+    check_enumerate(type->getSubcolumnSerialization("exists_(1,'a',2)", getBasicSerialization(type)), nullptr, 1);
 }
 
 /// Mixing `exists_<k>`, `key_<k>`, `size0`, and full `Map` reads through a shared `SubstreamsCache`
@@ -570,63 +622,14 @@ TEST(MapBucketedSerialization, ReadExistsSubcolumnSharedSubstreamsCacheOrders)
     auto streams = serializeWithBuckets(type, *column);
     auto map_ser = getBucketedSerialization(type);
 
-    const std::vector<std::vector<String>> read_orders = {
-        {"exists_key_0_0", "key_key_0_0", "exists_key_0_1"},
-        {"key_key_0_0", "exists_key_0_0", "exists_absent"},
-        {"size0", "exists_key_0_0", "key_key_0_0"},
-        {"map", "exists_key_0_0", "key_key_0_0"},
-        {"exists_key_0_0", "map", "exists_key_0_1"},
-    };
-
-    for (const auto & order : read_orders)
-    {
-        std::map<String, std::unique_ptr<ReadBufferFromString>> buffers;
-        ISerialization::DeserializeBinaryBulkSettings settings;
-        settings.read_statistics = true;
-        settings.getter = [&](const ISerialization::SubstreamPath & path) -> ReadBuffer *
+    verifySharedSubstreamsCacheOrders(
+        type, column, streams, map_ser,
         {
-            auto name = ISerialization::getSubcolumnNameForStream(path);
-            auto stream_it = streams.find(name);
-            if (stream_it == streams.end())
-                return nullptr;
-            auto it = buffers.find(name);
-            if (it == buffers.end())
-                it = buffers.emplace(name, std::make_unique<ReadBufferFromString>(stream_it->second)).first;
-            return it->second.get();
-        };
-        settings.check_stream_exists_callback = [&](const ISerialization::SubstreamPath & path)
-        {
-            return streams.contains(ISerialization::getSubcolumnNameForStream(path));
-        };
-
-        std::vector<SerializationPtr> sers;
-        std::vector<DataTypePtr> types;
-        std::vector<ISerialization::DeserializeBinaryBulkStatePtr> states;
-        std::vector<MutableColumnPtr> cols;
-        ISerialization::SubstreamsDeserializeStatesCache states_cache;
-
-        for (const auto & target : order)
-        {
-            types.push_back(target == "map" ? type : type->getSubcolumnType(target));
-            sers.push_back(target == "map" ? map_ser : type->getSubcolumnSerialization(target, map_ser));
-            states.emplace_back();
-            sers.back()->deserializeBinaryBulkStatePrefix(settings, states.back(), &states_cache);
-            cols.push_back(types.back()->createColumn());
-        }
-
-        /// Simulate two consecutive range reads accumulating into the same output columns.
-        for (size_t chunk : {size_t(8), size_t(12)})
-        {
-            ISerialization::SubstreamsCache cache;
-            for (size_t i = 0; i < order.size(); ++i)
-                sers[i]->deserializeBinaryBulkWithMultipleStreams(*cols[i], chunk, settings, states[i], &cache);
-        }
-
-        for (size_t i = 0; i < order.size(); ++i)
-        {
-            SCOPED_TRACE(order[i]);
-            ColumnPtr expected = order[i] == "map" ? column : type->getSubcolumn(order[i], column);
-            assertColumnsEqual(*expected, *cols[i]);
-        }
-    }
+            {"exists_key_0_0", "key_key_0_0", "exists_key_0_1"},
+            {"key_key_0_0", "exists_key_0_0", "exists_absent"},
+            {"size0", "exists_key_0_0", "key_key_0_0"},
+            {"map", "exists_key_0_0", "key_key_0_0"},
+            {"exists_key_0_0", "map", "exists_key_0_1"},
+        },
+        {8, 12});
 }

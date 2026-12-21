@@ -48,66 +48,39 @@ ActionsDAG createSubcolumnsExtractionActions(
             }
         }
 
-        const ColumnWithTypeAndName * matched_column = nullptr;
-        std::string_view matched_subcolumn_name;
-        const ColumnWithTypeAndName * deferred_column = nullptr;
-        std::string_view deferred_subcolumn_name;
-
-        for (auto [column_name, subcolumn_name] : column_and_subcolumn_pairs)
+        auto resolved = Nested::tryResolveSubcolumn(column_and_subcolumn_pairs, [&](std::string_view column_name) -> DataTypePtr
         {
             const auto * column = available_columns.findByName(column_name);
-            if (!column)
-                continue;
+            return column ? column->type : nullptr;
+        });
+        if (!resolved)
+            continue;
 
-            auto subcolumn_info = column->type->tryGetSubcolumnInfo(subcolumn_name);
-            if (!subcolumn_info)
-                continue;
-
-            if (subcolumn_info->yieldsToLongerColumnPrefix())
-            {
-                deferred_column = column;
-                deferred_subcolumn_name = subcolumn_name;
-                continue;
-            }
-
-            matched_column = column;
-            matched_subcolumn_name = subcolumn_name;
-            break;
-        }
-
-        if (!matched_column)
+        const String matched_column_name(resolved->column_name);
+        const ActionsDAG::Node * column_input_node = nullptr;
+        /// Check if we don't have input with this column yet.
+        if (auto it = input_nodes.find(matched_column_name); it == input_nodes.end())
         {
-            matched_column = deferred_column;
-            matched_subcolumn_name = deferred_subcolumn_name;
+            const auto * node = &extract_subcolumns_dag.addInput(available_columns.getByName(matched_column_name));
+            extract_subcolumns_dag.getOutputs().push_back(node);
+            input_nodes[matched_column_name] = node;
         }
+        column_input_node = input_nodes[matched_column_name];
 
-        if (matched_column)
-        {
-            const ActionsDAG::Node * column_input_node = nullptr;
-            /// Check if we don't have input with this column yet.
-            if (auto it = input_nodes.find(matched_column->name); it == input_nodes.end())
-            {
-                const auto * node = &extract_subcolumns_dag.addInput(available_columns.getByName(matched_column->name));
-                extract_subcolumns_dag.getOutputs().push_back(node);
-                input_nodes[matched_column->name] = node;
-            }
-            column_input_node = input_nodes[matched_column->name];
+        /// Create the second argument of getSubcolumn function with string
+        /// containing subcolumn name and add it to the ActionsDAG.
+        auto subcolumn_name_type = make_intrusive<DataTypeString>();
+        auto subcolumn_name_column = subcolumn_name_type->createColumnConst(0, resolved->subcolumn_name);
+        const auto & subcolumn_name_arg_node = extract_subcolumns_dag.addColumn(std::move(subcolumn_name_column), std::move(subcolumn_name_type), std::string(resolved->subcolumn_name));
 
-            /// Create the second argument of getSubcolumn function with string
-            /// containing subcolumn name and add it to the ActionsDAG.
-            auto subcolumn_name_type = make_intrusive<DataTypeString>();
-            auto subcolumn_name_column = subcolumn_name_type->createColumnConst(0, matched_subcolumn_name);
-            const auto & subcolumn_name_arg_node = extract_subcolumns_dag.addColumn(std::move(subcolumn_name_column), std::move(subcolumn_name_type), std::string(matched_subcolumn_name));
+        /// Create and add getSubcolumn function
+        auto get_subcolumn_function = FunctionFactory::instance().get("getSubcolumn", context);
+        ActionsDAG::NodeRawConstPtrs arguments = {column_input_node, &subcolumn_name_arg_node};
+        const auto & function_node = extract_subcolumns_dag.addFunction(get_subcolumn_function, std::move(arguments), {});
 
-            /// Create and add getSubcolumn function
-            auto get_subcolumn_function = FunctionFactory::instance().get("getSubcolumn", context);
-            ActionsDAG::NodeRawConstPtrs arguments = {column_input_node, &subcolumn_name_arg_node};
-            const auto & function_node = extract_subcolumns_dag.addFunction(get_subcolumn_function, std::move(arguments), {});
-
-            /// Create an alias for getSubcolumn function so it has the name of the subcolumn.
-            const auto & alias_node = extract_subcolumns_dag.addAlias(function_node, required_column);
-            extract_subcolumns_dag.getOutputs().push_back(&alias_node);
-        }
+        /// Create an alias for getSubcolumn function so it has the name of the subcolumn.
+        const auto & alias_node = extract_subcolumns_dag.addAlias(function_node, required_column);
+        extract_subcolumns_dag.getOutputs().push_back(&alias_node);
     }
 
     return extract_subcolumns_dag;

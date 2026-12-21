@@ -5,9 +5,11 @@
 #include <Core/Block_fwd.h>
 #include <Core/Names.h>
 #include <Core/NamesAndTypes.h>
+#include <DataTypes/IDataType.h>
 #include <DataTypes/Serializations/ISerialization.h>
 
 #include <map>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 
@@ -32,6 +34,45 @@ namespace Nested
     /// For example:
     /// "a.b.c.d" -> ("a", "b.c.d"), ("a.b", "c.d"), ("a.b.c", "d")
     std::vector<std::pair<std::string_view, std::string_view>> getAllColumnAndSubcolumnPairs(std::string_view name);
+
+    struct ResolvedSubcolumn
+    {
+        std::string_view column_name;
+        std::string_view subcolumn_name;
+        IDataType::SubcolumnInfo info;
+    };
+
+    /// Resolves a compound name over candidate `(column_name, subcolumn_name)` pairs using `get_type(column_name)`.
+    /// Returns the first non-yielding match; candidates where `SubcolumnInfo::yieldsToLongerColumnPrefix` holds are
+    /// deferred behind longer matching prefixes (preferring the longest yielding prefix if no non-yielding match exists).
+    template <typename GetType>
+    std::optional<ResolvedSubcolumn> tryResolveSubcolumn(
+        const std::vector<std::pair<std::string_view, std::string_view>> & pairs, GetType && get_type)
+    {
+        std::optional<ResolvedSubcolumn> deferred;
+        for (const auto & [column_name, subcolumn_name] : pairs)
+        {
+            const DataTypePtr type = get_type(column_name);
+            if (!type)
+                continue;
+
+            auto subcolumn_info = type->tryGetSubcolumnInfo(subcolumn_name);
+            if (!subcolumn_info)
+                continue;
+
+            if (!subcolumn_info->yieldsToLongerColumnPrefix())
+                return ResolvedSubcolumn{column_name, subcolumn_name, std::move(*subcolumn_info)};
+
+            deferred.emplace(ResolvedSubcolumn{column_name, subcolumn_name, std::move(*subcolumn_info)});
+        }
+        return deferred;
+    }
+
+    template <typename GetType>
+    std::optional<ResolvedSubcolumn> tryResolveSubcolumn(std::string_view name, GetType && get_type)
+    {
+        return tryResolveSubcolumn(getAllColumnAndSubcolumnPairs(name), std::forward<GetType>(get_type));
+    }
 
     /// Given all existing columns, return specific pair of column and subcolumn from specified name.
     /// For example:

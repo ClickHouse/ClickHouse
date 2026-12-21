@@ -1353,32 +1353,26 @@ VectorWithMemoryTracking<String> ColumnsDescription::getAllRegisteredNames() con
 
 std::optional<NameAndTypePair> ColumnsDescription::tryGetDynamicSubcolumn(const String & column_name, const GetColumnsOptions & options) const
 {
-    std::optional<NameAndTypePair> deferred;
-    for (auto [ordinary_column_name, dynamic_subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(column_name))
+    auto resolved = Nested::tryResolveSubcolumn(column_name, [&](std::string_view ordinary_column_name) -> DataTypePtr
     {
         auto it = columns.get<1>().find(String(ordinary_column_name));
         if (it == columns.get<1>().end() || !(defaultKindToGetKind(it->default_desc.kind) & options.kind))
-            continue;
+            return nullptr;
+        /// Include non-dynamic ALIAS columns (whose regular subcolumns are not indexed in `subcolumns`)
+        /// so they still preempt a yielding shorter prefix.
+        if (!it->type->hasDynamicSubcolumns() && it->default_desc.kind != ColumnDefaultKind::Alias)
+            return nullptr;
+        return it->type;
+    });
 
-        if (it->type->hasDynamicSubcolumns())
-        {
-            if (auto subcolumn_info = it->type->tryGetSubcolumnInfo(dynamic_subcolumn_name))
-            {
-                NameAndTypePair pair(String(ordinary_column_name), String(dynamic_subcolumn_name), it->type, subcolumn_info->data.type);
-                if (!subcolumn_info->yieldsToLongerColumnPrefix())
-                    return pair;
-                deferred.emplace(std::move(pair));
-            }
-        }
-        else if (deferred && it->default_desc.kind == ColumnDefaultKind::Alias && it->type->tryGetSubcolumnType(dynamic_subcolumn_name))
-        {
-            /// Regular subcolumns of ALIAS columns are not indexed in `subcolumns`, yet identifier resolution
-            /// binds them to this longer column prefix rather than to a yielding shorter prefix.
-            return std::nullopt;
-        }
-    }
+    if (!resolved)
+        return std::nullopt;
 
-    return deferred;
+    auto it = columns.get<1>().find(String(resolved->column_name));
+    if (!it->type->hasDynamicSubcolumns())
+        return std::nullopt;
+
+    return NameAndTypePair(String(resolved->column_name), String(resolved->subcolumn_name), it->type, resolved->info.data.type);
 }
 
 

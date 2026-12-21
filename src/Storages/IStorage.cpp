@@ -478,24 +478,15 @@ bool IStorage::hasKeyOrIndexOnColumn(const String & column_name, const ContextPt
     if (!metadata_snapshot)
         return false;
 
-    for (const auto & col : metadata_snapshot->getColumnsRequiredForPrimaryKey())
-        if (col == column_name)
-            return true;
+    auto contains = [&](const Names & cols) { return std::ranges::find(cols, column_name) != cols.end(); };
+    if (contains(metadata_snapshot->getColumnsRequiredForPrimaryKey())
+        || contains(metadata_snapshot->getColumnsRequiredForPartitionKey()))
+        return true;
 
-    for (const auto & col : metadata_snapshot->getColumnsRequiredForPartitionKey())
-        if (col == column_name)
-            return true;
-
-    for (const auto & index : metadata_snapshot->getSecondaryIndices())
+    return std::ranges::any_of(metadata_snapshot->getSecondaryIndices(), [&](const auto & index)
     {
-        if (!index.expression)
-            continue;
-        for (const auto & col : index.expression->getRequiredColumns())
-            if (col == column_name)
-                return true;
-    }
-
-    return false;
+        return index.expression && contains(index.expression->getRequiredColumns());
+    });
 }
 
 VectorWithMemoryTracking<String> IStorage::getAllRegisteredNames() const

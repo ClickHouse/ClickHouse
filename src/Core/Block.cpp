@@ -523,37 +523,17 @@ const ColumnWithTypeAndName * Block::findByName(const std::string & name, bool c
 
 std::optional<ColumnWithTypeAndName> Block::findSubcolumnByName(const std::string & name) const
 {
-    const ColumnWithTypeAndName * deferred_column = nullptr;
-    std::string_view deferred_subcolumn_name;
-    DataTypePtr deferred_subcolumn_type;
-
-    for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
+    auto resolved = Nested::tryResolveSubcolumn(name, [&](std::string_view column_name) -> DataTypePtr
     {
         const auto * column = findByName(column_name, false);
-        if (!column)
-            continue;
+        return column ? column->type : nullptr;
+    });
+    if (!resolved)
+        return std::nullopt;
 
-        auto subcolumn_info = column->type->tryGetSubcolumnInfo(subcolumn_name);
-        if (!subcolumn_info)
-            continue;
-
-        if (subcolumn_info->yieldsToLongerColumnPrefix())
-        {
-            deferred_column = column;
-            deferred_subcolumn_name = subcolumn_name;
-            deferred_subcolumn_type = std::move(subcolumn_info->data.type);
-            continue;
-        }
-
-        if (auto subcolumn = column->type->tryGetSubcolumn(subcolumn_name, column->column))
-            return ColumnWithTypeAndName(subcolumn, subcolumn_info->data.type, name);
-    }
-
-    if (deferred_column)
-    {
-        if (auto subcolumn = deferred_column->type->tryGetSubcolumn(deferred_subcolumn_name, deferred_column->column))
-            return ColumnWithTypeAndName(subcolumn, deferred_subcolumn_type, name);
-    }
+    const auto * column = findByName(resolved->column_name, false);
+    if (auto subcolumn = column->type->tryGetSubcolumn(resolved->subcolumn_name, column->column))
+        return ColumnWithTypeAndName(subcolumn, resolved->info.data.type, name);
 
     return std::nullopt;
 }

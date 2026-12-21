@@ -1190,31 +1190,13 @@ bool TreeRewriterResult::collectUsedColumns(const ASTPtr & query, bool is_select
 
         for (auto it = unknown_required_source_columns.begin(); it != unknown_required_source_columns.end();)
         {
-            DataTypePtr matched_type;
-            DataTypePtr deferred_type;
-            for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(*it))
-            {
-                auto type_it = required_source_types.find(column_name);
-                if (type_it == required_source_types.end())
-                    continue;
-
-                if (auto subcolumn_info = (*type_it->second)->tryGetSubcolumnInfo(subcolumn_name))
+            if (auto resolved = Nested::tryResolveSubcolumn(*it, [&](std::string_view column_name) -> DataTypePtr
                 {
-                    if (!subcolumn_info->yieldsToLongerColumnPrefix())
-                    {
-                        matched_type = std::move(subcolumn_info->data.type);
-                        break;
-                    }
-                    deferred_type = std::move(subcolumn_info->data.type);
-                }
-            }
-
-            if (!matched_type)
-                matched_type = std::move(deferred_type);
-
-            if (matched_type)
+                    auto type_it = required_source_types.find(column_name);
+                    return type_it != required_source_types.end() ? *type_it->second : nullptr;
+                }))
             {
-                source_columns.emplace_back(*it, matched_type);
+                source_columns.emplace_back(*it, resolved->info.data.type);
                 it = unknown_required_source_columns.erase(it);
             }
             else

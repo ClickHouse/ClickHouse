@@ -125,7 +125,6 @@ struct ColumnContext
     ContextPtr context;
     SubcolumnSupportCache & subcolumn_support_cache;
     bool in_correlated_subquery = false;
-    bool has_indexed_keys_subcolumn = false;
 };
 
 /// A column source is either a TableNode (`FROM t`) or a TableFunctionNode (`FROM file(...)`).
@@ -210,10 +209,6 @@ struct IdentifiersToOptimize
     /// to the identifier: another otherwise eligible direct transformer for it
     /// can be rewritten inside WHERE/PREWHERE.
     ColumnInSourceSet filter_only;
-
-    /// Columns referenced by primary key, partition key, or secondary skip indexes
-    /// (including subcolumns such as `m.keys`).
-    ColumnInSourceSet all_key_columns;
 
     [[nodiscard]] bool empty() const { return everywhere.empty() && filter_only.empty(); }
 };
@@ -721,8 +716,7 @@ bool tryOptimizeMapKeyContainsToSubcolumn(
     /// Preserve existing key and skip-index analysis on `m.keys` (including through wrapper storages
     /// such as `Merge`, `Buffer`, `MaterializedView`, `Alias`, and `StorageProxy`) by falling back
     /// to `has(m.keys, ...)` / `notHas(m.keys, ...)`.
-    if (ctx.has_indexed_keys_subcolumn
-        || storageHasKeyOrIndexOnColumn(*storage, ctx.column.name + ".keys", ctx.context, ctx.subcolumn_support_cache))
+    if (storageHasKeyOrIndexOnColumn(*storage, ctx.column.name + ".keys", ctx.context, ctx.subcolumn_support_cache))
         return false;
 
     auto & function_arguments_nodes = function_node.getArguments().getNodes();
@@ -1817,7 +1811,6 @@ public:
                 result.filter_only.insert(identifier);
         }
 
-        result.all_key_columns = all_key_columns;
         return result;
     }
 
@@ -2222,15 +2215,7 @@ public:
             if (transformer_it != node_transformers.end()
                 && (transformer_it->first.first != TypeIndex::Nullable || !outer_joined_tables.contains(column_source.get())))
             {
-                const bool has_indexed_keys_subcolumn = isMap(column.type)
-                    && identifiers_to_optimize.all_key_columns.contains(makeColumnInSource(column_source, column.name + ".keys"));
-                ColumnContext ctx{
-                    std::move(column),
-                    column_source,
-                    getContext(),
-                    subcolumn_support_cache,
-                    correlated_columns.innermostIsCorrelated(),
-                    has_indexed_keys_subcolumn};
+                ColumnContext ctx{std::move(column), column_source, getContext(), subcolumn_support_cache, correlated_columns.innermostIsCorrelated()};
                 transformer_it->second(node, *function_node, ctx);
 
                 if (!result_type->equals(*node->getResultType()))

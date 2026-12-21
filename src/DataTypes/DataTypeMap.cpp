@@ -17,6 +17,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/Serializations/SerializationMap.h>
 #include <DataTypes/Serializations/SerializationMapKeyValue.h>
+#include <DataTypes/Serializations/SerializationMapKeysOrValues.h>
 #include <DataTypes/Serializations/SerializationNamed.h>
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationTuple.h>
@@ -250,6 +251,8 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeMap::getDynamicSubcolumnInfo(s
         auto keys_array_serialization = SerializationArray::create(
             SerializationNamed::create(map_serialization.getKeySerialization(), "keys", ISerialization::Substream::TupleElement),
             key_type);
+        if (read_whole_map)
+            keys_array_serialization = SerializationMapKeysOrValues::create(keys_array_serialization, map_version);
         subcolumn_serialization = SerializationMapKeyValue::create(
             SerializationNumber<UInt8>::create(),
             keys_array_serialization,

@@ -27,16 +27,13 @@ void extractKeyValueFromMap(
 
 /// Optimized extraction of key presence (0/1 UInt8) for a given constant key
 /// from a keys column and offsets (without touching values).
-/// When `or_into_existing` is true, ORs the flags into the trailing `end - start`
-/// rows already present in `result` instead of appending new rows.
 void extractKeyExistsFromKeysArray(
     const IColumn & keys_column,
     ColumnArray::OffsetsView offsets,
     const IColumn & key,
     IColumn & result,
     size_t start,
-    size_t end,
-    bool or_into_existing = false);
+    size_t end);
 
 /// Same as `extractKeyExistsFromKeysArray`, extracting keys and offsets from a Map's
 /// nested `Array(Tuple(K, V))` column.

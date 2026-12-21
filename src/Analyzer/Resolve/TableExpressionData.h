@@ -143,36 +143,22 @@ struct AnalysisTableExpressionData
     std::optional<SubcolumnInfo> tryGetSubcolumnInfo(std::string_view full_identifier_name) const
     {
         ensureColumnMembershipSetsArePopulated();
-        struct DeferredCandidate
-        {
-            std::string_view column_name;
-            std::string_view subcolumn_name;
-            DataTypePtr subcolumn_type;
-        };
-        std::optional<DeferredCandidate> deferred;
-        for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(full_identifier_name))
+        auto resolved = Nested::tryResolveSubcolumn(full_identifier_name, [&](std::string_view column_name) -> DataTypePtr
         {
             /// Use `column_names` as a fast existence check before forcing the
             /// `column_name_to_column_node` map to be built.
             if (!column_names.contains(column_name))
-                continue;
+                return nullptr;
             const auto & node_map = getColumnNodeMap();
             auto it = node_map.find(column_name);
-            if (it == node_map.end())
-                continue;
-            /// The type is checked first: `tryGetColumnNode` resolves an ALIAS column, and this lookup is only a probe.
-            if (auto subcolumn_info = it->second->getResultType()->tryGetSubcolumnInfo(subcolumn_name))
-            {
-                if (!subcolumn_info->yieldsToLongerColumnPrefix())
-                    return SubcolumnInfo{tryGetColumnNode(column_name), subcolumn_name, std::move(subcolumn_info->data.type)};
-                deferred = DeferredCandidate{column_name, subcolumn_name, std::move(subcolumn_info->data.type)};
-            }
-        }
+            return it != node_map.end() ? it->second->getResultType() : nullptr;
+        });
 
-        if (deferred)
-            return SubcolumnInfo{tryGetColumnNode(deferred->column_name), deferred->subcolumn_name, std::move(deferred->subcolumn_type)};
+        if (!resolved)
+            return std::nullopt;
 
-        return std::nullopt;
+        /// `tryGetColumnNode` resolves an ALIAS column, so it is called only for the winning match.
+        return SubcolumnInfo{tryGetColumnNode(resolved->column_name), resolved->subcolumn_name, std::move(resolved->info.data.type)};
     }
 
 private:

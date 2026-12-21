@@ -213,32 +213,19 @@ size_t applyStreamsMultiplier(size_t requested_num_streams, Float64 num_streams_
 /// never resolves through the subcolumn index even though the alias expression can produce it.
 std::optional<std::pair<String, String>> tryGetSubcolumnOfAliasColumn(const ColumnsDescription & storage_columns, const String & name)
 {
-    std::optional<std::pair<String, String>> deferred;
-    for (auto [parent_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
+    auto resolved = Nested::tryResolveSubcolumn(name, [&](std::string_view parent_name) -> DataTypePtr
     {
         const auto * parent = storage_columns.tryGet(String(parent_name));
-        if (!parent)
-            continue;
+        return parent ? parent->type : nullptr;
+    });
+    if (!resolved)
+        return {};
 
-        auto subcolumn_info = parent->type->tryGetSubcolumnInfo(subcolumn_name);
-        if (!subcolumn_info)
-            continue;
+    const auto * parent = storage_columns.tryGet(String(resolved->column_name));
+    if (!parent || parent->default_desc.kind != ColumnDefaultKind::Alias)
+        return {};
 
-        const bool is_alias = parent->default_desc.kind == ColumnDefaultKind::Alias;
-        if (!subcolumn_info->yieldsToLongerColumnPrefix())
-        {
-            if (is_alias)
-                return std::pair{String(parent_name), String(subcolumn_name)};
-            return {};
-        }
-
-        if (is_alias)
-            deferred = std::pair{String(parent_name), String(subcolumn_name)};
-        else
-            deferred.reset();
-    }
-
-    return deferred;
+    return std::pair{String(resolved->column_name), String(resolved->subcolumn_name)};
 }
 
 bool isSubcolumnOfAliasColumn(const ColumnsDescription & storage_columns, const String & name)
