@@ -29,13 +29,15 @@ INSERT INTO t_throttled_delete SELECT number, toString(number), number FROM numb
 
 blobs=$(${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.remote_data_paths WHERE disk_name = '${DISK_NAME}'")
 
-# The table is dropped synchronously, and its blobs are removed with a few `DeleteObjects` requests.
-# Counted per key, they cost about `blobs` tokens of a bucket that holds one, so the removal has to
-# wait for about (blobs - 1) / RATE seconds. Counted per request, as before, it costs a few tokens and
-# finishes almost at once. The bound is half of the per-key wait: far above the per-request time, and
-# tolerant to the blobs that are removed outside the batched requests and to tokens accrued in between.
-start_ms=$(${CLICKHOUSE_CLIENT} -q "SELECT toUnixTimestamp64Milli(now64(3))")
+# The drop only queues the blobs, and the background cleanup removes them with a few `DeleteObjects`
+# requests, so the wait for the cleanup is timed. Counted per key, the requests cost about `blobs`
+# tokens of a bucket that holds one, so the removal has to wait for about (blobs - 1) / RATE seconds.
+# Counted per request, as before, it costs a few tokens and finishes almost at once. The bound is half
+# of the per-key wait: far above the per-request time, and tolerant to the blobs that are removed
+# outside the batched requests and to tokens accrued in between.
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE t_throttled_delete SYNC"
+start_ms=$(${CLICKHOUSE_CLIENT} -q "SELECT toUnixTimestamp64Milli(now64(3))")
+${CLICKHOUSE_CLIENT} -q "SYSTEM WAIT BLOBS CLEANUP '${DISK_NAME}'"
 end_ms=$(${CLICKHOUSE_CLIENT} -q "SELECT toUnixTimestamp64Milli(now64(3))")
 
 echo "enough blobs: $(( blobs >= 10 ))"
