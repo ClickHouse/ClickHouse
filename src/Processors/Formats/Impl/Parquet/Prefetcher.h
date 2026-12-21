@@ -35,6 +35,9 @@ public:
         FormatParserSharedResourcesPtr parser_shared_resources_,
         const std::atomic<int> * is_cancelled = nullptr);
 
+    /// Whether `init` can read only the needed ranges of the file. Otherwise it reads the whole file into memory.
+    static bool supportsRandomAccess(ReadBuffer & reader_, const ReadOptions & options);
+
     /// Waits for in-progress reads to complete, cancels queued reads that haven't started yet.
     ~Prefetcher();
 
@@ -106,6 +109,9 @@ public:
 
     /// Whether reads go through the page cache, whose cells can be much larger than the ranges read.
     bool readsThroughPageCache() const;
+
+    /// Whether [offset, offset + size) of the file is in a local cache (see SeekableReadBuffer::isRangeCachedLocally).
+    bool isRangeCachedLocally(size_t offset, size_t size) const;
 
 private:
     friend class PrefetchHandle;
@@ -225,6 +231,10 @@ private:
     size_t file_size{};
     bool is_local_file = false;
     size_t min_bytes_for_seek{};
+    /// splitRange reads a range shorter than this in one piece.
+    size_t min_bytes_for_page_read{};
+    size_t cache_min_bytes_for_seek{};
+    size_t cache_min_bytes_for_page_read{};
     size_t bytes_per_read_task{};
 
     std::shared_ptr<ShutdownHelper> shutdown = std::make_shared<ShutdownHelper>();
