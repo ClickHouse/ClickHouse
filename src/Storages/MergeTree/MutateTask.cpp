@@ -3462,9 +3462,9 @@ bool PartMergerWriter::mutateOriginalPartAndPrepareProjections()
             /// projection (plus `_row_exists` when present). This avoids retaining
             /// unrelated wide source columns in the pre-calculate squash buffer.
             Block slim_block;
+            const auto & storage_columns = ctx->metadata_snapshot->getColumns();
             for (const auto & name : pre_calculate_required_columns)
-                if (cur_block.has(name))
-                    slim_block.insert(cur_block.getByName(name));
+                ProjectionDescription::insertRequiredColumn(slim_block, cur_block, name, storage_columns);
             if (cur_block.has(RowExistsColumn::name))
                 slim_block.insert(cur_block.getByName(RowExistsColumn::name));
 
@@ -5149,6 +5149,35 @@ static bool canSkipConversionToVariant(const MergeTreeDataPartPtr & part, const 
     return isVariantExtension(part_column->type, command.data_type);
 }
 
+/// A write is discarded if a later drop of the same task removes its column and no current column or subcolumn has its name.
+static std::vector<bool> getCommandsDiscardedByLaterDrop(const MutationCommands & commands, const StorageMetadataPtr & metadata_snapshot)
+{
+    std::vector<bool> discarded(commands.size(), false);
+    const auto & columns = metadata_snapshot->getColumns();
+    NameSet dropped_later;
+    auto is_dropped = [&](const String & name)
+    { return dropped_later.contains(name) && !columns.hasColumnOrSubcolumn(GetColumnsOptions::All, name); };
+    for (size_t i = commands.size(); i > 0; --i)
+    {
+        const auto & command = commands[i - 1];
+        if (command.type == MutationCommand::DROP_COLUMN && !command.clear)
+            dropped_later.insert(command.column_name);
+        else if (command.type == MutationCommand::RENAME_COLUMN)
+            dropped_later.clear();
+        else if ((command.type == MutationCommand::READ_COLUMN && !command.read_for_patch)
+                 || command.type == MutationCommand::MATERIALIZE_COLUMN)
+            discarded[i - 1] = is_dropped(command.column_name);
+        else if (command.type == MutationCommand::UPDATE)
+        {
+            auto alter = command.ast();
+            discarded[i - 1] = alter && alter->update_assignments && !alter->update_assignments->children.empty()
+                && std::ranges::all_of(alter->update_assignments->children, [&](const ASTPtr & child)
+                    { return is_dropped(child->as<ASTAssignment &>().column_name); });
+        }
+    }
+    return discarded;
+}
+
 static bool canSkipMutationCommandForPart(const MergeTreeDataPartPtr & part, const StorageMetadataPtr & metadata_snapshot, const MutationCommand & command, const ContextPtr & context)
 {
     /// The partition ids of a command scoped with `IN PARTITION` are resolved once, when the mutation
@@ -5528,9 +5557,11 @@ bool MutateTask::prepare()
     /// A mutation reads its source part; a distributed plan would rebuild the read over every part of the table.
     context_for_reading->setSetting("make_distributed_plan", false);
 
-    for (const auto & command : *ctx->commands)
+    const auto discarded_by_later_drop = getCommandsDiscardedByLaterDrop(*ctx->commands, ctx->metadata_snapshot);
+    for (size_t i = 0; i < ctx->commands->size(); ++i)
     {
-        if (!canSkipMutationCommandForPart(ctx->source_part, ctx->metadata_snapshot, command, context_for_reading))
+        const auto & command = (*ctx->commands)[i];
+        if (!discarded_by_later_drop[i] && !canSkipMutationCommandForPart(ctx->source_part, ctx->metadata_snapshot, command, context_for_reading))
             ctx->commands_for_part.emplace_back(command);
     }
 

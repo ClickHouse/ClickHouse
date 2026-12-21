@@ -52,8 +52,9 @@
 #include <boost/multi_index_container.hpp>
 #include <boost/multi_index/ordered_index.hpp>
 #include <boost/multi_index/global_fun.hpp>
-#include <boost/range/iterator_range_core.hpp>
 #include <QueryPipeline/QueryPipeline.h>
+
+#include <ranges>
 
 namespace DB
 {
@@ -1227,7 +1228,7 @@ public:
 
     /// Forget the bitmap-store bookkeeping of parts that have left the part set.
     void dropUniqueKeyBitmaps(const DataPartsVector & parts);
-    void dropUniqueKeyBitmaps(const DataPartPtr & part, const DataPartsAnyLock & lock);
+    void dropUniqueKeyBitmaps(const DataPartsVector & parts, const DataPartsAnyLock & lock);
 
     /// Moves to outdated state patch parts that do not need to be applied to regular parts.
     virtual size_t clearUnusedPatchParts();
@@ -1957,6 +1958,9 @@ protected:
     /// under lockForShare if rename is possible.
     String relative_data_path;
 
+    /// Parts the replication queue says the table has or will have; `clearUnusedPatchParts` keeps the patches they need.
+    virtual std::vector<MergeTreePartInfo> getQueuedPartInfos() const { return {}; }
+
 private:
     /// Columns and secondary indices sizes can be calculated lazily.
     mutable std::mutex columns_and_secondary_indices_sizes_mutex;
@@ -2147,19 +2151,22 @@ protected:
     using DataPartIteratorByInfo = DataPartsIndexes::index<TagByInfo>::type::iterator;
     using DataPartIteratorByStateAndInfo = DataPartsIndexes::index<TagByStateAndInfo>::type::iterator;
 
-    boost::iterator_range<DataPartIteratorByStateAndInfo> getDataPartsStateRange(DataPartState state, DataPartKind kind) const
+    std::ranges::subrange<DataPartIteratorByStateAndInfo> getDataPartsStateRange(DataPartState state, DataPartKind kind) const
     {
-        return data_parts_by_state_and_info.equal_range(DataPartStateAndKind{state, kind}, LessStateDataPart());
+        auto [begin, end] = data_parts_by_state_and_info.equal_range(DataPartStateAndKind{state, kind}, LessStateDataPart());
+        return {begin, end};
     }
 
-    boost::iterator_range<DataPartIteratorByStateAndInfo> getDataPartsStateRange(DataPartState state) const
+    std::ranges::subrange<DataPartIteratorByStateAndInfo> getDataPartsStateRange(DataPartState state) const
     {
-        return data_parts_by_state_and_info.equal_range(state, LessStateDataPart());
+        auto [begin, end] = data_parts_by_state_and_info.equal_range(state, LessStateDataPart());
+        return {begin, end};
     }
 
-    boost::iterator_range<DataPartIteratorByInfo> getDataPartsPartitionRange(const String & partition_id) const
+    std::ranges::subrange<DataPartIteratorByInfo> getDataPartsPartitionRange(const String & partition_id) const
     {
-        return data_parts_by_info.equal_range(PartitionID(partition_id), LessDataPart());
+        auto [begin, end] = data_parts_by_info.equal_range(PartitionID(partition_id), LessDataPart());
+        return {begin, end};
     }
 
     std::optional<UInt64> totalRowsByPartitionPredicateImpl(

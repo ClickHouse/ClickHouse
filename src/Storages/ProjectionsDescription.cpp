@@ -6,6 +6,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/FilterDescription.h>
+#include <Common/FailPoint.h>
 #include <Common/iota.h>
 #include <Common/quoteString.h>
 #include <Core/Defines.h>
@@ -56,6 +57,11 @@
 
 namespace DB
 {
+
+namespace FailPoints
+{
+    extern const char projection_calculation_ignore_lightweight_delete_mask[];
+}
 
 namespace ErrorCodes
 {
@@ -852,6 +858,19 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     return result;
 }
 
+void ProjectionDescription::insertRequiredColumn(Block & to, const Block & block, const String & name, const ColumnsDescription & columns)
+{
+    auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+    const auto * parent = column && column->isSubcolumn() ? block.findByName(column->getNameInStorage()) : nullptr;
+    if (parent)
+        to.insert(ColumnWithTypeAndName(
+            parent->type->getSubcolumn(column->getSubcolumnName(), parent->column),
+            parent->type->getSubcolumnType(column->getSubcolumnName()),
+            name));
+    else if (const auto * exact = block.findByName(name))
+        to.insert(*exact);
+}
+
 StoragePtr ProjectionDescription::createQuerySource(const StorageInMemoryMetadata & table_metadata) const
 {
     return createProjectionQuerySource(table_metadata.getColumns(), MergeTreeData::createVirtuals(&table_metadata.partition_key));
@@ -927,7 +946,10 @@ Block ProjectionDescription::calculateByQuery(
     }
 
     /// Drop lightweight-deleted rows, after `_part_offset` is generated so the survivors keep their parent offsets
-    if (block.has(RowExistsColumn::name))
+    bool apply_deleted_mask = block.has(RowExistsColumn::name);
+    /// Calculates the projection from all rows, as older versions did in some cases, so that tests can create such projection parts.
+    fiu_do_on(FailPoints::projection_calculation_ignore_lightweight_delete_mask, { apply_deleted_mask = false; });
+    if (apply_deleted_mask)
     {
         FilterDescription row_exists_filter(*block.getByName(RowExistsColumn::name).column);
         const size_t existing_rows = row_exists_filter.countBytesInFilter();
