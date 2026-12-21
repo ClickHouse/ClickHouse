@@ -338,9 +338,13 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
             query_info.prewhere_info);
         result->current_schema_column_mapper
             = configuration->getCurrentSchemaColumnMapperForFilters(storage_snapshot->metadata, context);
+        /// A data file keeps its path when a schema change gives a column name to another field.
         if (result->condition_hash && result->current_schema_column_mapper)
         {
-            if (const auto & name_mapping = result->current_schema_column_mapper->getIcebergNameMapping())
+            const auto & mapper = *result->current_schema_column_mapper;
+            result->condition_hash = queryConditionCacheHash(*result->condition_hash, mapper.getStorageColumnEncodingHash());
+            result->condition_hash = queryConditionCacheHash(*result->condition_hash, mapper.getIcebergInitialDefaultsHash());
+            if (const auto & name_mapping = mapper.getIcebergNameMapping())
                 result->condition_hash = queryConditionCacheHash(*result->condition_hash, name_mapping->hash);
         }
         /// The delete transforms of a data lake need row numbers only for files with attached deletes;

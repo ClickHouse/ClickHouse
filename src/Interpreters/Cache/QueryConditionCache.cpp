@@ -285,17 +285,7 @@ UUID QueryConditionCache::getTableIdForFileEntries(
     hash.update(structure);
     if (column_mapper)
     {
-        /// Sorted, because the order of an `unordered_map` is not stable.
-        const auto & encoding = column_mapper->getStorageColumnEncoding();
-        std::vector<std::pair<std::string_view, Int64>> sorted_encoding(encoding.begin(), encoding.end());
-        std::sort(sorted_encoding.begin(), sorted_encoding.end());
-        hash.update(sorted_encoding.size());
-        for (const auto & [name, field_id] : sorted_encoding)
-        {
-            hash.update(name.size());
-            hash.update(name);
-            hash.update(field_id);
-        }
+        hash.update(column_mapper->getStorageColumnEncodingHash());
         /// The value read for a field absent from the file.
         hash.update(column_mapper->getIcebergInitialDefaultsHash());
     }

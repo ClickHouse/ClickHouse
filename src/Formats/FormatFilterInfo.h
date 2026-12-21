@@ -168,6 +168,8 @@ public:
     [[nodiscard]] bool hasIcebergInitialDefaults() const { return !iceberg_initial_defaults.empty(); }
     /// 0 if there are no defaults.
     [[nodiscard]] UInt64 getIcebergInitialDefaultsHash() const;
+    /// Of the storage encoding; does not depend on the iteration order of its map.
+    [[nodiscard]] UInt64 getStorageColumnEncodingHash() const;
 
     /// The path of the struct that has the field `path` of the storage encoding, empty for a top-level field, or nullptr for a list
     /// element or a map key or value. A field name can have dots, so `t.s.j` can be the field `s.j` of `t` or the field `j` of `t.s`.

@@ -199,6 +199,21 @@ UInt64 ColumnMapper::getIcebergInitialDefaultsHash() const
     return hash.get64();
 }
 
+UInt64 ColumnMapper::getStorageColumnEncodingHash() const
+{
+    VectorWithMemoryTracking<std::pair<std::string_view, Int64>> sorted(storage_encoding.begin(), storage_encoding.end());
+    std::sort(sorted.begin(), sorted.end());
+    SipHash hash;
+    hash.update(sorted.size());
+    for (const auto & [name, field_id] : sorted)
+    {
+        hash.update(name.size());
+        hash.update(name);
+        hash.update(field_id);
+    }
+    return hash.get64();
+}
+
 /// `value` of the type `from` as a value of the type `to`, whose structs can have only some of the elements of the structs of
 /// `from`, at any depth. A tuple cannot be converted to a tuple with fewer elements, so the elements are taken by name.
 static Field projectIcebergInitialDefault(const Field & value, const DataTypePtr & from, const DataTypePtr & to)
