@@ -1512,13 +1512,15 @@ int mainImpl(int argc, char ** argv)
     }
 
     /// --- Passthrough mode ---
-    /// If the first extra argument does not start with '--', treat it as a command to exec
-    /// directly without server startup, as the entrypoints of the docker official images do.
+    /// If the first extra argument does not start with '-', treat it as a command to exec
+    /// directly without server startup, as the entrypoints of the docker official images do
+    /// (`docker run <image> bash`). An argument that starts with '-' is an argument of the server,
+    /// a short option (`-L <file>`) as well as a long one.
     ///
     /// For recognized ClickHouse subcommand names (client, local, etc.) resolve the path
     /// via bin_dir so that multi-tool dispatch (by argv[0] basename) works correctly.
     /// For everything else (echo, date, bash, ...) let PATH resolution handle it.
-    if (!extra_args.empty() && !extra_args[0].starts_with("--"))
+    if (!extra_args.empty() && !extra_args[0].starts_with("-"))
     {
         static constexpr std::array clickhouse_tools = {
             "clickhouse-client",
@@ -1563,7 +1565,8 @@ int mainImpl(int argc, char ** argv)
         execvp(exec_argv[0], exec_argv.data());
         const int exec_errno = errno;
         std::cerr << "docker-init: failed to exec '" << extra_args[0] << "': " << strerror(exec_errno) << "\n"; // NOLINT(concurrency-mt-unsafe)
-        if (exec_errno == ENOENT)
+        /// Only in an image without a shell: in the others the program is simply not there.
+        if (exec_errno == ENOENT && findProgram("sh").empty())
             std::cerr << "docker-init: the image contains only ClickHouse, without a shell or other programs; "
                          "mount the program you need into the container\n";
         return 1;
