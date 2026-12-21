@@ -58,12 +58,10 @@ std::optional<uint64_t> getCgroupsV1MemoryLimit()
     if (!cgroup_path.has_value())
         return {};
 
-    std::ifstream limit_file(std::filesystem::path(*cgroup_path) / "memory.limit_in_bytes");
-    uint64_t limit = 0;
-    if (limit_file >> limit)
-        return limit;
-#endif
+    return readCgroupsV1EffectiveMemoryLimit(*cgroup_path);
+#else
     return {};
+#endif
 }
 
 std::optional<uint64_t> getWindowsJobObjectMemoryLimit()

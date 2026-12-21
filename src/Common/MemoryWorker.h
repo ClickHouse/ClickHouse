@@ -45,11 +45,18 @@ struct ICgroupsReader
     };
 
 #if defined(OS_LINUX)
+    struct CgroupsPath
+    {
+        std::string path;
+        std::string mount_point;
+        CgroupsVersion version;
+    };
+
     static std::shared_ptr<ICgroupsReader>
     createCgroupsReader(ICgroupsReader::CgroupsVersion version, const std::filesystem::path & cgroup_path);
 
-    /// Return <path, version>
-    static std::pair<std::string, CgroupsVersion> getCgroupsPath();
+    /// Return <path, mount_point, version>
+    static CgroupsPath getCgroupsPath();
 #endif
 
     virtual ~ICgroupsReader() = default;
@@ -260,6 +267,7 @@ private:
     [[maybe_unused]] bool cgroup_memory_max_warnings_printed = false;
 
 #if defined(OS_LINUX)
+    std::vector<CgroupMemoryLevel> openCgroupsV1MemoryLevels(const std::string & cgroup_path, const std::string & mount_point);
     std::vector<CgroupMemoryLevel> openCgroupsV2MemoryLevels(const std::string & cgroup_path);
 
     /// The `memory` files of a cgroup v2 exist only while its parent enables the `memory` controller,
