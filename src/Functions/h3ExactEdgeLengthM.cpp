@@ -49,7 +49,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeFloat64>();
+        return make_intrusive<DataTypeFloat64>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

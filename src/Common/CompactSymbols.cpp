@@ -1,4 +1,5 @@
 #include <Common/CompactSymbols.h>
+#include <Common/iota.h>
 #include <base/sanitizer_defs.h>
 
 #include <algorithm>
@@ -6,7 +7,6 @@
 #include <limits>
 #include <memory>
 #include <new>
-#include <numeric>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -235,7 +235,7 @@ std::vector<char> encode(std::span<const Symbol> symbols)
     }
 
     std::vector<size_t> address_order(symbols.size());
-    std::iota(address_order.begin(), address_order.end(), 0);
+    iota(address_order.data(), address_order.size(), size_t{0});
     std::stable_sort(
         address_order.begin(), address_order.end(), [&](size_t lhs, size_t rhs) { return symbols[lhs].address < symbols[rhs].address; });
 

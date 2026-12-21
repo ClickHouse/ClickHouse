@@ -3,6 +3,7 @@
 #include <utility>
 
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/NumberTraits.h>
@@ -141,7 +142,7 @@ namespace
     /// Returns the positions used by `indexes[begin, end)` in the order of their first occurrence, the same list as `mapUniqueIndex`.
     template <typename T>
     MutableColumnPtr getUsedPositions(
-        const PaddedPODArray<T> & indexes, size_t begin, size_t end, size_t dictionary_size, size_t num_special_positions)
+        PaddedSpan<const T> indexes, size_t begin, size_t end, size_t dictionary_size, size_t num_special_positions)
     {
         auto res = ColumnVector<T>::create(dictionary_size);
         T * positions = res->getData().data();
@@ -1144,6 +1145,20 @@ ColumnPtr ColumnLowCardinality::getMinimalDictionary(UInt64 offset, UInt64 limit
     }
 
     return getDictionary().getNestedColumn()->index(*positions, 0);
+}
+
+void ColumnLowCardinality::filterArrayElements(IColumn::Offsets & offsets, FilterView filt)
+{
+    /// Like `filter` above, writes to the indexes, which the owner of this column has to own uniquely.
+    IColumn & indexes = *idx.getIndexesPtr();
+    switch (idx.getSizeOfIndexType())
+    {
+        case sizeof(UInt8): filterArraysImplInPlace<UInt8>(assert_cast<ColumnUInt8 &>(indexes).getData(), offsets, filt); break;
+        case sizeof(UInt16): filterArraysImplInPlace<UInt16>(assert_cast<ColumnUInt16 &>(indexes).getData(), offsets, filt); break;
+        case sizeof(UInt32): filterArraysImplInPlace<UInt32>(assert_cast<ColumnUInt32 &>(indexes).getData(), offsets, filt); break;
+        case sizeof(UInt64): filterArraysImplInPlace<UInt64>(assert_cast<ColumnUInt64 &>(indexes).getData(), offsets, filt); break;
+        default: throwUnexpectedLowCardinalityIndexType(idx.getSizeOfIndexType());
+    }
 }
 
 PaddedPODArray<UInt64> ColumnLowCardinality::getDistinctIndexes(size_t offset, size_t limit) const
