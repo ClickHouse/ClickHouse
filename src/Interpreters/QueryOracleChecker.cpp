@@ -4620,7 +4620,7 @@ bool QueryOracleChecker::checkDictGetVsJoin(const ASTSelectQuery &, const Contex
     auto join_opt = OracleExec::executeRows(
         "SELECT k, ifNull(any(s.val), -1), toUInt8(any(s.id) IS NOT NULL) "
         "FROM (SELECT number AS k FROM numbers(100)) AS n "
-        "LEFT JOIN " + src + " AS s ON n.k = s.id GROUP BY k",
+        "ALL LEFT JOIN " + src + " AS s ON n.k = s.id GROUP BY k",
         fixture.context(), ResultShape::SortedBag, {{"join_use_nulls", Field(UInt64(1))}});
     if (!dict_opt || !join_opt)
         return false;
@@ -4931,8 +4931,8 @@ bool QueryOracleChecker::checkJoinOrderSweep(const ASTSelectQuery &, const Conte
 
     const String sql =
         "SELECT " + j1 + ".a, " + j1 + ".x, " + j2 + ".y, " + j3 + ".z FROM " + j1
-        + " INNER JOIN " + j2 + " ON " + j1 + ".a = " + j2 + ".a"
-        + " INNER JOIN " + j3 + " ON " + j2 + ".a = " + j3 + ".a";
+        + " ALL INNER JOIN " + j2 + " ON " + j1 + ".a = " + j2 + ".a"
+        + " ALL INNER JOIN " + j3 + " ON " + j2 + ".a = " + j3 + ".a";
 
     ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
 
@@ -5197,7 +5197,7 @@ bool QueryOracleChecker::checkCorrelatedSubquery(const ASTSelectQuery &, const C
         {{"allow_experimental_correlated_subqueries", Field(UInt64(1))}});
     auto deco_opt = OracleExec::executeRows(
         "SELECT " + t + ".id, cnt.c FROM " + t
-        + " INNER JOIN (SELECT k, count() AS c FROM " + u + " GROUP BY k) AS cnt ON cnt.k = " + t + ".k",
+        + " ALL INNER JOIN (SELECT k, count() AS c FROM " + u + " GROUP BY k) AS cnt ON cnt.k = " + t + ".k",
         fixture.context(), ResultShape::SortedBag);
     if (!corr_opt || !deco_opt)
         return false;

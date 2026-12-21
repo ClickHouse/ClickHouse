@@ -29,6 +29,8 @@ std::span<const PinnedSetting> oraclePinnedSettings()
         p.push_back({"date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands", Field(false),
                      "DateTime64 prints as the oracles expect"});
         p.push_back({"interval_output_format", Field("numeric"), "Interval prints as the oracles expect"});
+        /// Extremes add rows to the result.
+        p.push_back({"extremes", Field(false), "no extra rows in the compared result"});
 
         /// The oracle's own wall-clock cap (throws, never truncates).
         p.push_back({"max_execution_time", Field(UInt64(10)), "oracle sub-query time cap"});

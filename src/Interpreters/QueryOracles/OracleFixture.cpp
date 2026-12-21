@@ -14,6 +14,7 @@
 #include <Parsers/ParserQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Common/Hex.h>
+#include <Common/SettingsChanges.h>
 #include <Common/quoteString.h>
 #include <Common/SipHash.h>
 
@@ -114,7 +115,29 @@ ContextMutablePtr makeFixtureContext(const ContextMutablePtr & caller)
 {
     auto context = Context::createCopy(caller);
     Settings settings;
-    settings.applyChanges(caller->getAccess()->getDefaultSettings());
+    /// `compatibility` brings the defaults of an older version with it, for every setting at once.
+    SettingsChanges profile_defaults = caller->getAccess()->getDefaultSettings();
+    std::erase_if(profile_defaults, [](const SettingChange & change) { return change.name == "compatibility"; });
+    settings.applyChanges(profile_defaults);
+    /// The fixture statements are written for the default semantics of a query. A profile may change
+    /// them (join strictness, NULL handling, set operations, aliases, the analyzer, the columns of `*`,
+    /// the dialect, ...), and a probe would then compare two results of different meaning: the
+    /// settings that change what a query means, as opposed to how fast it runs, are reset.
+    for (const auto * name : {
+             "join_default_strictness", "join_any_take_last_row", "join_use_nulls", "any_join_distinct_right_table_keys",
+             "joined_subquery_requires_alias", "cross_to_inner_join_rewrite",
+             "analyzer_compatibility_join_using_top_level_identifier",
+             "transform_null_in", "aggregate_functions_null_for_empty", "cast_keep_nullable", "data_type_default_nullable",
+             "group_by_use_nulls", "insert_null_as_default", "use_variant_as_common_type", "decimal_check_overflow",
+             "union_default_mode", "except_default_mode", "intersect_default_mode",
+             "prefer_column_name_to_alias", "enable_positional_arguments", "enable_named_columns_in_function_tuple",
+             "asterisk_include_materialized_columns", "asterisk_include_alias_columns",
+             "count_distinct_implementation", "totals_mode", "totals_auto_threshold", "final",
+             "do_not_merge_across_partitions_select_final", "optimize_on_insert", "insert_deduplicate",
+             "async_insert", "wait_for_async_insert", "lightweight_delete_mode",
+             "session_timezone", "dialect", "allow_experimental_analyzer", "flatten_nested",
+             "default_table_engine", "default_temporary_table_engine"})
+        settings.setDefaultValue(name);
     /// The fixture drops the tables it made, whatever their size.
     settings[Setting::max_table_size_to_drop] = 0;
     settings[Setting::max_partition_size_to_drop] = 0;

@@ -9,7 +9,8 @@
 # a caller with `apply_deleted_mask = 0` sees the rows a lightweight DELETE removed, and one with
 # `apply_patch_parts = 0` does not see a lightweight UPDATE. Neither may make the DELETE or the
 # UPDATE probe report a mismatch. Nor may a settings profile (which the fixture keeps) that changes
-# the TabSeparated text the oracles compare, such as CRLF line ends, make the scalar probes report one.
+# the TabSeparated text the oracles compare, such as CRLF line ends, make the scalar probes report one,
+# or one that changes what a query means, such as the default strictness of a join, the join probes.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -52,28 +53,35 @@ $CLICKHOUSE_CLIENT --query "
     WHERE database = currentDatabase() AND name LIKE '\\\\_\\\\_oracle\\\\_fx\\\\_%';
 "
 
-# A settings profile that changes the TabSeparated output: CRLF line ends, NULL, decimals, booleans.
+# A settings profile that changes the TabSeparated output (CRLF line ends, NULL, decimals, booleans) and
+# the meaning of queries (ANY joins taking the last row, NULLs of joins and of IN, the columns of `*`,
+# bare UNION).
 profile="profile_05969_${CLICKHOUSE_DATABASE}"
 user="user_05969_${CLICKHOUSE_DATABASE}"
 $CLICKHOUSE_CLIENT --query "
     DROP USER IF EXISTS $user;
     DROP SETTINGS PROFILE IF EXISTS $profile;
     CREATE SETTINGS PROFILE $profile SETTINGS output_format_tsv_crlf_end_of_line = 1, format_tsv_null_representation = 'NULL',
-        output_format_decimal_trailing_zeros = 1, bool_true_representation = 'yes', bool_false_representation = 'no';
+        output_format_decimal_trailing_zeros = 1, bool_true_representation = 'yes', bool_false_representation = 'no',
+        join_default_strictness = 'ANY', join_any_take_last_row = 1, join_use_nulls = 1, transform_null_in = 1,
+        asterisk_include_materialized_columns = 1, union_default_mode = 'DISTINCT';
     CREATE USER $user IDENTIFIED WITH no_password SETTINGS PROFILE $profile;
     GRANT SELECT, INSERT, ALTER, CREATE TABLE, DROP TABLE ON ${CLICKHOUSE_DATABASE}.* TO $user;
     GRANT TABLE ENGINE ON MergeTree TO $user;
     GRANT SELECT ON system.* TO $user;
 "
 
-# The number of times the materialized-column probe created its table in this database.
-matcol_probes()
+# Whether the materialized-column, the correlated-subquery and the join-order probes each created a table
+# in this database.
+profile_probes()
 {
     $CLICKHOUSE_CLIENT --query "
         SYSTEM FLUSH LOGS query_log;
-        SELECT count() FROM system.query_log
-        WHERE event_date >= yesterday() AND type = 'QueryFinish' AND is_internal
-            AND current_database = currentDatabase() AND startsWith(query, 'CREATE TABLE __oracle_fx_matcol_')"
+        SELECT countIf(startsWith(query, 'CREATE TABLE __oracle_fx_matcol_')) > 0
+            AND countIf(startsWith(query, 'CREATE TABLE __oracle_fx_corrsub_')) > 0
+            AND countIf(startsWith(query, 'CREATE TABLE __oracle_fx_joinorder_')) > 0
+        FROM system.query_log
+        WHERE event_date >= yesterday() AND type = 'QueryFinish' AND is_internal AND current_database = currentDatabase()"
 }
 
 profile_mismatches=0
@@ -81,14 +89,14 @@ for _ in $(seq 1 10)
 do
     batch_mismatches=$($CLICKHOUSE_CLIENT --user "$user" --ignore-error --query "
         SET send_logs_level = 'none';
-        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1, ast_fuzzer_oracles = 'MaterializedColumn,SequenceFunnel,Cardinality,PivotContainment';
+        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1, ast_fuzzer_oracles = 'MaterializedColumn,SequenceFunnel,Cardinality,PivotContainment,CorrelatedSubquery,JoinOrderSweep';
         $rounds
     " 2>&1 >/dev/null | grep -c 'oracle mismatch')
     profile_mismatches=$((profile_mismatches + batch_mismatches))
-    [[ $(matcol_probes) -gt 0 ]] && break
+    [[ $(profile_probes) -eq 1 ]] && break
 done
 
-echo "profile with CRLF: oracle mismatches $profile_mismatches, materialized-column probe ran $([[ $(matcol_probes) -gt 0 ]] && echo 1 || echo 0)"
+echo "settings profile: oracle mismatches $profile_mismatches, probes ran $(profile_probes)"
 $CLICKHOUSE_CLIENT --query "
     SELECT 'fixture tables left', count() FROM system.tables
     WHERE database = currentDatabase() AND name LIKE '\\\\_\\\\_oracle\\\\_fx\\\\_%';
