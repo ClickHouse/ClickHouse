@@ -1637,6 +1637,8 @@ void ClientBase::initClientContext(ContextMutablePtr context)
 void ClientBase::resetClientContextAfterQuery(const Settings & settings_before_query)
 {
     client_context->setSettings(settings_before_query);
+    /// Drop the `param_x` of an `INSERT ... SETTINGS` clause, which `applySettingsFromQuery` added for this query only.
+    client_context->setQueryParameters(query_parameters);
 }
 
 bool ClientBase::isFileDescriptorSuitableForInput(int fd)
