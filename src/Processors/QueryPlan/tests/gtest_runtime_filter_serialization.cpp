@@ -535,7 +535,7 @@ ColumnPtr makeLowCardinalityNullableColumn(const DataTypePtr & type, const std::
 
 TEST(RuntimeFilterSerialization, TransportedPartialsOfNullableKeysSkipNulls)
 {
-    for (const auto & nested_type : DataTypes{std::make_shared<DataTypeUInt64>(), stringType()})
+    for (const auto & nested_type : DataTypes{make_intrusive<DataTypeUInt64>(), stringType()})
     {
         const auto type = makeNullable(nested_type);
         const auto make_partial = [&](UInt64 from, UInt64 to)
@@ -574,7 +574,7 @@ TEST(RuntimeFilterSerialization, TransportedPartialsOfNullableKeysSkipNulls)
 
 TEST(RuntimeFilterSerialization, TransportedPartialsOfLowCardinalityNullableKeysSkipNulls)
 {
-    const auto type = std::make_shared<DataTypeLowCardinality>(makeNullable(stringType()));
+    const auto type = make_intrusive<DataTypeLowCardinality>(makeNullable(stringType()));
     const auto make_partial = [&](UInt64 from, UInt64 to)
     {
         std::vector<std::optional<String>> rows{std::nullopt, std::nullopt};

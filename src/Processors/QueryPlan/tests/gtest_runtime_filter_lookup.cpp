@@ -445,7 +445,7 @@ TEST(RuntimeFilterLookup, ReplacementBloomFilterOfANullableKeySkipsTheNullRowsFr
 {
     /// Row 0 is before `first_row`. The NULL rows keep the nested values 2 and 4, which are not keys.
     tryRegisterFunctions();
-    const auto type = makeNullable(std::make_shared<DataTypeUInt64>());
+    const auto type = makeNullable(make_intrusive<DataTypeUInt64>());
     auto make_keys = [](std::initializer_list<std::pair<UInt64, bool>> rows) -> ColumnPtr
     {
         auto nested = ColumnUInt64::create();
@@ -471,7 +471,7 @@ TEST(RuntimeFilterLookup, DenseBitsetOfANullableKeySkipsTheNullRows)
 {
     /// The NULL rows keep the nested values 2 and 4, which are not keys.
     tryRegisterFunctions();
-    const auto type = makeNullable(std::make_shared<DataTypeUInt16>());
+    const auto type = makeNullable(make_intrusive<DataTypeUInt16>());
     auto make_keys = [](std::initializer_list<std::pair<UInt16, bool>> rows) -> ColumnPtr
     {
         auto nested = ColumnUInt16::create();

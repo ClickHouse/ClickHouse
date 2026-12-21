@@ -415,6 +415,21 @@ size_t keepHashesOfNonNullRows(Hash * hashes, size_t count, size_t start_row, co
     return kept;
 }
 
+/// Clears the `mask` bits of the NULL rows and returns how many of them were set.
+size_t rejectNullRows(UInt8 * mask, const std::optional<NullMapView> & null_map)
+{
+    if (!null_map || memoryIsZero(null_map->data(), 0, null_map->size()))
+        return 0;
+    size_t rejected = 0;
+    for (size_t row = 0; row < null_map->size(); ++row)
+    {
+        const UInt8 is_null = !!(*null_map)[row];
+        rejected += mask[row] & is_null;
+        mask[row] &= !is_null;
+    }
+    return rejected;
+}
+
 template <typename HashPolicy, typename ProcessBatch>
 void forEachColumnHashBatch(const IColumn & original_column, ProcessBatch && process_batch, size_t first_row = 0)
 {
@@ -801,16 +816,7 @@ ColumnPtr ApproximateSetRuntimeFilter::find(const ColumnWithTypeAndName & values
         },
         bloom_filter);
 
-    if (keys.null_map && !memoryIsZero(keys.null_map->data(), 0, keys.null_map->size()))
-    {
-        const auto & null_map = *keys.null_map;
-        for (size_t row = 0; row < dst_data.size(); ++row)
-        {
-            const UInt8 is_null = !!null_map[row];
-            found_count -= dst_data[row] & is_null;
-            dst_data[row] &= !is_null;
-        }
-    }
+    found_count -= rejectNullRows(dst_data.data(), keys.null_map);
 
     rows_passed = found_count;
     return dst;
@@ -1451,8 +1457,8 @@ JoinBloomFilter::JoinBloomFilter(
 
 ColumnPtr JoinBloomFilter::find(const ColumnWithTypeAndName & values, std::optional<size_t> & rows_passed) const
 {
-    const ColumnPtr column = values.column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
-    const size_t rows = column->size();
+    const auto keys = getColumnInternals(values.column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality());
+    const size_t rows = keys.keys->size();
     auto result = ColumnUInt8::create(rows);
     UInt8 * mask = result->getData().data();
     size_t found_count = 0;
@@ -1460,13 +1466,13 @@ ColumnPtr JoinBloomFilter::find(const ColumnWithTypeAndName & values, std::optio
     if (key_hashing == KeyHashing::Bytes)
     {
         forEachColumnHashBatch<SingleHashPolicy>(
-            *column,
+            *keys.keys,
             [&](const UInt64 * hashes, size_t count, size_t start_row)
             { found_count += bloom_filter->findHashes(hashes, count, mask + start_row); });
     }
     else
     {
-        const auto & strings = assert_cast<const ColumnString &>(*column);
+        const auto & strings = assert_cast<const ColumnString &>(*keys.keys);
         /// Each batch writes the first `count` hashes before reading them.
         std::array<UInt64, RuntimeBloomFilterHash::max_packed_strings> hashes; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
         for (size_t begin = 0; begin < rows; begin += hashes.size())
@@ -1476,6 +1482,7 @@ ColumnPtr JoinBloomFilter::find(const ColumnWithTypeAndName & values, std::optio
             found_count += bloom_filter->findHashes(hashes.data(), count, mask + begin);
         }
     }
+    found_count -= rejectNullRows(mask, keys.null_map);
 
     rows_passed = found_count;
     return result;
