@@ -12,6 +12,7 @@
 #include <IO/readFloatText.h>
 #include <IO/readDecimalText.h>
 #include <IO/Operators.h>
+#include <Common/DateLUTImpl.h>
 #include <cstdint>
 #include <cstdlib>
 #include <bit>
@@ -1819,7 +1820,9 @@ ReturnType readDateTimeTextFallback(
         }
         datetime *= negative_multiplier;
 
-        if (too_short && negative_multiplier != -1)
+        /// A fractional part makes a short number a DT64 timestamp, see above.
+        const bool has_fractional_part = dt64_mode && !buf.eof() && *buf.position() == '.';
+        if (too_short && negative_multiplier != -1 && !has_fractional_part)
         {
             if constexpr (throw_exception)
                 throw Exception(ErrorCodes::CANNOT_PARSE_DATETIME, "Cannot parse DateTime");
@@ -2683,9 +2686,26 @@ void readTSVFieldCRLF(String & s, ReadBuffer & buf)
     readEscapedStringIntoImpl<String, false, true>(s, buf);
 }
 
+void escapeDotInJSONKey(String & out, std::string_view key)
+{
+    size_t pos = 0;
+    while (true)
+    {
+        size_t dot = key.find('.', pos);
+        if (dot == std::string_view::npos)
+            break;
+        out.append(key.substr(pos, dot - pos));
+        out.append("%2E");
+        pos = dot + 1;
+    }
+    out.append(key.substr(pos));
+}
+
 String escapeDotInJSONKey(const String & key)
 {
-    return boost::replace_all_copy(key, ".", "%2E");
+    String res;
+    escapeDotInJSONKey(res, key);
+    return res;
 }
 
 String unescapeDotInJSONKey(const String & key)

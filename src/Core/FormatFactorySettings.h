@@ -80,6 +80,8 @@ Enables or disables skipping the repeated occurrences of a field within one row 
 
 When enabled, a field that appears more than once in a row keeps its first value and its other occurrences are skipped, instead of throwing the `Duplicate field found` exception. Schema inference then infers the type of such a field from its first value.
 
+While `input_format_json_ignore_unnecessary_fields` and `input_format_skip_unknown_fields` are enabled (the default), `JSONEachRow` does not check the fields that follow once all columns of a row were read, so a field repeated there is skipped even when this setting is disabled.
+
 Supported formats:
 
 - `JSONEachRow` and the formats that read JSON objects the same way (`JSONStringsEachRow`, `JSONObjectEachRow`, the rows of `JSON`), including the nested fields read with `input_format_import_nested_json`
@@ -675,7 +677,7 @@ Enabled by default.
 )", 0, \
         {"24.4", true, true, "Allow to save JSON strings with bad escape sequences"}) \
     DECLARE(Bool, input_format_json_ignore_unnecessary_fields, true, R"(
-Ignore unnecessary fields and not parse them. Enabling this may not throw exceptions on json strings of invalid format or with duplicated fields
+Ignore unnecessary fields and not parse them. Enabling this may not throw exceptions on json strings of invalid format or with duplicated fields. It has no effect when `input_format_skip_unknown_fields` is disabled.
 )", 0, \
         {"24.4", false, true, "Ignore unnecessary fields and not parse them. Enabling this may not throw exceptions on json strings of invalid format or with duplicated fields"}) \
     DECLARE(Bool, input_format_try_infer_variants, false, R"(
@@ -816,6 +818,10 @@ Skip trailing empty lines in CustomSeparated format
 If it is set true, file function will read TSV format with \\r\\n instead of \\n.
 )", 0, \
         {"24.5", false, false, "Enables reading of CRLF line endings with TSV formats"}) \
+    DECLARE(Bool, input_format_text_batch_parsing, true, R"(
+Parse the data of the `CSV` and `TabSeparated` families of formats in batches of rows: the boundaries of all fields of the next several dozen rows are found first, and then the values are converted one column after another. It is faster than parsing one field after another. The parsed data and the errors do not depend on this setting.
+)", 0, \
+        {"27.1", false, true, "New setting. The data of the `CSV` and `TabSeparated` formats is parsed in batches of rows, which is faster."}) \
     \
     DECLARE(Bool, input_format_native_allow_types_conversion, true, R"(
 Allow data types conversion in Native input format
@@ -851,6 +857,10 @@ Write data of [JSON](/reference/data-types/newjson) column as [String](/referenc
 Write data of [JSON](/reference/data-types/newjson) and [Dynamic](/reference/data-types/dynamic) columns in a flattened format (all types/paths as separate subcolumns).
 )", 0, \
         {"25.6", false, false, "Add flattened Dynamic/JSON serializations to Native format"}) \
+    DECLARE(Bool, output_format_native_write_header_for_empty_result, true, R"(
+When a result has no rows, write one block with the names and types of its columns and no rows in the `Native` output format, so the reader still learns the structure of the result, as with the native protocol. If disabled, the output for such a result is empty.
+)", 0, \
+        {"27.1", false, true, "Write a block with the column names and types for a result without rows in the `Native` output format"}) \
     \
     DECLARE(DateTimeInputFormat, date_time_input_format, FormatSettings::DateTimeInputFormat::BestEffort, R"(
 Allows choosing a parser of the text representation of date and time.
@@ -1547,6 +1557,20 @@ On the server, the file must be inside the `user_files` directory, and a relativ
 
 Since version 26.12, a query that writes the file requires the `WRITE ON FILE` grant and is refused in readonly mode
 (`readonly` above 0, which every HTTP GET request implies), as for `rename_files_after_processing`.
+
+The server also refuses it where the data is read without a user, for example:
+
+- streaming engines (`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`) consuming in the background;
+- the sources of dictionaries;
+- queries replayed by `ON CLUSTER`.
+
+To keep the records a streaming engine cannot parse, remove this setting and set the engine's error handling mode to `stream`:
+
+- `kafka_handle_error_mode` for `Kafka`;
+- `rabbitmq_handle_error_mode` for `RabbitMQ`;
+- `nats_handle_error_mode` for `NATS`;
+- `pulsar_handle_error_mode` for `Pulsar`;
+- `handle_error_mode` for `FileLog`.
 )", 0) \
     DECLARE(GeoJSONUnsupportedGeometryHandling, input_format_geojson_unsupported_geometry_handling, FormatSettings::UnsupportedGeometryHandling::Throw, R"(
 Controls what happens when a valid `GeoJSON` geometry type that cannot be represented in ClickHouse's `Geometry` type (such as `GeometryCollection`) must be stored in the `geometry` column while reading `GeoJSON` input.

@@ -3,6 +3,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnCompressed.h>
@@ -183,7 +184,9 @@ ColumnPtr gatherArrayRows(
     {
         /// One `index` sizes the result exactly. In replication, only for elements much wider than the index.
         const size_t min_element_bytes = for_replication ? 4 * sizeof(UInt64) : sizeof(UInt64);
-        if (!copy_dictionaries && ((!for_replication && data.lowCardinality()) || data.byteSize() > data.size() * min_element_bytes))
+        size_t min_bytes = 0;
+        const bool wide_elements = !common::mulOverflow(data.size(), min_element_bytes, min_bytes) && data.byteSize() > min_bytes;
+        if (!copy_dictionaries && ((!for_replication && data.lowCardinality()) || wide_elements))
         {
             auto nested_indexes_column = ColumnVector<Index>::create(current_offset);
             fill_nested_indexes(0, limit, nested_indexes_column->getData().data());
@@ -220,8 +223,8 @@ ColumnPtr gatherArrayRows(
         while (begin < limit)
         {
             const size_t chunk_start = res_offsets[static_cast<ssize_t>(begin) - 1];
-            const size_t end = std::upper_bound(
-                res_offsets.begin() + begin, res_offsets.begin() + limit, chunk_start + max_elements_to_gather_at_once) - res_offsets.begin();
+            const size_t chunk_end = chunk_start + std::min(max_elements_to_gather_at_once, current_offset - chunk_start);
+            const size_t end = std::upper_bound(res_offsets.begin() + begin, res_offsets.begin() + limit, chunk_end) - res_offsets.begin();
 
             if (end == begin)
             {
@@ -1057,12 +1060,19 @@ void ColumnArray::insertFromEither(
     res_offsets.resize(old_rows + rows);
 
     Offset offset = old_elements;
+    bool overflow = false;
     for (size_t i = 0; i < rows; ++i)
     {
-        const size_t size_true = true_offsets[true_row(i)] - true_offsets[true_row(i) - 1];
-        const size_t size_false = false_offsets[false_row(i)] - false_offsets[false_row(i) - 1];
-        offset += condition_data[i] ? size_true : size_false;
+        const Offset size_true = true_offsets[true_row(i)] - true_offsets[true_row(i) - 1];
+        const Offset size_false = false_offsets[false_row(i)] - false_offsets[false_row(i) - 1];
+        overflow |= common::addOverflow(offset, condition_data[i] ? size_true : size_false, offset);
         res_offsets[old_rows + i] = offset;
+    }
+
+    if (overflow)
+    {
+        res_offsets.resize(old_rows);
+        throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large total size of arrays: the number of elements overflows");
     }
 
     const size_t elements = offset - old_elements;
@@ -1175,6 +1185,8 @@ ColumnPtr ColumnArray::filter(FilterView filt, ssize_t result_size_hint) const
         return filterTuple(filt, result_size_hint);
     if (typeid_cast<const ColumnNullable *>(data.get()))
         return filterNullable(filt, result_size_hint);
+    if (typeid_cast<const ColumnLowCardinality *>(data.get()))
+        return filterLowCardinality(filt, result_size_hint);
     return filterGeneric(filt, result_size_hint);
 }
 
@@ -1294,6 +1306,11 @@ void ColumnArray::filter(FilterView filt)
     if (typeid_cast<const ColumnNullable *>(data_ptr))
     {
         filterNullable(filt);
+        return;
+    }
+    if (typeid_cast<const ColumnLowCardinality *>(data_ptr))
+    {
+        filterLowCardinality(filt);
         return;
     }
     filterGeneric(filt);
@@ -1485,6 +1502,21 @@ ColumnPtr ColumnArray::filterNullable(FilterView filt, ssize_t result_size_hint)
             filtered_array_of_nested.getDataPtr(),
             std::move(res_null_map)),
         filtered_offsets);
+}
+
+ColumnPtr ColumnArray::filterLowCardinality(FilterView filt, ssize_t result_size_hint) const
+{
+    if (getOffsets().empty())
+        return ColumnArray::create(data);
+
+    /// Filter the array of indexes as an array of numbers and keep the dictionary.
+    const auto & low_cardinality = assert_cast<const ColumnLowCardinality &>(*data);
+    auto filtered_indexes_owner = ColumnArray::create(low_cardinality.getIndexesPtr(), offsets)->filter(filt, result_size_hint);
+    const auto & filtered_indexes = assert_cast<const ColumnArray &>(*filtered_indexes_owner);
+
+    return ColumnArray::create(
+        ColumnLowCardinality::create(low_cardinality.getDictionaryPtr(), filtered_indexes.getDataPtr(), low_cardinality.isSharedDictionary()),
+        filtered_indexes.getOffsetsPtr());
 }
 
 ColumnPtr ColumnArray::filterTuple(FilterView filt, ssize_t result_size_hint) const
@@ -1726,6 +1758,28 @@ void ColumnArray::filterNullable(FilterView filt)
     {
         filterArraysImplInPlace<UInt8>(mutable_nullable.getNullMapData(), res_offsets, filt);
     }
+}
+
+void ColumnArray::filterLowCardinality(FilterView filt)
+{
+    size_t size = getOffsets().size();
+    if (size != filt.size())
+        throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size);
+
+    if (size == 0)
+        return;
+
+    /// As in `filterTuple`, `data` may be shared with another `ColumnArray`: clone it first, into a
+    /// temporary, so that the filter does not change the other owner and `data` is never moved-from.
+    if (std::as_const(data)->use_count() > 1)
+    {
+        auto cloned_data = IColumn::mutate(data);
+        data = std::move(cloned_data);
+    }
+
+    /// Filter the indexes as arrays of numbers, directly in the buffers of this column: a temporary
+    /// `ColumnArray` over them would share their ownership, and in-place filtering requires it unique.
+    assert_cast<ColumnLowCardinality &>(*data).filterArrayElements(getOffsets(), filt);
 }
 
 void ColumnArray::filterGeneric(FilterView filt)
