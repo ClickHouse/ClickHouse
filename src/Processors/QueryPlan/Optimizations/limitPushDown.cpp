@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
@@ -56,9 +57,16 @@ size_t tryPushDownLimit(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes,
     if (!limit)
         return 0;
 
-    /// Skip LIMIT WITH TIES by now.
+    /// limit with ties stays, the sort below it only learns which rows it needs
     if (limit->withTies())
+    {
+        SortDescription description = limit->getTiesDescription();
+        QueryPlan::Node * sorting_node = child_node;
+        if (!limit->alwaysReadTillEnd() && peelPassThroughExpressions(sorting_node, description))
+            if (auto * sorting = typeid_cast<SortingStep *>(sorting_node->step.get()); sorting && sorting->getSortDescription() == description)
+                sorting->setLimitWithTies(limit->getLimitForSorting());
         return 0;
+    }
 
     /// Push LIMIT into each branch of UNION ALL.
     /// Each branch only needs to produce at most (limit + offset) rows,
