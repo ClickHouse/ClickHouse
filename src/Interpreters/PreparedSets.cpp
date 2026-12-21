@@ -1,5 +1,6 @@
 #include <chrono>
 #include <variant>
+#include <Analyzer/IQueryTreeNode.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/SipHash.h>
 #include <Core/Block.h>
@@ -137,8 +138,8 @@ SetPtr FutureSetFromStorage::buildOrderedSetInplace(const ContextPtr &)
 
 FutureSetFromTuple::FutureSetFromTuple(
     Hash hash_, ASTPtr ast_, ColumnsWithTypeAndName block,
-    bool transform_null_in, SizeLimits size_limits, DataTypes lookup_types_)
-    : hash(hash_), ast(std::move(ast_)), lookup_types(std::move(lookup_types_))
+    bool transform_null_in, SizeLimits size_limits, DataTypes lookup_types_, QueryTreeNodePtr source_node_)
+    : hash(hash_), ast(std::move(ast_)), source_node(std::move(source_node_)), lookup_types(std::move(lookup_types_))
 {
     ColumnsWithTypeAndName header = block;
     for (auto & elem : header)
@@ -176,6 +177,19 @@ const DataTypes & FutureSetFromTuple::getLookupTypes() const
 }
 
 FutureSet::Hash FutureSetFromTuple::getHash() const { return hash; }
+
+ASTPtr FutureSetFromTuple::getSourceAST() const
+{
+    callOnce(source_ast_once, [this]
+    {
+        if (source_node)
+        {
+            ast = source_node->toAST();
+            source_node.reset();
+        }
+    });
+    return ast;
+}
 
 void FutureSetFromTuple::fillSetElementsOnce() const
 {
@@ -428,6 +442,28 @@ std::unique_ptr<QueryPlan> FutureSetFromSubquery::build(
     creating_set->setStepDescription("Create set for subquery");
     plan->addStep(std::move(creating_set));
     return plan;
+}
+
+bool FutureSetFromSubquery::keepQueryPlanForShipping()
+{
+    std::lock_guard lock(inplace_build_mutex);
+    if (source_for_shipping)
+        return true;
+    if (!source)
+        return false;
+
+    try
+    {
+        source_for_shipping = std::make_unique<QueryPlan>(QueryPlan::cloneSubtreeForShipping(source->getRootNode(), *source));
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::NOT_IMPLEMENTED)
+            throw;
+        LOG_TRACE(getLogger("FutureSetFromSubquery"), "Cannot copy the plan of the set for shipping: {}", e.message());
+        return false;
+    }
+    return true;
 }
 
 void FutureSetFromSubquery::prepareForDistributedPlan(const ContextPtr & context)
@@ -791,12 +827,13 @@ String PreparedSets::toString(const PreparedSets::Hash & key, const DataTypes & 
 }
 
 FutureSetFromTuplePtr PreparedSets::addFromTuple(
-    const Hash & key, ASTPtr ast, ColumnsWithTypeAndName block, const Settings & settings, DataTypes lookup_types)
+    const Hash & key, ASTPtr ast, ColumnsWithTypeAndName block, const Settings & settings,
+    DataTypes lookup_types, QueryTreeNodePtr source_node)
 {
     const FutureSetSettings set_settings(settings);
     auto from_tuple = std::make_shared<FutureSetFromTuple>(
         key, std::move(ast), std::move(block),
-        set_settings.transform_null_in, set_settings.size_limits, std::move(lookup_types));
+        set_settings.transform_null_in, set_settings.size_limits, std::move(lookup_types), std::move(source_node));
 
     const auto & set_types = from_tuple->getLookupTypes();
     auto & sets_by_hash = sets_from_tuple[key];
