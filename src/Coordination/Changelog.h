@@ -4,9 +4,7 @@
 #include <Common/ThreadPool_fwd.h>
 #include <Common/ConcurrentBoundedQueue.h>
 #include <Common/SharedMutex.h>
-#include <base/defines.h>
 
-#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -82,9 +80,6 @@ struct ChangelogRecord
     nuraft::ptr<nuraft::buffer> blob;
 };
 
-/// The checksum that is stored before the record header. It is never 0 for a record with an all-zero header.
-Checksum computeRecordChecksum(const ChangelogRecord & record);
-
 struct ChangelogFileOperation;
 using ChangelogFileOperationPtr = std::shared_ptr<ChangelogFileOperation>;
 
@@ -106,10 +101,6 @@ struct ChangelogFileDescription
     std::string path;
 
     bool broken_at_end = false;
-
-    /// Set by the startup read if the file ends with zeros after its last record (a prefilled file after a crash): the end of
-    /// that record. `Changelog::finalizeChangelogsAfterRead` cuts the zeros off and resets it.
-    std::optional<uint64_t> zero_tail_valid_end;
 
     /// Guards disk/path/removed_from_disk. Readers take the shared lock and run concurrently;
     /// removal/move take the exclusive lock and wait for in-flight reads before mutating/deleting.
@@ -211,114 +202,20 @@ struct LogFileSettings
     /// 0 = automatically use the number of CPU cores (resolved by Changelog's constructor).
     uint64_t startup_read_max_streams = 0;
     uint64_t startup_read_buffer_size = 8 * 1024 * 1024;
-    /// Prefill the next changelog file, see `ChangelogPrefiller` (the setting `changelog_prefill_next_file`).
-    bool prefill_next_file = false;
-    /// How long the start waits for the first prefilled file. Not a coordination setting: only tests change it.
-    uint64_t prefill_startup_wait_ms = 10000;
 };
 
 struct FlushSettings
 {
     uint64_t max_flush_batch_size = 1000;
-    uint64_t min_time_between_fsyncs_ms = 0;
+    uint64_t min_time_between_fsyncs_ms = 5;
 };
 
 struct LogLocation
 {
     ChangelogFileDescriptionPtr file_description;
     size_t position;
+    size_t entry_size;
     size_t size_in_file;
-};
-
-/// Like `LogLocation`, but does not own the file reference, so a lookup copies no `shared_ptr`.
-/// Valid until the next change of the `LogLocationIndex` it came from.
-struct LogLocationView
-{
-    const ChangelogFileDescriptionPtr & file_description;
-    size_t position;
-    size_t size_in_file;
-};
-
-/// Locations of the log entries [firstIndex(), lastIndex()], with no gaps.
-/// One 16-byte slot per entry, and one file reference per run of entries in the same file.
-/// Not thread-safe: the caller holds changelog_lock.
-class LogLocationIndex
-{
-public:
-    [[nodiscard]] bool empty() const { return slots.empty(); }
-    [[nodiscard]] size_t size() const { return slots.size(); }
-    /// Precondition for firstIndex and lastIndex: !empty().
-    [[nodiscard]] uint64_t firstIndex() const
-    {
-        chassert(!slots.empty());
-        return first_index;
-    }
-
-    [[nodiscard]] uint64_t lastIndex() const
-    {
-        chassert(!slots.empty());
-        return first_index + slots.size() - 1;
-    }
-
-    [[nodiscard]] bool contains(uint64_t index) const { return !slots.empty() && index >= first_index && index - first_index < slots.size(); }
-
-    /// `index` must be lastIndex() + 1, or any index when the index is empty. Anything else throws LOGICAL_ERROR.
-    void add(uint64_t index, const LogLocation & location);
-
-    [[nodiscard]] std::optional<LogLocationView> find(uint64_t index) const;
-    /// Throws LOGICAL_ERROR if `index` is not located.
-    [[nodiscard]] LogLocationView at(uint64_t index) const;
-
-    /// Drops [firstIndex(), index). Everything if index > lastIndex().
-    void eraseBefore(uint64_t index);
-    /// Drops (index, lastIndex()]. Everything if index < firstIndex().
-    void eraseAfter(uint64_t index);
-    void clear();
-
-    /// Calls f(file) for every run that holds a located entry with index >= from, in index order.
-    template <typename F>
-    void forEachFile(uint64_t from, F && f) const
-    {
-        if (slots.empty() || from > lastIndex())
-            return;
-        for (size_t r = runOf(std::max(from, first_index)); r < runs.size(); ++r)
-            f(runs[r].file);
-    }
-
-    /// Calls f(index, LogLocationView) for every located entry, in index order.
-    template <typename F>
-    void forEach(F && f) const
-    {
-        size_t r = 0;
-        for (size_t i = 0; i < slots.size(); ++i)
-        {
-            const uint64_t index = first_index + i;
-            while (r + 1 < runs.size() && runs[r + 1].first_index <= index)
-                ++r;
-            f(index, LogLocationView{runs[r].file, slots[i].position, slots[i].size_in_file});
-        }
-    }
-
-private:
-    struct Slot
-    {
-        size_t position;
-        size_t size_in_file;
-    };
-
-    struct FileRun
-    {
-        /// Of the front run, it can be below first_index after eraseBefore.
-        uint64_t first_index;
-        ChangelogFileDescriptionPtr file;
-    };
-
-    /// Position in `runs` of the run that holds `index`. Precondition: contains(index).
-    [[nodiscard]] size_t runOf(uint64_t index) const;
-
-    uint64_t first_index = 0;
-    std::deque<Slot> slots;
-    std::vector<FileRun> runs;
 };
 
 /// Read plan built under changelog_lock and executed without it.
@@ -420,7 +317,7 @@ struct LogEntryStorage
     ~LogEntryStorage();
 
     void addEntry(uint64_t index, const LogEntryPtr & log_entry);
-    void addEntryWithLocation(uint64_t index, const LogEntryPtr & log_entry, const LogLocation & log_location);
+    void addEntryWithLocation(uint64_t index, const LogEntryPtr & log_entry, LogLocation log_location);
     /// clean all logs up to (but not including) index
     void cleanUpTo(uint64_t index);
     /// clean all logs after (but not including) index
@@ -499,10 +396,9 @@ struct LogEntryStorage
     /// True when latest_logs_cache has no size or entry-count threshold (retains the whole live log, never evicts).
     bool isUnlimitedCacheMode() const { return latest_logs_cache.hasUnlimitedSpace(); }
 
-    /// Sets both latest_logs_cache thresholds to 0. Must be called before any entry is added.
-    void ignoreLatestLogsCacheLimits();
+    void addLocation(uint64_t index, uint64_t term, int32_t value_type, const LogEntryPtr & log_entry, LogLocation log_location);
 
-    void addLocation(uint64_t index, uint64_t term, int32_t value_type, const LogEntryPtr & log_entry, const LogLocation & log_location);
+    void reserveLocations(size_t count);
 
     void addEntryToLatestCache(uint64_t index, const LogEntryPtr & log_entry);
 
@@ -521,19 +417,19 @@ private:
 
         void popOldestEntry();
 
-        [[nodiscard]] bool containsEntry(uint64_t index) const;
+        bool containsEntry(uint64_t index) const;
 
-        [[nodiscard]] LogEntryPtr getEntry(uint64_t index) const;
+        LogEntryPtr getEntry(uint64_t index) const;
 
         void cleanUpTo(uint64_t index);
         void cleanAfter(uint64_t index);
 
-        [[nodiscard]] bool empty() const;
-        [[nodiscard]] size_t numberOfEntries() const;
-        [[nodiscard]] bool hasSpaceAvailable(size_t entry_bytes) const;
+        bool empty() const;
+        size_t numberOfEntries() const;
+        bool hasSpaceAvailable(size_t entry_bytes) const;
         void clear();
 
-        [[nodiscard]] bool hasUnlimitedSpace() const;
+        bool hasUnlimitedSpace() const;
 
         /// Mapping log_id -> log_entry
         IndexToLogEntry cache;
@@ -542,8 +438,8 @@ private:
         size_t min_index_in_cache = 0;
         size_t max_index_in_cache = 0;
 
-        size_t size_threshold;
-        size_t count_threshold;
+        const size_t size_threshold;
+        const size_t count_threshold;
     };
 
     InMemoryCache latest_logs_cache;
@@ -556,7 +452,9 @@ private:
 
     mutable std::mutex logs_location_mutex;
     std::vector<IndexWithLogLocation> unapplied_indices_with_log_locations;
-    LogLocationIndex logs_location;
+    std::unordered_map<uint64_t, LogLocation> logs_location;
+    size_t max_index_with_location = 0;
+    size_t min_index_with_location = 0;
 
     /// store indices of logs that contain config changes
     std::unordered_set<uint64_t> logs_with_config_changes;
@@ -579,7 +477,7 @@ private:
     /// Append bounded fill cursors covering `file`'s valid runs over [from_index, end_limit).
     /// PRECONDITION: caller holds changelog_lock (shared); from_index is located and its location is in
     /// `file`. Returns the exclusive end of the emitted coverage (== from_index when nothing to emit).
-    /// Bounded by `logs_location.lastIndex()`, never by latest_logs_cache: the cache window moves forward
+    /// Bounded by max_index_with_location, never by latest_logs_cache: the cache window moves forward
     /// with appends, so a cached entry may be evicted before the fill reaches it and gets served from
     /// the already-decoded read-ahead instead of stalling on a replan.
     uint64_t appendRunCursors(
@@ -589,8 +487,8 @@ private:
         uint64_t end_limit) const;
 
     /// Shared N+1 planning step: extend the window with the next file's cursors past `coverage_end`.
-    /// PRECONDITION: `coverage_end` is located or above `logs_location.lastIndex()` (the caller guards 0, e.g. the
-    /// peer site's `if (prev_file)` check); otherwise `logs_location.at` throws `LOGICAL_ERROR`.
+    /// PRECONDITION: `coverage_end` is located and non-zero (caller must guard the zero/unlocated case,
+    /// e.g. the peer site's `if (prev_file)` check), otherwise `logs_location.at` throws std::out_of_range.
     void appendNextFileCursors(LogReadPlan::ReadAheadWindow & window, uint64_t coverage_end) const;
 
     /// Mark a reader closed and remove it from the map. Fill task self-exits asynchronously.
@@ -755,14 +653,6 @@ public:
         return last_durable_idx;
     }
 
-    /// Wait until all appended logs are durable. Does not request a flush: a flush must be
-    /// already requested (`flushAsync`), else it waits forever.
-    void waitAllLogsDurable()
-    {
-        std::unique_lock lock{durable_idx_mutex};
-        durable_idx_cv.wait(lock, [&] { return last_durable_idx == max_log_id.load(std::memory_order_relaxed); });
-    }
-
     void setRaftServer(const nuraft::ptr<nuraft::raft_server> & raft_server_);
 
     bool isInitialized() const;
@@ -777,9 +667,6 @@ public:
 
     /// Test-only: forwards to LogEntryStorage::hasCommitReaderForTests.
     bool hasCommitReaderForTests() const { return entry_storage.hasCommitReaderForTests(); }
-
-    /// Test-only: the changelog writer has a prefilled spare file for the next rotation.
-    bool isPrefilledFileReadyForTests() const;
 
     /// Test-only: force the serial (non-parallel) startup read path regardless of compression state.
     void setForceSerialStartupReadForTesting(bool value) { force_serial_startup_read_for_test = value; }
@@ -809,10 +696,7 @@ private:
 
     void removeExistingLogs(ChangelogIter begin, ChangelogIter end);
 
-    /// Handles all changelogs with start index bigger than `remove_after_log_start_index`, the start index of the last file that the
-    /// read used. These are files with no record at or after the start of the read, and files after a gap where the read stopped.
-    /// An empty file is deleted, any other file (a torn record, zeros whose cut failed, records after the gap) is moved to `detached`
-    /// for inspection. A file that stayed would be picked by `writeAt` (inside the range of the continued file) or reused by `rotate`.
+    /// Remove all changelogs from disk with start_index bigger than remove_after_log_start_index
     void removeAllLogsAfter(uint64_t remove_after_log_start_index);
     /// Remove all changelogs from disk with start index smaller than remove_before_log_start_index
     void removeAllLogFilesBefore(uint64_t remove_before_log_start_index);
@@ -844,18 +728,14 @@ private:
         bool compressed_log = false;
     };
 
-    /// Cuts the file to `valid_end` bytes and makes the new size durable. Returns false, and leaves the file as it is,
-    /// if the file is compressed or not on a local disk, or if anything fails.
-    bool truncateZeroTail(ChangelogFileDescription & description, uint64_t valid_end);
-
-    /// Shared tail of the serial and parallel startup reads: truncates the zero tails of the files, decides what to do
-    /// with the on-disk log set based on what the read produced -- remove everything, continue writing into an
-    /// incomplete last log, or start writing after a clean last log -- then makes sure every file (including the
+    /// Shared tail of the serial and parallel startup reads: decides what to do with the on-disk log
+    /// set based on what the read produced -- remove everything, continue writing into an incomplete
+    /// last log, or start writing after a clean last log -- then makes sure every file (including the
     /// new writer's) lives on the correct disk.
     void finalizeChangelogsAfterRead(
         uint64_t last_commited_log_index,
         uint64_t remove_logs_before_index,
-        std::optional<LastChangelogReadOutcome> last_log_read_outcome,
+        const std::optional<LastChangelogReadOutcome> & last_log_read_outcome,
         bool last_log_is_not_complete) TSA_REQUIRES(writer_mutex);
 
     /// Thread for operations on changelog file, e.g. removing the file

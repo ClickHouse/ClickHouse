@@ -4,9 +4,9 @@
 namespace DB
 {
 
-boost::intrusive_ptr<DataTypeEnum8> getSettingsTierEnum()
+std::shared_ptr<DataTypeEnum8> getSettingsTierEnum()
 {
-    return make_intrusive<DataTypeEnum8>(
+    return std::make_shared<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"Production",      static_cast<Int8>(SettingsTierType::PRODUCTION)},

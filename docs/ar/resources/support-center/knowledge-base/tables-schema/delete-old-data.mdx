@@ -4,14 +4,14 @@ title: 'هل يمكن حذف السجلات القديمة من جدول ClickHo
 toc_hidden: true
 toc_priority: 20
 description: 'تجيب هذه الصفحة عن سؤال ما إذا كان يمكن حذف السجلات القديمة من جدول ClickHouse'
-doc_type: 'reference'
+doc_type: 'مرجع'
 keywords: ['حذف البيانات', 'TTL', 'الاحتفاظ بالبيانات', 'التنظيف', 'دورة حياة البيانات']
 ---
 
 الإجابة المختصرة هي «نعم». يوفّر ClickHouse عدة آليات تتيح تحرير مساحة على القرص عبر إزالة البيانات القديمة. وكل آلية منها مخصّصة لسيناريوهات مختلفة.
 
 <div id="ttl">
-  ## TTL {#ttl}
+  ## TTL
 </div>
 
 يتيح ClickHouse حذف القيم تلقائيًا عند تحقق شرط معيّن. ويُضبط هذا الشرط كتعبير يعتمد على أي عمود، وغالبًا ما يكون مجرد فارق زمني ثابت لعمود طابع زمني.
@@ -25,13 +25,13 @@ keywords: ['حذف البيانات', 'TTL', 'الاحتفاظ بالبيانا�
 مزيد من التفاصيل حول [إعداد TTL](/ar/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl).
 
 <div id="delete-from">
-  ## DELETE FROM {#delete-from}
+  ## DELETE FROM
 </div>
 
-يتيح [DELETE FROM](/ar/reference/statements/delete) تشغيل استعلامات DELETE القياسية في ClickHouse. تُعلَّم الصفوف المستهدفة في شرط التصفية على أنها محذوفة، وتُستبعد من مجموعات النتائج المستقبلية. وتتم إزالة هذه الصفوف بشكل غير متزامن.
+يتيح [DELETE FROM](/ar/reference/statements/delete) تشغيل استعلامات DELETE القياسية في ClickHouse. تُعلَّم الصفوف المستهدفة في شرط التصفية على أنها محذوفة، وتُستبعد من مجموعات النتائج المستقبلية. وتتم إزالة هذه الصفوف بشكل غير متزامن.
 
 <Note>
-  يتوفر DELETE FROM بشكل عام بدءًا من الإصدار 23.3 وما بعده. أما في الإصدارات من 22.8 إلى 23.2، فهو تجريبي ويجب تمكينه باستخدام:
+  يتوفر DELETE FROM بشكل عام بدءًا من الإصدار 23.3 وما بعده. أما في الإصدارات الأقدم، فهو تجريبي ويجب تمكينه باستخدام:
 
   ```sql
   SET allow_experimental_lightweight_delete = true;
@@ -39,7 +39,7 @@ keywords: ['حذف البيانات', 'TTL', 'الاحتفاظ بالبيانا�
 </Note>
 
 <div id="alter-delete">
-  ## ALTER DELETE {#alter-delete}
+  ## ALTER DELETE
 </div>
 
 يزيل ALTER DELETE الصفوف باستخدام عمليات مجمّعة غير متزامنة. وعلى خلاف DELETE FROM، فإن الاستعلامات التي تُنفَّذ بعد ALTER DELETE وقبل اكتمال العمليات المجمّعة ستظل تتضمن الصفوف المستهدفة بالحذف. لمزيد من التفاصيل، راجع وثائق [ALTER DELETE](/ar/reference/statements/alter/delete).
@@ -51,15 +51,17 @@ keywords: ['حذف البيانات', 'TTL', 'الاحتفاظ بالبيانا�
 مزيد من التفاصيل حول [mutations](/ar/reference/statements/alter/index#mutations).
 
 <div id="drop-partition">
-  ## حذف قسم {#drop-partition}
+  ## حذف قسم
 </div>
 
 يوفّر `ALTER TABLE ... DROP PARTITION` طريقة فعّالة من حيث التكلفة لحذف قسم بأكمله. ورغم أنه ليس مرنًا جدًا، ويتطلّب إعداد مخطط تقسيم مناسب عند إنشاء الجدول، فإنه لا يزال يغطي معظم الحالات الشائعة. وكما هو الحال مع mutations، يجب تنفيذ هذا الإجراء من نظام خارجي عند الاستخدام المنتظم.
 
 مزيد من التفاصيل حول [إدارة الأقسام](/ar/reference/statements/alter/partition).
 
-## TRUNCATE {#truncate}
+<div id="truncate">
+  ## TRUNCATE
+</div>
 
-يُعدّ حذف جميع البيانات من جدول إجراءً جذريًا إلى حدٍّ ما، لكنه قد يكون في بعض الحالات ما تحتاج إليه تمامًا.
+تُعد إزالة جميع البيانات من جدول خطوة جذرية إلى حدٍّ ما، لكنها قد تكون في بعض الحالات ما تحتاج إليه تمامًا.
 
-لمزيد من التفاصيل، راجع [اقتطاع الجداول](/ar/reference/statements/truncate).
+مزيد من التفاصيل حول [تفريغ الجدول](/ar/reference/statements/truncate).
