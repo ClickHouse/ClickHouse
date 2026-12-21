@@ -7,7 +7,6 @@
 #include <Common/CurrentThread.h>
 #include <Interpreters/ArrayJoinAction.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/TableJoin.h>
 #include <Interpreters/Context.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnFunction.h>
@@ -1700,56 +1699,6 @@ void ExpressionActionsChainSteps::ArrayJoinStep::finalize(const NameSet & requir
     {
         if (array_join_columns.contains(column.name) || required_output_.contains(column.name))
             new_required_columns.emplace_back(column);
-    }
-
-    std::swap(required_columns, new_required_columns);
-    std::swap(result_columns, new_result_columns);
-}
-
-ExpressionActionsChainSteps::JoinStep::JoinStep(
-    std::shared_ptr<TableJoin> analyzed_join_,
-    JoinPtr join_,
-    const ColumnsWithTypeAndName & required_columns_)
-    : Step({})
-    , analyzed_join(std::move(analyzed_join_))
-    , join(std::move(join_))
-{
-    for (const auto & column : required_columns_)
-        required_columns.emplace_back(column.name, column.type);
-
-    result_columns = required_columns_;
-    analyzed_join->addJoinedColumnsAndCorrectTypes(result_columns, true);
-}
-
-void ExpressionActionsChainSteps::JoinStep::finalize(const NameSet & required_output_)
-{
-    /// We need to update required and result columns by removing unused ones.
-    NamesAndTypesList new_required_columns;
-    ColumnsWithTypeAndName new_result_columns;
-
-    /// That's an input columns we need.
-    NameSet required_names = required_output_;
-    for (const auto & name : analyzed_join->getAllNames(JoinTableSide::Left))
-        required_names.emplace(name);
-
-    for (const auto & onexpr : analyzed_join->getClauses())
-        if (const auto & cond_name = onexpr.condColumnNames().first; !cond_name.empty())
-            required_names.emplace(cond_name);
-
-    for (const auto & column : required_columns)
-    {
-        if (required_names.contains(column.name))
-            new_required_columns.emplace_back(column);
-    }
-
-    /// Result will also contain joined columns.
-    for (const auto & column : analyzed_join->columnsAddedByJoin())
-        required_names.emplace(column.name);
-
-    for (const auto & column : result_columns)
-    {
-        if (required_names.contains(column.name))
-            new_result_columns.emplace_back(column);
     }
 
     std::swap(required_columns, new_required_columns);

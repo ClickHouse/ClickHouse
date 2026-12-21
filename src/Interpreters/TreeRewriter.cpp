@@ -1562,8 +1562,6 @@ TreeRewriterResultPtr TreeRewriter::analyzeSelect(
         RewriteShardNumVisitor(data_rewrite_shard_num).visit(query);
     }
 
-    result.ast_join = select_query->join();
-
     if (result.optimize_trivial_count)
         result.optimize_trivial_count = settings[Setting::optimize_trivial_count_query] && !select_query->groupBy() && !select_query->having()
             && !select_query->sampleSize() && !select_query->sampleOffset() && !select_query->final()

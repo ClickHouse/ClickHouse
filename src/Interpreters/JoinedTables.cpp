@@ -1,18 +1,13 @@
 #include <Interpreters/JoinedTables.h>
 
-#include <Access/Common/RowPolicyDefs.h>
-#include <Access/EnabledRowPolicies.h>
 #include <Core/Settings.h>
-#include <Core/SettingsEnums.h>
 
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/InJoinSubqueriesPreprocessor.h>
-#include <Interpreters/TableJoin.h>
 #include <Interpreters/getTableExpressions.h>
-#include <Dictionaries/IDictionary.h>
 
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -24,9 +19,6 @@
 
 #include <Storages/ColumnsDescription.h>
 #include <Storages/IStorage.h>
-#include <Storages/StorageProxy.h>
-#include <Storages/StorageDictionary.h>
-#include <Storages/StorageJoin.h>
 #include <Storages/StorageValues.h>
 #include <Storages/VirtualColumnsDescription.h>
 
@@ -37,12 +29,10 @@ namespace Setting
     extern const SettingsBool asterisk_include_alias_columns;
     extern const SettingsBool asterisk_include_materialized_columns;
     extern const SettingsBool joined_subquery_requires_alias;
-    extern const SettingsJoinAlgorithm join_algorithm;
 }
 
 namespace ErrorCodes
 {
-    extern const int ACCESS_DENIED;
     extern const int ALIAS_REQUIRED;
     extern const int AMBIGUOUS_COLUMN_NAME;
     extern const int LOGICAL_ERROR;
@@ -257,69 +247,6 @@ void JoinedTables::rewriteDistributedInAndJoins(ASTPtr & query)
         RenameQualifiedIdentifiersVisitor::Data data(renamed);
         RenameQualifiedIdentifiersVisitor(data).visit(subquery);
     }
-}
-
-std::shared_ptr<TableJoin> JoinedTables::makeTableJoin(const ASTSelectQuery & select_query_)
-{
-    if (tables_with_columns.size() < 2)
-        return {};
-
-    const auto & settings = context->getSettingsRef();
-    MultiEnum<JoinAlgorithm> join_algorithm = settings[Setting::join_algorithm];
-    bool try_use_direct_join = join_algorithm.isSet(JoinAlgorithm::DIRECT) || join_algorithm.isSet(JoinAlgorithm::DEFAULT);
-    auto table_join = std::make_shared<TableJoin>(
-        settings, context->getJoinAnalyzeMode(), context->getGlobalTemporaryVolume(), context->getTempDataOnDisk());
-
-    const ASTTablesInSelectQueryElement * ast_join = select_query_.join();
-    const auto & table_to_join = ast_join->table_expression->as<ASTTableExpression &>();
-
-    /// TODO This syntax does not support specifying a database name.
-    if (table_to_join.database_and_table_name)
-    {
-        auto joined_table_id = context->resolveStorageID(table_to_join.database_and_table_name);
-        StoragePtr storage = DatabaseCatalog::instance().tryGetTable(joined_table_id, context);
-
-        /// A special storage replaces the right-side plan, and with it the `FilterStep` carrying the
-        /// table's row policy, so such a table has to be joined as an ordinary stream. A `Join` table
-        /// is a prebuilt hash table read as is, so it cannot be filtered at all.
-        if (storage)
-        {
-            auto row_policy_filter = context->getRowPolicyFilter(
-                joined_table_id.getDatabaseName(), joined_table_id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
-            if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
-            {
-                if (castStorage<StorageJoin>(storage, DeferredTable::Load))
-                    throw Exception(ErrorCodes::ACCESS_DENIED,
-                        "Cannot join table {} with the Join engine because a row policy is applied on it", joined_table_id.getNameForLogs());
-                storage = nullptr;
-            }
-        }
-
-        if (storage)
-        {
-            if (auto storage_join = castStorage<StorageJoin>(storage, DeferredTable::Load); storage_join)
-            {
-                table_join->setStorageJoin(storage_join);
-            }
-
-            auto storage_dict = std::dynamic_pointer_cast<StorageDictionary>(storage);
-            if (storage_dict && try_use_direct_join)
-            {
-                /// This runs even if the right table is not read, e.g. for `CREATE VIEW`, so the access must be checked here.
-                auto dictionary = storage_dict->getDictionary(context);
-                if (dictionary->getSpecialKeyType() != DictionarySpecialKeyType::Range)
-                    /// NOLINT(storage-cast): a dictionary, which the catalog never hands out behind a proxy.
-                    table_join->setStorageJoin(std::dynamic_pointer_cast<const IKeyValueEntity>(dictionary));
-            }
-
-            if (auto storage_kv = castStorage<IKeyValueEntity>(storage, DeferredTable::Load); storage_kv && try_use_direct_join)
-            {
-                table_join->setStorageJoin(storage_kv);
-            }
-        }
-    }
-
-    return table_join;
 }
 
 void JoinedTables::reset(const ASTSelectQuery & select_query_)

@@ -48,12 +48,8 @@
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Planner/AnalyzeExpression.h>
 #include <Interpreters/getTableExpressions.h>
-#include <Interpreters/JoinToSubqueryTransformVisitor.h>
-#include <Interpreters/CrossToInnerJoinVisitor.h>
-#include <Interpreters/TableJoin.h>
 #include <Interpreters/JoinedTables.h>
 #include <Interpreters/OpenTelemetrySpanLog.h>
-#include <Interpreters/QueryAliasesVisitor.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/replaceAliasColumnsInQuery.h>
 #include <Interpreters/RewriteUniqToCountVisitor.h>
@@ -65,7 +61,6 @@
 #include <QueryPipeline/Pipe.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
-#include <Processors/QueryPlan/CreateSetAndFilterOnTheFlyStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/CubeStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
@@ -73,7 +68,6 @@
 #include <Processors/QueryPlan/ExtremesStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
-#include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
 #include <Processors/QueryPlan/LimitRangeStep.h>
 #include <Processors/QueryPlan/NegativeLimitByStep.h>
@@ -101,7 +95,6 @@
 #include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageMerge.h>
-#include <Storages/StorageValues.h>
 #include <Storages/StorageView.h>
 #include <Storages/IStorageCluster.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -116,7 +109,6 @@
 #include <Interpreters/Aggregator.h>
 #include <Interpreters/ArrayJoinAction.h>
 #include <Interpreters/HashTablesStatistics.h>
-#include <Interpreters/IJoin.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <base/types.h>
@@ -152,7 +144,6 @@ namespace Setting
     extern const SettingsBool async_socket_for_remote;
     extern const SettingsBool collect_hash_table_stats_during_aggregation;
     extern const SettingsBool compile_sort_description;
-    extern const SettingsUInt64 cross_to_inner_join_rewrite;
     extern const SettingsBool distributed_aggregation_memory_efficient;
     extern const SettingsBool empty_result_for_aggregation_by_constant_keys_on_empty_set;
     extern const SettingsBool empty_result_for_aggregation_by_empty_set;
@@ -177,13 +168,11 @@ namespace Setting
     extern const SettingsUInt64 max_query_size;
     extern const SettingsUInt64 max_result_bytes;
     extern const SettingsUInt64 max_result_rows;
-    extern const SettingsUInt64 max_rows_in_set_to_optimize_join;
     extern const SettingsUInt64 max_rows_to_read;
     extern const SettingsUInt64 max_size_to_preallocate_for_aggregation;
     extern const SettingsFloat max_streams_to_max_threads_ratio;
     extern const SettingsUInt64 max_subquery_depth;
     extern const SettingsUInt64 min_count_to_compile_sort_description;
-    extern const SettingsBool multiple_joins_try_to_keep_original_names;
     extern const SettingsBool enable_adaptive_aggregator;
     extern const SettingsUInt64 adaptive_aggregator_freeze_threshold;
     extern const SettingsUInt64 adaptive_aggregator_freeze_threshold_bytes;
@@ -412,25 +401,6 @@ ContextPtr getSubqueryContext(const ContextPtr & context)
     subquery_settings[Setting::extremes] = false;
     subquery_context->setSettings(subquery_settings);
     return subquery_context;
-}
-
-void rewriteMultipleJoins(ASTPtr & query, const TablesWithColumns & tables, const String & database, const Settings & settings)
-{
-    ASTSelectQuery & select = query->as<ASTSelectQuery &>();
-
-    Aliases aliases;
-    if (ASTPtr with = select.with())
-        QueryAliasesNoSubqueriesVisitor(aliases).visit(with);
-    QueryAliasesNoSubqueriesVisitor(aliases).visit(select.select());
-
-    CrossToInnerJoinVisitor::Data cross_to_inner{tables, aliases, database};
-    cross_to_inner.cross_to_inner_join_rewrite = static_cast<UInt8>(std::min<UInt64>(settings[Setting::cross_to_inner_join_rewrite], 2));
-    CrossToInnerJoinVisitor(cross_to_inner).visit(query);
-
-    JoinToSubqueryTransformVisitor::Data join_to_subs_data{tables, aliases};
-    join_to_subs_data.try_to_keep_original_names = settings[Setting::multiple_joins_try_to_keep_original_names];
-
-    JoinToSubqueryTransformVisitor(join_to_subs_data).visit(query);
 }
 
 /// Checks that the current user has the SELECT privilege.
@@ -709,16 +679,6 @@ InterpreterSelectQuery::InterpreterSelectQuery(
         }
     }
 
-    /// Check support for JOIN for parallel replicas with custom key.
-    /// Dropping the custom key alone would leave the parallel replicas enabled without anything to split the
-    /// data by: the initiator would still send the query to every replica of the shard, and every replica would
-    /// read the whole table. Disable the parallel replicas themselves, as the query is executed without them.
-    if (joined_tables.tablesCount() > 1 && context->canUseParallelReplicasCustomKey())
-    {
-        LOG_DEBUG(log, "JOINs are not supported with parallel_replicas_custom_key. Query will be executed without using them.");
-        context->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
-    }
-
     /// Check support for FINAL for parallel replicas
     bool is_query_with_final = isQueryWithFinal(query_info);
     if (is_query_with_final && context->canUseTaskBasedParallelReplicas())
@@ -755,34 +715,6 @@ InterpreterSelectQuery::InterpreterSelectQuery(
         }
     }
 
-    /// Rewrite JOINs
-    if (!has_input && joined_tables.tablesCount() > 1)
-    {
-        rewriteMultipleJoins(query_ptr, joined_tables.tablesWithColumns(), context->getCurrentDatabase(), context->getSettingsRef());
-
-        joined_tables.reset(getSelectQuery());
-        joined_tables.resolveTables();
-        if (auto view_source = context->getViewSource())
-        {
-            // If we are using a virtual block view to replace a table and that table is used
-            // inside the JOIN then we need to update uses_view_source accordingly so we avoid propagating scalars that we can't cache
-            const auto & storage_values = static_cast<const StorageValues &>(*view_source);
-            auto tmp_table_id = storage_values.getStorageID();
-            for (const auto & t : joined_tables.tablesWithColumns())
-                uses_view_source |= (t.table.database == tmp_table_id.database_name && t.table.table == tmp_table_id.table_name);
-        }
-
-        if (storage && joined_tables.isLeftTableSubquery())
-        {
-            /// Rewritten with subquery. Free storage locks here.
-            storage = nullptr;
-            table_lock.reset();
-            table_id = StorageID::createEmpty();
-            metadata_snapshot = nullptr;
-            storage_snapshot = nullptr;
-        }
-    }
-
     if (!has_input)
     {
         interpreter_subquery = joined_tables.makeLeftTableSubquery(options.subquery());
@@ -797,7 +729,6 @@ InterpreterSelectQuery::InterpreterSelectQuery(
 
     max_streams = getEffectiveMaxThreads(*context);
     ASTSelectQuery & query = getSelectQuery();
-    std::shared_ptr<TableJoin> table_join = joined_tables.makeTableJoin(query);
 
     if (storage)
     {
@@ -900,8 +831,7 @@ InterpreterSelectQuery::InterpreterSelectQuery(
             TreeRewriterResult(source_header->getNamesAndTypesList(), storage, storage_snapshot),
             options,
             joined_tables.tablesWithColumns(),
-            required_result_column_names,
-            table_join);
+            required_result_column_names);
 
         query_info.syntax_analyzer_result = syntax_analyzer_result;
         context->setDistributed(syntax_analyzer_result->is_remote_storage);
@@ -1109,7 +1039,7 @@ InterpreterSelectQuery::InterpreterSelectQuery(
                 context, table_id, storage, storage_snapshot, metadata_snapshot, filter_tables_with_columns, parallel_replicas_custom_key_ast_to_check);
 
         /// Remove quota for some tables in the `system` database.
-        if (shouldIgnoreQuota(table_id) && (joined_tables.tablesCount() <= 1))
+        if (shouldIgnoreQuota(table_id))
             options.ignore_quota = true;
     }
 
@@ -1932,133 +1862,6 @@ void InterpreterSelectQuery::executeImpl(QueryPlan & query_plan, std::optional<P
                 query_plan.addStep(std::move(array_join_step));
             }
 
-            if (expressions.before_join)
-                executeExpression(query_plan, expressions.before_join, "Before JOIN");
-
-            /// Optional step to convert key columns to common supertype.
-            if (expressions.converting_join_columns)
-                executeExpression(query_plan, expressions.converting_join_columns, "Convert JOIN columns");
-
-            if (expressions.hasJoin())
-            {
-                if (expressions.join->isFilled())
-                {
-                    QueryPlanStepPtr filled_join_step
-                        = std::make_unique<FilledJoinStep>(query_plan.getCurrentHeader(), expressions.join, settings[Setting::max_block_size]);
-
-                    filled_join_step->setStepDescription("JOIN");
-                    query_plan.addStep(std::move(filled_join_step));
-                }
-                else
-                {
-                    auto joined_plan = query_analyzer->getJoinedPlan();
-
-                    if (!joined_plan)
-                        throw Exception(ErrorCodes::LOGICAL_ERROR, "There is no joined plan for query");
-
-                    auto add_sorting = [this] (QueryPlan & plan, const Names & key_names, JoinTableSide join_pos)
-                    {
-                        SortDescription order_descr;
-                        order_descr.reserve(key_names.size());
-                        for (const auto & key_name : key_names)
-                            order_descr.emplace_back(key_name);
-
-                        SortingStep::Settings sort_settings(context->getSettingsRef());
-
-                        /// Mark the pre-join sort the same way the analyzer path does (see `addSortingForMergeJoin`
-                        /// in `JoinStepLogical.cpp`). Besides being semantically correct (this sort is done locally
-                        /// before a merge join), it is what lets `optimizeParallelFullSortingMergeJoin` recognize the
-                        /// step and rewrite it into hash-scattered shards; otherwise `parallel_full_sorting_merge`
-                        /// would silently degrade to a single merge join here.
-                        auto sorting_step = std::make_unique<SortingStep>(
-                            plan.getCurrentHeader(),
-                            std::move(order_descr),
-                            0 /* LIMIT */, sort_settings, /*is_sorting_for_merge_join_=*/ true);
-                        sorting_step->setStepDescription(fmt::format("Sort {} before JOIN", join_pos), options.max_step_description_length);
-                        plan.addStep(std::move(sorting_step));
-                    };
-
-                    auto crosswise_connection = CreateSetAndFilterOnTheFlyStep::createCrossConnection();
-                    auto add_create_set
-                        = [&settings, crosswise_connection, max_len = options.max_step_description_length](QueryPlan & plan, const Names & key_names, JoinTableSide join_pos)
-                    {
-                        auto creating_set_step = std::make_unique<CreateSetAndFilterOnTheFlyStep>(
-                            plan.getCurrentHeader(),
-                            key_names,
-                            settings[Setting::max_rows_in_set_to_optimize_join],
-                            crosswise_connection,
-                            join_pos);
-                        creating_set_step->setStepDescription(fmt::format("Create set and filter {} joined stream", join_pos), max_len);
-
-                        plan.addStep(std::move(creating_set_step));
-                        return static_cast<CreateSetAndFilterOnTheFlyStep *>(plan.getRootNode()->step.get());
-                    };
-
-                    if (expressions.join->pipelineType() == JoinPipelineType::YShaped && expressions.join->getTableJoin().kind() != JoinKind::Paste)
-                    {
-                        const auto & table_join = expressions.join->getTableJoin();
-                        const auto & join_clause = table_join.getOnlyClause();
-
-                        auto join_kind = table_join.kind();
-                        auto join_strictness = table_join.strictness();
-
-                        bool join_type_allows_filtering = (join_strictness == JoinStrictness::All || join_strictness == JoinStrictness::Any)
-                                                       && (isInner(join_kind) || isLeft(join_kind) || isRight(join_kind));
-
-                        auto has_non_const = [](const Block & block, const auto & keys)
-                        {
-                            for (const auto & key : keys)
-                            {
-                                const auto & column = block.getByName(key).column;
-                                if (column && !isColumnConst(*column))
-                                    return true;
-                            }
-                            return false;
-                        };
-                        /// This optimization relies on the sorting that should buffer the whole stream before emitting any rows.
-                        /// It doesn't hold such a guarantee for streams with const keys.
-                        /// Note: it's also doesn't work with the read-in-order optimization.
-                        /// No checks here because read in order is not applied if we have `CreateSetAndFilterOnTheFlyStep` in the pipeline between the reading and sorting steps.
-                        bool has_non_const_keys = has_non_const(*query_plan.getCurrentHeader(), join_clause.key_names_left)
-                            && has_non_const(*joined_plan->getCurrentHeader(), join_clause.key_names_right);
-
-                        if (settings[Setting::max_rows_in_set_to_optimize_join] > 0 && join_type_allows_filtering && has_non_const_keys)
-                        {
-                            auto * left_set = add_create_set(query_plan, join_clause.key_names_left, JoinTableSide::Left);
-                            auto * right_set = add_create_set(*joined_plan, join_clause.key_names_right, JoinTableSide::Right);
-
-                            if (isInnerOrLeft(join_kind))
-                                right_set->setFiltering(left_set->getSet());
-
-                            if (isInnerOrRight(join_kind))
-                                left_set->setFiltering(right_set->getSet());
-                        }
-
-                        add_sorting(query_plan, join_clause.key_names_left, JoinTableSide::Left);
-                        add_sorting(*joined_plan, join_clause.key_names_right, JoinTableSide::Right);
-                    }
-
-                    auto join_step = std::make_unique<JoinStep>(
-                        query_plan.getCurrentHeader(),
-                        joined_plan->getCurrentHeader(),
-                        expressions.join,
-                        settings[Setting::max_block_size],
-                        /* min_block_size_rows_ */ 0,
-                        /* min_block_size_bytes_ */ 0,
-                        max_streams,
-                        /* required_output_ = */ NameSet{},
-                        /* use_new_analyzer_ = */ false);
-
-                    join_step->setStepDescription(fmt::format("JOIN {}", expressions.join->pipelineType()), options.max_step_description_length);
-                    QueryPlanPtrs plans;
-                    plans.emplace_back(std::make_unique<QueryPlan>(std::move(query_plan)));
-                    plans.emplace_back(std::move(joined_plan));
-
-                    query_plan = QueryPlan();
-                    query_plan.unitePlans(std::move(join_step), {std::move(plans)});
-                }
-            }
-
             if (expressions.hasWhere())
                 executeWhere(query_plan, expressions.before_where, expressions.remove_where_filter);
 
@@ -2632,7 +2435,6 @@ UInt64 InterpreterSelectQuery::maxBlockSizeByLimit() const
        && !query.having()
        && !query.orderBy()
        && !query.limitBy()
-       && !query.join()
        && !query_analyzer->hasAggregation()
        && lim_info.fractional_limit == 0
        && lim_info.fractional_offset == 0

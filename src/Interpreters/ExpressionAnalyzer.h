@@ -21,10 +21,6 @@ struct ExpressionActionsChain;
 class ExpressionActions;
 using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 
-struct ASTTableJoin;
-class IJoin;
-using JoinPtr = std::shared_ptr<IJoin>;
-
 class ASTFunction;
 class ASTExpressionList;
 class ASTSelectQuery;
@@ -61,13 +57,9 @@ struct ExpressionAnalyzerData
 
     PreparedSetsPtr prepared_sets;
 
-    std::unique_ptr<QueryPlan> joined_plan;
-
     /// Columns after ARRAY JOIN. If there is no ARRAY JOIN, it's source_columns.
     NamesAndTypesList columns_after_array_join;
-    /// Columns after Columns after ARRAY JOIN and JOIN. If there is no JOIN, it's columns_after_array_join.
-    NamesAndTypesList columns_after_join;
-    /// Columns after ARRAY JOIN, JOIN, and/or aggregation.
+    /// Columns after ARRAY JOIN and/or aggregation.
     NamesAndTypesList aggregated_columns;
     /// Keys of ORDER BY
     NameSet order_by_keys;
@@ -158,10 +150,9 @@ protected:
     bool is_create_parameterized_view;
 
     [[nodiscard]] const ConstStoragePtr & storage() const { return syntax->storage; } /// The main table in FROM clause, if exists.
-    [[nodiscard]] const TableJoin & analyzedJoin() const { return *syntax->analyzed_join; }
     [[nodiscard]] const NamesAndTypesList & sourceColumns() const { return syntax->required_source_columns; }
     [[nodiscard]] const ASTs & aggregates() const { return syntax->aggregates; }
-    /// Find global subqueries in the GLOBAL IN/JOIN sections. Fills in external_tables.
+    /// Find global subqueries in the GLOBAL IN sections. Fills in external_tables.
     void initGlobalSubqueriesAndExternalTables(bool do_global, bool is_explain);
 
     ArrayJoin addMultipleArrayJoinAction(ActionsDAG & actions, bool is_left) const;
@@ -189,7 +180,6 @@ protected:
     [[nodiscard]] bool isRemoteStorage() const;
 
     NamesAndTypesList getColumnsAfterArrayJoin(ActionsDAG & actions, const NamesAndTypesList & src_columns);
-    NamesAndTypesList analyzeJoin(ActionsDAG & actions, const NamesAndTypesList & src_columns);
 
     [[nodiscard]] AggregationKeysInfo getAggregationKeysInfo() const noexcept
     {
@@ -225,9 +215,6 @@ struct ExpressionAnalysisResult
 
     ActionsAndProjectInputsFlagPtr before_array_join;
     std::optional<ArrayJoin> array_join;
-    ActionsAndProjectInputsFlagPtr before_join;
-    ActionsAndProjectInputsFlagPtr converting_join_columns;
-    JoinPtr join;
     ActionsAndProjectInputsFlagPtr before_where;
     ActionsAndProjectInputsFlagPtr before_aggregation;
     ActionsAndProjectInputsFlagPtr before_having;
@@ -270,7 +257,6 @@ struct ExpressionAnalysisResult
     /// Filter for row-level security.
     [[nodiscard]] bool hasRowPolicyFilter() const { return row_policy_info.get(); }
 
-    [[nodiscard]] bool hasJoin() const { return join.get(); }
     [[nodiscard]] bool hasPrewhere() const { return prewhere_info.get(); }
     [[nodiscard]] bool hasWhere() const { return before_where.get(); }
     [[nodiscard]] bool hasHaving() const { return before_having.get(); }
@@ -319,7 +305,6 @@ public:
     /// Does the expression have aggregate functions or a GROUP BY or HAVING section.
     [[nodiscard]] bool hasAggregation() const { return has_aggregation; }
     bool hasGlobalSubqueries() { return has_global_subqueries; }
-    [[nodiscard]] bool hasTableJoin() const { return syntax->ast_join; }
 
     /// When there is only one group in GROUPING SETS
     /// it is a special case that is equal to GROUP BY, i.e.:
@@ -336,8 +321,6 @@ public:
     [[nodiscard]] const NamesAndTypesLists & aggregationKeysList() const { return aggregation_keys_list; }
     [[nodiscard]] const AggregateDescriptions & aggregates() const { return aggregate_descriptions; }
 
-    std::unique_ptr<QueryPlan> getJoinedPlan();
-
     /// Tables that will need to be sent to remote servers for distributed query processing.
     [[nodiscard]] const TemporaryTablesMapping & getExternalTables() const { return external_tables; }
 
@@ -353,11 +336,6 @@ private:
     /// If non-empty, ignore all expressions not from this list.
     Names required_result_columns;
     SelectQueryOptions query_options;
-
-    JoinPtr makeJoin(
-        const ASTTablesInSelectQueryElement & join_element,
-        const ColumnsWithTypeAndName & left_columns,
-        std::optional<ActionsDAG> & left_convert_actions);
 
     [[nodiscard]] const ASTSelectQuery * getAggregatingQuery() const;
 
@@ -377,8 +355,6 @@ private:
 
     /// Before aggregation:
     std::optional<ArrayJoin> appendArrayJoin(ExpressionActionsChain & chain, ActionsAndProjectInputsFlagPtr & before_array_join, bool only_types);
-    bool appendJoinLeftKeys(ExpressionActionsChain & chain, bool only_types);
-    JoinPtr appendJoin(ExpressionActionsChain & chain, ActionsAndProjectInputsFlagPtr & converting_join_columns);
 
     /// remove_filter is set in ExpressionActionsChain::finalize();
     /// Columns in `additional_required_columns` will not be removed (they can be used for e.g. sampling or FINAL modifier).

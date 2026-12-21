@@ -9,7 +9,6 @@
 #include <Core/Block.h>
 #include <Core/ColumnNumbers.h>
 #include <Core/ColumnsWithTypeAndName.h>
-#include <Core/Joins.h>
 #include <Core/Names.h>
 #include <Core/NamesAndTypes.h>
 #include <Core/Settings.h>
@@ -30,29 +29,16 @@
 #include <Interpreters/ActionsVisitor.h>
 #include <Interpreters/Aggregator.h>
 #include <Interpreters/ArrayJoinAction.h>
-#include <Interpreters/ConstantJoin.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/DirectJoin.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
-#include <Interpreters/FullSortingMergeJoin.h>
 #include <Interpreters/GetAggregatesVisitor.h>
 #include <Interpreters/GlobalSubqueriesVisitor.h>
-#include <Interpreters/GraceHashJoin.h>
-#include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashTablesStatistics.h>
-#include <Interpreters/JoinSwitcher.h>
-#include <Interpreters/JoinUtils.h>
-#include <Interpreters/MergeJoin.h>
-#include <Interpreters/PasteJoin.h>
 #include <Interpreters/PreparedSets.h>
-#include <Interpreters/RowDataStore.h>
 #include <Interpreters/Set.h>
-#include <Interpreters/SpillingHashJoin.h>
-#include <Interpreters/TableJoin.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
-#include <Interpreters/interpretSubquery.h>
 #include <Interpreters/misc.h>
 #include <Interpreters/replaceForPositionalArguments.h>
 #include <Parsers/ASTExpressionList.h>
@@ -71,7 +57,6 @@
 #include <QueryPipeline/SizeLimits.h>
 #include <Storages/StorageDictionary.h>
 #include <Storages/StorageDistributed.h>
-#include <Storages/StorageJoin.h>
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
@@ -86,24 +71,16 @@ namespace Setting
 {
     extern const SettingsUInt64 distributed_group_by_no_merge;
     extern const SettingsBool enable_early_constant_folding;
-    extern const SettingsBool enable_hash_join_row_store;
     extern const SettingsBool enable_positional_arguments;
     extern const SettingsBool group_by_use_nulls;
     extern const SettingsUInt64 max_bytes_in_set;
     extern const SettingsUInt64 max_rows_in_set;
-    extern const SettingsMaxThreads max_threads;
     extern const SettingsUInt64 min_count_to_compile_aggregate_expression;
-    extern const SettingsDouble min_rows_ratio_for_hash_join_row_store;
-    extern const SettingsUInt64 min_string_column_bytes_for_hash_join_row_store;
     extern const SettingsOverflowMode set_overflow_mode;
-    extern const SettingsUInt64 parallel_hash_join_threshold;
-    extern const SettingsHashJoinLayout hash_join_layout;
     extern const SettingsUInt64 parallel_replicas_count;
     extern const SettingsUInt64 use_index_for_in_with_subqueries_max_values;
     extern const SettingsBool allow_suspicious_types_in_group_by;
     extern const SettingsBool allow_suspicious_types_in_order_by;
-    extern const SettingsNonZeroUInt64 grace_hash_join_initial_buckets;
-    extern const SettingsNonZeroUInt64 grace_hash_join_max_buckets;
 }
 
 
@@ -140,8 +117,6 @@ bool allowEarlyConstantFolding(const ActionsDAG & actions, const Settings & sett
     }
     return true;
 }
-
-LoggerPtr getLogger() { return ::getLogger("ExpressionAnalyzer"); }
 
 }
 
@@ -213,7 +188,6 @@ ExpressionAnalyzer::ExpressionAnalyzer(
 
     ActionsDAG temp_actions(sourceColumns());
     columns_after_array_join = getColumnsAfterArrayJoin(temp_actions, sourceColumns());
-    columns_after_join = analyzeJoin(temp_actions, columns_after_array_join);
     /// has_aggregation, aggregation_keys, aggregate_descriptions, aggregated_columns.
     /// This analysis should be performed after processing global subqueries, because otherwise,
     /// if the aggregate function contains a global subquery, then `analyzeAggregation` method will save
@@ -259,26 +233,6 @@ NamesAndTypesList ExpressionAnalyzer::getColumnsAfterArrayJoin(ActionsDAG & acti
             new_columns_after_array_join.emplace_back(column.name, column.type);
 
     return new_columns_after_array_join;
-}
-
-NamesAndTypesList ExpressionAnalyzer::analyzeJoin(ActionsDAG & actions, const NamesAndTypesList & src_columns)
-{
-    const auto * select_query = query->as<ASTSelectQuery>();
-    if (!select_query)
-        return {};
-
-    const ASTTablesInSelectQueryElement * join = select_query->join();
-    if (join)
-    {
-        getRootActionsNoMakeSet(analyzedJoin().leftKeysList(), actions, false);
-        auto sample_columns = actions.getNamesAndTypesList();
-        syntax->analyzed_join->addJoinedColumnsAndCorrectTypes(sample_columns, true);
-        actions = ActionsDAG(sample_columns);
-    }
-
-    NamesAndTypesList result_columns = src_columns;
-    syntax->analyzed_join->addJoinedColumnsAndCorrectTypes(result_columns, false);
-    return result_columns;
 }
 
 void ExpressionAnalyzer::analyzeAggregation(ActionsDAG & temp_actions)
@@ -471,7 +425,7 @@ void ExpressionAnalyzer::initGlobalSubqueriesAndExternalTables(bool do_global, b
     if (do_global)
     {
         GlobalSubqueriesVisitor::Data subqueries_data(
-            getContext(), subquery_depth, isRemoteStorage(), is_explain, external_tables, prepared_sets, has_global_subqueries, syntax->analyzed_join.get());
+            getContext(), subquery_depth, isRemoteStorage(), is_explain, external_tables, prepared_sets, has_global_subqueries);
         GlobalSubqueriesVisitor(subqueries_data).visit(query);
     }
 }
@@ -645,360 +599,6 @@ std::optional<ArrayJoin> SelectQueryExpressionAnalyzer::appendArrayJoin(Expressi
     return array_join;
 }
 
-bool SelectQueryExpressionAnalyzer::appendJoinLeftKeys(ExpressionActionsChain & chain, bool only_types)
-{
-    ExpressionActionsChainSteps::Step & step = chain.lastStep(columns_after_array_join);
-
-    getRootActions(analyzedJoin().leftKeysList(), only_types, step.actions()->dag);
-    return true;
-}
-
-JoinPtr SelectQueryExpressionAnalyzer::appendJoin(
-    ExpressionActionsChain & chain,
-    ActionsAndProjectInputsFlagPtr & converting_join_columns)
-{
-    const ColumnsWithTypeAndName & left_sample_columns = chain.getLastStep().getResultColumns();
-
-    std::optional<ActionsDAG> converting_actions;
-    JoinPtr join = makeJoin(*syntax->ast_join, left_sample_columns, converting_actions);
-
-    if (converting_actions)
-    {
-        converting_join_columns = std::make_shared<ActionsAndProjectInputsFlag>();
-        converting_join_columns->dag = std::move(*converting_actions);
-        chain.steps.push_back(std::make_unique<ExpressionActionsChainSteps::ExpressionActionsStep>(converting_join_columns));
-        chain.addStep();
-    }
-
-    ExpressionActionsChainSteps::Step & step = chain.lastStep(columns_after_array_join);
-    chain.steps.push_back(std::make_unique<ExpressionActionsChainSteps::JoinStep>(
-        syntax->analyzed_join, join, step.getResultColumns()));
-    chain.addStep();
-    return join;
-}
-
-std::shared_ptr<DirectKeyValueJoin> tryKeyValueJoin(std::shared_ptr<TableJoin> analyzed_join, const Block & right_sample_block);
-
-
-static std::shared_ptr<IJoin> tryCreateJoin(
-    JoinAlgorithm algorithm,
-    std::shared_ptr<TableJoin> analyzed_join,
-    const ColumnsWithTypeAndName & left_sample_columns,
-    SharedHeader right_sample_block,
-    std::unique_ptr<QueryPlan> & joined_plan,
-    ContextPtr context)
-{
-    if (context->getSettingsRef()[Setting::enable_hash_join_row_store]
-        && context->getSettingsRef()[Setting::min_rows_ratio_for_hash_join_row_store] == 0.0)
-        analyzed_join->setRowStoreCandidateColumns(computeRowStoreCandidateColumns(
-            *analyzed_join, *right_sample_block, 0, context->getSettingsRef()[Setting::min_string_column_bytes_for_hash_join_row_store]));
-
-    if (analyzed_join->kind() == JoinKind::Paste)
-        return std::make_shared<PasteJoin>(analyzed_join, right_sample_block);
-
-    /// Preserve the set of algorithms that accepted CROSS and comma joins before they were handled by ConstantJoin.
-    const auto is_cross_join_compatible = algorithm == JoinAlgorithm::DEFAULT || algorithm == JoinAlgorithm::AUTO
-        || algorithm == JoinAlgorithm::HASH
-        || algorithm == JoinAlgorithm::PREFER_PARTIAL_MERGE;
-
-    if (is_cross_join_compatible && isCrossOrComma(analyzed_join->kind()))
-        return std::make_shared<ConstantJoin>(analyzed_join, right_sample_block);
-
-    if (algorithm == JoinAlgorithm::DIRECT || algorithm == JoinAlgorithm::DEFAULT)
-    {
-        JoinPtr direct_join = tryKeyValueJoin(analyzed_join, *right_sample_block);
-        if (direct_join)
-        {
-            /// Do not need to execute plan for right part, it's ready.
-            joined_plan.reset();
-            return direct_join;
-        }
-    }
-
-    if (analyzed_join->isJoinWithConstant()
-        || (!isCrossOrComma(analyzed_join->kind()) && analyzed_join->getClauses().empty() && analyzed_join->strictness() != JoinStrictness::Asof))
-        return std::make_shared<ConstantJoin>(analyzed_join, right_sample_block);
-
-    if (algorithm == JoinAlgorithm::PARTIAL_MERGE ||
-        algorithm == JoinAlgorithm::PREFER_PARTIAL_MERGE)
-    {
-        if (MergeJoin::isSupported(analyzed_join))
-            return std::make_shared<MergeJoin>(analyzed_join, right_sample_block);
-    }
-
-    /// The old analyzer has no estimate of the right table size.
-    const auto build_layout
-        = analyzed_join->preferParallelHashLayout(
-              context->getSettingsRef()[Setting::hash_join_layout],
-              /*rhs_size_estimation=*/std::nullopt,
-              context->getSettingsRef()[Setting::parallel_hash_join_threshold])
-        ? HashJoinBuildLayout::twoLevel(context->getSettingsRef()[Setting::max_threads])
-        : HashJoinBuildLayout::oneBucket(1);
-
-    if (algorithm == JoinAlgorithm::HASH ||
-        /// partial_merge is preferred, but can't be used for specified kind of join, fallback to hash
-        algorithm == JoinAlgorithm::PREFER_PARTIAL_MERGE ||
-        algorithm == JoinAlgorithm::DEFAULT)
-    {
-        const auto & settings = context->getSettingsRef();
-
-        if (analyzed_join->maxBytesBeforeExternalJoin() > 0 && context->getTempDataOnDisk()
-            && GraceHashJoin::isSupported(analyzed_join))
-        {
-            Block left_sample_block(left_sample_columns);
-            if (sanitizeBlock(left_sample_block, false))
-            {
-                return std::make_shared<SpillingHashJoin>(
-                    analyzed_join,
-                    std::make_shared<const Block>(std::move(left_sample_block)),
-                    right_sample_block,
-                    context->getTempDataOnDisk(),
-                    settings[Setting::grace_hash_join_initial_buckets],
-                    settings[Setting::grace_hash_join_max_buckets],
-                    build_layout);
-            }
-        }
-
-        return HashJoin::create(analyzed_join, right_sample_block, build_layout);
-    }
-
-    if (algorithm == JoinAlgorithm::FULL_SORTING_MERGE || algorithm == JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE)
-    {
-        if (FullSortingMergeJoin::isSupported(analyzed_join))
-            return std::make_shared<FullSortingMergeJoin>(
-                analyzed_join, right_sample_block, /*null_direction_=*/1,
-                /*is_parallel_=*/algorithm == JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE);
-    }
-
-    if (algorithm == JoinAlgorithm::GRACE_HASH)
-    {
-        /// Without a spill threshold `grace_hash` cannot run, but `join_algorithm` is a preference list:
-        /// leave it to the next algorithm. Listed alone, the constructor says what to set.
-        if (!analyzed_join->legacyJoinSizeLimitsTriggerSpilling() && analyzed_join->maxBytesBeforeExternalJoin() == 0
-            && analyzed_join->getEnabledJoinAlgorithms().size() > 1)
-            return {};
-
-        if (!context->getTempDataOnDisk())
-            throw Exception(
-                ErrorCodes::NOT_IMPLEMENTED,
-                "Grace hash join requires temporary storage. Set `tmp_path` or `tmp_policy` in server configuration");
-
-        // Grace hash join requires that columns exist in left_sample_block.
-        Block left_sample_block(left_sample_columns);
-        if (sanitizeBlock(left_sample_block, false) && GraceHashJoin::isSupported(analyzed_join))
-            /// Same spill threshold as `hash` uses, `grace_hash` just starts partitioned right away.
-            /// Legacy mode gets 0, which is what standalone `grace_hash` was built with before the
-            /// threshold applied to it, so the size limits stay its only spill trigger.
-            return std::make_shared<GraceHashJoin>(
-                context->getSettingsRef()[Setting::grace_hash_join_initial_buckets],
-                context->getSettingsRef()[Setting::grace_hash_join_max_buckets],
-                analyzed_join,
-                std::make_shared<const Block>(std::move(left_sample_block)),
-                right_sample_block,
-                context->getTempDataOnDisk(),
-                /*any_take_last_row_=*/false,
-                analyzed_join->legacyJoinSizeLimitsTriggerSpilling() ? 0 : analyzed_join->maxBytesBeforeExternalJoin(),
-                context->getSettingsRef()[Setting::max_threads]);
-    }
-
-    if (algorithm == JoinAlgorithm::AUTO)
-    {
-        const auto & settings = context->getSettingsRef();
-
-        if (analyzed_join->maxBytesBeforeExternalJoin() > 0 && context->getTempDataOnDisk()
-            && GraceHashJoin::isSupported(analyzed_join))
-        {
-            Block left_sample_block(left_sample_columns);
-            if (sanitizeBlock(left_sample_block, false))
-            {
-                return std::make_shared<SpillingHashJoin>(
-                    analyzed_join,
-                    std::make_shared<const Block>(std::move(left_sample_block)),
-                    right_sample_block,
-                    context->getTempDataOnDisk(),
-                    settings[Setting::grace_hash_join_initial_buckets],
-                    settings[Setting::grace_hash_join_max_buckets],
-                    build_layout);
-            }
-        }
-
-        if (MergeJoin::isSupported(analyzed_join))
-            return std::make_shared<JoinSwitcher>(analyzed_join, right_sample_block, /*any_take_last_row_=*/false);
-        return HashJoin::create(analyzed_join, right_sample_block, build_layout);
-    }
-    return nullptr;
-}
-
-static std::shared_ptr<IJoin> chooseJoinAlgorithm(
-    std::shared_ptr<TableJoin> analyzed_join, const ColumnsWithTypeAndName & left_sample_columns, std::unique_ptr<QueryPlan> & joined_plan, ContextPtr context)
-{
-    auto right_sample_block = joined_plan->getCurrentHeader();
-    const auto & join_algorithms = analyzed_join->getEnabledJoinAlgorithms();
-    for (const auto alg : join_algorithms)
-    {
-        auto join = tryCreateJoin(alg, analyzed_join, left_sample_columns, right_sample_block, joined_plan, context);
-        if (join)
-            return join;
-    }
-
-    /// Print the names the way they are spelled in the `join_algorithm` setting, so that they can be
-    /// pasted straight back into it. `toString(JoinAlgorithm)` returns the uppercase enum spelling,
-    /// which the setting parser rejects.
-    std::vector<String> enabled_algorithm_names;
-    enabled_algorithm_names.reserve(join_algorithms.size());
-    for (auto algorithm : join_algorithms)
-        enabled_algorithm_names.emplace_back(SettingFieldJoinAlgorithmTraits::toString(algorithm));
-
-    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-        "None of the algorithms enabled by the 'join_algorithm' setting [{}] can execute this {} {} JOIN "
-        "with the given right table storage type",
-        fmt::join(enabled_algorithm_names, ", "),
-        toString(analyzed_join->strictness()),
-        toString(analyzed_join->kind()));
-}
-
-static std::unique_ptr<QueryPlan> buildJoinedPlan(
-    ContextPtr context,
-    PreparedSetsPtr prepared_sets,
-    const ASTTablesInSelectQueryElement & join_element,
-    TableJoin & analyzed_join,
-    SelectQueryOptions query_options)
-{
-    /// Actions which need to be calculated on joined block.
-    auto joined_block_actions = analyzed_join.createJoinedBlockActions(context, std::move(prepared_sets));
-    NamesWithAliases required_columns_with_aliases = analyzed_join.getRequiredColumns(
-        Block(joined_block_actions.getResultColumns()), joined_block_actions.getRequiredColumns().getNames());
-
-    Names original_right_column_names;
-    for (auto & pr : required_columns_with_aliases)
-        original_right_column_names.push_back(pr.first);
-
-    /** For GLOBAL JOINs (in the case, for example, of the push method for executing GLOBAL subqueries), the following occurs
-        * - in the addExternalStorage function, the JOIN (SELECT ...) subquery is replaced with JOIN _data1,
-        *   in the subquery_for_set object this subquery is exposed as source and the temporary table _data1 as the `table`.
-        * - this function shows the expression JOIN _data1.
-        * - JOIN tables will need aliases to correctly resolve USING clause.
-        */
-    auto interpreter = interpretSubquery(
-        join_element.table_expression,
-        context,
-        original_right_column_names,
-        query_options.copy().setWithAllColumns().ignoreAlias(false));
-    auto joined_plan = std::make_unique<QueryPlan>();
-    interpreter->buildQueryPlan(*joined_plan);
-    {
-        auto original_right_columns = interpreter->getSampleBlock();
-        ActionsDAG rename_dag(original_right_columns->getColumnsWithTypeAndName());
-        for (const auto & name_with_alias : required_columns_with_aliases)
-        {
-            if (name_with_alias.first != name_with_alias.second && original_right_columns->has(name_with_alias.first))
-            {
-                auto pos = original_right_columns->getPositionByName(name_with_alias.first);
-                const auto & alias = rename_dag.addAlias(*rename_dag.getInputs()[pos], name_with_alias.second);
-                rename_dag.getOutputs()[pos] = &alias;
-            }
-        }
-        rename_dag.appendInputsForUnusedColumns(*joined_plan->getCurrentHeader());
-        auto rename_step = std::make_unique<ExpressionStep>(joined_plan->getCurrentHeader(), std::move(rename_dag));
-        rename_step->setStepDescription("Rename joined columns");
-        joined_plan->addStep(std::move(rename_step));
-    }
-
-    auto joined_actions_step = std::make_unique<ExpressionStep>(joined_plan->getCurrentHeader(), std::move(joined_block_actions));
-    joined_actions_step->setStepDescription("Joined actions");
-    joined_plan->addStep(std::move(joined_actions_step));
-
-    return joined_plan;
-}
-
-std::shared_ptr<DirectKeyValueJoin> tryKeyValueJoin(std::shared_ptr<TableJoin> analyzed_join, const Block & right_sample_block)
-{
-    auto storage = analyzed_join->getStorageKeyValue();
-    if (!storage)
-        return nullptr;
-
-    bool allowed_inner = isInner(analyzed_join->kind()) && analyzed_join->strictness() == JoinStrictness::All;
-    bool allowed_left = isLeft(analyzed_join->kind()) && (analyzed_join->strictness() == JoinStrictness::Any ||
-                                                          analyzed_join->strictness() == JoinStrictness::All ||
-                                                          analyzed_join->strictness() == JoinStrictness::Semi ||
-                                                          analyzed_join->strictness() == JoinStrictness::Anti);
-    if (!allowed_inner && !allowed_left)
-    {
-        LOG_TRACE(getLogger(), "Can't use direct join: {} {} is not supported",
-            analyzed_join->kind(), analyzed_join->strictness());
-        return nullptr;
-    }
-
-    const auto & clauses = analyzed_join->getClauses();
-    bool only_one_key = clauses.size() == 1 &&
-        clauses[0].key_names_left.size() == 1 &&
-        clauses[0].key_names_right.size() == 1 &&
-        !clauses[0].on_filter_condition_left &&
-        !clauses[0].on_filter_condition_right;
-
-    if (!only_one_key)
-    {
-        LOG_TRACE(getLogger(), "Can't use direct join: only one key is supported");
-        return nullptr;
-    }
-
-    String key_name = clauses[0].key_names_right[0];
-    String original_key_name = analyzed_join->getOriginalName(key_name);
-    const auto & storage_primary_key = storage->getPrimaryKey();
-    if (storage_primary_key.size() != 1 || storage_primary_key[0] != original_key_name)
-    {
-        LOG_TRACE(getLogger(), "Can't use direct join: join key '{}' doesn't match to storage key ({})",
-            original_key_name, fmt::join(storage_primary_key, ", "));
-        return nullptr;
-    }
-
-    return std::make_shared<DirectKeyValueJoin>(analyzed_join, right_sample_block, storage);
-}
-
-JoinPtr SelectQueryExpressionAnalyzer::makeJoin(
-    const ASTTablesInSelectQueryElement & join_element,
-    const ColumnsWithTypeAndName & left_columns,
-    std::optional<ActionsDAG> & left_convert_actions)
-{
-    /// Two JOINs are not supported with the same subquery, but different USINGs.
-
-    if (joined_plan)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Table join was already created for query");
-
-    std::optional<ActionsDAG> right_convert_actions;
-
-    const auto & analyzed_join = syntax->analyzed_join;
-
-    if (auto storage = analyzed_join->getStorageJoin())
-    {
-        auto joined_block_actions = analyzed_join->createJoinedBlockActions(getContext(), getPreparedSets());
-        NamesWithAliases required_columns_with_aliases = analyzed_join->getRequiredColumns(
-            Block(joined_block_actions.getResultColumns()), joined_block_actions.getRequiredColumns().getNames());
-
-        Names original_right_column_names;
-        for (auto & pr : required_columns_with_aliases)
-            original_right_column_names.push_back(pr.first);
-
-        auto right_columns = storage->getRightSampleBlock().getColumnsWithTypeAndName();
-        std::tie(left_convert_actions, right_convert_actions) = analyzed_join->createConvertingActions(left_columns, right_columns, getContext());
-        return storage->getJoinLocked(analyzed_join, getContext(), original_right_column_names);
-    }
-
-    joined_plan = buildJoinedPlan(getContext(), getPreparedSets(), join_element, *analyzed_join, query_options);
-
-    const ColumnsWithTypeAndName & right_columns = joined_plan->getCurrentHeader()->getColumnsWithTypeAndName();
-    std::tie(left_convert_actions, right_convert_actions) = analyzed_join->createConvertingActions(left_columns, right_columns, getContext());
-    if (right_convert_actions)
-    {
-        auto converting_step = std::make_unique<ExpressionStep>(joined_plan->getCurrentHeader(), std::move(*right_convert_actions));
-        converting_step->setStepDescription("Convert joined columns");
-        joined_plan->addStep(std::move(converting_step));
-    }
-
-    JoinPtr join = chooseJoinAlgorithm(analyzed_join, left_columns, joined_plan, getContext());
-    return join;
-}
-
 ActionsAndProjectInputsFlagPtr SelectQueryExpressionAnalyzer::appendPrewhere(
     ExpressionActionsChain & chain, bool only_types)
 {
@@ -1131,7 +731,7 @@ bool SelectQueryExpressionAnalyzer::appendWhere(ExpressionActionsChain & chain, 
     if (!select_query->where())
         return false;
 
-    ExpressionActionsChainSteps::Step & step = chain.lastStep(columns_after_join);
+    ExpressionActionsChainSteps::Step & step = chain.lastStep(columns_after_array_join);
 
     getRootActions(select_query->where(), only_types, step.actions()->dag);
 
@@ -1154,7 +754,7 @@ bool SelectQueryExpressionAnalyzer::appendGroupBy(ExpressionActionsChain & chain
     if (!select_query->groupBy())
         return false;
 
-    ExpressionActionsChainSteps::Step & step = chain.lastStep(columns_after_join);
+    ExpressionActionsChainSteps::Step & step = chain.lastStep(columns_after_array_join);
 
     ASTs asts = select_query->groupBy()->children;
     NameSet group_by_keys;
@@ -1198,7 +798,7 @@ void SelectQueryExpressionAnalyzer::appendAggregateFunctionsArguments(Expression
 {
     const auto * select_query = getAggregatingQuery();
 
-    ExpressionActionsChainSteps::Step & step = chain.lastStep(columns_after_join);
+    ExpressionActionsChainSteps::Step & step = chain.lastStep(columns_after_array_join);
 
     for (const auto & desc : aggregate_descriptions)
         for (const auto & name : desc.argument_names)
@@ -1617,11 +1217,6 @@ ExpressionActionsPtr ExpressionAnalyzer::getConstActions(const ColumnsWithTypeAn
     return std::make_shared<ExpressionActions>(std::move(actions), ExpressionActionsSettings(getContext()));
 }
 
-std::unique_ptr<QueryPlan> SelectQueryExpressionAnalyzer::getJoinedPlan()
-{
-    return std::move(joined_plan);
-}
-
 ActionsAndProjectInputsFlagPtr SelectQueryExpressionAnalyzer::simpleSelectActions()
 {
     ExpressionActionsChain new_chain(getContext());
@@ -1760,14 +1355,6 @@ ExpressionAnalysisResult::ExpressionAnalysisResult(
         }
 
         array_join = query_analyzer.appendArrayJoin(chain, before_array_join, only_types || !first_stage);
-
-        if (query_analyzer.hasTableJoin())
-        {
-            query_analyzer.appendJoinLeftKeys(chain, only_types || !first_stage);
-            before_join = chain.getLastActions();
-            join = query_analyzer.appendJoin(chain, converting_join_columns);
-            chain.addStep();
-        }
 
         if (query_analyzer.appendWhere(chain, only_types || !first_stage))
         {
@@ -1987,11 +1574,6 @@ std::string ExpressionAnalysisResult::dump() const
     if (array_join)
     {
         ss << "array_join " << "FIXME doesn't have dump" << "\n";
-    }
-
-    if (before_join)
-    {
-        ss << "before_join " << before_join->dag.dumpDAG() << "\n";
     }
 
     if (before_where)

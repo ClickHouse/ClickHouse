@@ -145,13 +145,7 @@ std::shared_ptr<InterpreterSelectWithUnionQuery> interpretSubquery(
     const ASTPtr & table_expression, ContextPtr context, size_t subquery_depth, const Names & required_source_columns)
 {
     auto subquery_options = SelectQueryOptions(QueryProcessingStage::Complete, subquery_depth);
-    return interpretSubquery(table_expression, context, required_source_columns, subquery_options);
-}
-
-std::shared_ptr<InterpreterSelectWithUnionQuery> interpretSubquery(
-    const ASTPtr & table_expression, ContextPtr context, const Names & required_source_columns, const SelectQueryOptions & options)
-{
-    auto prepared = prepareSubquery(table_expression, context, options);
+    auto prepared = prepareSubquery(table_expression, context, subquery_options);
     return std::make_shared<InterpreterSelectWithUnionQuery>(
         prepared.query, prepared.context, prepared.options, required_source_columns);
 }
