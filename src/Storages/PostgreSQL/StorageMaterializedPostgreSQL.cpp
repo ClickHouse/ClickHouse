@@ -259,6 +259,12 @@ void StorageMaterializedPostgreSQL::set(StoragePtr nested_storage)
 void StorageMaterializedPostgreSQL::shutdown(bool)
 {
     stopBackgroundWrites();
+    {
+        std::lock_guard lock(replication_handler_mutex);
+        /// An earlier drop of this table has shut its nested table down, and another table can have that name now.
+        if (nested_table_id_to_drop)
+            return;
+    }
     auto nested = tryGetNested();
     if (nested)
         nested->shutdown();
