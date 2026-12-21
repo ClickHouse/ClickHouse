@@ -41,9 +41,9 @@ public:
     AggregateFunctionMeanZTest(const DataTypes & arguments, const Array & params)
         : IAggregateFunctionDataHelper<Data, AggregateFunctionMeanZTest<Data>>({arguments}, params, createResultType())
     {
-        pop_var_x = params.at(0).safeGet<Float64>();
-        pop_var_y = params.at(1).safeGet<Float64>();
-        confidence_level = params.at(2).safeGet<Float64>();
+        pop_var_x = getStatisticalTestParameter(params, 0, Data::name, "population_variance_x");
+        pop_var_y = getStatisticalTestParameter(params, 1, Data::name, "population_variance_y");
+        confidence_level = getStatisticalTestParameter(params, 2, Data::name, "confidence_level");
 
         if (!std::isfinite(pop_var_x) || !std::isfinite(pop_var_y) || !std::isfinite(confidence_level))
         {

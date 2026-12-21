@@ -66,6 +66,8 @@ namespace
 /// affects every database on the server that the command can target, so it requires `SYSTEM DROP REPLICA` for all of them.
 /// Instead of silently skipping the databases the user has no access to (and possibly doing nothing at all),
 /// check the permissions in advance and tell the user which databases they are missing the privilege for.
+/// The names of databases that `SHOW DATABASES` hides from the user must not be disclosed, and a list without them
+/// would be incomplete, so if the privilege is missing on such a database, the denial asks for the global privilege instead.
 /// When there is nothing to target at all, the server-wide command is still a privileged operation
 /// and must not succeed for a user without any privileges, so the global privilege is required in that case.
 void checkAccessForDropWholeReplica(const ContextPtr & context, const Strings & target_databases, std::string_view query_name)
@@ -79,8 +81,13 @@ void checkAccessForDropWholeReplica(const ContextPtr & context, const Strings & 
 
     std::vector<String> databases_without_access;
     for (const auto & database_name : target_databases)
-        if (!access->isGranted(AccessType::SYSTEM_DROP_REPLICA, database_name))
-            databases_without_access.emplace_back(database_name);
+    {
+        if (access->isGranted(AccessType::SYSTEM_DROP_REPLICA, database_name))
+            continue;
+        if (!access->isGranted(AccessType::SHOW_DATABASES, database_name))
+            context->checkAccess(AccessType::SYSTEM_DROP_REPLICA);
+        databases_without_access.emplace_back(database_name);
+    }
 
     if (!databases_without_access.empty())
         throw Exception(
