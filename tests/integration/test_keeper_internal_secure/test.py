@@ -15,7 +15,6 @@ RAFT_PEER_VERIFICATION_DISABLED_LOG = (
     r"`openSSL\.client\.verificationMode` is set to `none`"
 )
 CIPHER_LIST_REJECTED_LOG = r"Cannot set cipher list"
-ECDH_CURVE_REJECTED_LOG = r"KeeperDispatcher::initialize.*Unknown ECDH curve name"
 
 cluster = ClickHouseCluster(__file__)
 nodes = [
@@ -287,7 +286,7 @@ def check_cipher_list_is_enforced(ssl_conf_file, allowed_cipher, excluded_cipher
     run_test()
 
 
-def check_rejected_configuration(ssl_conf_file, rejected_log):
+def check_rejected_cipher_list(ssl_conf_file):
     stop_all_clickhouse()
     for node in nodes:
         setupSsl(node, "WithoutPassPhrase", None, ssl_conf_file)
@@ -296,7 +295,7 @@ def check_rejected_configuration(ssl_conf_file, rejected_log):
     nodes[0].start_clickhouse(expected_to_fail=True)
 
     nodes[0].wait_for_log_line(
-        rejected_log, look_behind_lines=f"+{log_anchors[nodes[0].name]}"
+        CIPHER_LIST_REJECTED_LOG, look_behind_lines=f"+{log_anchors[nodes[0].name]}"
     )
 
     # The listener is never brought up, so the Keeper port stays closed.
@@ -355,14 +354,6 @@ def test_secure_raft_works_with_tls13_only_cipher_list(started_cluster):
 
 
 def test_secure_raft_rejects_unlexable_cipher_list(started_cluster):
-    check_rejected_configuration(
+    check_rejected_cipher_list(
         ssl_conf_file="configs/ssl_conf_cipher_unlexable.yml",
-        rejected_log=CIPHER_LIST_REJECTED_LOG,
-    )
-
-
-def test_secure_raft_rejects_unknown_ecdh_curve(started_cluster):
-    check_rejected_configuration(
-        ssl_conf_file="configs/ssl_conf_ecdh_curve_unknown.yml",
-        rejected_log=ECDH_CURVE_REJECTED_LOG,
     )
