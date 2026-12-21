@@ -1183,29 +1183,43 @@ bool TreeRewriterResult::collectUsedColumns(const ASTPtr & query, bool is_select
     /// Check for subcolumns in unknown required columns.
     if (!unknown_required_source_columns.empty() && (!storage || storage->supportsSubcolumns()))
     {
+        std::unordered_map<std::string_view, const DataTypePtr *> required_source_types;
+        required_source_types.reserve(required_source_columns.size());
         for (const NameAndTypePair & pair : required_source_columns)
-        {
-            for (auto it = unknown_required_source_columns.begin(); it != unknown_required_source_columns.end();)
-            {
-                bool found = false;
-                for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(*it))
-                {
-                    if (column_name == pair.name)
-                    {
-                        if (auto subcolumn_type = pair.type->tryGetSubcolumnType(subcolumn_name))
-                        {
-                            source_columns.emplace_back(*it, subcolumn_type);
-                            it = unknown_required_source_columns.erase(it);
-                            found = true;
-                            break;
-                        }
-                    }
-                }
+            required_source_types.emplace(pair.name, &pair.type);
 
-                if (found)
+        for (auto it = unknown_required_source_columns.begin(); it != unknown_required_source_columns.end();)
+        {
+            DataTypePtr matched_type;
+            DataTypePtr deferred_type;
+            for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(*it))
+            {
+                auto type_it = required_source_types.find(column_name);
+                if (type_it == required_source_types.end())
                     continue;
-                else
-                    ++it;
+
+                if (auto subcolumn_info = (*type_it->second)->tryGetSubcolumnInfo(subcolumn_name))
+                {
+                    if (!subcolumn_info->yieldsToLongerColumnPrefix())
+                    {
+                        matched_type = std::move(subcolumn_info->data.type);
+                        break;
+                    }
+                    deferred_type = std::move(subcolumn_info->data.type);
+                }
+            }
+
+            if (!matched_type)
+                matched_type = std::move(deferred_type);
+
+            if (matched_type)
+            {
+                source_columns.emplace_back(*it, std::move(matched_type));
+                it = unknown_required_source_columns.erase(it);
+            }
+            else
+            {
+                ++it;
             }
         }
     }

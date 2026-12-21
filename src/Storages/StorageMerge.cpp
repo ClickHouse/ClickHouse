@@ -213,17 +213,32 @@ size_t applyStreamsMultiplier(size_t requested_num_streams, Float64 num_streams_
 /// never resolves through the subcolumn index even though the alias expression can produce it.
 std::optional<std::pair<String, String>> tryGetSubcolumnOfAliasColumn(const ColumnsDescription & storage_columns, const String & name)
 {
+    std::optional<std::pair<String, String>> deferred;
     for (auto [parent_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
     {
         const auto * parent = storage_columns.tryGet(String(parent_name));
-        if (!parent || parent->default_desc.kind != ColumnDefaultKind::Alias)
+        if (!parent)
             continue;
 
-        if (parent->type->tryGetSubcolumnType(subcolumn_name))
-            return std::pair{String(parent_name), String(subcolumn_name)};
+        auto subcolumn_info = parent->type->tryGetSubcolumnInfo(subcolumn_name);
+        if (!subcolumn_info)
+            continue;
+
+        const bool is_alias = parent->default_desc.kind == ColumnDefaultKind::Alias;
+        if (!subcolumn_info->yieldsToLongerColumnPrefix())
+        {
+            if (is_alias)
+                return std::pair{String(parent_name), String(subcolumn_name)};
+            return {};
+        }
+
+        if (is_alias)
+            deferred = std::pair{String(parent_name), String(subcolumn_name)};
+        else
+            deferred.reset();
     }
 
-    return {};
+    return deferred;
 }
 
 bool isSubcolumnOfAliasColumn(const ColumnsDescription & storage_columns, const String & name)
@@ -579,6 +594,12 @@ std::vector<std::pair<String, String>> getMergeColumnAndSubcolumnPairs(const Str
     if (auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name); merge_column && merge_column->isSubcolumn())
     {
         pairs.emplace_back(merge_column->getNameInStorage(), merge_column->getSubcolumnName());
+        return pairs;
+    }
+
+    if (auto alias_subcolumn = tryGetSubcolumnOfAliasColumn(merge_columns, column_name))
+    {
+        pairs.emplace_back(std::move(*alias_subcolumn));
         return pairs;
     }
 

@@ -82,3 +82,18 @@
 1
 1
 1
+=== 8. Dotted columns sharing exists_ prefix keep their dynamic subcolumn bindings ===
+42	42	1	0
+42	42	1	0
+42	42
+42
+42	1	1
+0	1
+1	42
+2	\N
+1	42
+2	\N
+42	1	1	1	1
+42	1	1	1	1
+42	1	3	1
+42	1	3	1

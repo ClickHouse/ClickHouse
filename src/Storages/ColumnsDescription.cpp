@@ -1353,17 +1353,32 @@ VectorWithMemoryTracking<String> ColumnsDescription::getAllRegisteredNames() con
 
 std::optional<NameAndTypePair> ColumnsDescription::tryGetDynamicSubcolumn(const String & column_name, const GetColumnsOptions & options) const
 {
+    std::optional<NameAndTypePair> deferred;
     for (auto [ordinary_column_name, dynamic_subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(column_name))
     {
         auto it = columns.get<1>().find(String(ordinary_column_name));
-        if (it != columns.get<1>().end() && it->type->hasDynamicSubcolumns() && (defaultKindToGetKind(it->default_desc.kind) & options.kind))
+        if (it == columns.get<1>().end() || !(defaultKindToGetKind(it->default_desc.kind) & options.kind))
+            continue;
+
+        if (it->type->hasDynamicSubcolumns())
         {
-            if (auto dynamic_subcolumn_type = it->type->tryGetSubcolumnType(dynamic_subcolumn_name))
-                return NameAndTypePair(String(ordinary_column_name), String(dynamic_subcolumn_name), it->type, dynamic_subcolumn_type);
+            if (auto subcolumn_info = it->type->tryGetSubcolumnInfo(dynamic_subcolumn_name))
+            {
+                NameAndTypePair pair(String(ordinary_column_name), String(dynamic_subcolumn_name), it->type, std::move(subcolumn_info->data.type));
+                if (!subcolumn_info->yieldsToLongerColumnPrefix())
+                    return pair;
+                deferred.emplace(std::move(pair));
+            }
+        }
+        else if (deferred && it->default_desc.kind == ColumnDefaultKind::Alias && it->type->tryGetSubcolumnType(dynamic_subcolumn_name))
+        {
+            /// Regular subcolumns of ALIAS columns are not indexed in `subcolumns`, yet identifier resolution
+            /// binds them to this longer column prefix rather than to a yielding shorter prefix.
+            return std::nullopt;
         }
     }
 
-    return std::nullopt;
+    return deferred;
 }
 
 

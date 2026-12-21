@@ -143,6 +143,13 @@ struct AnalysisTableExpressionData
     std::optional<SubcolumnInfo> tryGetSubcolumnInfo(std::string_view full_identifier_name) const
     {
         ensureColumnMembershipSetsArePopulated();
+        struct DeferredCandidate
+        {
+            std::string_view column_name;
+            std::string_view subcolumn_name;
+            DataTypePtr subcolumn_type;
+        };
+        std::optional<DeferredCandidate> deferred;
         for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(full_identifier_name))
         {
             /// Use `column_names` as a fast existence check before forcing the
@@ -154,9 +161,16 @@ struct AnalysisTableExpressionData
             if (it == node_map.end())
                 continue;
             /// The type is checked first: `tryGetColumnNode` resolves an ALIAS column, and this lookup is only a probe.
-            if (auto subcolumn_type = it->second->getResultType()->tryGetSubcolumnType(subcolumn_name))
-                return SubcolumnInfo{tryGetColumnNode(column_name), subcolumn_name, subcolumn_type};
+            if (auto subcolumn_info = it->second->getResultType()->tryGetSubcolumnInfo(subcolumn_name))
+            {
+                if (!subcolumn_info->yieldsToLongerColumnPrefix())
+                    return SubcolumnInfo{tryGetColumnNode(column_name), subcolumn_name, std::move(subcolumn_info->data.type)};
+                deferred = DeferredCandidate{column_name, subcolumn_name, std::move(subcolumn_info->data.type)};
+            }
         }
+
+        if (deferred)
+            return SubcolumnInfo{tryGetColumnNode(deferred->column_name), deferred->subcolumn_name, std::move(deferred->subcolumn_type)};
 
         return std::nullopt;
     }

@@ -565,3 +565,116 @@ SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_in
 DROP TABLE t_exists_indexed_buffer;
 DROP TABLE t_exists_indexed_merge;
 DROP TABLE t_exists_indexed_keys;
+
+SELECT '=== 8. Dotted columns sharing exists_ prefix keep their dynamic subcolumn bindings ===';
+
+-- Exact regression for dotted `JSON` column beside a `Map` column (both basic and bucketed MergeTree, optimizer on/off, old/new analyzer).
+DROP TABLE IF EXISTS t_exists_prefix_json;
+CREATE TABLE t_exists_prefix_json
+(
+    m Map(String, UInt64),
+    `m.exists_a` JSON
+)
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS share_nested_offsets = 0;
+INSERT INTO t_exists_prefix_json VALUES ({'a.b': 0}, '{"b":42}');
+
+SELECT `m.exists_a`.b, getSubcolumn(`m.exists_a`, 'b'), mapContains(m, 'a.b'), mapContains(m, 'c')
+FROM t_exists_prefix_json SETTINGS optimize_functions_to_subcolumns = 0;
+
+SELECT `m.exists_a`.b, getSubcolumn(`m.exists_a`, 'b'), mapContains(m, 'a.b'), mapContains(m, 'c')
+FROM t_exists_prefix_json SETTINGS optimize_functions_to_subcolumns = 1;
+
+SELECT `m.exists_a`.b, getSubcolumn(`m.exists_a`, 'b')
+FROM t_exists_prefix_json SETTINGS enable_analyzer = 0, optimize_functions_to_subcolumns = 0;
+
+-- Dropping `m.exists_a` alone while `m` stays is rejected (would move `m.exists_a.b` to `m`),
+-- while dropping `m` is allowed because `m.exists_a.b` was never resolved through `m`.
+ALTER TABLE t_exists_prefix_json DROP COLUMN `m.exists_a` SETTINGS mutations_sync = 2; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_exists_prefix_json DROP COLUMN m SETTINGS mutations_sync = 2;
+SELECT `m.exists_a`.b FROM t_exists_prefix_json;
+DROP TABLE t_exists_prefix_json;
+
+-- Bucketed MergeTree: `mapContains(m, 'a.b')` must not hijack `m.exists_a.b` while `mapContains(m, 'c')` still rewrites to `m.exists_c`.
+DROP TABLE IF EXISTS t_exists_prefix_bucketed;
+CREATE TABLE t_exists_prefix_bucketed
+(
+    id UInt64,
+    m Map(String, UInt64),
+    `m.exists_a` JSON
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0;
+INSERT INTO t_exists_prefix_bucketed VALUES (1, {'a.b': 0, 'c': 9}, '{"b":42}');
+
+SELECT `m.exists_a`.b, mapContains(m, 'a.b'), mapContains(m, 'c')
+FROM t_exists_prefix_bucketed SETTINGS optimize_functions_to_subcolumns = 1;
+
+SELECT
+    countIf(explain LIKE '%m.exists_a.b%'),
+    countIf(explain LIKE '%m.exists_c%') > 0
+FROM (
+    EXPLAIN actions = 1
+    SELECT mapContains(m, 'a.b'), mapContains(m, 'c')
+    FROM t_exists_prefix_bucketed SETTINGS optimize_functions_to_subcolumns = 1
+);
+
+-- StorageMerge with one child having only `m` and another having `m` + `m.exists_a` JSON must return NULL for the missing column, not `m.exists_a.b`.
+DROP TABLE IF EXISTS t_exists_prefix_only_m;
+DROP TABLE IF EXISTS t_exists_prefix_merge;
+CREATE TABLE t_exists_prefix_only_m (id UInt64, m Map(String, UInt64)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_exists_prefix_only_m VALUES (2, {'a.b': 0});
+CREATE TABLE t_exists_prefix_merge (id UInt64, m Map(String, UInt64), `m.exists_a` JSON)
+ENGINE = Merge(currentDatabase(), '^t_exists_prefix_(bucketed|only_m)$');
+
+SELECT id, `m.exists_a`.b FROM t_exists_prefix_merge ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT id, `m.exists_a`.b FROM t_exists_prefix_merge ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+
+DROP TABLE t_exists_prefix_merge;
+DROP TABLE t_exists_prefix_only_m;
+DROP TABLE t_exists_prefix_bucketed;
+
+-- Memory table with dotted `Map` column: `key_b` and `exists_b` resolve to `` `m.exists_a` `` rather than `m`.
+DROP TABLE IF EXISTS t_exists_prefix_mem;
+CREATE TABLE t_exists_prefix_mem
+(
+    m Map(String, UInt64),
+    `m.exists_a` Map(String, UInt64)
+)
+ENGINE = Memory;
+INSERT INTO t_exists_prefix_mem VALUES ({'a.key_b': 1, 'a.exists_b': 2}, {'b': 42});
+
+SELECT `m.exists_a`.key_b, `m.exists_a`.exists_b, mapContains(m, 'a.key_b'), mapContains(m, 'a.exists_b'), mapContains(`m.exists_a`, 'b')
+FROM t_exists_prefix_mem SETTINGS optimize_functions_to_subcolumns = 0;
+
+SELECT `m.exists_a`.key_b, `m.exists_a`.exists_b, mapContains(m, 'a.key_b'), mapContains(m, 'a.exists_b'), mapContains(`m.exists_a`, 'b')
+FROM t_exists_prefix_mem SETTINGS optimize_functions_to_subcolumns = 1;
+DROP TABLE t_exists_prefix_mem;
+
+-- Nested `Tuple(m Map(...))` beside dotted `JSON` and dotted `ALIAS` `Array` beside `Map`.
+DROP TABLE IF EXISTS t_exists_prefix_nested;
+CREATE TABLE t_exists_prefix_nested
+(
+    t Tuple(m Map(String, UInt64)),
+    `t.m.exists_a` JSON,
+    m Map(String, UInt64),
+    `m.exists_a` Array(UInt64) ALIAS [1, 2, 3]
+)
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets';
+INSERT INTO t_exists_prefix_nested (t, `t.m.exists_a`, m) VALUES (({'a.b': 0},), '{"b":42}', {'a.size0': 7});
+
+SELECT `t.m.exists_a`.b, mapContains(t.m, 'a.b'), `m.exists_a`.size0, mapContains(m, 'a.size0')
+FROM t_exists_prefix_nested SETTINGS optimize_functions_to_subcolumns = 0;
+
+SELECT `t.m.exists_a`.b, mapContains(t.m, 'a.b'), `m.exists_a`.size0, mapContains(m, 'a.size0')
+FROM t_exists_prefix_nested SETTINGS optimize_functions_to_subcolumns = 1;
+DROP TABLE t_exists_prefix_nested;

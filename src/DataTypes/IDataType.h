@@ -126,6 +126,13 @@ public:
     {
         SubstreamData data;
         SubstreamPath substreams_path;
+
+        /// Dynamic subcolumns introduced after legacy prefix-first resolution (such as `Map` `exists_<key>`)
+        /// yield to longer matching column prefixes so existing dotted-column schemas keep their bindings.
+        bool yieldsToLongerColumnPrefix() const
+        {
+            return !substreams_path.empty() && substreams_path.back().type == SerializationSubstream::MapKeyExists;
+        }
     };
 
     std::optional<SubcolumnInfo> tryGetSubcolumnInfo(std::string_view subcolumn_name) const;
