@@ -466,57 +466,6 @@ static std::pair<QueryTreeNodePtr, bool> splitNegationOfLogicalOperand(QueryTree
     return {std::move(operand), negated};
 }
 
-/// A function that returns the negation of another one for the same arguments, whatever they are, unless the result is NULL.
-struct NegatedFunction
-{
-    std::string_view function;
-    bool is_negation;
-};
-
-static std::optional<NegatedFunction> tryGetNegatedFunction(std::string_view name)
-{
-    static const std::unordered_map<std::string_view, NegatedFunction> functions =
-    {
-        {"equals", {"equals", false}},
-        {"notEquals", {"equals", true}},
-        {"in", {"in", false}},
-        {"notIn", {"in", true}},
-        {"globalIn", {"globalIn", false}},
-        {"globalNotIn", {"globalIn", true}},
-        {"nullIn", {"nullIn", false}},
-        {"notNullIn", {"nullIn", true}},
-        {"globalNullIn", {"globalNullIn", false}},
-        {"globalNotNullIn", {"globalNullIn", true}},
-        {"isNull", {"isNull", false}},
-        {"isNotNull", {"isNull", true}},
-        {"like", {"like", false}},
-        {"notLike", {"like", true}},
-        {"ilike", {"ilike", false}},
-        {"notILike", {"ilike", true}},
-        {"empty", {"empty", false}},
-        {"notEmpty", {"empty", true}},
-    };
-
-    auto it = functions.find(name);
-    if (it == functions.end())
-        return {};
-    return it->second;
-}
-
-/// The comparison that cannot hold together with this one for the same arguments. It is not the negation: both are false for a NaN.
-static std::string_view tryGetExcludedComparison(std::string_view name)
-{
-    if (name == "less")
-        return "greaterOrEquals";
-    if (name == "greaterOrEquals")
-        return "less";
-    if (name == "greater")
-        return "lessOrEquals";
-    if (name == "lessOrEquals")
-        return "greater";
-    return {};
-}
-
 enum class ComparisonFunction : uint8_t
 {
     EQUALS,
@@ -543,6 +492,41 @@ static std::optional<ComparisonFunction> toComparisonFunction(const String & nam
     if (it == name_to_function.end())
         return std::nullopt;
     return it->second;
+}
+
+/// The function that returns the negation of `name` for the same arguments, also where the result is NULL: `notEquals`
+/// for `equals`, for example. The order comparisons are the negation of each other only for values that are all ordered,
+/// see `isTotallyOrderedType`: both `x < y` and `x >= y` are false for a NaN.
+static std::string_view tryGetOppositeFunctionName(std::string_view name)
+{
+    static const std::unordered_map<std::string_view, std::string_view> opposite_functions =
+    {
+        {"equals", "notEquals"},
+        {"notEquals", "equals"},
+        {"less", "greaterOrEquals"},
+        {"greaterOrEquals", "less"},
+        {"greater", "lessOrEquals"},
+        {"lessOrEquals", "greater"},
+        {"in", "notIn"},
+        {"notIn", "in"},
+        {"globalIn", "globalNotIn"},
+        {"globalNotIn", "globalIn"},
+        {"nullIn", "notNullIn"},
+        {"notNullIn", "nullIn"},
+        {"globalNullIn", "globalNotNullIn"},
+        {"globalNotNullIn", "globalNullIn"},
+        {"isNull", "isNotNull"},
+        {"isNotNull", "isNull"},
+        {"like", "notLike"},
+        {"notLike", "like"},
+        {"ilike", "notILike"},
+        {"notILike", "ilike"},
+        {"empty", "notEmpty"},
+        {"notEmpty", "empty"},
+    };
+
+    auto it = opposite_functions.find(name);
+    return it == opposite_functions.end() ? std::string_view{} : it->second;
 }
 
 static bool isLessThanCompare(ComparisonFunction f)
@@ -2450,18 +2434,27 @@ private:
 
             std::string_view key_function;
             QueryTreeNodePtr key = expression;
+            /// The comparison that cannot be true together with this one without being its negation.
+            std::string_view excluded_comparison;
             if (expression_function && expression_function->isOrdinaryCall() && expression_function->getParameters().getNodes().empty())
             {
-                if (const auto negated_function = tryGetNegatedFunction(expression_function->getFunctionName()))
+                const auto & function_name = expression_function->getFunctionName();
+                if (const auto opposite_function = tryGetOppositeFunctionName(function_name); !opposite_function.empty())
                 {
-                    key_function = negated_function->function;
                     key = expression_function->getArgumentsNode();
-                    negated = negated != negated_function->is_negation;
-                }
-                else if (!tryGetExcludedComparison(expression_function->getFunctionName()).empty())
-                {
-                    key_function = expression_function->getFunctionName();
-                    key = expression_function->getArgumentsNode();
+                    const auto comparison = toComparisonFunction(function_name);
+                    if (comparison && *comparison != ComparisonFunction::EQUALS && *comparison != ComparisonFunction::NOT_EQUALS)
+                    {
+                        /// Both `x < y` and `x >= y` are false for a NaN, so the two are kept apart.
+                        key_function = function_name;
+                        excluded_comparison = opposite_function;
+                    }
+                    else
+                    {
+                        /// A function and its opposite are one expression, seen as it is and negated.
+                        key_function = std::min<std::string_view>(function_name, opposite_function);
+                        negated = negated != (key_function != function_name);
+                    }
                 }
             }
 
@@ -2481,7 +2474,6 @@ private:
                 }
 
                 /// `x < y AND x >= y` is false, while `x < y OR x >= y` is false as well for a NaN.
-                const auto excluded_comparison = tryGetExcludedComparison(key_function);
                 if (is_and && !negated && !excluded_comparison.empty())
                 {
                     auto & excluded_expressions = seen_expressions[excluded_comparison];
