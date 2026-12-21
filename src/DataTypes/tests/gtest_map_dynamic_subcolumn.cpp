@@ -6,8 +6,12 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeMapHelpers.h>
+#include <DataTypes/DataTypeNested.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -160,4 +164,67 @@ TEST(MapDynamicSubcolumn, RejectsTrailingGarbageInKeyName)
     auto date_map = make_intrusive<DataTypeMap>(make_intrusive<DataTypeDate>(), make_intrusive<DataTypeInt64>());
     EXPECT_TRUE(date_map->hasSubcolumn("key_2020-01-01"));
     EXPECT_FALSE(date_map->hasSubcolumn("key_2020-01-01junk"));
+}
+
+TEST(MapDynamicSubcolumn, DirectTypeWalkHandlesNestedMapsAndWideJSON)
+{
+    auto str_type = make_intrusive<DataTypeString>();
+    auto int32_type = make_intrusive<DataTypeInt32>();
+    auto int64_type = make_intrusive<DataTypeInt64>();
+    auto map_i32 = make_intrusive<DataTypeMap>(str_type, int32_type);
+    auto map_i64 = make_intrusive<DataTypeMap>(str_type, int64_type);
+
+    /// Wide JSON nested inside Tuple (separate type instances as after DETACH/ATTACH)
+    DataTypeObject::TypedPathsMap typed_paths;
+    for (size_t i = 0; i < 16; ++i)
+        typed_paths.emplace("key_p" + std::to_string(i), str_type);
+    typed_paths.emplace("m", map_i32);
+
+    DataTypeObject::TypedPathsMap typed_paths_copy = typed_paths;
+    DataTypeObject::TypedPathsMap typed_paths_altered = typed_paths;
+    typed_paths_altered["m"] = map_i64;
+
+    auto json_a = make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON, typed_paths);
+    auto json_b = make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON, typed_paths_copy);
+    auto json_altered = make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON, typed_paths_altered);
+
+    auto tuple_json_a = make_intrusive<DataTypeTuple>(DataTypes{json_a}, Strings{"j"});
+    auto tuple_json_b = make_intrusive<DataTypeTuple>(DataTypes{json_b}, Strings{"j"});
+    auto tuple_json_altered = make_intrusive<DataTypeTuple>(DataTypes{json_altered}, Strings{"j"});
+
+    /// Ordinary `key_...` JSON paths inside Tuple are not Map key subcolumns.
+    EXPECT_FALSE(isMapKeyValueSubcolumn(*tuple_json_a, "j.key_p1"));
+    EXPECT_FALSE(isAlteredMapKeyValueSubcolumn(*tuple_json_a, *tuple_json_b, "j.key_p1", "j.key_p1"));
+    EXPECT_FALSE(isAlteredMapKeyValueSubcolumn(*tuple_json_a, *tuple_json_altered, "j.key_p1", "j.key_p1"));
+
+    /// Typed Map inside JSON inside Tuple resolves owner and detects alters.
+    auto json_map_split = trySplitMapKeyValueSubcolumn(*tuple_json_a, "j.m.key_x");
+    ASSERT_TRUE(json_map_split.has_value());
+    EXPECT_EQ(json_map_split->owner_subcolumn_name, "j.m");
+    EXPECT_EQ(json_map_split->key_subcolumn_name, "key_x");
+    EXPECT_TRUE(json_map_split->owner_type->equals(*map_i32));
+    EXPECT_FALSE(isAlteredMapKeyValueSubcolumn(*tuple_json_a, *tuple_json_b, "j.m.key_x", "j.m.key_x"));
+    EXPECT_TRUE(isAlteredMapKeyValueSubcolumn(*tuple_json_a, *tuple_json_altered, "j.m.key_x", "j.m.key_x"));
+
+    /// Tuple with dotted element name alongside prefix element name.
+    auto dotted_tuple = make_intrusive<DataTypeTuple>(DataTypes{str_type, map_i32}, Strings{"a", "a.b"});
+    auto dotted_split = trySplitMapKeyValueSubcolumn(*dotted_tuple, "a.b.key_k");
+    ASSERT_TRUE(dotted_split.has_value());
+    EXPECT_EQ(dotted_split->owner_subcolumn_name, "a.b");
+    EXPECT_EQ(dotted_split->key_subcolumn_name, "key_k");
+    EXPECT_TRUE(dotted_split->owner_type->equals(*map_i32));
+
+    /// Nested(m Map) and Array(Map) preserve outer Array depth on owner and value types.
+    auto nested_i32 = createNested(DataTypes{map_i32}, Names{"m"});
+    auto nested_i64 = createNested(DataTypes{map_i64}, Names{"m"});
+    auto nested_split = trySplitMapKeyValueSubcolumn(*nested_i32, "m.key_k");
+    ASSERT_TRUE(nested_split.has_value());
+    EXPECT_EQ(nested_split->owner_subcolumn_name, "m");
+    EXPECT_TRUE(nested_split->owner_type->equals(*make_intrusive<DataTypeArray>(map_i32)));
+    EXPECT_FALSE(isAlteredMapKeyValueSubcolumn(*nested_i32, *nested_i32, "m.key_k", "m.key_k"));
+    EXPECT_TRUE(isAlteredMapKeyValueSubcolumn(*nested_i32, *nested_i64, "m.key_k", "m.key_k"));
+
+    /// Map altered to JSON must still be flagged as altered for `key_a`.
+    EXPECT_TRUE(isAlteredMapKeyValueSubcolumn(*map_i32, *json_a, "key_a", "key_a"));
+    EXPECT_FALSE(isAlteredMapKeyValueSubcolumn(*json_a, *json_b, "key_a", "key_a"));
 }
