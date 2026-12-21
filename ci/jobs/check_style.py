@@ -6,6 +6,7 @@ import os
 import re
 import shlex
 import subprocess
+import tempfile
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -939,25 +940,55 @@ def check_embedded_doc_snippets():
 def check_server_settings_reloadability():
     # A server setting newly ADDED by this change must be explicitly classified as reloadable or
     # restart-required (with a reason) instead of silently defaulting to "needs restart". The gate
-    # is diff-aware. When ServerSettings.cpp did not change in this PR there are no added settings,
-    # so pass `--lists-only` to skip the base diff (which needs a base revision) and only validate
-    # the lists. `changed_files` comes from the store_data.py workflow hook (same source the
-    # settings-history check uses); when it is unavailable (e.g. local runs) the script resolves the
-    # base itself and fails closed if it cannot.
+    # is diff-aware: it only requires classification for settings this change adds on top of the
+    # merge base.
+    #
+    # The Style container has no .git history (see `fetch_file_at` in store_data.py), so the base
+    # cannot be computed here. Instead the store_data.py workflow hook records, in the kv data:
+    #   - `changed_files`: whether ServerSettings.cpp changed at all, and
+    #   - `server_settings_base_names` / `server_settings_base_fetch_error`: the base revision's
+    #     setting names, fetched through the GitHub API (fail-close: exactly one is present when the
+    #     file changed).
+    # When ServerSettings.cpp did not change (or there is no PR diff, e.g. push/master runs) there
+    # are no added settings, so only the lists are validated (`--lists-only`). On a local run the kv
+    # data is absent; then the script falls back to resolving the base from git itself.
     kv = Info().get_kv_data() or {}
     changed_files = kv.get("changed_files")
     extra = ""
-    if changed_files is not None and "src/Core/ServerSettings.cpp" not in changed_files:
+    tmp_base_file = None
+    if not kv:
+        # Local run outside CI: no recorded data. Let the script resolve the base from git itself
+        # (a local checkout has history) and fail closed if it cannot.
+        extra = ""
+    elif not changed_files or "src/Core/ServerSettings.cpp" not in changed_files:
+        # In CI: ServerSettings.cpp did not change, or there is no PR diff at all (push/master runs
+        # record `changed_files` as None), so there are no settings added by a PR - only validate
+        # the lists and do not touch the (unavailable) git base.
         extra = " --lists-only"
-    # Pass the authoritative merge base recorded by the store_data.py hook so the diff does not
-    # depend on the checkout computing its own merge base.
-    merge_base = kv.get("merge_base_commit_sha")
-    env_prefix = f"BASE_SHA={merge_base} " if merge_base else ""
-    res, out, err = Shell.get_res_stdout_stderr(
-        env_prefix
-        + "python3 ./ci/jobs/scripts/check_style/check_server_settings_reloadability.py"
-        + extra
-    )
+    else:
+        base_names = kv.get("server_settings_base_names")
+        if not base_names:
+            # ServerSettings.cpp changed but the hook could not record the base - fail closed.
+            return (
+                "ServerSettings.cpp changed but the base server settings could not be "
+                "determined, so the change cannot be checked for newly added, unclassified "
+                "settings. Error: "
+                + (
+                    kv.get("server_settings_base_fetch_error")
+                    or "no base names recorded by the store_data.py workflow hook."
+                )
+            )
+        fd, tmp_base_file = tempfile.mkstemp(prefix="server_settings_base_", suffix=".txt")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("\n".join(base_names) + "\n")
+        extra = f" --base-names-file {tmp_base_file}"
+    try:
+        res, out, err = Shell.get_res_stdout_stderr(
+            "python3 ./ci/jobs/scripts/check_style/check_server_settings_reloadability.py" + extra
+        )
+    finally:
+        if tmp_base_file:
+            os.remove(tmp_base_file)
     if err:
         out += err
     # A truthy return marks the check failed; make sure a nonzero exit is reported even if the

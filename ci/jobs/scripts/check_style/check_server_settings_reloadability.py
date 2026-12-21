@@ -83,25 +83,51 @@ def _split_top_level_args(chunk):
     return []  # unbalanced
 
 
+# Mirrors `src/Core/BaseSettings.h` `Flags` and `src/Core/SettingsTierType.h`. The flags argument of
+# a DECLARE is a bitwise-OR of these; the runtime tier is `flags & TIER` (see
+# `BaseSettingsHelpers::getTier`), and a setting is obsolete iff that equals `OBSOLETE`.
+FLAG_VALUES = {
+    "IMPORTANT": 0x01,
+    "CUSTOM": 0x02,
+    "AFFECTS_CLIENT": 0x20,
+    "DATABASE_AND_TABLE_SETTING": 0x40,
+    "HOT_RELOAD": 0x80,
+    "FEATURE_GATE": 0x100,
+    "PRODUCTION": 0b00000,
+    "OBSOLETE": 0b00100,
+    "EXPERIMENTAL": 0b01000,
+    "PRIVATE_PREVIEW": 0b10000,
+    "BETA": 0b01100,
+}
+TIER_MASK = 0x1C
+OBSOLETE_TIER = FLAG_VALUES["OBSOLETE"]
+
+
 def _is_obsolete(chunk):
-    """True iff the DECLARE's flags argument selects the OBSOLETE tier. Looks only at the flags
-    argument (not the description/comments, already blanked) and treats it as a '|'-separated set of
-    tier terms, so an OBSOLETE token appearing in a comparison or in prose is not misread."""
+    """True iff the DECLARE's flags argument selects the OBSOLETE tier, computed exactly as the
+    runtime does: evaluate the '|'-fold of flag terms and test `(value & TIER) == OBSOLETE`. Looks
+    only at the flags argument (not the description/comments, already blanked). Any expression that
+    is not a plain bitwise-OR of recognized flag tokens or integer literals - a logical-OR (`||`), a
+    conditional (`?:`), a comparison, or an unknown token - is treated conservatively as NON-obsolete
+    so the setting must be classified, rather than granting an exemption off a stray `OBSOLETE`
+    token. This matters because e.g. `EXPERIMENTAL | OBSOLETE` evaluates to the BETA tier, not
+    OBSOLETE."""
     args = _split_top_level_args(chunk)
     if len(args) <= FLAGS_ARG_INDEX:
         return False
     flags = re.sub(r"\s+", "", args[FLAGS_ARG_INDEX])  # tolerate whitespace, e.g. `A :: OBSOLETE`
-    # Only a plain tier value or a bitwise-OR of tier terms selects a tier. A logical-OR (`||`),
-    # a conditional (`?`), or a comparison does NOT evaluate to a tier bit, so conservatively treat
-    # it as non-obsolete - the setting must then be classified - instead of granting an exemption
-    # just because the token `OBSOLETE` appears somewhere in the expression. (`::` is namespace
-    # separation, not a conditional colon, so it is not matched here.)
-    if re.search(r"\|\||&&|\?|==|!=|<|>", flags):
-        return False
-    for term in flags.split("|"):  # single '|' is bitwise OR; OBSOLETE in it selects the tier
-        if re.fullmatch(r"(?:\w+::)?OBSOLETE", term):
-            return True
-    return False
+    # Reject anything that is not a bitwise-OR fold: a '|'-fold has no other operators. (`::` is
+    # namespace separation, not a conditional colon, so strip the namespace qualifier first.)
+    value = 0
+    for term in flags.split("|"):
+        token = re.sub(r"^\w+::", "", term)  # drop a `SettingsTierType::`/`Flags::` qualifier
+        if token in FLAG_VALUES:
+            value |= FLAG_VALUES[token]
+        elif re.fullmatch(r"0[xX][0-9a-fA-F]+|\d+", token):
+            value |= int(token, 0)
+        else:
+            return False  # unknown token or a non-OR expression -> require classification
+    return (value & TIER_MASK) == OBSOLETE_TIER
 
 
 # Matches the `#define NAME(params)` head so any macro body that starts on the same physical line
@@ -299,11 +325,31 @@ def _resolve_base_ref():
     return None
 
 
-def base_declared_names():
+def base_declared_names(explicit_file=None):
     """All setting names declared in `ServerSettings.cpp` at the base revision.
 
     Returns (names:set, None) on success, or (None, error_message). The gate fails closed on an
-    error, because without a reliable base it cannot tell which settings this change adds."""
+    error, because without a reliable base it cannot tell which settings this change adds.
+
+    `explicit_file` is the CI path: the Style container has no `.git` history (see
+    `fetch_file_at` in the `store_data.py` workflow hook), so the hook resolves the merge base
+    through the GitHub API and records the base setting names; the caller passes them here, one per
+    line. When it is None (local runs), the base is computed from git via the merge base."""
+    if explicit_file is not None:
+        try:
+            with open(explicit_file, encoding="utf-8") as f:
+                names = {line.strip() for line in f if line.strip()}
+        except OSError as e:
+            return None, f"Could not read the supplied base-names file {explicit_file}: {e}"
+        if not names:
+            # ServerSettings.cpp declares hundreds of settings at any real base, so an empty file
+            # means the hook failed to record them - fail closed rather than treat every current
+            # setting as newly added.
+            return None, (
+                f"The supplied base-names file {explicit_file} is empty; the workflow hook did not "
+                "record the base server settings. Cannot compute which settings this change adds."
+            )
+        return names, None
     base = _resolve_base_ref()
     if base is None:
         return None, (
@@ -363,10 +409,12 @@ def _report(errors):
     return 0
 
 
-def main(lists_only=False):
+def main(lists_only=False, base_names_file=None):
     # `lists_only` is set by the caller when it knows (from authoritative changed-file data) that
     # ServerSettings.cpp did not change in this PR: then there are no added settings to classify, so
     # only the list well-formedness is checked and no base revision is needed.
+    # `base_names_file`, when set, holds the base revision's setting names (one per line), supplied
+    # by the caller because the CI checkout has no git history to compute them from.
     errors, classified = _list_wellformedness_errors()
     if lists_only:
         return _report(errors)
@@ -387,7 +435,7 @@ def main(lists_only=False):
         return 1
 
     # --- the diff-aware gate: only settings ADDED by this change must be classified ---
-    base_names, base_err = base_declared_names()
+    base_names, base_err = base_declared_names(base_names_file)
     if base_err is not None:
         errors.append(base_err)
     else:
@@ -408,5 +456,17 @@ def main(lists_only=False):
     return _report(errors)
 
 
+def _parse_argv(argv):
+    lists_only = "--lists-only" in argv
+    base_names_file = None
+    for i, arg in enumerate(argv):
+        if arg == "--base-names-file" and i + 1 < len(argv):
+            base_names_file = argv[i + 1]
+        elif arg.startswith("--base-names-file="):
+            base_names_file = arg.split("=", 1)[1]
+    return lists_only, base_names_file
+
+
 if __name__ == "__main__":
-    sys.exit(main(lists_only="--lists-only" in sys.argv[1:]))
+    _lists_only, _base_names_file = _parse_argv(sys.argv[1:])
+    sys.exit(main(lists_only=_lists_only, base_names_file=_base_names_file))
