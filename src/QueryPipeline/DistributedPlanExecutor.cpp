@@ -475,11 +475,12 @@ private:
         InMemoryExchangePtr exchange;
     };
 
+    /// Its rows are not counted as read: the producer task reports the rows it read.
     class SourceFromInMemoryExchange final : public ISource
     {
     public:
         SourceFromInMemoryExchange(SharedHeader header_, InMemoryExchangePtr exchange_)
-            : ISource(header_)
+            : ISource(header_, /*enable_auto_progress=*/ false)
             , exchange(std::move(exchange_))
         {
         }
