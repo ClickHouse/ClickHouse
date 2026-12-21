@@ -177,8 +177,8 @@ int mainEntryExampleTimeSeriesToGridTwoStackVsRecompute(int, char **)
         [](size_t stack_size) { return LinearRegressionTraits::Aggregator{stack_size, /* grid_start */ DateTime64(0), /* predict_offset */ Float64(0), /* column_to_grid_multiplier */ 1, /* column_ticks_per_second */ 1}; },
         checksum);
 
-    /// Compensated sum (`timeSeriesSumToGrid` / `timeSeriesAvgToGrid` share the same `Summary`, so one measurement
-    /// covers both).
+    /// Compensated sum (`timeSeriesSumToGrid`). `timeSeriesAvgToGrid` keeps a mean, whose merge does more work, and is not
+    /// measured here.
     using CompensatedSumTraits = AggregateFunctionTimeseriesCompensatedSumTraits</* TimestampType */ DateTime64, /* ValueType */ Float64, /* is_avg */ false>;
     runFunction("timeSeriesSumToGrid", buildDataset<RawSamples>(),
         [](size_t stack_size) { return CompensatedSumTraits::Aggregator{stack_size}; },
