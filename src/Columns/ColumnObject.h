@@ -278,6 +278,11 @@ public:
         return {assert_cast<const ColumnString *>(&column_tuple.getColumn(0)), assert_cast<const ColumnString *>(&column_tuple.getColumn(1)), column_array.getOffsets()};
     }
 
+    /// An empty `Dynamic` column with the limit on types of this column, to read the values of shared data of one row.
+    /// It is kept between calls, so the variants it creates are reused.
+    ColumnDynamic & getColumnForDecodingSharedDataValues();
+    void resetColumnForDecodingSharedDataValues() { column_for_decoding_shared_data_values = nullptr; }
+
     size_t getMaxDynamicTypes() const { return max_dynamic_types; }
     size_t getMaxDynamicPaths() const { return max_dynamic_paths; }
     size_t getMaxDynamicPathsUpperBound() const { return max_dynamic_paths_upper_bound; }
@@ -487,6 +492,8 @@ private:
     SortedDynamicPathColumns sorted_dynamic_path_columns;
     /// Mappings for inserts while both columns have fixed dynamic structure: (source dynamic structure id) -> mapping.
     UnorderedMapWithMemoryTracking<UInt64, InsertFromMapping> insert_from_mappings;
+    /// See getColumnForDecodingSharedDataValues. Not part of the column data.
+    MutableColumnPtr column_for_decoding_shared_data_values;
 };
 
 }

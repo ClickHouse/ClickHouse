@@ -188,6 +188,15 @@ ColumnObject::ColumnObject(
     shared_data = ColumnArray::create(ColumnTuple::create(std::move(paths_and_values)));
 }
 
+ColumnDynamic & ColumnObject::getColumnForDecodingSharedDataValues()
+{
+    if (!column_for_decoding_shared_data_values)
+        column_for_decoding_shared_data_values = ColumnDynamic::create(max_dynamic_types);
+    else
+        column_for_decoding_shared_data_values->popBack(column_for_decoding_shared_data_values->size());
+    return assert_cast<ColumnDynamic &>(*column_for_decoding_shared_data_values);
+}
+
 ColumnObject::ColumnObject(const ColumnObject & other)
     : COWHelper<IColumnHelper<ColumnObject>, ColumnObject>(other)
     , typed_paths(other.typed_paths)
@@ -1936,6 +1945,8 @@ size_t ColumnObject::allocatedBytes() const
     for (const auto & [_, column] : dynamic_paths_ptrs)
         size += column->allocatedBytes();
     size += shared_data->allocatedBytes();
+    if (column_for_decoding_shared_data_values)
+        size += column_for_decoding_shared_data_values->allocatedBytes();
     return size;
 }
 
@@ -2112,6 +2123,8 @@ void ColumnObject::finalize()
     for (auto & [_, column] : dynamic_paths_ptrs)
         column->finalize();
     shared_data->finalize();
+    /// It may keep the arena of decoded `AggregateFunction` states and the dictionary of decoded `LowCardinality` values.
+    column_for_decoding_shared_data_values = nullptr;
 }
 
 bool ColumnObject::isFinalized() const

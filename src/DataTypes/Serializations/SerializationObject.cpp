@@ -1414,15 +1414,21 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
     size_t number_of_paths = 0;
     readVarUInt(number_of_paths, istr);
     std::vector<std::pair<String, String>> paths_and_values_for_shared_data;
-    /// Values of shared data and skipped paths are read one at a time with the column decoder, like values of dynamic paths.
-    /// With no variants every value goes to the shared variant, so a value of a new type does not change the variant type.
-    MutableColumnPtr tmp_dynamic_column;
+    /// Values of shared data and skipped paths are read with the column decoder, like values of dynamic paths.
+    /// A value that is serialized again goes to a new column with no variants, so its bytes do not depend on other values.
+    MutableColumnPtr new_dynamic_column;
+    ColumnDynamic * tmp_dynamic_column = nullptr;
     auto read_value_into_tmp_dynamic_column = [&](ReadBuffer & buf)
     {
-        if (!tmp_dynamic_column)
-            tmp_dynamic_column = ColumnDynamic::create(0);
-        else
-            tmp_dynamic_column->popBack(tmp_dynamic_column->size());
+        if (!tmp_dynamic_column && settings.json.type_json_skip_duplicated_paths)
+        {
+            new_dynamic_column = ColumnDynamic::create(0);
+            tmp_dynamic_column = assert_cast<ColumnDynamic *>(new_dynamic_column.get());
+        }
+        else if (!tmp_dynamic_column)
+        {
+            tmp_dynamic_column = &column_object.getColumnForDecodingSharedDataValues();
+        }
         dynamic_serialization->deserializeBinary(*tmp_dynamic_column, buf, settings);
     };
     size_t prev_size = column_object.size();
@@ -1482,8 +1488,9 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
                 {
                     String value;
                     readParsedValueIntoString(value, istr, read_value_into_tmp_dynamic_column);
+                    size_t row = tmp_dynamic_column->size() - 1;
                     /// Keep nulls as empty values, so a later duplicate of this path is skipped too.
-                    if (tmp_dynamic_column->isNullAt(0))
+                    if (tmp_dynamic_column->isNullAt(row))
                     {
                         value.clear();
                     }
@@ -1492,7 +1499,7 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
                     {
                         value.clear();
                         WriteBufferFromString buf(value);
-                        dynamic_serialization->serializeBinary(*tmp_dynamic_column, 0, buf, getDefaultFormatSettings());
+                        dynamic_serialization->serializeBinary(*tmp_dynamic_column, row, buf, getDefaultFormatSettings());
                         buf.finalize();
                     }
                     paths_and_values_for_shared_data.emplace_back(std::move(path), std::move(value));
@@ -1502,6 +1509,7 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
             {
                 /// Skip value of this path.
                 read_value_into_tmp_dynamic_column(istr);
+                tmp_dynamic_column->popBack(1);
             }
         }
 
@@ -1543,6 +1551,7 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
     catch (...)
     {
         restoreColumnObject(column_object, prev_size);
+        column_object.resetColumnForDecodingSharedDataValues();
         throw;
     }
 }
