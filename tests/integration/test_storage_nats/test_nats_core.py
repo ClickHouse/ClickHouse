@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 import logging
 import random
@@ -6,11 +7,15 @@ import threading
 import time
 import uuid
 
+import avro.datafile
+import avro.io
+import nats
 import pytest
 from google.protobuf.internal.encoder import _VarintBytes
 
 from helpers.cluster import ClickHouseCluster, nats_connect_ssl
 from helpers.config_cluster import nats_user, nats_pass
+from helpers.network import PartitionManager
 from helpers.test_tools import TSV
 
 from . import common as nats_helpers
@@ -416,6 +421,40 @@ def test_nats_big_message(nats_cluster):
     ), "ClickHouse lost some messages: {}".format(result)
 
 
+def test_nats_message_with_malformed_headers(nats_cluster):
+    instance.query(
+        """
+        CREATE TABLE test.nats (key UInt64, value UInt64)
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_subjects = 'malformed_headers',
+                     nats_format = 'JSONEachRow';
+        CREATE TABLE test.view (key UInt64, value UInt64)
+            ENGINE = MergeTree
+            ORDER BY key;
+        """
+    )
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+
+    instance.query(
+        """
+        CREATE MATERIALIZED VIEW test.consumer TO test.view AS
+            SELECT * FROM test.nats;
+        """
+    )
+    nats_helpers.wait_for_mv_attached_to_table(instance, "test.nats")
+
+    asyncio.run(nats_helpers.publish_with_malformed_headers(nats_cluster, "malformed_headers", 20, 10))
+
+    expected = "[{}]".format(",".join(str(key) for key in range(1, 21)))
+    result = instance.query_with_retry(
+        "SELECT groupArray(key) FROM (SELECT key FROM test.view ORDER BY key)",
+        retry_count = 60,
+        sleep_time = 1,
+        check_callback = lambda keys: keys.strip() == expected)
+    assert result.strip() == expected
+
+
 def test_nats_mv_combo(nats_cluster):
     NUM_MV = 5
     NUM_CONSUMERS = 4
@@ -531,6 +570,70 @@ def test_nats_insert(nats_cluster):
 
     result = "\n".join(insert_messages)
     nats_helpers.check_result(result, True)
+
+
+def test_nats_insert_plain_tcp_full_send_buffer(nats_cluster):
+    # `nats1` requires TLS, so a second server in its container listens on plain TCP.
+    nats_cluster.exec_in_container(
+        nats_cluster.nats_docker_id, ["/nats-server", "-p", "4445"], detach=True
+    )
+    plain_url = "nats://{}:4445".format(nats_cluster.get_instance_ip("nats1"))
+
+    async def connect():
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                return await nats.connect(plain_url, allow_reconnect=False, connect_timeout=2)
+            except Exception:
+                if time.monotonic() > deadline:
+                    raise
+                await asyncio.sleep(0.2)
+
+    async def wait_for_server():
+        await (await connect()).close()
+
+    # The table connects to the server when it is created.
+    asyncio.run(wait_for_server())
+    instance.query(
+        """
+        CREATE TABLE test.nats (key UInt64, value String)
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4445',
+                     nats_subjects = 'plain_tcp',
+                     nats_format = 'JSONEachRow';
+        """
+    )
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+
+    messages_num = 3000
+
+    async def insert_and_receive():
+        nc = await connect()
+        keys = []
+
+        async def on_message(msg):
+            keys.append(json.loads(msg.data)["key"])
+
+        await nc.subscribe("plain_tcp", cb=on_message)
+        await nc.flush()
+
+        # Several batches of the producer (at most 1000 messages each), each one much larger than the socket buffers.
+        with PartitionManager() as pm:
+            # Keeps the sent data in flight, so a send would block.
+            pm.add_network_delay(instance, 5)
+            await asyncio.get_running_loop().run_in_executor(
+                None,
+                instance.query,
+                f"INSERT INTO test.nats SELECT number, repeat('x', 10000) FROM numbers({messages_num})",
+            )
+
+        # Answered after everything that the server sent to this subscriber before.
+        await nc.flush(timeout=60)
+        await nc.close()
+        return keys
+
+    keys = asyncio.run(insert_and_receive())
+    assert sorted(keys) == list(range(messages_num)), f"{len(keys)} messages, {len(set(keys))} distinct keys"
 
 
 @pytest.mark.parametrize("ddl", ["DROP", "DETACH"])
@@ -986,6 +1089,51 @@ def test_nats_virtual_column_with_materialized_view(nats_cluster):
 
     assert TSV(result) == TSV(expected)
     assert instance.query("SELECT table_name, count() FROM test.view GROUP BY table_name") == "nats_virtuals_mv\t10\n"
+
+
+@pytest.mark.parametrize(
+    "subject_type, subjects",
+    [
+        ("String", ["payload_0", "payload_1", "payload_2"]),
+        ("UInt64", [100, 101, 102]),
+    ],
+)
+def test_nats_physical_column_overrides_virtual_column(nats_cluster, subject_type, subjects):
+    nats_subject = f"override_{subject_type}"
+    instance.query(
+        f"""
+        CREATE TABLE test.nats (key UInt64, _subject {subject_type})
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_subjects = '{nats_subject}',
+                     nats_format = 'JSONEachRow';
+        CREATE TABLE test.view (key UInt64, subject {subject_type}) ENGINE = MergeTree()
+            ORDER BY key;
+        """
+    )
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+
+    instance.query(
+        """
+        CREATE MATERIALIZED VIEW test.consumer TO test.view AS
+        SELECT key, _subject AS subject
+        FROM test.nats;
+        """
+    )
+    nats_helpers.wait_for_mv_attached_to_table(instance, "test.nats")
+
+    messages = [json.dumps({"key": i, "_subject": subject}) for i, subject in enumerate(subjects)]
+    asyncio.run(publish_messages(nats_cluster, nats_subject, messages))
+
+    result = instance.query_with_retry(
+        "SELECT count() FROM test.view",
+        retry_count=60,
+        check_callback=lambda num_rows: int(num_rows) == len(subjects),
+    )
+    assert int(result) == len(subjects), instance.grep_in_log("Block structure mismatch\\|AMBIGUOUS_COLUMN_NAME")
+
+    expected = "".join(f"{i}\t{subject}\n" for i, subject in enumerate(subjects))
+    assert TSV(instance.query("SELECT key, subject FROM test.view ORDER BY key")) == TSV(expected)
 
 
 def test_nats_many_consumers_to_each_queue(nats_cluster):
@@ -1508,6 +1656,44 @@ def test_max_rows_per_message_zero(nats_cluster):
     nats_helpers.wait_for_table_is_ready(instance, "test.nats")
 
     assert "BAD_ARGUMENTS" in instance.query_and_get_error("INSERT INTO test.nats VALUES (1, 2)", timeout=60)
+
+
+def test_nats_insert_avro_table_rows_in_file(nats_cluster):
+    # `output_format_avro_rows_in_file` in the table's `SETTINGS` overrides
+    # `nats_max_rows_per_message` on `INSERT`, like the same query setting.
+    instance.query(
+        """
+        CREATE TABLE test.nats (key UInt64, value UInt64)
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_subjects = 'avro_rows_in_file',
+                     nats_format = 'Avro',
+                     nats_max_rows_per_message = 4,
+                     output_format_avro_rows_in_file = 2;
+        """
+    )
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+
+    async def insert_and_receive():
+        nc = await nats_connect_ssl(nats_cluster)
+        sub = await nc.subscribe("avro_rows_in_file")
+        await nc.flush()
+        await asyncio.to_thread(
+            instance.query_with_retry,
+            "INSERT INTO test.nats SELECT number * 10, number * 100 FROM numbers(4)",
+        )
+        messages = [(await sub.next_msg(60)).data for _ in range(2)]
+        await nc.drain()
+        return messages
+
+    records = [
+        list(avro.datafile.DataFileReader(io.BytesIO(message), avro.io.DatumReader()))
+        for message in asyncio.run(insert_and_receive())
+    ]
+    assert records == [
+        [{"key": 0, "value": 0}, {"key": 10, "value": 100}],
+        [{"key": 20, "value": 200}, {"key": 30, "value": 300}],
+    ]
 
 
 def test_row_based_formats(nats_cluster):
