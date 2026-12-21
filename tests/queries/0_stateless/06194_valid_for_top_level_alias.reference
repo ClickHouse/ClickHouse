@@ -1,0 +1,2 @@
+CREATE USER u VALID FOR (toIntervalDay((1) AS a))
+CREATE USER u VALID FOR toIntervalDay(1)

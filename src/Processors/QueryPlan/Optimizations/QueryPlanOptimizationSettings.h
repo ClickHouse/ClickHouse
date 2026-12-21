@@ -110,6 +110,7 @@ struct QueryPlanOptimizationSettings
     bool enable_lazy_columns_replication;
     bool short_circuit_function_evaluation_disabled;
     bool push_down_volume_reducing_functions;
+    bool push_down_expressions_below_window;
     bool convert_outer_join_to_inner_join;
     bool convert_outer_join_to_inner_join_transitively;
     bool short_circuit_constant_false_join;
@@ -206,6 +207,7 @@ struct QueryPlanOptimizationSettings
 
     bool enable_cascades_optimizer = false;
     bool cascades_aggregation_pushdown = true;
+    bool cascades_distinct_aggregation_split = true;
 
     bool make_distributed_plan = false;
     /// The query's record of resolved server-local objects (dictionaries, `Join` tables, ...): a live pointer to the
@@ -245,6 +247,8 @@ struct QueryPlanOptimizationSettings
     bool force_use_projection;
     /// `EXPLAIN WHATIF` plans cannot see the projections that it weighs, so a forced projection must not fail them
     bool skip_forced_projection_check = false;
+    /// The plan is hidden from the user, so an exception must not name its projections.
+    bool hide_projection_reject_reasons = false;
     String force_projection_name;
 
     /// Bounds the cost of content-hashing IN-clause sets in projection matchers (today: aggregate

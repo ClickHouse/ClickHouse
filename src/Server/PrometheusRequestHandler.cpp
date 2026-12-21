@@ -20,6 +20,8 @@
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Common/SensitiveDataMasker.h>
 #include <Common/setThreadName.h>
+#include <vector>
+
 #include "config.h"
 
 #include <Access/Credentials.h>
@@ -46,6 +48,7 @@
 #include <Storages/TimeSeries/PrometheusRemoteReadProtocol.h>
 #include <Storages/TimeSeries/PrometheusRemoteWriteProtocol.h>
 #include <Storages/TimeSeries/PrometheusHTTPProtocolAPI.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/getSupportedFeatures.h>
 
 #if USE_PROMETHEUS_PROTOBUFS
 #include <google/protobuf/arena.h>
@@ -522,8 +525,9 @@ public:
     }
 };
 
-/// Handles the read-only query, metadata and status endpoints of the Prometheus HTTP API
-/// (/api/v1/query, /api/v1/query_range, /api/v1/series, /api/v1/labels, /api/v1/label/<name>/values, /api/v1/metadata, /api/v1/federate, /api/v1/status/buildinfo).
+/// Handles the read-only query, metadata, status, and capability endpoints of the Prometheus HTTP API
+/// (/api/v1/query, /api/v1/query_range, /api/v1/series, /api/v1/labels, /api/v1/label/<name>/values, /api/v1/metadata, /api/v1/federate,
+/// /api/v1/status/buildinfo, /api/v1/features).
 class PrometheusRequestHandler::QueryImpl : public ImplWithContext
 {
 public:
@@ -662,6 +666,12 @@ public:
             {
                 /// The buildinfo endpoint describes the server itself, so it doesn't need the TimeSeries table either.
                 writeBuildInfo(getOutputStream(response));
+                return;
+            }
+
+            if (endpoint == Endpoint::Features)
+            {
+                writeFeatures(getOutputStream(response));
                 return;
             }
 
@@ -821,6 +831,7 @@ private:
         FormatQuery,
         ParseQuery,
         BuildInfo,
+        Features,
         Unknown,
     };
 
@@ -845,6 +856,8 @@ private:
             return Endpoint::ParseQuery;
         if (uri_path.ends_with("/status/buildinfo"))
             return Endpoint::BuildInfo;
+        if (uri_path.ends_with("/features"))
+            return Endpoint::Features;
         label_name = extractLabelValuesName(uri_path);
         if (label_name)
             return Endpoint::LabelValues;
@@ -873,6 +886,7 @@ private:
             case Endpoint::FormatQuery:
             case Endpoint::ParseQuery:
             case Endpoint::BuildInfo:
+            case Endpoint::Features:
             case Endpoint::Unknown:
                 return false;
         }
@@ -1001,6 +1015,41 @@ private:
         writeString(R"(}})", out);
     }
 
+    /// Serialize capability names as JSON booleans, without manually escaping names or managing commas.
+    static void writeFeatureGroup(WriteBuffer & out, std::string_view category, const std::vector<std::string_view> & capabilities)
+    {
+        const auto & format_settings = getDefaultFormatSettings();
+        writeJSONString(category, out, format_settings);
+        writeChar(':', out);
+        writeChar('{', out);
+        bool first = true;
+        for (const auto capability : capabilities)
+        {
+            if (!first)
+                writeChar(',', out);
+            first = false;
+            writeJSONString(capability, out, format_settings);
+            writeString(":true", out);
+        }
+        writeChar('}', out);
+    }
+
+    static void writeFeatures(WriteBuffer & out)
+    {
+        /// Supported features may have limitations on particular argument forms.
+        writeString(R"({"status":"success","data":{)", out);
+        writeFeatureGroup(out, "api", {
+            "label_values_match", "time_range_labels", "time_range_series",
+        });
+        writeChar(',', out);
+        writeFeatureGroup(out, "promql", PrometheusQueryToSQL::getSupportedSyntaxFeatures());
+        writeChar(',', out);
+        writeFeatureGroup(out, "promql_functions", PrometheusQueryToSQL::getSupportedFunctions());
+        writeChar(',', out);
+        writeFeatureGroup(out, "promql_operators", PrometheusQueryToSQL::getSupportedOperators());
+        writeString("}}", out);
+    }
+
     /// Parses an optional integer parameter of the metadata endpoint; an absent parameter defaults to -1 (no limit).
     [[nodiscard]] Int64 getMetadataLimitParam(const String & name) const
     {
@@ -1099,7 +1148,7 @@ private:
         if (path.ends_with("/read"))
             return read_impl;
 
-        /// All other /api/v1/* endpoints (query, query_range, series, labels, label/<name>/values, metadata, federate, status/buildinfo)
+        /// All other /api/v1/* endpoints (query, query_range, series, labels, label/<name>/values, metadata, federate, status/buildinfo, features)
         /// are served by the Query implementation, which itself returns 404 for unknown paths.
         return query_impl;
     }
