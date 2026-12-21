@@ -110,9 +110,9 @@ private:
 
 OracleRegistry::OracleRegistry()
 {
-    auto add = [&](std::string_view name, ProfileEvents::Event event, CheckMethod method)
+    auto add = [&](std::string_view name, ProfileEvents::Event event, CheckMethod method, bool grouping_modifiers = false)
     {
-        oracle_list.push_back(std::make_unique<CheckMethodOracle>(OracleTraits{name, event}, method));
+        oracle_list.push_back(std::make_unique<CheckMethodOracle>(OracleTraits{name, event, grouping_modifiers}, method));
     };
 
     /// Order matches the historical dispatch order in `QueryOracleChecker::check`.
@@ -122,14 +122,16 @@ OracleRegistry::OracleRegistry()
     add("TLP DISTINCT", ProfileEvents::ASTFuzzerOracleTLPDistinctChecks, &QueryOracleChecker::checkTLPDistinct);
     add("TLP GROUP BY", ProfileEvents::ASTFuzzerOracleTLPGroupByChecks, &QueryOracleChecker::checkTLPGroupBy);
     add("TLP HAVING", ProfileEvents::ASTFuzzerOracleTLPHavingChecks, &QueryOracleChecker::checkTLPHaving);
-    add("DQP", ProfileEvents::ASTFuzzerOracleDQPChecks, &QueryOracleChecker::checkDQP);
+    /// DQP and the setting-flip sweep run the identical text on both sides, so they also take queries with grouping modifiers.
+    add("DQP", ProfileEvents::ASTFuzzerOracleDQPChecks, &QueryOracleChecker::checkDQP, /*grouping_modifiers=*/ true);
     add("Identity WHERE", ProfileEvents::ASTFuzzerOracleIdentityWhereChecks, &QueryOracleChecker::checkIdentityWhere);
     add("Subquery wrap", ProfileEvents::ASTFuzzerOracleSubqueryWrapChecks, &QueryOracleChecker::checkSubqueryWrap);
     add("GROUP BY key permutation", ProfileEvents::ASTFuzzerOracleGroupByKeyPermutationChecks, &QueryOracleChecker::checkGroupByKeyPermutation);
     add("DISTINCT via GROUP BY", ProfileEvents::ASTFuzzerOracleDistinctViaGroupByChecks, &QueryOracleChecker::checkDistinctViaGroupBy);
     add("PREWHERE equivalence", ProfileEvents::ASTFuzzerOraclePrewhereEquivalenceChecks, &QueryOracleChecker::checkPrewhereEquivalence);
     add("skip-index equivalence", ProfileEvents::ASTFuzzerOracleSkipIndexEquivalenceChecks, &QueryOracleChecker::checkSkipIndexEquivalence);
-    add("setting-flip sweep", ProfileEvents::ASTFuzzerOracleSettingFlipSweepChecks, &QueryOracleChecker::checkSettingFlipSweep);
+    add("setting-flip sweep", ProfileEvents::ASTFuzzerOracleSettingFlipSweepChecks, &QueryOracleChecker::checkSettingFlipSweep,
+        /*grouping_modifiers=*/ true);
     /// Self-seeded (fixture-based) oracles run last.
     add("codec round-trip", ProfileEvents::ASTFuzzerOracleCodecRoundtripChecks, &QueryOracleChecker::checkCodecRoundtrip);
     add("engine equivalence", ProfileEvents::ASTFuzzerOracleEngineEquivalenceChecks, &QueryOracleChecker::checkEngineEquivalence);

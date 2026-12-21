@@ -2157,9 +2157,12 @@ bool QueryOracleChecker::checkDQP(const ASTSelectQuery & select, const ContextMu
 
     /// DQP runs the IDENTICAL query text on both sides (`formatAST(clone)` under default vs one
     /// flipped optimizer setting), so CUBE / ROLLUP / TOTALS / GROUPING SETS cannot change the
-    /// relation: the same modifier yields the same rows under any optimizer choice. Relaxing the
-    /// shared modifier gate here re-opens the aggregate-combinator x GROUP-BY-modifier space (the
-    /// historical real-bug recipe) to a differential oracle without a false-positive path.
+    /// relation: the same modifier yields the same rows under any optimizer choice. `check` passes
+    /// such a query to DQP and the setting-flip sweep only (`OracleTraits::grouping_modifiers`), and
+    /// the relaxed gate here lets it through, which re-opens the aggregate-combinator x GROUP-BY-modifier
+    /// space (the historical real-bug recipe) to a differential oracle without a false-positive path.
+    /// The TabSeparated result of WITH TOTALS ends with an empty row and the totals row; both sides
+    /// carry them into the compared bag.
     if (!isSafeForOracle(select, GateRelax::AllowGroupingModifiers))
         return false;
 
@@ -5397,11 +5400,9 @@ bool QueryOracleChecker::check(const ASTPtr & query_ast, const ContextMutablePtr
         return false;
     }
 
-    if (hasGroupByTotalsModifierAnywhere(query_ast))
-    {
-        LOG_TRACE(logger, "Oracle skip: WITH TOTALS / ROLLUP / CUBE / GROUPING SETS (subtotal row is not distributive over partitions)");
-        return false;
-    }
+    /// WITH TOTALS / ROLLUP / CUBE / GROUPING SETS: the subtotal rows are not distributive over partitions, so
+    /// only the oracles that run the identical text on both sides (`OracleTraits::grouping_modifiers`) take them.
+    bool grouping_modifiers = hasGroupByTotalsModifierAnywhere(query_ast);
 
     /// The `final` setting makes `AutoFinalOnQueryPass` add `FINAL` to every table after the gates ran.
     if (usesFinalAnywhere(query_ast) || context->getSettingsRef()[Setting::final])
@@ -5453,10 +5454,9 @@ bool QueryOracleChecker::check(const ASTPtr & query_ast, const ContextMutablePtr
     /// oracles (some of which mirror `isSafeForOracle` inline rather than
     /// calling it) and produce a false mismatch. See `isSafeForOracle`.
     if (select->group_by_all)
-    {
-        LOG_TRACE(logger, "Oracle skip: GROUP BY ALL (grouping keys not known at AST level)");
-        return false;
-    }
+        grouping_modifiers = true;
+    if (grouping_modifiers)
+        LOG_TRACE(logger, "Oracle candidate for the identical-text oracles only: grouping modifier or GROUP BY ALL");
 
     /// `system.*` and `INFORMATION_SCHEMA.*` are non-deterministic snapshots
     /// of live server state; reading them twice (reference + rewrite) almost
@@ -5509,6 +5509,8 @@ bool QueryOracleChecker::check(const ASTPtr & query_ast, const ContextMutablePtr
     {
         const auto & name = oracle->traits().name;
         if (!selected_oracles.empty() && !selected_oracles.contains(oracleSettingName(oracle->traits().event)))
+            continue;
+        if (grouping_modifiers && !oracle->traits().grouping_modifiers)
             continue;
         read_parts.clear();
         fixture_tables.clear();
