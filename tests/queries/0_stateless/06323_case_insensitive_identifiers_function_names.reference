@@ -50,6 +50,8 @@ ABS(-1)	IF(1, 2, 3)
 3
 3
 0,1,2
+-- arguments of an aggregate written in another case
+UInt64	UInt64	UInt64	UInt64
 -- a scoped lambda wins over the function of the same name ignoring case
 2	2
 -- a query sent to a shard carries the registered name

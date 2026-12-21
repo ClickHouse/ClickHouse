@@ -66,6 +66,23 @@ public:
         }
     }
 
+    /** A call renamed to the registered spelling of an aggregate function (or `grouping`) becomes an aggregate
+      * function only now, so the flag set by `push` from the name as written must be recomputed.
+      */
+    void updateTopIsAggregateOrGroupingFunction()
+    {
+        const auto * function = expressions.back()->as<FunctionNode>();
+        bool is_aggregate_or_grouping_function = function && isAggregateOrGroupingFunction(*function);
+        if (is_aggregate_or_grouping_function == expression_is_aggregate_or_grouping_function.back())
+            return;
+
+        expression_is_aggregate_or_grouping_function.back() = is_aggregate_or_grouping_function;
+        if (is_aggregate_or_grouping_function)
+            ++aggregate_or_grouping_functions_counter;
+        else
+            --aggregate_or_grouping_functions_counter;
+    }
+
     [[nodiscard]] [[maybe_unused]] const QueryTreeNodePtr & getRoot() const
     {
         return expressions.front();

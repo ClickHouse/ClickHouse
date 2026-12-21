@@ -1661,6 +1661,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         {
             function_node_ptr->setFunctionName(registered_name);
             function_name = registered_name;
+
+            if (!scope.expressions_in_resolve_process_stack.empty()
+                && scope.expressions_in_resolve_process_stack.getTop() == node)
+                scope.expressions_in_resolve_process_stack.updateTopIsAggregateOrGroupingFunction();
         }
     }
 

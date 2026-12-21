@@ -51,6 +51,9 @@ SELECT MEDIANIf(number, number > 1) FROM numbers(5);
 SELECT QUANTILEIF(0.5)(number, number > 1) FROM numbers(5);
 SELECT GROUPCONCAT(toString(number), ',') FROM numbers(3);
 
+SELECT '-- arguments of an aggregate written in another case';
+SELECT anyLast(toTypeName(number)), ANYLAST(toTypeName(number)), argMax(toTypeName(number), 1), ARGMAX(toTypeName(number), 1) FROM numbers(2) GROUP BY number WITH ROLLUP ORDER BY ALL LIMIT 1 SETTINGS group_by_use_nulls = 1;
+
 SELECT '-- a scoped lambda wins over the function of the same name ignoring case';
 WITH x -> x + 1 AS tostring SELECT TOSTRING(1), toString(1);
 
