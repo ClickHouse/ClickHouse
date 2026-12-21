@@ -38,7 +38,7 @@ SELECT n.b.size0, n.c.size0 FROM t_flat_basic;
 SELECT n.b.size0, n.c.size0 FROM t_flat_ns;
 
 -- One data file per column plus a single offsets file named after the group, not after either
--- column. Under 'namespaced' the offsets file loses its level number.
+-- column. Under 'namespaced' it is `n.size-shared`, which no stream of a column `n` can be named.
 SELECT 'flattened layout';
 SELECT arraySort(groupArrayDistinct(f)) FROM
     (SELECT arrayJoin(filenames) AS f FROM system.parts_columns

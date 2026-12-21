@@ -362,18 +362,28 @@ bool isPossibleOffsetsOfNested(const ISerialization::SubstreamPath & path)
     return false;
 }
 
-/// The escaped column name a stream name starts with, or the escaped Nested table name for the
-/// offsets stream that the columns of a flattened Nested group share.
-String getStreamNamePrefix(const String & name_in_storage, const ISerialization::SubstreamPath & path, bool share_nested_offsets)
+/// The array sizes a flattened Nested group shares are the only stream named after another column's name, the
+/// group's. Under NAMESPACED a column of that name can have `.size` streams too (`col String`, a Tuple element
+/// `size`), and nested Tuple elements can spell any words, but `escapeForFileName` never produces a `-`.
+void appendSharedNestedSizesSuffix(String & escaped_nested_name, bool namespaced)
 {
-    if (share_nested_offsets)
-    {
-        auto nested_storage_name = Nested::extractTableName(name_in_storage);
-        if (name_in_storage != nested_storage_name && isPossibleOffsetsOfNested(path))
-            return escapeForFileName(nested_storage_name);
-    }
+    escaped_nested_name += namespaced ? ".size-shared" : ".size0";
+}
 
-    return escapeForFileName(name_in_storage);
+/// The name of the array sizes stream that the columns of a flattened Nested group share, if it is that stream.
+std::optional<String> tryGetSharedNestedSizesName(
+    const String & name_in_storage, const ISerialization::SubstreamPath & path, bool share_nested_offsets, bool namespaced)
+{
+    if (!share_nested_offsets || !isPossibleOffsetsOfNested(path))
+        return {};
+
+    auto nested_storage_name = Nested::extractTableName(name_in_storage);
+    if (nested_storage_name == name_in_storage)
+        return {};
+
+    auto name = escapeForFileName(nested_storage_name);
+    appendSharedNestedSizesSuffix(name, namespaced);
+    return name;
 }
 
 /// Flags that differ between the three renderings: file names, subcolumn names and cache keys.
@@ -594,11 +604,11 @@ static NameRenderingSettings getFileNameRenderingSettings(const ISerialization::
 
 String ISerialization::getFileNameForStream(const String & name_in_storage, const SubstreamPath & path, const StreamFileNameSettings & settings)
 {
-    return getNameForSubstreamPath(
-        getStreamNamePrefix(name_in_storage, path, settings.share_nested_offsets),
-        path.begin(),
-        path.end(),
-        getFileNameRenderingSettings(settings));
+    auto rendering_settings = getFileNameRenderingSettings(settings);
+    if (auto shared_name = tryGetSharedNestedSizesName(name_in_storage, path, settings.share_nested_offsets, rendering_settings.namespaced))
+        return std::move(*shared_name);
+
+    return getNameForSubstreamPath(escapeForFileName(name_in_storage), path.begin(), path.end(), rendering_settings);
 }
 
 ISerialization::StreamFileNamePrefix ISerialization::getStreamFileNamePrefix(const String & name_in_storage, const StreamFileNameSettings & settings)
@@ -616,13 +626,18 @@ ISerialization::StreamFileNamePrefix ISerialization::getStreamFileNamePrefix(con
 
 void ISerialization::getFileNameForStream(const StreamFileNamePrefix & prefix, const SubstreamPath & path, const StreamFileNameSettings & settings, String & file_name)
 {
+    auto rendering_settings = getFileNameRenderingSettings(settings);
+
     /// The same choice as in `getFileNameForStream(name_in_storage, path, settings)`.
     if (prefix.escaped_nested_name && isPossibleOffsetsOfNested(path))
+    {
         file_name = *prefix.escaped_nested_name;
-    else
-        file_name = prefix.escaped_name;
+        appendSharedNestedSizesSuffix(file_name, rendering_settings.namespaced);
+        return;
+    }
 
-    file_name = getNameForSubstreamPath(std::move(file_name), path.begin(), path.end(), getFileNameRenderingSettings(settings));
+    file_name = prefix.escaped_name;
+    file_name = getNameForSubstreamPath(std::move(file_name), path.begin(), path.end(), rendering_settings);
 }
 
 String ISerialization::getFileNameForRenamedColumnStream(const String & name_from, const String & name_to, const String & file_name)
@@ -664,8 +679,11 @@ String ISerialization::getSubstreamsCacheKeyForStream(const String & name_in_sto
     /// differ, e.g. `c.size0` and `c%2Esize0` for Array(Tuple(`size0` UInt64))), so the file name
     /// rendering is used. The scheme is always NAMESPACED regardless of the part: the key never touches
     /// disk, and only that form is injective for every type.
+    if (auto shared_name = tryGetSharedNestedSizesName(name_in_storage, path, share_nested_offsets, /*namespaced=*/ true))
+        return std::move(*shared_name);
+
     return getNameForSubstreamPath(
-        getStreamNamePrefix(name_in_storage, path, share_nested_offsets),
+        escapeForFileName(name_in_storage),
         path.begin(),
         path.end(),
         {.escape_for_file_name = true, .encode_for_cache_key = true, .escape_variant_substreams = true, .namespaced = true});

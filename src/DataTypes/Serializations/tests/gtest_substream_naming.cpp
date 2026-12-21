@@ -212,6 +212,37 @@ TEST(SubstreamNaming, NamespacedSeparatesStreamsThatCollideUnderBasic)
     EXPECT_EQ(namespacedFileName(shadowing_path), "c.object_paths.object_structure");
 }
 
+/// The array sizes a flattened Nested group shares are named after the group, which can also be a column.
+/// Under NAMESPACED that column can have a `.size` stream of its own, so the shared name must differ.
+TEST(SubstreamNaming, SharedNestedSizesDifferFromEveryStreamOfTheGroupColumn)
+{
+    ISerialization::StreamFileNameSettings namespaced;
+    namespaced.substream_naming_version = MergeTreeSubstreamNamingVersion::NAMESPACED;
+
+    const auto array_sizes = makePath({Substream::ArraySizes});
+    const auto named_offsets = makePath({namedStream(Substream::NamedOffsets, "size0"), Substream::Regular});
+
+    EXPECT_EQ(ISerialization::getFileNameForStream("n.a", array_sizes, {}), "n.size0");
+    EXPECT_EQ(ISerialization::getFileNameForStream("n.a", named_offsets, {}), "n.size0");
+    EXPECT_EQ(ISerialization::getFileNameForStream("n.a", array_sizes, namespaced), "n.size-shared");
+    EXPECT_EQ(ISerialization::getFileNameForStream("n.a", named_offsets, namespaced), "n.size-shared");
+    EXPECT_EQ(ISerialization::getSubstreamsCacheKeyForStream("n.a", array_sizes, true), "n.size-shared");
+    EXPECT_EQ(ISerialization::getSubstreamsCacheKeyForStream("n.a", named_offsets, true), "n.size-shared");
+
+    /// The writer's fast path makes the same choice.
+    String file_name;
+    ISerialization::getFileNameForStream(ISerialization::getStreamFileNamePrefix("n.a", namespaced), array_sizes, namespaced, file_name);
+    EXPECT_EQ(file_name, "n.size-shared");
+
+    /// `n String` and `n Tuple(size UInt64)` beside the group.
+    EXPECT_EQ(ISerialization::getFileNameForStream("n", makePath({Substream::StringSizes}), namespaced), "n.size");
+    EXPECT_EQ(ISerialization::getFileNameForStream("n", makePath({tupleElement("size")}), namespaced), "n.size");
+
+    /// Without the sharing the array sizes are the column's own.
+    namespaced.share_nested_offsets = false;
+    EXPECT_EQ(ISerialization::getFileNameForStream("n.a", array_sizes, namespaced), "n%2Ea.size");
+}
+
 /// Subcolumn names are frozen for compatibility: no namespace, and the array level is kept.
 TEST(SubstreamNaming, SubcolumnNamesAreUnaffectedByNamespaces)
 {

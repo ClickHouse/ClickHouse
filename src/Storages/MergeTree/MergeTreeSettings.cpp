@@ -372,8 +372,8 @@ Naming scheme used for stream file names in Wide parts of MergeTree tables.
 
 Possible values:
 
-- basic — Container substreams (`Array` and `Nullable` elements, `JSON` paths) contribute no component to the file name. A nested user-provided name can therefore collide with an automatically generated one, for example both streams of `Array(Tuple(`size0` UInt64))` compete for `size0`.
-- namespaced — Every container substream opens a namespace in the file name (`arr_elems`, `null_elems`, `object_paths`), which makes the file name injective, so such collisions become impossible.
+- basic — Container substreams (`Array` and `Nullable` elements, `JSON` paths) contribute no component to the file name, so a name chosen by the user inside a type can collide with a generated one, for example in `Array(JSON(size0 Int64))`.
+- namespaced — Every container substream adds its own component to the file name, which makes file names injective, so such collisions are impossible.
 
 Each part records the scheme it was written with, so changing this setting affects only inserted and merged parts, and existing parts remain readable. A mutation keeps the scheme of the part it changes. While parts of another scheme are active, `ALTER` also checks the new structure against that scheme.
 

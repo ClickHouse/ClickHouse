@@ -11,7 +11,7 @@ flattened, offsets subcolumn
 2	2
 flattened layout
 ['n%2Eb','n%2Ec','n.size0']
-['n%2Eb.arr_elems','n%2Ec.arr_elems','n.size']
+['n%2Eb.arr_elems','n%2Ec.arr_elems','n.size-shared']
 unflattened
 [1,2]	[3,4]
 [1,2]	[3,4]
