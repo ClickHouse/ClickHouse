@@ -42,6 +42,7 @@ public:
         PacketReceiverPtr packet_receiver;
         TimerDescriptor change_replica_timeout;
         bool is_change_replica_timeout_expired = false;
+        bool sent_columns = false;
     };
 
     struct OffsetState
@@ -100,6 +101,8 @@ public:
     bool supportsQueryPlanSerializationVersion(UInt64 version) const override;
 
     UInt64 getServerRevisionOfLastPacket() const override { return server_revision_of_last_packet; }
+
+    bool hasColumnsFromSenderOfLastPacket() const override { return columns_from_sender_of_last_packet; }
 
     void sendClusterFunctionReadTaskResponse(const ClusterFunctionReadTaskResponse &) override
     {
@@ -229,6 +232,7 @@ private:
     bool sent_query = false;
     bool cancelled = false;
     UInt64 server_revision_of_last_packet = std::numeric_limits<UInt64>::max();
+    bool columns_from_sender_of_last_packet = false;
 
     ReplicaInfo replica_info;
 

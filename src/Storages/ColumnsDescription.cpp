@@ -1187,6 +1187,18 @@ ColumnsDescription::ColumnTTLs ColumnsDescription::getColumnTTLs() const
     return ret;
 }
 
+ColumnsDescription ColumnsDescription::cloneNamesTypesAndDefaults() const
+{
+    ColumnsDescription res;
+    for (const auto & column : columns)
+    {
+        ColumnDescription copy(column.name, DataTypeFactory::instance().get(column.type->getName()));
+        copy.default_desc = column.default_desc;
+        res.add(std::move(copy));
+    }
+    return res;
+}
+
 void ColumnsDescription::clearColumnTTLs()
 {
     /// Deliberately not through `ColumnsDescription::modify`: that also rebuilds the column's
