@@ -1809,8 +1809,7 @@ QueryPlan buildLogicalJoinForLateral(
     }
     else
     {
-        /// The keys come from the decorrelation (the user wrote `ON true`), so the user's `join_algorithm` list
-        /// must not decide whether this join can run (like in buildLogicalJoin).
+        /// The keys come from the decorrelation, so the user's `join_algorithm` list must not decide whether this join can run.
         auto & join_settings = result_join->getJoinSettings();
         if (!JoinCommon::canBeExecutedByEnabledAlgorithm(join_settings, join_kind_to_use, JoinStrictness::All))
             join_settings.join_algorithms = {JoinAlgorithm::HASH};
