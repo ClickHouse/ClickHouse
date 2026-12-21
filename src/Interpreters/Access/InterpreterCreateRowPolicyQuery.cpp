@@ -5,11 +5,9 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/RowPolicy.h>
-#include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/removeOnClusterClauseIfNeeded.h>
-#include <Interpreters/replaceLegacyToTime.h>
 #include <Parsers/Access/ASTCreateRowPolicyQuery.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ASTRowPolicyName.h>
@@ -19,13 +17,9 @@
 namespace DB
 {
 
-namespace Setting
-{
-    extern const SettingsBool use_legacy_to_time;
-}
-
 namespace ErrorCodes
 {
+    extern const int ACCESS_ENTITY_ALREADY_EXISTS;
 }
 
 namespace
@@ -69,12 +63,6 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
     for (const auto & [filter_type, filter] : query.filters)
         checkRowPolicyFilterExpression(filter);
 
-    /// A filter is resolved again for every reader, so the spelling of `toTime` chosen by the settings of this query is written out.
-    if (getContext()->getSettingsRef()[Setting::use_legacy_to_time])
-        for (const auto & [filter_type, filter] : query.filters)
-            if (filter)
-                replaceLegacyToTime(*filter);
-
     /// Must be done before replication: a DDL worker resolves a bare table name in its own current database.
     query.replaceEmptyDatabase(getContext()->getCurrentDatabase());
 
@@ -93,11 +81,7 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
 
     std::optional<RolesOrUsersSet> roles_from_query;
     if (query.roles)
-    {
         roles_from_query = RolesOrUsersSet{*query.roles, access_control, getContext()->getUserID()};
-        if (access_control.doesForbidSQLAccessEntitiesTargetingUsersConfig())
-            roles_from_query->throwIfTargetingUsersFromUsersConfig(access_control);
-    }
 
     IAccessStorage * storage = &access_control;
     MultipleAccessStorage::StoragePtr storage_ptr;
@@ -137,16 +121,21 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
             new_policies.emplace_back(std::move(new_policy));
         }
 
-        /// With a named storage, the check for a name collision in the other storages and the insertion
-        /// are done under one lock in `AccessControl`, so that no concurrent statement takes the name in between.
         if (!query.storage_name.empty())
-            access_control.insertInto(query.storage_name, new_policies, query.or_replace, !query.if_not_exists);
-        else if (query.if_not_exists)
-            access_control.tryInsert(new_policies);
+        {
+            for (const auto & name : names)
+            {
+                if (auto another_storage_ptr = access_control.findExcludingStorage(AccessEntityType::ROW_POLICY, name, storage_ptr))
+                    throw Exception(ErrorCodes::ACCESS_ENTITY_ALREADY_EXISTS, "Row policy {} already exists in storage {}", name, another_storage_ptr->getStorageName());
+            }
+        }
+
+        if (query.if_not_exists)
+            storage->tryInsert(new_policies);
         else if (query.or_replace)
-            access_control.insertOrReplace(new_policies);
+            storage->insertOrReplace(new_policies);
         else
-            access_control.insert(new_policies);
+            storage->insert(new_policies);
     }
 
     return {};

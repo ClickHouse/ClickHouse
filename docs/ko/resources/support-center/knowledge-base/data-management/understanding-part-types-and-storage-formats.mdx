@@ -11,7 +11,9 @@ ClickHouse는 파트 내부의 데이터를 구성할 때 서로 독립적인 �
 * **파트 유형** (Wide vs Compact): 컬럼 데이터가 파트 내부에 저장되는 방식
 * **저장 포맷** (Full vs Packed): 파트 파일이 디스크에 저장되는 방식
 
-## 파트 유형: Wide vs Compact {#part-types-wide-vs-compact}
+<div id="part-types-wide-vs-compact">
+  ## 파트 유형: Wide vs Compact
+</div>
 
 파트 유형은 데이터 파트 내에서 컬럼 데이터가 저장되는 방식을 결정합니다.
 
@@ -20,7 +22,9 @@ ClickHouse는 파트 내부의 데이터를 구성할 때 서로 독립적인 �
 | **Wide**    | 각 컬럼이 별도의 파일에 저장되며, 각 파일은 자체 [marks file](/ko/concepts/core-concepts/glossary#mark-file)을 가집니다 | 일부 컬럼만 선택하는 쿼리        |
 | **Compact** | 모든 컬럼이 단일 파일에 저장되며, 하나의 [marks file](/ko/concepts/core-concepts/glossary#mark-file)을 사용합니다     | 수집 성능 및 모든 컬럼이 필요한 쿼리 |
 
-### 각 유형이 사용되는 경우 {#when-each-type-is-used}
+<div id="when-each-type-is-used">
+  ### 각 유형이 사용되는 경우
+</div>
 
 파트 유형은 다음 table settings에 따라 결정됩니다.
 
@@ -29,7 +33,9 @@ ClickHouse는 파트 내부의 데이터를 구성할 때 서로 독립적인 �
 
 데이터 파트의 바이트 수 또는 행 수 중 하나라도 해당 설정값보다 작으면 해당 파트는 `Compact` 포맷으로 저장되며, 그렇지 않으면 `Wide` 포맷을 사용합니다.
 
-### 성능 고려 사항 {#performance-considerations}
+<div id="performance-considerations">
+  ### 성능 고려 사항
+</div>
 
 **Compact 파트:**
 
@@ -53,11 +59,15 @@ Compact-to-wide 머지는 ClickHouse가 compact-to-wide 변환에 [수직 병합
 
 이 값을 0으로 설정하면 특정 성능 특성이 개선될 수 있지만, Wide 파트 포맷으로 인해 S3 스토리지에 대한 GET 요청이 더 많이 발생할 수 있다는 점은 유의해야 합니다.
 
-### 제한 사항 {#limitations}
+<div id="limitations">
+  ### 제한 사항
+</div>
 
 컬럼 크기 통계는 compact 파트에서는 계산되지 않으므로 모니터링 및 최적화에 영향을 줄 수 있습니다. `system.parts_columns`를 쿼리하면 compact 파트의 `column_data_compressed_bytes`와 `column_data_uncompressed_bytes`는 `0`으로 표시됩니다. 자세한 내용은 [&quot;wide 또는 compact 파트의 개수와 크기 확인&quot;](/ko/resources/support-center/knowledge-base/troubleshooting/count-parts-by-type)를 참조하십시오.
 
-## 저장 포맷: Full vs 패킹 {#storage-formats-full-vs-packed}
+<div id="storage-formats-full-vs-packed">
+  ## 저장 포맷: Full vs 패킹
+</div>
 
 저장 포맷은 파트의 파일이 디스크에 물리적으로 어떻게 저장되는지를 결정합니다.
 
@@ -66,11 +76,15 @@ Compact-to-wide 머지는 ClickHouse가 compact-to-wide 변환에 [수직 병합
 | **Full** | 각 파일이 파트 디렉터리에 개별적으로 저장됩니다                                  | 오픈 소스 및 Cloud |
 | **패킹**   | 대부분의 파트 파일이 하나의 아카이브 파일로 묶여 저장되고(프로젝션 및 일부 서비스 파일은 별도로 기록됨) | 오픈 소스 및 Cloud |
 
-### Full 스토리지 {#full-storage}
+<div id="full-storage">
+  ### Full 스토리지
+</div>
 
-Full 스토리지에서는 각 파트가 여러 개의 개별 파일로 이루어지며, 각 파일은 디스크에 따로 저장됩니다. 이는 로컬 디스크에 있는 테이블과 객체 스토리지에 있는 테이블의 큰 파트에 사용되는 기본 저장 형식(storage format)입니다.
+Full 스토리지에서는 각 파트가 여러 개의 개별 파일로 이루어지며, 각 파일은 디스크에 따로 저장됩니다. 이는 기본 스토리지 포맷입니다.
 
-### 패킹 스토리지 {#packed-storage}
+<div id="packed-storage">
+  ### 패킹 스토리지
+</div>
 
 패킹 스토리지에서는 대부분의 파트 파일이 하나의 아카이브로 묶입니다. 프로젝션과 몇몇 서비스 파일인 `txn_version.txt`, `delete-on-destroy.txt`, `invalidated_system_columns.txt`은 파트 자체가 기록된 후에 생성되거나 재작성될 수 있으므로 여전히 별도로 기록됩니다. 이렇게 하면 파일 작업 수가 크게 줄어듭니다. 각 요청마다 지연 시간과 비용이 발생하는 S3와 같은 원격 스토리지에서는 이것이 특히 중요합니다.
 
@@ -81,7 +95,9 @@ Full 스토리지에서는 각 파트가 여러 개의 개별 파일로 이루�
 * 더 낮은 스토리지 비용(Full 스토리지는 훨씬 더 비쌀 수 있음)
 * 원격 스토리지의 소규모 파트에서 더 나은 성능
 
-### 패킹 스토리지를 사용하는 경우 {#when-packed-storage-is-used}
+<div id="when-packed-storage-is-used">
+  ### 패킹 스토리지를 사용하는 경우
+</div>
 
 다음 조건 중 **하나라도** 참이면 해당 파트가 패킹 스토리지를 사용합니다.
 
@@ -89,18 +105,12 @@ Full 스토리지에서는 각 파트가 여러 개의 개별 파일로 이루�
 * 행 수 &lt; [`min_rows_for_full_part_storage`](/ko/reference/settings/merge-tree-settings/min-rows#min_rows_for_full_part_storage)
 * 머지 수준 &lt; [`min_level_for_full_part_storage`](/ko/reference/settings/merge-tree-settings/min-level#min_level_for_full_part_storage)
 
-세 가지 설정의 기본값은 모두 `0`이므로, 이들 중 하나의 값을 높이지 않으면 로컬 디스크에 있는 테이블은 Full 스토리지를 사용합니다.
-
-새 파트를 객체 스토리지에 기록하는 테이블, 즉 스토리지 정책의 첫 번째 볼륨에 원격 디스크(S3, Azure blob storage, GCS 또는 HDFS 등)가 있는 테이블에는 별도의 크기 임계값인 MergeTree 설정 `min_bytes_for_full_part_storage_on_object_storage`가 적용됩니다. 이 설정의 기본값은 1 GiB이므로, 이러한 테이블은 기본적으로 1 GiB보다 작은 파트를 패킹 스토리지로 유지합니다. `min_bytes_for_full_part_storage`가 명시적으로 설정되어 있고 `min_bytes_for_full_part_storage_on_object_storage`는 설정되어 있지 않은 경우를 제외하면, `min_bytes_for_full_part_storage` 대신 이 임계값이 사용됩니다. 이 값을 `0`으로 설정하면 객체 스토리지용 별도 임계값이 제거됩니다.
-
-패킹 스토리지에 있는 파트를 뮤테이션하면 해당 파트의 모든 컬럼이 다시 기록됩니다. 이러한 파트의 파일은 하나씩 따로 새 파트와 공유할 수 없기 때문입니다.
-
-패킹 스토리지에 있는 파트의 데이터는 파트가 완전히 기록될 때까지 메모리에 유지됩니다. 따라서 이러한 파트를 기록하는 삽입, 머지 또는 뮤테이션은 메모리를 더 많이 사용하며, 추가 사용량은 최대 파트의 압축된 크기까지입니다. MergeTree 설정 `max_bytes_to_buffer_for_packed_part`는 데이터를 임시 파일로 옮겨 이 메모리 사용량을 제한하며, 기본값은 `0`(제한 없음)입니다.
+패킹 스토리지는 옵트인 방식입니다. 세 가지 설정의 기본값은 모두 `0`이므로, 이들 중 하나의 값을 높이지 않으면 파트는 Full 스토리지를 사용합니다.
 
 <Info>
   **다운그레이드 호환성**
 
-  파트가 한 번 패킹 스토리지로 기록되면, 패킹 스토리지를 지원하지 않는 ClickHouse 버전(26.7 이전 버전)에서는 더 이상 이를 읽을 수 없습니다. 따라서 패킹 스토리지를 활성화하면 해당 버전으로 다운그레이드할 수 없게 되므로, 롤백이 필요하지 않을 것이라고 확신할 때만 활성화하십시오. 버전 26.12부터 객체 스토리지에 있는 테이블은 기본적으로 패킹 스토리지를 사용합니다. 이러한 다운그레이드 가능성을 유지하려면 업그레이드 전에 `min_bytes_for_full_part_storage_on_object_storage`를 `0`으로 설정하거나 `compatibility` 설정을 이전 버전으로 지정하십시오.
+  파트가 한 번 패킹 스토리지로 기록되면, 패킹 스토리지를 지원하지 않는 ClickHouse 버전에서는 더 이상 이를 읽을 수 없습니다. 따라서 패킹 스토리지를 활성화하면 해당 버전으로 다운그레이드할 수 없게 되므로, 롤백이 필요하지 않을 것이라고 확신할 때만 활성화하십시오.
 </Info>
 
 `min_level_for_full_part_storage` 설정은 객체 스토리지에서 성능과 비용을 모두 최적화하는 데 사용할 수 있으며, 특히 지속적으로 삽입이 발생하는 테이블에서 유용합니다.
@@ -119,24 +129,28 @@ Full 스토리지에서는 각 파트가 여러 개의 개별 파일로 이루�
 
 * 수준 0 파트(초기 삽입)는 패킹 스토리지를 사용합니다
 * 수준 1 파트도 계속 패킹 스토리지를 사용합니다
-* 수준 2 이상의 파트만 Full 저장 형식(storage format)을 사용합니다
+* 수준 2 이상의 파트만 Full 스토리지 포맷을 사용합니다
 
 <Tip>
   머지가 충분히 일어나지 않는, 매우 크지만 빈도가 낮은 쓰기를 받는 테이블에는 이 설정을 사용하지 마십시오. 큰 초기 쓰기의 경우 처음부터 Full 파트 스토리지를 사용하는 편이 더 유리할 수 있습니다.
 </Tip>
 
-## 파트 유형과 저장 형식(storage format) 조합 {#combining-part-types-and-storage-formats}
+<div id="combining-part-types-and-storage-formats">
+  ## 파트 유형과 저장 포맷 조합
+</div>
 
 이 두 개념은 서로 독립적이므로 모든 조합을 사용할 수 있습니다:
 
-| 조합             | 사용 사례               |
-| -------------- | ------------------- |
-| Wide + Full    | 로컬 스토리지의 대형 파트(기본값) |
-| Wide + 패킹      | 객체 스토리지의 중형 파트      |
-| Compact + Full | 로컬 스토리지의 작은 데이터 파트(small parts)      |
-| Compact + 패킹   | 객체 스토리지의 작은 데이터 파트(small parts)      |
+| 조합               | 사용 사례               |
+| ---------------- | ------------------- |
+| Wide + Full      | 로컬 스토리지의 대형 파트(기본값) |
+| Wide + 패킹    | 객체 스토리지의 대형 파트      |
+| Compact + Full   | 로컬 스토리지의 소형 파트      |
+| Compact + 패킹 | 객체 스토리지의 소형 파트      |
 
-## 파트 정보 조회 {#querying-part-information}
+<div id="querying-part-information">
+  ## 파트 정보 조회
+</div>
 
 기존 파트의 유형과 저장소 유형은 [`system.parts`](/ko/reference/system-tables/parts) 테이블에서 확인할 수 있습니다:
 

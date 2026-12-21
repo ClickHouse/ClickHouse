@@ -42,22 +42,19 @@ INSERT INTO $db.victim_c VALUES ('OLD');
 CREATE MATERIALIZED VIEW $db.mv_c TO $db.victim_c DEFINER = $owner_c SQL SECURITY DEFINER AS SELECT x FROM $db.src_c;
 
 CREATE TABLE $db.src_d (x UInt8) ENGINE = MergeTree ORDER BY ();
-CREATE TABLE $db.res_d (kind String, f UInt8, s UInt8, a UInt8, h UInt8, p UInt8) ENGINE = MergeTree ORDER BY kind;
+CREATE TABLE $db.res_d (kind String, f UInt8, s UInt8, a UInt8, h UInt8) ENGINE = MergeTree ORDER BY kind;
 CREATE MATERIALIZED VIEW $db.mv_d_definer TO $db.res_d DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
     SELECT 'definer' AS kind, getSetting('engine_file_truncate_on_insert') AS f, getSetting('s3_truncate_on_insert') AS s,
-        getSetting('azure_truncate_on_insert') AS a, getSetting('hdfs_truncate_on_insert') AS h,
-        getSetting('cluster_table_function_pushed_down_filter') = 'x' AS p
+        getSetting('azure_truncate_on_insert') AS a, getSetting('hdfs_truncate_on_insert') AS h
     FROM $db.src_d;
 CREATE MATERIALIZED VIEW $db.mv_d_none TO $db.res_d SQL SECURITY NONE AS
     SELECT 'none' AS kind, getSetting('engine_file_truncate_on_insert') AS f, getSetting('s3_truncate_on_insert') AS s,
-        getSetting('azure_truncate_on_insert') AS a, getSetting('hdfs_truncate_on_insert') AS h,
-        getSetting('cluster_table_function_pushed_down_filter') = 'x' AS p
+        getSetting('azure_truncate_on_insert') AS a, getSetting('hdfs_truncate_on_insert') AS h
     FROM $db.src_d;
 -- No SQL SECURITY clause: the body runs in the context of the inserter, so it must see the inserter's values.
 CREATE MATERIALIZED VIEW $db.mv_d_empty TO $db.res_d AS
     SELECT 'empty' AS kind, getSetting('engine_file_truncate_on_insert') AS f, getSetting('s3_truncate_on_insert') AS s,
-        getSetting('azure_truncate_on_insert') AS a, getSetting('hdfs_truncate_on_insert') AS h,
-        getSetting('cluster_table_function_pushed_down_filter') = 'x' AS p
+        getSetting('azure_truncate_on_insert') AS a, getSetting('hdfs_truncate_on_insert') AS h
     FROM $db.src_d;
 
 CREATE TABLE $db.src_e (x String) ENGINE = MergeTree ORDER BY ();
@@ -99,7 +96,7 @@ ${CLICKHOUSE_CLIENT} -q "SELECT x FROM $db.victim_c ORDER BY x"
 echo "--- settings seen by the body ---"
 ${CLICKHOUSE_CLIENT} -q "
     INSERT INTO $db.src_d SETTINGS engine_file_truncate_on_insert = 1, s3_truncate_on_insert = 1, azure_truncate_on_insert = 1,
-        hdfs_truncate_on_insert = 1, cluster_table_function_pushed_down_filter = 'x'
+        hdfs_truncate_on_insert = 1
     VALUES (1)"
 ${CLICKHOUSE_CLIENT} -q "SELECT * FROM $db.res_d ORDER BY kind"
 
@@ -109,14 +106,14 @@ ${CLICKHOUSE_CLIENT} -q "SYSTEM WAIT VIEW $db.rmv_e"
 ${CLICKHOUSE_CLIENT} -q "SELECT x FROM $db.victim_e ORDER BY x"
 
 ${CLICKHOUSE_CLIENT} <<EOF
-DROP TABLE $db.rmv_e;
-DROP TABLE $db.mv_a;
-DROP TABLE $db.mv_b;
-DROP TABLE $db.mv_c;
-DROP TABLE $db.mv_d_definer;
-DROP TABLE $db.mv_d_none;
-DROP TABLE $db.mv_d_empty;
-DROP TABLE $db.mv_e;
+DROP TABLE $db.rmv_e SYNC;
+DROP TABLE $db.mv_a SYNC;
+DROP TABLE $db.mv_b SYNC;
+DROP TABLE $db.mv_c SYNC;
+DROP TABLE $db.mv_d_definer SYNC;
+DROP TABLE $db.mv_d_none SYNC;
+DROP TABLE $db.mv_d_empty SYNC;
+DROP TABLE $db.mv_e SYNC;
 DROP USER $owner, $owner_c, $attacker, $refresher;
 DROP SETTINGS PROFILE $profile_c, $profile_e;
 EOF
