@@ -59,10 +59,13 @@ run_in_background U0 "UPDATE t_trunc_lwu_r1 SET v = 1 WHERE id >= 0 SETTINGS $UP
 wait_for_locks 'operation: 2%' 2
 
 run_in_background TRUNCATE "TRUNCATE TABLE t_trunc_lwu_r1"
-wait_for_locks '%abandonable_lock-other' 1
+wait_for_locks '%abandonable_lock-other' 2
 
 run_in_background U1 "UPDATE t_trunc_lwu_r1 SET w = 1 WHERE id >= 0 SETTINGS $UPDATE_SETTINGS"
 wait_for_locks 'operation: 2%' 4
+
+# Rows inserted after the drop allocated its delimiters must survive it in every partition.
+$CLICKHOUSE_CLIENT --insert_keeper_fault_injection_probability 0 --async_insert 0 -q "INSERT INTO t_trunc_lwu_r1 SELECT number % 2, 2000 + number, 0, 0 FROM numbers(10)"
 
 $CLICKHOUSE_CLIENT -q "SYSTEM START REPLICATION QUEUES t_trunc_lwu_r1"
 wait
@@ -73,5 +76,6 @@ done
 
 $CLICKHOUSE_CLIENT -q "SYSTEM SYNC REPLICA t_trunc_lwu_r1"
 $CLICKHOUSE_CLIENT -q "SELECT 'after truncate', count() FROM t_trunc_lwu_r1"
+$CLICKHOUSE_CLIENT -q "SELECT 'inserted during truncate', p, count() FROM t_trunc_lwu_r1 WHERE id >= 2000 GROUP BY p ORDER BY p"
 $CLICKHOUSE_CLIENT --insert_keeper_fault_injection_probability 0 -q "INSERT INTO t_trunc_lwu_r1 SELECT number % 2, number, 0, 0 FROM numbers(10)"
-$CLICKHOUSE_CLIENT -q "SELECT 'after insert', count(), sum(v), sum(w) FROM t_trunc_lwu_r1 SETTINGS apply_patch_parts = 1"
+$CLICKHOUSE_CLIENT -q "SELECT 'after insert', count(), sum(v), sum(w) FROM t_trunc_lwu_r1 WHERE id < 2000 SETTINGS apply_patch_parts = 1"
