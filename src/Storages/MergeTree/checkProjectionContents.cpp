@@ -15,6 +15,7 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UnregisteredFunction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/misc.h>
@@ -339,7 +340,8 @@ std::optional<String> findNonRepeatableExpression(const IAST & ast, const Contex
 
         /// `lambda` and `untuple` are not registered in `FunctionFactory`, their arguments are visited below.
         /// Aggregate functions are verified by their finalized values, see `ProjectionDigest`.
-        if (function->name != "lambda" && function->name != "untuple"
+        if (function->name != getUnregisteredFunctionName(UnregisteredFunction::Lambda)
+            && function->name != getUnregisteredFunctionName(UnregisteredFunction::Untuple)
             && !AggregateFunctionFactory::instance().isAggregateFunctionName(function->name))
         {
             auto builder = FunctionFactory::instance().tryGet(function->name, context);
