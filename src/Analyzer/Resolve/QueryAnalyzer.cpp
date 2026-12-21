@@ -8489,6 +8489,421 @@ void tryMoveNonAggregateHavingPredicatesToWhere(const QueryTreeNodePtr & query_n
     query_node_typed.getWhere() = build_and(std::move(new_where_args));
 }
 
+/// A name lower-cased, and the pieces of it between dots: every spelling of it that can be a reference.
+std::vector<std::string> getNameSpellings(const std::string & name)
+{
+    std::vector<std::string> result{Poco::toLower(name)};
+    const auto lower_name = result.front();
+    if (lower_name.contains('.'))
+    {
+        size_t begin = 0;
+        for (size_t end = lower_name.find('.'); end != std::string::npos; begin = end + 1, end = lower_name.find('.', begin))
+            result.push_back(lower_name.substr(begin, end - begin));
+        result.push_back(lower_name.substr(begin));
+    }
+    return result;
+}
+
+/// The names that a part of an unresolved query tree uses and defines, lower-cased.
+struct IdentifierUsage
+{
+    std::unordered_map<std::string, size_t> name_parts;
+    std::unordered_map<std::string, size_t> single_part_identifiers;
+    /// Expression aliases only: the alias of a table expression cannot stand for an expression.
+    std::unordered_map<std::string, size_t> alias_definitions;
+    /// The aliases defined outside of the nested queries, the only ones that the identifiers of the root's query can name.
+    NameSet visible_aliases;
+    size_t matchers = 0;
+
+    void add(const QueryTreeNodePtr & root, const std::unordered_set<const IQueryTreeNode *> & skip = {})
+    {
+        std::unordered_set<const IQueryTreeNode *> table_expressions;
+        if (isQueryOrUnionNode(root))
+            table_expressions.insert(root.get());
+
+        std::vector<std::pair<const IQueryTreeNode *, bool>> nodes_to_visit{{root.get(), false}};
+        while (!nodes_to_visit.empty())
+        {
+            const auto [node, is_in_nested_query] = nodes_to_visit.back();
+            nodes_to_visit.pop_back();
+
+            if (node->hasAlias() && !table_expressions.contains(node))
+            {
+                auto alias = Poco::toLower(node->getAlias());
+                if (!is_in_nested_query)
+                    visible_aliases.insert(alias);
+                ++alias_definitions[std::move(alias)];
+            }
+
+            if (const auto * identifier_node = node->as<IdentifierNode>())
+            {
+                const auto & identifier = identifier_node->getIdentifier();
+                for (const auto & part : identifier.getParts())
+                    for (const auto & spelling : getNameSpellings(part))
+                        ++name_parts[spelling];
+                if (identifier.isShort())
+                    ++single_part_identifiers[Poco::toLower(identifier.getFullName())];
+            }
+            else if (const auto * column_node = node->as<ColumnNode>())
+            {
+                for (const auto & spelling : getNameSpellings(column_node->getColumnName()))
+                    ++name_parts[spelling];
+            }
+            else if (node->getNodeType() == QueryTreeNodeType::MATCHER)
+            {
+                ++matchers;
+            }
+            else if (const auto * query_node = node->as<QueryNode>(); query_node && query_node->getJoinTreeNode())
+            {
+                std::vector<const IQueryTreeNode *> join_tree_nodes{query_node->getJoinTreeNode().get()};
+                while (!join_tree_nodes.empty())
+                {
+                    const auto * join_tree_node = join_tree_nodes.back();
+                    join_tree_nodes.pop_back();
+                    table_expressions.insert(join_tree_node);
+                    collectJoinTreeChildTableExpressions(join_tree_node, join_tree_nodes);
+                }
+            }
+
+            const bool are_children_in_nested_query = is_in_nested_query || (node != root.get() && isQueryOrUnionNode(node));
+            for (const auto & child : node->getChildren())
+                if (child && !skip.contains(child.get()))
+                    nodes_to_visit.emplace_back(child.get(), are_children_in_nested_query);
+        }
+    }
+};
+
+/// Whether the expression can make its query aggregate: a function that is not an ordinary function (an aggregate or
+/// window function, a UDF, `untuple`, ...), a call of a lambda alias, or a matcher with transformers.
+bool mayAggregate(const QueryTreeNodePtr & node, const NameSet & alias_names)
+{
+    if (isQueryOrUnionNode(node))
+        return false;
+
+    std::vector<const IQueryTreeNode *> nodes_to_visit{node.get()};
+    while (!nodes_to_visit.empty())
+    {
+        const auto * current = nodes_to_visit.back();
+        nodes_to_visit.pop_back();
+
+        if (const auto * function_node = current->as<FunctionNode>())
+        {
+            const auto & function_name = function_node->getFunctionName();
+            if (!FunctionFactory::instance().has(function_name) || alias_names.contains(Poco::toLower(function_name)))
+                return true;
+        }
+        else if (const auto * matcher_node = current->as<MatcherNode>())
+        {
+            if (!matcher_node->getColumnTransformers().getNodes().empty())
+                return true;
+        }
+
+        for (const auto & child : current->getChildren())
+            if (child && !isQueryOrUnionNode(child))
+                nodes_to_visit.push_back(child.get());
+    }
+
+    return false;
+}
+
+/// Whether removing the projection node cannot change the rows of its query.
+bool isOrdinaryExpression(const QueryTreeNodePtr & node, const NameSet & alias_names)
+{
+    if (mayAggregate(node, alias_names))
+        return false;
+
+    if (isQueryOrUnionNode(node))
+        return true;
+
+    std::vector<const IQueryTreeNode *> nodes_to_visit{node.get()};
+    while (!nodes_to_visit.empty())
+    {
+        const auto * current = nodes_to_visit.back();
+        nodes_to_visit.pop_back();
+
+        if (const auto * function_node = current->as<FunctionNode>())
+        {
+            if (getFunctionCanonicalNameIfAny(function_node->getFunctionName()) == "arrayJoin")
+                return false;
+        }
+        else if (current->getNodeType() == QueryTreeNodeType::MATCHER)
+        {
+            return false;
+        }
+        else if (const auto * identifier_node = current->as<IdentifierNode>())
+        {
+            /// The alias can stand for an aggregate or `arrayJoin`.
+            for (const auto & part : identifier_node->getIdentifier().getParts())
+                for (const auto & spelling : getNameSpellings(part))
+                    if (alias_names.contains(spelling))
+                        return false;
+        }
+
+        for (const auto & child : current->getChildren())
+            if (child && !isQueryOrUnionNode(child))
+                nodes_to_visit.push_back(child.get());
+    }
+
+    return true;
+}
+
+bool hasAliasInside(const QueryTreeNodePtr & node)
+{
+    std::vector<const IQueryTreeNode *> nodes_to_visit;
+    for (const auto & child : node->getChildren())
+        if (child)
+            nodes_to_visit.push_back(child.get());
+
+    while (!nodes_to_visit.empty())
+    {
+        const auto * current = nodes_to_visit.back();
+        nodes_to_visit.pop_back();
+
+        if (current->hasAlias())
+            return true;
+
+        for (const auto & child : current->getChildren())
+            if (child)
+                nodes_to_visit.push_back(child.get());
+    }
+
+    return false;
+}
+
+/// Whether the rows of the subquery cannot depend on a projection node that nothing reads.
+bool canRemoveProjectionNodes(const QueryNode & subquery, const IdentifierUsage & usage, const NameSet & alias_names)
+{
+    if (subquery.isCTE() || subquery.isDistinct() || subquery.hasGroupBy() || subquery.isGroupByAll() || subquery.hasHaving()
+        || subquery.hasWindow() || subquery.hasQualify() || subquery.isOrderByAll() || subquery.isLimitByAll()
+        || !subquery.getProjectionAliasesToOverride().empty() || subquery.hasInterpolate() || subquery.hasLimitAfter()
+        || subquery.hasLimitUntil())
+        return false;
+
+    /// The names that the other matchers select are not visible before the resolution.
+    size_t asterisks = 0;
+    for (const auto & projection_node : subquery.getProjection().getNodes())
+    {
+        const auto * matcher_node = projection_node->as<MatcherNode>();
+        if (matcher_node && matcher_node->isAsteriskMatcher() && matcher_node->isUnqualified()
+            && matcher_node->getColumnTransformers().getNodes().empty())
+            ++asterisks;
+        else if (mayAggregate(projection_node, alias_names))
+            return false;
+    }
+
+    if (usage.matchers != asterisks)
+        return false;
+
+    for (const auto & sort_node : subquery.getOrderBy().getNodes())
+    {
+        const auto & sort_node_typed = sort_node->as<const SortNode &>();
+        if (sort_node_typed.withFill() || sort_node_typed.getExpression()->as<ConstantNode>() || mayAggregate(sort_node, alias_names))
+            return false;
+    }
+
+    for (const auto & limit_by_node : subquery.getLimitBy().getNodes())
+        if (limit_by_node->as<ConstantNode>() || mayAggregate(limit_by_node, alias_names))
+            return false;
+
+    return true;
+}
+
+/** Removes the projection nodes of the subqueries in the FROM of the query that the query cannot read, before the
+  * subqueries are resolved, so that such a node is never built: e.g. a dictionary function in it needs no `dictGet`.
+  * The decision reads only the syntax of the unresolved query, and a node is kept when in doubt.
+  * Each removed node is one that `RemoveUnusedProjectionColumnsPass` removes after the analysis.
+  */
+void removeUnreadProjectionNodesOfSubqueries(const QueryTreeNodePtr & query_tree_node, const IdentifierResolveScope & scope)
+{
+    auto & query_node = query_tree_node->as<QueryNode &>();
+    if (!query_node.getJoinTreeNode())
+        return;
+
+    QueryTreeNodes subqueries;
+    bool has_unresolved_subquery = false;
+    QueryTreeNodes join_tree_nodes{query_node.getJoinTreeNode()};
+    while (!join_tree_nodes.empty())
+    {
+        auto join_tree_node = std::move(join_tree_nodes.back());
+        join_tree_nodes.pop_back();
+
+        if (auto * join_node = join_tree_node->as<JoinNode>())
+        {
+            /// These joins read columns that no identifier of the query names.
+            if (join_node->isNaturalJoin() || join_node->isLateral() || join_node->getKind() == JoinKind::Paste)
+                return;
+            join_tree_nodes.push_back(join_node->getLeftTableExpressionNode());
+            join_tree_nodes.push_back(join_node->getRightTableExpressionNode());
+        }
+        else if (auto * cross_join_node = join_tree_node->as<CrossJoinNode>())
+        {
+            for (const auto & table_expression : cross_join_node->getTableExpressions())
+                join_tree_nodes.push_back(table_expression);
+        }
+        else if (auto * array_join_node = join_tree_node->as<ArrayJoinNode>())
+        {
+            join_tree_nodes.push_back(array_join_node->getTableExpressionNode());
+        }
+        else if (isQueryOrUnionNode(join_tree_node))
+        {
+            if (const auto * subquery = join_tree_node->as<QueryNode>(); subquery && !subquery->isResolved())
+                has_unresolved_subquery = true;
+            subqueries.push_back(std::move(join_tree_node));
+        }
+    }
+
+    if (!has_unresolved_subquery)
+        return;
+
+    std::unordered_set<const IQueryTreeNode *> subquery_nodes;
+    for (const auto & subquery : subqueries)
+        subquery_nodes.insert(subquery.get());
+
+    IdentifierUsage outer;
+    outer.add(query_tree_node, subquery_nodes);
+
+    /// The aliases of the enclosing scopes are resolved in the scope that references them, so they can read the columns
+    /// of these subqueries.
+    NameSet scope_alias_names;
+    auto add_scope_aliases = [&](const ScopeAliases & aliases)
+    {
+        for (const auto * alias_map : {&aliases.alias_name_to_expression_node, &aliases.alias_name_to_lambda_node})
+        {
+            for (const auto & [alias_name, alias_node] : *alias_map)
+            {
+                scope_alias_names.insert(Poco::toLower(alias_name));
+                outer.add(alias_node, subquery_nodes);
+            }
+        }
+    };
+    add_scope_aliases(scope.global_with_aliases);
+    for (const auto * parent_scope = scope.parent_scope; parent_scope; parent_scope = parent_scope->parent_scope)
+        add_scope_aliases(parent_scope->aliases);
+
+    if (outer.matchers != 0)
+        return;
+
+    std::unordered_map<const IQueryTreeNode *, IdentifierUsage> subquery_usages;
+    for (const auto & subquery : subqueries)
+        subquery_usages[subquery.get()].add(subquery);
+
+    std::vector<const IdentifierUsage *> usages{&outer};
+    for (const auto & [_, usage] : subquery_usages)
+        usages.push_back(&usage);
+
+    auto count_in_query = [&](const std::string & name, std::unordered_map<std::string, size_t> IdentifierUsage::* counts)
+    {
+        size_t result = 0;
+        for (const auto * usage : usages)
+            if (auto it = (usage->*counts).find(name); it != (usage->*counts).end())
+                result += it->second;
+        return result;
+    };
+
+    /// The pass keeps the first column of a subquery when it reads none, so the first node is removed only when a column
+    /// after it is certainly read: a bare identifier of the projection of the top-level query reading a single subquery.
+    /// The projection of a view body inlined by `analyzer_inline_views` is pruned after its analysis as a top-level query.
+    const bool projection_is_kept = !scope.parent_scope
+        && !scope.context->getSettingsRef()[Setting::analyzer_inline_views]
+        && !query_node.getSettingsChanges().tryGet("analyzer_inline_views");
+
+    for (const auto & subquery_node : subqueries)
+    {
+        auto * subquery = subquery_node->as<QueryNode>();
+        if (!subquery || subquery->isResolved())
+            continue;
+
+        if (subquery->hasAlias() && outer.single_part_identifiers.contains(Poco::toLower(subquery->getAlias())))
+            continue;
+
+        const auto & usage = subquery_usages[subquery_node.get()];
+        NameSet alias_names = scope_alias_names;
+        alias_names.insert(outer.visible_aliases.begin(), outer.visible_aliases.end());
+        alias_names.insert(usage.visible_aliases.begin(), usage.visible_aliases.end());
+
+        if (!canRemoveProjectionNodes(*subquery, usage, alias_names))
+            continue;
+
+        auto & projection_nodes = subquery->getProjection().getNodes();
+        const size_t projection_size = projection_nodes.size();
+
+        std::vector<std::string> names(projection_size);
+        std::unordered_map<std::string, size_t> name_counts;
+        for (size_t i = 0; i < projection_size; ++i)
+        {
+            const auto & projection_node = projection_nodes[i];
+            std::unordered_set<std::string> node_names;
+            if (projection_node->hasAlias())
+            {
+                names[i] = Poco::toLower(projection_node->getAlias());
+                node_names.insert(names[i]);
+            }
+
+            const auto * identifier_node = projection_node->as<IdentifierNode>();
+            if (identifier_node && identifier_node->getIdentifier().isShort())
+            {
+                auto identifier_name = Poco::toLower(identifier_node->getIdentifier().getFullName());
+                if (names[i].empty())
+                    names[i] = identifier_name;
+                node_names.insert(std::move(identifier_name));
+            }
+
+            for (const auto & node_name : node_names)
+                ++name_counts[node_name];
+        }
+
+        std::vector<bool> removable(projection_size, false);
+        for (size_t i = 0; i < projection_size; ++i)
+        {
+            const auto & projection_node = projection_nodes[i];
+            const auto & name = names[i];
+            if (name.empty() || name.contains('.') || name_counts[name] != 1)
+                continue;
+
+            if (projection_node->hasAlias() && count_in_query(name, &IdentifierUsage::alias_definitions) != 1)
+                continue;
+
+            if (hasAliasInside(projection_node) || !isOrdinaryExpression(projection_node, alias_names))
+                continue;
+
+            IdentifierUsage own;
+            own.add(projection_node);
+            auto own_it = own.name_parts.find(name);
+            size_t own_references = own_it == own.name_parts.end() ? 0 : own_it->second;
+            removable[i] = count_in_query(name, &IdentifierUsage::name_parts) == own_references;
+        }
+
+        if (projection_size != 0 && removable[0])
+        {
+            bool is_column_after_first_read = false;
+            if (projection_is_kept && query_node.getJoinTreeNode() == subquery_node)
+            {
+                for (const auto & top_level_node : query_node.getProjection().getNodes())
+                {
+                    const auto * identifier_node = top_level_node->as<IdentifierNode>();
+                    if (!identifier_node || !identifier_node->getIdentifier().isShort())
+                        continue;
+
+                    auto identifier_name = Poco::toLower(identifier_node->getIdentifier().getFullName());
+                    if (alias_names.contains(identifier_name))
+                        continue;
+
+                    for (size_t i = 1; i < projection_size && !is_column_after_first_read; ++i)
+                        is_column_after_first_read = !removable[i] && names[i] == identifier_name;
+                }
+            }
+
+            removable[0] = is_column_after_first_read;
+        }
+
+        size_t kept = 0;
+        for (size_t i = 0; i < projection_size; ++i)
+            if (!removable[i])
+                projection_nodes[kept++] = std::move(projection_nodes[i]);
+        projection_nodes.resize(kept);
+    }
+}
+
 }
 
 /** Resolve query.
@@ -8550,6 +8965,8 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
     if (query_node_typed.hasQualify() && query_node_typed.isGroupByWithTotals() && is_rollup_or_cube)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WITH TOTALS and WITH ROLLUP or CUBE are not supported together in presence of QUALIFY");
+
+    removeUnreadProjectionNodesOfSubqueries(query_node, scope);
 
     /// The alias names of the top level projection nodes become the column names of the result.
     /// They are collected before resolution: resolution can replace a projection node

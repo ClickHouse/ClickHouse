@@ -1,0 +1,101 @@
+--- not read
+SELECT id, x FROM v ORDER BY id
+1	x1
+2	x2
+SELECT id FROM v2 ORDER BY id
+1
+2
+SELECT id FROM (SELECT id, dictGetOrDefault('d', 'v', id, '') AS n FROM plain) ORDER BY id
+1
+2
+SELECT id FROM v3 ORDER BY id
+1
+2
+SELECT id FROM v4 ORDER BY id
+1
+2
+SELECT id FROM v5 ORDER BY id
+1
+2
+SELECT id, x FROM vd ORDER BY id
+1	x1
+2	x2
+SELECT id FROM (SELECT id, dictGet('d', 'v', id) AS n FROM plain) ORDER BY id
+1
+2
+SELECT id FROM (SELECT p.id, dictGet('d', 'v', p.id) AS n FROM plain AS p) ORDER BY id
+1
+2
+SELECT id FROM (SELECT dictGet('d', 'v', id) AS n, id FROM plain) ORDER BY id
+1
+2
+SELECT id FROM (SELECT dictGetOrNull('d', 'v', id) AS n, id FROM plain) ORDER BY id
+1
+2
+SELECT id FROM (SELECT dictGetHierarchy('d', id) AS n, id FROM plain) ORDER BY id
+1
+2
+SELECT id FROM (SELECT dictGetString('d', 'v', id) AS n, id FROM plain) ORDER BY id
+1
+2
+SELECT id FROM (SELECT id, n FROM (SELECT id, dictGet('d', 'v', id) AS n FROM plain)) ORDER BY id
+1
+2
+SELECT count() FROM v2
+2
+DESCRIBE (SELECT id FROM v2)
+id	UInt64					
+--- read
+SELECT name FROM v2 ORDER BY id
+ACCESS_DENIED
+SELECT id FROM v2 WHERE name != '' ORDER BY id
+ACCESS_DENIED
+SELECT * FROM v2 ORDER BY id
+ACCESS_DENIED
+SELECT s.n FROM (SELECT id, dictGet('d', 'v', id) AS n FROM plain) AS s ORDER BY s.id
+ACCESS_DENIED
+SELECT id FROM (SELECT id, dictGet('d', 'v', id) AS n FROM plain ORDER BY n)
+ACCESS_DENIED
+SELECT id FROM (SELECT DISTINCT id, dictGet('d', 'v', id) AS n FROM plain) ORDER BY id
+ACCESS_DENIED
+SELECT COLUMNS('id') FROM (SELECT id, dictGet('d', 'v', id) AS n FROM plain) ORDER BY id
+ACCESS_DENIED
+SELECT count() FROM (SELECT dictGet('d', 'v', id) AS n FROM plain)
+ACCESS_DENIED
+SELECT id FROM (SELECT id, dictGet('d', 'v', id) AS n FROM plain) NATURAL JOIN (SELECT toUInt64(1) AS id, 'a' AS n)
+ACCESS_DENIED
+SELECT n + 0 AS a, (SELECT a FROM (SELECT id, dictGet('d', 'v', id) AS n FROM plain WHERE id = 1)) AS b FROM (SELECT 5 AS n)
+ACCESS_DENIED
+SELECT dictGet('d', 'v', number) FROM numbers(0)
+ACCESS_DENIED
+DESCRIBE (SELECT name FROM v2)
+ACCESS_DENIED
+--- granted
+SELECT name FROM v2 ORDER BY id
+a
+b
+SELECT id, x, al FROM v ORDER BY id
+1	x1	a
+2	x2	b
+--- the rows of a subquery do not change
+6
+6
+6
+1
+1
+4
+2
+1
+0
+1
+2
+0
+2
+0
+1
+2
+[1,2]
+5	100
+2
+3
+2
