@@ -21,6 +21,7 @@
 
 #include <Common/ArenaAllocator.h>
 #include <Common/assert_cast.h>
+#include <Common/memcpySmall.h>
 #include <Common/thread_local_rng.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
@@ -484,11 +485,19 @@ private:
             for (; i < row_end; ++i)
             {
                 const auto & value = this->data(places[i] + place_offset).value;
-                if (unlikely(num_values + value.size() > capacity))
-                    capacity = growForStates(values_to, num_values, value.size(), capacity, places + i, places + row_end, place_offset);
-                if (!value.empty())
-                    memcpy(appendStoredValues<T>(values_to, num_values, value.size()), value.data(), value.size() * sizeof(T));
-                num_values += value.size();
+                const size_t size = value.size();
+                if (unlikely(num_values + size > capacity))
+                    capacity = growForStates(values_to, num_values, size, capacity, places + i, places + row_end, place_offset);
+                if (size)
+                {
+                    /// Most states hold a value or two: copy them inline, without a call to `memcpy`.
+                    char * dst = appendStoredValues<T>(values_to, num_values, size);
+                    if (size * sizeof(T) <= 16)
+                        memcpySmall(dst, value.data(), size * sizeof(T));
+                    else
+                        memcpy(dst, value.data(), size * sizeof(T));
+                }
+                num_values += size;
                 offsets_to.push_back(num_values);
                 if constexpr (destroy)
                     this->destroy(places[i] + place_offset);
