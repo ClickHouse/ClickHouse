@@ -7,18 +7,16 @@ description: '자체 클라우드 인프라에 ClickHouse를 배포합니다'
 doc_type: 'reference'
 ---
 
-import { Image } from "/snippets/ko/components/Image.jsx";
-
 ## ClickHouse 컨트롤 플레인과 BYOC VPC 간 연결 {#connection-between-clickhouse-and-byoc}
 
 ClickHouse Cloud 컨트롤 플레인은 BYOC 배포를 운영하고 지원하기 위해 여러 유형의 연결을 유지합니다:
 
-| 목적                            | 연결 유형                                                                                                             | 비고                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **일상 운영 — Kubernetes API 서버** | 기본값은 퍼블릭 엔드포인트이며 클라우드별로 게이트 방식이 다름. 필요에 따라 클라우드 제공업체 자체의 프라이빗 경로를 통한 프라이빗 연결, 또는 GCP에서는 IAM 인증 DNS 기반 엔드포인트 사용 가능 | 관리 서비스는 퍼블릭 엔드포인트를 통해 Kubernetes(EKS/GKE/AKS) API 서버와 통신합니다. 해당 액세스를 제한하는 방식은 클라우드마다 다릅니다 — AWS에서는 IP 허용 목록, GCP와 Azure에서는 클라우드 IAM을 사용합니다. [Kubernetes API 서버 노출](#kubernetes-api-server-exposure)을 참고하세요. 초기 배포 후에는 필요에 따라 클라우드 제공업체 자체의 프라이빗 경로(AWS VPC Lattice 또는 Azure Private Link)를 통한 프라이빗 액세스로 전환할 수 있습니다(프라이빗 EKS 액세스용 Tailscale은 사용 중단 권고 상태입니다). GCP에서 퍼블릭 IP 엔드포인트를 비활성화하면 관리 서비스는 IAM 인증 DNS 기반 엔드포인트를 사용하게 되며, 이 엔드포인트는 사용자 VPC 네트워크 외부에 그대로 위치합니다. |
-| **일상 운영 — 클라우드 제공업체 APIs**    | ClickHouse VPC → 클라우드 제공업체                                                                                        | 관리 서비스는 ClickHouse Cloud 자체 환경에서 사용자 클라우드 제공업체의 API(AWS의 EKS 및 EC2, GCP의 GKE, Azure의 AKS 등)를 호출합니다. 이 과정에는 사용자 VPC/VNet이나 Tailscale이 관여하지 않습니다.                                                                                                                                                                                                                                                                                                                    |
-| **문제 해결 — ClickHouse 서비스**    | Tailscale                                                                                                         | ClickHouse 엔지니어는 진단을 위해 Tailscale을 통해 ClickHouse 서비스(예: 시스템 테이블)에 접근합니다.                                                                                                                                                                                                                                                                                                                                                                                           |
-| **문제 해결 — Kubernetes API 서버** | Tailscale                                                                                                         | ClickHouse 엔지니어는 클러스터 진단을 위해 Tailscale을 통해 Kubernetes API 서버에 접근합니다.                                                                                                                                                                                                                                                                                                                                                                                               |
+| 목적                            | 연결 유형                                                                                                             | 비고                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **일상 운영 — Kubernetes API 서버** | 기본값은 퍼블릭 엔드포인트이며 클라우드별로 게이트 방식이 다름(GCP에서는 기본적으로 IAM 인증 DNS 기반 엔드포인트). 필요에 따라 클라우드 제공업체 자체의 프라이빗 경로를 통한 프라이빗 연결 가능 | 관리 서비스는 퍼블릭 엔드포인트를 통해 Kubernetes(EKS/GKE/AKS) API 서버와 통신합니다(GCP에서는 기본적으로 DNS 기반 엔드포인트를 통해 통신합니다). 해당 액세스를 제한하는 방식은 클라우드마다 다릅니다 — AWS에서는 IP 허용 목록, GCP와 Azure에서는 클라우드 IAM을 사용합니다. [Kubernetes API 서버 노출](#kubernetes-api-server-exposure)을 참고하세요. 초기 배포 후에는 필요에 따라 클라우드 제공업체 자체의 프라이빗 경로(AWS VPC Lattice 또는 Azure Private Link)를 통한 프라이빗 액세스로 전환할 수 있습니다(프라이빗 EKS 액세스용 Tailscale은 사용 중단 권고 상태입니다). GCP에서는 관리 서비스와 배포 도구가 기본적으로 DNS 기반 엔드포인트를 사용하며, 이 엔드포인트는 IP 허용 목록이 아닌 IAM(`container.clusters.connect`)으로 인증됩니다. 퍼블릭 IP 엔드포인트는 활성화된 상태로 유지되며, master authorized networks를 통해 ClickHouse 관리용 아웃바운드 트래픽 IP 범위로만 액세스가 제한됩니다. 두 엔드포인트 모두 사용자 VPC 네트워크 내부에 있지 않습니다. 프라이빗 모드로 전환하면 퍼블릭 IP 엔드포인트가 비활성화되며, 모니터링과 엔지니어의 문제 해결 작업만 Tailscale로 이전됩니다. |
+| **일상 운영 — 클라우드 제공업체 APIs**    | ClickHouse VPC → 클라우드 제공업체                                                                                        | 관리 서비스는 ClickHouse Cloud 자체 환경에서 사용자 클라우드 제공업체의 API(AWS의 EKS 및 EC2, GCP의 GKE, Azure의 AKS 등)를 호출합니다. 이 과정에는 사용자 VPC/VNet이나 Tailscale이 관여하지 않습니다.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| **문제 해결 — ClickHouse 서비스**    | Tailscale                                                                                                         | ClickHouse 엔지니어는 진단을 위해 Tailscale을 통해 ClickHouse 서비스(예: 시스템 테이블)에 접근합니다.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| **문제 해결 — Kubernetes API 서버** | Tailscale                                                                                                         | ClickHouse 엔지니어는 클러스터 진단을 위해 Tailscale을 통해 Kubernetes API 서버에 접근합니다.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 ## 클라우드 제공업체 API와 Kubernetes API {#cloud-api-vs-kubernetes-api}
 
@@ -38,20 +36,37 @@ ClickHouse Cloud 컨트롤 플레인은 BYOC 배포를 운영하고 지원하기
 
 ### 네트워크 출발지 기반 권한 경계 {#network-origin-permission-boundaries}
 
-조직에서 네트워크 출발지를 기준으로 IAM role 수임 또는 클라우드 API 호출을 제한하는 경우(예: `aws:SourceIp` 또는 `aws:SourceVpc`를 사용하는 AWS SCP 또는 역할 신뢰 조건), 이러한 조건으로 인해 ClickHouse의 자동화가 차단됩니다. 해당 호출은 사용자 네트워크가 아니라 ClickHouse Cloud 네트워크에서 정상적으로 발생하기 때문입니다. 이러한 조건에서 ClickHouse가 생성한 역할을 제외하거나, 출발지를 기준으로 허용 목록을 적용해야 한다면 현재 egress IP 범위를 ClickHouse에 문의하십시오.
+조직에서 네트워크 출발지를 기준으로 IAM 역할 수임이나 클라우드 API 호출을 제한하는 경우(예: `aws:SourceIp` 또는 `aws:SourceVpc`를 사용하는 AWS SCP나 역할 신뢰 조건), 해당 조건이 ClickHouse의 자동화 작업을 차단합니다. 이러한 호출은 사용자 측 네트워크가 아닌 ClickHouse Cloud의 네트워크에서 정상적으로 발생하기 때문입니다. ClickHouse가 생성한 역할을 해당 조건에서 제외하십시오. 출발지 기준으로 허용 목록을 반드시 구성해야 한다면 ClickHouse에 문의하여 현재 egress IP 범위를 확인하십시오.
 
-GCP에서는 `container.googleapis.com`을 제한하는 VPC Service Controls 경계 역시 같은 방식으로 이러한 호출을 차단하며, GKE의 DNS 기반 컨트롤 플레인 엔드포인트에 대한 액세스도 제한합니다. ClickHouse의 관리 아이덴티티를 허용하는 인그레스 규칙을 추가하십시오. 배포 환경에 해당하는 관리 아이덴티티는 ClickHouse 팀에 요청하면 받을 수 있습니다.
+GCP에서는 VPC Service Controls 경계도 같은 방식으로 이러한 호출을 차단합니다. 여기에는 `container.googleapis.com`의 적용을 받는 GKE DNS 기반 컨트롤 플레인 엔드포인트에 대한 호출도 포함됩니다. 경계에서 아래 서비스를 제한하고 있다면 다음 ClickHouse 아이덴티티를 허용하는 ingress 규칙을 추가하십시오.
 
-다음 섹션에서는 문제 해결 및 선택적 관리 액세스에 **Tailscale** 프라이빗 네트워크를 사용하는 방법을 설명합니다.
+| 아이덴티티                                                                     | 용도                                                                                            | 서비스                                                                                                       |
+| ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `clickhouse-management@<project>.iam.gserviceaccount.com`              | 인프라 프로비저닝 및 관리, 온보딩 사전 검사                                                                     | `container`, `compute`, `storage`, `iam`, `cloudresourcemanager`, `serviceusage`; TDE가 활성화된 경우 `cloudkms` |
+| `<region>-gke-crossplane@dataplane-production.iam.gserviceaccount.com` | `clickhouse-management` 가장                                                                    | `iamcredentials`                                                                                          |
+| `<region>-gke-mgmt@dataplane-production.iam.gserviceaccount.com`       | `<infra>-dp-mgmt` 가장, 전환이 완료될 때까지 클러스터에 직접 연결                                                 | `iamcredentials`, `container`                                                                             |
+| `<infra>-dp-mgmt@<project>.iam.gserviceaccount.com`                    | 클러스터 내 ClickHouse 서비스와 해당 버킷 및 서비스 계정의 생성 및 관리, 상태 검사, 로드 밸런서 및 Private Service Connect 상태 확인 | `container`, `compute`, `storage`, `iam`; TDE 또는 이름이 지정된 컬렉션이 활성화된 경우 `cloudkms`                          |
+| `<region>-byoc-argocd@dataplane-production.iam.gserviceaccount.com`    | ClickHouse 구성 요소 배포                                                                           | `container`                                                                                               |
+
+서비스 이름은 `<name>.googleapis.com` 형식입니다. `<project>`는 프로젝트 ID이고, `<infra>`는 인프라 이름입니다(예: `infra-ab-123`). `<region>`은 인프라의 리전에 따라 달라집니다. asia-northeast1은 `asia-ne1`을 사용하며, asia-southeast1, europe-west4, us-central1, us-east1은 리전 이름을 그대로 사용합니다.
+
+`constraints/iam.managed.allowedPolicyMembers`나 도메인 제한 공유처럼 프로젝트에서 역할을 부여받을 수 있는 주체를 제한하는 조직 정책이 있다면 다음 `dataplane-production` 서비스 계정을 허용하십시오.
+
+* `<region>-gke-crossplane` 계정 5개 전체(`asia-ne1`, `asia-southeast1`, `europe-west4`, `us-central1`, `us-east1`). 온보딩 모듈은 인프라의 리전과 관계없이 이 모든 계정에 `clickhouse-management` 가장 권한을 부여합니다.
+* 인프라 리전에 해당하는 `<region>-gke-mgmt` 및 `<region>-byoc-argocd`. 이 계정들은 프로비저닝 중에 역할을 부여받습니다.
+
+정책에서 이러한 권한 부여 중 하나라도 거부하면 온보딩, 프로비저닝 또는 업그레이드가 실패합니다.
+
+다음 섹션에서는 문제 해결 및 선택적 관리 접근에 **Tailscale** 프라이빗 네트워크를 사용하는 방법을 설명합니다.
 
 <div id="tailscale-private-network">
-  ## Tailscale 프라이빗 네트워크
+  ## Tailscale 프라이빗 네트워크 {#tailscale-private-network}
 </div>
 
 Tailscale은 ClickHouse Cloud의 관리 서비스와 BYOC 배포 환경 간에 제로 트러스트 기반의 프라이빗 네트워크 연결을 제공합니다. 이 보안 채널을 통해 인바운드 공용 네트워크 액세스나 복잡한 VPN 구성 없이 ClickHouse 엔지니어가 문제 해결 및 관리 작업을 수행할 수 있습니다. 에이전트는 아웃바운드 전용 연결만 설정하며, Tailscale 조정 서비스에 연결하려면 아웃바운드 인터넷 액세스가 필요합니다.
 
 <div id="tailscale-overview">
-  ### 개요
+  ### 개요 {#tailscale-overview}
 </div>
 
 Tailscale은 ClickHouse 컨트롤 플레인(ClickHouse의 VPC 내)과 BYOC 데이터 플레인(사용자 VPC 내) 사이에 암호화된 프라이빗 네트워크 터널을 생성합니다. 이 연결은 다음 용도로만 사용됩니다.
@@ -66,7 +81,11 @@ Tailscale은 ClickHouse 컨트롤 플레인(ClickHouse의 VPC 내)과 BYOC 데�
 
 ### BYOC에서 Tailscale이 작동하는 방식 {#how-tailscale-works}
 
-<Image img="/images/cloud/reference/byoc-tailscale-1.webp" size="lg" alt="BYOC Tailscale" border />
+<div className="ch-image-lg">
+  <Frame>
+    ![BYOC Tailscale](/images/cloud/reference/byoc-tailscale-1.webp)
+  </Frame>
+</div>
 
 Tailscale을 통해 액세스해야 하는 각 서비스 또는 엔드포인트에 대해 ClickHouse BYOC는 다음을 배포합니다:
 
@@ -100,7 +119,7 @@ Tailscale 연결은 다음 단계로 이루어집니다:
    * 직접 모드와 릴레이 모드 중 어느 것을 사용하든 트래픽은 암호화된 상태로 유지됩니다
 
 <div id="tailscale-security">
-  ### 보안 기능
+  ### 보안 기능 {#tailscale-security}
 </div>
 
 **아웃바운드 전용 연결**:
@@ -204,7 +223,7 @@ BYOC에서 Tailscale이 구현되는 방식에 대한 더 자세한 기술적 �
 ClickHouse 관리 서비스가 Kubernetes API 서버에 접근하는 방식과 그 액세스를 제한하는 요소는 클라우드별로 다릅니다:
 
 * **AWS (EKS)**: 퍼블릭 엔드포인트는 클러스터의 퍼블릭 액세스 CIDR 목록을 통해 ClickHouse의 egress CIDR 범위로만 제한됩니다. VPC Lattice를 사용해 프라이빗 전용 액세스로 전환할 수 있습니다(프라이빗 EKS 액세스용 Tailscale은 사용 중단 권고 상태입니다) — [Kubernetes API Private Connection](/ko/products/bring-your-own-cloud/configuration/configurations#k8s-api-private-connection)을 참조하십시오.
-* **GCP (GKE)**: 노드는 항상 프라이빗입니다. 기본적으로 관리 서비스는 컨트롤 플레인의 퍼블릭 IP 엔드포인트를 사용합니다. 이 엔드포인트는 모든 소스 주소에서 연결할 수 있으며, IP 허용 목록이 아니라 클라우드 IAM으로 인증됩니다. DNS 기반 엔드포인트(`*.gke.goog`)도 항상 활성화되어 있으며, 가장된(impersonated) 서비스 계정에 부여된 `container.clusters.connect` IAM 권한(permission)으로 인증됩니다. 두 엔드포인트 모두 사용자의 VPC 네트워크 내부에 있지는 않지만, 둘 다 클러스터 컨트롤 플레인으로 들어가는 액세스 경로이므로 인바운드 액세스로 간주하여 검토하십시오. 초기 설정 이후에는 클러스터를 프라이빗 모드로 전환하여 퍼블릭 IP 엔드포인트를 비활성화할 수 있습니다. 이 경우 관리 서비스는 DNS 기반 엔드포인트를 사용하고, 배포 도구, 모니터링, 엔지니어의 문제 해결 작업은 Tailscale을 통해 컨트롤 플레인의 내부 IP 엔드포인트에 접근합니다 — [GCP 프라이빗 컨트롤 플레인 엔드포인트](/ko/products/bring-your-own-cloud/configuration/configurations#k8s-api-private-connection-gcp)를 참조하십시오.
+* **GCP (GKE)**: 노드는 항상 프라이빗입니다. ClickHouse 관리 서비스와 배포 도구는 DNS 기반 엔드포인트(`*.gke.goog`)를 통해 컨트롤 플레인에 접근합니다. 이 엔드포인트는 항상 활성화되어 있으며, 소스 IP 허용 목록이 아니라 사용자 프로젝트에서 각 ClickHouse 아이덴티티가 보유한 `container.clusters.connect` IAM 권한(permission)으로 인증됩니다. 퍼블릭 IP 엔드포인트도 계속 활성화되어 있으며, master authorized networks(승인된 네트워크)를 통해 ClickHouse 관리 아웃바운드 트래픽 범위와 사용자가 ClickHouse에 추가를 요청한 범위로만 제한됩니다. 두 엔드포인트 모두 사용자의 VPC 네트워크 내부에 있지는 않지만, 둘 다 클러스터 컨트롤 플레인으로 들어가는 액세스 경로이므로 인바운드 액세스로 간주하여 검토하십시오. 초기 설정 이후에는 클러스터를 프라이빗 모드로 전환하여 퍼블릭 IP 엔드포인트를 비활성화할 수 있습니다. 이 경우 모니터링과 엔지니어의 문제 해결 작업은 Tailscale을 통해 컨트롤 플레인의 내부 IP 엔드포인트에 접근합니다 — [GCP 프라이빗 컨트롤 플레인 엔드포인트](/ko/products/bring-your-own-cloud/configuration/configurations#k8s-api-private-connection-gcp)를 참조하십시오.
 * **Azure (AKS)**: Kubernetes API 서버는 퍼블릭 FQDN을 통해 접근하며 Microsoft Entra ID와 Azure RBAC로 인증됩니다. Kubernetes API 서버 승인 IP 범위는 기본적으로 적용되지 않으므로, 정책상 필요한 경우 ClickHouse에 문의하십시오. 또는 퍼블릭 FQDN을 비활성화하고 Azure Private Link를 통해 접근하는 프라이빗 클러스터로 생성할 수도 있습니다 — [Kubernetes API Private Connection](/ko/products/bring-your-own-cloud/configuration/configurations#k8s-api-private-connection)을 참조하십시오.
 
 <Note>

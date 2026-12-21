@@ -1,0 +1,18 @@
+services:
+    oracle1:
+        image: gvenzl/oracle-free:23-slim-faststart
+        restart: always
+        stop_grace_period: 5s
+        cpus: 3
+        expose:
+            - ${ORACLE_PORT:-1521}
+        environment:
+            ORACLE_PASSWORD: ClickHouse_Oracle_SysPassw0rd
+            # The user of the tests, created in the pluggable database FREEPDB1.
+            APP_USER: ${ORACLE_APP_USER:-clickhouse}
+            APP_USER_PASSWORD: ${ORACLE_APP_PASSWORD:-ClickHouse_Oracle_Passw0rd}
+        healthcheck:
+            test: ["CMD", "healthcheck.sh"]
+            interval: 5s
+            timeout: 5s
+            retries: 60
