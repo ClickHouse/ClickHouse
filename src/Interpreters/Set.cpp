@@ -52,6 +52,7 @@
 namespace ProfileEvents
 {
     extern const Event SetsSpilledToDisk;
+    extern const Event SetsElementsDropped;
 }
 
 namespace DB
@@ -326,10 +327,10 @@ std::unique_ptr<DiskSetBuilder> Set::createDiskSetBuilderWithKeys(
     return builder;
 }
 
-void Set::executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, ConstNullMapPtr null_map) const
+void Set::executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, std::optional<NullMapView> null_map) const
 {
     const size_t rows = vec_res.size();
-    auto keys = compute_disk_set_keys(key_columns, key_sizes, rows, /*null_map=*/nullptr);
+    auto keys = compute_disk_set_keys(key_columns, key_sizes, rows, /*null_map=*/std::nullopt);
 
     disk_set->containsBatch(*keys, {vec_res.data(), rows});
 
@@ -345,7 +346,7 @@ size_t NO_INLINE Set::insertFromBlockImpl(
     const ColumnRawPtrs & key_columns,
     size_t rows,
     SetVariants & variants,
-    ConstNullMapPtr null_map,
+    std::optional<NullMapView> null_map,
     ColumnUInt8::Container * out_filter,
     ColumnUInt64::Container * out_new_rows,
     size_t max_keys)
@@ -376,14 +377,15 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
     const ColumnRawPtrs & key_columns,
     size_t rows,
     SetVariants & variants,
-    [[maybe_unused]] ConstNullMapPtr null_map,
+    [[maybe_unused]] std::optional<NullMapView> null_map,
     [[maybe_unused]] ColumnUInt8::Container * out_filter,
     [[maybe_unused]] ColumnUInt64::Container * out_new_rows,
     size_t max_keys)
 {
     static_assert(!(build_filter && collect_new_rows));
 
-    typename Method::State state(key_columns, key_sizes, nullptr, {.skips_rows = has_null_map});
+    typename Method::State state(
+        key_columns, key_sizes, nullptr, {.skips_rows = has_null_map, .skipped_rows = has_null_map ? null_map->data() : nullptr});
 
     /// For all rows
     for (size_t i = 0; i < rows; ++i)
@@ -476,7 +478,7 @@ void Set::setHeader(const ColumnsWithTypeAndName & header)
     }
 
     /// We will insert to the Set only keys, where all components are not NULL.
-    ConstNullMapPtr null_map{};
+    std::optional<NullMapView> null_map;
     ColumnPtr null_map_holder;
     if (!transform_null_in)
     {
@@ -494,9 +496,10 @@ void Set::setHeader(const ColumnsWithTypeAndName & header)
     data->init(SetVariants::chooseMethod(key_columns, key_sizes));
 }
 
-void Set::fillSetElements()
+void Set::fillSetElements(const SizeLimits & elements_limits)
 {
     fill_set_elements = true;
+    set_elements_limits = elements_limits;
     set_elements.reserve(keys_size);
     for (const auto & type : set_elements_types)
         set_elements.emplace_back(type->createColumn());
@@ -536,18 +539,39 @@ bool Set::insertFromColumns(const Columns & columns, size_t max_keys, size_t & r
     }
 
     bool inserted = insertFromColumnsImpl(columns, holder, max_keys, rows_taken);
-    if (inserted && fill_set_elements)
+    /// The block is inserted into the hash table before the size limits are checked, so even when the set
+    /// reaches a limit with `set_overflow_mode = 'break'`, the rows of this block must be added to the set elements.
+    if (fill_set_elements)
     {
         if (max_elements_to_fill && max_elements_to_fill < data->getTotalRowCount())
         {
             /// Drop filled elementes
-            fill_set_elements = false;
-            set_elements.clear();
+            LOG_DEBUG(
+                log,
+                "Dropping the explicit elements of the set: {} keys exceed use_index_for_in_with_subqueries_max_values = {}",
+                data->getTotalRowCount(),
+                max_elements_to_fill);
+            dropSetElements();
         }
         else
         {
             appendSetElements(holder);
             find_new_set_elements_by_filter = (data->getTotalRowCount() - keys_before) * 8 >= rows;
+
+            /// Elements at a limit are within it.
+            const size_t elements_rows = set_elements.empty() ? 0 : set_elements.front()->size();
+            if ((set_elements_limits.max_rows && elements_rows > set_elements_limits.max_rows)
+                || (set_elements_limits.max_bytes && getSetElementsBytes() > set_elements_limits.max_bytes))
+            {
+                LOG_DEBUG(
+                    log,
+                    "Dropping the explicit elements of the set: {} rows, {} exceed the limits of the caller: max_rows = {}, max_bytes = {}",
+                    elements_rows,
+                    formatReadableSizeWithBinarySuffix(getSetElementsBytes()),
+                    set_elements_limits.max_rows,
+                    formatReadableSizeWithBinarySuffix(set_elements_limits.max_bytes));
+                dropSetElements();
+            }
         }
     }
 
@@ -583,7 +607,7 @@ bool Set::insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder,
     rows_taken = rows;
 
     /// We will insert to the Set only keys, where all components are not NULL.
-    ConstNullMapPtr null_map{};
+    std::optional<NullMapView> null_map;
     ColumnPtr null_map_holder;
     if (!transform_null_in)
         null_map_holder = extractNestedColumnsAndNullMap(holder.key_columns, null_map);
@@ -639,6 +663,13 @@ void Set::appendSetElements(SetKeyColumns & holder)
         if (transform_null_in && holder.null_map_holder)
             set_elements[i]->insert(Null{});
     }
+}
+
+void Set::dropSetElements()
+{
+    fill_set_elements = false;
+    set_elements.clear();
+    ProfileEvents::increment(ProfileEvents::SetsElementsDropped);
 }
 
 void Set::checkIsCreated() const
@@ -720,7 +751,7 @@ std::shared_ptr<const Columns> Set::getSortedSetElements() const
     return sorted;
 }
 
-ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, ColumnPtr & non_member_rows) const
+ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, ColumnPtr & non_member_rows, bool compare_nulls) const
 {
     /// The constant columns to the left of `IN` are not supported directly, so they are materialized. The key
     /// types have no top-level `LowCardinality`, see `setHeader`, and without it the NULLs of a
@@ -764,7 +795,7 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
             values = converted_nullable.getNestedColumnPtr();
             /// The NULLs of the conversion are the values that did not fit. Even when the set can hold a
             /// NULL, a value that merely does not fit is not that NULL.
-            non_member_rows = mergeNullMaps(std::move(non_member_rows), converted_nullable.getNullMapColumnPtr());
+            non_member_rows = mergeNullMaps(std::move(non_member_rows), converted_nullable.tryGetNullMapColumnPtr());
         }
         else
         {
@@ -784,6 +815,8 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
                 result = ColumnNullable::create(values, null_map);
             else
                 result = makeNullable(values);
+            if (!compare_nulls)
+                non_member_rows = mergeNullMaps(std::move(non_member_rows), null_map);
         }
         else
         {
@@ -796,7 +829,7 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
     return result;
 }
 
-ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) const
+ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative, bool compare_nulls) const
 {
     size_t num_key_columns = columns.size();
 
@@ -833,11 +866,13 @@ ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) co
     ColumnPtr non_member_rows;
     for (size_t i = 0; i < num_key_columns; ++i)
     {
-        materialized_columns.emplace_back(castToKeyType(columns.at(i), i, non_member_rows));
+        materialized_columns.emplace_back(castToKeyType(columns.at(i), i, non_member_rows, compare_nulls));
         key_columns.emplace_back(materialized_columns.back().get());
     }
 
-    const auto * null_map = non_member_rows ? &assert_cast<const ColumnUInt8 &>(*non_member_rows).getData() : nullptr;
+    std::optional<NullMapView> null_map;
+    if (non_member_rows)
+        null_map = assert_cast<const ColumnUInt8 &>(*non_member_rows).getData();
 
     /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
     replaceNegativeZeros(key_columns, materialized_columns);
@@ -919,7 +954,7 @@ void NO_INLINE Set::executeImpl(
     ColumnUInt8::Container & vec_res,
     bool negative,
     size_t rows,
-    ConstNullMapPtr null_map) const
+    std::optional<NullMapView> null_map) const
 {
     /// `execute` casts most keys with `castColumnAccurateOrNull`, so a probe without NULLs has an all-zero null map.
     if (null_map && !memoryIsZero(null_map->data(), 0, rows))
@@ -936,10 +971,11 @@ void NO_INLINE Set::executeImplCase(
     ColumnUInt8::Container & vec_res,
     bool negative,
     size_t rows,
-    ConstNullMapPtr null_map) const
+    std::optional<NullMapView> null_map) const
 {
     Arena pool;
-    typename Method::State state(key_columns, key_sizes, nullptr, {.skips_rows = has_null_map});
+    typename Method::State state(
+        key_columns, key_sizes, nullptr, {.skips_rows = has_null_map, .skipped_rows = has_null_map ? null_map->data() : nullptr});
 
     /// Clustered key columns (e.g. a primary key prefix) arrive in runs of equal consecutive
     /// rows. The consecutive-keys optimization in ColumnsHashing handles them inside `findKey`:

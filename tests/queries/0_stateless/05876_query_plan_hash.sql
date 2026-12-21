@@ -285,10 +285,10 @@ WHERE event_date >= yesterday() AND current_database = currentDatabase() AND typ
 GROUP BY group_name
 ORDER BY group_name;
 
--- `planToASCII` prints the hash above the plan.
+-- `planToString` prints the hash above the plan.
 SELECT
-    'plan_to_ascii',
-    splitByChar('\n', planToASCII(query_plan))[1] = concat('Shape hash: ', query_plan.ShapeHash::String)
+    'plan_to_string',
+    splitByChar('\n', planToString(query_plan))[1] = concat('Shape hash: ', query_plan.ShapeHash::String)
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
   AND log_comment = 'same_join_1';

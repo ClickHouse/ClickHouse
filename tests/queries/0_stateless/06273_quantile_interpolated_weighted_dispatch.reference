@@ -1,0 +1,5 @@
+20	UInt16
+-5	Int16
+[4,20]	Array(Int32)
+2.5	Float32
+2.5	Float64

@@ -22,7 +22,7 @@ class RecordingPrepare final : public IAggregateFunctionDataHelper<UInt64, Recor
 {
 public:
     RecordingPrepare()
-        : IAggregateFunctionDataHelper({std::make_shared<DataTypeUInt64>()}, {}, std::make_shared<DataTypeUInt64>())
+        : IAggregateFunctionDataHelper({DB::make_intrusive<DataTypeUInt64>()}, {}, DB::make_intrusive<DataTypeUInt64>())
     {
     }
 
@@ -51,7 +51,7 @@ public:
 TEST(AggregateFunctionForEachParallelMerge, PrepareOnlyTheDestinationElements)
 {
     auto nested = std::make_shared<RecordingPrepare>();
-    AggregateFunctionForEach for_each(nested, {std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>())}, {});
+    AggregateFunctionForEach for_each(nested, {DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeUInt64>())}, {});
     Arena arena;
 
     AlignedBuffer dst_buf(for_each.sizeOfData(), for_each.alignOfData());

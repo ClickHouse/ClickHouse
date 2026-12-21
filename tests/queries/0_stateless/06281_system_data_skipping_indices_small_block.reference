@@ -1,0 +1,4 @@
+t_dsi_1	idx_a	minmax	minmax	a	Explicit	3
+t_dsi_2	idx_s	set	set(100)	s	Explicit	2
+t_dsi_3	idx_b	bloom_filter	bloom_filter(0.01)	a * 2	Explicit	1
+3
