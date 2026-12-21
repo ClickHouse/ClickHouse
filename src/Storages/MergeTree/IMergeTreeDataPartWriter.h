@@ -28,7 +28,9 @@ using WrittenOffsetSubstreams = std::set<std::string>;
 
 Block getIndexBlockAndPermute(const Block & block, const Names & names, const IColumnPermutation * permutation, Block * permuted_columns_cache = nullptr);
 
-Block permuteBlockIfNeeded(const Block & block, const IColumnPermutation * permutation, Block * permuted_columns_cache = nullptr);
+/// Every row holds the default of its type, so any permutation of the rows gives the same column.
+/// For Nullable, the values under the NULLs must be defaults too.
+bool isColumnOfTypeDefaults(const IColumn & column);
 
 /// Writes data part to disk in different formats.
 /// Calculates and serializes primary and skip indices if needed.

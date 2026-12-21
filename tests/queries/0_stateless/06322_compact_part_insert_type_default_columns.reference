@@ -1,0 +1,47 @@
+t_compact_defaults_no_sparse	Compact	2
+t_compact_defaults_nullable_sparse	Compact	2
+t_compact_defaults_sparse	Compact	2
+t_compact_defaults_no_sparse	[]
+t_compact_defaults_nullable_sparse	['d_dec','d_f64','d_fs','d_s','d_u64','n','n_hidden','u_last']
+t_compact_defaults_sparse	['d_dec','d_f64','d_fs','d_s','d_u64','u_last']
+13000	0	10000	42	1	39000	54503500
+13000	0	10000	42	1	39000	54503500
+13000	0	10000	42	1	39000	0
+1	10000
+2	9999
+3	9998
+1	10000
+2	9999
+3	9998
+1	0
+2	0
+3	0
+23000	2999
+22999	2998
+t_compact_defaults_no_sparse	Compact	600	2
+t_compact_defaults_nullable_sparse	Compact	600	2
+t_compact_defaults_sparse	Compact	600	2
+30001	600	0
+30002	599	0
+30003	598	0
+30001	600	0
+30002	599	0
+30003	598	0
+30001	0	0
+30002	0	0
+30003	0	0
+600	0	42	1	1800	180300
+600	0	42	1	1800	0
+13600
+0
+	13600	1	30600	54683800
+	13600	1	30600	0
+13600	0	10000	42	2	40800	54683800
+k	Default
+k0	Sparse
+v	Default
+1	2999
+2	2998
+3	2997
+1500	3374250
+0	0

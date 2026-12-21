@@ -1,3 +1,4 @@
+#include <Columns/ColumnSparse.h>
 #include <Compression/CompressionFactory.h>
 #include <Storages/MergeTree/MergeTreeDataPartWriterCompact.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
@@ -251,7 +252,7 @@ ISerialization::SerializeBinaryBulkSettings MergeTreeDataPartWriterCompact::getS
 void MergeTreeDataPartWriterCompact::write(const Block & block, const IColumnPermutation * permutation, Block * /*permuted_columns_cache*/)
 {
     /// The permuted columns cache is intentionally ignored in the Compact writer:
-    /// `permuteBlockIfNeeded` below permutes the whole block once, and the subsequent
+    /// the whole block is permuted once below, and the subsequent
     /// `getIndexBlockAndPermute` calls in `writeDataBlockPrimaryIndexAndSkipIndices`
     /// pass `permutation = nullptr` (they only re-pick columns by name from the
     /// already-permuted block). So the cache would only ever be written to, never
@@ -277,14 +278,38 @@ void MergeTreeDataPartWriterCompact::write(const Block & block, const IColumnPer
         fillIndexGranularity(index_granularity_for_block, result_block.rows());
     }
 
-    result_block = permuteBlockIfNeeded(result_block, permutation, nullptr);
+    size_t current_mark_rows = index_granularity->getMarkRows(getCurrentMark());
+    const bool write_block_directly = columns_buffer.size() == 0 && result_block.rows() >= current_mark_rows;
+
+    if (permutation)
+    {
+        for (size_t i = 0; i < result_block.columns(); ++i)
+        {
+            auto & column = result_block.getByPosition(i);
+            if (!isColumnOfTypeDefaults(*column.column))
+            {
+                column.column = column.column->permute(*permutation, 0);
+                continue;
+            }
+
+            /// Sparse serialization writes no value for this column: do not search every granule for one.
+            /// Only for a block written directly: the buffer appends the next blocks to the columns it holds.
+            auto serialization = serializations.find(column.name);
+            if (write_block_directly && serialization != serializations.end()
+                && serialization->second->getKindStack().back() == ISerialization::Kind::SPARSE)
+            {
+                auto all_defaults = ColumnSparse::create(column.column->cloneEmpty());
+                all_defaults->insertManyDefaults(column.column->size());
+                column.column = std::move(all_defaults);
+            }
+        }
+    }
 
     if (header.empty())
         header = result_block.cloneEmpty();
 
-    size_t current_mark_rows = index_granularity->getMarkRows(getCurrentMark());
     Block flushed_block;
-    if (columns_buffer.size() == 0 && result_block.rows() >= current_mark_rows)
+    if (write_block_directly)
     {
         flushed_block = std::move(result_block);
     }
@@ -308,7 +333,7 @@ void MergeTreeDataPartWriterCompact::writeDataBlockPrimaryIndexAndSkipIndices(co
 {
     writeDataBlock(block, granules_to_write);
 
-    /// `block` here is already fully permuted by `permuteBlockIfNeeded` in `write`,
+    /// `block` here is already fully permuted in `write`,
     /// so we pass `permutation = nullptr` and no cache — only Wide writer benefits
     /// from the permuted columns cache (see comment in `MergeTreeDataPartWriterCompact::write`).
     if (settings.rewrite_primary_key)

@@ -1,8 +1,5 @@
 #include <algorithm>
-#include <Columns/ColumnLowCardinality.h>
-#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
-#include <Columns/ColumnString.h>
 #include <Compression/CompressedReadBufferFromFile.h>
 #include <Compression/CompressionFactory.h>
 #include <DataTypes/Serializations/ISerialization.h>
@@ -456,24 +453,6 @@ void MergeTreeDataPartWriterWide::shiftCurrentMark(const Granules & granules_wri
         setCurrentMark(getCurrentMark() + granules_written.size());
         rows_written_in_last_mark = 0;
     }
-}
-
-namespace
-{
-
-/// Every row holds the default of its type, so any permutation of the rows gives the same column.
-/// For Nullable, the values under the NULLs must be defaults too.
-bool isColumnOfTypeDefaults(const IColumn & column)
-{
-    if (column.isConst() || column.isSparse())
-        return false;
-    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
-        return nullable->hasOnlyTypeDefaults() && isColumnOfTypeDefaults(nullable->getNestedColumn());
-    if (typeid_cast<const ColumnLowCardinality *>(&column) || typeid_cast<const ColumnString *>(&column) || column.isFixedAndContiguous())
-        return column.hasOnlyTypeDefaults();
-    return false;
-}
-
 }
 
 void MergeTreeDataPartWriterWide::write(const Block & block, const IColumnPermutation * permutation, Block * permuted_columns_cache)
