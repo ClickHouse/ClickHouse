@@ -7,8 +7,7 @@
 //! report that something became runnable; who runs it, when, and on how many threads is the
 //! caller's decision, and the two queues can go to different thread pools. Without a notification
 //! callback the runtime only advances on the thread already inside a call, which is enough for
-//! opening a file and for writing one; a writer given a runtime with a callback compresses on the
-//! caller's threads as well.
+//! opening a file and for writing one.
 //!
 //! Anything that can fail takes a `char ** error`. On failure it points at a message the caller has
 //! to release with `vortex_ffi_free_string`.
@@ -25,8 +24,6 @@ pub mod expr;
 pub mod runtime;
 pub mod scan;
 pub mod writer;
-
-mod session;
 
 #[cfg(test)]
 mod tests;

@@ -722,7 +722,7 @@ UInt64 getDictionaryBlockBytes(const DictionarySparseIndex & sparse_index, size_
 /// Below this many dictionary tokens and dictionary bytes the scan is cheap whatever the readable rows are,
 /// so the cost check below does not bypass it. Both bounds are needed: with the `array` tokenizer a token is a whole
 /// value, so a few tokens may still take many bytes to read and match.
-constexpr size_t MIN_DICTIONARY_TOKENS_TO_SKIP_PATTERN_SCAN = 64 * 1024;
+constexpr size_t MIN_DICTIONARY_TOKENS_TO_SKIP_PATTERN_SCAN = 256;
 constexpr size_t MIN_DICTIONARY_BYTES_TO_SKIP_PATTERN_SCAN = 1024 * 1024;
 
 /// How many uncompressed bytes of the indexed columns take as long to read and filter as one dictionary token takes

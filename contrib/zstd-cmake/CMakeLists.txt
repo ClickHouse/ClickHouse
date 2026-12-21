@@ -146,10 +146,7 @@ ENDIF (ZSTD_LEGACY_SUPPORT)
 add_library(_zstd ${Sources} ${Headers})
 add_library(ch_contrib::zstd ALIAS _zstd)
 target_include_directories(_zstd BEFORE PUBLIC ${LIBRARY_DIR})
-# Fuzzers check zstd for undefined behavior as well, as a part of third-party code (see `contrib/CMakeLists.txt`).
-if (NOT ENABLE_FUZZING)
-    target_compile_options(_zstd PRIVATE -fno-sanitize=undefined)
-endif ()
+target_compile_options(_zstd PRIVATE -fno-sanitize=undefined)
 
 # Uninstrumented copy for utils/self-extracting-executable, which runs zstd over the whole binary at build time and at its first start.
 if (SANITIZE STREQUAL "thread")
