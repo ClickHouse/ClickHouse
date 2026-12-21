@@ -408,9 +408,9 @@ public:
         return promise.get_future();
     }
 
-    Result execute(Request) override
+    Result execute(Request request) override
     {
-        throw std::runtime_error("execute is not supported by the test reader");
+        return submit(request).get();
     }
 
     void wait() override {}
