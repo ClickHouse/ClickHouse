@@ -421,6 +421,13 @@ static bool areTypesIdentical(const IDataType & lhs, const IDataType & rhs)
     return lhs.getName() == rhs.getName();
 }
 
+/// Keys that a JOIN matches can still differ: floats in the sign of zero and in NaN payloads, `Dynamic` and `JSON`
+/// in representation. A predicate can tell them apart, so such a key does not stand in for the other one.
+static bool canSubstituteJoinKey(const IDataType & key_type)
+{
+    return !anyInTypeTree(key_type, [](const IDataType & type) { return isFloat(type) || isDynamic(type) || isObject(type); });
+}
+
 /// Invokes `callback(lhs, rhs)` per Equals / NullSafeEquals predicate, `lhs` normalised to the left side.
 template <typename Callback>
 static void forEachEquiJoinKey(const JoinOperator & join_operator, Callback && callback)
@@ -443,7 +450,7 @@ static VectorWithMemoryTracking<JoinActionRefPair> getJoiningKeysForJoinStep(con
     VectorWithMemoryTracking<JoinActionRefPair> joining_keys;
     forEachEquiJoinKey(join_operator, [&](const JoinActionRef & lhs, const JoinActionRef & rhs)
     {
-        if (!areTypesIdentical(*lhs.getColumn().type, *rhs.getColumn().type))
+        if (!areTypesIdentical(*lhs.getColumn().type, *rhs.getColumn().type) || !canSubstituteJoinKey(*lhs.getColumn().type))
             return;
         joining_keys.emplace_back(lhs, rhs);
     });
@@ -1094,11 +1101,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
                 && !areTypesIdentical(*target_type, *makeNullableOrLowCardinalityNullableSafe(supertype)))
                 return;
 
-            /// A float key can be join-equal while bit-different: `-0.0` and `+0.0` are equal to the comparison a merge-based
-            /// algorithm joins on, so a bit-sensitive predicate disagrees between the two sides. The supertype is what the JOIN
-            /// compares in, and a nested float is no different. A `Dynamic` or `JSON` supertype describes neither the runtime
-            /// contents nor the representation, and a predicate can read either, so both are declined outright.
-            if (anyInTypeTree(*supertype, [](const IDataType & type) { return isFloat(type) || isDynamic(type) || isObject(type); }))
+            if (!canSubstituteJoinKey(*supertype))
                 return;
 
             if (!canComputeJoinKeyTwice(source))
@@ -1874,6 +1877,10 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
         if (keys.empty())
             return 0;
 
+        /// A conjunct that stays above, like `blockSize() > 1`, would see only the groups that pass the pushed ones.
+        if (dependsOnItsBlock(filter->getExpression()))
+            return 0;
+
         if (auto updated_steps = tryAddNewFilterStep(parent_node, true, nodes, keys, index_hints))
             return updated_steps;
     }
@@ -1895,7 +1902,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
         /// `step_changes_the_number_of_rows = true`: LIMIT BY drops rows, so
         /// non-deterministic key predicates must NOT be pushed.
         const auto & keys = limit_by->getColumns();
-        if (keys.empty() || limit_by->getGroupOffset() != 0 || limit_by->getGroupLength() == 0)
+        if (keys.empty() || limit_by->getGroupOffset() != 0 || limit_by->getGroupLength() == 0 || dependsOnItsBlock(filter->getExpression()))
             return 0;
 
         if (auto updated_steps = tryAddNewFilterStep(parent_node, true, nodes, keys, ActionsDAG::PushDownIndexHints::Implied))
@@ -1944,7 +1951,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
         /// TODO:
         /// We can merge HAVING expression with current filter.
         /// Also, we can push down part of HAVING which depend only on aggregation keys.
-        if (totals_having->getActions())
+        if (totals_having->getActions() || dependsOnItsBlock(filter->getExpression()))
             return 0;
 
         /// A join runtime filter must not change the totals.
@@ -2002,6 +2009,9 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
             }
         }
     }
+
+    if (typeid_cast<DistinctStep *>(child.get()) && dependsOnItsBlock(filter->getExpression()))
+        return 0;
 
     if (auto updated_steps = simplePushDownOverStep<DistinctStep>(parent_node, true, nodes, child))
         return updated_steps;
