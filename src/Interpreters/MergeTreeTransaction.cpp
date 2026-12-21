@@ -323,6 +323,15 @@ void MergeTreeTransaction::removeOldPart(
             return;
         }
 
+        /// Already locked and registered by this transaction: a caller may register a part ahead of the commit that
+        /// removes it
+        if (part_to_remove->version->getRemovalTIDLockHash() == tid.getHash())
+        {
+            chassert(std::ranges::any_of(removing_parts, [&](const LockedPart & locked) { return locked.part == part_to_remove; }),
+                fmt::format("Part {} is locked for removal by {}, which has not registered it", part_to_remove->name, tid));
+            return;
+        }
+
         /// Plain removal (e.g. a part dropped within the transaction): acquire a fresh lock and stamp.
         /// Capture the acquire-time fingerprint: the commit Multi uses it to mark the lock committed and
         /// rollback to release it. It also lets `unlockRemovalTID` detect that a peer took the lock over
