@@ -3,6 +3,7 @@
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeyEncoding.h>
 #include <Storages/MergeTree/extractZooKeeperPathFromReplicatedTableDef.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMergeTree.h>
@@ -1049,6 +1050,12 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "UNIQUE KEY contains duplicate column `{}`",
                         uk_column);
+            }
+
+            if (is_fresh_definition)
+            {
+                for (const auto & uk_column : metadata.unique_key.column_names)
+                    UniqueKeyEncoding::checkTypeIsSupported(uk_column, metadata.columns.getPhysical(uk_column).type);
             }
         }
 
