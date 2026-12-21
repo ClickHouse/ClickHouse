@@ -189,7 +189,9 @@ inline ALWAYS_INLINE void writeSlice(const NumericValueSlice<T> & slice, Generic
 template <typename SourceA, typename SourceB, typename Sink>
 void NO_INLINE concat(SourceA && src_a, SourceB && src_b, Sink && sink)
 {
-    sink.reserve(src_a.getSizeForReserve() + src_b.getSizeForReserve());
+    size_t size_to_reserve = 0;
+    if (!common::addOverflow(src_a.getSizeForReserve(), src_b.getSizeForReserve(), size_to_reserve))
+        sink.reserve(size_to_reserve);
 
     while (!src_a.isEnd())
     {
@@ -218,17 +220,20 @@ void concat(const VectorWithMemoryTracking<std::unique_ptr<IArraySource>> & arra
     };
 
     size_t size_to_reserve = 0;
+    bool size_overflow = false;
     for (size_t i = 0; i < sources_num; ++i)
     {
         const auto & source = array_sources[i];
         is_const[i] = source->isConst();
-        if (is_const[i])
-            size_to_reserve += check_and_get_size_to_reserve(typeid_cast<ConstSource<Source> *>(source.get()), source.get());
-        else
-            size_to_reserve += check_and_get_size_to_reserve(typeid_cast<Source *>(source.get()), source.get());
+        const size_t source_size = is_const[i]
+            ? check_and_get_size_to_reserve(typeid_cast<ConstSource<Source> *>(source.get()), source.get())
+            : check_and_get_size_to_reserve(typeid_cast<Source *>(source.get()), source.get());
+        size_overflow |= common::addOverflow(size_to_reserve, source_size, size_to_reserve);
     }
 
-    sink.reserve(size_to_reserve);
+    /// Only elements that take no memory (`Tuple()`, `Nothing`) can overflow the sum, and their sink refuses such a result.
+    if (!size_overflow)
+        sink.reserve(size_to_reserve);
 
     auto write_next = [& sink] (auto source)
     {
@@ -331,7 +336,7 @@ void NO_INLINE sliceDynamicOffsetUnbounded(Source && src, Sink && sink, const IC
     const auto * nullable = typeid_cast<const ColumnNullable *>(&offset_column);
     std::optional<NullMapView> null_map;
     if (nullable)
-        null_map = nullable->getNullMapData();
+        null_map = nullable->tryGetNullMapData();
     const IColumn * nested_column = nullable ? &nullable->getNestedColumn() : &offset_column;
 
     while (!src.isEnd())
@@ -370,7 +375,7 @@ static void sliceDynamicOffsetBoundedImpl(Source && src, Sink && sink, const ICo
     {
         const auto * offset_nullable = typeid_cast<const ColumnNullable *>(offset_column);
         if (offset_nullable)
-            offset_null_map = offset_nullable->getNullMapData();
+            offset_null_map = offset_nullable->tryGetNullMapData();
         offset_nested_column = offset_nullable ? &offset_nullable->getNestedColumn() : offset_column;
     }
 
@@ -382,7 +387,7 @@ static void sliceDynamicOffsetBoundedImpl(Source && src, Sink && sink, const ICo
     {
         const auto * length_nullable = typeid_cast<const ColumnNullable *>(length_column);
         if (length_nullable)
-            length_null_map = length_nullable->getNullMapData();
+            length_null_map = length_nullable->tryGetNullMapData();
         length_nested_column = length_nullable ? &length_nullable->getNestedColumn() : length_column;
     }
 
@@ -705,15 +710,13 @@ NO_SANITIZE_UNSIGNED_OVERFLOW
 void NO_INLINE resizeDynamicSize(ArraySource && array_source, ValueSource && value_source, Sink && sink, const IColumn & size_column)
 {
     const auto * size_nullable = typeid_cast<const ColumnNullable *>(&size_column);
-    std::optional<NullMapView> size_null_map;
-    if (size_nullable)
-        size_null_map = size_nullable->getNullMapData();
+    const UInt8 * size_null_map = size_nullable ? size_nullable->getNullMapRawDataOrZeros() : nullptr;
     const IColumn * size_nested_column = size_nullable ? &size_nullable->getNestedColumn() : &size_column;
 
     while (!sink.isEnd())
     {
         size_t row_num = array_source.rowNum();
-        bool has_size = !size_null_map || (*size_null_map)[row_num];
+        bool has_size = !size_null_map || size_null_map[row_num];
 
         if (has_size)
         {

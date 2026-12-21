@@ -297,6 +297,32 @@ void insertStringsFromEither(
 
 }
 
+void ColumnString::insertRangesFrom(std::span<const SourceRange> ranges)
+{
+    size_t num_rows = 0;
+    for (const auto & range : ranges)
+        num_rows += range.length;
+    offsets.reserve(offsets.size() + num_rows);
+
+    for (const auto & range : ranges)
+    {
+        const ColumnString & src = assert_cast<const ColumnString &>(*range.column);
+        chassert(range.start + range.length <= src.offsets.size());
+
+        const size_t src_begin = src.offsetAt(range.start);
+        const size_t num_bytes = src.offsetAt(range.start + range.length) - src_begin;
+        const size_t old_chars_size = chars.size();
+        chars.resize(old_chars_size + num_bytes);
+        if (range.length == 1)
+            memcpySmallAllowReadWriteOverflow15(chars.data() + old_chars_size, src.chars.data() + src_begin, num_bytes);
+        else
+            memcpy(chars.data() + old_chars_size, src.chars.data() + src_begin, num_bytes);
+
+        for (size_t row = range.start; row < range.start + range.length; ++row)
+            offsets.push_back(old_chars_size + (src.offsets[row] - src_begin));
+    }
+}
+
 void ColumnString::insertFromEither(
     const IColumn & src_true_, bool src_true_is_const, const IColumn & src_false_, bool src_false_is_const, IColumn::FilterView condition)
 {
@@ -802,6 +828,11 @@ ColumnPtr ColumnString::replicate(OffsetsView replicate_offsets) const
     }
     res_chars.resize_exact(res_chars_size);
 
+    /// Many copies of one string are written by copying the written part with `memcpy`, in blocks that fit in L1 cache.
+    static constexpr size_t min_copies_to_replicate_by_blocks = 16;
+    static constexpr size_t min_bytes_to_replicate_by_blocks = 1024;
+    static constexpr size_t max_bytes_to_copy_at_once = 16384;
+
     size_t curr_row = 0;
     size_t curr_offset = 0;
     for (size_t i = 0; i < col_size; ++i)
@@ -809,6 +840,36 @@ ColumnPtr ColumnString::replicate(OffsetsView replicate_offsets) const
         const size_t size_to_replicate = replicate_offsets[i] - replicate_offsets[static_cast<ssize_t>(i) - 1];
         const size_t string_size = offsets[i] - offsets[static_cast<ssize_t>(i) - 1];
         const UInt8 * src = &chars[offsets[static_cast<ssize_t>(i) - 1]];
+
+        if (size_to_replicate >= min_copies_to_replicate_by_blocks
+            && size_to_replicate * string_size >= min_bytes_to_replicate_by_blocks)
+        {
+            /// Cannot overflow: the sizes were checked above.
+            const size_t replicated_size = size_to_replicate * string_size;
+            UInt8 * dst = &res_chars[curr_offset];
+            memcpySmallAllowReadWriteOverflow15(dst, src, string_size);
+
+            /// `dst` begins with `copied` bytes of whole copies, the first `source_size` of which are copied next.
+            size_t copied = string_size;
+            size_t source_size = string_size;
+            while (copied < replicated_size)
+            {
+                const size_t size_to_copy = std::min(source_size, replicated_size - copied);
+                memcpy(dst + copied, dst, size_to_copy);
+                copied += size_to_copy;
+                if (copied <= max_bytes_to_copy_at_once)
+                    source_size = copied;
+            }
+
+            for (size_t j = 0; j < size_to_replicate; ++j)
+            {
+                curr_offset += string_size;
+                res_offsets[curr_row] = curr_offset;
+                ++curr_row;
+            }
+            continue;
+        }
+
         for (size_t j = 0; j < size_to_replicate; ++j)
         {
             memcpySmallAllowReadWriteOverflow15(
@@ -1037,8 +1098,7 @@ size_t ColumnString::getEqualRangeEndAssumeSorted(size_t begin, size_t end, int 
     /// Compare length first then bytes if needed.
     const size_t ref_size = sizeAt(begin);
     const UInt8 * ref_data = chars.data() + offsetAt(begin);
-    auto equals = [&](size_t i)
-    { return sizeAt(i) == ref_size && 0 == memcmpSmallAllowOverflow15(chars.data() + offsetAt(i), ref_data, ref_size); };
+    auto equals = [&](size_t i) { return memequalSmallAllowOverflow15(chars.data() + offsetAt(i), sizeAt(i), ref_data, ref_size); };
 
     /// A string comparison reads offsets and bytes, which is relatively expensive, so keep the linear probe short.
     static constexpr size_t linear_probe = 8;
