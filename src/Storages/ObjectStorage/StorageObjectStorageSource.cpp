@@ -2958,6 +2958,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             if (auto input_format_from_caches = ParquetFullyCachedInputFormat::tryCreate(
                     std::make_shared<const Block>(initial_header),
                     object_format_settings ? *object_format_settings : getFormatSettings(context_),
+                    parser_shared_resources,
                     filter_info,
                     make_object_with_metadata(),
                     object_info->file_bucket_info,

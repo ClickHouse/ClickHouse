@@ -1,4 +1,6 @@
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentThread.h>
 #include <optional>
@@ -11,6 +13,7 @@
 #include <Common/logger_useful.h>
 #include <Common/SipHash.h>
 #include <Common/ThreadPool.h>
+#include <Common/UniqueLock.h>
 #include <Core/Settings.h>
 #include <Common/setThreadName.h>
 #include <Common/iota.h>
@@ -29,6 +32,8 @@
 
 namespace ProfileEvents
 {
+    extern const Event ParquetDecodingTasks;
+    extern const Event ParquetDecodingTaskBatches;
     extern const Event ParquetReadMinMaxFromStatistics;
     extern const Event ParquetFilesSkippedByCachedStatistics;
     extern const Event ParquetMetadataCacheHits;
@@ -194,30 +199,35 @@ void ParquetV3BlockInputFormat::prefetch()
     readFileFooterIfNeeded();
 }
 
+static void initParquetRunners(FormatParserSharedResources & parser_shared_resources, const FormatSettings & format_settings)
+{
+    parser_shared_resources.initOnce([&]
+        {
+            if (format_settings.parquet.enable_row_group_prefetch && parser_shared_resources.max_io_threads > 0)
+                parser_shared_resources.io_runner.initThreadPool(
+                    getFormatParsingThreadPool().get(), parser_shared_resources.max_io_threads, ThreadName::PARQUET_PREFETCH, CurrentThread::getGroup());
+
+            /// Unfortunately max_parsing_threads setting doesn't have a value for
+            /// "do parsing in the same thread as the rest of query processing
+            /// (inside IInputFormat::read()), with no thread pool". But such mode seems
+            /// useful, at least for testing performance. So we use max_parsing_threads = 1
+            /// as a signal to disable thread pool altogether, sacrificing the ability to
+            /// use thread pool with 1 thread. We could subtract 1 instead, but then
+            /// by default the thread pool would use `num_cores - 1` threads, also bad.
+            if (parser_shared_resources.max_parsing_threads <= 1)
+                parser_shared_resources.parsing_runner.initManual();
+            else
+                parser_shared_resources.parsing_runner.initThreadPool(
+                    getFormatParsingThreadPool().get(), parser_shared_resources.max_parsing_threads, ThreadName::PARQUET_DECODER, CurrentThread::getGroup());
+        });
+}
+
 void ParquetV3BlockInputFormat::readFileFooterIfNeeded()
 {
     if (!reader && !reader_with_footer)
     {
         format_filter_info->initKeyConditionOnce(getPort().getHeader());
-        parser_shared_resources->initOnce([&]
-            {
-                if (format_settings.parquet.enable_row_group_prefetch && parser_shared_resources->max_io_threads > 0)
-                    parser_shared_resources->io_runner.initThreadPool(
-                        getFormatParsingThreadPool().get(), parser_shared_resources->max_io_threads, ThreadName::PARQUET_PREFETCH, CurrentThread::getGroup());
-
-                /// Unfortunately max_parsing_threads setting doesn't have a value for
-                /// "do parsing in the same thread as the rest of query processing
-                /// (inside IInputFormat::read()), with no thread pool". But such mode seems
-                /// useful, at least for testing performance. So we use max_parsing_threads = 1
-                /// as a signal to disable thread pool altogether, sacrificing the ability to
-                /// use thread pool with 1 thread. We could subtract 1 instead, but then
-                /// by default the thread pool would use `num_cores - 1` threads, also bad.
-                if (parser_shared_resources->max_parsing_threads <= 1)
-                    parser_shared_resources->parsing_runner.initManual();
-                else
-                    parser_shared_resources->parsing_runner.initThreadPool(
-                        getFormatParsingThreadPool().get(), parser_shared_resources->max_parsing_threads, ThreadName::PARQUET_DECODER, CurrentThread::getGroup());
-            });
+        initParquetRunners(*parser_shared_resources, format_settings);
         parser_shared_resources->initOpaqueOnce([&]
             {
                 auto ext = std::make_shared<Parquet::SharedResourcesExt>();
@@ -656,14 +666,16 @@ void ParquetV3BlockInputFormat::resetParser()
     IInputFormat::resetParser();
 }
 
-ParquetFullyCachedInputFormat::ParquetFullyCachedInputFormat(SharedHeader header_)
+ParquetFullyCachedInputFormat::ParquetFullyCachedInputFormat(SharedHeader header_, FormatParserSharedResourcesPtr parser_shared_resources_)
     : IInputFormat(std::move(header_), nullptr)
+    , parser_shared_resources(std::move(parser_shared_resources_))
 {
 }
 
 std::shared_ptr<ParquetFullyCachedInputFormat> ParquetFullyCachedInputFormat::tryCreate(
     SharedHeader header,
     const FormatSettings & format_settings,
+    FormatParserSharedResourcesPtr parser_shared_resources,
     FormatFilterInfoPtr format_filter_info,
     const std::optional<RelativePathWithMetadata> & object_with_metadata,
     const FileBucketInfoPtr & buckets_to_read,
@@ -703,7 +715,7 @@ std::shared_ptr<ParquetFullyCachedInputFormat> ParquetFullyCachedInputFormat::tr
     reads_only->enable_writes = false;
     read_options.columns_cache = std::move(reads_only);
 
-    auto format = std::make_shared<ParquetFullyCachedInputFormat>(std::move(header));
+    auto format = std::make_shared<ParquetFullyCachedInputFormat>(std::move(header), std::move(parser_shared_resources));
     const Block & sample = format->getPort().getHeader();
     Parquet::Reader & reader = format->reader;
     try
@@ -751,6 +763,7 @@ Chunk ParquetFullyCachedInputFormat::read()
                 continue;
             }
             approx_bytes_read_for_chunk = reader.approxBytesRead(row_group, row_subgroup.filter.rows_total);
+            copyColumnsFromCacheInParallel(row_group, row_subgroup);
             Chunk chunk = reader.formChunk(row_group, row_subgroup);
             row_subgroup.freeStorage();
             return chunk;
@@ -759,6 +772,115 @@ Chunk ParquetFullyCachedInputFormat::read()
         row_group.cached_columns.clear();
     }
     return {};
+}
+
+namespace
+{
+
+/// Shared with the tasks: one that starts after the last column is taken touches only this object, not the block.
+struct ColumnCopiesFromCache
+{
+    ColumnCopiesFromCache(
+        Parquet::Reader & reader_,
+        const Parquet::Reader::RowGroup & row_group_,
+        Parquet::Reader::RowSubgroup & row_subgroup_,
+        VectorWithMemoryTracking<size_t> columns_)
+        : reader(reader_), row_group(row_group_), row_subgroup(row_subgroup_), columns(std::move(columns_))
+    {
+    }
+
+    Parquet::Reader & reader;
+    const Parquet::Reader::RowGroup & row_group;
+    Parquet::Reader::RowSubgroup & row_subgroup;
+    const VectorWithMemoryTracking<size_t> columns;
+
+    std::atomic<size_t> next_column {0};
+    std::atomic<bool> failed {false};
+
+    std::mutex mutex;
+    std::condition_variable all_copied_cv;
+    size_t columns_copied TSA_GUARDED_BY(mutex) = 0;
+    std::exception_ptr exception TSA_GUARDED_BY(mutex);
+
+    void run()
+    {
+        for (size_t i = next_column.fetch_add(1); i < columns.size(); i = next_column.fetch_add(1))
+        {
+            std::exception_ptr column_exception;
+            /// After an error the remaining columns are only counted, the block is not returned.
+            if (!failed.load(std::memory_order_relaxed))
+            {
+                try
+                {
+                    reader.getOrFormOutputColumn(row_group, row_subgroup, columns[i]);
+                }
+                catch (...)
+                {
+                    column_exception = std::current_exception();
+                    failed.store(true, std::memory_order_relaxed);
+                }
+            }
+            std::lock_guard lock(mutex);
+            if (column_exception && !exception)
+                exception = column_exception;
+            if (++columns_copied == columns.size())
+                all_copied_cv.notify_all();
+        }
+    }
+
+    std::exception_ptr wait()
+    {
+        UniqueLock lock(mutex);
+        while (columns_copied != columns.size())
+            all_copied_cv.wait(lock.getUnderlyingLock());
+        return exception;
+    }
+};
+
+constexpr double min_bytes_to_copy_from_cache_per_thread = 1 << 20;
+
+}
+
+void ParquetFullyCachedInputFormat::copyColumnsFromCacheInParallel(
+    const Parquet::Reader::RowGroup & row_group, Parquet::Reader::RowSubgroup & row_subgroup)
+{
+    if (!parser_shared_resources)
+        return;
+    const size_t threads_per_reader = parser_shared_resources->getParsingThreadsPerReader();
+    if (threads_per_reader <= 1)
+        return;
+
+    VectorWithMemoryTracking<size_t> columns;
+    double bytes_to_copy = 0;
+    for (size_t idx = 0; idx < reader.sample_block->columns(); ++idx)
+    {
+        if (!reader.copiesOutputColumnFromColumnsCache(row_group, row_subgroup, idx))
+            continue;
+        columns.push_back(idx);
+        bytes_to_copy += reader.estimateCachedColumnMemoryBytes(row_group, row_subgroup, idx);
+    }
+    const size_t num_threads = std::min({threads_per_reader, columns.size(), static_cast<size_t>(bytes_to_copy / min_bytes_to_copy_from_cache_per_thread)});
+    if (num_threads <= 1)
+        return;
+
+    initParquetRunners(*parser_shared_resources, reader.options.format);
+    ThreadPoolCallbackRunnerFast & runner = parser_shared_resources->parsing_runner;
+    if (runner.getMode() != ThreadPoolCallbackRunnerFast::Mode::ThreadPool)
+        return;
+
+    auto copies = std::make_shared<ColumnCopiesFromCache>(reader, row_group, row_subgroup, std::move(columns));
+    VectorWithMemoryTracking<std::function<void()>> tasks;
+    tasks.reserve(num_threads - 1);
+    for (size_t i = 1; i < num_threads; ++i)
+        tasks.emplace_back([copies] { copies->run(); });
+    ProfileEvents::increment(ProfileEvents::ParquetDecodingTasks, copies->columns.size());
+    ProfileEvents::increment(ProfileEvents::ParquetDecodingTaskBatches, tasks.size());
+
+    /// If this throws, no task has run: `bulkSchedule` removes them all from the queue.
+    runner.bulkSchedule(std::move(tasks));
+    copies->run();
+    if (auto exception = copies->wait())
+        std::rethrow_exception(exception);
 }
 
 std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> ParquetFullyCachedInputFormat::getMatchedBuckets() const
