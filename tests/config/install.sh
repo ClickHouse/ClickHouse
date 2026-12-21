@@ -394,6 +394,7 @@ ln -sf $SRC_PATH/config.d/cache_policy.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/process_query_plan_packet.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/storage_conf_03008.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/storage_conf_05212.xml $DEST_SERVER_PATH/config.d/
+ln -sf $SRC_PATH/config.d/storage_conf_move_factor_1.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/storage_conf_05104.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/memory_access.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/jemalloc_enable_global_profiler.yaml $DEST_SERVER_PATH/config.d/
@@ -450,6 +451,10 @@ ln -sf $SRC_PATH/users.d/replicated_ddl_entry.xml $DEST_SERVER_PATH/users.d/
 # A marker setting for merges and mutations, which take their settings from the background profile.
 ln -sf $SRC_PATH/users.d/background_profile.xml $DEST_SERVER_PATH/users.d/
 ln -sf $SRC_PATH/users.d/limits.yaml $DEST_SERVER_PATH/users.d/
+# The setting appeared in 26.11, and the previous-release server of the upgrade check must stay bootable.
+if check_clickhouse_version 26.11; then
+    ln -sf $SRC_PATH/users.d/automatic_parallel_replicas_ignore_thresholds.xml $DEST_SERVER_PATH/users.d/
+fi
 # The `url_prefix` handler option is introduced by this feature and is not present in any
 # released version before 26.8, so gate on 26.8 (the first version that can contain it) to
 # keep the previous-release server of the upgrade check bootable.
@@ -495,6 +500,10 @@ fi
 # when nobody is going to read from the other side of socket (due to "Fetching of part was cancelled"),
 # but socket is owned by HTTPSessionPool, so it's not closed.
 ln -sf $SRC_PATH/users.d/timeouts.xml $DEST_SERVER_PATH/users.d/
+# The setting appeared in 26.12, and the previous-release server of the upgrade check must stay bootable.
+if check_clickhouse_version 26.12; then
+    ln -sf $SRC_PATH/users.d/distributed_plan_worker_query_lease.xml $DEST_SERVER_PATH/users.d/
+fi
 
 ln -sf $SRC_PATH/ints_dictionary.xml $DEST_SERVER_PATH/
 ln -sf $SRC_PATH/strings_dictionary.xml $DEST_SERVER_PATH/
@@ -682,8 +691,18 @@ if [[ "$USE_PARALLEL_REPLICAS" == "1" ]]; then
     ln -sf $SRC_PATH/config.d/enable_parallel_replicas.xml $DEST_SERVER_PATH/config.d/
 fi
 
+# `users.d` is kept between installations into the same directory, so remove the profile of the other implementation:
+# loaded after this one in filename order, it would override `parallel_replicas_plan_based`.
 if [[ "$USE_PARALLEL_REPLICAS_PLAN_BASED" == "1" ]]; then
+    rm -f $DEST_SERVER_PATH/users.d/parallel_replicas_query_based.xml
     ln -sf $SRC_PATH/users.d/enable_parallel_replicas_plan_based.xml $DEST_SERVER_PATH/users.d/
+elif [[ "$USE_PARALLEL_REPLICAS" == "1" ]]; then
+    # The query-based parallel replicas job covers query-based parallel replicas and applies its blacklist, also when
+    # plan-based parallel replicas is the default. The automatic parallel replicas job runs with the default one.
+    rm -f $DEST_SERVER_PATH/users.d/enable_parallel_replicas_plan_based.xml
+    ln -sf $SRC_PATH/users.d/parallel_replicas_query_based.xml $DEST_SERVER_PATH/users.d/
+else
+    rm -f $DEST_SERVER_PATH/users.d/parallel_replicas_query_based.xml
 fi
 
 # The `parallel_replicas` cluster this profile points at is defined in config.d/clusters.xml,
@@ -751,6 +770,8 @@ if [[ "$BUGFIX_VALIDATE_CHECK" -eq 1 || "$PREVIOUS_RELEASE_CONFIG" -eq 1 ]]; the
 
     remove_keeper_config "nuraft_use_bg_thread_for_snapshot_io" "[[:digit:]]\+"
     remove_keeper_config "log_readahead_commit_window_bytes" "[[:digit:]]\+"
+    remove_keeper_config "changelog_prefill_next_file" "[01]"
+    remove_keeper_config "write_log_entry_version" "[[:digit:]]\+"
 fi
 
 if [[ $REMOTE_DATABASE_DISK -eq 1 ]]; then

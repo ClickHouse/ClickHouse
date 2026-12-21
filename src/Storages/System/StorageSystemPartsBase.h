@@ -114,7 +114,7 @@ public:
         size_t max_block_size,
         size_t num_streams) override;
 
-    static VirtualColumnsDescription createVirtuals();
+    static VirtualColumnsDescription createVirtuals(bool with_state_column);
 
     bool isSystemStorage() const override { return true; }
 
@@ -133,7 +133,10 @@ protected:
     };
     using StorageProcessingStatePtr = std::unique_ptr<StorageProcessingState>;
 
-    StorageSystemPartsBase(const StorageID & table_id_, ColumnsDescription && columns);
+    /// `with_state_column` advertises the `_state` virtual. A table whose `processPart` or `processStorage` does not
+    /// fill that column must not offer it: the column would stay empty while the others gain a row per
+    /// part, and `Chunk` rejects the result as having an inconsistent number of rows.
+    StorageSystemPartsBase(const StorageID & table_id_, ColumnsDescription && columns, bool with_state_column = true);
 
     virtual std::unique_ptr<StoragesInfoStreamBase> getStoragesInfoStream(std::optional<ActionsDAG> filter_by_database, std::optional<ActionsDAG> filter_by_other_columns, ContextPtr context)
     {

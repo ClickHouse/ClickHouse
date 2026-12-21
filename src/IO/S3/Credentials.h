@@ -3,6 +3,7 @@
 #include "config.h"
 #include <base/types.h>
 #include <IO/S3/getAvailabilityZone.h>
+#include <optional>
 
 #if USE_AWS_S3
 
@@ -137,6 +138,22 @@ private:
     LoggerPtr logger;
     Silk::FiberMutex get_aws_credentials_mutex;
 };
+
+struct ResolvedWebIdentitySettings
+{
+    /// `AWS_ROLE_ARN`
+    Aws::String role_arn;
+    /// `AWS_WEB_IDENTITY_TOKEN_FILE`
+    Aws::String token_file;
+    /// `AWS_ROLE_SESSION_NAME`
+    Aws::String session_name;
+    /// `AWS_DEFAULT_REGION`
+    Aws::String tmp_region;
+};
+
+/// Web identity of the server, from the environment. A value that is not there comes from the AWS profile.
+/// A `role_arn_` that is not empty replaces `AWS_ROLE_ARN`.
+ResolvedWebIdentitySettings resolveWebIdentitySettingsFromEnvironmentAndProfile(std::string_view role_arn_);
 
 class AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider : public Aws::Auth::AWSCredentialsProvider
 {
@@ -277,6 +294,10 @@ struct CredentialsConfiguration
     /// rather than aborting startup); never for user-issued queries, which must still be rejected.
     bool anonymous_fallback_for_server_credentials = false;
 
+    /// Web identity of the server is `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`.
+    /// All other credential sources are ignored. Overrides `forbid_implicit_credentials`.
+    bool use_server_web_identity = false;
+
     /// The region of the S3 client: its `region` setting, or the region from its endpoint. Only `ClientFactory::create`
     /// sets it. If neither `AWS_DEFAULT_REGION` nor the AWS profile sets a region, the web identity credentials
     /// provider calls STS in this region instead of `us-east-1`.
@@ -311,14 +332,23 @@ private:
     std::shared_ptr<Aws::Auth::AWSCredentialsProvider> cached_provider;
 };
 
+/// STS `AssumeRole` or `AssumeRoleWithWebIdentity`.
 class AssumeRoleRequest : public Aws::AmazonSerializableWebServiceRequest
 {
 public:
-    AssumeRoleRequest(Aws::String role_arn_, Aws::String role_session_name_, Aws::String external_id_, Aws::String policy_);
+    AssumeRoleRequest(
+        Aws::String role_arn_,
+        Aws::String role_session_name_,
+        Aws::String external_id_,
+        Aws::String policy_,
+        std::optional<Aws::String> web_identity_token_);
 
     Aws::Http::HeaderValueCollection GetHeaders() const override;
 
-    const char * GetServiceRequestName() const override { return "AssumeRole"; }
+    const char * GetServiceRequestName() const override { return usesWebIdentity() ? "AssumeRoleWithWebIdentity" : "AssumeRole"; }
+
+    /// The token authenticates the request, so the request is sent unsigned.
+    bool usesWebIdentity() const { return web_identity_token.has_value(); }
 
     /// The parameters go into a form-encoded POST body, as the AWS SDK does. A session policy is too long for a URL.
     Aws::String SerializePayload() const override;
@@ -328,13 +358,16 @@ private:
     Aws::String role_session_name;
     Aws::String external_id;
     Aws::String policy;
+    std::optional<Aws::String> web_identity_token;
 };
 
 class AssumeRoleResult
 {
 public:
-    /// NOLINTNEXTLINE
-    AssumeRoleResult(Aws::AmazonWebServiceResult<Aws::Utils::Xml::XmlDocument> result);
+    AssumeRoleResult() = default;
+
+    /// `result_node_name` is the request name plus `Result`.
+    AssumeRoleResult(Aws::AmazonWebServiceResult<Aws::Utils::Xml::XmlDocument> result, const std::string & result_node_name);
 
     [[nodiscard]] const Aws::String & getAccessKeyID() const { return access_key_id; }
 
