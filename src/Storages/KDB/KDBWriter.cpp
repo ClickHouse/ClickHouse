@@ -865,10 +865,15 @@ void TableWriter::refreshLocation()
 
 SymbolsFileWriter & TableWriter::getSymbolsFileWriter(const String & path, bool shared)
 {
-    auto & writer = symbols_files[path];
-    if (!writer)
-        writer = std::make_unique<SymbolsFileWriter>(path, shared);
-    return *writer;
+    auto it = symbols_files.find(path);
+    if (it == symbols_files.end())
+    {
+        /// The writer is made first. Making it can fail: it allocates memory, and the query has a limit of it.
+        /// An entry without a writer must not stay in the map: what undoes the changes of these files looks at every entry.
+        auto writer = std::make_unique<SymbolsFileWriter>(path, shared);
+        it = symbols_files.emplace(path, std::move(writer)).first;
+    }
+    return *it->second;
 }
 
 void TableWriter::undoChangesOfSymbolsFiles()
