@@ -1032,16 +1032,10 @@ void TransactionManager::removeEndedTransactionsJobs()
         /// parts are stamped and a late invalidation cannot turn it into rolled back.
         auto is_ready = [&](const EndedTransaction & ended)
         { return ended.csn == Tx::RolledBackCSN || (oldest_log_csn != Tx::UnknownCSN && ended.csn < oldest_log_csn); };
-        for (auto it = ended_transactions.begin(); it != ended_transactions.end();)
-        {
-            if (is_ready(*it))
-            {
-                ready.push_back(std::move(*it));
-                it = ended_transactions.erase(it);
-            }
-            else
-                ++it;
-        }
+        auto first_ready = std::stable_partition(ended_transactions.begin(), ended_transactions.end(),
+            [&](const EndedTransaction & ended) { return !is_ready(ended); });
+        ready.assign(std::make_move_iterator(first_ready), std::make_move_iterator(ended_transactions.end()));
+        ended_transactions.erase(first_ready, ended_transactions.end());
     }
     if (ready.empty())
         return;
