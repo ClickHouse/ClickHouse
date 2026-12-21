@@ -67,7 +67,7 @@ static inline UInt128 ALWAYS_INLINE hash128( /// NOLINT
   * has to hash the key by definition, and `HashMethodString`/`HashMethodPackedString` still profit
   * because building their key holder is free.
   *
-  * `has_cheap_key_calculation` - read by the JOIN probe loop, via `join_prefetch_supported` in
+  * `has_cheap_key_calculation` - read by `LimitByGroupFilter`, and by the JOIN probe loop via `join_prefetch_supported` in
   * HashJoin/HashJoinTable.h (the `KeyGetterForType` aliases in HashJoin/KeyGetter.h resolve to these
   * same hash methods). It is the stricter "the whole key calculation, hashing included, is cheap",
   * and is left as it was: the JOIN probe loop has its own cost balance, which this file's
@@ -691,7 +691,7 @@ struct HashMethodFixedString : public columns_hashing_impl::HashMethodBase<
     static constexpr bool has_pre_computed_hashes = false;
 
     size_t n;
-    const ColumnFixedString::Chars * chars;
+    const UInt8 * chars;
 
     HashMethodFixedString(const ColumnRawPtrs & key_columns, const Sizes & /*key_sizes*/, const HashMethodContextPtr &, RowRange /*rows*/ = {}) : Base(key_columns[0])
     {
@@ -706,14 +706,14 @@ struct HashMethodFixedString : public columns_hashing_impl::HashMethodBase<
         }
         const ColumnFixedString & column_string = assert_cast<const ColumnFixedString &>(*column);
         n = column_string.getN();
-        chars = &column_string.getChars();
+        chars = column_string.getChars().data();
     }
 
     /// Returns the row's bytes in the padded source column, without persisting the key. The view remains
     /// valid for this block and permits reads up to 15 bytes past its end.
     [[nodiscard]] std::string_view getKeyBytes(size_t row) const
     {
-        return {reinterpret_cast<const char *>(&(*chars)[row * n]), n};
+        return {reinterpret_cast<const char *>(&chars[row * n]), n};
     }
 
     auto getKeyHolder(size_t row, [[maybe_unused]] Arena & pool) const
@@ -756,17 +756,20 @@ template <
     bool use_cache = true,
     bool need_offset = false,
     /// Built over a sub-range of the block (see `SubRangeState`), so it packs only the rows of the range.
-    bool for_sub_range = false>
+    bool for_sub_range = false,
+    /// Packs the keys of the block one cache-sized chunk at a time (see `ChunkedState`).
+    bool in_chunks = (sizeof(Key) > 16)>
 struct HashMethodKeysFixed
     : private columns_hashing_impl::BaseStateKeysFixed<Key, has_nullable_keys_>
-    , public columns_hashing_impl::HashMethodBase<HashMethodKeysFixed<Value, Key, Mapped, has_nullable_keys_, has_low_cardinality_, use_cache, need_offset, for_sub_range>, Value, Mapped, use_cache, need_offset>
+    , public columns_hashing_impl::HashMethodBase<HashMethodKeysFixed<Value, Key, Mapped, has_nullable_keys_, has_low_cardinality_, use_cache, need_offset, for_sub_range, in_chunks>, Value, Mapped, use_cache, need_offset>
 {
-    using Self = HashMethodKeysFixed<Value, Key, Mapped, has_nullable_keys_, has_low_cardinality_, use_cache, need_offset, for_sub_range>;
+    using Self = HashMethodKeysFixed<Value, Key, Mapped, has_nullable_keys_, has_low_cardinality_, use_cache, need_offset, for_sub_range, in_chunks>;
     using BaseHashed = columns_hashing_impl::HashMethodBase<Self, Value, Mapped, use_cache, need_offset>;
     using Base = columns_hashing_impl::BaseStateKeysFixed<Key, has_nullable_keys_>;
 
     static constexpr bool has_nullable_keys = has_nullable_keys_;
     static constexpr bool has_low_cardinality = has_low_cardinality_;
+    static constexpr bool packs_in_chunks = in_chunks && !has_low_cardinality && !for_sub_range;
 
     static constexpr bool has_cheap_key_calculation = true;
     /// `packFixed` copies a few fixed-width fields into the key; no allocation.
@@ -785,40 +788,49 @@ struct HashMethodKeysFixed
 
     PaddedPODArray<Key> prepared_keys;
 
+    /// The data of the key columns for `packFixed`: of the dictionaries for `LowCardinality` keys, of the nested columns for `Nullable` ones.
+    FixedColumnsData<sizeof(Key)> fixed_columns_data{};
+
     /// Set when this state covers only a sub-range of the block. `prepared_keys` then holds that
     /// sub-range, starting at `prepared_keys_begin`, or is empty; a row it does not hold is packed on
     /// its own.
     bool covers_sub_range = false;
+    /// Set when `prepared_keys` is packed longest first (`usePreparedKeys`); a row it does not hold is then packed so too.
+    bool packs_longest_first = false;
     size_t prepared_keys_begin = 0;
+
+    /// The rows [0, rows_end) are packed into `prepared_keys` one chunk at a time, when a row past the chunk is asked for.
+    struct Chunks
+    {
+        size_t rows_end = 0;
+        size_t chunk_rows = 0;
+        size_t next_chunk_rows = 0;
+        Key unprepared_key{};
+    };
+    struct NoChunks {};
+    [[no_unique_address]] std::conditional_t<packs_in_chunks, Chunks, NoChunks> chunks;
 
     static bool usePreparedKeys(const Sizes & key_sizes)
     {
         if (has_low_cardinality || has_nullable_keys || sizeof(Key) > 16)
             return false;
 
-        for (auto size : key_sizes)
-            if (size != 1 && size != 2 && size != 4 && size != 8 && size != 16)
-                return false;
-
-        return true;
+        return !hasOtherKeyWidth(key_sizes);
     }
 
-    /// Nullable keys are batch-packed in clause order, the layout of the per-row nullable `packFixed`, so
-    /// `packedKeysOrder` stays empty for them.
+    /// Batch-packs in clause order (matching `packFixed`, so `packedKeysOrder` stays empty) for nullable keys,
+    /// chunked keys wider than 16 bytes, and keys with a column width outside {1, 2, 4, 8, 16}.
     static bool useOrderedPreparedKeys(const Sizes & key_sizes)
     {
-        if constexpr (!has_nullable_keys || has_low_cardinality)
+        if constexpr (has_low_cardinality)
             return false;
         else
         {
-            size_t packed_size = std::tuple_size_v<KeysNullMap<Key>>;
+            size_t packed_size = has_nullable_keys ? std::tuple_size_v<KeysNullMap<Key>> : 0;
             for (auto size : key_sizes)
-            {
-                if (size != 1 && size != 2 && size != 4 && size != 8 && size != 16)
-                    return false;
                 packed_size += size;
-            }
-            return packed_size <= sizeof(Key);
+            return (has_nullable_keys || (packs_in_chunks && sizeof(Key) > 16) || hasOtherKeyWidth(key_sizes))
+                && packed_size <= sizeof(Key);
         }
     }
 
@@ -830,8 +842,9 @@ struct HashMethodKeysFixed
             return 0;
 
         using Array = PaddedPODArray<Key>;
-        return roundUpToPowerOfTwoOrZero(PODArrayDetails::minimum_memory_for_elements(
-            num_rows, sizeof(Key), Array::pad_left, Array::pad_right));
+        const size_t rows = packs_in_chunks ? std::min(num_rows, maxBytesInKeyChunk() / sizeof(Key)) : num_rows;
+        return roundUpToPowerOfTwoOrZero(
+            PODArrayDetails::minimum_memory_for_elements(rows, sizeof(Key), Array::pad_left, Array::pad_right));
     }
 
     HashMethodKeysFixed(const ColumnRawPtrs & key_columns, const Sizes & key_sizes_, const HashMethodContextPtr &, RowRange rows = {})
@@ -853,34 +866,40 @@ struct HashMethodKeysFixed
                 else
                     low_cardinality_keys.nested_columns[i] = key_columns[i];
             }
+            fillFixedColumnsData(low_cardinality_keys.nested_columns, key_sizes, fixed_columns_data);
+        }
+        else
+        {
+            fillFixedColumnsData(Base::getActualColumns(), key_sizes, fixed_columns_data);
         }
 
-        if (usePreparedKeys(key_sizes))
+        const size_t block_rows = key_columns.empty() ? 0 : key_columns[0]->size();
+        packs_longest_first = usePreparedKeys(key_sizes);
+        if constexpr (packs_in_chunks)
         {
-            const RowRange packed = rowsToBatchPack(key_columns, rows);
-            if (!covers_sub_range)
-                packFixedBatch(keys_size, Base::getActualColumns(), key_sizes, prepared_keys);
-            else if (packed.end > packed.begin)
-                packFixedBatchRange(keys_size, Base::getActualColumns(), key_sizes, prepared_keys, packed.begin, packed.end);
+            if (packs_longest_first || useOrderedPreparedKeys(key_sizes))
+            {
+                /// Nothing is packed until a row is asked for: a caller may start late in the block or stop early.
+                chunks.rows_end = rows.asks_few_rows ? 0 : std::min(block_rows, rows.end);
+                chunks.chunk_rows = maxBytesInKeyChunk() / sizeof(Key);
+                chunks.next_chunk_rows = std::min(chunks.chunk_rows, min_rows_to_batch_pack_sub_range);
+            }
         }
-        else if constexpr (has_nullable_keys && !has_low_cardinality)
+        else if constexpr (!has_low_cardinality)
         {
-            if (useOrderedPreparedKeys(key_sizes))
+            if (packs_longest_first || useOrderedPreparedKeys(key_sizes))
             {
                 const RowRange packed = rowsToBatchPack(key_columns, rows);
-                if (packed.end > packed.begin)
-                {
-                    packFixedBatchOrdered<Key>(
-                        keys_size, Base::getActualColumns(), key_sizes, std::tuple_size_v<KeysNullMap<Key>>, prepared_keys,
-                        packed.begin, packed.end);
-                    repackRowsWithNulls(packed.begin, packed.end);
-                }
+                if (packed.end > packed.begin && (packs_longest_first || batchPacksOrderedKeys(key_sizes, rows, block_rows)))
+                    packRows(packed.begin, packed.end);
             }
         }
 
 #if defined(__SSSE3__) && !defined(MEMORY_SANITIZER)
-        else if constexpr (!has_low_cardinality && !has_nullable_keys && sizeof(Key) <= 16)
+        if constexpr (!packs_in_chunks && !has_low_cardinality && !has_nullable_keys && sizeof(Key) <= 16)
         {
+            if (packs_longest_first || (!covers_sub_range && !prepared_keys.empty()))
+                return;
             /** The task is to "pack" multiple fixed-size fields into single larger Key.
               * Example: pack UInt8, UInt32, UInt16, UInt64 into UInt128 key:
               * [- ---- -- -------- -] - the resulting uint128 key
@@ -931,53 +950,80 @@ struct HashMethodKeysFixed
 #endif
     }
 
-    ALWAYS_INLINE Key getKeyHolder(size_t row, Arena &) const
+    ALWAYS_INLINE Key getKeyHolder(size_t row, Arena &)
     {
-        if constexpr (has_nullable_keys)
+        if constexpr (has_low_cardinality)
+            return packRow(row);
+        else if constexpr (packs_in_chunks)
         {
-            if constexpr (for_sub_range)
-            {
-                if (covers_sub_range)
-                {
-                    if (row >= prepared_keys_begin && row - prepared_keys_begin < prepared_keys.size())
-                        return prepared_keys[row - prepared_keys_begin];
-                    return packFixed<Key>(row, keys_size, Base::getActualColumns(), key_sizes, Base::createBitmap(row));
-                }
-            }
-
-            if (!prepared_keys.empty())
-                return prepared_keys[row];
-
-            auto bitmap = Base::createBitmap(row);
-            return packFixed<Key>(row, keys_size, Base::getActualColumns(), key_sizes, bitmap);
+            if (row >= prepared_keys_begin && row - prepared_keys_begin < prepared_keys.size()) [[likely]]
+                return prepared_keys[row - prepared_keys_begin];
+            return *packUnpreparedRow(row);
         }
         else
         {
-            if constexpr (has_low_cardinality)
-                return packFixed<Key, true>(row, keys_size, low_cardinality_keys.nested_columns, key_sizes,
-                                            &low_cardinality_keys.positions, &low_cardinality_keys.position_sizes);
-
             if constexpr (for_sub_range)
             {
                 if (covers_sub_range)
                 {
                     if (row >= prepared_keys_begin && row - prepared_keys_begin < prepared_keys.size())
                         return prepared_keys[row - prepared_keys_begin];
-                    return packFixedLongestFirst<Key>(row, keys_size, Base::getActualColumns(), key_sizes);
+                    return packRow(row);
                 }
             }
 
             if (!prepared_keys.empty())
                 return prepared_keys[row];
 
-#if defined(__SSSE3__) && !defined(MEMORY_SANITIZER)
-            if constexpr (sizeof(Key) <= 16)
+            return packRow(row);
+        }
+    }
+
+    /// Returns `prepared_keys` at `[first, first + size)` when it holds or can chunk-pack that range, or null when rows are packed one by one.
+    const Key * preparedKeysForRange(size_t first, size_t size)
+    {
+        if (!prepared_keys.empty() && first >= prepared_keys_begin && size <= prepared_keys.size()
+            && first - prepared_keys_begin <= prepared_keys.size() - size)
+            return prepared_keys.data() + (first - prepared_keys_begin);
+        if constexpr (packs_in_chunks)
+        {
+            if (size <= chunks.rows_end && first <= chunks.rows_end - size)
             {
-                chassert(!has_low_cardinality && !has_nullable_keys);
+                packRows(first, first + size);
+                return prepared_keys.data();
+            }
+        }
+        return nullptr;
+    }
+
+    [[nodiscard]] ALWAYS_INLINE Key packRow(size_t row) const
+    {
+        if constexpr (has_low_cardinality)
+            return packFixed<Key, true>(
+                row,
+                keys_size,
+                fixed_columns_data.data(),
+                key_sizes,
+                &low_cardinality_keys.positions,
+                &low_cardinality_keys.position_sizes);
+        else if constexpr (has_nullable_keys)
+            return packFixed<Key>(row, keys_size, fixed_columns_data.data(), key_sizes, Base::createBitmap(row));
+        else
+        {
+            chassert(for_sub_range || packs_in_chunks || !packs_longest_first);
+            if constexpr ((for_sub_range || packs_in_chunks) && sizeof(Key) <= 16)
+            {
+                if (packs_longest_first)
+                    return packFixedLongestFirst<Key>(row, keys_size, Base::getActualColumns(), key_sizes);
+            }
+#if defined(__SSSE3__) && !defined(MEMORY_SANITIZER)
+            if constexpr (!packs_in_chunks && sizeof(Key) <= 16)
+            {
+                chassert(masks);
                 return packFixedShuffle<Key>(columns_data.get(), keys_size, key_sizes.data(), row, masks.get());
             }
 #endif
-            return packFixed<Key>(row, keys_size, Base::getActualColumns(), key_sizes);
+            return packFixed<Key>(row, keys_size, fixed_columns_data.data(), key_sizes);
         }
     }
 
@@ -1037,6 +1083,71 @@ private:
         return {0, block_rows};
     }
 
+    /// Returns a pointer, so that the inlined caller only ever loads a key and never stores one. A row behind the chunk
+    /// means that the rows are not read in ascending order, so the whole range is packed once.
+    NO_INLINE const Key * packUnpreparedRow(size_t row)
+    {
+        if (row < chunks.rows_end)
+        {
+            if (row >= prepared_keys_begin)
+                return &packChunk(row);
+            packRows(0, chunks.rows_end);
+            return &prepared_keys[row];
+        }
+        chunks.unprepared_key = packRow(row);
+        return &chunks.unprepared_key;
+    }
+
+    /// The chunk starts up to `getMaxLookAheadValue` rows before `row`: a lookup trails the prefetch that asked for `row` by that much.
+    const Key & packChunk(size_t row)
+    {
+        const size_t begin = row - std::min(PrefetchingHelper::getMaxLookAheadValue(), row);
+        const size_t end = std::min(chunks.rows_end, begin + chunks.next_chunk_rows);
+        chunks.next_chunk_rows = std::min(chunks.chunk_rows, 2 * chunks.next_chunk_rows);
+        prepared_keys.reserve(std::min(chunks.chunk_rows, chunks.rows_end));
+        packRows(begin, end);
+        return prepared_keys[row - begin];
+    }
+
+    void packRows(size_t begin, size_t end)
+    {
+        /// `packFixedBatchOrdered` zero-fills the keys again, because it writes no NULL bitmap.
+        prepared_keys.clear();
+        if (packs_longest_first)
+        {
+            packFixedBatchRange(keys_size, Base::getActualColumns(), key_sizes, prepared_keys, begin, end);
+            prepared_keys_begin = begin;
+            return;
+        }
+        packFixedBatchOrdered<Key>(
+            keys_size, Base::getActualColumns(), key_sizes, has_nullable_keys ? std::tuple_size_v<KeysNullMap<Key>> : 0, prepared_keys,
+            begin, end);
+        if constexpr (has_nullable_keys)
+            repackRowsWithNulls(begin, end);
+        prepared_keys_begin = begin;
+    }
+
+    static bool hasOtherKeyWidth(const Sizes & key_sizes)
+    {
+        for (auto size : key_sizes)
+            if (size != 1 && size != 2 && size != 4 && size != 8 && size != 16)
+                return true;
+        return false;
+    }
+
+    /// Per-row nullable `packFixed` builds a NULL bitmap per row, so power-of-two nullable keys still batch-pack when
+    /// some rows are skipped unless `asks_few_rows`; other ordered keys require a full, unskipped range.
+    static bool batchPacksOrderedKeys(const Sizes & key_sizes, RowRange rows, size_t block_rows)
+    {
+        if (rows.asks_few_rows)
+            return false;
+        if (has_nullable_keys && !hasOtherKeyWidth(key_sizes))
+            return true;
+        if (rows.skips_rows)
+            return false;
+        return for_sub_range || (rows.begin == 0 && rows.end >= block_rows);
+    }
+
     /// A row whose null-map bytes are all zero gets no bit from `createBitmap`, so only the other rows of
     /// the batch-packed range need packing again.
     void repackRowsWithNulls(size_t begin, size_t end)
@@ -1064,17 +1175,33 @@ private:
             for (size_t k = 0; k < num_maps_with_nulls; ++k)
                 any_null |= maps_with_nulls[k][row];
             if (any_null)
-                prepared_keys[row - begin] = packFixed<Key>(row, keys_size, Base::getActualColumns(), key_sizes, Base::createBitmap(row));
+                prepared_keys[row - begin] = packFixed<Key>(row, keys_size, fixed_columns_data.data(), key_sizes, Base::createBitmap(row));
         }
     }
 };
 
-/// Only a state that can batch-pack its keys has a sub-range variant; the others would be identical copies.
-template <typename Value, typename Key, typename Mapped, bool has_nullable_keys, bool has_low_cardinality, bool use_cache, bool need_offset>
-struct SubRangeStateOf<HashMethodKeysFixed<Value, Key, Mapped, has_nullable_keys, has_low_cardinality, use_cache, need_offset, false>>
+/// Disables chunking: uses the sub-range variant for keys wider than 16 bytes, and the whole-block variant for 16-byte keys.
+template <typename Value, typename Key, typename Mapped, bool has_nullable_keys, bool use_cache, bool need_offset>
+struct SparseStateOf<HashMethodKeysFixed<Value, Key, Mapped, has_nullable_keys, false, use_cache, need_offset, false, true>>
 {
-    using Type = HashMethodKeysFixed<Value, Key, Mapped, has_nullable_keys, has_low_cardinality, use_cache, need_offset,
-        !has_low_cardinality && (has_nullable_keys || sizeof(Key) <= 16)>;
+    using Type
+        = HashMethodKeysFixed<Value, Key, Mapped, has_nullable_keys, false, use_cache, need_offset, (sizeof(Key) > 16), (sizeof(Key) > 16)>;
+};
+
+/// Only 16-byte keys get a separate chunked state: their arrays outgrow L2 first, and narrower keys avoid the extra instantiations.
+template <typename Value, typename Key, typename Mapped, bool has_nullable_keys, bool use_cache, bool need_offset>
+    requires(sizeof(Key) == 16)
+struct ChunkedStateOf<HashMethodKeysFixed<Value, Key, Mapped, has_nullable_keys, false, use_cache, need_offset, false, false>>
+{
+    using Type = HashMethodKeysFixed<Value, Key, Mapped, has_nullable_keys, false, use_cache, need_offset, false, true>;
+    static constexpr size_t key_bytes = sizeof(Key);
+};
+
+/// A LowCardinality state packs every key on its own, so it has no sub-range variant.
+template <typename Value, typename Key, typename Mapped, bool has_nullable_keys, bool use_cache, bool need_offset, bool in_chunks>
+struct SubRangeStateOf<HashMethodKeysFixed<Value, Key, Mapped, has_nullable_keys, false, use_cache, need_offset, false, in_chunks>>
+{
+    using Type = HashMethodKeysFixed<Value, Key, Mapped, has_nullable_keys, false, use_cache, need_offset, true>;
 };
 
 /// Bitwise comparator of rows over fixed-width contiguous key columns, flattening tuples
@@ -1113,7 +1240,56 @@ public:
         return true;
     }
 
+    /// The first row after `row`, and before `end`, whose bytes differ from those of `row`; `end` if there is none.
+    /// The comparator must be usable and the rows before `end` valid.
+    [[nodiscard]] NO_INLINE size_t endOfEqualRows(size_t row, size_t end) const
+    {
+        size_t begin = row + 1;
+        for (size_t chunk = 16; begin < end; chunk *= 2)
+        {
+            const size_t chunk_end = end - begin > chunk ? begin + chunk : end;
+            size_t equal_end = chunk_end;
+            for (const auto & [data, size] : slices)
+            {
+                equal_end = endOfEqualValues(data, size, row, begin, equal_end);
+                if (equal_end == begin)
+                    return begin;
+            }
+            if (equal_end != chunk_end)
+                return equal_end;
+            begin = chunk_end;
+        }
+        return begin;
+    }
+
 private:
+    static size_t endOfEqualValues(const char * data, size_t size, size_t row, size_t begin, size_t end)
+    {
+        switch (size)
+        {
+            case 1: return endOfEqualValues<1>(data, row, begin, end);
+            case 2: return endOfEqualValues<2>(data, row, begin, end);
+            case 4: return endOfEqualValues<4>(data, row, begin, end);
+            case 8: return endOfEqualValues<8>(data, row, begin, end);
+            case 16: return endOfEqualValues<16>(data, row, begin, end);
+            case 32: return endOfEqualValues<32>(data, row, begin, end);
+            default: return endOfEqualValues<0>(data, row, begin, end, size);
+        }
+    }
+
+    template <size_t static_size>
+    static ALWAYS_INLINE size_t endOfEqualValues(const char * data, size_t row, size_t begin, size_t end, size_t run_time_size = 0)
+    {
+        const size_t size = static_size ? static_size : run_time_size;
+        const char * value = data + row * size;
+        for (size_t i = begin; i < end; ++i)
+        {
+            if (memcmp(data + i * size, value, size) != 0)
+                return i;
+        }
+        return end;
+    }
+
     bool collect(const IColumn & column)
     {
         if (const auto * tuple = typeid_cast<const ColumnTuple *>(&column))
@@ -1173,6 +1349,10 @@ struct HashMethodHashed
         size_t size = 0;
         size_t next_rows = min_rows;
         size_t rows_end = 0;
+        /// The number of rows of a run that match `last_row` one by one before its next rows are searched for.
+        size_t scan_after = min_rows;
+        /// The rows a state that skips rows is never asked about, if known.
+        const UInt8 * skipped_rows = nullptr;
         bool enabled = false;
     };
     struct NoPreparedKeys {};
@@ -1188,6 +1368,8 @@ struct HashMethodHashed
         {
             prepared.rows_end = std::min(rows.end, key_columns.empty() ? 0 : key_columns[0]->size());
             prepared.enabled = !rows.skips_rows && prepared.rows_end >= rows.begin + PreparedKeys::min_rows;
+            if (rows.skips_rows)
+                setSkippedRows(rows);
         }
     }
 
@@ -1214,8 +1396,14 @@ struct HashMethodHashed
         if constexpr (use_cache)
         {
             /// An emplace can reuse the cache only when the key is known to be in the table.
-            if (!isPrepared(row) && last_row != no_last_row && this->cache.found && key_slices.rowsEqual(row, last_row))
-                return Base::getCachedEmplaceResult();
+            if (!isPrepared(row))
+            {
+                if (last_row != no_last_row && this->cache.found && key_slices.rowsEqual(row, last_row))
+                {
+                    onEqualRows(row);
+                    return Base::getCachedEmplaceResult();
+                }
+            }
             if (key_slices.isUsable())
                 last_row = row;
         }
@@ -1227,8 +1415,14 @@ struct HashMethodHashed
     {
         if constexpr (use_cache)
         {
-            if (!isPrepared(row) && last_row != no_last_row && !this->cache.empty && key_slices.rowsEqual(row, last_row))
-                return Base::getCachedFindResult();
+            if (!isPrepared(row))
+            {
+                if (last_row != no_last_row && !this->cache.empty && key_slices.rowsEqual(row, last_row))
+                {
+                    onEqualRows(row);
+                    return Base::getCachedFindResult();
+                }
+            }
             if (key_slices.isUsable())
                 last_row = row;
         }
@@ -1242,6 +1436,60 @@ private:
             return row - prepared.begin < prepared.size;
         else
             return false;
+    }
+
+    ALWAYS_INLINE void onEqualRows([[maybe_unused]] size_t row)
+    {
+        if constexpr (prepare_keys)
+        {
+            if (row - last_row >= prepared.scan_after) [[unlikely]]
+                prepareRun(row);
+        }
+    }
+
+    NO_INLINE void prepareRun(size_t row) requires (prepare_keys)
+    {
+        size_t end = std::min(prepared.rows_end, row + 1 + PreparedKeys::max_rows);
+        /// A state that skips rows scans no skipped row.
+        if (prepared.skipped_rows)
+        {
+            end = nextSkippedRow(row + 1, end);
+            if (end - row - 1 < prepared.scan_after)
+                end = row + 1;
+        }
+        end = key_slices.endOfEqualRows(row, end);
+        prepared.begin = row + 1;
+        prepared.size = end - prepared.begin;
+        if (prepared.size)
+            std::fill_n(prepared.keys.begin(), prepared.size, hash128(row, key_columns.size(), key_columns));
+        /// Runs too short to repay a scan delay the next one, so that they keep the comparison of each row.
+        if (prepared.size >= prepared.scan_after)
+            prepared.scan_after = PreparedKeys::min_rows;
+        else
+        {
+            prepared.scan_after = std::min(2 * prepared.scan_after, PreparedKeys::max_rows);
+            /// A state that skips rows may look up no other row of this run, so count the next `scan_after` rows from this one.
+            last_row = row;
+        }
+    }
+
+    /// The first row in [begin, end) that a state that skips rows is not asked about, or `end`.
+    [[nodiscard]] size_t nextSkippedRow(size_t begin, size_t end) const requires (prepare_keys)
+    {
+        while (begin + 8 <= end && unalignedLoad<UInt64>(prepared.skipped_rows + begin) == 0)
+            begin += 8;
+        while (begin < end && !prepared.skipped_rows[begin])
+            ++begin;
+        return begin;
+    }
+
+    /// No scan without the skipped rows or byte-comparable keys; a block that skips no row scans like a state that skips none.
+    NO_INLINE void setSkippedRows(const RowRange & rows) requires (prepare_keys)
+    {
+        if (!rows.skipped_rows || !key_slices.isUsable())
+            prepared.scan_after = std::numeric_limits<size_t>::max();
+        else if (prepared.rows_end > rows.begin && !memoryIsZero(rows.skipped_rows, rows.begin, prepared.rows_end))
+            prepared.skipped_rows = rows.skipped_rows;
     }
 
     NO_INLINE void prepareKeys(size_t row) requires (prepare_keys)

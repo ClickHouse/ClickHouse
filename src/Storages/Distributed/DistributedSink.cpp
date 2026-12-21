@@ -1,4 +1,5 @@
 #include <base/pathToString.h>
+#include <Client/Connection.h>
 #include <Client/ConnectionPoolWithFailover.h>
 #include <Storages/Distributed/DistributedSink.h>
 #include <Storages/Distributed/DistributedAsyncInsertDirectoryQueue.h>
@@ -37,6 +38,7 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/createHardLink.h>
 #include <Common/logger_useful.h>
+#include <Common/maskSensitiveQueryParameters.h>
 #include <Common/scope_guard_safe.h>
 #include <Core/Settings.h>
 #include <Core/ProtocolDefines.h>
@@ -215,6 +217,10 @@ DistributedSink::DistributedSink(
     , log(getLogger("DistributedSink"))
 {
     FailPointInjection::pauseFailPoint(FailPoints::distributed_sink_pause_in_constructor);
+
+    /// A `Distributed` write starts a separate forwarded `INSERT`. Remote shards do not receive
+    /// `insert_source`, so clear it for local shards as well to keep attribution independent of locality.
+    context->setInsertSource(std::nullopt);
 
     const auto & settings = context->getSettingsRef();
     if (settings[Setting::max_distributed_depth] && context->getClientInfo().distributed_depth >= settings[Setting::max_distributed_depth])
@@ -902,6 +908,10 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
     OpenTelemetry::SpanHolder span(__PRETTY_FUNCTION__);
     span.addAttribute("clickhouse.shard_num", shard_info.shard_num);
 
+    /// The queue does not keep `ClientInfo::is_restricted_replay`, so a replay is refused before it is queued.
+    if (!cluster->getSecret().empty())
+        Connection::checkCanSendOverClusterSecret(context->getClientInfo());
+
     const auto & settings = context->getSettingsRef();
     const auto & distributed_settings = storage.getDistributedSettingsRef();
 
@@ -1037,7 +1047,7 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
             /// query. Kept out of the embedded `ClientInfo` above for the same layout-compatibility reason
             /// as `client_agent`.
             writeStringBinary(context->getClientInfo().http_handler_name, header_buf);
-            writeStringBinary(context->getClientInfo().http_request_url, header_buf);
+            writeStringBinary(maskSensitiveQueryParametersInURI(context->getClientInfo().http_request_url), header_buf);
 
             /// Trailing fields: the `Host` header of the HTTP request and the server name of the TLS SNI
             /// extension of the initiating query. Kept out of the embedded `ClientInfo` above for the same

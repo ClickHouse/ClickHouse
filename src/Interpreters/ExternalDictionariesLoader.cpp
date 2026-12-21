@@ -337,25 +337,11 @@ QualifiedTableName ExternalDictionariesLoader::qualifyDictionaryNameWithDatabase
 
 QualifiedTableName ExternalDictionariesLoader::qualifyDictionaryNameWithDatabase(const std::string & dictionary_name, const std::string & current_database_name) const
 {
-    auto qualified_name = QualifiedTableName::tryParseFromString(dictionary_name);
-    if (!qualified_name)
+    /// An unqualified name of an XML dictionary is left as is.
+    return QualifiedTableName::qualifyWithDatabaseIfExists(dictionary_name, current_database_name, [&](const QualifiedTableName &)
     {
-        QualifiedTableName qualified_dictionary_name;
-        qualified_dictionary_name.table = dictionary_name;
-        return qualified_dictionary_name;
-    }
-
-    /// If dictionary was not qualified with database name, try to resolve dictionary as xml dictionary.
-    if (qualified_name->database.empty() && !has(qualified_name->table))
-    {
-        auto resolved = resolveDictionaryNameFromDatabaseCatalog(dictionary_name, current_database_name);
-
-        /// If after qualify dictionary_name with default_database_name we find it, add default_database to qualified name.
-        if (has(resolved.key))
-            qualified_name->database = current_database_name;
-    }
-
-    return *qualified_name;
+        return !has(dictionary_name) && has(resolveDictionaryNameFromDatabaseCatalog(dictionary_name, current_database_name).key);
+    });
 }
 
 ExternalDictionariesLoader::ResolvedDictionaryName ExternalDictionariesLoader::resolveDictionaryName(const std::string & dictionary_name, const std::string & current_database_name) const

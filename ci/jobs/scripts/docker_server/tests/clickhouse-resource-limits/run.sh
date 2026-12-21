@@ -7,6 +7,8 @@
 # - threads: the server warns if the limit is lower than 30000;
 # - the size of a core dump, which the server sets to `core_dump.size_limit`;
 # - open files, if `max_open_files` is set: it can ask for more than the hard limit.
+#
+# The switch of the user itself must not depend on the limit of pending signals.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
@@ -70,6 +72,15 @@ startServer \
 [ "$(serverLimit 'Max processes')" = 'unlimited unlimited' ]
 [[ "$(serverLimit 'Max core file size')" == *' unlimited' ]]
 [[ "$(serverLimit 'Max open files')" == '100000 '* ]]
+server_uid="$(serverUid "$cid")"
+[ -n "$server_uid" ]
+[ "$server_uid" != 0 ]
+
+# The entrypoint switches to the user of the server even if not a single signal can be queued. The process that does
+# the switch, `clickhouse su`, already has other threads, and the functions of libc that change the user (`setuid`
+# and the others) apply the change to every thread by sending it a real-time signal, which the kernel does not queue
+# over the limit. With musl, it was retried forever, and the container was running without the server.
+startServer --ulimit sigpending=0:0 "$image"
 server_uid="$(serverUid "$cid")"
 [ -n "$server_uid" ]
 [ "$server_uid" != 0 ]
