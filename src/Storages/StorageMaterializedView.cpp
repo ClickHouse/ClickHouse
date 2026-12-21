@@ -996,7 +996,14 @@ std::optional<StorageID> StorageMaterializedView::exchangeTargetTable(StorageID 
     rename_query->exchange = exchange;
     rename_query->addElement(fresh_table.database_name, fresh_table.table_name, stale_table_id.database_name, stale_table_id.table_name);
 
-    InterpreterRenameQuery(rename_query, refresh_context).execute();
+    InterpreterRenameQuery interpreter(rename_query, refresh_context);
+    /// The check of the row policies of a rename is about the user who renames: a user for whom a row policy restricts
+    /// the rows of a table must not get the table under a name without the policy. A refresh gives no table to the user:
+    /// the fresh table gets the name of the target table, with the row policies of this name, and the stale table gets
+    /// the name of the temporary table of the refresh only to be dropped (see `dropTempTable`). The temporary table is
+    /// not under the row policies of the target table at any time, with this check or without it.
+    interpreter.setSkipRowPolicyCheck(true);
+    interpreter.execute();
 
     return exchange ? std::make_optional(fresh_table) : std::nullopt;
 }

@@ -4631,16 +4631,8 @@ FunctionCast::WrapperType FunctionCast::createEnumWrapper(
     }
     else if (isEnum(from_type))
     {
-        if (cast_type == CastType::nonAccurate)
-        {
-            auto function = Function::createFromSettings(settings);
-            return createFunctionAdaptor(function, from_type);
-        }
-
-        /// An accurate cast checks an `Enum` value like the number it stores.
-        if (checkAndGetDataType<DataTypeEnum8>(from_type.get()))
-            return createNumberToEnumWrapper<DataTypeEnum8::ColumnType, EnumType>(requested_result_is_nullable);
-        return createNumberToEnumWrapper<DataTypeEnum16::ColumnType, EnumType>(requested_result_is_nullable);
+        auto function = Function::createFromSettings(settings);
+        return createFunctionAdaptor(function, from_type);
     }
     else if (cast_type == CastType::accurateOrNull && requested_result_is_nullable)
         return createToNullableColumnWrapper();

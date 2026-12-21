@@ -55,10 +55,6 @@ private:
 /// Whether a commit writes statistics: `iceberg_write_table_statistics_ndv` is on. Throws if a transactional catalog commits it.
 bool shouldWriteIcebergTableStatisticsNdv(const ContextPtr & context, const std::shared_ptr<DataLake::ICatalog> & catalog);
 
-/// Whether a commit on the current snapshot of `metadata` can write statistics: the snapshot has no rows or has a statistics
-/// entry. If not, the commit writes none, and its writer skips sketching its rows. Never throws.
-bool canWriteIcebergTableStatisticsNdvOnCurrentSnapshot(const Poco::JSON::Object::Ptr & metadata);
-
 /// Writes the Puffin statistics file of `snapshot` and registers it in `metadata`: `column_sketches`, unioned with the
 /// parent snapshot's sketches if `union_with_parent`, or the parent's sketches without `column_sketches` (a commit that
 /// writes no rows). Writes nothing if the parent is used and has rows but no sketches. Never throws. Returns the

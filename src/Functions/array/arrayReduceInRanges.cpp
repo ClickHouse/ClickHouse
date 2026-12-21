@@ -243,19 +243,14 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
         while (const auto * func = typeid_cast<const AggregateFunctionState *>(true_func))
             true_func = func->getNestedFunction().get();
 
-        /// Adds the rows [from, to) of the current array to one state, in order.
-        auto add_rows = [&](AggregateDataPtr place, size_t from, size_t to)
-        {
-            true_func->addBatchConsecutivePlaces(begin + from, begin + to, place, 0, aggregate_arguments, arena.get());
-        };
-
         /// Pre-aggregate to the initial level
         for (size_t j = 0; j < place_offsets[0]; ++j)
         {
             size_t local_begin = j * minimum_step;
             size_t local_end = (j + 1) * minimum_step;
 
-            add_rows(places[j], local_begin, local_end);
+            for (size_t k = local_begin; k < local_end; ++k)
+                true_func->add(places[j], aggregate_arguments, begin + k, arena.get());
         }
 
         /// Pre-aggregate to the higher levels by merging
@@ -339,7 +334,8 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
                 /// In this case, we can use pre-aggregated data.
 
                 /// Aggregate rows before
-                add_rows(place, local_begin, place_begin * minimum_step);
+                for (size_t k = local_begin; k < place_begin * minimum_step; ++k)
+                    true_func->add(place, aggregate_arguments, begin + k, arena.get());
 
                 /// Aggregate using pre-aggretated data
                 {
@@ -363,13 +359,15 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
                 }
 
                 /// Aggregate rows after
-                add_rows(place, place_end * minimum_step, local_end);
+                for (size_t k = place_end * minimum_step; k < local_end; ++k)
+                    true_func->add(place, aggregate_arguments, begin + k, arena.get());
             }
             else
             {
                 /// In this case, we can not use pre-aggregated data.
 
-                add_rows(place, local_begin, local_end);
+                for (size_t k = local_begin; k < local_end; ++k)
+                    true_func->add(place, aggregate_arguments, begin + k, arena.get());
             }
             /// We should use insertMergeResultInto to insert result into ColumnAggregateFunction
             /// correctly if result contains AggregateFunction's states

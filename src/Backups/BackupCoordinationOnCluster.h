@@ -81,7 +81,6 @@ public:
     Strings getReplicatedNamedCollectionsDirs(const String & replication_id) const override;
 
     bool doesInitiatorTakeNamedCollectionsExportDecision() const override;
-    bool doesInitiatorSupportBlobsListContainer() const override;
 
     void addReplicatedSQLDefinedHandlersDir(const String & replication_id, const String & dir_path) override;
     Strings getReplicatedSQLDefinedHandlersDirs(const String & replication_id) const override;

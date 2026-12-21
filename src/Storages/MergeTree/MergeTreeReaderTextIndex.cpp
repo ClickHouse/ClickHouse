@@ -193,10 +193,12 @@ void MergeTreeReaderTextIndex::initializeFallbackReader()
             std::move(*dag), ExpressionActionsSettings(context_copy->getSettingsRef()));
 
         /// Collect the physical columns this expression requires.
+        /// A required subcolumn is a plain name here; the snapshot gives the subcolumn pair the reader needs.
         for (const auto & req : actions->getRequiredColumnsWithTypes())
         {
             if (fallback_columns_set.insert(req.name).second)
-                fallback_columns_list.push_back(req);
+                fallback_columns_list.push_back(
+                    storage_snapshot->getColumn(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns(), req.name));
         }
 
         fallback_expressions.emplace(column.name, std::move(actions));
@@ -433,11 +435,11 @@ PostingListCursorPtr MergeTreeReaderTextIndex::makeLazyCursor(std::string_view t
         granule->getIndexIdForCaches());
 }
 
-void MergeTreeReaderTextIndex::initializePositionsStream()
+void MergeTreeReaderTextIndex::initializePositionsFile()
 {
     const auto & index = *index_read_task.index.index;
     auto index_format = index.getDeserializedFormat(*getDataPart(), index.getFileName());
-    positions_stream = makeTextIndexPositionsStream(index, index_format, *data_part_info_for_read, settings);
+    positions_file = TextIndexPositionsFile::find(index, index_format, *data_part_info_for_read, settings);
 }
 
 size_t MergeTreeReaderTextIndex::readRows(
@@ -498,7 +500,7 @@ size_t MergeTreeReaderTextIndex::readRows(
 
         is_initialized = true;
         classifyVirtualColumns();
-        initializePositionsStream();
+        initializePositionsFile();
     }
 
     const bool any_use_fallback = !use_fallback.empty() && std::ranges::any_of(use_fallback, [](bool b) { return b; });
@@ -632,15 +634,12 @@ void MergeTreeReaderTextIndex::createEmptyColumns(MutableColumns & columns, size
 
 std::unique_ptr<MergeTreeReaderStream> MergeTreeReaderTextIndex::makePostingsStream(const TokenPostingsInfo & token_info) const
 {
-    /// use_page_cache_lookahead: a cursor can skip segments forward (`getPostingsStream`),
-    /// and a whole-list read drops the stream at the end of the list (`readAllPostingsForToken`).
-    return makeTextIndexInputStream(
+    return makeTextIndexPostingsStream(
         *data_part_info_for_read,
         index_read_task.index.index->getFileName(),
         index_read_task.index.index->getSubstreams()[2],
         settings,
-        estimatePostingListBufferSize(token_info),
-        /*use_page_cache_lookahead=*/ false);
+        token_info);
 }
 
 MergeTreeReaderStream & MergeTreeReaderTextIndex::getPostingsStream(std::string_view token, const TokenPostingsInfo & token_info)
@@ -971,7 +970,7 @@ TextIndexPhraseStream & MergeTreeReaderTextIndex::getPhraseStream(size_t column_
             .make_postings_stream = [this](const TokenPostingsInfo & token_info) { return makePostingsStream(token_info); },
             .postings_serialization = *postings_serialization,
             .postings_cache = condition_text->postingsCache().get(),
-            .positions_stream = *positions_stream,
+            .positions_file = *positions_file,
         };
         stream = TextIndexPhraseStream::create(*search_queries[column_idx], sources);
     }
@@ -985,7 +984,7 @@ void MergeTreeReaderTextIndex::applyPostingsPhrase(IColumn & column, size_t colu
     column_data.resize_fill(column_offset + num_rows, 0);
 
     const auto & search_query = *search_queries[column_idx];
-    if (!positions_stream || search_query.getPhraseTokens().empty())
+    if (!positions_file || search_query.getPhraseTokens().empty())
         return;
 
     if (granule->getAnalyzer().getQueryBuilder(search_query).is_failed)

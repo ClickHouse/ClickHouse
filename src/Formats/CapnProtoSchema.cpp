@@ -8,11 +8,9 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 #include <Formats/CapnProtoSchemaCompiler.h>
 #include <Formats/FormatSchemaInfo.h>
-#include <base/scope_guard.h>
 #include <boost/algorithm/string/join.hpp>
 
 namespace DB
@@ -296,12 +294,7 @@ namespace
     class DataTypesOfSchema
     {
     public:
-        /// The fields of `message` are the columns, so the message is not a data type, but it can be contained in itself as well.
-        DataTypesOfSchema(const CapnProto::StructSchema & message, bool skip_unsupported_fields_)
-            : skip_unsupported_fields(skip_unsupported_fields_)
-        {
-            structs_in_progress.insert(&message);
-        }
+        explicit DataTypesOfSchema(bool skip_unsupported_fields_) : skip_unsupported_fields(skip_unsupported_fields_) {}
 
         DataTypeWithSize get(const CapnProto::Type & capnp_type)
         {
@@ -350,17 +343,7 @@ namespace
                     if (auto it = data_types_of_structs.find(&struct_schema); it != data_types_of_structs.end())
                         return it->second;
 
-                    /// A struct that contains itself would be an infinite Tuple.
-                    if (structs_in_progress.contains(&struct_schema))
-                    {
-                        if (skip_unsupported_fields)
-                            return {};
-                        throw Exception(ErrorCodes::CAPN_PROTO_BAD_TYPE, "Recursive structs are not supported: {}", struct_schema.name);
-                    }
-
-                    structs_in_progress.insert(&struct_schema);
-                    SCOPE_EXIT(structs_in_progress.erase(&struct_schema));
-
+                    /// A struct that contains itself has no data type: creating one ends when the stack does.
                     auto data_type = getForStruct(struct_schema);
                     data_types_of_structs.emplace(&struct_schema, data_type);
                     return data_type;
@@ -434,8 +417,6 @@ namespace
 
         const bool skip_unsupported_fields;
         UnorderedMapWithMemoryTracking<const CapnProto::StructSchema *, DataTypeWithSize> data_types_of_structs;
-        /// The structs whose data types are being created, they contain the struct being created now.
-        UnorderedSetWithMemoryTracking<const CapnProto::StructSchema *> structs_in_progress;
     };
 
 }
@@ -445,7 +426,7 @@ NamesAndTypesList capnProtoSchemaToCHSchema(const CapnProto::StructSchema & sche
     if (checkIfStructContainsUnnamedUnion(schema))
         throw Exception(ErrorCodes::CAPN_PROTO_BAD_TYPE, "Unnamed union is not supported");
 
-    DataTypesOfSchema data_types(schema, skip_unsupported_fields);
+    DataTypesOfSchema data_types(skip_unsupported_fields);
     NamesAndTypesList names_and_types;
     size_t elements = 0;
     for (const auto * field : schema.getNonUnionFields())

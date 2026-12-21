@@ -38,8 +38,6 @@ struct HypotheticalBinding
 
     std::map<String, Column> columns;
     std::vector<std::pair<ASTPtr, Names>> expansions;
-    /// the storage columns of `expansions` as bound
-    NameSet expanded_columns;
     String settings;
 
     static HypotheticalBinding of(const IndexDescription & index, const StorageInMemoryMetadata & metadata, const ContextPtr & context);

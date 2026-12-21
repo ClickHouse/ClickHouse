@@ -29,7 +29,6 @@ namespace Setting
 
 namespace ErrorCodes
 {
-    extern const int BAD_ARGUMENTS;
     extern const int CANNOT_READ_ALL_DATA;
 }
 
@@ -112,10 +111,7 @@ void HTMLForm::load(const Poco::Net::HTTPRequest & request, ReadBuffer & request
         encoding = media_type;
         if (encoding == ENCODING_MULTIPART)
         {
-            /// The boundary comes from the client. Without it, every line starting with `--` would be taken for a boundary line.
-            boundary = params.get("boundary", "");
-            if (boundary.empty())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The `boundary` parameter of the `multipart/form-data` content type is missing or empty");
+            boundary = params["boundary"];
             readMultipart(requestBody, handler);
         }
         else
@@ -197,7 +193,7 @@ void HTMLForm::readQuery(ReadBuffer & in)
 
 void HTMLForm::readMultipart(ReadBuffer & in_, PartHandler & handler)
 {
-    /// `load` rejects a request without a boundary.
+    /// Assume there is always a boundary provided.
     chassert(!boundary.empty());
 
     size_t fields = 0;
@@ -224,12 +220,7 @@ void HTMLForm::readMultipart(ReadBuffer & in_, PartHandler & handler)
         }
 
         if (params.has("filename"))
-        {
             handler.handlePart(header, in);
-            /// A handler is not obliged to read the whole part: `NullPartHandler` reads nothing, and an input format
-            /// such as `One` stops before the end of its data. Skip the rest, so that the next part starts after a boundary.
-            in.ignoreAll();
-        }
         else
         {
             std::string name = params["name"];

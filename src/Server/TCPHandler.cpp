@@ -106,7 +106,6 @@ namespace DB
 {
 namespace Setting
 {
-    extern const SettingsBool allow_experimental_codecs_in_received_data;
     extern const SettingsBool async_insert;
     extern const SettingsUInt64 async_insert_max_data_size;
     extern const SettingsBool calculate_text_stack_trace;
@@ -2515,7 +2514,12 @@ void TCPHandler::receiveAddendum()
         session->setQuotaClientKey(quota_key);
 
     NativeProtocolHandshake::readClientAddendumAfterQuotaKey(
-        *in, client_tcp_protocol_version, proto_send_chunked_cl, proto_recv_chunked_cl, client_parallel_replicas_protocol_version);
+        *in,
+        client_tcp_protocol_version,
+        proto_send_chunked_cl,
+        proto_recv_chunked_cl,
+        client_parallel_replicas_protocol_version,
+        client_query_plan_serialization_capabilities);
 }
 
 
@@ -2613,6 +2617,14 @@ void TCPHandler::sendHello()
     if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_VERSIONED_CLUSTER_FUNCTION_PROTOCOL)
     {
         writeVarUInt(DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION, *out);
+    }
+
+    /// The maximum version is already sent above.
+    if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE)
+    {
+        const QueryPlanSerializationCapabilities own;
+        writeVarUInt(own.min_version, *out);
+        writeVarUInt(own.formats, *out);
     }
 
     out->sync();
@@ -3105,7 +3117,7 @@ bool TCPHandler::receiveQueryPlan(QueryState & state)
     /// Query plans can be sent by a client here, so guard type decoding with the effective input limit.
     auto plan_and_sets = QueryPlan::deserialize(*in, context, getBinaryTypeDecodingComplexityLimit(context));
     state.at_packet_boundary = true;
-    LOG_TRACE(log, "Received query plan");
+    LOG_TRACE(log, "Received query plan from a client that supports {}", client_query_plan_serialization_capabilities.toString());
 
     state.plan_and_sets = std::make_shared<QueryPlanAndSets>(std::move(plan_and_sets));
     return true;
@@ -3200,13 +3212,7 @@ bool TCPHandler::skipDataPacket(QueryState & state)
 
     std::shared_ptr<ReadBuffer> maybe_compressed_in;
     if (state.compression == Protocol::Compression::Enable)
-    {
-        auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
-        /// For every query kind: `query_kind` is declared by the client.
-        if (!state.query_context->getSettingsRef()[Setting::allow_experimental_codecs_in_received_data])
-            compressed_in->refuseGatedCodecs();
-        maybe_compressed_in = std::move(compressed_in);
-    }
+        maybe_compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
     else
         maybe_compressed_in = in;
 
@@ -3231,13 +3237,7 @@ void TCPHandler::initBlockInput(QueryState & state)
         /// with another codec that the rest of the data. Example: data sent by Distributed tables.
 
         if (state.compression == Protocol::Compression::Enable)
-        {
-            auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
-            /// For every query kind: `query_kind` is declared by the client. Other servers send only generally available codecs.
-            if (!state.query_context->getSettingsRef()[Setting::allow_experimental_codecs_in_received_data])
-                compressed_in->refuseGatedCodecs();
-            state.maybe_compressed_in = std::move(compressed_in);
-        }
+            state.maybe_compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
         else
             state.maybe_compressed_in = in;
 

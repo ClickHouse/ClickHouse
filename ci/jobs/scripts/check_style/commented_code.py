@@ -11,7 +11,8 @@ writes a file is not debug logging.
 A "block" is a run of consecutive full-line comments (documentation comments
 `///` and `//!` are not considered). Lines inside a literal that spans lines (a C++ raw string,
 a JavaScript template literal, a shell here-document) are data, not comments. A block is reported when most of its lines
-look like code rather than prose. In Python, a `#` inside a string literal is data, and a block keeps its relative indentation, so a statement split over several
+look like code rather than prose. In Python, comments are found by the tokenizer (a `#` inside
+a string literal is data), and a block keeps its relative indentation, so a statement split over several
 lines, such as a multiline call, is recognized as one statement. To fix a report, delete the code; if it is an
 explanation, write it as a sentence with the code in backticks, which reads as
 prose: `// Returns a > b ? 1 : (a < b ? -1 : 0).` instead of `// a > b ? 1 : ...;`.
@@ -20,10 +21,11 @@ Usage: commented_code.py FILE...
 """
 
 import ast
+import io
 import re
-import subprocess
 import sys
 import textwrap
+import tokenize
 
 MAX_DEBUG_LOGGING_LINES = 3
 
@@ -250,8 +252,6 @@ LANGS = {
     ".sh": "sh",
 }
 
-CPP_SUFFIXES = (".h", ".hpp", ".cpp", ".c", ".cc")
-
 # Pragmas and tool directives look like code but are configuration.
 DIRECTIVE = re.compile(
     r"^(noqa|type:|pylint:|pyright:|mypy:|fmt:|isort:|ruff:|shellcheck|-\*-|NOLINT|clang-format|eslint|"
@@ -259,40 +259,20 @@ DIRECTIVE = re.compile(
 )
 
 
-# A comment or a string literal, so that a `#` inside a string, even one that spans lines, is data.
-PY_TOKEN = re.compile(
-    r"#[^\n]*|\"\"\"(?:\\.|[^\\])*?\"\"\"|'''(?:\\.|[^\\])*?'''|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'",
-    re.S,
-)
-
-
 def python_comments(lines):
-    """Line numbers and texts of the comments that occupy whole lines. A regular expression rather than
-    `tokenize`, which is several times slower and gives the same comments for the files of the repository."""
-    text = "\n".join(lines)
-    number, position = 1, 0
-    for token in PY_TOKEN.finditer(text):
-        if token.group().startswith("#"):
-            number += text.count("\n", position, token.start())
-            position = token.start()
-            if not text[text.rfind("\n", 0, position) + 1 : position].strip():
-                yield number, token.group()
+    """Line numbers and texts of the comments that occupy whole lines, as found by the Python tokenizer:
+    a `#` inside a string literal is data, not a comment."""
+    tokens = tokenize.generate_tokens(io.StringIO("\n".join(lines)).readline)
+    for token in tokens:
+        if token.type == tokenize.COMMENT and not token.line[: token.start[1]].strip():
+            yield token.start[0], token.string
 
 
 RAW_STRING_START = re.compile(r'(?<![A-Za-z0-9_])(?:u8|[uUL])?R"([^()\\ ]{0,16})\(')
 
 
-def regex_literal_follows(line, i):
-    """Whether a `/` at `i` can start a JavaScript regular expression: the line starts before it, or a bracket, an
-    operator or `return` does. It looks back from `i`: a regular expression over `line[:i]` is quadratic in the line."""
-    while i > 0 and line[i - 1].isspace():
-        i -= 1
-    if i == 0 or line[i - 1] in "(,=:[!&|?{};":
-        return True
-    return line.startswith("return", i - 6) and (i == 6 or not (line[i - 7].isalnum() or line[i - 7] == "_"))
+REGEX_LITERAL_FOLLOWS = re.compile(r"(^|[(,=:\[!&|?{};]|\breturn)\s*$")
 REGEX_LITERAL = re.compile(r"/(?![/*])(?:[^/\\\[]|\\.|\[(?:[^\]\\]|\\.)*\])+/")
-# The characters at which a literal or a comment can start; the scan skips the others.
-C_LITERAL_SPECIAL = re.compile(r"[/\"'`]|R\"")
 
 
 def c_literal_lines(lines):
@@ -318,11 +298,6 @@ def c_literal_lines(lines):
                 block_comment = False
                 i = position + 2
                 continue
-            special = C_LITERAL_SPECIAL.search(line, i)
-            if special is None:
-                break
-            # The prefix of a raw string (`u8`, `u`, `U` or `L`) is up to two characters in front of its `R`.
-            i = max(i, special.start() - 2) if special.group() == 'R"' else special.start()
             if line.startswith("//", i):
                 break
             if line.startswith("/*", i):
@@ -339,7 +314,7 @@ def c_literal_lines(lines):
                 i = position + len(terminator)
                 continue
             c = line[i]
-            if c == "/" and regex_literal_follows(line, i):
+            if c == "/" and REGEX_LITERAL_FOLLOWS.search(line[:i]):
                 regex = REGEX_LITERAL.match(line, i)  # A JavaScript regular expression may contain quotes.
                 if regex:
                     i = regex.end()
@@ -383,11 +358,13 @@ def sh_heredoc_lines(lines):
     return inside
 
 
-def full_line_comments(lines, lang, literals=True):
-    # Without a string that spans lines, every line that starts with `#` is a comment: the scan for strings is not needed.
-    if lang == "py" and any('"""' in line or "'''" in line or line.endswith("\\") for line in lines):
-        return list(python_comments(lines))
-    literal = set() if not literals else c_literal_lines(lines) if lang == "c" else sh_heredoc_lines(lines) if lang == "sh" else set()
+def full_line_comments(lines, lang):
+    if lang == "py":
+        try:
+            return list(python_comments(lines))
+        except (tokenize.TokenError, SyntaxError):
+            pass  # Not valid Python (a template or a fixture): look at every line that starts with `#`.
+    literal = c_literal_lines(lines) if lang == "c" else sh_heredoc_lines(lines) if lang == "sh" else set()
     return [
         (number, line.strip())
         for number, line in enumerate(lines, 1)
@@ -398,13 +375,13 @@ def full_line_comments(lines, lang, literals=True):
 COMMENT_MARKER = {"c": "//", "py": "#", "sh": "#"}
 
 
-def comment_blocks(lines, lang, literals=True):
+def comment_blocks(lines, lang):
     """Runs of consecutive full-line comments as lists of `(line number, text after the comment marker)`.
     The text keeps its indentation relative to the marker; the common indentation is removed later."""
     marker = COMMENT_MARKER[lang]
     block = []
     previous = None
-    for number, comment in full_line_comments(lines, lang, literals):
+    for number, comment in full_line_comments(lines, lang):
         is_comment = True
         if lang == "c" and comment.startswith(("///", "//!")):
             is_comment = False  # Documentation comments may contain examples.
@@ -424,10 +401,8 @@ def find_commented_code(path, lines):
     lang = LANGS.get(path[path.rfind("."):])
     if lang is None:
         return []
-    # C++ spans lines only with a raw string: without `R"`, skip the scan for literals.
-    literals = not path.endswith(CPP_SUFFIXES) or any('R"' in line for line in lines)
     findings = []
-    for block in comment_blocks(lines, lang, literals):
+    for block in comment_blocks(lines, lang):
         raws = [t for _, t in block]
         texts = [t.strip() for t in raws]
         if lang == "py":
@@ -449,38 +424,10 @@ def find_commented_code(path, lines):
     return findings
 
 
-# Every comment line that can be flagged as code matches one of these, and so does a line of every Python
-# statement; `rg` skips the files without such a line, which are most of them. `(?-u:.)` also matches bytes
-# that are not UTF-8, which Python reads as U+FFFD.
-CANDIDATE_LINES = {
-    "c": [r"^\s*//(?:(?-u:[^/!])(?-u:.)*)?[;{}\])]\s*$", r"^\s*//\s*" + C_KEYWORD_START.pattern.removeprefix("^")],
-    "sh": [rf"^\s*#\s*(?:fi|done|esac|then|else|do|\}}|\{{|;;|[A-Za-z_][A-Za-z0-9_]*=|(?:export|local)\s|(?:{SH_COMMANDS})(?:\s|$))"],
-    "py": [r"^\s*#(?-u:.)*[=(:]", r"^\s*#\s*(?:import|from|return|raise|assert|del|global|nonlocal|await|async)\b"],
-}
-
-
-def candidate_files(files):
-    """The `files` that have a comment line matching `CANDIDATE_LINES`, in the same order."""
-    by_lang = {}
-    for path in files:
-        lang = LANGS.get(path[path.rfind("."):])
-        if lang is not None:
-            by_lang.setdefault(lang, []).append(path)
-    selected = set()
-    for lang, paths in by_lang.items():
-        patterns = [arg for pattern in CANDIDATE_LINES[lang] for arg in ("-e", pattern)]
-        result = subprocess.run(["rg", "-l", "-a", "--no-ignore", *patterns, "--", *paths], capture_output=True, text=True)
-        # 1 means no match; anything else is an error that must not pass as "no commented-out code".
-        if result.returncode not in (0, 1):
-            raise RuntimeError(f"rg failed: {result.stderr}")
-        selected.update(result.stdout.splitlines())
-    return [path for path in files if path in selected]
-
-
 def check_commented_code(files) -> str:
     """Report of the commented-out code in `files`, empty if there is none."""
     messages = []
-    for path in candidate_files(files):
+    for path in files:
         with open(path, encoding="utf-8", errors="replace") as f:
             lines = f.read().split("\n")
         for line, count, sample in find_commented_code(path, lines):

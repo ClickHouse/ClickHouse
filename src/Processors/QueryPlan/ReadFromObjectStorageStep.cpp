@@ -427,10 +427,7 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
 
     const bool parallelize_output = context->getSettingsRef()[Setting::parallelize_output_from_storages];
     /// `max_num_streams` is a read-parallelism request, not a thread budget.
-    size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
-    /// A read that only counts rows passes on chunks without values (see `readsOnlyRowCount`): more streams would only start threads.
-    if (count_in_one_chunk)
-        resize_to = std::min(resize_to, pipe.numOutputPorts());
+    const size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
     /// The format of a data lake configuration is only the format new files are written in, while
     /// the files of the snapshot that is read can have any format, and resizing after a reader
     /// that keeps the file order would scramble it again.

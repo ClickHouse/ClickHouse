@@ -384,9 +384,6 @@ public:
 
     [[nodiscard]] bool isNotTruncableEngine() const;
 
-    /// Engines that reject every `INSERT`
-    [[nodiscard]] bool isNotWritableEngine() const;
-
     [[nodiscard]] bool isEngineReplaceable() const;
 
     [[nodiscard]] bool isAnotherRelationalDatabaseEngine() const;
@@ -403,7 +400,6 @@ public:
 
     [[nodiscard]] bool isAttached() const;
 
-    /// Detached itself in an attached database, so ATTACH can bring it back
     [[nodiscard]] bool isDettached() const;
 
     [[nodiscard]] String getDatabaseName() const;

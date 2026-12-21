@@ -4923,25 +4923,11 @@ public:
         return res;
     }
 
-    template <typename FromDataType, typename ConvertToDataType, ConvertFromStringParsingMode mode = parsing_mode>
+    template <typename FromDataType, typename ConvertToDataType>
     [[nodiscard]] ColumnPtr parse(
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, UInt32 scale [[maybe_unused]]) const
     {
-        /// Same as in ConvertImpl: toDateTimeOrNull and similar functions parse according to cast_string_to_date_time_mode, like toDateTime.
-        if constexpr (mode == ConvertFromStringParsingMode::Basic && has_best_effort_parsing_modes<ConvertToDataType>)
-        {
-            switch (settings.cast_string_to_date_time_mode)
-            {
-                case FormatSettings::DateTimeInputFormat::Basic:
-                    break;
-                case FormatSettings::DateTimeInputFormat::BestEffort:
-                    return parse<FromDataType, ConvertToDataType, ConvertFromStringParsingMode::BestEffort>(arguments, result_type, input_rows_count, scale);
-                case FormatSettings::DateTimeInputFormat::BestEffortUS:
-                    return parse<FromDataType, ConvertToDataType, ConvertFromStringParsingMode::BestEffortUS>(arguments, result_type, input_rows_count, scale);
-            }
-        }
-
-        using Convert = ConvertThroughParsing<FromDataType, ConvertToDataType, exception_mode, mode>;
+        using Convert = ConvertThroughParsing<FromDataType, ConvertToDataType, exception_mode, parsing_mode>;
 
         /// Only the decimal types (`DateTime64` and `Time64` are among them) take the scale. Without it, the other types
         /// share the code with the conversions of `CAST` and of the functions that throw an exception, which do not pass it.

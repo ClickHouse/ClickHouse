@@ -142,7 +142,6 @@ public:
 #endif
 
     void insertFromNotNullable(const IColumn & src, size_t n);
-    void insertRangesFrom(std::span<const SourceRange> ranges) override;
     void insertRangeFromNotNullable(const IColumn & src, size_t start, size_t length);
     void insertManyFromNotNullable(const IColumn & src, size_t position, size_t length);
 

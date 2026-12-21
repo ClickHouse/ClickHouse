@@ -643,7 +643,7 @@ protected:
     bool load_suggestions = false;
     bool wait_for_suggestions_to_load = false;
 
-    /// Predictive next-token model (on by default, see --autocomplete_model), layered on top of
+    /// Optional predictive next-token model (opt-in via --autocomplete_model), layered on top of
     /// `suggest`. A member so it outlives the line reader, which holds a pointer to it. Held by
     /// pointer (with a forward declaration) to keep the heavy model/connection headers out of the
     /// widely-included ClientBase.h.
