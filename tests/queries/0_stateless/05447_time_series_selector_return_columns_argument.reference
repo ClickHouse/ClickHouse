@@ -1,7 +1,7 @@
 -- the returned columns for each layout of the table
-id	Tuple(UInt64, LowCardinality(UUID))					
+id	Tuple(UInt64, UUID)					
 samples	Array(Tuple(DateTime64(3), Float64))					
-id	Tuple(UInt64, LowCardinality(UUID))					
+id	Tuple(UInt64, UUID)					
 timestamp	DateTime64(3)					
 value	Float64					
 id	Tuple(UInt64, LowCardinality(UUID))					

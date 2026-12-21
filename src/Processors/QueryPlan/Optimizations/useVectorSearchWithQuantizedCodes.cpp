@@ -395,7 +395,7 @@ bool optimizeVectorSearchWithQuantizedCodes(
     ActionsDAG approx_dag(inner_input_header->getColumnsWithTypeAndName());
     const auto & code_node = approx_dag.findInOutputs(codes_column);
 
-    auto reference_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
+    auto reference_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
     Array reference_field_array;
     reference_field_array.reserve(reference_vector.size());
     for (Float64 value : reference_vector)
@@ -403,17 +403,17 @@ bool optimizeVectorSearchWithQuantizedCodes(
     const auto & reference_node = approx_dag.addColumn(
         reference_type->createColumnConst(1, Field(reference_field_array)), reference_type, "__quantize_reference");
 
-    auto string_type = std::make_shared<DataTypeString>();
+    auto string_type = make_intrusive<DataTypeString>();
     const auto & method_node = approx_dag.addColumn(
         string_type->createColumnConst(1, Field(method)), string_type, "__quantize_method");
 
-    auto uint64_type = std::make_shared<DataTypeUInt64>();
+    auto uint64_type = make_intrusive<DataTypeUInt64>();
     const auto & dimensions_node = approx_dag.addColumn(
         uint64_type->createColumnConst(1, Field(dimensions)), uint64_type, "__quantize_dimensions");
     const auto & bits_node = approx_dag.addColumn(
         uint64_type->createColumnConst(1, Field(bits)), uint64_type, "__quantize_bits");
 
-    auto uint8_type = std::make_shared<DataTypeUInt8>();
+    auto uint8_type = make_intrusive<DataTypeUInt8>();
     const auto & is_l2_node = approx_dag.addColumn(
         uint8_type->createColumnConst(1, Field(static_cast<UInt64>(is_l2_shortlist ? 1 : 0))), uint8_type, "__quantize_is_l2");
 
@@ -472,7 +472,7 @@ bool optimizeVectorSearchWithQuantizedCodes(
         if (is_l2)
         {
             /// The estimators return the squared L2 distance, slightly negative for a near match due to rounding.
-            auto float32_type = std::make_shared<DataTypeFloat32>();
+            auto float32_type = make_intrusive<DataTypeFloat32>();
             const auto & zero_node = expression.addColumn(float32_type->createColumnConst(1, Field(0.0)), float32_type, "__quantize_zero");
             converted = &expression.addFunction(FunctionFactory::instance().get("greatest", context), {converted, &zero_node}, {});
             converted = &expression.addFunction(FunctionFactory::instance().get("sqrt", context), {converted}, {});
