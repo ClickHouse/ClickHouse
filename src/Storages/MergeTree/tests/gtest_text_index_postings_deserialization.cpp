@@ -321,7 +321,7 @@ TEST(TextIndexPostingsDeserializationTest, ForgedBitmapRejected)
     };
     auto read_uint32 = [](const String & payload, size_t offset)
     {
-        UInt32 value;
+        UInt32 value = 0;
         memcpy(&value, payload.data() + offset, sizeof(value));
         return value;
     };
