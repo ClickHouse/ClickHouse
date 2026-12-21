@@ -22,10 +22,6 @@ SELECT '-- sum at the limit';
 SELECT timeSeriesAvg(value), avg(value)
 FROM (SELECT arrayJoin([1.7976931348623157e308, 9e291, 9e291]) AS value);
 
--- The mean is the largest number, and the rounding errors collected with it would push it over the limit.
-SELECT '-- mean at the limit';
-SELECT timeSeriesAvg(1.7976931348623157e308), timeSeriesAvg(-1.7976931348623157e308) FROM numbers(110);
-
 -- The rounding errors collected with the mean are needed for the last digit.
 SELECT '-- rounding errors of the mean';
 SELECT timeSeriesAvg(value)

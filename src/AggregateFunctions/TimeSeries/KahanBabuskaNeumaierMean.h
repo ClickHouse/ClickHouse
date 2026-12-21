@@ -63,19 +63,6 @@ class KahanBabuskaNeumaierMean
         accumulated.add(value / new_count);
     }
 
-    /// The mean corrected by the rounding errors it has collected. The mean of finite values is never beyond the largest
-    /// `Float64`, but the correction can push a mean at that limit over it: the result is then the largest number of
-    /// the same sign. Prometheus returns an infinite value in this case.
-    [[nodiscard]] Float64 getCompensatedMean() const
-    {
-        chassert(state == State::Mean);
-        const Float64 compensated_mean = accumulated.get();
-        if (std::isinf(compensated_mean) && std::isfinite(accumulated.sum)) [[unlikely]]
-            return std::copysign(std::numeric_limits<Float64>::max(), compensated_mean);
-        else
-            return compensated_mean;
-    }
-
 public:
     /// Adds a value. The first value is always taken as the sum, also an infinite one.
     void add(Float64 value)
@@ -137,7 +124,7 @@ public:
         if (count == 0)
             return std::numeric_limits<Float64>::quiet_NaN();
         else if (state == State::Mean)
-            return getCompensatedMean();
+            return accumulated.get();
         else
         {
             const Float64 values_count = static_cast<Float64>(count);
