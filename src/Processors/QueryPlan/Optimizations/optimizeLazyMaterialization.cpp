@@ -148,14 +148,14 @@ static void updateRequiredColumnsForFilterDAG(VectorWithMemoryTracking<bool> & r
     required_output_positions[i] = true;
 }
 
-/// A function whose result depends on the block it runs on: a stateful one (`rowNumberInAllBlocks`,
-/// `runningDifference`) or one not deterministic within a query (`rowNumberInBlock`, `blockSize`, `rand`).
+/// A function whose result depends on the block it runs on (`IFunctionBase::isBlockDependent`: `rowNumberInAllBlocks`,
+/// `runningDifference`, `blockSize`), or one not deterministic within a query (`rand`).
 /// Such a function must not be moved into the lazy half, because there it would run on the rows that
 /// survived the `LIMIT` instead of the original blocks, and return different values.
 static bool dependsOnItsBlock(const ActionsDAG::Node & node)
 {
     return node.type == ActionsDAG::ActionType::FUNCTION
-        && (node.function_base->isStateful() || !node.function_base->isDeterministicInScopeOfQuery());
+        && (node.function_base->isBlockDependent() || !node.function_base->isDeterministicInScopeOfQuery());
 }
 
 /// Mark as required the outputs of the DAG that are computed by a function depending on its block,

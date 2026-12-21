@@ -147,9 +147,11 @@ namespace QueryPlanOptimizations
 /// the executed read writes its entries under it.
 PrewhereInfoPtr buildTopKDynamicFilterPrewhere(const PrewhereInfoPtr & existing_prewhere_info, const TopKFilterInfo & top_k_filter_info);
 
-/// True if the actions depend on the block they run on, which the threshold filter shrinks: a stateful
-/// function, or one not deterministic within a query (`blockSize`, `rand`, but not `today`), also inside the
-/// body of a lambda (`arrayMap(x -> rowNumberInBlock(), arr)`).
+/// True if the actions depend on the block they run on, which the threshold filter shrinks: they have a
+/// block-dependent function (`blockSize`, `rowNumberInBlock`, see `ActionsDAG::hasBlockDependentFunctions`),
+/// also inside the body of a lambda (`arrayMap(x -> rowNumberInBlock(), arr)`).
+/// This check is broader than the property: a function that is not deterministic within a query
+/// (`rand`, but not `today`) counts as well, although it is not block-dependent.
 bool dependsOnItsBlock(const ActionsDAG & actions);
 }
 
