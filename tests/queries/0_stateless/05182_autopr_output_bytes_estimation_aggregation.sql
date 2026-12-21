@@ -1,3 +1,4 @@
+-- Random settings limits: aggregation_in_order_max_block_bytes=(1048576, None)
 -- For runs with the old analyzer
 
 SET enable_parallel_replicas=1, automatic_parallel_replicas_mode=2, parallel_replicas_local_plan=1,
