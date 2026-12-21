@@ -8,6 +8,7 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/PlainRewritableMetrics.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Transactions/Preconditions.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/UndoWithRetries.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <filesystem>
 #include <memory>
@@ -105,9 +106,25 @@ private:
     const std::shared_ptr<PlainRewritableMetrics> metrics;
 
     std::unordered_map<std::string, std::optional<DirectoryRemoteInfo>> from_tree_info;
+    /// See `setUndoFence`.
+    UndoFence * undo_fence = nullptr;
+    /// See `setConditionalOnStoredState`.
+    bool conditional_on_stored_state = false;
+    /// Whether `execute` has started a request that gives a directory its new name.
+    bool rename_attempted = false;
+    /// The directories of the subtree (by the keys of `from_tree_info`) that `execute` has started to rename, in order.
+    VectorWithMemoryTracking<std::string> attempted_subdirs;
 
     std::unique_ptr<WriteBufferFromFileBase> createWriteBuf(const DirectoryRemoteInfo & remote_info, std::optional<std::string> expected_logical_path);
     void rewriteSingleDirectory(const std::filesystem::path & from, const std::filesystem::path & to, const DirectoryRemoteInfo & remote_info, WriteBuffer & buffer);
+    /// Under a path that this server shares with other servers (see `setConditionalOnStoredState`), for a request
+    /// that may have been sent before: gives a directory of the subtree the path `target_path`, if its object has it
+    /// under `current_path`. The write replaces only the object that was read, as the rename does. Does nothing if
+    /// the object has the directory as it has to be, and refuses if it has anything else.
+    /// `undo` gives the directories that `execute` has reached their old paths back with it, and `execute` finishes
+    /// with it a rename whose last request has failed.
+    void moveSingleDirectoryIfStoredAs(
+        const std::filesystem::path & current_path, const std::filesystem::path & target_path, const DirectoryRemoteInfo & remote_info);
 
 public:
     MetadataStorageFromPlainObjectStorageMoveDirectoryOperation(
@@ -117,6 +134,24 @@ public:
         std::shared_ptr<IObjectStorage> object_storage_,
         std::shared_ptr<PlainRewritableLayout> layout_,
         std::shared_ptr<PlainRewritableMetrics> metrics_);
+
+    /// The fence of the transaction is told before the request that gives the directory itself its new name, which
+    /// `execute` sends after the ones for its subdirectories (see `UndoFence::onDirectoryRename`). If that request
+    /// fails, it is repeated until the directory has its new name (see `finishWithRetries`).
+    void setUndoFence(UndoFence & undo_fence_) { undo_fence = &undo_fence_; }
+
+    /// For a directory under a path that this server shares with other servers. This server checks that it may write
+    /// under the path before it sends the rename, but the check says nothing about when the request reaches the
+    /// object storage: it can arrive after another server has become the writer and has read the directory under its
+    /// old name. So the rename is made a compare-and-swap of the `prefix.path` object of every directory of the
+    /// subtree: the object is read, the rename is refused if it does not have the directory under the path that this
+    /// server knows, and it is replaced only if it is still the object that was read (a conditional write).
+    /// A server that becomes the writer gives another name to every directory that an earlier writer could still
+    /// publish as a data part (see `MergeTreeData::renameTemporaryDirectoriesOfEarlierLeaders`), so such a rename of
+    /// the earlier writer either is seen by that server or changes nothing.
+    /// A rename that finds the directory under another path means that this server does not know what is stored, so
+    /// the writers of the path are told to read it again (see `UndoFence::onStoredStateDiffers`).
+    void setConditionalOnStoredState() { conditional_on_stored_state = true; }
 
     void execute() override;
     void undo() override;

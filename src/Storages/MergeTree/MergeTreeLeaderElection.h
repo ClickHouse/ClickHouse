@@ -63,6 +63,14 @@ public:
     /// Stop the background heartbeat task and relinquish leadership.
     void stop();
 
+    /// Stop serving writes immediately, for a caller that must not wait for the background operations of the table, because it may be one
+    /// of them: an operation that failed and had to leave its published parts on the shared storage, so that the
+    /// parts of this node no longer match the storage (see `MergeTreeData::Transaction::undoPublishedRenames`).
+    /// `isLeader` is false in the given leadership epoch from this call on, and the heartbeat task does the
+    /// transition to a follower. A request for an epoch that is already over does nothing: the takeover that
+    /// ended it has read the parts from the storage.
+    void stepDownFromEpoch(UInt64 epoch) noexcept;
+
     /// Returns true if this instance currently holds the leader lease
     /// and the heartbeat thread has renewed it recently enough.
     /// Normally the freshness threshold is `2 * heartbeat_interval`, which protects against
@@ -92,6 +100,20 @@ public:
     /// Throw `TABLE_IS_READ_ONLY` if not the leader or if takeover sync is still in
     /// progress. Used by user-facing write entry points (`assertNotReadonly`).
     void assertIsLeaderAndWritable() const;
+
+    /// A monotonically increasing counter incremented on every leadership acquisition (each
+    /// follower -> leader transition). A write path captures this value when it is admitted /
+    /// allocates block numbers and re-checks it before publishing the part: if leadership was
+    /// lost and reacquired in between, the epoch differs and the stale write must be rejected.
+    /// This is what distinguishes "we are the leader now" from "we are the same leader that
+    /// admitted this write" — `isLeader` alone cannot, because a reacquired lease looks fresh.
+    UInt64 leadershipEpoch() const { return leadership_epoch.load(std::memory_order_acquire); }
+
+    /// A name of the leadership epoch `epoch` of this instance that no other leadership epoch has, of this node or
+    /// of another one: `<epoch>_<the identifier of the instance, 32 hexadecimal digits>`. The epoch alone is a
+    /// counter of the instance: it starts from 1 on every node and again after a restart, while the identifier of
+    /// the instance is new every time (see `incarnation`).
+    String getLeadershipEpochName(UInt64 epoch) const;
 
     using CallbackOnLeadershipChange = std::function<void(bool /* is_leader */)>;
 
@@ -179,9 +201,15 @@ private:
     std::atomic<bool> stopped{false};
 
     /// Incremented under `leadership_change_mutex` on every follower -> leader transition.
-    /// `isLeaderAndWritable` reads it to tell that the state and the lease that it has checked are
-    /// of the same acquisition of the lease.
+    /// See `leadershipEpoch`.
     std::atomic<UInt64> leadership_epoch{0};
+
+    /// The newest leadership epoch that `stepDownFromEpoch` asked to end, or 0 if there was no such request
+    /// (the epochs of a leader start from 1).
+    std::atomic<UInt64> step_down_epoch{0};
+
+    /// Whether the current leadership epoch was asked to end.
+    bool isStepDownRequested() const;
 
     /// True while the heartbeat task is synchronously executing the takeover-sync
     /// callback (`on_leadership_change(true)`). Set via `TakeoverSyncScope`.

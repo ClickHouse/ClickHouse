@@ -133,6 +133,12 @@ void MergePlainMergeTreeTask::prepare()
 {
     stopwatch_ptr = std::make_unique<Stopwatch>();
 
+    /// Use the leadership epoch sampled before the source parts were selected (not the current
+    /// one: a foreground merge may reach `prepare` only after a leadership loss and reacquire).
+    /// `finish` re-checks it before publishing, so such a merge is rejected rather than publishing
+    /// a part whose source set and block range were chosen under the previous epoch.
+    admission_epoch = merge_mutate_entry->leadership_epoch;
+
     /// Reads and commits under its own transaction, which replaces the one a background merge was selected under.
     if (metadata_snapshot->hasUniqueKey())
     {
@@ -189,13 +195,16 @@ void MergePlainMergeTreeTask::finish()
 
     /// Under `leader_election`, enforce the writable-leader check BEFORE the rename inside
     /// `renameMergedTemporaryPart` publishes the covering part on shared storage. `transaction.commit`
-    /// re-checks the lease, but by then the rename has already happened, so a node that lost
-    /// leadership during the merge could leave a covering part a new leader then activates.
-    if (storage.hasLeaderElection())
-        storage.assertNotReadonly();
+    /// re-checks leadership, but by then the rename has already happened, so a node that lost
+    /// leadership during the merge could leave a covering part a new leader then activates. Use the
+    /// epoch captured when the merge was *selected* (not the current one): a merge that started
+    /// under a previous lease and only reaches `finish` after a leadership loss+reacquire must be
+    /// rejected, because its source parts and block range belong to the previous epoch.
+    storage.assertWritableLeaderAtEpoch(admission_epoch);
 
     if (metadata_snapshot->hasUniqueKey())
     {
+        /// `leader_election` is not allowed for UNIQUE KEY tables (see `StorageMergeTree`), so no publish fence is needed here.
         /// Holds open the window between the merge's snapshot and its commit, where a kill is a late one.
         FailPointInjection::pauseFailPoint(FailPoints::unique_key_merge_pause_before_commit);
 
@@ -212,6 +221,17 @@ void MergePlainMergeTreeTask::finish()
     else
     {
         MergeTreeData::Transaction transaction(storage, txn.get());
+
+        /// Also arm the publish fence: `transaction.commit` then re-checks the same epoch (a lease
+        /// lost and reacquired between the rename and the commit would pass a plain leadership
+        /// check). If the check fails, the merged part is not activated by this leadership epoch.
+        /// It is not renamed back either: it holds the rows of its source parts, and a rename back
+        /// that reaches the storage late could take it away from a leader that has adopted it and
+        /// removed the sources. It stays published, and this node gives up the epoch, so that the
+        /// next takeover loads it from the storage (see `Transaction::undoPublishedRenames`).
+        if (storage.hasLeaderElection())
+            transaction.setPublishFenceEpoch(admission_epoch);
+
         storage.merger_mutator.renameMergedTemporaryPart(new_part, future_part->parts, txn, transaction);
         transaction.commit();
     }

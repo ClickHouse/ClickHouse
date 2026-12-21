@@ -73,7 +73,8 @@ MergeTreeSink::MergeTreeSink(
     StorageMergeTree & storage_,
     StorageMetadataPtr metadata_snapshot_,
     size_t max_parts_per_block_,
-    ContextPtr context_)
+    ContextPtr context_,
+    UInt64 commit_epoch_)
     : SinkToStorage(std::make_shared<const Block>(metadata_snapshot_->getSampleBlock()))
     , storage(storage_)
     , metadata_snapshot(metadata_snapshot_)
@@ -81,6 +82,7 @@ MergeTreeSink::MergeTreeSink(
     , context(context_)
     , storage_snapshot(storage.getStorageSnapshotWithoutData(metadata_snapshot, context_))
     , deduplicate((*storage.getSettings())[MergeTreeSetting::non_replicated_deduplication_window] > 0 && storage.getDeduplicationLog() != nullptr)
+    , commit_epoch(commit_epoch_)
     , parts_to_sync([&storage_](const MergeTreeDataPartPtr & part) { storage_.detachPartAfterFailedFsync(part); })
 {
     LOG_TEST(storage.log, "Create MergeTreeSink, deduplicate={}", deduplicate);
@@ -457,16 +459,24 @@ std::vector<std::string> MergeTreeSink::commitPart(MergeTreeMutableDataPartPtr &
     /// It's important to create it outside of lock scope because
     /// otherwise it can lock parts in destructor and deadlock is possible.
     MergeTreeData::Transaction transaction(storage, context->getCurrentTransaction().get());
+
+    /// Arm the publish fence: `transaction.commit` then re-checks the leader/epoch under which
+    /// this insert was admitted (not merely leadership) and renames the published part back to
+    /// its temporary directory if the check fails, so a lease lost — or lost and reacquired —
+    /// between the rename below and the commit cannot leave a part of a failed `INSERT` on
+    /// shared storage for the next leader to activate.
+    if (storage.hasLeaderElection())
+        transaction.setPublishFenceEpoch(commit_epoch);
+
     {
         auto lock = storage.lockParts();
 
-        /// Under `leader_election`, check that this node is still the writable leader BEFORE anything in this
-        /// critical section touches shared object storage (the part rename below). `transaction.commit`
-        /// re-checks the lease, but by then the rename has already happened, so the check must be here.
-        /// The lease alone is not enough: while a takeover sync is in progress, the block number counter
-        /// that `fillNewPartName` reads is not yet advanced past the parts of the previous leader.
-        if (storage.hasLeaderElection())
-            storage.assertNotReadonly();
+        /// Under `leader_election`, enforce the leader/epoch check BEFORE anything in this critical
+        /// section touches shared object storage (the part rename below). `transaction.commit`
+        /// re-checks leadership, but by then the rename has already happened, so the fence must be
+        /// here. Checking here also rejects an `INSERT` admitted under a previous lease epoch (stale
+        /// block numbers).
+        storage.assertWritableLeaderAtEpoch(commit_epoch);
 
         auto block_holder = storage.fillNewPartName(part, lock);
 

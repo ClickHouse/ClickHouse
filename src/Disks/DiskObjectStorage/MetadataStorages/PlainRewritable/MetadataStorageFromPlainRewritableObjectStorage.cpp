@@ -1361,6 +1361,10 @@ void MetadataStorageFromPlainRewritableObjectStorage::dropCache()
 
 void MetadataStorageFromPlainRewritableObjectStorage::refresh(UInt64 not_sooner_than_milliseconds)
 {
+    /// An explicit request (zero) must not be skipped: its caller relies on a reload that starts after the
+    /// call, e.g. a `MergeTree` table with `leader_election` taking over writes needs to see every part the
+    /// previous leader committed. So it bypasses the throttle and waits for a concurrent refresh (which may
+    /// have listed the storage before the request) instead of returning, then reloads on its own.
     const bool explicit_request = not_sooner_than_milliseconds == 0;
     if (explicit_request)
         previous_refresh.restart();
@@ -1392,6 +1396,75 @@ void MetadataStorageFromPlainRewritableObjectStorage::shutdown()
     /// Stop the background writes and write the latest state synchronously: the next start loads it.
     snapshot_write_task->deactivate();
     writeSnapshotIfDirty();
+}
+
+void MetadataStorageFromPlainRewritableObjectStorage::registerPathSharedWithOtherServers(const std::string & path, SharedPathWriterPtr writer)
+{
+    {
+        auto normalized_path = pathToGenericString(normalizePath(path));
+        std::lock_guard lock(shared_paths_mutex);
+        const auto it = std::ranges::find(shared_paths, normalized_path, &SharedPath::path);
+        if (it == shared_paths.end())
+            shared_paths.push_back(SharedPath{.path = std::move(normalized_path), .writer = std::move(writer)});
+        else
+            it->writer = std::move(writer);
+    }
+
+    shared_with_other_servers.store(true);
+}
+
+std::optional<std::string> MetadataStorageFromPlainRewritableObjectStorage::getPathSharedWithOtherServers(const NormalizedPath & path) const
+{
+    if (!shared_with_other_servers.load(std::memory_order_relaxed))
+        return std::nullopt;
+
+    std::lock_guard lock(shared_paths_mutex);
+
+    const auto * res = findInnermostSharedPath(pathToGenericString(path));
+    if (!res)
+        return std::nullopt;
+    return res->path;
+}
+
+const MetadataStorageFromPlainRewritableObjectStorage::SharedPath *
+MetadataStorageFromPlainRewritableObjectStorage::findInnermostSharedPath(const std::string & normalized_path) const
+{
+    const SharedPath * res = nullptr;
+    for (const auto & shared_path : shared_paths)
+    {
+        const auto & prefix = shared_path.path;
+        const bool contains = prefix.empty()
+            || (normalized_path.starts_with(prefix) && (normalized_path.size() == prefix.size() || normalized_path[prefix.size()] == '/'));
+
+        if (contains && (!res || prefix.size() > res->path.size()))
+            res = &shared_path;
+    }
+    return res;
+}
+
+void MetadataStorageFromPlainRewritableObjectStorage::addWritersOfSharedPaths(const std::vector<std::string> & paths, UndoFence & fence) const
+{
+    if (!shared_with_other_servers.load(std::memory_order_relaxed))
+        return;
+
+    VectorWithMemoryTracking<SharedPathWriterPtr> writers;
+    {
+        std::lock_guard lock(shared_paths_mutex);
+        for (const auto & path : paths)
+        {
+            const auto * shared_path = findInnermostSharedPath(path);
+            if (!shared_path)
+                continue;
+
+            fence.addSharedPath(shared_path->path);
+            if (shared_path->writer && std::ranges::find(writers, shared_path->writer) == writers.end())
+                writers.push_back(shared_path->writer);
+        }
+    }
+
+    /// Without the mutex: a writer is code of the caller of `registerPathSharedWithOtherServers`.
+    for (auto & writer : writers)
+        fence.add(std::move(writer));
 }
 
 bool MetadataStorageFromPlainRewritableObjectStorage::existsFile(const std::string & path) const
@@ -1551,7 +1624,15 @@ void MetadataStorageFromPlainRewritableObjectStorageTransaction::commit(const Tr
         /// 3. Execute all operations on top of write set.
         ///    The last operation replays the recorded changes on top of the latest fs, which may have been advanced
         ///    by concurrent transactions on unrelated paths in the meantime, and publishes the result.
-        operations.commit();
+        ///    If an operation fails, the ones before it are reversed, which changes the object storage again. Under
+        ///    a path that other servers write as well, that is done only while this server is still the one that
+        ///    writes there, in the epoch that it has now, before the first change, and only if no directory was
+        ///    renamed (see `UndoFence`).
+        metadata_storage.addWritersOfSharedPaths(affected_paths, undo_fence);
+        {
+            UndoFence::Scope undo_fence_scope(undo_fence);
+            operations.commit();
+        }
 
         /// 4. Remove the temporary objects left by the operations (backup copies of unlinked and moved files, the
         ///    objects of removed directories). They live under reserved names with a tombstone marker, so a reload
@@ -1713,13 +1794,17 @@ void MetadataStorageFromPlainRewritableObjectStorageTransaction::moveDirectory(c
     for (const auto & [moved_from, moved_to] : moved_copies)
         markFallbackCopyMoved(moved_from, moved_to);
 
-    operations.addOperation(std::make_unique<MetadataStorageFromPlainObjectStorageMoveDirectoryOperation>(
+    auto operation = std::make_unique<MetadataStorageFromPlainObjectStorageMoveDirectoryOperation>(
         normalizeDirectoryPath(pathFromString(path_from)),
         normalizeDirectoryPath(pathFromString(path_to)),
         commit_snapshot,
         metadata_storage.object_storage,
         metadata_storage.layout,
-        metadata_storage.metrics));
+        metadata_storage.metrics);
+    operation->setUndoFence(undo_fence);
+    if (metadata_storage.getPathSharedWithOtherServers(normalizePath(path_from)) || metadata_storage.getPathSharedWithOtherServers(normalizePath(path_to)))
+        operation->setConditionalOnStoredState();
+    operations.addOperation(std::move(operation));
 }
 
 void MetadataStorageFromPlainRewritableObjectStorageTransaction::unlinkFile(const std::string & path, bool if_exists, bool /*should_remove_objects*/)

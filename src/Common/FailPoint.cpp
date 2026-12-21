@@ -94,6 +94,8 @@ namespace DB
     ONCE(smt_lightweight_update_sleep_after_block_allocation) \
     PAUSEABLE_ONCE(mt_lightweight_update_pause_after_block_allocation) \
     ONCE(smt_merge_task_sleep_in_prepare) \
+    REGULAR(merge_tree_leader_election_stale_epoch_before_commit) \
+    REGULAR(merge_tree_leader_election_stale_lease_before_commit) \
     ONCE(rmt_lightweight_update_sleep_after_block_allocation) \
     ONCE(rmt_merge_task_sleep_in_prepare) \
     ONCE(merge_tree_refresh_parts_throw_once) \
@@ -310,11 +312,13 @@ namespace DB
     REGULAR(zero_copy_lock_zk_fail_after_op) \
     REGULAR(plain_object_storage_write_fail_on_directory_create) \
     REGULAR(plain_object_storage_write_fail_on_directory_move) \
+    REGULAR(plain_object_storage_write_fail_on_shared_directory_move_after_first) \
     PAUSEABLE(plain_object_storage_pause_before_unlink_file_finalize) \
     PAUSEABLE(plain_object_storage_pause_before_remove_recursive_finalize) \
     PAUSEABLE(plain_object_storage_pause_before_remove_recursive_metadata) \
     REGULAR(plain_object_storage_fail_on_finalize) \
     ONCE(plain_object_storage_fail_after_copy_on_file_move) \
+    ONCE(plain_object_storage_fail_after_shared_directory_rename) \
     REGULAR(zero_copy_unlock_zk_fail_before_op) \
     REGULAR(zero_copy_unlock_zk_fail_after_op) \
     REGULAR(plain_rewritable_object_storage_azure_not_found_on_init) \

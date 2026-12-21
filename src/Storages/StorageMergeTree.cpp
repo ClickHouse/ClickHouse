@@ -20,6 +20,7 @@
 #include <Databases/DatabasesCommon.h>
 #include <Databases/IDatabase.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/ISharedPathWriter.h>
 #include <Disks/DiskRoot.h>
 #include <Disks/DiskType.h>
 #include <Disks/supportWritingWithAppend.h>
@@ -135,6 +136,7 @@ namespace FailPoints
     extern const char mt_pause_before_register_mutation[];
     extern const char mt_alter_throw_in_durable_rollback[];
     extern const char mt_lightweight_update_pause_after_block_allocation[];
+    extern const char merge_tree_leader_election_stale_epoch_before_commit[];
 }
 
 namespace Setting
@@ -251,6 +253,48 @@ static bool supportTransaction(const Disks & disks, LoggerPtr log)
     return true;
 }
 
+namespace
+{
+
+/// Answers the disks of a table with `leader_election` about the lease (see `ISharedPathWriter`). A disk keeps the
+/// object for as long as the server works, so it does not keep the election of the table: for a table that is gone
+/// this server is not a writer.
+class LeaseHolderAsSharedPathWriter final : public ISharedPathWriter
+{
+public:
+    explicit LeaseHolderAsSharedPathWriter(std::weak_ptr<MergeTreeLeaderElection> election_)
+        : election(std::move(election_))
+    {
+    }
+
+    [[nodiscard]] UInt64 getEpoch() const override
+    {
+        const auto locked = election.lock();
+        return locked ? locked->leadershipEpoch() : 0;
+    }
+
+    [[nodiscard]] bool isWriterInEpoch(UInt64 epoch) const override
+    {
+        /// The state first, the epoch second: a lease that was lost and taken again gives another epoch.
+        const auto locked = election.lock();
+        return locked && locked->isLeader() && locked->leadershipEpoch() == epoch;
+    }
+
+    void onRollbackAbandoned(UInt64 epoch) const noexcept override
+    {
+        /// The lease may be healthy again (`isLeader` also refuses while the last renewal is too old), and then this
+        /// server would go on with a disk whose memory lacks what the failed transaction left in the storage. The
+        /// takeover that follows the step-down reads the disk again, like after any other change of the leader.
+        if (const auto locked = election.lock())
+            locked->stepDownFromEpoch(epoch);
+    }
+
+private:
+    const std::weak_ptr<MergeTreeLeaderElection> election;
+};
+
+}
+
 StoragePolicyPtr StorageMergeTree::getStoragePolicy() const
 {
     if (leader_election_state)
@@ -307,7 +351,7 @@ StorageMergeTree::StorageMergeTree(
             getStorageID().getNameForLogs());
 
     /// The path that `initializeDirectoriesAndFormatVersion` below makes the relative data path of the table.
-    /// Under `leader_election` the path of the lease is made of it before that.
+    /// Under `leader_election` the lease is needed before that, see the declaration of the directory to the disks.
     const String relative_data_path_for_lease = (*getSettings())[MergeTreeSetting::table_disk] ? String() : relative_data_path_;
 
     if ((*getSettings())[MergeTreeSetting::leader_election])
@@ -449,10 +493,26 @@ StorageMergeTree::StorageMergeTree(
             }
         }
 
+        /// The lease coordinates what the nodes do with the table, but not what a disk does on its own. So the directory
+        /// of the table is declared to the disk as written by other servers, before anything is written to it.
+        ///
+        /// What a disk does on its own after a failure is not coordinated by the lease: it reverses a
+        /// transaction that failed in the middle by more writes, and repeats them until the object storage accepts
+        /// them. That can be after another node has taken over and has loaded what the transaction published, for
+        /// example the result of a merge whose source parts the new leader has removed since. So the disk is given
+        /// the lease to ask (`LeaseHolderAsSharedPathWriter`), and it reverses a transaction under the directory
+        /// of the table only while this node holds the lease in the epoch in which the transaction began to change
+        /// the storage. Otherwise what the transaction changed stays, as after a node that stopped in the middle
+        /// of it, and the blobs that it wrote stay too.
+        ///
+        /// Only after every disk is validated: the declaration stays in effect for as long as the server works.
+        /// It is made below, once the election exists.
+
         /// Create the election state before the storage is exposed: `CREATE` / `ATTACH` publish the
         /// table before calling `startup`, and a concurrent `INSERT` must already see a follower then.
         /// Until `startup` starts the lease task, `isLeader` is false, so every write is rejected.
-        /// It is created before the parts are loaded: a part asks `hasLeaderElection` while it is loaded.
+        /// It is created before the directory of the table is initialized and the parts are loaded, after
+        /// the disks are validated above: see the declaration of the directory to the disks below.
 
         /// The lease is kept on the disk of the storage policy: it has one disk, see above.
         const DiskPtr lease_disk = getDisks().front();
@@ -481,6 +541,11 @@ StorageMergeTree::StorageMergeTree(
             getContext(),
             heartbeat_ms,
             session_timeout_ms);
+
+        /// See the comment above. Nothing was written to the directory of the table so far.
+        const auto shared_path_writer = std::make_shared<LeaseHolderAsSharedPathWriter>(leader_election_ptr);
+        for (const auto & disk : getDisks())
+            disk->getMetadataStorage()->registerPathSharedWithOtherServers(relative_data_path_for_lease, shared_path_writer);
 
         /// The disks are written by the leader, which may be another server, and a disk object outlives the tables
         /// that use it, so its metadata may be as old as its last reload. Reload it now, before anything of the table
@@ -610,11 +675,18 @@ void StorageMergeTree::startup()
                         /// retry would rediscover the same part, keeping the table read-only.
                         size_t newly_loaded = loadNewlyAppearedParts(/* strict_takeover = */ true);
 
+                        /// From the same listing as the parts above, and before writes are enabled: a part that an
+                        /// earlier leader was publishing when it lost the lease must not appear later, next to what
+                        /// this node makes of the parts that it replaces. If such a part has appeared since the
+                        /// listing, this throws, and the next attempt of the takeover loads it.
+                        size_t renamed_directories = renameTemporaryDirectoriesOfEarlierLeaders();
+
                         Int64 max_block_number = getMaxBlockNumber();
                         UInt64 next_block = std::max<UInt64>(increment.value.load(), static_cast<UInt64>(std::max<Int64>(0, max_block_number)));
                         increment.set(next_block);
-                        LOG_INFO(log, "Synced from shared storage: loaded {} new parts, max block {}, advanced counter to {}",
-                            newly_loaded, max_block_number, increment.value.load());
+                        LOG_INFO(log, "Synced from shared storage: loaded {} new parts, renamed {} temporary directories of earlier leaders, "
+                            "max block {}, advanced counter to {}",
+                            newly_loaded, renamed_directories, max_block_number, increment.value.load());
                     }
                     catch (...)
                     {
@@ -960,6 +1032,12 @@ std::optional<UInt64> StorageMergeTree::totalBytesUncompressed(const Settings &)
 SinkToStoragePtr
 StorageMergeTree::write(const ASTPtr & /*query*/, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
 {
+    /// Capture the leadership epoch BEFORE the admission gate and hand it to the sink. If it
+    /// were sampled after the gate, an `INSERT` that passes the gate under one lease, survives
+    /// a lose-and-reacquire window, and only then samples the epoch would inherit the new epoch
+    /// without ever passing the new epoch's writable-leader check. Captured first, any leadership
+    /// change after the gate makes the sink's commit-time `assertWritableLeaderAtEpoch` fail closed.
+    const UInt64 admission_epoch = currentLeadershipEpoch();
     assertNotReadonly();
 
     if (metadata_snapshot->hasUniqueKey() && !support_transaction)
@@ -970,7 +1048,8 @@ StorageMergeTree::write(const ASTPtr & /*query*/, const StorageMetadataPtr & met
     stopDelayingMergesAfterStartup();
 
     const auto & settings = local_context->getSettingsRef();
-    return std::make_shared<MergeTreeSink>(*this, metadata_snapshot, settings[Setting::max_partitions_per_insert_block], local_context);
+    return std::make_shared<MergeTreeSink>(
+        *this, metadata_snapshot, settings[Setting::max_partitions_per_insert_block], local_context, admission_epoch);
 }
 
 void StorageMergeTree::checkInsertIsAllowed(ContextPtr /*context*/) const
@@ -2727,6 +2806,11 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
     bool optimize_skip_merged_partitions,
     const std::function<void()> & on_wait_for_running_merges)
 {
+    /// Sample the leadership epoch before selecting the source parts and carry it with the
+    /// selected entry: the merge task publishes only if the epoch is still the same, so a
+    /// selection that outlives a leadership loss and reacquire is rejected. See `MergeMutateSelectedEntry::leadership_epoch`.
+    const UInt64 leadership_epoch = currentLeadershipEpoch();
+
     /// TODO(unique-key): support TTL; see `MergeTreeData::checkProperties`.
     if (metadata_snapshot->hasUniqueKey() && metadata_snapshot->hasAnyTTL())
         return std::unexpected(SelectMergeFailure{
@@ -2822,6 +2906,7 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
 
         auto entry = std::make_shared<MergeMutateSelectedEntry>(future_part, std::move(tagger), std::make_shared<MutationCommands>());
         entry->ttl_merge_slot = std::move(ttl_merge_slot);
+        entry->leadership_epoch = leadership_epoch;
         return entry;
     };
 
@@ -5914,9 +5999,54 @@ bool StorageMergeTree::canRunDestructiveCleanup() const
     return leader_election_ptr->isLeader();
 }
 
+UInt64 StorageMergeTree::currentLeadershipEpoch() const
+{
+    return leader_election_ptr ? leader_election_ptr->leadershipEpoch() : 0;
+}
+
+String StorageMergeTree::getLeadershipEpochName(UInt64 epoch) const
+{
+    return leader_election_ptr ? leader_election_ptr->getLeadershipEpochName(epoch) : String();
+}
+
+void StorageMergeTree::stepDownFromLeadershipEpoch(UInt64 epoch) const noexcept
+{
+    if (leader_election_ptr)
+        leader_election_ptr->stepDownFromEpoch(epoch);
+}
+
 bool StorageMergeTree::hasLeaderElection() const
 {
     return leader_election_ptr != nullptr;
+}
+
+void StorageMergeTree::assertWritableLeaderAtEpoch(UInt64 admission_epoch) const
+{
+    if (!leader_election_ptr)
+        return;
+
+    /// Test hook: deterministically simulate a leadership loss+reacquire between a write's
+    /// admission and its commit by presenting an older admission epoch than the current one, so
+    /// the epoch comparison below rejects the write before any shared write. Placed here so every
+    /// fenced publish path (insert, merge, partition DDL, attach) is covered.
+    fiu_do_on(FailPoints::merge_tree_leader_election_stale_epoch_before_commit,
+    {
+        admission_epoch = admission_epoch >= 1 ? admission_epoch - 1 : admission_epoch + 1;
+    });
+
+    /// Must still be the writable leader (not merely hold the lease): user/background writes are
+    /// only valid once the post-failover takeover sync has completed.
+    leader_election_ptr->assertIsLeaderAndWritable();
+
+    /// And must be the SAME leadership epoch that admitted this write. If leadership was lost and
+    /// reacquired in between, the block numbers were prepared under the previous
+    /// lease; publishing the part now would race the new leadership's own writes.
+    const UInt64 current_epoch = leader_election_ptr->leadershipEpoch();
+    if (current_epoch != admission_epoch)
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+            "Leadership epoch changed ({} -> {}) between this write's admission and its commit; "
+            "rejecting before publishing a part prepared under a stale lease (leader_election)",
+            admission_epoch, current_epoch);
 }
 
 std::string StorageMergeTree::getPostfixForTempPartName() const

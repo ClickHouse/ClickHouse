@@ -550,6 +550,7 @@ namespace FailPoints
     extern const char merge_tree_refresh_parts_commit_throw_once[];
     /// Pauses a commit after the covering parts are durable and before the covered parts get their removal TID.
     extern const char merge_tree_commit_pause_before_removing_covered_parts[];
+    extern const char merge_tree_leader_election_stale_lease_before_commit[];
     /// Throws a retryable error (`MEMORY_LIMIT_EXCEEDED`) while loading every outdated part in the
     /// background. Used to test that the loading is retried later instead of terminating the server.
     extern const char merge_tree_load_outdated_parts_retryable_error[];
@@ -5773,10 +5774,90 @@ size_t MergeTreeData::clearOldTemporaryDirectories(const String & root_path, siz
     return cleared_count;
 }
 
+size_t MergeTreeData::renameTemporaryDirectoriesOfEarlierLeaders()
+{
+    static constexpr std::string_view takeover_suffix = "_takeover";
+
+    /// The new names have the name of the leadership epoch, not its number: the number is a counter of this server,
+    /// so a directory that another server has renamed could already have the name with it.
+    const String epoch_name = getLeadershipEpochName(currentLeadershipEpoch());
+    size_t renamed_count = 0;
+
+    /// The temporary directories of this server have its token in their names (see `getPostfixForTempPartName`).
+    const String own_token = getPostfixForTempPartName();
+    const String own_token_in_name = own_token.empty() ? String() : fmt::format("_{}_", own_token);
+
+    for (const auto & disk : getDisks())
+    {
+        if (disk->isBroken() || disk->isReadOnly() || disk->isWriteOnce())
+            continue;
+
+        /// The directories are collected first: a rename changes the directory that is being listed.
+        VectorWithMemoryTracking<std::pair<String, String>> renames;
+        /// No operation of this server takes one of these names while its directory is renamed.
+        VectorWithMemoryTracking<scope_guard> holds;
+
+        if (disk->existsDirectory(relative_data_path))
+        {
+            for (auto it = disk->iterateDirectory(relative_data_path); it->isValid(); it->next())
+            {
+                /// The same names that the scan of the parts skips as temporary (see `loadNewlyAppearedParts`).
+                /// The files with such names are not what a part is published from.
+                const String name = it->name();
+                if (!name.starts_with("tmp") || !disk->existsDirectory(it->path()))
+                    continue;
+
+                auto hold = temporary_parts.tryHoldForCleanup(name);
+                if (!hold && !own_token_in_name.empty() && name.contains(own_token_in_name))
+                {
+                    /// An operation of this server that was admitted in an earlier leadership epoch still works in
+                    /// the directory. It is not a publication that can arrive late: the operation checks the epoch
+                    /// before every rename, and the listing has waited for the renames of this server that were in
+                    /// flight (a full reload of the metadata excludes its transactions). The token tells that the
+                    /// directory is the one of that operation: a name without it can be a directory of another server.
+                    LOG_DEBUG(log, "Leaving the temporary directory {}: an operation of this server works in it", fullPath(disk, it->path()));
+                    continue;
+                }
+                if (hold)
+                    holds.push_back(std::move(hold));
+
+                renames.emplace_back(
+                    it->path(),
+                    pathToGenericString(fs::path(relative_data_path) / fmt::format("delete_tmp_{}{}{}", name, takeover_suffix, epoch_name)));
+            }
+        }
+
+        for (const auto & [path_from, path_to] : renames)
+        {
+            /// As for the detach of a broken part in `loadNewlyAppearedParts`: this runs on the thread that renews the
+            /// lease, so the lease can expire meanwhile.
+            if (!mayMutateSharedStorage())
+                throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                    "The leader lease was not renewed within the session timeout during leadership takeover; "
+                    "refusing to rename the directory {} of an earlier leader as a possibly stale leader",
+                    fullPath(disk, path_from));
+
+            LOG_INFO(log, "Renaming the directory {} of an earlier leader to {}, so that it cannot be published as a part any more",
+                fullPath(disk, path_from), fullPath(disk, path_to));
+
+            disk->moveDirectory(path_from, path_to);
+            ++renamed_count;
+        }
+    }
+
+    return renamed_count;
+}
+
 scope_guard MergeTreeData::getTemporaryPartDirectoryHolder(const String & part_dir_name) const
 {
     temporary_parts.add(part_dir_name);
     return [this, part_dir_name]() { temporary_parts.remove(part_dir_name); };
+}
+
+bool MergeTreeData::holdsLeaseOfEpoch(UInt64 epoch) const
+{
+    /// The state first, the epoch second: a lease that was lost and taken again gives another epoch.
+    return mayMutateSharedStorage() && currentLeadershipEpoch() == epoch;
 }
 
 void MergeTreeData::removeSharedTemporaryDirectory(const DiskPtr & disk, const String & relative_path) const
@@ -9582,7 +9663,19 @@ void MergeTreeData::preparePartForCommit(MutableDataPartPtr & part, Transaction 
     chassert(!(!need_rename && rename_in_transaction));
 
     if (need_rename && !rename_in_transaction)
+    {
+        /// When the publish fence is armed (`leader_election`), remember the temporary directory
+        /// the part came from BEFORE the rename publishes it, so that a fence failure at
+        /// `Transaction::commit` can rename the part back (`undoPublishedRenames`). Otherwise an
+        /// insert that loses the lease between this rename and its commit would return an
+        /// exception to the client yet leave the part on shared storage, where the next leader
+        /// would load and activate it. The result of a merge is journaled too,
+        /// but it is not renamed back: the journal then tells which part was left published.
+        if (out_transaction.publish_fence_epoch)
+            out_transaction.published_parts_pending_commit.emplace_back(part, part->getDataPartStorage().getPartDirectory());
+
         part->renameTo(part->name, true);
+    }
 
     LOG_TEST(log, "preparePartForCommit: inserting {} into data_parts_indexes", part->getNameWithState());
     data_parts_indexes.insert(part);
@@ -9679,6 +9772,11 @@ bool MergeTreeData::renameTempPartAndReplaceImpl(
     if (part->hasLightweightDelete())
         has_lightweight_delete_parts.store(true);
 
+    /// Under `leader_election` the publish of a part with data that replaces other parts (the result of a merge)
+    /// is final: see `Transaction::undoPublishedRenames`.
+    if (out_transaction.publish_fence_epoch && part->rows_count != 0 && !hierarchy.covered_parts.empty())
+        out_transaction.publish_replaces_parts = true;
+
     /// All checks are passed. Now we can rename the part on disk.
     /// So, we maintain invariant: if a non-temporary part in filesystem then it is in data_parts
     preparePartForCommit(part, out_transaction, lock, /* need_rename= */ true, rename_in_transaction);
@@ -9737,8 +9835,12 @@ bool MergeTreeData::renameTempPartAndAdd(
         return false;
 
     if (!covered_parts.empty())
+    {
+        /// An added part must not replace anything, so its publish is taken back like that of any other added part.
+        out_transaction.publish_replaces_parts = false;
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Added part {} covers {} existing part(s) (including {})",
             part->name, covered_parts.size(), covered_parts[0]->name);
+    }
 
     return true;
 }
@@ -14067,10 +14169,11 @@ void MergeTreeData::optimizeDryRun(
     ContextPtr local_context)
 {
     /// DRY RUN PARTS executes a real merge task, bypassing StorageMergeTree::optimize's guard.
-    /// `InterpreterOptimizeQuery` calls this directly, so the `assertNotReadonly` of a regular
-    /// `OPTIMIZE` does not run. The merge writes a temporary part on
+    /// `InterpreterOptimizeQuery` calls this directly, so neither `assertNotReadonly` nor the
+    /// admission-epoch fence of a regular `OPTIMIZE` runs. The merge writes a temporary part on
     /// the table's disks and commits its storage transaction there — for a `leader_election`
-    /// table those disks are shared, so a follower would write into shared storage. There is no
+    /// table those disks are shared, so a follower (or a leader that lost and reacquired the
+    /// lease mid-command) would write into shared storage outside the admitted epoch. There is no
     /// node-local scratch path for it yet, so fail closed and reject the command outright.
     if ((*getSettings())[MergeTreeSetting::leader_election])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
@@ -14887,6 +14990,24 @@ MergeTreeData::Transaction::~Transaction()
 
 void MergeTreeData::Transaction::rollback(DataPartsLock * acquired_lock)
 {
+    /// A publish that is not followed by a commit must not survive (with the exceptions described in
+    /// `undoPublishedRenames`, which leaves some parts published). By the time a transaction with
+    /// `publish_fence_epoch` set can be rolled back, `renameParts` may already have made its parts
+    /// visible under their persistent names on the (possibly shared) storage, and the storage
+    /// listing is all the next leader has to go by: it would load the parts of a statement that
+    /// returned an exception. `validateCommitPreconditions` undoes the renames when its own fence
+    /// rejects the commit, but that is not the only throw point after the publish -- `commit` can
+    /// still fail in `commitTransaction`, in `getActivePartsToReplace`, or with the
+    /// `SERIALIZATION_ERROR` of `NonTransactionalRemovalLocks::lock`, and a caller can fail between
+    /// its own `renameParts` and `commit`. Undoing here covers all of them: the journal stays armed
+    /// until `commit` clears it, so this is a no-op for a transaction that went through. Runs before
+    /// the parts lock is taken.
+    /// If a rename back fails, the rest of the journal is abandoned and the exception is rethrown at
+    /// the end, after the parts are taken out of the working set: otherwise they would stay
+    /// `PreActive` until the restart, because nothing retries the rollback. The abandoned parts are
+    /// taken out of the working set below without removing their directories (`isAbandonedPublishedPart`).
+    const auto undo_exception = undoPublishedRenamesForRollback();
+
     if (!isEmpty())
     {
         /// The rollback of a cancelled merge or mutation must not be interrupted by its own cancellation:
@@ -14895,7 +15016,8 @@ void MergeTreeData::Transaction::rollback(DataPartsLock * acquired_lock)
         ThreadStatus::QueryCancellationBlocker cancellation_blocker;
 
         for (const auto & part : precommitted_parts)
-            part->version->setAndStoreCreationCSN(Tx::RolledBackCSN);
+            if (!isAbandonedPublishedPart(part))
+                part->version->setAndStoreCreationCSN(Tx::RolledBackCSN);
 
         auto non_detached_precommitted_parts = precommitted_parts;
 
@@ -14908,7 +15030,9 @@ void MergeTreeData::Transaction::rollback(DataPartsLock * acquired_lock)
         for (auto it = non_detached_precommitted_parts.begin(); it != non_detached_precommitted_parts.end();)
         {
             const auto & part = *it;
-            if (part->getDataPartStorage().getParentDirectory() == DETACHED_DIR_NAME)
+            /// An abandoned published part may be active on another leader: take it out of the
+            /// working set without scheduling the removal of its directory.
+            if (part->getDataPartStorage().getParentDirectory() == DETACHED_DIR_NAME || isAbandonedPublishedPart(part))
             {
                 detached_precommitted_parts.push_back(part);
                 it = non_detached_precommitted_parts.erase(it);
@@ -14961,6 +15085,9 @@ void MergeTreeData::Transaction::rollback(DataPartsLock * acquired_lock)
     clear();
 
     data.preactive_parts_cv.notify_all();
+
+    if (undo_exception)
+        std::rethrow_exception(undo_exception);
 }
 
 void MergeTreeData::Transaction::clear()
@@ -14968,16 +15095,249 @@ void MergeTreeData::Transaction::clear()
     chassert(precommitted_parts.size() >= precommitted_parts_need_rename.size());
     precommitted_parts.clear();
     precommitted_parts_need_rename.clear();
+    published_parts_pending_commit.clear();
+    published_renames_abandoned = false;
+    publish_replaces_parts = false;
 }
 
 void MergeTreeData::Transaction::renameParts()
 {
     for (const auto & part_need_rename : precommitted_parts_need_rename)
     {
+        if (publish_fence_epoch)
+        {
+            /// Publishing a batch is not atomic: the lease can expire between two renames, and
+            /// everything renamed so far is already visible under its persistent name. Re-check
+            /// the fence before each rename, and undo the renames already done if it fails.
+            try
+            {
+                data.assertWritableLeaderAtEpoch(*publish_fence_epoch);
+            }
+            catch (...)
+            {
+                undoPublishedRenames();
+                throw;
+            }
+
+            /// `getPartDirectory` is already relative to the table root and keeps the parent
+            /// directory of a part staged from the detached namespace (`detached/attaching_…` for
+            /// `ATTACH PARTITION`), which is exactly what `renameTo` expects. The journal entry is
+            /// kept until `commit` (not just for this call), so that a two-table operation whose
+            /// OTHER side fails after this batch fully published can still undo it
+            /// (see `undoPublishedRenames`).
+            published_parts_pending_commit.emplace_back(part_need_rename, part_need_rename->getDataPartStorage().getPartDirectory());
+        }
+
         LOG_TEST(data.log, "Renaming part to {}", part_need_rename->name);
         part_need_rename->renameTo(part_need_rename->name, true);
     }
     precommitted_parts_need_rename.clear();
+}
+
+/// Abandons the parts that are still in the journal of published parts: they stay under their persistent names.
+/// The decision is recorded first, by an assignment, and nothing is moved or allocated for it, so it cannot fail and
+/// cannot be lost: the rollback of the transaction calls the undo again, also after an exception, and with a healthy
+/// lease the undo of a journal that was not marked would rename back exactly the parts that had to stay.
+///
+/// The parts stay on the shared storage, and the rollback takes them out of the memory of this node. If the node
+/// went on as the leader of the same epoch (the lease may be healthy: it is when the other side of a two-table
+/// operation could not retract, when the part is never renamed back, and after a late heartbeat renews it), it would
+/// write next to parts that it does not know: a merge of the parts that such a part replaces would then give a part
+/// that intersects it. So the leadership of the epoch of the publish ends here, and the takeover that follows, by
+/// this node or by another one, reads the parts from the storage as after any other change of the leader.
+void MergeTreeData::Transaction::abandonPublishedParts(std::string_view reason) noexcept
+{
+    published_renames_abandoned = true;
+
+    if (publish_fence_epoch && !published_parts_pending_commit.empty())
+        data.stepDownFromLeadershipEpoch(*publish_fence_epoch);
+
+    try
+    {
+        for (const auto & entry : published_parts_pending_commit)
+            LOG_WARNING(data.log, "Leaving published part {} in place: {}", entry.first->name, reason);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(data.log, "While reporting the published parts that are left in place");
+    }
+}
+
+void MergeTreeData::Transaction::undoPublishedRenames()
+{
+    /// Rename the published parts back to the temporary directories they came from. The command
+    /// is aborted, so nothing of it may stay visible under a persistent name: otherwise the
+    /// next leader would load parts of a DDL that failed. The temporary names are process-scoped
+    /// under `leader_election` (`getPostfixForTempPartName`), so restoring them cannot collide
+    /// with the new leader's own work. A rollback failure is a command failure too: swallowing it
+    /// would claim the command was rejected while leaving a persistent part for the next leader.
+    ///
+    /// Each entry is consumed as soon as it is handled, and not earlier: an exception thrown while an
+    /// entry is being handled (the paths below allocate) leaves it in the journal. Only the entries
+    /// whose undo failed stay in the journal for a retry (e.g. by the transaction rollback after
+    /// `validateCommitPreconditions` rethrows). A retry must not see an entry that was already
+    /// restored: its part would then be at its recorded source, and `renameTo` with
+    /// `remove_new_dir_if_exists` removes the destination before moving, i.e. it would delete the
+    /// restored part (for `ATTACH PARTITION`, the detached input of the command). For the same reason
+    /// an entry whose part is already at its recorded source is dropped without renaming: entries are
+    /// journaled before the publishing rename, which can fail without moving the part.
+    ///
+    /// The undo is itself a write to shared storage, so it is done only while this node still holds
+    /// the lease in the epoch of the publish. Otherwise another leader may already have taken over
+    /// and adopted the published parts: for example, a merged part published before a stall, after
+    /// which the new leader removed the covered source parts. Renaming it away would then lose the
+    /// data. The parts are left in place instead, exactly as if this node had crashed right after
+    /// the publish, which the next leader has to handle anyway.
+    ///
+    /// Ownership is rechecked before every entry, not only once: each undo is a remote rename that
+    /// can stall long enough for the lease to expire, and a successor can then adopt the remaining
+    /// published parts. Once ownership is lost, the rest of the journal is abandoned.
+    ///
+    /// A check before a rename does not tell when the rename reaches the storage: the request can stall on its
+    /// way for longer than the lease lasts, and then it renames away a part that another leader has adopted.
+    /// The rows of a part that replaces nothing (a rejected `INSERT` or `ATTACH`) were never acknowledged, and an
+    /// empty part has no rows. But a part with data that replaces other parts, the result of a merge,
+    /// is the only copy of acknowledged rows once the leader that adopted it has removed the parts that
+    /// it replaces, and a late rename would take that copy away. No check on this node can exclude it, so such a
+    /// part is never renamed back, whatever the state of the lease is. It holds the rows of the parts that it
+    /// replaces, so leaving it published is correct, and this node reads
+    /// it from the storage like any other leader would (see `abandonPublishedParts`).
+    ///
+    /// The disk keeps the same rule for the reversal that it makes on its own. When the transaction that renames
+    /// a part to its final name fails in the middle (the request may have reached the storage although it has
+    /// reported a failure), the disk neither takes the rename back nor removes the blobs of the part, whatever the
+    /// state of the lease is, and it ends the leadership of the epoch (see `UndoFence`, and
+    /// `LeaseHolderAsSharedPathWriter` in `StorageMergeTree.cpp`). So a publish that has failed may still be on the
+    /// storage, like a publish that was abandoned here.
+    ///
+    /// An abandoned journal is never undone, whoever abandoned it and whatever the state of the lease is now.
+    if (published_renames_abandoned)
+        return;
+
+    auto owns_publish_epoch = [&]
+    {
+        return !publish_fence_epoch || data.holdsLeaseOfEpoch(*publish_fence_epoch);
+    };
+
+    /// Compare whole paths: the recorded source is relative to the table root (`detached/attaching_...`),
+    /// while after a rename `getPartDirectory` holds only the last component.
+    auto is_at_recorded_source = [&](const auto & entry)
+    {
+        const auto current_path = fs::path(entry.first->getDataPartStorage().getRelativePath()).lexically_normal();
+        const auto source_path = (fs::path(data.relative_data_path) / entry.second / "").lexically_normal();
+        return current_path == source_path;
+    };
+
+    if (publish_fence_epoch && publish_replaces_parts)
+    {
+        /// Unless nothing was published: an entry is journaled before its publishing rename, which can fail
+        /// without moving the part.
+        if (std::ranges::all_of(published_parts_pending_commit, is_at_recorded_source))
+            published_parts_pending_commit.clear();
+        else
+            abandonPublishedParts("a part with data that replaces other parts is not renamed back once it is published");
+        return;
+    }
+
+    std::exception_ptr first_exception;
+
+    /// The journal is walked backwards. The entries before `num_unvisited` are not visited yet, and the ones
+    /// after them are the entries whose undo failed: they stay where they are, so the journal keeps its order.
+    size_t num_unvisited = published_parts_pending_commit.size();
+    while (num_unvisited > 0)
+    {
+        if (!owns_publish_epoch())
+        {
+            /// The entries whose undo failed earlier are not retried by anyone else either.
+            abandonPublishedParts("this node no longer holds the leader lease in the epoch of the publish");
+            first_exception = nullptr;
+            break;
+        }
+
+        const size_t index = num_unvisited - 1;
+        auto & entry = published_parts_pending_commit[index];
+
+        if (!is_at_recorded_source(entry))
+        {
+            try
+            {
+                LOG_DEBUG(data.log, "Renaming part {} back to {}: the batch was aborted", entry.first->name, entry.second);
+                entry.first->renameTo(entry.second, true);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(data.log, "Cannot rename part " + entry.first->name + " back to " + entry.second);
+
+                if (!first_exception)
+                    first_exception = std::current_exception();
+
+                /// The entry stays in the journal.
+                --num_unvisited;
+                continue;
+            }
+        }
+
+        /// The part is at its recorded source. Erasing moves the entries after this one, which does not throw.
+        published_parts_pending_commit.erase(published_parts_pending_commit.begin() + static_cast<std::ptrdiff_t>(index));
+        --num_unvisited;
+    }
+
+    if (first_exception)
+        std::rethrow_exception(first_exception);
+}
+
+std::exception_ptr MergeTreeData::Transaction::undoPublishedRenamesForRollback() noexcept
+{
+    try
+    {
+        undoPublishedRenames();
+        return nullptr;
+    }
+    catch (...)
+    {
+        auto exception = std::current_exception();
+        abandonPublishedParts("cannot rename the part back while rolling back the transaction");
+        return exception;
+    }
+}
+
+bool MergeTreeData::Transaction::isAbandonedPublishedPart(const MutableDataPartPtr & part) const
+{
+    return published_renames_abandoned
+        && std::ranges::any_of(published_parts_pending_commit, [&](const auto & entry) { return entry.first == part; });
+}
+
+void MergeTreeData::Transaction::validateCommitPreconditions()
+{
+    if (publish_fence_epoch)
+    {
+        /// The parts of this transaction were published under the leadership epoch that
+        /// admitted the operation. A plain leadership check would let a node that lost and
+        /// reacquired the lease commit parts prepared under the previous epoch, racing the
+        /// writes the interim leader may have made. And when the check fails, the published
+        /// renames must be undone: everything this transaction renamed is already visible
+        /// under a persistent name on shared storage, where the next leader would load it
+        /// even though the client gets an exception.
+        try
+        {
+            /// Test hook: deterministically simulate a leadership loss between the publishing
+            /// rename(s) and the commit, which is exactly the window this fence closes.
+            fiu_do_on(FailPoints::merge_tree_leader_election_stale_lease_before_commit,
+            {
+                throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                    "Simulated leadership loss between the publishing renames and the commit (leader_election)");
+            });
+
+            data.assertWritableLeaderAtEpoch(*publish_fence_epoch);
+        }
+        catch (...)
+        {
+            undoPublishedRenames();
+            throw;
+        }
+    }
+    else
+        data.assertCanCommitTransaction();
 }
 
 MergeTreeData::DataPartsVector MergeTreeData::Transaction::commit(bool is_refresh)
@@ -14993,7 +15353,7 @@ MergeTreeData::DataPartsVector MergeTreeData::Transaction::commit(DataPartsLock 
     /// under `leader_election` must be able to run this path to keep their part view fresh,
     /// so the leadership assertion is skipped in that case.
     if (!is_refresh)
-        data.assertCanCommitTransaction();
+        validateCommitPreconditions();
 
     DataPartsVector total_covered_parts;
 

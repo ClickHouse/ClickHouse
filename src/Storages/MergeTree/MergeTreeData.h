@@ -417,6 +417,39 @@ public:
         /// bound, while data parts lock is the bottleneck)
         void renameParts();
 
+        /// Under `leader_election`, publish the batch under the leadership epoch captured at the
+        /// operation's admission: `renameParts` then re-checks the fence before EACH rename and
+        /// renames the parts it already published back to their temporary directories if the
+        /// lease goes stale in the middle of the batch. Without it, a lease lost after the first
+        /// rename would still leave the remaining parts of an aborted DDL under their persistent
+        /// names on shared storage, where the new leader can load them.
+        /// `commit` also enforces the armed fence (instead of the plain leadership check of
+        /// `assertCanCommitTransaction`) and undoes the published renames when it fails, so a
+        /// lease lost — or lost and reacquired — between the renames and the commit cannot leave
+        /// parts of a failed operation visible to the next leader. Direct renames done outside
+        /// `renameParts` (insert/merge with `rename_in_transaction = false`) join the
+        /// same undo journal in `preparePartForCommit`. What is not renamed back, and why, is
+        /// described at `undoPublishedRenames`.
+        void setPublishFenceEpoch(UInt64 admission_epoch) { publish_fence_epoch = admission_epoch; }
+
+        /// Run the commit-time leadership checks (the armed publish fence, or the plain
+        /// `assertCanCommitTransaction` otherwise).
+        void validateCommitPreconditions();
+
+        /// Rename the parts already published by `renameParts` back to the temporary directories
+        /// they came from. Only does anything when the publish fence is armed (`leader_election`);
+        /// a no-op otherwise. Best effort: failures are logged, not thrown, so the original
+        /// rejection reaches the client.
+        ///
+        /// Not every publish is taken back. The parts are left in place when this node no longer
+        /// holds the lease of the epoch of the publish, and always when a published part with data
+        /// replaces other parts (the result of a merge): see the definition.
+        void undoPublishedRenames();
+
+        /// Whether `undoPublishedRenames` left the published part in place.
+        /// Valid until the transaction is cleared (by a rollback or commit).
+        [[nodiscard]] bool isAbandonedPublishedPart(const MutableDataPartPtr & part) const;
+
         void addPart(MutableDataPartPtr & part, bool need_rename);
 
         void rollback(DataPartsLock * acquired_lock = nullptr);
@@ -443,6 +476,35 @@ public:
 
         MutableDataParts precommitted_parts;
         MutableDataParts precommitted_parts_need_rename;
+
+        /// Set by `setPublishFenceEpoch` under `leader_election`; empty otherwise.
+        std::optional<UInt64> publish_fence_epoch;
+
+        /// Parts published by `renameParts`, with the temporary directory each of them came
+        /// from, kept until `commit` so that an abort after a fully-published batch (see
+        /// `undoPublishedRenames`) can still rename them back. Only tracked when the publish
+        /// fence is armed.
+        std::vector<std::pair<MutableDataPartPtr, String>> published_parts_pending_commit;
+
+        /// Set when the parts that are still in `published_parts_pending_commit` have to stay under
+        /// their persistent names: this node no longer owned the shared storage in the epoch of the
+        /// publish, so another leader may have adopted them (`undoPublishedRenames`).
+        /// From then on the journal is the list of the abandoned parts: nothing is renamed back, and
+        /// the rollback removes them from the working set without touching their directories.
+        /// It is a flag and not a second list, so that recording the decision cannot fail.
+        bool published_renames_abandoned = false;
+
+        /// Set under `leader_election` when a part with data that replaces other parts (the result of a
+        /// merge) is added: its publish is never taken back, see `undoPublishedRenames`.
+        bool publish_replaces_parts = false;
+
+        void abandonPublishedParts(std::string_view reason) noexcept;
+
+        /// `undoPublishedRenames` for the rollback paths. A failure to rename a part back does not stop the
+        /// rollback: the entries that remain in the journal are abandoned (left published, and the leadership
+        /// of the epoch of the publish ends), so the rollback can take the parts out of the working set, and
+        /// the exception is returned to be rethrown after that.
+        std::exception_ptr undoPublishedRenamesForRollback() noexcept;
     };
 
     using TransactionUniquePtr = std::unique_ptr<Transaction>;
@@ -797,7 +859,44 @@ public:
     /// `leader_election` at all, whoever holds the lease: see `IMergeTreeDataPart::loadChecksums`.
     virtual bool mayMutateSharedStorage() const { return true; }
 
-    /// Whether this table coordinates writes via `leader_election`.
+    /// Re-check, immediately before an irreversible rename that publishes a part under its
+    /// persistent name, that this node is still the writable leader in the same leadership epoch
+    /// that admitted the operation. A no-op for every engine but `StorageMergeTree` with
+    /// `leader_election` (see the override there). Declared here so that
+    /// `Transaction::renameParts` — which publishes a whole batch of parts, one rename at a
+    /// time — can fence each individual rename.
+    virtual void assertWritableLeaderAtEpoch(UInt64 /*admission_epoch*/) const {}
+
+    /// The leadership epoch under which the currently executing command was admitted, captured at
+    /// the start of the command and passed back to `assertWritableLeaderAtEpoch` before each
+    /// irreversible shared-storage side effect. Returns 0 for every engine but `StorageMergeTree`
+    /// with `leader_election` (see the override there), where 0 also means "no lease".
+    virtual UInt64 currentLeadershipEpoch() const { return 0; }
+
+    /// A name of the leadership epoch `epoch` of this node that no other leadership epoch has, of this node (also
+    /// after a restart) or of another node, while the number of the epoch is a counter of this node. It is a part
+    /// of the names that are given to directories on the shared storage on behalf of the epoch.
+    /// Empty without `leader_election`.
+    virtual String getLeadershipEpochName(UInt64 /*epoch*/) const { return {}; }
+
+    /// Whether this server holds the lease, and holds it in the leadership epoch `epoch` (see
+    /// `currentLeadershipEpoch`). Only then may it take back a change that it made to the shared storage in that
+    /// epoch: the directories of the change are found by their names, and after the lease was lost, even if it was
+    /// taken again, the names may belong to what another leader has written. Always true without `leader_election`,
+    /// where the epoch is 0.
+    bool holdsLeaseOfEpoch(UInt64 epoch) const;
+
+    /// A failed operation of the leadership epoch `epoch` left on the shared storage parts that this server no
+    /// longer has in memory (see `Transaction::undoPublishedRenames`). The server must not go on as the leader of
+    /// that epoch with a set of parts that differs from the storage: it stops writing at once, and the takeover
+    /// that follows reads the parts from the storage again. Does not wait for anything, so that it can be called
+    /// from a background operation of the table. A no-op for every engine but `StorageMergeTree` with
+    /// `leader_election`.
+    virtual void stepDownFromLeadershipEpoch(UInt64 /*epoch*/) const noexcept {}
+
+    /// Whether this table coordinates writes via `leader_election`. Write paths that publish
+    /// parts outside `Transaction::renameParts` (insert, merge) use it to decide
+    /// whether to arm the transaction's publish fence (`Transaction::setPublishFenceEpoch`).
     virtual bool hasLeaderElection() const { return false; }
 
     /// Removes the snapshot and the metadata of this table from the query-scoped caches of
@@ -1271,6 +1370,34 @@ public:
         size_t custom_directories_lifetime_seconds,
         std::span<const std::string_view> valid_prefixes = ROOT_TEMPORARY_DIRECTORY_PREFIXES_FOR_BACKGROUND_CLEANUP);
     size_t clearOldTemporaryDirectories(const String & root_path, size_t custom_directories_lifetime_seconds, std::span<const std::string_view> valid_prefixes);
+
+    /// Under `leader_election`, called by a node that has acquired the lease, after it has loaded the parts from a
+    /// fresh listing of the shared storage and before it writes anything on behalf of its epoch.
+    ///
+    /// An earlier leader checks its lease before it publishes a part (renames its temporary directory to the name of
+    /// the part), but the request can reach the object storage after this node has listed the directories: the part
+    /// would then appear without this node knowing it, next to whatever this node has made of the parts that it
+    /// replaces. A merge of some of those parts with other ones on this node makes a part that neither covers that one
+    /// nor is covered by it, and the table cannot be loaded.
+    ///
+    /// So every directory that an earlier leader could still publish is given another name here: the temporary
+    /// directories of the table (to `delete_tmp_<name>_takeover<epoch>`, which the cleanup removes later), where
+    /// `<epoch>` is the name of a leadership epoch (see `getLeadershipEpochName`), so the new names are not taken.
+    /// None of these directories gets its former name again: they are never renamed back. That
+    /// matters, because the object storage compares the contents of the object that keeps the name of the
+    /// directory, so a name that came back would make a request of an earlier leader acceptable again. A rename
+    /// under a path shared
+    /// with other servers is refused by the object storage if the directory is not the one that the renaming server
+    /// knows (see `MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::setConditionalOnStoredState`), so
+    /// - a publication that arrives after the rename made here changes nothing;
+    /// - a publication that has arrived after the listing makes the rename here fail, the exception aborts the
+    ///   takeover and ends this leadership epoch, and the next takeover lists the storage again and loads the part.
+    /// A directory that an earlier leader creates after the listing cannot be published: its lease is checked after
+    /// the directory is created, and this node holds the lease by then.
+    /// A temporary directory that an operation of this server still works in (it was admitted in an earlier
+    /// leadership epoch of this server) keeps its name: the operation is refused by its epoch.
+    /// Returns the number of renamed directories.
+    size_t renameTemporaryDirectoriesOfEarlierLeaders();
 
     size_t clearEmptyParts();
 
