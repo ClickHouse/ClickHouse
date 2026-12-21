@@ -281,7 +281,28 @@ static size_t addNewFilterStepOrThrow(
     node.step = std::move(new_filter);
     node.step->setStepDescription(*filter);
 
-    child->updateInputHeader(node.step->getOutputHeader(), child_idx);
+    if (auto * logical_join = typeid_cast<JoinStepLogical *>(child.get()))
+    {
+        /// The filter returns the columns of the join input in the order of its own inputs.
+        const auto & pushed_filter = assert_cast<const FilterStep &>(*node.step);
+        const auto origins = FilterStep::mapOutputsToInputs(
+            pushed_filter.getExpression(), pushed_filter.getFilterColumnName(), pushed_filter.removesFilterColumn(),
+            *pushed_filter.getInputHeaders().front());
+
+        VectorWithMemoryTracking<size_t> old_positions;
+        old_positions.reserve(origins.size());
+        for (const auto & origin : origins)
+        {
+            if (!origin)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "The filter pushed below a join must return only the columns of its input: [{}]",
+                    node.step->getOutputHeader()->dumpNames());
+            old_positions.push_back(*origin);
+        }
+        logical_join->permuteInputHeader(child_idx, node.step->getOutputHeader(), old_positions);
+    }
+    else
+        child->updateInputHeader(node.step->getOutputHeader(), child_idx);
 
     if (update_parent_filter)
     {

@@ -322,14 +322,14 @@ void JoinStepLogical::swapInputs()
 
     /// TODO: any other checks that join sides can be swapped?
 
-    updateInputHeaders({inputs[1], inputs[0]});
-
     if (join_operator.kind == JoinKind::Left)
         join_operator.kind = JoinKind::Right;
     else if (join_operator.kind == JoinKind::Right)
         join_operator.kind = JoinKind::Left;
 
-    expression_actions.swapExpressionSources();
+    /// The slots of the inputs change before the headers: the header update checks one against the other.
+    expression_actions.swapRelations();
+    updateInputHeaders({inputs[1], inputs[0]});
 
     std::swap(left_relation, right_relation);
 }
@@ -564,38 +564,12 @@ JoinStepLogical::analyzeUnneededColumns(const VectorWithMemoryTracking<size_t> &
         return plan;
     }
 
-    /// Rebuild input headers from the surviving inputs. Every input reads a header column of its own,
-    /// so record the position each one reads rather than re-deriving it from the name once the others
-    /// are gone: a side whose header repeats a name would otherwise be rebuilt around the wrong column.
-    /// The positions of each side are collected in header order, which is the order of the new header.
-    std::array<ActionsDAG::NodeRawConstPtrs, 2> side_inputs;
-    for (const auto * input : inputs)
+    /// A column is needed when the input that reads it survives.
+    for (const auto & side_inputs : expression_actions.inputsByRelation(input_headers))
     {
-        const auto ref = JoinActionRef(input, expression_actions);
-        chassert(ref.fromLeft() || ref.fromRight());
-        side_inputs[ref.fromLeft() ? 0 : 1].push_back(input);
-    }
-
-    for (size_t side = 0; side < 2; ++side)
-    {
-        const auto & header = *input_headers[side];
-        const auto header_columns = mapHeaderColumnsToInputs(side_inputs[side], header);
-
-        VectorWithMemoryTracking<bool> is_required_input(header.columns(), false);
-        for (size_t position = 0; position < header_columns.size(); ++position)
-        {
-            if (header_columns.passesThrough(position))
-                continue;
-
-            if (!surviving_nodes.contains(side_inputs[side][header_columns.read_by[position]]))
-                continue;
-
-            is_required_input[position] = true;
-        }
-
         VectorWithMemoryTracking<size_t> positions;
-        for (size_t position = 0; position < is_required_input.size(); ++position)
-            if (!is_required_input[position])
+        for (size_t position = 0; position < side_inputs.size(); ++position)
+            if (!side_inputs[position] || !surviving_nodes.contains(side_inputs[position]))
                 positions.push_back(position);
 
         plan.unneeded_input_positions.push_back(std::move(positions));
@@ -654,12 +628,13 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
     /// An input reading a column its side keeps stays, also where nothing needs it any more; one reading a
     /// column the side dropped goes. A column a side keeps beyond what the join reads, or appends, is
     /// consumed by an input of its own, so that it stops here.
-    std::array<ActionsDAG::NodeRawConstPtrs, 2> side_inputs;
-    for (const auto * input : actions_dag.getInputs())
-        side_inputs[JoinActionRef(input, expression_actions).fromLeft() ? 0 : 1].push_back(input);
+    const auto inputs_by_side = expression_actions.inputsByRelation(input_headers);
 
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> kept_inputs;
+    /// The slots of the kept inputs in the pruned headers: a header keeps the order of its remaining columns.
+    JoinExpressionActions::InputSlots new_slots;
     std::array<ColumnsWithTypeAndName, 2> to_consume;
+    std::array<size_t, 2> kept_counts{};
     for (size_t side = 0; side < 2; ++side)
     {
         const auto & old_header = *input_headers[side];
@@ -675,12 +650,20 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
                     "The {} side of the join dropped column {}, which the join reads",
                     side == 0 ? "left" : "right", old_header.getByPosition(position).name);
 
-        const auto header_columns = mapHeaderColumnsToInputs(side_inputs[side], old_header);
-        for (size_t position = 0; position < header_columns.size(); ++position)
-            if (kept[position] && !header_columns.passesThrough(position))
-                kept_inputs.insert(side_inputs[side][header_columns.read_by[position]]);
+        size_t & kept_count = kept_counts[side];
+        for (size_t position = 0; position < old_header.columns(); ++position)
+        {
+            if (!kept[position])
+                continue;
 
-        const size_t kept_count = old_header.columns() - pruned.dropped_positions.size();
+            if (const auto * input = inputs_by_side[side][position])
+            {
+                kept_inputs.insert(input);
+                new_slots[input] = {side, kept_count};
+            }
+            ++kept_count;
+        }
+
         for (size_t position = kept_count; position < pruned.header->columns(); ++position)
             to_consume[side].push_back(pruned.header->getByPosition(position));
     }
@@ -706,20 +689,12 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
     std::erase_if(new_actions_after_join, [&](const auto * action) { return !remaining_nodes.contains(action); });
     actions_after_join = std::move(new_actions_after_join);
 
-    for (size_t side = 0; side < 2; ++side)
-        for (const auto & column : to_consume[side])
-            expression_actions.addInput(column.name, column.type, side);
+    /// The slots of the removed inputs go away before a new input can take the address of one of them.
+    expression_actions.rebindInputs(std::move(new_slots));
 
-    /// Update source mapping since nodes may have been removed.
-    {
-        JoinExpressionActions::NodeToSourceMapping node_sources;
-        for (const auto & node : actions_dag.getNodes())
-        {
-            const auto action_ref = JoinActionRef(&node, expression_actions);
-            node_sources[&node] = action_ref.getSourceRelations();
-        }
-        expression_actions.resetNodeSources(std::move(node_sources));
-    }
+    for (size_t side = 0; side < 2; ++side)
+        for (size_t i = 0; i < to_consume[side].size(); ++i)
+            expression_actions.addInput(to_consume[side][i].name, to_consume[side][i].type, {side, kept_counts[side] + i});
 
     RemoveUnusedColumnsResult result;
     result.dropped_output_positions = dropped_positions;
@@ -733,11 +708,38 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
     return result;
 }
 
-void JoinStepLogical::addPassThroughColumn(const ColumnWithTypeAndName & column, JoinTableSide side)
+void JoinStepLogical::addPassThroughColumn(const ColumnWithTypeAndName & column, JoinTableSide side, size_t position)
 {
-    const auto * input = expression_actions.addInput(column.name, column.type, side == JoinTableSide::Left ? 0 : 1).getNode();
+    const auto * input = expression_actions.addInput(column.name, column.type, {side == JoinTableSide::Left ? 0uz : 1uz, position}).getNode();
     actions_after_join.push_back(input);
     expression_actions.getActionsDAG()->getOutputs().push_back(input);
+}
+
+void JoinStepLogical::permuteInputHeader(size_t side, SharedHeader header, const VectorWithMemoryTracking<size_t> & old_positions)
+{
+    const size_t columns = input_headers.at(side)->columns();
+    if (old_positions.size() != columns || header->columns() != columns)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The new header [{}] of a join input is not a permutation of [{}]", header->dumpNames(), input_headers[side]->dumpNames());
+
+    constexpr size_t no_position = std::numeric_limits<size_t>::max();
+    VectorWithMemoryTracking<size_t> new_positions(columns, no_position);
+    for (size_t position = 0; position < columns; ++position)
+    {
+        const size_t old_position = old_positions[position];
+        if (old_position >= columns || new_positions[old_position] != no_position)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "The new header [{}] of a join input is not a permutation of [{}]", header->dumpNames(), input_headers[side]->dumpNames());
+        new_positions[old_position] = position;
+    }
+
+    auto slots = expression_actions.getInputSlots();
+    for (auto & [input, slot] : slots)
+        if (slot.relation == side)
+            slot.position = new_positions.at(slot.position);
+
+    expression_actions.rebindInputs(std::move(slots));
+    updateInputHeader(std::move(header), side);
 }
 
 void JoinStepLogical::addInputToOutputs(const ActionsDAG::Node * input)
@@ -752,6 +754,10 @@ void JoinStepLogical::addInputToOutputs(const ActionsDAG::Node * input)
 
 void JoinStepLogical::updateOutputHeader()
 {
+    /// A header update keeps the slots of the inputs, so each column must be where its input reads it.
+    /// A change of the layout of an input comes with the new slots, see `permuteInputHeader`.
+    expression_actions.checkInputSlots(input_headers);
+
     auto actions_dag = expression_actions.getActionsDAG();
     Block header(actions_dag->getResultColumns());
 
@@ -3096,6 +3102,14 @@ JoinStepLogical::preCalculateKeys(const SharedHeader & left_header, const Shared
     ActionsDAG::NodeRawConstPtrs left_keys;
     ActionsDAG::NodeRawConstPtrs right_keys;
 
+    /// A calculated key is a new column after the columns of its side, in the order of `cloneSubdagWithInputs`.
+    std::array<size_t, 2> next_key_position{left_header->columns(), right_header->columns()};
+    const auto add_key_input = [&](const JoinActionRef & key)
+    {
+        const size_t side = key.fromLeft() ? 0 : 1;
+        return expression_actions.addInput(key.getColumnName(), key.getType(), {side, next_key_position[side]++});
+    };
+
     for (auto & expr : join_expression)
     {
         auto [predicate_op, lhs, rhs] = expr.asBinaryPredicate();
@@ -3150,9 +3164,9 @@ JoinStepLogical::preCalculateKeys(const SharedHeader & left_header, const Shared
             right_node->type != ActionsDAG::ActionType::INPUT)
         {
             if (left_node->type != ActionsDAG::ActionType::INPUT)
-                lhs = expression_actions.addInput(left_node->result_name, left_node->result_type, lhs.fromLeft() ? 0 : 1);
+                lhs = add_key_input(lhs);
             if (right_node->type != ActionsDAG::ActionType::INPUT)
-                rhs = expression_actions.addInput(right_node->result_name, right_node->result_type, rhs.fromRight() ? 1 : 0);
+                rhs = add_key_input(rhs);
             expr = JoinActionRef::transform({lhs, rhs}, JoinActionRef::AddFunction(predicate_op));
         }
     }
@@ -3161,10 +3175,10 @@ JoinStepLogical::preCalculateKeys(const SharedHeader & left_header, const Shared
         return {};
 
     auto left_dag = cloneSubdagWithInputs(left_header, left_keys);
-    updateInputHeader(std::make_shared<Block>(left_dag.getResultColumns()), 0);
-
     auto right_dag = cloneSubdagWithInputs(right_header, right_keys);
-    updateInputHeader(std::make_shared<Block>(right_dag.getResultColumns()), 1);
+
+    /// Both headers change together: the inputs of the calculated keys of both sides are in the DAG already.
+    updateInputHeaders({std::make_shared<Block>(left_dag.getResultColumns()), std::make_shared<Block>(right_dag.getResultColumns())});
 
     return std::make_optional(std::pair{
         ActionsDAGWithKeys{std::move(left_dag), std::move(left_keys)},
@@ -3218,6 +3232,36 @@ static bool inputsShareColumnName(const Block & left_header, const Block & right
     return std::ranges::any_of(left_header, [&right_header](const auto & column) { return right_header.has(column.name); });
 }
 
+/// The format has only the side of each input. The reader gives the n-th input of a name on a side the n-th column
+/// of that name. A step with other slots cannot be written.
+static void checkReaderRecoversInputSlots(const JoinExpressionActions & expression_actions, const SharedHeaders & input_headers)
+{
+    std::array<ActionsDAG::NodeRawConstPtrs, 2> side_inputs;
+    for (const auto * input : expression_actions.getActionsDAG()->getInputs())
+    {
+        const size_t side = expression_actions.getInputSlot(input).relation;
+        if (side > 1)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Input {} of the join has no single source side", input->result_name);
+        side_inputs[side].push_back(input);
+    }
+
+    for (size_t side = 0; side < 2; ++side)
+    {
+        const auto header_columns = mapHeaderColumnsToInputs(side_inputs[side], *input_headers[side]);
+        for (size_t position = 0; position < header_columns.size(); ++position)
+        {
+            if (header_columns.passesThrough(position))
+                continue;
+
+            const auto * input = side_inputs[side][header_columns.read_by[position]];
+            if (expression_actions.getInputSlot(input).position != position)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "Cannot serialize a join: input {} reads position {} of [{}], and a reader would give it position {}",
+                    input->result_name, expression_actions.getInputSlot(input).position, input_headers[side]->dumpNames(), position);
+        }
+    }
+}
+
 /// Bits of the flags byte written by `JoinStepLogical::serialize`. A reader that does not know a bit
 /// ignores it, so adding one keeps both directions of the wire compatible.
 static constexpr UInt8 JOIN_LOGICAL_FLAG_DISJUNCTIONS_OPTIMIZATION_APPLIED = 1 << 0;
@@ -3231,21 +3275,14 @@ void JoinStepLogical::serialize(Serialization & ctx) const
 
     writeVarUInt(1, ctx.out);
     auto actions_dag = expression_actions.getActionsDAG();
+    checkReaderRecoversInputSlots(expression_actions, input_headers);
     actions_dag->serialize(ctx.out, ctx.actions_dag_version, ctx.registry);
 
     /// Inputs of both sides can share a name (`__join_result_dummy`), so the side cannot be inferred from it.
     if (ctx.step_version >= 2)
     {
         for (const auto * input : actions_dag->getInputs())
-        {
-            JoinActionRef input_ref(input, expression_actions);
-            if (input_ref.fromLeft())
-                writeIntBinary(UInt8(0), ctx.out);
-            else if (input_ref.fromRight())
-                writeIntBinary(UInt8(1), ctx.out);
-            else
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Input {} of the join has no single source side", input->result_name);
-        }
+            writeIntBinary(UInt8(expression_actions.getInputSlot(input).relation), ctx.out);
     }
     else if (inputsShareColumnName(*input_headers.front(), *input_headers.back()))
         throw Exception(
@@ -3336,6 +3373,14 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
     {
         const auto & inputs = actions_dag.getInputs();
         VectorWithMemoryTracking<JoinTableSide> input_sides(inputs.size());
+
+        /// The n-th input of a name reads the n-th column of that name, so each input needs a column of its own.
+        std::array<UnorderedMapWithMemoryTracking<std::string_view, size_t>, 2> unread_columns;
+        for (const auto & column : *left_header)
+            ++unread_columns[0][column.name];
+        for (const auto & column : *right_header)
+            ++unread_columns[1][column.name];
+
         for (size_t i = 0; i < inputs.size(); ++i)
         {
             UInt8 value = 0;
@@ -3343,9 +3388,11 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
             if (value > 1)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid side {} of a join input", UInt32(value));
             input_sides[i] = value == 0 ? JoinTableSide::Left : JoinTableSide::Right;
-            if (!(value == 0 ? *left_header : *right_header).has(inputs[i]->result_name))
+            auto unread = unread_columns[value].find(inputs[i]->result_name);
+            if (unread == unread_columns[value].end() || unread->second == 0)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Input {} of a join is not in the header of the {} side",
                                 inputs[i]->result_name, toString(input_sides[i]));
+            --unread->second;
         }
         expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag), input_sides);
     }
@@ -3457,7 +3504,13 @@ QueryPlanStepPtr JoinStepLogical::clone() const
 void JoinStepLogical::addConditions(ActionsDAG actions_dag)
 {
     ActionsDAG::NodeRawConstPtrs conditions;
-    expression_actions.getActionsDAG()->mergeNodes(std::move(actions_dag), &conditions);
+    auto & dag = *expression_actions.getActionsDAG();
+    const size_t inputs_before = dag.getInputs().size();
+    dag.mergeNodes(std::move(actions_dag), &conditions);
+    /// `mergeNodes` imports an input that matches no node of the join by name. Such an input reads no column.
+    if (dag.getInputs().size() != inputs_before)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "A condition added to the join reads column {}, which the join does not have", dag.getInputs().back()->result_name);
     for (const auto * node : conditions)
         join_operator.expression.emplace_back(node, expression_actions);
 }

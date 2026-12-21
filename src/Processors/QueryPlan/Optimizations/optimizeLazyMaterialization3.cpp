@@ -1167,9 +1167,13 @@ private:
         if (auto * join = typeid_cast<JoinStepLogical *>(step))
         {
             for (size_t side = 0; side < 2; ++side)
-                for (const auto & column : *children[side].plan.getCurrentHeader())
-                    if (isAddedColumn(column.name))
-                        join->addPassThroughColumn(column, side == 0 ? JoinTableSide::Left : JoinTableSide::Right);
+            {
+                const auto & header = *children[side].plan.getCurrentHeader();
+                for (size_t position = 0; position < header.columns(); ++position)
+                    if (isAddedColumn(header.getByPosition(position).name))
+                        join->addPassThroughColumn(
+                            header.getByPosition(position), side == 0 ? JoinTableSide::Left : JoinTableSide::Right, position);
+            }
 
             join->updateInputHeaders({children[0].plan.getCurrentHeader(), children[1].plan.getCurrentHeader()});
         }

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/Block_fwd.h>
 #include <Interpreters/ActionsDAG.h>
 #include <ranges>
 #include <boost/dynamic_bitset.hpp>
@@ -183,29 +185,71 @@ inline bool areIntersecting(const BitSet & lhs, const BitSet & rhs)
 
 class JoinActionRef;
 
+/// The column that an `INPUT` of the join expressions reads: a relation and a position in the header of that relation.
+/// A binary join has the relations 0 (left) and 1 (right). A join graph numbers its leaves.
+struct JoinInputSlot
+{
+    size_t relation = 0;
+    size_t position = 0;
+
+    bool operator==(const JoinInputSlot &) const = default;
+};
+
 class JoinExpressionActions
 {
 public:
     using NodeRawPtr = const ActionsDAG::Node *;
-    using NodeToSourceMapping = std::unordered_map<NodeRawPtr, BitSet>;
+    using NodeToSourceMapping = UnorderedMapWithMemoryTracking<NodeRawPtr, BitSet>;
+    using InputSlots = UnorderedMapWithMemoryTracking<NodeRawPtr, JoinInputSlot>;
+
+    /// The state that moves with the DAG from one `JoinExpressionActions` to another.
+    struct Detached
+    {
+        ActionsDAG actions_dag;
+        InputSlots input_slots;
+        /// See `JoinActionRef::setSourceRelations`.
+        NodeToSourceMapping explicit_sources;
+    };
 
     JoinExpressionActions();
+    /// One input per header column, the left header first. Each input reads the column at its position.
     JoinExpressionActions(const Block & left_header, const Block & right_header);
+    /// For a DAG that comes without slots: the side of an input is the header that has its name.
+    /// The n-th input of a name on a side reads the n-th column of that name.
     JoinExpressionActions(const Block & left_header, const Block & right_header, ActionsDAG && actions_dag);
-    /// `input_sides[i]` is the side of `actions_dag.getInputs()[i]`.
+    /// `input_sides[i]` is the side of `actions_dag.getInputs()[i]`. The position follows the same rule of names.
     JoinExpressionActions(
         const Block & left_header, const Block & right_header, ActionsDAG && actions_dag, const VectorWithMemoryTracking<JoinTableSide> & input_sides);
 
     JoinExpressionActions clone(ActionsDAG::NodeMapping & node_map) const;
 
     [[nodiscard]] JoinActionRef findNode(const String & column_name, bool is_input = false, bool throw_if_not_found = true) const;
-    JoinActionRef addInput(const String & column_name, const DataTypePtr & type, size_t source_relation);
+    JoinActionRef addInput(const String & column_name, const DataTypePtr & type, JoinInputSlot slot);
 
     [[nodiscard]] std::shared_ptr<ActionsDAG> getActionsDAG() const;
 
-    void resetNodeSources(NodeToSourceMapping expression_sources);
-    void setNodeSources(const NodeToSourceMapping & expression_sources);
-    std::pair<ActionsDAG, NodeToSourceMapping> detachActionsDAG();
+    [[nodiscard]] const InputSlots & getInputSlots() const;
+    [[nodiscard]] JoinInputSlot getInputSlot(NodeRawPtr input) const;
+
+    /// The inverse of the slots: for each header, the input that reads each position, or nullptr.
+    /// Checks every input of the DAG: its slot is inside its header, the column there has its name,
+    /// and no other input has the same slot.
+    [[nodiscard]] VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> inputsByRelation(const SharedHeaders & headers) const;
+    /// Only the checks of `inputsByRelation`.
+    void checkInputSlots(const SharedHeaders & headers) const;
+
+    /// Replaces the slots after a change of the inputs or of the layout of a header. `input_slots` has exactly the
+    /// inputs of the DAG. Assignments of nodes that are no longer in the DAG go away.
+    void rebindInputs(InputSlots input_slots);
+
+    /// Exchanges the relations 0 and 1.
+    void swapRelations();
+
+    /// Leaves this object empty.
+    Detached detach();
+
+    /// Appends the DAG of `other`. Its relations get the numbers from `relation_shift`.
+    void absorb(JoinExpressionActions && other, size_t relation_shift);
 
     template <std::ranges::range Range>
     requires std::convertible_to<std::ranges::range_value_t<Range>, JoinActionRef>
@@ -222,8 +266,6 @@ public:
 
     JoinExpressionActions(JoinExpressionActions &&) = default;
     JoinExpressionActions & operator=(JoinExpressionActions &&) = default;
-
-    void swapExpressionSources();
 
 private:
     friend class JoinActionRef;
@@ -274,7 +316,10 @@ public:
 
     [[nodiscard]] VectorWithMemoryTracking<JoinActionRef> getArguments(bool recursive = false) const;
 
+    /// Assigns the relations to the node and to everything below it. Only for a node that reads no input,
+    /// such as a constant argument of `USING`: the relations of any other node follow from its inputs.
     void setSourceRelations(const BitSet & source_relations) const;
+    /// The reference is valid until the slots or the assignments change.
     [[nodiscard]] const BitSet & getSourceRelations() const;
     [[nodiscard]] bool fromLeft() const;
     [[nodiscard]] bool fromRight() const;

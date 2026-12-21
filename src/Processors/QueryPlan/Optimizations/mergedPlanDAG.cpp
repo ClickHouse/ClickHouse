@@ -134,9 +134,11 @@ MergedPlanDAG startDAGFromSource(QueryPlan::Node & node)
     /// The columns of a source are where the DAG bottoms out, so they are its inputs. They are outputs
     /// as well, because that is what the step above binds its own inputs against.
     auto & dag_outputs = merged.expression_actions.getActionsDAG()->getOutputs();
-    for (const auto & column : *node.step->getOutputHeader())
+    const auto & header = *node.step->getOutputHeader();
+    for (size_t position = 0; position < header.columns(); ++position)
     {
-        const auto * input = merged.expression_actions.addInput(column.name, column.type, /*source_relation=*/0).getNode();
+        const auto & column = header.getByPosition(position);
+        const auto * input = merged.expression_actions.addInput(column.name, column.type, {/*relation=*/0, position}).getNode();
         source.inputs.push_back(input);
         dag_outputs.push_back(input);
         merged.origins.emplace(input, MergedPlanDAG::Origin{&node, nullptr});
@@ -265,13 +267,7 @@ const ActionsDAG::Node * cloneOf(const ActionsDAG::NodeMapping & clone_mapping, 
 /// with its inputs, including the columns both sides happen to name alike.
 void uniteRightSide(Built & built, Built & right)
 {
-    const size_t source_shift = built.dag.sources.size();
-    auto [right_dag, right_sources] = right.dag.expression_actions.detachActionsDAG();
-    built.dag.expression_actions.getActionsDAG()->unite(std::move(right_dag));
-
-    for (auto & [right_node, node_sources] : right_sources)
-        node_sources.shift(source_shift);
-    built.dag.expression_actions.setNodeSources(right_sources);
+    built.dag.expression_actions.absorb(std::move(right.dag.expression_actions), built.dag.sources.size());
 
     built.dag.sources.append_range(std::move(right.dag.sources));
     built.dag.filter_nodes.append_range(right.dag.filter_nodes);

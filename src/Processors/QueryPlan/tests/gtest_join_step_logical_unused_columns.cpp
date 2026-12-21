@@ -9,6 +9,7 @@
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/typeid_cast.h>
 
 using namespace DB;
 
@@ -37,8 +38,8 @@ std::unique_ptr<JoinStepLogical> makeJoin(const Names & left_inputs, const Names
     auto right_header = makeHeader(right_inputs);
 
     JoinExpressionActions expression_actions(*makeHeader(left_inputs), *right_header);
-    for (const auto & name : appended_left_inputs)
-        expression_actions.addInput(name, DB::make_intrusive<DataTypeUInt64>(), 0);
+    for (size_t i = 0; i < appended_left_inputs.size(); ++i)
+        expression_actions.addInput(appended_left_inputs[i], DB::make_intrusive<DataTypeUInt64>(), {0, left_inputs.size() + i});
 
     auto actions_dag = expression_actions.getActionsDAG();
     for (const auto * input : actions_dag->getInputs())
@@ -88,4 +89,27 @@ TEST(JoinStepLogicalUnusedColumns, KeepsTheLeftColumnWhenTheFirstInputIsARightOn
     ASSERT_EQ(unneeded.size(), 2u);
     EXPECT_TRUE(unneeded[0].empty());
     EXPECT_TRUE(unneeded[1].empty());
+}
+
+/// Two left columns have one name. The input of the second column follows it through a clone, a pruning and a swap.
+TEST(JoinStepLogicalUnusedColumns, InputOfRepeatedNameKeepsItsColumn)
+{
+    const auto cloned = makeJoin({"x", "x"}, {"y"}, {})->clone();
+    auto & join = typeid_cast<JoinStepLogical &>(*cloned);
+
+    const auto & actions = join.getExpressionActions();
+    const auto * second_x = join.getActionsDAG().getInputs().at(1);
+    EXPECT_EQ(actions.getInputSlot(second_x), (JoinInputSlot{0, 1}));
+
+    /// Nothing reads the first `x`, and the left side drops it.
+    ASSERT_EQ(join.getUnneededColumns({0}).at(0), VectorWithMemoryTracking<size_t>({0}));
+    join.removeUnusedColumns({0}, {{{0}, makeHeader({"x"})}, IQueryPlanStep::PrunedInput::unchanged(join.getInputHeaders().at(1))});
+
+    ASSERT_EQ(join.getActionsDAG().getInputs().size(), 2u);
+    EXPECT_EQ(join.getActionsDAG().getInputs().front(), second_x);
+    EXPECT_EQ(actions.getInputSlot(second_x), (JoinInputSlot{0, 0}));
+
+    join.swapInputs();
+    EXPECT_EQ(actions.getInputSlot(second_x), (JoinInputSlot{1, 0}));
+    EXPECT_EQ(join.getOutputHeader()->getNames(), Names({"x", "y"}));
 }

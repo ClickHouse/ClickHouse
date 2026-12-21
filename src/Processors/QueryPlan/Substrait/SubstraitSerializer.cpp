@@ -875,17 +875,11 @@ SubstraitPlanSerializer::convertJoin(const JoinStepLogical & join, ConvertedRela
     if (dag.hasArrayJoin())
         return blocked("ARRAY JOIN has no Substrait representation");
 
-    std::array<ActionsDAG::NodeRawConstPtrs, 2> side_inputs;
-    for (const auto & input : join.getInputActions())
-    {
-        if (!input.fromLeft() && !input.fromRight())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Join input {} belongs to no side", input.getNode()->result_name);
-        side_inputs[input.fromLeft() ? 0 : 1].push_back(input.getNode());
-    }
+    const auto side_inputs = join.getExpressionActions().inputsByRelation(join.getInputHeaders());
 
     SubstraitExpressionConverter converter(combined, extensions, expression_nodes_left);
-    converter.bindInputs(side_inputs[0], *join.getInputHeaders().at(0));
-    converter.bindInputs(side_inputs[1], *join.getInputHeaders().at(1), left.schema.size());
+    converter.bindInputsByPosition(side_inputs.at(0));
+    converter.bindInputsByPosition(side_inputs.at(1), left.schema.size());
 
     substrait::Rel join_rel;
     if (!join_type)
@@ -931,7 +925,7 @@ SubstraitPlanSerializer::convertJoin(const JoinStepLogical & join, ConvertedRela
     {
         const size_t kept_side = post_join_schema == &left.schema ? 0 : 1;
         side_converter.emplace(*post_join_schema, extensions, expression_nodes_left);
-        side_converter->bindInputs(side_inputs[kept_side], *join.getInputHeaders().at(kept_side));
+        side_converter->bindInputsByPosition(side_inputs.at(kept_side));
     }
     auto & output_converter = side_converter ? *side_converter : converter;
 

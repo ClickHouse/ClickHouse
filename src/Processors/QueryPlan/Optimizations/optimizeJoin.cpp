@@ -22,6 +22,7 @@
 #include <Interpreters/MergeJoin.h>
 
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
@@ -39,6 +40,7 @@
 #include <Storages/SelectQueryInfo.h>
 
 #include <algorithm>
+#include <numeric>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -321,12 +323,7 @@ static void uniteGraphs(QueryGraphBuilder & lhs, QueryGraphBuilder rhs)
     auto rhs_edges_raw = std::ranges::to<std::vector>(rhs.join_edges | std::views::transform([](const auto & e) { return e.getNode(); }));
     auto rhs_outer_conditions_raw = std::ranges::to<std::unordered_map>(rhs.outer_join_conditions | std::views::transform([](const auto & e) { return std::make_pair(e.first.getNode(), e.second); }));
 
-    auto [rhs_actions_dag, rhs_expression_sources] = rhs.expression_actions.detachActionsDAG();
-
-    lhs.expression_actions.getActionsDAG()->unite(std::move(rhs_actions_dag));
-    for (auto & [node, sources] : rhs_expression_sources)
-        sources.shift(shift);
-    lhs.expression_actions.setNodeSources(rhs_expression_sources);
+    lhs.expression_actions.absorb(std::move(rhs.expression_actions), shift);
 
     lhs.relation_stats.append_range(std::move(rhs.relation_stats));
     lhs.inputs.append_range(std::move(rhs.inputs));
@@ -726,6 +723,34 @@ static BitSet predicateNullRejectingRelations(const ActionsDAG::Node * node, con
     return strictOnRelations(node, actions);
 }
 
+/// For each position of the header that a join reads from `side_plan`, the position in the header of `leaf`.
+/// The headers differ when `addChildQueryGraph` skipped an expression that only passes its input, in another order.
+static VectorWithMemoryTracking<size_t> getLeafPositions(const QueryPlan::Node & side_plan, const QueryPlan::Node & leaf)
+{
+    const auto & leaf_header = *leaf.step->getOutputHeader();
+    VectorWithMemoryTracking<size_t> positions(leaf_header.columns());
+
+    if (&side_plan == &leaf)
+    {
+        std::iota(positions.begin(), positions.end(), 0);
+        return positions;
+    }
+
+    const auto * expression_step = typeid_cast<const ExpressionStep *>(side_plan.step.get());
+    if (!expression_step || side_plan.children.size() != 1 || side_plan.children.front() != &leaf
+        || side_plan.step->getOutputHeader()->columns() != leaf_header.columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Relation {} of a join graph is not the input of its join", leaf.step->getName());
+
+    /// The expression returns its inputs first, then the other columns of the header.
+    const auto & inputs = expression_step->getExpression().getInputs();
+    const auto header_columns = mapHeaderColumnsToInputs(inputs, leaf_header);
+    size_t next_passing_position = inputs.size();
+    for (size_t position = 0; position < leaf_header.columns(); ++position)
+        positions[header_columns.passesThrough(position) ? next_passing_position++ : header_columns.read_by[position]] = position;
+
+    return positions;
+}
+
 /// `buildQueryGraph` binds the inputs of a join to the outputs of the graph by name. A left side that stays one relation
 /// has no output there, so its input would take the output of the same name of a flattened right side.
 /// Such a right side is not flattened.
@@ -821,28 +846,51 @@ void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, Qu
     auto join_expression = std::ranges::to<std::vector>(join_operator.expression | get_raw_nodes);
     auto residual_filter = std::ranges::to<std::vector>(join_operator.residual_filter | get_raw_nodes);
 
-    auto [expression_actions_dag, expression_actions_sources] = expression_actions.detachActionsDAG();
+    auto detached = expression_actions.detach();
 
     auto existing_outputs = std::ranges::to<std::unordered_set>(query_graph.expression_actions.getActionsDAG()->getOutputs());
 
     ActionsDAG::NodeMapping node_mapping;
-    query_graph.expression_actions.getActionsDAG()->mergeInplace(std::move(expression_actions_dag), node_mapping, true);
+    query_graph.expression_actions.getActionsDAG()->mergeInplace(std::move(detached.actions_dag), node_mapping, true);
 
     ActionsDAG::NodeRawConstPtrs join_outputs = query_graph.expression_actions.getActionsDAG()->getOutputs();
 
-    JoinExpressionActions::NodeToSourceMapping new_sources;
-    for (const auto & [old_node, sources] : expression_actions_sources)
+    /// A side that is one relation of the graph has no nodes in it. The inputs of the join for that side stay
+    /// inputs of the graph and read the relation. The other inputs took an output of the graph.
+    const std::array side_counts{lhs_count, rhs_count};
+    const std::array side_relations{size_t(0), total_inputs - 1};
+    const std::array side_plans{lhs_plan, rhs_plan};
+
+    auto input_slots = query_graph.expression_actions.getInputSlots();
+    std::array<VectorWithMemoryTracking<size_t>, 2> leaf_positions;
+    for (const auto & [input, slot] : detached.input_slots)
     {
-        const auto & new_node_entry = node_mapping.try_emplace(old_node, old_node);
-        const auto * new_node = new_node_entry.first->second;
-        if (BitSet(sources).set(0, false).set(1, false))
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Expression node {} is not a binary join: {}", old_node->result_name, toString(sources));
-        if (lhs_count == 1 && sources.count() == 1 && sources.test(0))
-            new_sources[new_node] = BitSet().set(0);
-        if (rhs_count == 1 && sources.count() == 1 && sources.test(1))
-            new_sources[new_node] = BitSet().set(total_inputs - 1);
+        if (node_mapping.contains(input))
+            continue;
+
+        if (slot.relation > 1)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Input {} is not of a binary join: relation {}", input->result_name, slot.relation);
+        if (side_counts[slot.relation] != 1)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Input {} of a join found no output of its {} side in the join graph", input->result_name, slot.relation == 0 ? "left" : "right");
+
+        const size_t relation = side_relations[slot.relation];
+        auto & positions = leaf_positions[slot.relation];
+        if (positions.empty())
+            positions = getLeafPositions(*side_plans[slot.relation], *query_graph.inputs[relation]);
+        input_slots[input] = {relation, positions.at(slot.position)};
     }
-    query_graph.expression_actions.setNodeSources(new_sources);
+    query_graph.expression_actions.rebindInputs(std::move(input_slots));
+
+    /// An assignment moves with its node only when the side is one relation.
+    for (const auto & [assigned_node, sources] : detached.explicit_sources)
+    {
+        if (BitSet(sources).set(0, false).set(1, false))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Expression node {} is not a binary join: {}", assigned_node->result_name, toString(sources));
+        for (size_t side = 0; side < 2; ++side)
+            if (side_counts[side] == 1 && sources.count() == 1 && sources.test(side))
+                JoinActionRef(assigned_node, query_graph.expression_actions).setSourceRelations(BitSet().set(side_relations[side]));
+    }
 
     BitSet left_mask = BitSet::allSet(lhs_count);
     BitSet right_mask = BitSet::allSet(rhs_count);
@@ -1237,6 +1285,16 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
     auto global_actions_dag = global_expression_actions.getActionsDAG();
     if (!global_actions_dag)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Global expression actions DAG is not set");
+
+#ifndef NDEBUG
+    {
+        /// Each input of the graph reads a column of its relation.
+        SharedHeaders relation_headers;
+        for (const auto * input_node : query_graph_builder.inputs)
+            relation_headers.push_back(input_node->step->getOutputHeader());
+        global_expression_actions.checkInputSlots(relation_headers);
+    }
+#endif
 
     const auto & optimization_settings = query_graph_builder.context->optimization_settings;
     const UInt64 cluster_id = ++optimization_settings.join_reorder_next_cluster_id;
