@@ -13,7 +13,7 @@ WINDOW w AS (ORDER BY x);
 SELECT CAST(number AS LowCardinality(Nullable(UInt32))) FROM numbers(1); -- { serverError SUSPICIOUS_TYPE_FOR_LOW_CARDINALITY }
 
 -- A `LowCardinality` inside another type is removed too.
-SELECT lag(tuple(toLowCardinality(toUInt32(number)))) OVER (ORDER BY number) AS l, toTypeName(l) FROM numbers(3) ORDER BY ALL;
+SELECT lag(tuple(toLowCardinality(toUInt32(number)))) OVER (ORDER BY number) AS l, toTypeName(l) FROM numbers(3) ORDER BY number;
 
 -- An argument that can already hold NULL is not cast: a cast to `Nullable(FixedString(300))` would be rejected.
 SELECT lag(toLowCardinality(toNullable(toFixedString('x', 300)))) OVER () IS NULL;
