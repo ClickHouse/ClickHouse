@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/Field.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Storages/MergeTree/MergeTreeReadRangesRefiner.h>
@@ -13,7 +14,6 @@ namespace DB
 {
 
 class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 
 class IMergeTreeDataPartInfoForReader;
 using MergeTreeDataPartInfoForReaderPtr = std::shared_ptr<IMergeTreeDataPartInfoForReader>;
