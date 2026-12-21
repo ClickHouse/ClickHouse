@@ -3,7 +3,7 @@
 
 DROP TABLE IF EXISTS t_like_literals;
 CREATE TABLE t_like_literals (s String) ENGINE = Memory;
-INSERT INTO t_like_literals VALUES (''), ('a'), ('b'), ('ab'), ('ba'), ('aba'), ('abba'), ('abab'), ('aa'), ('aaa'), ('aaaa'), ('a\nb'), ('a%b'), ('a_b'), ('a\\b'), ('a\\xb'), ('жaжbж'), ('special requests'), ('requests special'), ('special requests special'), ('a\xFFb'), ('\xFFab'), ('ab\xFF'), ('a\xD0b'), ('a\xD0\xB6b'), ('a\xE0\x80\x80b'), ('a\xED\xA0\x80b'), ('a\xF4\x90\x80\x80b'), ('a\xC0\x80b'), ('a\x80b'), ('a\xF0\x9F\x98\x80b');
+INSERT INTO t_like_literals VALUES (''), ('a'), ('b'), ('ab'), ('ba'), ('aba'), ('abba'), ('abab'), ('aa'), ('aaa'), ('aaaa'), ('a\nb'), ('a%b'), ('a_b'), ('a\\b'), ('a\\xb'), ('жaжbж'), ('special requests'), ('requests special'), ('special requests special'), ('a\xFFb'), ('\xFFab'), ('ab\xFF'), ('a\xD0b'), ('a\xD0\xB6b'), ('a\xE0\x80\x80b'), ('a\xED\xA0\x80b'), ('a\xF4\x90\x80\x80b'), ('a\xC0\x80b'), ('a\x80b'), ('a\xF0\x9F\x98\x80b'), ('requests special requests'), ('special requests x'), ('bbabb'), ('abbx'), ('ababa');
 -- Rows over a small alphabet, so that the literals overlap and also run across row boundaries. Some bytes are not valid UTF-8:
 -- RE2 does not match them with `%` between two literals.
 INSERT INTO t_like_literals SELECT arrayStringConcat(arrayMap(j -> ['a', 'b', 'ab', 'ba', 'x', '%', '_', '\\', '\n', 'ж', '\xFF', '\xD0', '\x80'][1 + cityHash64(number, j) % 13], range(cityHash64(number) % 10))) FROM numbers(30000);
@@ -32,6 +32,11 @@ SELECT 'ж%b%a%', countIf(s LIKE 'ж%b%a%'), countIf((s LIKE 'ж%b%a%') != (s LI
 SELECT '%a\n%b%', countIf(s LIKE '%a\n%b%'), countIf((s LIKE '%a\n%b%') != (s LIKE materialize('%a\n%b%'))), countIf((s NOT LIKE '%a\n%b%') != (s NOT LIKE materialize('%a\n%b%'))) FROM t_like_literals;
 SELECT '%a%b%a%b%', countIf(s LIKE '%a%b%a%b%'), countIf((s LIKE '%a%b%a%b%') != (s LIKE materialize('%a%b%a%b%'))), countIf((s NOT LIKE '%a%b%a%b%') != (s NOT LIKE materialize('%a%b%a%b%'))) FROM t_like_literals;
 SELECT '%special%requests%', countIf(s LIKE '%special%requests%'), countIf((s LIKE '%special%requests%') != (s LIKE materialize('%special%requests%'))), countIf((s NOT LIKE '%special%requests%') != (s NOT LIKE materialize('%special%requests%'))) FROM t_like_literals;
+-- The longest literal is not the first one, and may occur before it.
+SELECT '%a%bb%', countIf(s LIKE '%a%bb%'), countIf((s LIKE '%a%bb%') != (s LIKE materialize('%a%bb%'))), countIf((s NOT LIKE '%a%bb%') != (s NOT LIKE materialize('%a%bb%'))) FROM t_like_literals;
+SELECT '%b%aba%', countIf(s LIKE '%b%aba%'), countIf((s LIKE '%b%aba%') != (s LIKE materialize('%b%aba%'))), countIf((s NOT LIKE '%b%aba%') != (s NOT LIKE materialize('%b%aba%'))) FROM t_like_literals;
+SELECT '%a%bb', countIf(s LIKE '%a%bb'), countIf((s LIKE '%a%bb') != (s LIKE materialize('%a%bb'))), countIf((s NOT LIKE '%a%bb') != (s NOT LIKE materialize('%a%bb'))) FROM t_like_literals;
+SELECT '%special%requests', countIf(s LIKE '%special%requests'), countIf((s LIKE '%special%requests') != (s LIKE materialize('%special%requests'))), countIf((s NOT LIKE '%special%requests') != (s NOT LIKE materialize('%special%requests'))) FROM t_like_literals;
 -- The pattern is not valid UTF-8, so RE2 reads it as Latin-1.
 SELECT 'invalid UTF-8 pattern', countIf(s LIKE '%\xFF%b%'), countIf((s LIKE '%\xFF%b%') != (s LIKE materialize('%\xFF%b%'))), countIf((s NOT LIKE '%\xFF%b%') != (s NOT LIKE materialize('%\xFF%b%'))) FROM t_like_literals;
 -- A custom escape character is rewritten to the standard one.

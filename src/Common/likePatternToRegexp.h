@@ -40,8 +40,9 @@ template <bool is_similar_to = false>
 bool likePatternIsSubstring(std::string_view pattern, String & res);
 
 /// A LIKE pattern made of two or more literals separated by `%`, without `_`, e.g. `%foo%bar%` or `foo%bar`.
-/// It matches a haystack iff the literals occur in it in order without overlapping, the first one at the start
-/// unless the pattern starts with `%`, and the last one at the end unless the pattern ends with `%`.
+/// A haystack it matches has the literals in order without overlapping, the first one at the start unless the pattern
+/// starts with `%`, and the last one at the end unless the pattern ends with `%`. The converse holds when the bytes
+/// between two literals are valid UTF-8 (RE2 reads `%` as `.*`).
 struct LikePatternOrderedLiterals
 {
     VectorWithMemoryTracking<String> literals;

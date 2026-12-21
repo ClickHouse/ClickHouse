@@ -269,7 +269,7 @@ struct MatchImpl
     }
 
 #ifndef NDEBUG
-    /// Assert that the JIT-compiled matcher agrees with RE2 for every row. Debug builds only.
+    /// Assert that a matcher used instead of RE2 (the JIT, the ordered literals of LIKE) agrees with RE2 for every row. Debug builds only.
     static void verifyMatchAgainstRE2(
         ColumnString::CharsView haystack_data,
         ColumnString::OffsetsView haystack_offsets,
@@ -612,6 +612,11 @@ struct MatchImpl
             /// Tail, in which there can be no substring.
             if (i < res.size())
                 memset(&res[i], negate, (res.size() - i) * sizeof(res[0]));
+
+#ifndef NDEBUG
+            if (ordered_literals_checked_rows)
+                verifyMatchAgainstRE2(haystack_data, haystack_offsets, needle, res, input_rows_count);
+#endif
         }
     }
 
