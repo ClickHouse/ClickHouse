@@ -630,7 +630,6 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
     /// consumed by an input of its own, so that it stops here.
     const auto inputs_by_side = expression_actions.inputsByRelation(input_headers);
 
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> kept_inputs;
     /// The slots of the kept inputs in the pruned headers: a header keeps the order of its remaining columns.
     JoinExpressionActions::InputSlots new_slots;
     std::array<ColumnsWithTypeAndName, 2> to_consume;
@@ -657,10 +656,7 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
                 continue;
 
             if (const auto * input = inputs_by_side[side][position])
-            {
-                kept_inputs.insert(input);
                 new_slots[input] = {side, kept_count};
-            }
             ++kept_count;
         }
 
@@ -676,7 +672,8 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
         {
             dag_outputs.swap(required_nodes);
             SCOPE_EXIT({ dag_outputs.swap(required_nodes); });
-            return actions_dag.removeUnusedActions(kept_inputs);
+            /// The slots of the removed inputs go away before a new input can take the address of one of them.
+            return expression_actions.removeUnusedActions(std::move(new_slots));
         });
 
     dag_outputs.swap(new_outputs);
@@ -688,9 +685,6 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
         remaining_nodes.insert(&node);
     std::erase_if(new_actions_after_join, [&](const auto * action) { return !remaining_nodes.contains(action); });
     actions_after_join = std::move(new_actions_after_join);
-
-    /// The slots of the removed inputs go away before a new input can take the address of one of them.
-    expression_actions.rebindInputs(std::move(new_slots));
 
     for (size_t side = 0; side < 2; ++side)
         for (size_t i = 0; i < to_consume[side].size(); ++i)

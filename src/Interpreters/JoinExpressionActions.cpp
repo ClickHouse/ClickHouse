@@ -348,6 +348,36 @@ void JoinExpressionActions::rebindInputs(InputSlots input_slots)
     }
 }
 
+bool JoinExpressionActions::removeUnusedActions(InputSlots input_slots)
+{
+    /// The folding cuts the edges of a node with a constant value, so its relations are taken before.
+    VectorWithMemoryTracking<std::pair<NodeRawPtr, BitSet>> sources_of_constants;
+    for (const auto & node : data->actions_dag.getNodes())
+        if (node.column && !node.children.empty())
+            if (const auto & sources = data->getSources(&node); sources.any())
+                sources_of_constants.emplace_back(&node, sources);
+
+    UnorderedSetWithMemoryTracking<NodeRawPtr> kept_inputs;
+    for (const auto & [input, _] : input_slots)
+        kept_inputs.insert(input);
+
+    const bool removed_any_action = data->actions_dag.removeUnusedActions(kept_inputs);
+
+    if (!sources_of_constants.empty())
+    {
+        UnorderedSetWithMemoryTracking<NodeRawPtr> remaining_nodes;
+        for (const auto & node : data->actions_dag.getNodes())
+            remaining_nodes.insert(&node);
+
+        for (auto & [node, sources] : sources_of_constants)
+            if (remaining_nodes.contains(node) && node->children.empty())
+                data->explicit_sources[node] = std::move(sources);
+    }
+
+    rebindInputs(std::move(input_slots));
+    return removed_any_action;
+}
+
 static BitSet swapFirstTwoRelations(const BitSet & sources)
 {
     if ((sources & BitSet::allSet(2)) != sources)

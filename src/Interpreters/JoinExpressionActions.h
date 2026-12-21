@@ -244,6 +244,10 @@ public:
     /// inputs of the DAG. Assignments of nodes that are no longer in the DAG go away.
     void rebindInputs(InputSlots input_slots);
 
+    /// Removes the actions that the outputs do not need and binds the inputs that remain: exactly those of `input_slots`.
+    /// A node that folds to a constant keeps the relations that it read. Returns whether a node went away.
+    bool removeUnusedActions(InputSlots input_slots);
+
     /// Exchanges the relations 0 and 1.
     void swapRelations();
 
