@@ -144,7 +144,7 @@ void TableFunctionYTsaurus::parseArguments(const ASTPtr & ast_function, ContextP
 
 ASTPtr TableFunctionYTsaurus::getTableEngineDefinition(bool columns_inferred_from_this_call) const
 {
-    /// The function and the engine have a setting each. Without both, the function decides as before.
+    /// The function and the engine are enabled by separate settings; the engine form needs both.
     if (!columns_inferred_from_this_call || !engine_can_be_created || !areWrittenAsValues(definition_arguments))
         return nullptr;
 
