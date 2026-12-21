@@ -402,10 +402,10 @@ static bool conflictDetectorReordersSemiAnti(const QueryPlanOptimizationSettings
         && dpsubLeadsJoinOrderChain(optimization_settings);
 }
 
-/// The joins rebuilt after the reordering find their inputs by `result_name`. An output of a merged
-/// expression named like one of its own inputs leaves a computed node over an input of that name,
-/// and resolving the name again applies the expression a second time, so such an expression must
-/// not be merged into a join graph.
+/// An output of a merged expression named like one of its own inputs leaves a computed node over an
+/// input of that name in the join graph. The rebuilt joins bind their inputs by position, but the
+/// physical join still finds the columns of its inputs by `result_name`, and cannot tell the two
+/// apart. So such an expression must not be merged into a join graph.
 static bool hasOutputShadowingInputName(const ActionsDAG & dag)
 {
     UnorderedSetWithMemoryTracking<std::string_view> input_names;
@@ -422,7 +422,7 @@ static bool hasOutputShadowingInputName(const ActionsDAG & dag)
 }
 
 /// An `ExpressionStep` above a join may be merged into the flattened join graph when the setting
-/// allows it and the expression cannot be applied twice by the name-based merge.
+/// allows it and no output of the expression shadows the name of one of its inputs.
 ///
 /// Merging puts the expression into the join graph, where reordering can leave it computed twice from the
 /// raw inputs - once for the join key that decides matching and once for the output column - and can also
@@ -942,14 +942,16 @@ void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, Qu
     query_graph.expression_actions.rebindInputs(std::move(input_slots));
 
     /// An assignment moves with its node only when the side is one relation.
+    JoinExpressionActions::NodeToSourceMapping moved_assignments;
     for (const auto & [assigned_node, sources] : detached.explicit_sources)
     {
         if (BitSet(sources).set(0, false).set(1, false))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Expression node {} is not a binary join: {}", assigned_node->result_name, toString(sources));
         for (size_t side = 0; side < 2; ++side)
             if (side_counts[side] == 1 && sources.count() == 1 && sources.test(side))
-                JoinActionRef(assigned_node, query_graph.expression_actions).setSourceRelations(BitSet().set(side_relations[side]));
+                moved_assignments[assigned_node] = BitSet().set(side_relations[side]);
     }
+    query_graph.expression_actions.addSourceAssignments(std::move(moved_assignments));
 
     BitSet left_mask = BitSet::allSet(lhs_count);
     BitSet right_mask = BitSet::allSet(rhs_count);
@@ -1601,6 +1603,10 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
                 required_output_nodes.push_back(out_node);
             }
 
+            /// Only this join reads the outputs of its two inputs.
+            for (const auto * child_node : child_nodes)
+                rebuilt_output_positions.erase(child_node);
+
             for (const auto & action : join_operator.expression)
                 required_output_nodes.push_back(action.getNode());
             for (const auto & action : join_operator.residual_filter)
@@ -1750,7 +1756,8 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
                 estimate_assumes_unique_key);
 
             auto & new_node = nodes.emplace_back();
-            rebuilt_output_positions.emplace(&new_node, std::move(output_positions));
+            if (!is_last_step)
+                rebuilt_output_positions.emplace(&new_node, std::move(output_positions));
 
             auto join_cache_keys = query_graph_builder.context->statistics_context
                 .deriveCacheKeysForNewJoin(left_child_node, right_child_node, new_node, *join_step);
@@ -1914,12 +1921,12 @@ static bool keepsNameOfItsInput(const ActionsDAG::Node & column)
     return node->result_name == column.result_name;
 }
 
-/// The join order optimizer reconstructs join steps using `JoinExpressionActions`, which requires
-/// column names to be unique across the two sides of every reconstructed join. When two relations in
-/// the join graph share a column name, reordering can place them on opposite sides of a reconstructed
-/// join and hit a `LOGICAL_ERROR`. This can happen, for example, when parallel replicas or distributed
-/// query rewriting reuses table identifiers (e.g. both relations produce `__table1`), or when scalar
-/// subquery results collide with join table aliases. The unoptimized join handles such names
+/// The physical join and the readers of a serialized plan find the columns of a reconstructed join by
+/// name, so the names must be unique across the two sides of every reconstructed join. When two
+/// relations in the join graph share a column name, reordering can place them on opposite sides of a
+/// reconstructed join and hit a `LOGICAL_ERROR`. This can happen, for example, when parallel replicas or
+/// distributed query rewriting reuses table identifiers (e.g. both relations produce `__table1`), or when
+/// scalar subquery results collide with join table aliases. The unoptimized join handles such names
 /// correctly, so detect this up front and skip the reordering in that case.
 /// A computed column must not take another's name either: a view numbers its tables on its own, so an outer
 /// rename can produce the name of a column inside it, and a reordered join returning both confuses its parent.

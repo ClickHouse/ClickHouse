@@ -538,6 +538,7 @@ public:
     void mergeInplace(ActionsDAG && second, NodeMapping & inputs_map, bool remove_dangling_inputs);
 
     /// Appends `second` after this DAG like `mergeInplace`, but compares no names of inputs and outputs.
+    /// The exception is an implied `indexHint` of `second`: it still reads the outputs of this DAG by name.
     /// `substitutions` gives the node of this DAG that replaces an input of `second`.
     /// The other inputs of `second` become inputs of this DAG, in their order.
     /// The outputs become `new_outputs`; a replaced input there means its replacement.

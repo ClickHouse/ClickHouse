@@ -1,5 +1,6 @@
 #include <Interpreters/JoinExpressionActions.h>
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <ranges>
 #include <stack>
@@ -108,7 +109,7 @@ struct JoinExpressionActions::Data : boost::noncopyable
     InputSlots input_slots;
     /// The assignments of `setSourceRelations`, for nodes that read no input.
     NodeToSourceMapping explicit_sources;
-    /// Derived from the slots, the assignments and the children. A change of the first two clears it.
+    /// Derived from the slots, the assignments and the children. A change of one of them for an existing node clears it.
     NodeToSourceMapping source_cache;
 
     const BitSet & getSources(NodeRawPtr node);
@@ -439,6 +440,16 @@ void JoinExpressionActions::absorb(JoinExpressionActions && other, size_t relati
         sources.shift(relation_shift);
         data->explicit_sources[node] = std::move(sources);
     }
+}
+
+void JoinExpressionActions::addSourceAssignments(NodeToSourceMapping assignments)
+{
+    if (assignments.empty())
+        return;
+
+    for (auto & [node, sources] : assignments)
+        data->explicit_sources[node] = std::move(sources);
+    data->source_cache.clear();
 }
 
 JoinActionRef::JoinActionRef(NodeRawPtr node_, std::weak_ptr<JoinExpressionActions::Data> data_)

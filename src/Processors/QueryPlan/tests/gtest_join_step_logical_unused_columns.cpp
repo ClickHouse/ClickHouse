@@ -30,7 +30,8 @@ SharedHeader makeHeader(const Names & names)
 /// A CROSS JOIN whose DAG reads `right_inputs` of the right side first and then `appended_left_inputs` of the left
 /// side, as when a left input was added after the others, such as one consuming a column the left side appended. Every
 /// input is an output, so the join reads nothing for itself.
-std::unique_ptr<JoinStepLogical> makeJoin(const Names & left_inputs, const Names & right_inputs, const Names & appended_left_inputs)
+std::unique_ptr<JoinStepLogical> makeJoin(
+    const Names & left_inputs, const Names & right_inputs, const Names & appended_left_inputs, bool exchange_first_two_left_slots = false)
 {
     Names left_names = left_inputs;
     left_names.insert(left_names.end(), appended_left_inputs.begin(), appended_left_inputs.end());
@@ -44,6 +45,13 @@ std::unique_ptr<JoinStepLogical> makeJoin(const Names & left_inputs, const Names
     auto actions_dag = expression_actions.getActionsDAG();
     for (const auto * input : actions_dag->getInputs())
         actions_dag->getOutputs().push_back(input);
+
+    if (exchange_first_two_left_slots)
+    {
+        auto slots = expression_actions.getInputSlots();
+        std::swap(slots.at(actions_dag->getInputs().at(0)), slots.at(actions_dag->getInputs().at(1)));
+        expression_actions.rebindInputs(std::move(slots));
+    }
 
     QueryPlanSerializationSettings settings;
     return std::make_unique<JoinStepLogical>(
@@ -91,25 +99,26 @@ TEST(JoinStepLogicalUnusedColumns, KeepsTheLeftColumnWhenTheFirstInputIsARightOn
     EXPECT_TRUE(unneeded[1].empty());
 }
 
-/// Two left columns have one name. The input of the second column follows it through a clone, a pruning and a swap.
+/// Two left columns have one name, and the first input reads the second column, which the rule of names cannot give.
+/// The input follows its column through a clone, a pruning and a swap.
 TEST(JoinStepLogicalUnusedColumns, InputOfRepeatedNameKeepsItsColumn)
 {
-    const auto cloned = makeJoin({"x", "x"}, {"y"}, {})->clone();
+    const auto cloned = makeJoin({"x", "x"}, {"y"}, {}, /*exchange_first_two_left_slots=*/ true)->clone();
     auto & join = typeid_cast<JoinStepLogical &>(*cloned);
 
     const auto & actions = join.getExpressionActions();
-    const auto * second_x = join.getActionsDAG().getInputs().at(1);
-    EXPECT_EQ(actions.getInputSlot(second_x), (JoinInputSlot{0, 1}));
+    const auto * first_input = join.getActionsDAG().getInputs().at(0);
+    EXPECT_EQ(actions.getInputSlot(first_input), (JoinInputSlot{0, 1}));
 
-    /// Nothing reads the first `x`, and the left side drops it.
-    ASSERT_EQ(join.getUnneededColumns({0}).at(0), VectorWithMemoryTracking<size_t>({0}));
-    join.removeUnusedColumns({0}, {{{0}, makeHeader({"x"})}, IQueryPlanStep::PrunedInput::unchanged(join.getInputHeaders().at(1))});
+    /// Nothing reads the second input, and the left side drops its column, the first `x`.
+    ASSERT_EQ(join.getUnneededColumns({1}).at(0), VectorWithMemoryTracking<size_t>({0}));
+    join.removeUnusedColumns({1}, {{{0}, makeHeader({"x"})}, IQueryPlanStep::PrunedInput::unchanged(join.getInputHeaders().at(1))});
 
     ASSERT_EQ(join.getActionsDAG().getInputs().size(), 2u);
-    EXPECT_EQ(join.getActionsDAG().getInputs().front(), second_x);
-    EXPECT_EQ(actions.getInputSlot(second_x), (JoinInputSlot{0, 0}));
+    EXPECT_EQ(join.getActionsDAG().getInputs().front(), first_input);
+    EXPECT_EQ(actions.getInputSlot(first_input), (JoinInputSlot{0, 0}));
 
     join.swapInputs();
-    EXPECT_EQ(actions.getInputSlot(second_x), (JoinInputSlot{1, 0}));
+    EXPECT_EQ(actions.getInputSlot(first_input), (JoinInputSlot{1, 0}));
     EXPECT_EQ(join.getOutputHeader()->getNames(), Names({"x", "y"}));
 }

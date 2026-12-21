@@ -2,7 +2,6 @@
 
 #if USE_SUBSTRAIT
 
-#include <array>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Core/Block.h>
 #include <Core/Joins.h>
