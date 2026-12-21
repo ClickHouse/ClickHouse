@@ -1436,7 +1436,9 @@ static Block makeBlockFromPrimaryKey(
 
     struct PartCount
     {
-        IMergeTreeDataPart::IndexPtr index;
+        /// The prefix values of the counted runs, one entry per run and primary key column.
+        /// The index is released when the part is analyzed, so indexes of different parts are not retained together.
+        std::vector<std::vector<Field>> counted_prefix_values;
         MarkRanges counted;
         MarkRanges to_read;
         size_t rows_to_read = 0;
@@ -1467,19 +1469,20 @@ static Block makeBlockFromPrimaryKey(
 
         /// A lightweight delete hides rows, and a pending alter changes the values, that the index does not know about.
         /// A part with fewer rows than a counted run is read without loading its index.
+        IMergeTreeDataPart::IndexPtr index_ptr;
         if (part_with_ranges.getRowsCount() >= min_rows_to_count && !part->hasLightweightDelete()
             && !MergeTreeDataSelectExecutor::partHasPendingAlterOrMetadataMutations(part, mutations_snapshot))
-            part_count.index = part->getIndex();
+            index_ptr = part->getIndex();
 
         /// The index can keep fewer columns in memory, see `primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns`.
-        if (!part_count.index || part_count.index->size() < candidate.prefix_size)
+        if (!index_ptr || index_ptr->size() < candidate.prefix_size)
         {
             for (const auto & range : part_with_ranges.ranges)
                 add_to_read(range);
         }
         else
         {
-            const auto & index = *part_count.index;
+            const auto & index = *index_ptr;
             const auto & granularity = *part->index_granularity;
             /// It includes the final mark, which holds the last row of the part, when the part has one.
             const size_t index_rows = index.front()->size();
@@ -1546,6 +1549,24 @@ static Block makeBlockFromPrimaryKey(
             }
         }
 
+        /// Keep only the prefix values of the counted runs: the index itself is released with this function.
+        if (!part_count.counted.empty() && index_ptr)
+        {
+            part_count.counted_prefix_values.reserve(part_count.counted.size());
+            for (const auto & run : part_count.counted)
+            {
+                std::vector<Field> values;
+                values.reserve(candidate.prefix_size);
+                for (size_t pos = 0; pos < candidate.prefix_size; ++pos)
+                {
+                    Field value;
+                    (*(*index_ptr)[pos]).get(run.begin, value);
+                    values.push_back(std::move(value));
+                }
+                part_count.counted_prefix_values.push_back(std::move(values));
+            }
+        }
+
         return rows_to_read.fetch_add(part_count.rows_to_read, std::memory_order_relaxed) + part_count.rows_to_read <= max_rows_to_read;
     };
 
@@ -1591,14 +1612,15 @@ static Block makeBlockFromPrimaryKey(
         auto & part_count = part_counts[part_index];
 
         /// Adjacent counted granules share the prefix values, so each run is one row.
-        for (const auto & run : part_count.counted)
+        for (size_t run_idx = 0; run_idx < part_count.counted.size(); ++run_idx)
         {
+            const auto & run = part_count.counted[run_idx];
             size_t rows = part_with_ranges.data_part->index_granularity->getRowsCountInRange(run);
             for (size_t i = 0; i < inputs.size(); ++i)
             {
                 if (key_positions[i])
                 {
-                    columns[i]->insert((*(*part_count.index)[*key_positions[i]])[run.begin]);
+                    columns[i]->insert(part_count.counted_prefix_values[run_idx][*key_positions[i]]);
                 }
                 else
                 {
@@ -1617,7 +1639,6 @@ static Block makeBlockFromPrimaryKey(
         remaining_select_result.selected_ranges -= part_with_ranges.ranges.size();
         part_with_ranges.ranges = std::move(part_count.to_read);
         part_with_ranges.exact_ranges = std::move(part_count.counted);
-        part_count.index.reset();
     }
 
     remaining_select_result.selected_marks -= counted_marks;
