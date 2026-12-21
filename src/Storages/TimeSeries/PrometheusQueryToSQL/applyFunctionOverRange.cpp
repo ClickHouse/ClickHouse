@@ -305,7 +305,7 @@ SQLQueryPiece applyFunctionOverRange(
         /// A scalar has no metric name.
         res.metric_name_dropped = true;
     }
-    if (drop_metric_name.value_or(impl_info->drop_metric_name))
+    else if (drop_metric_name.value_or(impl_info->drop_metric_name))
         res = dropMetricName(std::move(res), context);
 
     return res;
