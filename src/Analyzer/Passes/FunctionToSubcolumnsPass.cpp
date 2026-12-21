@@ -463,6 +463,50 @@ void optimizeTupleOrVariantElement(QueryTreeNodePtr & node, FunctionNode & funct
     node = std::make_shared<ColumnNode>(column, ctx.column_source);
 }
 
+/// Replace `tupleElement(arr, 'a')` over `Array(Tuple(...))` with a read of the array of the element `arr.a`.
+void optimizeArrayTupleElementToSubcolumn(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
+{
+    auto & function_arguments_nodes = function_node.getArguments().getNodes();
+    if (function_arguments_nodes.size() != 2)
+        return;
+
+    const auto * second_argument_constant_node = function_arguments_nodes[1]->as<ConstantNode>();
+    if (!second_argument_constant_node)
+        return;
+
+    /// `ctx.column` is the column behind a trivial `ALIAS` (`z ALIAS arr`). A grant on `z` is enough to read `z`,
+    /// while `arr.a` needs a grant on `arr`, so `tupleElement(z, 'a')` is left as it is.
+    const auto * first_argument_column_node = function_arguments_nodes[0]->as<ColumnNode>();
+    if (!first_argument_column_node || first_argument_column_node->hasExpression())
+        return;
+
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(assert_cast<const DataTypeArray &>(*ctx.column.type).getNestedType().get());
+    if (!tuple_type)
+        return;
+
+    auto element = getSubcolumnForElement(second_argument_constant_node->getValue(), *tuple_type);
+    if (!element
+        || tupleElementNameIsAmbiguousWhenFlattened(*tuple_type, element->name)
+        || tupleElementNameIsOrdinalOnly(ctx.column_source, *tuple_type))
+        return;
+
+    NameAndTypePair column{ctx.column.name + "." + element->name, function_node.getResultType()};
+    if (sourceHasColumn(ctx.column_source, column.name) || sourceHasColumnCaseInsensitive(ctx.column_source, column.name))
+        return;
+
+    /// The storage must serve `arr.a` as the array of the element. An element named like another subcolumn
+    /// of the array, such as `size0`, resolves to that subcolumn, which has another type.
+    auto storage_snapshot = getStorageSnapshotForColumnSource(ctx.column_source);
+    if (!storage_snapshot)
+        return;
+
+    auto subcolumn = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withRegularSubcolumns(), column.name);
+    if (!subcolumn || !subcolumn->type->equals(*column.type))
+        return;
+
+    node = std::make_shared<ColumnNode>(column, ctx.column_source);
+}
+
 void optimizeDistinctJSONPaths(QueryTreeNodePtr & node, FunctionNode &, ColumnContext & ctx)
 {
     /// Replace distinctJSONPaths(json) to arraySort(groupArrayDistinct(arrayJoin(json.__special_subcolumn_name_for_distinct_paths_calculation)))
@@ -636,6 +680,9 @@ std::map<std::pair<TypeIndex, String>, NodeToSubcolumnTransformer> node_transfor
     },
     {
         {TypeIndex::Tuple, "tupleElement"}, optimizeTupleOrVariantElement<DataTypeTuple>,
+    },
+    {
+        {TypeIndex::Array, "tupleElement"}, optimizeArrayTupleElementToSubcolumn,
     },
     {
         {TypeIndex::Variant, "variantElement"}, optimizeTupleOrVariantElement<DataTypeVariant>,
