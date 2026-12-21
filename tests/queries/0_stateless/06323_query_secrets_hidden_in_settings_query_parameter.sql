@@ -20,6 +20,13 @@ SELECT {missing:UInt64}, encrypt('aes-128-ecb', 'x', {k:String}) SETTINGS param_
 
 -- A short value.
 SELECT length(encrypt('aes-128-ecb', {s:String}, '0123456789abcdef')) SETTINGS param_s = 'K06323' FORMAT Null;
+SELECT length(encrypt('aes-128-ecb', {s:String}, '0123456789abcdef')) SETTINGS param_s = 'K\'06323' FORMAT Null;
+
+-- A value padded by its type.
+SELECT length(encrypt('aes-128-ecb', {s:FixedString(32)}, '0123456789abcdef')) SETTINGS param_s = 'K06323_FIXED' FORMAT Null;
+
+-- An `Identifier` placeholder, in a query that fails before it is substituted.
+SELECT {missing:UInt64}, encrypt('aes-128-ecb', 'x', {k:Identifier}) SETTINGS param_k = 'K06323_IDENTIFY'; -- { serverError UNKNOWN_QUERY_PARAMETER }
 
 SYSTEM FLUSH LOGS query_log;
 
@@ -33,3 +40,6 @@ SELECT 'leaks', count()
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase()
     AND (query LIKE '%K06323%' OR formatted_query LIKE '%K06323%') AND query NOT LIKE '%system.query_log%';
+
+-- `EXPLAIN SYNTAX` hides the binding too.
+EXPLAIN SYNTAX oneline = 1 SELECT length(encrypt('aes-128-ecb', 'x', {k:String})) SETTINGS param_k = 'K06323_EXPLAIN16';

@@ -21,6 +21,14 @@ namespace DB
 
 static constexpr size_t MIN_VALUE_SIZE = 8;
 
+/// The hash of a value to compare with a `SETTINGS` binding: a `FixedString` is padded with zero bytes after substitution.
+static UInt64 bindingHash(std::string_view value)
+{
+    while (value.ends_with('\0'))
+        value.remove_suffix(1);
+    return sipHash64(value.data(), value.size());
+}
+
 void HiddenSecretsCollector::addValue(std::string_view value)
 {
     if (value == HIDDEN_SECRET)
@@ -28,7 +36,7 @@ void HiddenSecretsCollector::addValue(std::string_view value)
     if (value.size() >= MIN_VALUE_SIZE)
         values.emplace_back(value);
     else
-        value_hashes.insert(sipHash64(value.data(), value.size()));
+        value_hashes.insert(bindingHash(value));
 }
 
 void HiddenSecretsCollector::addEscaped(const String & value, String (*quote)(std::string_view))
@@ -42,7 +50,10 @@ void HiddenSecretsCollector::addEscaped(const String & value, String (*quote)(st
     const String quoted = quote(value);
     const std::string_view escaped = std::string_view(quoted).substr(1, quoted.size() - 2);
     if (escaped.size() < MIN_VALUE_SIZE)
+    {
+        value_hashes.insert(bindingHash(value));
         return;
+    }
     values.emplace_back(value);
     values.emplace_back(escaped);
 }
@@ -137,6 +148,9 @@ void HiddenSecretsCollector::addIdentifier(const ASTIdentifier & identifier)
     WriteBufferFromOwnString text;
     identifier.format(text, IAST::FormatSettings(/*one_line=*/ true));
     addValue(text.str());
+    /// A placeholder of the identifier, like `{name:Identifier}`, that is not substituted yet.
+    if (identifier.isParam() && identifier.name().empty())
+        hidden_parameters.insert(identifier.getParam()->as<ASTQueryParameter &>().name);
 }
 
 void HiddenSecretsCollector::add(const IAST & hidden)
@@ -184,8 +198,8 @@ bool HiddenSecretsCollector::hidesBinding(const String & name, std::string_view 
     if (hidden_parameters.contains(name))
         return true;
     for (; hashed_values < values.size(); ++hashed_values)
-        value_hashes.insert(sipHash64(values[hashed_values].data(), values[hashed_values].size()));
-    return value_hashes.contains(sipHash64(value.data(), value.size()));
+        value_hashes.insert(bindingHash(values[hashed_values]));
+    return value_hashes.contains(bindingHash(value));
 }
 
 String formatHidingSecrets(const IAST & ast, IAST::FormatSettings settings, HiddenSecretsCollector & hidden_secrets)
