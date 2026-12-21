@@ -43,6 +43,7 @@ namespace
 
 namespace ErrorCodes
 {
+    extern const int CANNOT_READ_ALL_DATA;
     extern const int LOGICAL_ERROR;
 }
 
@@ -359,6 +360,24 @@ size_t MergeTreeReaderWide::readSegmentFromDisk(
             /// Better diagnostics.
             e.addMessage("(while reading column " + column_to_read.name + ")");
             throw;
+        }
+
+        /// Like MergeTreeReaderCompact, check that the column produced all the requested rows:
+        /// a stream that ends early (an empty or truncated data file) must fail the read, or
+        /// fillMissingColumns would supply defaults and a merge would write them into the new part.
+        if (column_kinds[pos].regular && column->size() >= column_size_before_reading)
+        {
+            const size_t rows_read_for_column = column->size() - column_size_before_reading;
+            if (rows_read_for_column != max_rows_to_read)
+            {
+                const ResolvedSubstreams * substreams = findResolvedSubstreams(column_to_read.name);
+                const bool legitimately_empty = rows_read_for_column == 0 && substreams
+                    && isEmptyColumnReadByDesign(column_to_read, *substreams);
+                if (!legitimately_empty)
+                    throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA,
+                        "Cannot read all data in MergeTreeReaderWide. Rows read: {}. Rows expected: {} (column {})",
+                        rows_read_for_column, max_rows_to_read, column_to_read.name);
+            }
         }
 
         if (column->empty() && max_rows_to_read > 0)
@@ -1041,6 +1060,43 @@ const MergeTreeReaderWide::ResolvedSubstream & MergeTreeReaderWide::resolveAndAd
     computed.avg_value_size_hint = avgValueSizeHintSlot(computed);
     auto cache_key = computed.cache_key;
     return substreams.emplace(std::move(cache_key), std::move(computed)).first->second;
+}
+
+bool MergeTreeReaderWide::isEmptyColumnReadByDesign(
+    const NameAndTypePair & column,
+    const ResolvedSubstreams & substreams) const
+{
+    /// Only a column with a dynamic structure can be empty by design in a valid part:
+    /// a variant or typed path without values is written as an empty data file.
+    if (!column.getTypeInStorage()->hasDynamicStructure())
+        return false;
+
+    const auto & checksums = data_part_info_for_read->getChecksums();
+    if (checksums.empty())
+        return true;
+
+    for (const auto & entry : substreams)
+    {
+        const auto & substream = entry.second;
+        if (!substream.stream_name)
+            continue;
+
+        const String file_name = *substream.stream_name + DATA_FILE_EXTENSION;
+        const size_t on_disk_size = data_part_info_for_read->getFileSizeOrZero(file_name);
+        const auto it = checksums.files.find(file_name);
+        if (it == checksums.files.end())
+        {
+            if (on_disk_size != 0)
+                return false;
+            continue;
+        }
+
+        /// A file changed after the part was written is not empty by design.
+        if (on_disk_size != it->second.file_size)
+            return false;
+    }
+
+    return true;
 }
 
 double * MergeTreeReaderWide::avgValueSizeHintSlot(const ResolvedSubstream & resolved)
