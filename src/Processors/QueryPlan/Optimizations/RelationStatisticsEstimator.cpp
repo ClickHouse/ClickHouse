@@ -452,7 +452,7 @@ bool hasLightweightDeletedRows(const RangesInDataParts & parts)
 /// Returns the fraction of selected rows in `parts` which are not removed by a lightweight delete.
 /// The deleted rows are assumed to be spread evenly over the ranges of a part, unless `upper_bound` is set: then a part keeps the smaller
 /// of its selected rows and its existing rows.
-Float64 getLiveRowsShare(const RangesInDataParts & parts, bool upper_bound)
+Float64 getNotDeletedRowsFractionByLightWeightDelete(const RangesInDataParts & parts, bool upper_bound)
 {
     Float64 rows = 0;
     Float64 not_deleted_rows = 0;
@@ -474,15 +474,17 @@ Float64 getLiveRowsShare(const RangesInDataParts & parts, bool upper_bound)
             not_deleted_rows += rows_in_part;
         }
     }
-    return rows > 0 ? not_deleted_rows / rows : 1.0;
+    return rows > 0 ? not_deleted_rows / rows
+                    : 1.0;
 }
 
-/// Scales `rows` by `live_rows_share`, rounding up so that a relation with any live row keeps at least one.
-UInt64 applyLiveRowsShare(UInt64 rows, Float64 live_rows_share)
+/// Scales `rows` by `not_deleted_rows_fraction`
+UInt64 scaleByRemovedRowsFromLightWeightDelete(UInt64 rows, Float64 not_deleted_rows_fraction)
 {
-    if (live_rows_share >= 1.0)
+    if (not_deleted_rows_fraction >= 1.0)
         return rows;
-    return std::min(rows, toUInt64Saturating(std::ceil(static_cast<Float64>(rows) * live_rows_share)));
+    /// Round up so that a relation with any live row keeps at least one.
+    return std::min(rows, toUInt64Saturating(std::ceil(static_cast<Float64>(rows) * not_deleted_rows_fraction)));
 }
 
 /// Whether a `UNIQUE KEY` read drops rows of `parts` superseded by later inserts. It drops them through the delete
@@ -664,9 +666,7 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
 
         const RangesInDataParts & parts_to_read = analyzed_result ? analyzed_result->parts_with_ranges : reading->getParts();
         const auto coverage = analyzeReadCoverage(*reading, parts_to_read, plan_time_filter != nullptr);
-        /// The rows of the parts include the rows deleted by lightweight deletes, which the read skips.
-        /// The runtime-filter transport needs an upper bound of the rows.
-        const Float64 live_rows_share = getLiveRowsShare(parts_to_read, /*upper_bound=*/options.for_runtime_filter_transport);
+        const Float64 not_deleted_rows_fraction = getNotDeletedRowsFractionByLightWeightDelete(parts_to_read, /*upper_bound=*/options.for_runtime_filter_transport);
 
         const bool use_statistics = reading->getContext()->getSettingsRef()[Setting::use_statistics];
         if (use_statistics)
@@ -674,9 +674,9 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
             if (auto estimator = reading->getConditionSelectivityEstimator(reading->getAllColumnNames(), analyzed_result))
             {
                 auto relation_profile = estimator->estimateRelationProfile(reading->getStorageMetadata(), plan_time_filter, prewhere_node);
-                if (live_rows_share < 1.0)
+                if (not_deleted_rows_fraction < 1.0)
                 {
-                    relation_profile.rows = applyLiveRowsShare(relation_profile.rows, live_rows_share);
+                    relation_profile.rows = scaleByRemovedRowsFromLightWeightDelete(relation_profile.rows, not_deleted_rows_fraction);
                     for (auto & [_, column_stats] : relation_profile.column_stats)
                     {
                         if (column_stats.num_distinct_values > relation_profile.rows)
@@ -717,7 +717,7 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
                 .source = RowEstimateSource::NoStatistics};
 
         return RelationStats{
-            .estimated_rows = applyLiveRowsShare(analyzed_result->selected_rows, live_rows_share),
+            .estimated_rows = scaleByRemovedRowsFromLightWeightDelete(analyzed_result->selected_rows, not_deleted_rows_fraction),
             .table_name = table_display_name,
             .imprecise_estimate = true,
             .rows_exact = !coverage.mayDropRows(analyzed_result->selected_rows),
