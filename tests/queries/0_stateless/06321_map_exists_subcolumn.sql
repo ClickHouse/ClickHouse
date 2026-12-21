@@ -568,7 +568,7 @@ DROP TABLE t_exists_indexed_keys;
 
 SELECT '=== 8. Dotted columns sharing exists_ prefix keep their dynamic subcolumn bindings ===';
 
--- Exact regression for dotted `JSON` column beside a `Map` column (both basic and bucketed MergeTree, optimizer on/off, old/new analyzer).
+-- Exact regression for dotted `JSON` column beside a `Map` column (both basic and bucketed MergeTree, optimizer on/off, with and without analyzer).
 DROP TABLE IF EXISTS t_exists_prefix_json;
 CREATE TABLE t_exists_prefix_json
 (
