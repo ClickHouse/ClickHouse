@@ -115,6 +115,12 @@ public:
     /// Makes backup entries to backup the data of the storage.
     void backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
 
+    /// Restores the data of the storage from a backup. Fenced at admission under
+    /// `leader_election`: restoring copies every file of every part into `tmp_restore_*`
+    /// directories under the table's (shared) data path long before `attachRestoredParts`
+    /// publishes anything, so a follower must be rejected here rather than only at publish time.
+    void restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
+
     void drop() override;
     void truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr, TableExclusiveLockHolder &) override;
 
@@ -169,7 +175,10 @@ public:
 
     std::map<std::string, MutationCommands> getUnfinishedMutationCommands() const override;
 
-    MergeTreeDeduplicationLog * getDeduplicationLog() { return deduplication_log.get(); }
+    /// Callers keep the returned pointer for the whole operation: under `leader_election` the log
+    /// object is replaced on every leadership acquisition (see `loadDeduplicationLog`), and the
+    /// shared ownership keeps the previous object alive for foreground operations still using it.
+    std::shared_ptr<MergeTreeDeduplicationLog> getDeduplicationLog() const;
 
     void dropDeduplicationOfRolledBackPart(const IMergeTreeDataPart & part) override;
 
@@ -194,7 +203,11 @@ private:
 
     MergeTreeCleanupThread cleanup_thread;
 
-    std::unique_ptr<MergeTreeDeduplicationLog> deduplication_log;
+    /// Without `leader_election` the pointer is set once, by the constructor. Under `leader_election` every
+    /// leadership acquisition loads a new log, so the pointer is read and replaced only under
+    /// `LeaderElectionState::deduplication_log_mutex`. It is accessed only by `loadDeduplicationLog` and
+    /// `getDeduplicationLogAndEpoch`.
+    std::shared_ptr<MergeTreeDeduplicationLog> deduplication_log;
 
     /// For clearOldBrokenDetachedParts
     AtomicStopwatch time_after_previous_cleanup_broken_detached_parts;
@@ -282,6 +295,17 @@ private:
         /// attached again.
         StoragePolicyPtr storage_policy;
 
+        /// The disk of the storage policy: it keeps the lease and what else is one for the table (the deduplication
+        /// log). Set once, in the constructor of the table.
+        DiskPtr lease_disk;
+
+        /// Protects the pointer `deduplication_log` itself, not the log object (it has its own synchronization).
+        std::mutex deduplication_log_mutex;
+        /// The leadership epoch (see `currentLeadershipEpoch`) sampled when `deduplication_log` was loaded.
+        /// Every leadership acquisition loads a new log, so a foreground operation admitted in an earlier
+        /// epoch can tell that the current log belongs to another epoch.
+        UInt64 deduplication_log_epoch TSA_GUARDED_BY(deduplication_log_mutex) = 0;
+
         /// Held while this instance is NOT the leader. The cancellation causes
         /// `MergeTreeDataMergerMutator::merges_blocker` to report active — any in-flight
         /// merge task aborts at the next check, and no new tasks can be scheduled.
@@ -291,6 +315,9 @@ private:
     std::unique_ptr<LeaderElectionState> leader_election_state;
 
     const bool support_transaction;
+
+    /// The deduplication log and the leadership epoch it was loaded in (0 without `leader_election`), read together.
+    std::pair<std::shared_ptr<MergeTreeDeduplicationLog>, UInt64> getDeduplicationLogAndEpoch() const;
 
     void assertCanCommitTransaction() const override;
 
@@ -347,7 +374,7 @@ private:
     bool isWritableLeaderAtEpoch(UInt64 epoch) const override;
 
     /// Under `leader_election`, only the lease-holding leader may mutate shared object storage
-    /// (delete stale mutation files, repair/detach/remove
+    /// (delete stale mutation/dedup files, rotate the deduplication log, repair/detach/remove
     /// parts, persist removal TIDs). During construction and while a follower the lease is not
     /// held, so these maintenance writes are deferred and re-run by the leadership-acquisition
     /// callback as the single writer. Keyed on the persisted setting rather than
@@ -380,8 +407,18 @@ private:
     /// equals zero creates object with deduplication window equals zero.
     void loadDeduplicationLog();
 
-    /// Remove the block ids of parts whose data is discarded from the deduplication log.
-    void dropDeduplicationLogParts(const DataPartsVector & parts);
+    /// Retire deduplication entries only while the current leadership epoch remains
+    /// trustworthy. `dropPart` updates its in-memory map incrementally; after a committed
+    /// data retirement, an error must therefore relinquish leadership rather than leave a
+    /// writable table with stale block ids that can silently deduplicate a retry.
+    /// `admission_epoch` is the leadership epoch the caller sampled together with its admission check: the
+    /// block ids are retired only in the log loaded in that epoch. After a loss and reacquisition of the
+    /// leadership the part names can be reused by new data, so retiring them in a newer log would drop the
+    /// block ids of that data; the newer log was already reconciled with the committed covering parts on load.
+    void dropDeduplicationLogParts(const DataPartsVector & parts, UInt64 admission_epoch);
+
+    /// Forgets the entries of exactly this rolled back part in `from_log`, which can be a log that is not published yet.
+    static void dropDeduplicationOfRolledBackPartFromLog(MergeTreeDeduplicationLog & from_log, const IMergeTreeDataPart & part);
 
     /** Determines what parts should be merged and merges it.
       * If aggressive - when selects parts don't takes into account their ratio size and novelty (used for OPTIMIZE query).
@@ -617,7 +654,11 @@ private:
     BackupEntries backupMutations(UInt64 version, const String & data_path_in_backup) const;
 
     /// Attaches restored parts to the storage.
-    void attachRestoredParts(MutableDataPartsVector && parts, const ContextPtr & query_context, const std::optional<ZooKeeperRetriesInfo> & zookeeper_retries_info) override;
+    void attachRestoredParts(
+        MutableDataPartsVector && parts,
+        const ContextPtr & query_context,
+        const std::optional<ZooKeeperRetriesInfo> & zookeeper_retries_info,
+        UInt64 admission_epoch) override;
 
     std::unique_ptr<MergeTreeSettings> getDefaultSettings() const override;
 

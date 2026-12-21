@@ -121,7 +121,12 @@ public:
     /// Stop the background heartbeat task and relinquish leadership.
     void stop();
 
-    /// Stop serving writes immediately, for a caller that must not wait for the background operations of the table, because it may be one
+    /// Immediately stop serving writes while keeping the heartbeat task alive. The lease is
+    /// deliberately not renewed after this transition, so it expires and the normal takeover
+    /// path rebuilds all write-side state before this or another replica serves writes again.
+    void relinquishLeadership();
+
+    /// The same for a caller that must not wait for the background operations of the table, because it may be one
     /// of them: an operation that failed and had to leave its published parts on the shared storage, so that the
     /// parts of this node no longer match the storage (see `MergeTreeData::Transaction::undoPublishedRenames`).
     /// `isLeader` is false in the given leadership epoch from this call on, and the heartbeat task does the

@@ -97,6 +97,7 @@ namespace DB
     REGULAR(merge_tree_leader_election_stale_epoch_before_commit) \
     REGULAR(merge_tree_leader_election_stale_epoch_before_detached_clone) \
     REGULAR(merge_tree_leader_election_stale_lease_cleanup) \
+    ONCE(merge_tree_deduplication_log_throw_on_load) \
     REGULAR(merge_tree_leader_election_stale_lease_before_clear_empty) \
     REGULAR(merge_tree_leader_election_stale_lease_detached_ddl) \
     REGULAR(merge_tree_leader_election_stale_lease_mid_batch_rename) \
@@ -112,6 +113,11 @@ namespace DB
     REGULAR(merge_tree_leader_election_stale_lease_mid_detached_rename) \
     ONCE(merge_tree_leader_election_fail_recording_detached_change) \
     ONCE(merge_tree_leader_election_no_lease_renewal_after_mutation_published) \
+    REGULAR(merge_tree_leader_election_stale_lease_dedup_log_write) \
+    REGULAR(merge_tree_leader_election_stale_lease_dedup_log_mid_batch) \
+    REGULAR(merge_tree_leader_election_stale_lease_dedup_log_before_rotate) \
+    REGULAR(merge_tree_leader_election_stale_lease_before_restore_detach_broken) \
+    REGULAR(merge_tree_restored_part_load_failure) \
     ONCE(rmt_lightweight_update_sleep_after_block_allocation) \
     ONCE(rmt_merge_task_sleep_in_prepare) \
     ONCE(merge_tree_refresh_parts_throw_once) \
@@ -443,6 +449,7 @@ namespace DB
     REGULAR(mutate_task_random_sleep_in_prepare) \
     PAUSEABLE(merge_task_projection_stage_pause) \
     PAUSEABLE(merge_task_pause_after_temporary_directory_created) \
+    PAUSEABLE(merge_tree_leader_election_pause_after_restore_admission) \
     PAUSEABLE_ONCE(merge_tree_readers_chain_pause_before_next_reader) \
     PAUSEABLE_ONCE(merge_text_indexes_task_pause_before_reading_headers) \
     PAUSEABLE(merge_mutate_task_pause_after_part_handoff) \

@@ -137,6 +137,11 @@ void MergeTreeLeaderElection::stop()
     }
 }
 
+void MergeTreeLeaderElection::relinquishLeadership()
+{
+    demoteToFollower("after a write-side state reconciliation failure");
+}
+
 void MergeTreeLeaderElection::stepDownFromEpoch(UInt64 epoch) noexcept
 {
     /// The newest epoch is kept: a late request of an operation of an earlier epoch must not replace it.
@@ -632,7 +637,7 @@ void MergeTreeLeaderElection::demoteBeforeTakeover()
     /// was taken over by another node and expired again, or disappeared - all unnoticed, typically
     /// because this heartbeat was stalled past `session_timeout`. Another node may have written into
     /// the table in between, so continuing as the same leader after re-taking the lease would keep
-    /// serving with a part set and block-number counter that predate its writes,
+    /// serving with a part set, block-number counter and deduplication log that predate its writes,
     /// and would let writes admitted under the old lease commit. Publish `Follower` BEFORE the write:
     /// `tryWriteLease` refreshes the lease freshness anchor, and a fresh lease must never be observed
     /// together with the stale leader state. The successful write is then a regular acquisition -

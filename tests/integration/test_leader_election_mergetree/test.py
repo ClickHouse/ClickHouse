@@ -971,6 +971,119 @@ def test_vanished_patch_parts_retired_on_refresh_and_takeover(started_cluster):
                 pass
 
 
+SHARED_UUID_BACKUP_ON_FOLLOWER = "12345678-abcd-abcd-abcd-12345678ab60"
+SHARED_UUID_BACKUP_ON_FOLLOWER_RESTORED = "12345678-abcd-abcd-abcd-12345678ab61"
+
+
+def test_backup_rejected_on_follower(started_cluster):
+    """
+    `BACKUP TABLE` must be taken on the writable leader. A follower sees the parts the leader
+    commits only after its next periodic refresh, so a backup built from its in-memory part set
+    used to succeed while silently missing data already committed to the shared storage. The
+    leader does not know which parts a follower's backup references either, so it could delete
+    them in the middle of the backup. The follower rejects the `BACKUP` instead; the leader's
+    backup is the positive control and must hold every row.
+
+    For the same reason a backup that the leader has admitted reads the files only in the
+    leadership epoch of its admission: after a leadership change the parts may be removed, and
+    their names may be given to other parts.
+    """
+    ensure_node_up(node1)
+    ensure_node_up(node2)
+    table = "test_backup_on_follower"
+    restored = "test_backup_on_follower_restored"
+    copy = "test_backup_on_follower_copy"
+    backup_destination = (
+        "S3('http://minio1:9001/root/backups/test_backup_rejected_on_follower', "
+        "'minio', 'ClickHouse_Minio_P@ssw0rd')"
+    )
+    fenced_backup_destination = (
+        "S3('http://minio1:9001/root/backups/test_backup_rejected_on_follower_fenced', "
+        "'minio', 'ClickHouse_Minio_P@ssw0rd')"
+    )
+
+    try:
+        create_table_on_first_node(node1, table, SHARED_UUID_BACKUP_ON_FOLLOWER)
+        attach_table_on_second_node(node2, table, SHARED_UUID_BACKUP_ON_FOLLOWER)
+        leader, followers = wait_for_leader([node1, node2], table_name=table)
+        follower = followers[0]
+
+        leader.query(f"INSERT INTO {table} VALUES (1), (2), (3)")
+
+        error = follower.query_and_get_error(f"BACKUP TABLE {table} TO {backup_destination}")
+        assert "TABLE_IS_READ_ONLY" in error, (
+            f"Expected the follower to reject BACKUP with TABLE_IS_READ_ONLY, got: {error}"
+        )
+
+        # `ATTACH` / `REPLACE PARTITION FROM` a `leader_election` source clones the parts that the server sees, so a
+        # follower is refused for the same reason. The leader is the positive control.
+        for node in (leader, follower):
+            node.query(
+                f"CREATE TABLE {copy} (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 's3'"
+            )
+        for query in (
+            f"ALTER TABLE {copy} ATTACH PARTITION tuple() FROM {table}",
+            f"ALTER TABLE {copy} REPLACE PARTITION tuple() FROM {table}",
+        ):
+            error = follower.query_and_get_error(query)
+            assert "TABLE_IS_READ_ONLY" in error, (
+                f"Expected the follower to reject `{query}` with TABLE_IS_READ_ONLY, got: {error}"
+            )
+        leader.query(f"ALTER TABLE {copy} REPLACE PARTITION tuple() FROM {table}")
+        assert leader.query(f"SELECT x FROM {copy} WHERE x > 0 ORDER BY x").split() == [
+            "1", "2", "3",
+        ], "REPLACE PARTITION FROM on the leader does not hold every committed row"
+
+        # `FREEZE` / `UNFREEZE` are not supported on `plain_rewritable`, and on a follower they are
+        # rejected with the same `SUPPORT_IS_DISABLED` as on the leader: the check of the disk in
+        # `checkAlterPartitionIsPossible` runs before the leadership check, and nothing is written.
+        for query in (
+            f"ALTER TABLE {table} FREEZE WITH NAME 'test_backup_on_follower'",
+            f"ALTER TABLE {table} UNFREEZE WITH NAME 'test_backup_on_follower'",
+        ):
+            error = follower.query_and_get_error(query)
+            assert "SUPPORT_IS_DISABLED" in error and "is not supported for disk" in error, (
+                f"Expected the follower to reject `{query}` with SUPPORT_IS_DISABLED, got: {error}"
+            )
+
+        # The failpoint presents another leadership epoch to every check after the admission, so the
+        # backup is admitted and fails at a file.
+        failpoint = "merge_tree_leader_election_stale_epoch_before_commit"
+        leader.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+        try:
+            error = leader.query_and_get_error(f"BACKUP TABLE {table} TO {fenced_backup_destination}")
+        finally:
+            leader.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+        assert "TABLE_IS_READ_ONLY" in error and "the leadership has changed since the backup was admitted" in error, (
+            f"Expected the backup to fail at a file read in another leadership epoch, got: {error}"
+        )
+
+        leader.query(f"BACKUP TABLE {table} TO {backup_destination}")
+        # The destination is pre-created and its leadership awaited, so that the restore is admitted.
+        # It holds the probe rows of `wait_for_leader` and has a different UUID, hence the two
+        # settings; `x > 0` excludes them.
+        create_table_on_first_node(leader, restored, SHARED_UUID_BACKUP_ON_FOLLOWER_RESTORED)
+        wait_for_leader([leader], table_name=restored)
+        leader.query(
+            f"RESTORE TABLE {table} AS {restored} FROM {backup_destination} "
+            "SETTINGS allow_non_empty_tables = true, allow_different_table_def = true"
+        )
+        assert leader.query(f"SELECT x FROM {restored} WHERE x > 0 ORDER BY x").split() == [
+            "1", "2", "3",
+        ], "The leader's backup does not hold every committed row"
+    finally:
+        for node in (node1, node2):
+            try:
+                ensure_node_up(node)
+            except Exception:
+                pass
+            for name in (table, restored, copy):
+                try:
+                    node.query(f"DROP TABLE IF EXISTS {name} SYNC")
+                except Exception:
+                    pass
+
+
 SHARED_UUID_FOLLOWER_QUERY_KEEPS_PARTS = "12345678-abcd-abcd-abcd-12345678ab67"
 
 # A longer heartbeat than in `TABLE_SETTINGS`: the test below needs the leader to stay the leader while a

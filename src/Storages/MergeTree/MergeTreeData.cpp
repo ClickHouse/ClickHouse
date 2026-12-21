@@ -554,6 +554,18 @@ namespace FailPoints
     /// Pauses a commit after the covering parts are durable and before the covered parts get their removal TID.
     extern const char merge_tree_commit_pause_before_removing_covered_parts[];
     extern const char merge_tree_leader_election_stale_lease_detached_ddl[];
+    /// Deterministically simulates a leadership lease that went stale (lost and reacquired under a
+    /// newer epoch) after a restored part was copied, right before the `RESTORE` renames it into
+    /// the shared `detached/` namespace as `broken-from-backup_*`.
+    extern const char merge_tree_leader_election_stale_lease_before_restore_detach_broken[];
+    /// Pauses a `RESTORE` right after its admission (and the capture of the admission epoch by the
+    /// storage's `restoreDataFromBackup`), before the first read of the backup's metadata, so a
+    /// test can lose and reacquire the lease in exactly the window the epoch fence has to cover.
+    extern const char merge_tree_leader_election_pause_after_restore_admission[];
+
+    /// Makes the load of a part restored from a backup fail with a non-retryable error, so the
+    /// `restore_broken_parts_as_detached = 1` branch is taken without needing a corrupted backup.
+    extern const char merge_tree_restored_part_load_failure[];
 
     /// Deterministically simulates a leadership lease that goes stale in the MIDDLE of publishing
     /// a batch of parts (`Transaction::renameParts`): the first part is renamed to its persistent
@@ -4790,7 +4802,8 @@ size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover, NameSet * sta
     /// way. A takeover needs the listing as of now, and it must be read after the check above, so it is loaded again
     /// here. A full listing, not `disk->refresh(0)`: an incremental refresh reuses the cached file list of a
     /// directory whose `prefix.path` did not change, but adding a file to a directory in the implicit form does not
-    /// rewrite it. The state that a takeover loads after the parts reads such long-lived directories.
+    /// rewrite it. The state that a takeover loads after the parts reads such long-lived directories (e.g.
+    /// `deduplication_logs`, where the previous leader may have published a new log after this node cached the listing).
     if (strict_takeover)
         for (const auto & disk : disks)
             disk->getMetadataStorage()->dropCache();
@@ -13084,10 +13097,12 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
     return res;
 }
 
-void MergeTreeData::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
+void MergeTreeData::restoreDataFromBackupAtEpoch(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions, UInt64 admission_epoch)
 {
-    if (hasLeaderElection())
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "RESTORE is not supported under `leader_election`");
+    /// Test hook: hold the restore between its admission and the first backup metadata read.
+    /// Under `leader_election` the epoch has already been captured at this point, so a lease lost
+    /// and reacquired while paused here must make every later stage of the restore fail closed.
+    FailPointInjection::pauseFailPoint(FailPoints::merge_tree_leader_election_pause_after_restore_admission);
 
     /// Only `create_table = 'create'` guarantees that the RESTORE has created the table.
     if (((*getSettings())[MergeTreeSetting::table_readonly] || isReadonlyCommitInFlight())
@@ -13109,7 +13124,7 @@ void MergeTreeData::restoreDataFromBackup(RestorerFromBackup & restorer, const S
     if (!restorer.isNonEmptyTableAllowed() && getTotalActiveSizeInBytes() && backup->hasFiles(data_path_in_backup))
         RestorerFromBackup::throwTableIsNotEmpty(getStorageID());
 
-    restorePartsFromBackup(restorer, data_path_in_backup, partitions);
+    restorePartsFromBackup(restorer, data_path_in_backup, partitions, admission_epoch);
 }
 
 class MergeTreeData::RestoredPartsHolder
@@ -13120,12 +13135,43 @@ public:
         const BackupPtr & backup_,
         const ContextPtr & query_context_,
         const ZooKeeperRetriesInfo & zookeeper_retries_info_,
+        UInt64 admission_epoch_,
         bool reset_level_)
-        : storage(storage_), backup(backup_), query_context(query_context_), zookeeper_retries_info(zookeeper_retries_info_), reset_level(reset_level_)
+        : storage(storage_)
+        , backup(backup_)
+        , query_context(query_context_)
+        , zookeeper_retries_info(zookeeper_retries_info_)
+        , admission_epoch(admission_epoch_)
+        , reset_level(reset_level_)
     {
     }
 
+    /// The temporary directories that are left here (the `RESTORE` has failed) are on a storage that the table
+    /// shares with other servers under `leader_election`, and they are found by the names that this server gave them.
+    /// Once this server does not hold the lease of the leadership epoch that admitted the `RESTORE`, it does not know
+    /// what is under these names: the rename that publishes a restored part may have reached the object storage
+    /// without an answer, and the next leader may have loaded the part. So they are removed only while this server
+    /// holds the lease in that epoch, and otherwise they are left, as after a server that stopped in the middle of
+    /// the `RESTORE`: the leader removes old temporary directories.
+    ~RestoredPartsHolder()
+    {
+        if (!storage->hasLeaderElection() || storage->holdsLeaseOfEpoch(admission_epoch))
+            return;
+
+        for (auto & [part_name, temp_dir] : temp_part_dirs)
+        {
+            LOG_WARNING(
+                storage->log,
+                "Keeping the temporary directory {} of the part {}: this node does not hold the leader lease in the "
+                "epoch that admitted the RESTORE",
+                temp_dir.first->getRelativePath(), part_name);
+            temp_dir.first->keepInDestructor();
+        }
+    }
+
     BackupPtr getBackup() const { return backup; }
+
+    UInt64 getAdmissionEpoch() const { return admission_epoch; }
 
     void setNumParts(size_t num_parts_)
     {
@@ -13187,7 +13233,7 @@ private:
             }
         }
 
-        storage->attachRestoredParts(std::move(parts), query_context, zookeeper_retries_info);
+        storage->attachRestoredParts(std::move(parts), query_context, zookeeper_retries_info, admission_epoch);
         parts.clear();
         temp_part_dirs.clear();
         num_parts = 0;
@@ -13197,6 +13243,7 @@ private:
     const BackupPtr backup;
     const ContextPtr query_context;
     const ZooKeeperRetriesInfo zookeeper_retries_info;
+    const UInt64 admission_epoch;
     const bool reset_level;
     size_t num_parts = 0;
     size_t num_broken_parts = 0;
@@ -13205,7 +13252,7 @@ private:
     mutable std::mutex mutex;
 };
 
-void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
+void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions, UInt64 admission_epoch)
 {
     std::optional<std::unordered_set<String>> partition_ids;
     if (partitions)
@@ -13222,11 +13269,20 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
     bool reset_level = merging_params.mode != MergingParams::Ordinary
         && (merging_params.mode == MergingParams::Graphite || !restorer.isTableDefinitionSameAsInBackup(*this));
 
+    /// Under `leader_election` the whole restore — every part copy and the final publish — is
+    /// fenced to `admission_epoch`, the leadership epoch the storage sampled together with the
+    /// admission check of the command, before any backup metadata was read (see
+    /// `restoreDataFromBackupAtEpoch`): a lease lost after admission must fail closed even if this
+    /// node reacquires leadership meanwhile, because the interim leader may have written its own
+    /// data the restored parts — and the non-empty-table check above — were never reconciled with.
+    /// Sampling the epoch here instead would let a lose-and-reacquire in that earlier window go
+    /// unnoticed.
     auto restored_parts_holder = std::make_shared<RestoredPartsHolder>(
         std::static_pointer_cast<MergeTreeData>(shared_from_this()),
         backup,
         restorer.getContext(),
         restorer.getZooKeeperRetriesInfo(),
+        admission_epoch,
         reset_level);
 
     size_t num_parts = 0;
@@ -13267,6 +13323,15 @@ void MergeTreeData::restorePartFromBackup(std::shared_ptr<RestoredPartsHolder> r
 {
     String part_name = part_info.getPartNameAndCheckFormat(format_version);
     auto backup = restored_parts_holder->getBackup();
+
+    /// The data restore tasks run asynchronously, long after `restoreDataFromBackup` admitted
+    /// the command, and each of them copies a whole part into a `tmp_restore_*` directory under
+    /// the table's data path. Under `leader_election` that path is shared with the other nodes,
+    /// so re-check the admission epoch per part: a lease lost meanwhile — even if reacquired —
+    /// must stop the copying instead of writing the rest of the backup into a prefix another
+    /// node may own now.
+    const UInt64 admission_epoch = restored_parts_holder->getAdmissionEpoch();
+    assertWritableLeaderAtEpoch(admission_epoch);
 
     /// Find all files of this part in the backup.
     Strings filenames = backup->listFiles(part_path_in_backup, /* recursive= */ true);
@@ -13320,11 +13385,17 @@ void MergeTreeData::restorePartFromBackup(std::shared_ptr<RestoredPartsHolder> r
             continue;
         }
 
+        /// Bound the leak of a lease lost in the middle of the part to a single file: without a
+        /// per-file fence a lease gone stale after the first copied file would still let the rest
+        /// of the part stream into the shared prefix. The check is two atomic loads — noise next
+        /// to a file copy from the backup.
+        assertWritableLeaderAtEpoch(admission_epoch);
+
         size_t file_size = backup->copyFileToDisk(joinBackupPath(part_path_in_backup, filename), disk, pathToGenericString(temp_part_dir / pathFromString(filename)), WriteMode::Rewrite, fsync_files);
         reservation->update(reservation->getSize() - file_size);
     }
 
-    if (auto part = loadPartRestoredFromBackup(part_name, disk, pathToGenericString(temp_part_dir), detach_if_broken))
+    if (auto part = loadPartRestoredFromBackup(part_name, disk, pathToGenericString(temp_part_dir), detach_if_broken, admission_epoch))
         restored_parts_holder->addPart(part);
     else
         restored_parts_holder->increaseNumBrokenParts();
@@ -13413,7 +13484,12 @@ bool classifyAndRecordRestoreError(std::exception_ptr & error, bool retryable, b
 
 }
 
-MergeTreeData::MutableDataPartPtr MergeTreeData::loadPartRestoredFromBackup(const String & part_name, const DiskPtr & disk, const String & temp_part_dir, bool detach_if_broken) const
+MergeTreeData::MutableDataPartPtr MergeTreeData::loadPartRestoredFromBackup(
+    const String & part_name,
+    const DiskPtr & disk,
+    const String & temp_part_dir,
+    bool detach_if_broken,
+    UInt64 admission_epoch) const
 {
     MutableDataPartPtr part;
 
@@ -13436,6 +13512,11 @@ MergeTreeData::MutableDataPartPtr MergeTreeData::loadPartRestoredFromBackup(cons
     /// Load this part from the directory `temp_part_dir`.
     auto load_part = [&]
     {
+        fiu_do_on(FailPoints::merge_tree_restored_part_load_failure,
+        {
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Injected load failure for the restored part {}", part_name);
+        });
+
         MergeTreeDataPartBuilder builder(*this, part_name, single_disk_volume, parent_part_dir, part_dir_name, getReadSettings(), PartDirIntent::OpenExisting);
         builder.withPartFormatFromDisk();
         part = std::move(builder).build();
@@ -13469,6 +13550,18 @@ MergeTreeData::MutableDataPartPtr MergeTreeData::loadPartRestoredFromBackup(cons
                        .withPartType(MergeTreeDataPartType::Wide)
                        .build();
         }
+        /// `renameToDetached` publishes the part under a persistent name in the shared `detached/`
+        /// namespace, and nothing ever removes it again - the part is not published, so the final
+        /// publish fence of the `RESTORE` never sees it. Fence it like every other irreversible
+        /// rename: a lease lost since the part was copied - even one already reacquired as a newer
+        /// epoch - must not leave a `broken-from-backup_*` entry behind from the stale epoch.
+        UInt64 fence_epoch = admission_epoch;
+        fiu_do_on(FailPoints::merge_tree_leader_election_stale_lease_before_restore_detach_broken,
+        {
+            fence_epoch = fence_epoch >= 1 ? fence_epoch - 1 : fence_epoch + 1;
+        });
+        assertWritableLeaderAtEpoch(fence_epoch);
+
         /// Errors should not be ignored in RESTORE, since you should not restore to broken disks.
         part->renameToDetached("broken-from-backup");
     };
@@ -17626,6 +17719,7 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
     ContextPtr local_context)
 {
     auto settings = getSettings();
+    const UInt64 admission_epoch = currentLeadershipEpoch();
 
     /// `getPath` returns a UTF-8 string, so it has to enter `std::filesystem` through
     /// `pathFromString`; the derived paths stay `fs::path` until `Increment` asks for a string.
@@ -17653,9 +17747,55 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
         && (*settings)[MergeTreeSetting::allow_remote_fs_zero_copy_replication] && has_zero_copy_part)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "FREEZE PARTITION queries are disabled.");
 
-    String backup_name = (!with_name.empty() ? escapeForFileName(with_name) : toString(increment));
+    String backup_name = !with_name.empty() ? escapeForFileName(with_name) : toString(increment);
+    if (with_name.empty())
+    {
+        /// `shadow/increment.txt` is local to a server, while a `leader_election` table's
+        /// `shadow/` directory is shared. Keep the familiar numeric default for ordinary
+        /// tables, but scope automatic names to the server process for shared storage.
+        if (const auto postfix = getPostfixForTempPartName(); !postfix.empty())
+            backup_name += "_" + postfix;
+    }
     String backup_path = pathToGenericString(fs::path(shadow_path) / backup_name / "");
 
+    if ((*settings)[MergeTreeSetting::leader_election])
+    {
+        /// Reject an unsupported `FREEZE` before the marker below is written, so that the rejected
+        /// command leaves nothing on the shared storage. Accumulated markers would also make
+        /// `SYSTEM UNFREEZE` refuse the path as if it held a real snapshot of a dropped table.
+        for (const auto & disk : getStoragePolicy()->getDisks())
+        {
+            if (!disk->isReadOnly() && !disk->isWriteOnce() && !disk->supportsHardLinks())
+                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                    "FREEZE is not supported for a `leader_election` table on disk '{}' without hard links", disk->getName());
+        }
+    }
+
+    const bool has_matching_part = std::any_of(data_parts.begin(), data_parts.end(),
+        [&](const auto & part) { return matcher(part->info.getPartitionId()); });
+
+    if ((*settings)[MergeTreeSetting::leader_election] && has_matching_part)
+    {
+        /// `SYSTEM UNFREEZE` gets only a path and resolves the table directory (by `UUID` or by
+        /// database and table name) back to a loaded table to fence the removal. That resolution fails when the table was dropped locally,
+        /// so mark the snapshot as owned by a lease: without the table there is no lease to check
+        /// and the removal must be refused instead of deleting shared data owned by another node.
+        for (const auto & disk : getStoragePolicy()->getDisks())
+        {
+            if (disk->isReadOnly() || disk->isWriteOnce())
+                continue;
+
+            assertWritableLeaderAtEpoch(admission_epoch);
+
+            const String marker_path = pathToGenericString(
+                pathFromString(backup_path) / pathFromString(relative_data_path) / LEADER_ELECTION_SNAPSHOT_MARKER_FILE_NAME);
+            disk->createDirectories(pathToGenericString(pathFromString(marker_path).parent_path()));
+            auto out = disk->writeFile(marker_path, DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Rewrite, local_context->getWriteSettings());
+            writeString(getStorageID().getNameForLogs(), *out);
+            writeChar('\n', *out);
+            out->finalize();
+        }
+    }
 
     ThreadPool pool(
         CurrentMetrics::FreezePartThreads,
@@ -17681,10 +17821,15 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
 
         /// Passing by reference here is fine. All variables outlive the runner.
         runner.enqueueAndKeepTrack(
-            [this, &part, &backup_path, &backup_name, &local_context, &result, &result_mutex, fsync_freeze_snapshot]()
+            [this, &part, &backup_path, &backup_name, &local_context, &result, &result_mutex, admission_epoch, fsync_freeze_snapshot]()
             {
                 auto component_guard = Coordination::setCurrentComponent("MergeTreeData::freezePartitionsByMatcher");
                 LOG_DEBUG(log, "Freezing part {} snapshot will be placed at {}", part->name, backup_path);
+
+                /// A `FREEZE` writes into `shadow/` on the table disk. Fence every part to the
+                /// command's admission epoch so a stale leader cannot keep extending a shared
+                /// snapshot after failover (or after it reacquired a newer lease).
+                assertWritableLeaderAtEpoch(admission_epoch);
 
                 auto data_part_storage = part->getDataPartStoragePtr();
                 String backup_part_path = pathToGenericString(fs::path(backup_path) / relative_data_path);
@@ -17692,8 +17837,9 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
                 scope_guard src_flushed_tmp_dir_lock;
                 MergeTreeData::MutableDataPartPtr src_flushed_tmp_part;
 
-                auto callback = [this, &part, &backup_part_path](const DiskPtr & disk)
+                auto callback = [this, &part, &backup_part_path, admission_epoch](const DiskPtr & disk)
                 {
+                    assertWritableLeaderAtEpoch(admission_epoch);
                     // Store metadata for replicated table.
                     // Do nothing for non-replicated.
                     createAndStoreFreezeMetadata(disk, part, pathToGenericString(fs::path(backup_part_path) / part->getDataPartStorage().getPartDirectory()));
@@ -17705,6 +17851,7 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
                     .fsync_part_directory = fsync_freeze_snapshot,
                     .temporary_data = local_context->getTempDataOnDisk(),
                     .max_bytes_to_buffer_for_packed_part = (*getSettings())[MergeTreeSetting::max_bytes_to_buffer_for_packed_part],
+                    .may_remove_after_failure = getRemovalGuardOfFailedCopy(),
                 };
 
                 auto new_storage = data_part_storage->freeze(
@@ -17714,6 +17861,8 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
                     local_context->getWriteSettings(),
                     callback,
                     params);
+
+                assertWritableLeaderAtEpoch(admission_epoch);
 
                 part->is_frozen.store(true, std::memory_order_relaxed);
                 {
@@ -17768,13 +17917,19 @@ bool MergeTreeData::removeDetachedPart(DiskPtr disk, const String & path, const 
 PartitionCommandsResultInfo MergeTreeData::unfreezePartitionsByMatcher(MatcherFn matcher, const String & backup_name, ContextPtr local_context)
 {
     auto component_guard = Coordination::setCurrentComponent("MergeTreeData::unfreezePartitionsByMatcher");
+    const UInt64 admission_epoch = currentLeadershipEpoch();
     auto backup_path = fs::path("shadow") / escapeForFileName(backup_name) / relative_data_path;
 
     LOG_DEBUG(log, "Unfreezing parts by path {}", backup_path.generic_string());
 
     auto disks = getStoragePolicy()->getDisks();
 
-    return Unfreezer(local_context).unfreezePartitionsFromTableDirectory(matcher, backup_name, disks, backup_path);
+    return Unfreezer(local_context).unfreezePartitionsFromTableDirectory(
+        matcher,
+        backup_name,
+        disks,
+        backup_path,
+        [this, admission_epoch] { assertWritableLeaderAtEpoch(admission_epoch); });
 }
 
 bool MergeTreeData::canReplacePartition(const DataPartPtr & src_part) const

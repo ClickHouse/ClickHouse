@@ -10,6 +10,7 @@
 
 #include <Backups/BackupPathUtils.h>
 #include <Backups/BackupEntriesCollector.h>
+#include <Backups/IBackupEntry.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/MergeSelectorAlgorithm.h>
 #include <Core/Names.h>
@@ -214,6 +215,7 @@ namespace ErrorCodes
     extern const int NO_SUCH_DATA_PART;
     extern const int ABORTED;
     extern const int SUPPORT_IS_DISABLED;
+    extern const int TABLE_IS_DROPPED;
     extern const int TABLE_IS_READ_ONLY;
     extern const int TABLE_IS_PERMANENTLY_READ_ONLY;
     extern const int TOO_MANY_PARTS;
@@ -393,12 +395,6 @@ StorageMergeTree::StorageMergeTree(
                 getStoragePolicy()->getName(), getDisks().size());
         }
 
-        if ((*getSettings())[MergeTreeSetting::non_replicated_deduplication_window] != 0)
-        {
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "Deduplication of inserts (the `non_replicated_deduplication_window` setting) is not supported under `leader_election`");
-        }
-
         /// Leader election relies on conditional writes (`If-Match` / `If-None-Match`) on object
         /// storage to implement the lease protocol. Only `S3` and `Azure` backends support these
         /// operations. Other remote backends (`HDFS`, `Web`) and local disks do not.
@@ -550,6 +546,7 @@ StorageMergeTree::StorageMergeTree(
             getContext(),
             heartbeat_ms,
             session_timeout_ms);
+        leader_election_state->lease_disk = lease_disk;
 
         /// See the comment above. Nothing was written to the directory of the table so far.
         const auto shared_path_writer = std::make_shared<LeaseHolderAsSharedPathWriter>(leader_election_ptr);
@@ -756,12 +753,16 @@ void StorageMergeTree::startup()
                     ///  - reload mutation entries so an acknowledged `ALTER ... UPDATE/DELETE` is
                     ///    tracked in `current_mutations_by_version` and actually finishes after
                     ///    failover (and stale `tmp_mutation_*`/uncommitted entries are now cleaned
-                    ///    up as the leader).
+                    ///    up as the leader);
+                    ///  - open the deduplication log so retried inserts cannot bypass
+                    ///    `non_replicated_deduplication_window` because the previous leader's dedup
+                    ///    records were not loaded.
                     /// These run while `writes_enabled` is still false (set by the election task
                     /// only after this callback returns) and before the background jobs below.
                     try
                     {
                         loadMutations(/* reloading = */ true);
+                        loadDeduplicationLog();
                     }
                     catch (...)
                     {
@@ -769,13 +770,13 @@ void StorageMergeTree::startup()
                         /// reads during the retry window, and let the election task retry on the next tick.
                         if (refresh_parts_task)
                             refresh_parts_task->activateAndSchedule();
-                        tryLogCurrentException(log, "Failed to reload mutations on leadership acquisition, refusing to enable writes");
+                        tryLogCurrentException(log, "Failed to reload mutations or the deduplication log on leadership acquisition, refusing to enable writes");
                         throw;
                     }
 
-                    /// `loadMutations` above can itself run long — it
-                    /// lists and rewrites shared metadata (mutation entries can gain `csn:` markers or
-                    /// have stale `tmp_mutation_*` entries removed) —
+                    /// `loadMutations` / `loadDeduplicationLog` above can themselves run long — they
+                    /// list and rewrite shared metadata (mutation entries can gain `csn:` markers or
+                    /// have stale `tmp_mutation_*` entries removed; the dedup log can be rotated) —
                     /// and the heartbeat task still cannot renew the lease while it executes this
                     /// callback. Re-check lease freshness once more, after the mutating reloads and
                     /// immediately before enabling writes / starting background jobs, so a takeover
@@ -787,7 +788,7 @@ void StorageMergeTree::startup()
                             refresh_parts_task->activateAndSchedule();
                         throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
                             "The leader lease was not renewed within the session timeout while reloading "
-                            "mutations on leadership acquisition; refusing to "
+                            "mutations and the deduplication log on leadership acquisition; refusing to "
                             "enable writes as a possibly stale leader");
                     }
 
@@ -818,6 +819,18 @@ void StorageMergeTree::startup()
                     /// Ordered fail-closed: the blocker is set first, so even if a later step
                     /// throws, no new destructive work can start.
                     leader_election_state->follower_merges_cancellation = merger_mutator.merges_blocker.cancel();
+
+                    /// The shared deduplication log must not carry its open writer across
+                    /// leadership epochs. On the supported `S3`/`plain_rewritable` path every
+                    /// rotation leaves `current_writer` pointing at the next numbered log file
+                    /// in `WriteMode::Rewrite`, so finalizing it later — from `shutdown`, the
+                    /// destructor, or when a future leadership reacquisition replaces the log
+                    /// object in `loadDeduplicationLog` — would overwrite a log file the
+                    /// intervening leader already owns, losing deduplication history and
+                    /// letting retried inserts bypass deduplication. Cancel it instead; the
+                    /// log object is rebuilt from shared storage on the next acquisition.
+                    if (auto previous_deduplication_log = getDeduplicationLog())
+                        previous_deduplication_log->discard();
 
                     /// Followers periodically re-scan shared object storage so that `SELECT`
                     /// observes parts the current leader has committed since this replica
@@ -957,8 +970,11 @@ void StorageMergeTree::shutdown(bool)
     /// left armed, so no task fires while `~MergeTreeData` destroys the state it touches.
     stopAllBackgroundTasks();
 
-    if (!already_called && deduplication_log)
-        deduplication_log->shutdown();
+    if (!already_called)
+    {
+        if (auto current_deduplication_log = getDeduplicationLog())
+            current_deduplication_log->shutdown();
+    }
 }
 
 void StorageMergeTree::stopAllBackgroundTasks()
@@ -1827,8 +1843,8 @@ void StorageMergeTree::alter(
 
         /// Called even if the setting did not change: the settings are committed before this call, so after a failed
         /// call the retried `ALTER` has to apply the window to the log again. It does nothing if the window is the same.
-        if (deduplication_log)
-            deduplication_log->setDeduplicationWindowSize((*new_storage_settings)[MergeTreeSetting::non_replicated_deduplication_window]);
+        if (auto current_deduplication_log = getDeduplicationLog())
+            current_deduplication_log->setDeduplicationWindowSize((*new_storage_settings)[MergeTreeSetting::non_replicated_deduplication_window]);
     }
 }
 
@@ -2915,20 +2931,148 @@ void StorageMergeTree::loadDeduplicationLog()
     if ((*settings)[MergeTreeSetting::non_replicated_deduplication_window] != 0 && format_version < MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Deduplication for non-replicated MergeTree in old syntax is not supported");
 
-    auto disk = getDisks()[0];
+    /// Sampled before the log is loaded: if the leadership changes during the load, the log is attributed
+    /// to the older epoch, and the operations admitted in the newer one fail closed instead of using it.
+    const UInt64 load_epoch = currentLeadershipEpoch();
+
+    /// The log is one for the table. Under `leader_election` every node that leads the table has to find it on the
+    /// same disk, and the first disk of the policy is not the same for all of them (see `chooseLeaseLocation`):
+    /// a node that takes over with another order of the disks would start an empty log on another disk and insert
+    /// the blocks that the log of the previous leader deduplicates. So it is kept on the disk of the lease.
+    auto disk = leader_election_state ? leader_election_state->lease_disk : getDisks()[0];
     std::string path = pathToGenericString(fs::path(relative_data_path) / DEDUPLICATION_LOGS_DIR_NAME);
 
-    /// Deduplication log only matters on INSERTs.
-    if (!disk->isReadOnly())
+    /// Deduplication log only matters on INSERTs, so followers never need it. Under
+    /// `leader_election`, `MergeTreeDeduplicationLog::load` rotates/drops shared log files,
+    /// which a non-leader must not do — defer creation until the leadership-acquisition
+    /// callback (which calls this again once the lease is held). Followers reach this with
+    /// `mayMutateSharedStorage() == false` and leave `deduplication_log` null.
+    if (!disk->isReadOnly() && mayMutateSharedStorage())
     {
-        deduplication_log = std::make_unique<MergeTreeDeduplicationLog>(path, (*settings)[MergeTreeSetting::non_replicated_deduplication_window], format_version, disk);
-        deduplication_log->load();
+        /// Under `leader_election`, let the log re-check lease freshness immediately before it
+        /// rewrites shared state (rotation / dropping outdated logs) during `load`: the takeover
+        /// reload runs on the heartbeat task and can outlast the lease, and the check at the top
+        /// of this function covers only its beginning.
+        std::function<bool()> may_write_shared_state;
+        if ((*settings)[MergeTreeSetting::leader_election])
+        {
+            may_write_shared_state = [this] { return mayMutateSharedStorage(); };
+
+            /// Defense in depth: the leadership-loss callback already discards the previous
+            /// epoch's log object, but if one survived with an open writer, destroying it via
+            /// the replacement below would finalize that writer and clobber a shared log file
+            /// the previous epoch no longer owns (see the callback for details). A foreground
+            /// operation of the previous epoch may still hold the object (see
+            /// `getDeduplicationLog`); once discarded, its further updates throw.
+            if (auto previous_deduplication_log = getDeduplicationLog())
+                previous_deduplication_log->discard();
+        }
+
+        auto new_deduplication_log = std::make_shared<MergeTreeDeduplicationLog>(
+            path, (*settings)[MergeTreeSetting::non_replicated_deduplication_window], format_version, disk,
+            std::move(may_write_shared_state));
+        /// Under `leader_election`, an error reading any log aborts the takeover (it is retried on the next
+        /// heartbeat) instead of enabling writes with a partial deduplication history.
+        new_deduplication_log->load(/* throw_on_broken_log = */ (*settings)[MergeTreeSetting::leader_election]);
+
+        /// Reconcile the loaded log with the part set. An active *empty* part is a covering
+        /// part: all data in its range was dropped (`DROP`/`DETACH`/`TRUNCATE`/`REPLACE
+        /// PARTITION` retire partitions by publishing covering empty parts under
+        /// `leader_election`). If the previous leader died — or its lease went stale — after
+        /// committing the covering part but before appending the matching deduplication-log
+        /// `DROP` records, the loaded map still holds block ids of the dropped data, and an
+        /// `INSERT` retrying that data on this leader would be silently deduplicated even
+        /// though the rows are gone. Dropping the covered entries here writes the missing
+        /// records under the fresh lease (this runs on the takeover path, after the part
+        /// refresh). For a range that was already reconciled the map holds no covered
+        /// entries and nothing is written.
+        ///
+        /// The removal must be durable: otherwise the tombstone cleanup (`dropPartsSelectedByCleanup`) could remove the covering
+        /// part while the `DROP` records are lost, and the next leader would load the surviving `ADD` records with nothing
+        /// left to reconcile them against. A failure aborts the takeover, which is retried on the next heartbeat.
+        if ((*settings)[MergeTreeSetting::leader_election])
+        {
+            for (const auto & part : getDataPartsVectorForInternalUsage())
+                if (part->rows_count == 0)
+                    new_deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true);
+        }
 
         /// An INSERT whose transaction was unresolved at shutdown keeps its entries, and the part loads rolled back
         /// if the transaction never committed.
         for (const auto & part : getDataPartsVectorForInternalUsage({DataPartState::Outdated}))
             if (part->version->getInfo().creation_csn == Tx::RolledBackCSN)
-                dropDeduplicationOfRolledBackPart(*part);
+                dropDeduplicationOfRolledBackPartFromLog(*new_deduplication_log, *part);
+
+        if (!leader_election_state)
+        {
+            /// The only load of the log: the constructor, before the table is visible to another thread.
+            deduplication_log = std::move(new_deduplication_log);
+            return;
+        }
+
+        std::lock_guard lock(leader_election_state->deduplication_log_mutex);
+        deduplication_log = std::move(new_deduplication_log);
+        leader_election_state->deduplication_log_epoch = load_epoch;
+    }
+}
+
+std::pair<std::shared_ptr<MergeTreeDeduplicationLog>, UInt64> StorageMergeTree::getDeduplicationLogAndEpoch() const
+{
+    /// Without `leader_election` the pointer does not change after the constructor.
+    if (!leader_election_state)
+        return {deduplication_log, 0};
+
+    std::lock_guard lock(leader_election_state->deduplication_log_mutex);
+    return {deduplication_log, leader_election_state->deduplication_log_epoch};
+}
+
+std::shared_ptr<MergeTreeDeduplicationLog> StorageMergeTree::getDeduplicationLog() const
+{
+    return getDeduplicationLogAndEpoch().first;
+}
+
+void StorageMergeTree::dropDeduplicationLogParts(const DataPartsVector & parts, UInt64 admission_epoch)
+{
+    /// Keep the log object captured for the whole operation, including the error recovery below:
+    /// a leadership reacquisition can replace `deduplication_log` concurrently.
+    const auto [current_deduplication_log, current_deduplication_log_epoch] = getDeduplicationLogAndEpoch();
+    if (!current_deduplication_log)
+        return;
+
+    /// The log of the admission epoch is discarded when that epoch loses the leadership, so `dropPart` below
+    /// throws for it. A log of another epoch must not be touched at all: after a takeover the new leader may
+    /// have removed the retired parts and reused their names for new data, and dropping the block ids by part
+    /// info would retire the block ids of that new data, so a retry of an acknowledged `INSERT` would create
+    /// duplicates. The covering parts committed in the admission epoch were already reconciled with the newer
+    /// log when it was loaded (see `loadDeduplicationLog`), so nothing is lost by failing here.
+    if (leader_election_ptr && current_deduplication_log_epoch != admission_epoch)
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+            "Leadership epoch changed ({} -> {}) before the deduplication log was updated for the retired parts; "
+            "leaving the log of the new epoch unchanged (leader_election)",
+            admission_epoch, current_deduplication_log_epoch);
+
+    /// Under `leader_election` the removal must be durable, not only applied in memory: `dropPart` without `sync_to_disk`
+    /// does not report a `DROP` record lost by a failed flush of the shared log (see `records_may_be_lost`), and the
+    /// tombstone cleanup could then remove the covering part, leaving the surviving `ADD` records with nothing to be
+    /// reconciled against on the next takeover. A failure goes to the recovery below.
+    try
+    {
+        for (const auto & part : parts)
+            current_deduplication_log->dropPart(part->info, /*sync_to_disk=*/ leader_election_ptr != nullptr);
+    }
+    catch (...)
+    {
+        /// The covering empty parts are already committed at every caller below. A failed
+        /// `dropPart` may have removed only a prefix of the corresponding block ids from the
+        /// in-memory map, so continuing to accept writes can silently deduplicate a retry of
+        /// data that was just retired. Discard the writer and fence all writes until a later
+        /// election epoch reloads and reconciles the log from the committed empty parts.
+        if (leader_election_ptr)
+        {
+            current_deduplication_log->discard();
+            leader_election_ptr->relinquishLeadership();
+        }
+        throw;
     }
 }
 
@@ -4985,20 +5129,25 @@ void StorageMergeTree::detachPartAfterFailedFsync(const DataPartPtr & part)
     /// but if it were the other way around, a retry would be acknowledged without the data.
     /// The removal is synced before detaching for the same reason: otherwise, after a power loss, the detach could be durable
     /// while the old deduplication record is restored. If the sync fails, the part is not detached.
-    if (deduplication_log)
-        deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true);
+    /// A leadership reacquisition under `leader_election` can replace `deduplication_log` concurrently.
+    if (auto current_deduplication_log = getDeduplicationLog())
+        current_deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true);
 
     forcefullyMovePartToDetachedAndRemoveFromMemory(part, "fsync-failed");
 }
 
 void StorageMergeTree::dropPartsNoWaitNoThrow(const Strings & part_names)
 {
+    /// A leadership reacquisition under `leader_election` can replace `deduplication_log` concurrently.
+    auto current_deduplication_log = getDeduplicationLog();
+
     bool outdated_any = false;
     for (const auto & part_name : part_names)
     {
         if (auto part = outdatePart(NO_TRANSACTION_RAW, part_name, /*force=*/ false, /*clear_without_timeout=*/ false))
         {
-            dropDeduplicationLogParts({part});
+            if (current_deduplication_log)
+                current_deduplication_log->dropPart(part->info);
             outdated_any = true;
         }
         /// Else nothing to do, part was removed in some different way
@@ -5026,6 +5175,18 @@ size_t StorageMergeTree::dropPartsSelectedByCleanup(DataPartsVector && parts, UI
     /// empty part, restarted with an empty table, so that the block numbers start again, and written new data into
     /// a part with the same name. This server loads that part on its next takeover, and a cleanup that resolved the
     /// name again would retire the new data, for the removal of the outdated parts to delete it in the new epoch.
+    ///
+    /// The deduplication log is the one loaded in `cleanup_epoch` for the same reason: the block ids are dropped by
+    /// the part info, and in the log of another epoch they may belong to the new data. A log is published only after
+    /// the takeover scan of its epoch, so the parts checked below are the ones that scan reconciled with the storage.
+    const auto [current_deduplication_log, current_deduplication_log_epoch] = getDeduplicationLogAndEpoch();
+    if (!current_deduplication_log || current_deduplication_log_epoch != cleanup_epoch)
+    {
+        LOG_INFO(log, "Not removing {} {} parts: the deduplication log of the leadership epoch they were selected in ({}) "
+            "is not the current one; the parts are left to a later cleanup (leader_election)",
+            parts.size(), only_empty ? "empty" : "unused patch", cleanup_epoch);
+        return 0;
+    }
 
     enum class Verdict : uint8_t
     {
@@ -5097,7 +5258,7 @@ size_t StorageMergeTree::dropPartsSelectedByCleanup(DataPartsVector && parts, UI
         /// does not remove a part that somebody else holds.
         const DataPartPtr part = std::move(selected_part);
 
-        /// Each drop below persists removal metadata before the
+        /// Each drop below persists removal metadata and a dedup-log `DROP` record before the
         /// filesystem cleanup at the end re-checks the lease, so the freshness is re-checked per
         /// part: a lease that goes stale in the middle of the loop must leave the remaining parts to
         /// the current leader instead of mutating shared metadata under the stale lease.
@@ -5115,7 +5276,31 @@ size_t StorageMergeTree::dropPartsSelectedByCleanup(DataPartsVector && parts, UI
         if (verdict == Verdict::Skip)
             continue;
 
-        /// The retirement. The lock of the parts was released above, so everything is checked again
+        /// Update the shared deduplication log BEFORE retiring the part.
+        /// This path drops only empty covering parts and unused patch parts, so the covered block
+        /// ids always refer to data that is already gone and dropping them early is consistent.
+        /// The reverse order has a failover hole: once the part is outdated, the background cleanup
+        /// eventually removes it from shared storage even when the deduplication-log write below
+        /// failed its lease re-check, and with the covering part gone the next leader's post-`load`
+        /// reconciliation can no longer see that the surviving block ids belong to dropped data.
+        /// Writing the records first fails closed instead: if the lease re-check inside `dropPart`
+        /// throws, the part stays active and this cleanup is simply retried later.
+        ///
+        /// Durably: the part is the tombstone that lets the next leader reconcile `ADD` records whose `DROP` records were
+        /// lost, so it is removed only once the removal is known to be on storage. If some records of the log may be lost,
+        /// the tombstone stays until a later leadership epoch reloads and reconciles the log.
+        try
+        {
+            current_deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format(
+                "Cannot update the deduplication log before dropping part {}; leaving the part to a later cleanup", part->name));
+            continue;
+        }
+
+        /// The retirement. The lock of the parts was released for the write above, so everything is checked again
         /// under the lock that the part is retired under: the lease, the epoch, the identity of the part.
         {
             /// Wait merges selector
@@ -5154,11 +5339,15 @@ size_t StorageMergeTree::dropPartsSelectedByCleanup(DataPartsVector && parts, UI
 
 void StorageMergeTree::dropDeduplicationOfRolledBackPart(const IMergeTreeDataPart & part)
 {
-    if (!deduplication_log)
-        return;
+    /// Keep the log object captured: under `leader_election` a leadership reacquisition can replace `deduplication_log`.
+    if (auto current_deduplication_log = getDeduplicationLog())
+        dropDeduplicationOfRolledBackPartFromLog(*current_deduplication_log, part);
+}
 
+void StorageMergeTree::dropDeduplicationOfRolledBackPartFromLog(MergeTreeDeduplicationLog & from_log, const IMergeTreeDataPart & part)
+{
     /// Only the part's own entries: a rolled back merge or mutation must keep the entries of its committed sources.
-    deduplication_log->dropPart(part.info, /*sync_to_disk=*/ false, /*include_covered_parts=*/ false);
+    from_log.dropPart(part.info, /*sync_to_disk=*/ false, /*include_covered_parts=*/ false);
 }
 
 struct FutureNewEmptyPart
@@ -5455,18 +5644,9 @@ DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(
         for (auto & part : removed_parts)
             part->remove_time.store(0, std::memory_order_relaxed);
 
-    dropDeduplicationLogParts(removed_parts);
+    dropDeduplicationLogParts(removed_parts, admission_epoch);
 
     return removed_parts;
-}
-
-void StorageMergeTree::dropDeduplicationLogParts(const DataPartsVector & parts)
-{
-    if (!deduplication_log)
-        return;
-
-    for (const auto & part : parts)
-        deduplication_log->dropPart(part->info);
 }
 
 void StorageMergeTree::clonePartsToDetached(const DataPartsVector & parts, ContextPtr query_context, UInt64 admission_epoch)
@@ -5845,7 +6025,7 @@ void StorageMergeTree::dropPartsImpl(DataPartsVector && parts_to_remove, bool de
         clonePartsToDetached(parts_to_remove, query_context, admission_epoch);
     }
 
-    dropDeduplicationLogParts(parts_to_remove);
+    dropDeduplicationLogParts(parts_to_remove, admission_epoch);
 
     if (detach)
         LOG_INFO(log, "Detached {} parts: [{}]", parts_to_remove.size(), fmt::join(getPartsNames(parts_to_remove), ", "));
@@ -6038,7 +6218,7 @@ void StorageMergeTree::replacePartitionFrom(const StoragePtr & source_table, con
     /// a follower knows the parts that the leader commits only after its periodic refresh, so it would clone a
     /// subset of them, and `REPLACE` would drop the rows of the destination partition that are only in the missing
     /// parts. The leader of the source table on another server does not know which parts are cloned here either, so
-    /// it may merge them away and remove their files meanwhile. The source table must be
+    /// it may merge them away and remove their files meanwhile. The same as in `backupData`: the source table must be
     /// the writable leader on this server, and stay it at the same epoch until the parts are cloned.
     const UInt64 src_admission_epoch = src_data.currentLeadershipEpoch();
     src_data.assertWritableLeaderAtEpoch(src_admission_epoch);
@@ -6254,6 +6434,8 @@ void StorageMergeTree::replacePartitionFrom(const StoragePtr & source_table, con
     /// Atomically add new parts and remove old ones
     try
     {
+        /// Declared outside the `data_parts_lock` scope: the deduplication log of the retired
+        /// parts is dropped after the lock is released (see below).
         DataPartsVector covered_parts;
         DataPartsVector replaced_parts;
         {
@@ -6372,7 +6554,15 @@ void StorageMergeTree::replacePartitionFrom(const StoragePtr & source_table, con
             }
         }
 
-        dropDeduplicationLogParts(replaced_parts);
+        /// Retire the block ids of the replaced parts in the deduplication log, like every other
+        /// coverage-based retirement (see `renameAndCommitEmptyParts` and `movePartitionToTable`).
+        /// This must happen after `data_parts_lock` is released: on a storage error
+        /// `dropDeduplicationLogParts` fails closed by relinquishing leadership, which
+        /// synchronously drains the background merge and mutation executors, and a task that
+        /// already reached its publish phase needs the very same `lockParts()` critical section to
+        /// finish — draining it while holding the lock would deadlock.
+        if (replace)
+            dropDeduplicationLogParts(leader_election_ptr ? covered_parts : replaced_parts, admission_epoch);
 
         /// Note: same elapsed time and profile events for all parts is used
         PartLog::addNewParts(getContext(), PartLog::createPartLogEntries(dst_parts, watch.elapsed(), profile_events_scope.getSnapshot()));
@@ -6808,7 +6998,7 @@ void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const
         /// deduplicated against block ids of a partition the source no longer contains.
         for (const auto & part : src_parts)
             part->remove_time.store(0, std::memory_order_relaxed);
-        dropDeduplicationLogParts(src_parts);
+        dropDeduplicationLogParts(src_parts, src_admission_epoch);
 
         /// Note: same elapsed time and profile events for all parts is used
         PartLog::addNewParts(getContext(), PartLog::createPartLogEntries(dst_parts, watch.elapsed(), profile_events_scope.getSnapshot()));
@@ -6934,6 +7124,109 @@ std::optional<CheckResult> StorageMergeTree::checkDataNext(DataValidationTasksPt
 }
 
 
+namespace
+{
+
+/// A backup entry of a file of a `leader_election` table: the file is read only in the leadership epoch that has
+/// admitted the backup.
+///
+/// The entries address the files of the parts by path, and the backup reads them long after the entries were
+/// made. The files of a part do not change while this node is the leader that has admitted the backup. After a
+/// leadership change another node may remove the part, and the name of the part may be given to another part
+/// (the block numbers are counted from the beginning after the table is emptied and a leader restarts). Once this
+/// node has refreshed what it knows about the disk, the path leads to the files of that other part, and the
+/// backup would store them under the sizes and the checksums of the original one.
+///
+/// So `check_leadership` runs before the path is resolved to the blobs of the file and once more after that (see
+/// `inAdmissionEpoch`). A node that is the writable leader of the admission epoch after the resolution has been
+/// that leader all the time since the admission, whatever the thread has waited for in between: the epoch is
+/// incremented at every acquisition. So the blobs are the ones of the original file. What is read from them
+/// later is the original content, or the read fails: the key of a blob is not given to other content. The same
+/// holds for the small files that an entry has read into memory when it was made, after the admission.
+///
+/// The entry gives no disk. With a disk the backup copies the file by its path on its own, natively or through
+/// the buffers of the disk (see `BackupImpl::writeFile`): it resolves the path outside of the entry, after it has
+/// waited for the destination. Without a disk every byte goes through `getReadBuffer`, so a backup of such a table
+/// to an object storage of the same kind is not copied on the side of the object storage.
+class BackupEntryFencedByLeadership final : public IBackupEntry
+{
+public:
+    using CheckLeadership = std::shared_ptr<const std::function<void()>>;
+
+private:
+    BackupEntryPtr entry;
+    /// One for all the entries of a backup of a table.
+    CheckLeadership check_leadership;
+
+    /// Runs `access`, which resolves the path of the file, and makes sure that the node has been the writable
+    /// leader of the admission epoch when the path was resolved.
+    template <typename Access>
+    auto inAdmissionEpoch(Access && access) const
+    {
+        (*check_leadership)();
+        auto result = access();
+        (*check_leadership)();
+        return result;
+    }
+
+public:
+    BackupEntryFencedByLeadership(BackupEntryPtr entry_, CheckLeadership check_leadership_)
+        : entry(std::move(entry_))
+        , check_leadership(std::move(check_leadership_))
+    {
+    }
+
+    [[nodiscard]] std::unique_ptr<SeekableReadBuffer> getReadBuffer(const ReadSettings & read_settings) const override
+    {
+        return inAdmissionEpoch([&] { return entry->getReadBuffer(read_settings); });
+    }
+
+    [[nodiscard]] std::unique_ptr<SeekableReadBuffer> getReadBufferForEncryptionHeader(const ReadSettings & read_settings) const override
+    {
+        return inAdmissionEpoch([&] { return entry->getReadBufferForEncryptionHeader(read_settings); });
+    }
+
+    /// The checksums are calculated from the content of the file, and all of it is read inside the call.
+    [[nodiscard]] UInt128 getChecksum(const ReadSettings & read_settings) const override
+    {
+        return inAdmissionEpoch([&] { return entry->getChecksum(read_settings); });
+    }
+
+    [[nodiscard]] std::optional<UInt128> getPartialChecksum(UInt64 limit, const ReadSettings & read_settings) const override
+    {
+        return inAdmissionEpoch([&] { return entry->getPartialChecksum(limit, read_settings); });
+    }
+
+    /// The size is asked from the disk by the path if the part has not recorded it.
+    [[nodiscard]] UInt64 getSize() const override
+    {
+        return inAdmissionEpoch([&] { return entry->getSize(); });
+    }
+
+    [[nodiscard]] String getRemotePath() const override
+    {
+        return inAdmissionEpoch([&] { return entry->getRemotePath(); });
+    }
+
+    /// See the comment of the class.
+    [[nodiscard]] DiskPtr getDisk() const override { return nullptr; }
+
+    [[nodiscard]] DataSourceDescription getDataSourceDescription() const override { return entry->getDataSourceDescription(); }
+    [[nodiscard]] bool isEncryptedByDisk() const override { return entry->isEncryptedByDisk(); }
+    [[nodiscard]] bool isFromFile() const override { return entry->isFromFile(); }
+    [[nodiscard]] bool isFromImmutableFile() const override { return entry->isFromImmutableFile(); }
+    [[nodiscard]] bool isFromRemoteFile() const override { return entry->isFromRemoteFile(); }
+    [[nodiscard]] bool isFromSnapshot() const override { return entry->isFromSnapshot(); }
+    [[nodiscard]] bool isNativeCopyAllowed() const override { return entry->isNativeCopyAllowed(); }
+    [[nodiscard]] String getEndpointURI() const override { return entry->getEndpointURI(); }
+    [[nodiscard]] String getNamespace() const override { return entry->getNamespace(); }
+    [[nodiscard]] String getFilePath() const override { return entry->getFilePath(); }
+    [[nodiscard]] bool isReference() const override { return entry->isReference(); }
+    [[nodiscard]] String getReferenceTarget() const override { return entry->getReferenceTarget(); }
+};
+
+}
+
 void StorageMergeTree::backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
     const auto & backup_settings = backup_entries_collector.getBackupSettings();
@@ -6945,8 +7238,17 @@ void StorageMergeTree::backupData(BackupEntriesCollector & backup_entries_collec
             "BACKUP is not supported for UNIQUE KEY tables yet: a restored part is renamed, and "
             "the delete bitmaps held for it are filed under its old name.");
 
+    /// Under `leader_election` only the writable leader has an authoritative set of parts. A follower
+    /// learns about the parts the leader commits only through the periodic `refreshDataParts` scan, so a
+    /// backup built from its in-memory set could silently miss committed data. Refreshing synchronously
+    /// here would not make it safe either: the leader does not know which parts a follower's backup still
+    /// references, so it may merge them away and delete their files while the backup is being written.
+    /// `isLeaderAndWritable` also excludes the takeover window, in which a new leader has not yet loaded
+    /// what the previous one committed.
+    /// The epoch is taken before the gate, as in `restoreDataFromBackup`.
+    const UInt64 admission_epoch = currentLeadershipEpoch();
     if (leader_election_ptr)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "BACKUP is not supported under `leader_election`");
+        leader_election_ptr->assertIsLeaderAndWritable();
 
     DataPartsVector data_parts;
     if (partitions)
@@ -6959,8 +7261,42 @@ void StorageMergeTree::backupData(BackupEntriesCollector & backup_entries_collec
         min_data_version = std::min(min_data_version, data_part->info.getDataVersion() + 1);
 
     auto parts_backup_entries = backupParts(data_parts, data_path_in_backup, backup_settings, local_context);
+
+    /// Once this node is not the leader anymore, the leader does not know which parts the backup still reads:
+    /// see `BackupEntryFencedByLeadership`. The check does not keep the table alive.
+    BackupEntryFencedByLeadership::CheckLeadership check_leadership;
+    if (leader_election_ptr)
+    {
+        std::weak_ptr<const StorageMergeTree> weak_storage = std::static_pointer_cast<const StorageMergeTree>(shared_from_this());
+        check_leadership = std::make_shared<const std::function<void()>>([weak_storage, storage_id = getStorageID(), admission_epoch]
+        {
+            auto storage = weak_storage.lock();
+            if (!storage)
+                throw Exception(ErrorCodes::TABLE_IS_DROPPED, "Table {} was dropped while it was being backed up", storage_id.getNameForLogs());
+
+            try
+            {
+                storage->assertWritableLeaderAtEpoch(admission_epoch);
+            }
+            catch (Exception & e)
+            {
+                e.addMessage("While reading a file of table {} for a backup: the leadership has changed since the backup "
+                    "was admitted, so the files of the parts may have been replaced. Run the backup again on the leader",
+                    storage_id.getNameForLogs());
+                throw;
+            }
+        });
+    }
+
     for (auto & part_backup_entries : parts_backup_entries)
+    {
+        if (check_leadership)
+        {
+            for (auto & [_, backup_entry] : part_backup_entries.backup_entries)
+                backup_entry = std::make_shared<BackupEntryFencedByLeadership>(std::move(backup_entry), check_leadership);
+        }
         backup_entries_collector.addBackupEntries(std::move(part_backup_entries.backup_entries));
+    }
 
     backup_entries_collector.addBackupEntries(backupMutations(min_data_version, data_path_in_backup));
 }
@@ -6978,28 +7314,88 @@ BackupEntries StorageMergeTree::backupMutations(UInt64 version, const String & d
 }
 
 
-void StorageMergeTree::attachRestoredParts(MutableDataPartsVector && parts, const ContextPtr & query_context, const std::optional<ZooKeeperRetriesInfo> &)
+void StorageMergeTree::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
-    /// The parts are committed one by one, so check the size limits of a temporary table for all of them beforehand,
-    /// with the settings of the `RESTORE` query: a restore that does not fit is rejected as a whole, as `ATTACH PARTITION`.
-    {
-        auto lock = lockParts();
-        throwIfTemporaryTableSizeLimitsExceededForReplacement(query_context, lock, parts, std::nullopt);
-    }
+    /// Capture the leadership epoch BEFORE the admission gate, like `write` does: sampled after
+    /// the gate, a `RESTORE` admitted under one lease that survives a lose-and-reacquire window
+    /// and only then samples the epoch would inherit the new epoch without ever passing the new
+    /// epoch's writable-leader check. Captured first, any leadership change after the gate makes
+    /// every later fence of the restore fail closed.
+    const UInt64 admission_epoch = currentLeadershipEpoch();
 
-    for (auto part : parts)
+    /// Fail closed at admission: `restorePartFromBackup` streams every file of the backup into
+    /// `tmp_restore_<part>-…` directories under the table's data path — which is the SHARED
+    /// object storage prefix under `leader_election` — long before `attachRestoredParts`
+    /// publishes anything. Without this check a follower could write the whole backup into
+    /// another node's shared prefix and be rejected only at the final publish.
+    /// The setting `table_readonly` is not checked here: `restoreDataFromBackupAtEpoch` checks it
+    /// and admits a read-only table that the `RESTORE` itself has created (`create_table = 'create'`).
+    /// A table on a static storage cannot take the restored parts in any case, so it is rejected
+    /// here, before anything is written.
+    if (isStaticStorage())
+        throw Exception(ErrorCodes::TABLE_IS_PERMANENTLY_READ_ONLY, "Table is in readonly mode: it is on a static storage");
+    if (leader_election_ptr)
+        leader_election_ptr->assertIsLeaderAndWritable();
+
+    /// The epoch is fixed here and threaded through every stage (`RestoredPartsHolder`): the
+    /// backup metadata reads and the non-empty-table check in `restoreDataFromBackupAtEpoch`
+    /// run after admission, so a lease lost and reacquired during them must be rejected too —
+    /// an interim leader may have written into this table in that window.
+    restoreDataFromBackupAtEpoch(restorer, data_path_in_backup, partitions, admission_epoch);
+}
+
+void StorageMergeTree::attachRestoredParts(
+    MutableDataPartsVector && parts, const ContextPtr & query_context, const std::optional<ZooKeeperRetriesInfo> &, UInt64 admission_epoch)
+{
+    /// Same admission-epoch fence as `attachPartition`, except the epoch is the one sampled when
+    /// the `RESTORE` command was admitted (not at this publish step, which runs long after): a
+    /// lease lost during the restore must fail closed before each rename even if this node has
+    /// reacquired leadership meanwhile, and the whole batch is published through a single
+    /// transaction so that a lease lost in the middle undoes the renames already done instead of
+    /// leaving the restore partially applied.
+    if (parts.empty())
+        return;
+
+    /// It's important to create it outside of lock scope because
+    /// otherwise it can lock parts in destructor and deadlock is possible.
+    MergeTreeData::Transaction transaction(*this, NO_TRANSACTION_RAW);
     {
-        /// It's important to create it outside of lock scope because
-        /// otherwise it can lock parts in destructor and deadlock is possible.
-        MergeTreeData::Transaction transaction(*this, NO_TRANSACTION_RAW);
+        if (leader_election_ptr)
+            transaction.setPublishFenceEpoch(admission_epoch);
+
+        auto lock = lockParts();
+
+        /// Check the size limits of a temporary table for all the parts before publishing any of them,
+        /// with the settings of the `RESTORE` query: a restore that does not fit is rejected as a whole, as `ATTACH PARTITION`.
+        throwIfTemporaryTableSizeLimitsExceededForReplacement(query_context, lock, parts, std::nullopt);
+
+        std::vector<std::unique_ptr<PlainCommittingBlockHolder>> block_holders;
+
+        for (auto part : parts)
         {
-            auto lock = lockParts();
             /// Mutation versions are numbered per table, so a carried-over one would name a version this table never reached.
             part->info.mutation = 0;
-            auto block_holder = fillNewPartName(part, lock);
-            renameTempPartAndAdd(part, transaction, lock, /*rename_in_transaction=*/ false);
-            transaction.commit(lock);
+            block_holders.emplace_back(fillNewPartName(part, lock));
+            renameTempPartAndAdd(part, transaction, lock, /*rename_in_transaction=*/ true);
         }
+
+        try
+        {
+            assertWritableLeaderAtEpoch(admission_epoch);
+            transaction.renameParts();
+        }
+        catch (...)
+        {
+            /// The restored parts never became visible; remove them from the working set and
+            /// restore temporary ownership (cleared by `preparePartForCommit`) so their
+            /// never-published directories are removed by the destructors.
+            transaction.rollbackPartsToTemporaryState(&lock);
+            for (auto & part : parts)
+                part->is_temp = true;
+            throw;
+        }
+
+        transaction.commit(lock);
     }
 }
 
@@ -7409,7 +7805,7 @@ void StorageMergeTree::assertWritableLeaderAtEpoch(UInt64 admission_epoch) const
     leader_election_ptr->assertIsLeaderAndWritable();
 
     /// And must be the SAME leadership epoch that admitted this write. If leadership was lost and
-    /// reacquired in between, the block numbers were prepared under the previous
+    /// reacquired in between, the block numbers / dedup state were prepared under the previous
     /// lease; publishing the part now would race the new leadership's own writes.
     const UInt64 current_epoch = leader_election_ptr->leadershipEpoch();
     if (current_epoch != admission_epoch)
@@ -7445,7 +7841,7 @@ bool StorageMergeTree::mayMutateSharedStorage() const
     /// `isLeader()` (lease freshness), matching `canRunDestructiveCleanup`: during the
     /// post-failover takeover sync `writes_enabled` is still false but the lease is held, and
     /// the callback must be able to reconcile shared state. `leader_election_ptr` is not a leader
-    /// until `startup` starts it, so initial part/mutation loading runs read-only.
+    /// until `startup` starts it, so initial part/mutation/dedup loading runs read-only.
     return leader_election_ptr && leader_election_ptr->isLeader();
 }
 
@@ -7460,9 +7856,9 @@ Pipe StorageMergeTree::alterPartition(
     /// `assertNotReadonly` themselves, but other commands dispatch into shared
     /// `MergeTreeData` methods (`dropDetached`, `movePartitionToDisk`,
     /// `movePartitionToVolume`) that do not, so a follower could otherwise mutate
-    /// shared object storage. `FREEZE`/`UNFREEZE` are not checked here: for tables without
-    /// `leader_election` they stay node-local and unrestricted, and the disks of a table with
-    /// `leader_election` do not support them (see `checkAlterPartitionIsPossible`).
+    /// shared object storage. `FREEZE`/`UNFREEZE` write to the table's disks, which are
+    /// shared object storage under `leader_election`, so there they are leader-only; only
+    /// for tables without `leader_election` do they stay node-local and unrestricted.
     ///
     /// No partition command of a table with `leader_election` runs inside a transaction. The commands that
     /// publish parts would be finalized by a `COMMIT` that the lease does not fence, and the other ones
@@ -7482,6 +7878,14 @@ Pipe StorageMergeTree::alterPartition(
             case PartitionCommand::FREEZE_ALL_PARTITIONS:
             case PartitionCommand::UNFREEZE_PARTITION:
             case PartitionCommand::UNFREEZE_ALL_PARTITIONS:
+                /// `FREEZE`/`UNFREEZE` write to / delete from `shadow/<backup>/<relative_data_path>`
+                /// on the table's disks. Under `leader_election` those are the shared `S3`/`Azure`
+                /// disks (and `shadow/increment.txt` is per-node, so default backup names collide
+                /// across nodes), so only the leader may run them. For other tables these are
+                /// node-local backup operations and remain unrestricted (including on a
+                /// `table_readonly` table), so we gate only on leadership here, not `assertNotReadonly`.
+                if (leader_election_ptr)
+                    leader_election_ptr->assertIsLeaderAndWritable();
                 continue;
             default:
                 assertNotReadonly();

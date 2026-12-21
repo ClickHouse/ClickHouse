@@ -266,6 +266,15 @@ public:
     constexpr static auto DETACHED_DIR_NAME = "detached";
     constexpr static auto MOVING_DIR_NAME = "moving";
 
+    /// Marker written by `FREEZE` into the snapshot's table directory of a `leader_election`
+    /// table. `SYSTEM UNFREEZE` only receives an on-disk path, so when the table `UUID` cannot be
+    /// resolved to a loaded table on this node (it was dropped locally, or never attached here),
+    /// this marker is the only evidence that the snapshot belongs to shared storage owned by a
+    /// lease. Its presence makes `SYSTEM UNFREEZE` fail closed instead of deleting a snapshot that
+    /// another node's leader owns. The name deliberately contains no underscore, so it is never
+    /// mistaken for a `<partition id>_<...>` part directory while unfreezing.
+    constexpr static auto LEADER_ELECTION_SNAPSHOT_MARKER_FILE_NAME = "leader-election.txt";
+
     /// Auxiliary structure for index comparison. Keep in mind lifetime of MergeTreePartInfo.
     struct DataPartStateAndInfo
     {
@@ -1832,8 +1841,14 @@ public:
         ContextPtr context,
         TableLockHolder & table_lock_holder);
 
-    /// Extract data from the backup and put it to the storage.
-    void restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
+    /// Extract data from the backup and put it to the storage. `admission_epoch` is the leadership
+    /// epoch (see `currentLeadershipEpoch`) the caller sampled together with its admission check,
+    /// BEFORE this method reads any backup metadata: every later stage of the restore - the
+    /// non-empty-table check, each part copy, the detaching of broken parts and the final publish -
+    /// is fenced to it, so a lease lost and reacquired at any point after admission fails closed
+    /// instead of restoring into a table an interim leader may have changed meanwhile. The
+    /// `restoreDataFromBackup` override of each concrete storage samples it; nothing here does.
+    void restoreDataFromBackupAtEpoch(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions, UInt64 admission_epoch);
 
     /// Returns true if the storage supports backup/restore for specific partitions.
     bool supportsBackupPartition() const override { return true; }
@@ -2836,13 +2851,27 @@ protected:
 
     class RestoredPartsHolder;
 
-    /// Restores the parts of this table from backup.
-    void restorePartsFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions);
+    /// Restores the parts of this table from backup. `admission_epoch` is carried into
+    /// `RestoredPartsHolder` and fences every restore task and the final publish; see
+    /// `restoreDataFromBackupAtEpoch`.
+    void restorePartsFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions, UInt64 admission_epoch);
     void restorePartFromBackup(std::shared_ptr<RestoredPartsHolder> restored_parts_holder, const MergeTreePartInfo & part_info, const String & part_path_in_backup, bool detach_if_broken) const;
-    MutableDataPartPtr loadPartRestoredFromBackup(const String & part_name, const DiskPtr & disk, const String & temp_part_dir, bool detach_if_broken) const;
+    MutableDataPartPtr loadPartRestoredFromBackup(
+        const String & part_name,
+        const DiskPtr & disk,
+        const String & temp_part_dir,
+        bool detach_if_broken,
+        UInt64 admission_epoch) const;
 
-    /// Attaches restored parts to the storage.
-    virtual void attachRestoredParts(MutableDataPartsVector && parts, const ContextPtr & query_context, const std::optional<ZooKeeperRetriesInfo> & zookeeper_retries_info) = 0;
+    /// Attaches restored parts to the storage. `query_context` is the context of the `RESTORE` query. `admission_epoch` is the leadership epoch sampled
+    /// when the restore was admitted (see `currentLeadershipEpoch`); the publish must be fenced to
+    /// that same epoch so a lease lost and reacquired during the restore fails closed instead of
+    /// publishing under the new lease. Ignored by storages without `leader_election`.
+    virtual void attachRestoredParts(
+        MutableDataPartsVector && parts,
+        const ContextPtr & query_context,
+        const std::optional<ZooKeeperRetriesInfo> & zookeeper_retries_info,
+        UInt64 admission_epoch) = 0;
 
     /// Aggregates the active parts' serialization infos for `storage_columns` without publishing.
     SerializationInfoByName buildSerializationHints(const ColumnsDescription & storage_columns, const DataPartsLock & lock) const;

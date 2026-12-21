@@ -468,6 +468,8 @@ std::vector<std::string> MergeTreeSink::commitPart(MergeTreeMutableDataPartPtr &
     if (storage.hasLeaderElection())
         transaction.setPublishFenceEpoch(commit_epoch);
 
+    const bool leader_election = storage.hasLeaderElection();
+
     {
         auto lock = storage.lockParts();
 
@@ -488,14 +490,27 @@ std::vector<std::string> MergeTreeSink::commitPart(MergeTreeMutableDataPartPtr &
         if (!deduplication_hashes.empty())
             block_ids = getDeduplicationBlockIds(deduplication_hashes);
 
-        auto * deduplication_log = storage.getDeduplicationLog();
+        auto deduplication_log = storage.getDeduplicationLog();
         if (block_ids.empty() || !deduplication_log || !deduplication_log->containsAny(block_ids))
             storage.throwIfTemporaryTableSizeLimitsExceededForReplacement(context, lock, {part}, std::nullopt);
 
         if (!block_ids.empty())
         {
             chassert(deduplication_log);
-            auto result = deduplication_log->addPart(block_ids, part->info);
+
+            /// Under `leader_election` the deduplication log lives on shared storage, and the
+            /// `ADD` records must not become durable before the part publish is: `addPart`
+            /// finalizes/rotates shared log files, so a block id persisted here and then rejected
+            /// by the commit-time fence would make a never-published `INSERT` look like a
+            /// duplicate to the next leader (the block id exists, but the part was never renamed
+            /// in) — the retry would be silently dropped. So here only CHECK for duplicates;
+            /// the records are written after the fenced commit below. Concurrent inserts are
+            /// serialized by the parts lock held across this whole section, so check-then-add
+            /// stays atomic. Without `leader_election` the log is local and the pre-publish
+            /// `addPart` semantics are kept unchanged.
+            auto result = leader_election
+                ? deduplication_log->getDuplicates(block_ids)
+                : deduplication_log->addPart(block_ids, part->info);
 
             std::vector<std::string> conflict_block_ids;
             for (const auto & res : result)
@@ -527,6 +542,21 @@ std::vector<std::string> MergeTreeSink::commitPart(MergeTreeMutableDataPartPtr &
         /// Hence, for now rename_in_transaction is false.
         storage.renameTempPartAndAdd(part, transaction, lock, /*rename_in_transaction=*/ false);
         transaction.commit(lock);
+
+        /// The fenced commit above succeeded, so the lease was fresh moments ago and no other
+        /// node can have taken over yet (`isLeader` fails closed at `2 * heartbeat_interval`
+        /// while a takeover needs the full session timeout) — writing the `ADD` records now is
+        /// safe, and `addPart` re-checks the lease itself right before touching the shared log.
+        /// If that re-check still fails, the client gets an error for a part that stays
+        /// published, and a retry may insert the rows again: that matches the pre-existing
+        /// crash-recovery semantics of the non-replicated deduplication log (records buffered
+        /// but lost on a crash), and losing at most the deduplication of one retry is strictly
+        /// better than silently losing the data of a retried `INSERT`.
+        if (leader_election && !block_ids.empty())
+        {
+            auto add_result = deduplication_log->addPart(block_ids, part->info);
+            chassert(add_result.empty());
+        }
     }
 
     return {};

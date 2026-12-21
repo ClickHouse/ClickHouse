@@ -13188,11 +13188,15 @@ void StorageReplicatedMergeTree::restoreDataFromBackup(RestorerFromBackup & rest
             RestorerFromBackup::throwTableIsNotEmpty(getStorageID());
     }
 
-    restorePartsFromBackup(restorer, data_path_in_backup, partitions);
+    /// `leader_election` is rejected for replicated tables, so the epoch is always 0 here.
+    restorePartsFromBackup(restorer, data_path_in_backup, partitions, currentLeadershipEpoch());
 }
 
 void StorageReplicatedMergeTree::attachRestoredParts(
-    MutableDataPartsVector && parts, const ContextPtr & /* query_context */, const std::optional<ZooKeeperRetriesInfo> & zookeeper_retries_info)
+    MutableDataPartsVector && parts,
+    const ContextPtr & /* query_context */,
+    const std::optional<ZooKeeperRetriesInfo> & zookeeper_retries_info,
+    UInt64 /* admission_epoch */)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::attachRestoredParts");
     auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
