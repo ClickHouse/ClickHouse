@@ -1,4 +1,5 @@
 #pragma once
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block.h>
 #include <Storages/StorageSnapshot.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
@@ -75,7 +76,9 @@ namespace DB
         /// A column of the data file with the same name can hold other values, so they must not be used by the format.
         NameSet columns_added_after_format;
         /// The filter without the conjuncts on hive partition, virtual columns and `columns_added_after_format`:
-        /// they are added after the format, and a column of the data file with the same name holds other values.
+        /// they are added after the format, and a column of the data file with the same name holds other values. Also without
+        /// the conjuncts on columns with a `DEFAULT` expression: `AddingDefaultsTransform` rewrites the values the format
+        /// reports as missing (e.g. `NULL`s read into a non-`Nullable` column) after the format pruned by the filter.
         std::shared_ptr<const ActionsDAG> getFormatFilter(const std::shared_ptr<const ActionsDAG> & filter_actions_dag) const;
         /// Whether the format reads `column` as stored and its bounds cover every value: a default is computed after
         /// skipping, float bounds omit NaN, `String` bounds of a fixed-length array keep padding, other types may lack bounds.
@@ -150,6 +153,14 @@ namespace DB
     Names filterTupleColumnsToRead(NamesAndTypesList & requested_columns);
 
     ReadFromFormatInfo updateFormatPrewhereInfo(const ReadFromFormatInfo & info, const PrewhereInfoPtr & prewhere_info);
+
+    /// Removes the PREWHERE inputs at `unneeded_output_positions` from the output. The format still reads them for PREWHERE.
+    /// Only for a source that gives PREWHERE to the format of every file unchanged.
+    /// Returns the removed positions, or nullopt if nothing is removed.
+    std::optional<VectorWithMemoryTracking<size_t>> removeUnusedPrewhereInputsFromFormatInfo(
+        ReadFromFormatInfo & info, const FilterDAGInfoPtr & row_level_filter, const VectorWithMemoryTracking<size_t> & unneeded_output_positions);
+
+    bool canRemoveUnusedPrewhereInputsFromFormatInfo(const ReadFromFormatInfo & info, const FilterDAGInfoPtr & row_level_filter);
 
     /// Lazy materialization (see optimizeLazyMaterialization2): split `info` into the info for the
     /// main reading pass and the info for the lazy reading pass. The physical columns that the

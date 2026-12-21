@@ -1,10 +1,28 @@
 #!/usr/bin/env bash
 
-# Runs the `hash` and `grace_hash` joins on the tables in `TABLES` with `enable_packed_string_keys_in_hash_join` off and
-# on, and checks that the results are identical. With the setting on, the `hash` and `grace_hash` joins on a single
-# `String` key must use the packed keys, and the other joins must not. Each test that sources this file runs the joins
-# of a few tables, so that no test runs too long in the sanitizer builds. `05457_join_packed_string_keys.lib` does the
-# same for the `parallel_hash` joins.
+# Runs the `hash` and `grace_hash` joins on the tables in `TABLES` with `enable_packed_string_keys_in_hash_join` on, and
+# prints their results. The reference holds the results of the same joins with the setting off. With the setting off
+# only the first join of each table and algorithm runs, and its result must equal the one with the setting on. With the
+# setting on, the `hash` and `grace_hash` joins on a single `String` key must use the packed keys, and the other joins
+# must not. Each test that sources this file runs the joins of a few tables, so that no test runs too long in the
+# sanitizer builds. `05457_join_packed_string_keys.lib` does the same for the `parallel_hash` joins.
+
+# Whether `TABLES` holds one of the arguments.
+function uses()
+{
+    local t a
+    for t in "${TABLES[@]}"
+    do
+        for a in "$@"
+        do
+            if [ "$t" = "$a" ]
+            then
+                return 0
+            fi
+        done
+    done
+    return 1
+}
 
 # A key of up to 15 bytes is stored inline and a longer one as a hash, so the keys are around that limit: lengths 0, 1,
 # 2, 8, 14, 15, 16 and 17, keys that share their first 15 bytes, '\0' at byte 14, 'a' and 'a\0', and 0xFF bytes. A left
@@ -14,6 +32,13 @@
 # The right tables are inserted in parts, so that a join reads several right blocks. The hash table of `b_big` is larger
 # than the L2 cache, so the joins on it use software prefetch. `b_big` also has enough keys for the spilling join to
 # switch to `grace_hash` in the middle of the build.
+#
+# Only the tables that the test reads are built. `b_s` and `p_s` read only the first 3000 keys.
+KEYS=3000
+if uses big
+then
+    KEYS=60000
+fi
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE keys (j UInt64, k String) ENGINE = Memory;
     INSERT INTO keys
@@ -34,7 +59,7 @@ $CLICKHOUSE_CLIENT -q "
     (
         SELECT number AS j, j % 12 AS f, intDiv(j, 12) AS v, hex(sipHash128(toString(j))) AS h,
             hex(sipHash128(toString(intDiv(v, 2) + 1000000))) AS shared
-        FROM numbers(60000)
+        FROM numbers($KEYS)
     );
 
     CREATE TABLE b_s (k String, ts UInt64, v UInt64) ENGINE = Memory;
@@ -43,15 +68,23 @@ $CLICKHOUSE_CLIENT -q "
 
 for part in $(seq 0 11)
 do
-    echo "INSERT INTO b_s SELECT k, i * 10, i FROM keys ARRAY JOIN [j, j + 3000] AS i WHERE j < 3000 AND intDiv(j, 250) = $part;"
-    echo "INSERT INTO b_big SELECT k, j * 10, j FROM keys WHERE intDiv(j, 5000) = $part;"
+    if uses s c neg n lc lcn j
+    then
+        echo "INSERT INTO b_s SELECT k, i * 10, i FROM keys ARRAY JOIN [j, j + 3000] AS i WHERE j < 3000 AND intDiv(j, 250) = $part;"
+    fi
+    if uses big
+    then
+        echo "INSERT INTO b_big SELECT k, j * 10, j FROM keys WHERE intDiv(j, 5000) = $part;"
+    fi
 done | $CLICKHOUSE_CLIENT
 
-$CLICKHOUSE_CLIENT -q "
+SQL=""
+if uses s c neg n lc lcn j
+then
+    SQL+="
     INSERT INTO b_s SELECT repeat(hex(sipHash128(toString(number % 3))), 3200), 60000 + number * 10, 6000 + number FROM numbers(6);
 
     CREATE TABLE p_s (k String, ts UInt64, w UInt64) ENGINE = Memory;
-    CREATE TABLE p_big (k String, ts UInt64, w UInt64) ENGINE = Memory;
     INSERT INTO p_s
     SELECT multiIf(
             c = 0, k,
@@ -66,6 +99,12 @@ $CLICKHOUSE_CLIENT -q "
     INSERT INTO p_s
     SELECT if(number % 2 = 0, key, concat(substring(key, 1, length(key) - 1), 'x')), 60000 + number * 7, 9000 + number
     FROM (SELECT number, repeat(hex(sipHash128(toString(number % 3))), 3200) AS key FROM numbers(12));
+"
+fi
+if uses big
+then
+    SQL+="
+    CREATE TABLE p_big (k String, ts UInt64, w UInt64) ENGINE = Memory;
     INSERT INTO p_big
     SELECT multiIf(
             c = 0, k,
@@ -77,34 +116,69 @@ $CLICKHOUSE_CLIENT -q "
     FROM (SELECT number AS n, cityHash64(number) % 60000 AS j, cityHash64(number, 1) % 4 AS c FROM numbers(60000)) AS q
     JOIN keys USING (j)
     SETTINGS join_algorithm = 'hash';
-
+"
+fi
+if uses n lcn
+then
+    SQL+="
     CREATE TABLE b_n (k Nullable(String), ts UInt64, v UInt64) ENGINE = Memory;
     INSERT INTO b_n SELECT if(v % 11 = 0, NULL, k), ts, v FROM b_s;
     CREATE TABLE p_n (k Nullable(String), ts UInt64, w UInt64) ENGINE = Memory;
     INSERT INTO p_n SELECT if(w % 13 = 0, NULL, k), ts, w FROM p_s;
+"
+fi
+if uses lc
+then
+    SQL+="
     CREATE TABLE b_lc (k LowCardinality(String), ts UInt64, v UInt64) ENGINE = Memory;
     INSERT INTO b_lc SELECT * FROM b_s;
     CREATE TABLE p_lc (k LowCardinality(String), ts UInt64, w UInt64) ENGINE = Memory;
     INSERT INTO p_lc SELECT * FROM p_s;
+"
+fi
+if uses lcn
+then
+    SQL+="
     CREATE TABLE b_lcn (k LowCardinality(Nullable(String)), ts UInt64, v UInt64) ENGINE = Memory;
     INSERT INTO b_lcn SELECT * FROM b_n;
     CREATE TABLE p_lcn (k LowCardinality(Nullable(String)), ts UInt64, w UInt64) ENGINE = Memory;
     INSERT INTO p_lcn SELECT * FROM p_n;
+"
+fi
+if uses c
+then
+    SQL+="
     CREATE TABLE p_c (k String, ts UInt64, w UInt64) ENGINE = Memory;
     INSERT INTO p_c SELECT * FROM p_s;
     INSERT INTO p_c VALUES ('a constant key of 31 bytes ....', 100000, 100000);
-
+"
+fi
+if uses j
+then
+    SQL+="
     CREATE TABLE j_any (k String, v UInt64) ENGINE = Join(ANY, LEFT, k);
     INSERT INTO j_any SELECT k, v FROM b_s SETTINGS enable_packed_string_keys_in_hash_join = 1, log_comment = '05460:on:j:engine:insert_any';
     CREATE TABLE j_all (k String, v UInt64) ENGINE = Join(ALL, INNER, k);
     INSERT INTO j_all SELECT k, v FROM b_s SETTINGS enable_packed_string_keys_in_hash_join = 1, log_comment = '05460:on:j:engine:insert_all';
 "
+fi
+$CLICKHOUSE_CLIENT -q "$SQL"
 
 # Prints a query of the test. Its result is one line: the config, the number of rows and a checksum of the rows.
-# The joins are what is tested, including the ones whose other side is not read, so they are not removed.
+# The joins are what is tested, including the ones whose other side is not read, so they are not removed. With the
+# setting off, only the first query of each table and algorithm is printed, and every query on the `Join` engine. For
+# `lc:hash` it is the first ASOF join, since the other joins on `b_lc` may use the hash table of its dictionary.
 function query()
 {
     local mode=$1 config=$2 select=$3 settings=$4
+    if [ "$mode" = off ] && [ "${config%%:*}" != j ]
+    then
+        if [ "${config%:*}" = "$off_group" ] || { [ "${config%:*}" = lc:hash ] && [[ $config != *_ASOF ]]; }
+        then
+            return
+        fi
+        off_group=${config%:*}
+    fi
     echo "SELECT '$config', count(), sum(cityHash64(*)) FROM ($select) SETTINGS $settings, max_block_size = 997, max_joined_block_size_rows = 701, query_plan_remove_unused_joins = 0, log_comment = '05460:$mode:$config';"
 }
 
@@ -245,16 +319,19 @@ OUT_ON="$CLICKHOUSE_TMP/${CLICKHOUSE_DATABASE}_on.tsv"
 queries off | $CLICKHOUSE_CLIENT --enable_packed_string_keys_in_hash_join=0 > "$OUT_OFF"
 queries on | $CLICKHOUSE_CLIENT --enable_packed_string_keys_in_hash_join=1 --min_rows_for_packed_string_keys_in_hash_join=0 > "$OUT_ON"
 
-if cmp -s "$OUT_OFF" "$OUT_ON"
+# Each result with the setting off must be the result of the same query with the setting on.
+DIFFERENT=$(grep -v -x -F -f "$OUT_ON" "$OUT_OFF")
+if [ -z "$DIFFERENT" ]
 then
     echo "results are identical"
 else
     echo "results differ:"
-    diff "$OUT_OFF" "$OUT_ON" | head -n 20
+    echo "$DIFFERENT" | head -n 20
 fi
 
-# The number of rows of each query, so that an empty result does not pass unnoticed.
-awk '{ print $1, $2 }' "$OUT_ON"
+# The results with the setting on. The reference holds the results with the setting off. Which row of a key `j_any`
+# keeps depends on the order of the read, so the lines of the `Join` engine have only the number of rows.
+awk '/^j:/ { print $1, $2; next } { print $1, $2, $3 }' "$OUT_ON"
 rm -f "$OUT_OFF" "$OUT_ON"
 
 # With the setting on, every `hash` and `grace_hash` join on a single `String` key must use the packed keys, and no

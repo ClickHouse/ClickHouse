@@ -132,6 +132,9 @@ private:
             std::optional<size_t> snapshot_version_,
             DB::UInt128 & used_credentials_fingerprint);
 
+        [[nodiscard]] KernelExternEngine createQueryEngine(const IKernelHelper & helper_) const;
+
+        ObjectMetadataCachePtr object_metadata_cache;
         KernelExternEngine engine;
         KernelSnapshot snapshot;
         KernelScan scan;
