@@ -25,6 +25,8 @@ DROP TABLE IF EXISTS t_rf_group;
 DROP TABLE IF EXISTS t_rf_group_build;
 DROP TABLE IF EXISTS t_rf_default;
 DROP TABLE IF EXISTS t_rf_default_build;
+DROP TABLE IF EXISTS t_rf_convert;
+DROP TABLE IF EXISTS t_rf_convert_build;
 DROP TABLE IF EXISTS t_rf_key;
 DROP TABLE IF EXISTS t_rf_key_build;
 
@@ -251,6 +253,28 @@ WHERE explain LIKE '%Prewhere filter column%' AND explain LIKE '%\\_\\_applyFilt
 SELECT count() FROM t_rf_default AS t INNER JOIN t_rf_default_build AS b ON t.id = b.id WHERE match(t.s, '^[0-9]+$')
 SETTINGS join_runtime_filter_min_probe_rows = 0;
 
+-- `id` is changed to UInt64 with the mutation killed, so the part still stores it as a String and converts it on read, which fails for 'bad'.
+CREATE TABLE t_rf_convert (s String, id String, pad String) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '', default_compression_codec = 'LZ4';
+SYSTEM STOP MERGES t_rf_convert;
+INSERT INTO t_rf_convert SELECT concat(if(number % 100 = 0, 'keep', 'bad'), lower(hex(sipHash128(number))), repeat('x', 100)),
+    if(number % 100 = 0, '0', 'bad'), 'x'
+FROM numbers(100000);
+ALTER TABLE t_rf_convert MODIFY COLUMN id UInt64 SETTINGS mutations_sync = 0, alter_sync = 0;
+KILL MUTATION WHERE database = currentDatabase() AND table = 't_rf_convert' FORMAT Null;
+CREATE TABLE t_rf_convert_build (id UInt64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_rf_convert_build VALUES (0);
+
+SELECT '-- The runtime filter stays after a condition when a part converts its column on read';
+WITH replaceRegexpAll(explain, '__table[0-9]+\\.', '') AS e
+SELECT position(e, 'match(s') > 0 AND position(e, '__applyFilter(') > position(e, 'match(s')
+FROM (
+    EXPLAIN actions = 1 SELECT count() FROM t_rf_convert AS t INNER JOIN t_rf_convert_build AS b ON t.id = b.id
+    WHERE match(t.s, '^keep') SETTINGS join_runtime_filter_min_probe_rows = 0)
+WHERE explain LIKE '%Prewhere filter column%' AND explain LIKE '%\\_\\_applyFilter%';
+SELECT count() FROM t_rf_convert AS t INNER JOIN t_rf_convert_build AS b ON t.id = b.id WHERE match(t.s, '^keep')
+SETTINGS join_runtime_filter_min_probe_rows = 0;
+
 -- The key column `k` is long, the runtime filter is on the small `id`.
 CREATE TABLE t_rf_key (k String, id UInt32) ENGINE = MergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '', default_compression_codec = 'LZ4';
@@ -281,5 +305,7 @@ DROP TABLE t_rf_group;
 DROP TABLE t_rf_group_build;
 DROP TABLE t_rf_default;
 DROP TABLE t_rf_default_build;
+DROP TABLE t_rf_convert;
+DROP TABLE t_rf_convert_build;
 DROP TABLE t_rf_key;
 DROP TABLE t_rf_key_build;

@@ -42,6 +42,9 @@ b1	T2	95
 -- The runtime filter stays after a condition when its column is computed from a default expression in an older part
 1
 1000
+-- The runtime filter stays after a condition when a part converts its column on read
+1
+1000
 -- The runtime filter on the small column runs before the LIKE on the long key column
 1
 100
