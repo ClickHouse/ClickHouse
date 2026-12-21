@@ -28,6 +28,7 @@ ${CLICKHOUSE_CLIENT} --user "$user" --mutations_sync 2 <<EOF
 ALTER TABLE $db.records UPDATE public = secret WHERE 1; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.records UPDATE public = 'x' WHERE secret = 'secret_1'; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.records UPDATE public = t.a WHERE 1; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.records UPDATE public = arrayMap(t -> records.t.a, [1])[1] WHERE 1; -- { serverError ACCESS_DENIED }
 UPDATE $db.records SET public = secret WHERE 1 SETTINGS enable_lightweight_update = 1; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.records UPDATE public = (toString(id) AS secret) WHERE secret = 'secret_1'; -- { serverError ACCESS_DENIED }
 UPDATE $db.records SET public = 'x' WHERE (toString(id) AS secret) != '' AND secret = 'secret_1' SETTINGS enable_lightweight_update = 1, prefer_column_name_to_alias = 1; -- { serverError ACCESS_DENIED }

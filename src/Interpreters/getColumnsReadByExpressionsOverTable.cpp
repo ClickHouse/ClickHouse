@@ -14,6 +14,8 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSubquery.h>
 
+#include <fmt/ranges.h>
+
 namespace DB
 {
 
@@ -26,9 +28,9 @@ struct CollectedNames
     /// Every identifier after the passes of `TreeRewriter`, except the parameters of lambdas and the names of tables.
     RequiredSourceColumnsVisitor::Data identifiers;
 
-    /// The dotted identifiers as written. The passes below strip the prefix of the table on the copy, so `tt.s` comes
-    /// out as the column `s` of the table `tt`, while the analyzer that runs the mutation sees the original and reads
-    /// the subcolumn `s` of a column `tt` when there is one.
+    /// The dotted identifiers as written, and the names without the qualifier of the table. The passes below strip the
+    /// prefix of the table on the copy, so `tt.s` comes out as the column `s` of the table `tt`, while the analyzer
+    /// that runs the mutation sees the original and reads the subcolumn `s` of a column `tt` when there is one.
     NameSet dotted_names_as_written;
 
     /// The identifiers on the right side of `IN`, as a mutation reads them: `x` as the table `db.x`, an alias of the
@@ -37,6 +39,19 @@ struct CollectedNames
     /// subcolumn `x` of a column named `db`. So a table named like its database reads the column.
     std::vector<QualifiedTableName> in_operands;
 };
+
+/// The name without the qualifier of the table: `tup.s` of `t.tup.s` and of `db.t.tup.s`, empty when there is no qualifier.
+String withoutTableQualifier(const Strings & parts, const StorageID & table_id)
+{
+    size_t qualifier_size = 0;
+    if (parts.size() > 2 && table_id.hasDatabase() && parts[0] == table_id.database_name && parts[1] == table_id.table_name)
+        qualifier_size = 2;
+    else if (parts.size() > 1 && parts[0] == table_id.table_name)
+        qualifier_size = 1;
+    if (!qualifier_size)
+        return {};
+    return fmt::format("{}", fmt::join(parts.begin() + qualifier_size, parts.end(), "."));
+}
 
 /// Collects from `ast` as written: the dotted identifiers, which may be column references, and the identifiers on the
 /// right side of `IN`, which a mutation qualifies with the database and the analyzer may still read as a column. The
@@ -53,7 +68,15 @@ void collectNamesAsWritten(const ASTPtr & ast, const StorageID & table_id, const
 
     if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && identifier->compound() && !identifier->as<ASTTableIdentifier>()
         && !lambda_parameters.contains(identifier->name_parts[0]))
+    {
         collected.dotted_names_as_written.insert(identifier->name());
+
+        /// `w.tup.s` in `tup -> w.tup.s` reads the column `tup`: the analyzer resolves a name qualified with the table
+        /// before it looks at the parameters of the lambda, while the stripped copy sees `tup.s`, a field of the
+        /// parameter. So the name without the qualifier counts as written too.
+        if (const String rest = withoutTableQualifier(identifier->name_parts, table_id); !rest.empty())
+            collected.dotted_names_as_written.insert(rest);
+    }
 
     const auto * function = ast->as<ASTFunction>();
     if (function && function->name == "lambda")

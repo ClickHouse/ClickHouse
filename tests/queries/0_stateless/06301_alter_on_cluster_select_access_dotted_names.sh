@@ -49,6 +49,7 @@ ALTER TABLE $db.$db ON CLUSTER test_shard_localhost UPDATE public = toString('se
 ALTER TABLE $db.n ON CLUSTER test_shard_localhost UPDATE public = toString(secret.x) WHERE 1; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.n ON CLUSTER test_shard_localhost DELETE WHERE has(secret.x, 's1'); -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.n ON CLUSTER test_shard_localhost UPDATE public = tup.s WHERE 1; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.n ON CLUSTER test_shard_localhost UPDATE public = arrayMap(tup -> n.tup.s, [1])[1] WHERE 1; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.tt ON CLUSTER test_shard_localhost UPDATE public = tt.s WHERE 1; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.t ON CLUSTER test_shard_localhost UPDATE public = $db.t.c WHERE 1; -- { serverError ACCESS_DENIED }
 EOF
