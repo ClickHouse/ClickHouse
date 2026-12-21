@@ -56,6 +56,18 @@ SELECT count() FROM t_read;
 DROP TABLE t_read;
 "
 
+echo '-- escaped characters in the path'
+ESCAPED='e s%41#'
+cp -r "$DIR/t" "$DIR/$ESCAPED"
+(cd "$DIR/t" && find . -type f -printf '%P\n') | while read -r file; do
+    echo "INSERT INTO FUNCTION azureBlobStorage('$AZURE', 'cont', '$PREFIX/$ESCAPED/$file', 'RawBLOB') SELECT * FROM file('$DIR/t/$file', 'RawBLOB');"
+done | $CLICKHOUSE_CLIENT -m
+$CLICKHOUSE_CLIENT -m -q "
+SET parallel_replicas_for_cluster_engines = 0;
+SELECT count() FROM deltaLakeLocal('$DIR/$ESCAPED', $SETTINGS);
+SELECT count() FROM deltaLakeAzure('$AZURE', 'cont', '$PREFIX/$ESCAPED/', $SETTINGS);
+"
+
 echo '-- change data feed'
 cp -r "$CUR_DIR/data_delta_lake/kernel_data/cdf-table-with-cdc-and-dvs" "$DIR/cdf"
 (cd "$DIR/cdf" && find . -type f -printf '%P\n') | while read -r file; do

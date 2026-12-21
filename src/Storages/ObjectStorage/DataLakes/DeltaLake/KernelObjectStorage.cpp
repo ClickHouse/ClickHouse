@@ -24,7 +24,7 @@
 
 #include <delta_kernel_ffi.hpp>
 
-#include <boost/algorithm/string/replace.hpp>
+#include <Poco/URI.h>
 
 #include <algorithm>
 #include <limits>
@@ -174,8 +174,9 @@ std::string tablePathOfLocation(const std::string & table_location)
     if (scheme_end == std::string::npos)
         throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "The location `{}` of the Delta Lake table is not a URL", table_location);
     const auto path_begin = table_location.find('/', scheme_end + 3);
-    std::string path = path_begin == std::string::npos ? "" : table_location.substr(path_begin);
-    boost::replace_all(path, "%23", "#");
+    std::string path;
+    if (path_begin != std::string::npos)
+        Poco::URI::decode(table_location.substr(path_begin), path);
     while (path.starts_with('/'))
         path.erase(0, 1);
     return withTrailingSlash(std::move(path));
