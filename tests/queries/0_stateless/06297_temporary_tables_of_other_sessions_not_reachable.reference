@@ -15,6 +15,12 @@ DATABASE_ACCESS_DENIED
 DATABASE_ACCESS_DENIED
 0
 1
+The internal database is not the current database
+DATABASE_ACCESS_DENIED
+DATABASE_ACCESS_DENIED
+DATABASE_ACCESS_DENIED
+DATABASE_ACCESS_DENIED
+0
 The owner uses the table by its name
 4111	123
 card_number	String
