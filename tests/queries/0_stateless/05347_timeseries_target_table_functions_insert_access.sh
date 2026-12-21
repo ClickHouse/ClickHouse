@@ -153,6 +153,33 @@ ${CLICKHOUSE_CLIENT} -q "
     DROP TABLE ${db}.ts_policy;
 "
 
+# A policy over `samples` decides per bucket: the selector and the PromQL reads hide the buckets that don't satisfy it,
+# like a plain SELECT does, instead of returning every bucket of a series with a satisfying one.
+policy_buckets='{job=~"pol"}'
+${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -q "
+    CREATE TABLE ${db}.ts_buckets ENGINE = TimeSeries SETTINGS samples_bucket_step_seconds = 60;
+    INSERT INTO ${db}.ts_buckets (metric_name, tags, samples) VALUES
+        ('one_bucket', {'job': 'pol'}, [(toDateTime64(100, 3), 1)]),
+        ('two_buckets', {'job': 'pol'}, [(toDateTime64(100, 3), 1), (toDateTime64(200, 3), 2)]);
+    CREATE ROW POLICY hide_buckets ON ${db}.ts_buckets USING tags['job'] = 'pol' AND arrayExists(s -> s.2 = 1, samples) TO ${user};
+    CREATE ROW POLICY admin_buckets ON ${db}.ts_buckets USING 1 TO CURRENT_USER;
+    GRANT SELECT ON ${db}.ts_buckets TO ${user};
+"
+for target in $(${CLICKHOUSE_CLIENT} -q "SELECT name FROM system.tables WHERE database = '${db}' AND name LIKE '.inner_id.%'"); do
+    ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.\`${target}\` TO ${user}"
+done
+read_count "plain SELECT, satisfying buckets" "SELECT countIf(arrayExists(s -> s.2 = 1, samples)) FROM ${db}.ts_buckets"
+read_count "plain SELECT, hidden buckets" "SELECT countIf(arrayExists(s -> s.2 = 2, samples)) FROM ${db}.ts_buckets"
+read_count "timeSeriesSelector, satisfying buckets" "SELECT countIf(arrayExists(s -> s.2 = 1, samples)) FROM timeSeriesSelector(${db}.ts_buckets, '${policy_buckets}', 0, 300, 'samples')"
+read_count "timeSeriesSelector, hidden buckets" "SELECT countIf(arrayExists(s -> s.2 = 2, samples)) FROM timeSeriesSelector(${db}.ts_buckets, '${policy_buckets}', 0, 300, 'samples')"
+read_count "prometheusQuery, hidden values" "SELECT countIf(value = 2) FROM prometheusQuery(${db}.ts_buckets, '${policy_buckets}', 300) SETTINGS enable_time_series_aggregate_functions = 1"
+read_count "prometheusQuery, visible values" "SELECT countIf(value = 1) FROM prometheusQuery(${db}.ts_buckets, '${policy_buckets}', 300) SETTINGS enable_time_series_aggregate_functions = 1"
+${CLICKHOUSE_CLIENT} -q "
+    DROP ROW POLICY hide_buckets ON ${db}.ts_buckets;
+    DROP ROW POLICY admin_buckets ON ${db}.ts_buckets;
+    DROP TABLE ${db}.ts_buckets;
+"
+
 echo "-- a policy over the tags of a tag with its own column:"
 ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -q "
     CREATE TABLE ${db}.ts_policy ENGINE = TimeSeries SETTINGS tags_to_columns = {'job': 'job'};

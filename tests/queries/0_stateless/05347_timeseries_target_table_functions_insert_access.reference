@@ -52,6 +52,12 @@ policy on tags, plain SELECT: 1
 policy on tags, timeSeriesSelector: 1
 policy on samples, plain SELECT: 1
 policy on samples, timeSeriesSelector: 1
+plain SELECT, satisfying buckets: 2
+plain SELECT, hidden buckets: 0
+timeSeriesSelector, satisfying buckets: 2
+timeSeriesSelector, hidden buckets: 0
+prometheusQuery, hidden values: 0
+prometheusQuery, visible values: 2
 -- a policy over the tags of a tag with its own column:
 tags_to_columns, plain SELECT: 1
 tags_to_columns, timeSeriesSelector: 1

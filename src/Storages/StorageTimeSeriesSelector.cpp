@@ -34,6 +34,7 @@
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Parsers/makeASTForLogicalFunction.h>
 #include <Parsers/parseQuery.h>
+#include <unordered_set>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
@@ -695,6 +696,41 @@ namespace
         return true;
     }
 
+    /// Whether the condition reads only columns of the samples table, so it can be applied to the samples read per bucket
+    /// instead of deciding by the id alone. Lambda parameters are not free references.
+    bool usesOnlySamplesTableColumns(const IAST & ast)
+    {
+        static const std::unordered_set<String> samples_columns = {
+            TimeSeriesColumnNames::ID, TimeSeriesColumnNames::Samples, TimeSeriesColumnNames::Histograms,
+            TimeSeriesColumnNames::Bucket, TimeSeriesColumnNames::MinTime, TimeSeriesColumnNames::MaxTime};
+        auto check = [&](auto && self, const IAST & node, const std::unordered_set<String> & bound) -> bool
+        {
+            if (const auto * identifier = node.as<ASTIdentifier>())
+                return bound.contains(identifier->name())
+                    || (identifier->compound() && bound.contains(identifier->name_parts.front()))
+                    || samples_columns.contains(identifier->name());
+            if (const auto * lambda_function = node.as<ASTFunction>(); lambda_function && lambda_function->name == "lambda" && lambda_function->arguments && lambda_function->arguments->children.size() == 2)
+            {
+                std::unordered_set<String> nested = bound;
+                /// The parameters are wrapped in `tuple(...)` when there is more than one, see the tree of `s -> ...`.
+                auto collect_parameters = [&](auto && self_collect, const IAST & parameter_list) -> void
+                {
+                    if (const auto * identifier = parameter_list.as<ASTIdentifier>())
+                        nested.insert(identifier->name());
+                    for (const auto & child : parameter_list.children)
+                        self_collect(self_collect, *child);
+                };
+                collect_parameters(collect_parameters, *lambda_function->arguments->children[0]);
+                return self(self, *lambda_function->arguments->children[1], nested);
+            }
+            for (const auto & child : node.children)
+                if (!self(self, *child, bound))
+                    return false;
+            return true;
+        };
+        return check(check, ast, {});
+    }
+
     /// Replaces the identifiers `tags` with `outer_tags`.
     void replaceTagsIdentifiers(ASTPtr & ast, const ASTPtr & outer_tags)
     {
@@ -730,11 +766,30 @@ namespace
         return makeASTFunction("in", std::move(outer_tags), std::move(subquery));
     }
 
-    /// The source table's row policy and its `additional_table_filters` entries: the selector reads the source table's
+    /// Splits a condition into its top-level `and` conjuncts, so a compound row policy is classified per conjunct
+    /// instead of as one condition that fits no group.
+    void flattenAndConditions(ASTs & out, ASTPtr condition)
+    {
+        if (auto * function = condition->as<ASTFunction>(); function && function->name == "and" && function->arguments)
+        {
+            for (auto & child : function->arguments->children)
+                flattenAndConditions(out, std::move(child));
+            return;
+        }
+        out.push_back(std::move(condition));
+    }
+
+    /// The source table's row policy and its `additional_table_filters` entries, split by where they can be applied:
+    /// `tags` to the tags table read, `samples` per bucket to the samples table read, and the rest as an existence
+    /// check on the source table's `tags` (see `makeInSourceTableCondition`). The selector reads the source table's
     /// target tables directly, so without these the series hidden from the user stay readable through it.
-    /// The condition is for the tags table, where the outer `tags` of the source table are `timeSeriesTagsToMap(...)`.
-    /// A filter over other columns of the source table (`samples`, `type`, ...) is applied by a read of the source table.
-    ASTPtr makeSourceTableFilter(
+    struct SourceTableFilters
+    {
+        ASTPtr tags; /// Applied to the tags table read.
+        ASTPtr samples; /// Applied per bucket to the samples table read.
+    };
+
+    SourceTableFilters makeSourceTableFilter(
         const StorageID & source_table_id,
         const StorageTimeSeries & source_storage,
         const std::unordered_map<String, String> & column_name_by_tag_name,
@@ -781,24 +836,55 @@ namespace
         }
 
         if (conditions.empty())
-            return nullptr;
+            return {};
 
-        ASTs outer_tags_args;
-        outer_tags_args.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Tags));
-        outer_tags_args.push_back(make_intrusive<ASTLiteral>(TimeSeriesTagNames::MetricName));
-        outer_tags_args.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MetricName));
-        for (const auto & [tag_name, column_name] : column_name_by_tag_name)
+        ASTs flat_conditions;
+        for (auto & condition : conditions)
+            flattenAndConditions(flat_conditions, std::move(condition));
+        conditions = std::move(flat_conditions);
+
+        ASTs tags_only, samples_only, other;
+        for (auto & condition : conditions)
         {
-            outer_tags_args.push_back(make_intrusive<ASTLiteral>(tag_name));
-            outer_tags_args.push_back(make_intrusive<ASTIdentifier>(column_name));
+            if (usesOnlyTagsTableColumns(*condition))
+                tags_only.push_back(std::move(condition));
+            else if (usesOnlySamplesTableColumns(*condition))
+                samples_only.push_back(std::move(condition));
+            else
+                other.push_back(std::move(condition));
         }
-        auto outer_tags = makeASTFunction("timeSeriesTagsToMap", std::move(outer_tags_args));
 
-        auto filter = makeASTForLogicalAnd(std::move(conditions));
-        if (!usesOnlyTagsTableColumns(*filter))
-            return makeInSourceTableCondition(source_table_id, std::move(outer_tags));
-        replaceTagsIdentifiers(filter, outer_tags);
-        return filter;
+        SourceTableFilters result;
+        if (!tags_only.empty() || !other.empty())
+        {
+            ASTs outer_tags_args;
+            outer_tags_args.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Tags));
+            outer_tags_args.push_back(make_intrusive<ASTLiteral>(TimeSeriesTagNames::MetricName));
+            outer_tags_args.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MetricName));
+            for (const auto & [tag_name, column_name] : column_name_by_tag_name)
+            {
+                outer_tags_args.push_back(make_intrusive<ASTLiteral>(tag_name));
+                outer_tags_args.push_back(make_intrusive<ASTIdentifier>(column_name));
+            }
+            auto outer_tags = makeASTFunction("timeSeriesTagsToMap", std::move(outer_tags_args));
+
+            if (!tags_only.empty())
+            {
+                auto filter = makeASTForLogicalAnd(std::move(tags_only));
+                replaceTagsIdentifiers(filter, outer_tags);
+                result.tags = std::move(filter);
+            }
+            if (!other.empty())
+            {
+                /// A filter over columns of neither the tags nor the samples table (`type`, ...) decides by the id
+                /// alone: it is the same for every bucket of a series.
+                auto in_condition = makeInSourceTableCondition(source_table_id, outer_tags->clone());
+                result.tags = result.tags ? makeASTForLogicalAnd({std::move(result.tags), std::move(in_condition)}) : std::move(in_condition);
+            }
+        }
+        if (!samples_only.empty())
+            result.samples = makeASTForLogicalAnd(std::move(samples_only));
+        return result;
     }
 
     /// Makes `SELECT id FROM null('id <type>')`: a query returning no ids, with the result type of `makeSelectQueryFromTagsTable`.
@@ -820,6 +906,29 @@ namespace
         select_query->setExpression(ASTSelectQuery::Expression::TABLES, tables);
 
         return wrapIntoSelectWithUnionQuery(select_query);
+    }
+
+    /// Makes `SELECT id FROM <samples_table> WHERE <samples_filter>`: the ids with a bucket satisfying a
+    /// per-bucket source-table filter.
+    ASTPtr makeSelectIDsFromSamplesTable(const StorageID & samples_table_id, const ASTPtr & samples_filter)
+    {
+        auto select_query = make_intrusive<ASTSelectQuery>();
+
+        auto select_list_exp = make_intrusive<ASTExpressionList>();
+        select_list_exp->children.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
+        select_query->setExpression(ASTSelectQuery::Expression::SELECT, select_list_exp);
+
+        auto table_exp = make_intrusive<ASTTableExpression>();
+        table_exp->database_and_table_name = make_intrusive<ASTTableIdentifier>(samples_table_id);
+        table_exp->children.emplace_back(table_exp->database_and_table_name);
+        auto table = make_intrusive<ASTTablesInSelectQueryElement>();
+        table->table_expression = table_exp;
+        auto tables = make_intrusive<ASTTablesInSelectQuery>();
+        tables->children.push_back(table);
+        select_query->setExpression(ASTSelectQuery::Expression::TABLES, tables);
+        select_query->setExpression(ASTSelectQuery::Expression::WHERE, samples_filter->clone());
+
+        return wrapIntoSelectWithUnionQuery(std::move(select_query));
     }
 
     ASTPtr makeSelectQueryFromTagsTable(
@@ -1032,7 +1141,8 @@ namespace
                                            UInt64 samples_bucket_step_seconds,
                                            bool end_inclusive_buckets,
                                            ASTPtr whole_metric_id_range_condition,
-                                           const DataTypePtr & table_timestamp_type)
+                                           const DataTypePtr & table_timestamp_type,
+                                           const ASTPtr & samples_filter = nullptr)
     {
         auto select_query = make_intrusive<ASTSelectQuery>();
 
@@ -1096,6 +1206,8 @@ namespace
             auto where_filter = makeWhereFilterForSamplesTable(
                 select_query_from_tags_table, time_range_to_filter_samples, samples_bucket_step_seconds, end_inclusive_buckets,
                 std::move(whole_metric_id_range_condition), table_timestamp_type);
+            if (samples_filter)
+                where_filter = makeASTForLogicalAnd({std::move(where_filter), samples_filter});
             select_query->setExpression(ASTSelectQuery::Expression::WHERE, std::move(where_filter));
         }
 
@@ -1456,11 +1568,23 @@ ASTPtr StorageTimeSeriesSelector::makeSelectIDsQuery(
         const auto metric_id_ranges = tryGetTimeSeriesIDRanges(
             matchers, getIDGenerator(time_series_settings, tags_table_metadata->getColumns(), table_id_type), table_id_type);
         const auto column_name_by_tag_name = makeColumnNameByTagNameMap(time_series_settings);
+        auto source_filters = makeSourceTableFilter(time_series_storage.getStorageID(), time_series_storage, column_name_by_tag_name, context);
+        if (source_filters.samples)
+        {
+            /// Keep only the ids with a bucket satisfying the per-bucket source-table filter.
+            auto existence = makeASTFunction(
+                "in", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID),
+                make_intrusive<ASTSubquery>(makeSelectIDsFromSamplesTable(
+                    time_series_storage.getTargetTableID(ViewTarget::Samples, context), source_filters.samples)));
+            source_filters.tags = source_filters.tags
+                ? makeASTForLogicalAnd({std::move(source_filters.tags), std::move(existence)})
+                : std::move(existence);
+        }
         select_query = makeSelectQueryFromTagsTable(
             tags_table_id, matchers, time_range_to_filter_ids, column_name_by_tag_name,
             getTagsBucketStepSeconds(time_series_settings), time_series_settings.hasEndInclusiveBuckets(), time_ranges_table_id,
             metric_id_ranges, table_timestamp_type,
-            makeSourceTableFilter(time_series_storage.getStorageID(), time_series_storage, column_name_by_tag_name, context));
+            source_filters.tags);
     }
 
     /// Alias the returned expression (`timeSeriesStoreTags(...)`, which returns `id`) so callers can reference the column by a fixed name.
@@ -1589,10 +1713,11 @@ void StorageTimeSeriesSelector::readImpl(
             log);
     }
 
+    auto source_filters = makeSourceTableFilter(config.time_series_storage_id, *time_series_storage, column_name_by_tag_name, context);
     ASTPtr select_query_from_tags_table = makeSelectQueryFromTagsTable(
         tags_table_id, matchers, time_range_to_filter_ids, column_name_by_tag_name, tags_bucket_step_seconds, end_inclusive_buckets,
         time_ranges_table_id, metric_id_ranges, config.table_timestamp_type,
-        makeSourceTableFilter(config.time_series_storage_id, *time_series_storage, column_name_by_tag_name, context));
+        source_filters.tags);
 
     if (whole_metric_id_range_condition)
     {
@@ -1612,7 +1737,8 @@ void StorageTimeSeriesSelector::readImpl(
         samples_bucket_step_seconds,
         end_inclusive_buckets,
         std::move(whole_metric_id_range_condition),
-        config.table_timestamp_type);
+        config.table_timestamp_type,
+        source_filters.samples);
 
     ASTPtr select_query = makeSelectQuery(
         columns_to_read,
