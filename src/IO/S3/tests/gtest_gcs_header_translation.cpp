@@ -605,6 +605,31 @@ TEST(GCSHeaderTranslation, CreateIfAbsentWithHMACReportsALostRace)
     EXPECT_EQ(server.getRequests().size(), 2u);
 }
 
+TEST(GCSHeaderTranslation, AuthenticationRequiredPreservesOriginalError)
+{
+    ScriptedGCSServer server([](size_t, const DB::HTTPServerRequest &, DB::HTTPServerResponse & response)
+    {
+        response.set("WWW-Authenticate", R"(Bearer realm="https://accounts.google.com/", error="invalid_token")");
+        response.setReason("Unauthorized");
+        respond(response, Poco::Net::HTTPResponse::HTTP_UNAUTHORIZED,
+            "<Error><Code>AuthenticationRequired</Code><Message>Authentication required.</Message></Error>");
+    });
+    DB::RemoteHostFilter remote_host_filter;
+    auto client = makeClientTalkingToMockGCS(server.getPort(), remote_host_filter);
+    ASSERT_TRUE(client);
+
+    DB::S3::PutObjectRequest request;
+    request.bucket = "test-bucket";
+    request.key = "data.csv";
+    setBody(request, "1\n");
+
+    const auto outcome = client->putObject(request);
+    ASSERT_FALSE(outcome.has_value());
+    EXPECT_EQ(outcome.error().http_status, Poco::Net::HTTPResponse::HTTP_UNAUTHORIZED);
+    EXPECT_EQ(outcome.error().code, "AuthenticationRequired");
+    EXPECT_EQ(outcome.error().message, "Authentication required.");
+}
+
 /// GCS gets a server-side copy as `x-goog-copy-source` and answers it only after copying the data.
 TEST(GCSHeaderTranslation, CopyObjectIsNotRetriedAfterTheAdaptiveTimeout)
 {

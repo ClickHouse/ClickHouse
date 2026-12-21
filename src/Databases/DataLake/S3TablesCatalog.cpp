@@ -28,7 +28,6 @@
 #include <Poco/URI.h>
 
 #include <mutex>
-#include <sstream>
 
 namespace DB::ErrorCodes
 {
@@ -332,10 +331,7 @@ String S3TablesCatalog::sendRequest(
     bool ignore_result,
     bool allow_retries) const
 {
-    std::ostringstream oss;  // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    if (request_body)
-        request_body->stringify(oss);
-    const std::string body_str = DB::removeEscapedSlashes(oss.str());
+    const std::string body_str = request_body ? DB::removeEscapedSlashes(request_body->stringify()) : std::string{};
 
     const auto & context = getContext();
 

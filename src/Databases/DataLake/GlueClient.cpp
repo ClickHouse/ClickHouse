@@ -17,7 +17,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <sstream>
 
 
 namespace DataLake::Glue
@@ -157,10 +156,7 @@ Error translateError(DB::AWS::Error && error)
 
 String stringify(const Poco::JSON::Object & object)
 {
-    std::ostringstream out; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    out.exceptions(std::ios::failbit);
-    object.stringify(out);
-    return out.str();
+    return object.stringify();
 }
 
 /// An empty string if there is no such member, or if it is null.

@@ -1,6 +1,7 @@
 #include <optional>
 #include <IO/S3/getObjectInfo.h>
 #include <IO/Expect404ResponseScope.h>
+#include <Common/StringUtils.h>
 
 #if USE_AWS_S3
 
@@ -97,11 +98,22 @@ bool isAuthenticationError(S3::ErrorType error)
         || error == S3::ErrorType::INVALID_SIGNATURE;
 }
 
-static String getAuthenticationErrorHint(S3::ErrorType error)
+static std::string_view getMessageWithoutTrailingPeriod(const S3::Error & error)
 {
-    if (isAuthenticationError(error))
-        return " Please check your AWS credentials and permissions.";
-    return "";
+    std::string_view message = error.message;
+    trimRight(message, '.');
+    return message;
+}
+
+static String getAuthenticationErrorHint(const S3::Error & error)
+{
+    if (!isAuthenticationError(error.type))
+        return "";
+    /// The error code is empty when the error was guessed from the status code alone (no response body).
+    if (error.code.empty())
+        return " S3 did not say why. The credentials or permissions may be wrong, or, for a requester-pays bucket,"
+               " the `x-amz-request-payer: requester` header may be missing.";
+    return " Please check your AWS credentials and permissions.";
 }
 
 ObjectAttributes getObjectTags(
@@ -120,10 +132,10 @@ ObjectAttributes getObjectTags(
             "Failed to get object tags of key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
             key,
             bucket,
-            error.message,
+            getMessageWithoutTrailingPeriod(error),
             httpResponseCodeToString(error.http_status),
             error.type,
-            getAuthenticationErrorHint(error.type));
+            getAuthenticationErrorHint(error));
     }
 
     for (const auto & tag : tag_outcome->tag_set)
@@ -154,10 +166,10 @@ ObjectInfo getObjectInfoIfExists(
         "Failed to get object info for key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
         key,
         bucket,
-        error.message,
+        getMessageWithoutTrailingPeriod(error),
         httpResponseCodeToString(error.http_status),
         error.type,
-        getAuthenticationErrorHint(error.type));
+        getAuthenticationErrorHint(error));
 }
 
 ObjectInfo getObjectInfo(
@@ -180,10 +192,10 @@ ObjectInfo getObjectInfo(
         "Failed to get object info for key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
         key,
         bucket,
-        error.message,
+        getMessageWithoutTrailingPeriod(error),
         httpResponseCodeToString(error.http_status),
         error.type,
-        getAuthenticationErrorHint(error.type));
+        getAuthenticationErrorHint(error));
 }
 
 size_t getObjectSize(
@@ -213,8 +225,8 @@ bool objectExists(
 
     throw S3Exception(error.type,
         "Failed to check existence of key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
-        key, bucket, error.message, httpResponseCodeToString(error.http_status),
-        error.type, getAuthenticationErrorHint(error.type));
+        key, bucket, getMessageWithoutTrailingPeriod(error), httpResponseCodeToString(error.http_status),
+        error.type, getAuthenticationErrorHint(error));
 }
 
 void checkObjectExists(
