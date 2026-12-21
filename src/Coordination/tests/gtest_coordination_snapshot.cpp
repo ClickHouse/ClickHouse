@@ -2398,6 +2398,156 @@ TEST_P(CoordinationTest, CoveredStaleApplySkipsWithoutDivergence)
     EXPECT_EQ(state_machine->last_snapshot()->get_last_log_idx(), 5);
 }
 
+/// NuRaft does not apply a received snapshot that its commit index already covers (a follower that
+/// dropped the transfer on a new term commits the new leader's log), so local commits that reach the
+/// pending install release its retention pin. A pending install above the commits stays applicable.
+/// Commits of config entries release it the same way.
+TEST_P(CoordinationTest, PendingInstallCoveredByLocalCommitsIsReleased)
+{
+    ChangelogDirTest snapshots("./snapshots");
+
+    auto ctx = makeContextForSnapshotApply(GetParam(), "./snapshots");
+    DB::SnapshotsQueue snapshots_queue{1};
+    auto state_machine = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue, ctx, nullptr);
+    state_machine->init();
+
+    const auto commit_create = [&](uint64_t idx)
+    {
+        auto entry = makeCreateEntry(*state_machine, fmt::format("/n{}", idx), "v");
+        state_machine->pre_commit(idx, entry->get_buf());
+        state_machine->commit(idx, entry->get_buf());
+    };
+
+    for (uint64_t idx = 1; idx <= 2; ++idx)
+        commit_create(idx);
+
+    /// Pending 3, then commits 3-6 cover it, with local creates at 4, 5, 6 -> {3,4,5,6} before
+    /// retention; the received 3 is neither the mark (6) nor pending anymore, so it is pruned.
+    saveInstallSnapshot(*state_machine, ctx, 3, "/from_snap3");
+    EXPECT_EQ(snapshotFilesForIdx("./snapshots", 3).size(), 1u);
+    for (uint64_t idx = 3; idx <= 6; ++idx)
+    {
+        commit_create(idx);
+        if (idx >= 4)
+        {
+            nuraft::snapshot s(idx, 0, std::make_shared<nuraft::cluster_config>());
+            auto info = executeCreateSnapshotTask(*state_machine, snapshots_queue, s);
+            ASSERT_NE(info, nullptr);
+        }
+    }
+    EXPECT_TRUE(snapshotFilesForIdx("./snapshots", 3).empty());
+    EXPECT_EQ(snapshotFilesForIdx("./snapshots", 4).size(), 1u);
+    EXPECT_EQ(snapshotFilesForIdx("./snapshots", 6).size(), 1u);
+    EXPECT_TRUE(committedNodeExists(state_machine->getStorageUnsafe(), "/n6"));
+    EXPECT_FALSE(committedNodeExists(state_machine->getStorageUnsafe(), "/from_snap3"));
+    EXPECT_EQ(state_machine->last_commit_index(), 6);
+    ASSERT_NE(state_machine->last_snapshot(), nullptr);
+    EXPECT_EQ(state_machine->last_snapshot()->get_last_log_idx(), 6);
+
+    /// Pending 10 with commits 7-9 below it is not released and applies.
+    saveInstallSnapshot(*state_machine, ctx, 10, "/from_snap10");
+    for (uint64_t idx = 7; idx <= 9; ++idx)
+        commit_create(idx);
+    nuraft::snapshot s10(10, 0, std::make_shared<nuraft::cluster_config>());
+    EXPECT_TRUE(state_machine->apply_snapshot(s10));
+    EXPECT_TRUE(committedNodeExists(state_machine->getStorageUnsafe(), "/from_snap10"));
+    EXPECT_EQ(state_machine->last_commit_index(), 10);
+    ASSERT_NE(state_machine->last_snapshot(), nullptr);
+    EXPECT_EQ(state_machine->last_snapshot()->get_last_log_idx(), 10);
+
+    saveInstallSnapshot(*state_machine, ctx, 11, "/from_snap11");
+    EXPECT_EQ(snapshotFilesForIdx("./snapshots", 11).size(), 1u);
+    for (uint64_t idx = 11; idx <= 14; ++idx)
+    {
+        auto conf = std::make_shared<nuraft::cluster_config>(idx, idx - 1);
+        state_machine->commit_config(idx, conf);
+        if (idx >= 12)
+        {
+            nuraft::snapshot s(idx, 0, std::make_shared<nuraft::cluster_config>());
+            auto info = executeCreateSnapshotTask(*state_machine, snapshots_queue, s);
+            ASSERT_NE(info, nullptr);
+        }
+    }
+    EXPECT_TRUE(snapshotFilesForIdx("./snapshots", 11).empty());
+    EXPECT_EQ(snapshotFilesForIdx("./snapshots", 14).size(), 1u);
+    EXPECT_FALSE(committedNodeExists(state_machine->getStorageUnsafe(), "/from_snap11"));
+    EXPECT_EQ(state_machine->last_commit_index(), 14);
+    ASSERT_NE(state_machine->last_snapshot(), nullptr);
+    EXPECT_EQ(state_machine->last_snapshot()->get_last_log_idx(), 14);
+}
+
+/// Keeper opts in to `keeps_received_snapshot_apart`: the objects of an unfinished transfer do not change the state that
+/// commits change, and the next local snapshot, or commits that reach the transfer's snapshot, remove its files.
+TEST_P(CoordinationTest, ReceivedObjectsKeptApartUntilApply)
+{
+    ChangelogDirTest snapshots("./snapshots");
+
+    auto ctx = makeContextForSnapshotApply(GetParam(), "./snapshots");
+    DB::SnapshotsQueue snapshots_queue{1};
+    auto state_machine = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue, ctx, nullptr);
+    state_machine->init();
+
+    const auto commit_create = [&](uint64_t idx)
+    {
+        auto entry = makeCreateEntry(*state_machine, fmt::format("/n{}", idx), "v");
+        state_machine->pre_commit(idx, entry->get_buf());
+        state_machine->commit(idx, entry->get_buf());
+    };
+
+    for (uint64_t idx = 1; idx <= 2; ++idx)
+        commit_create(idx);
+
+    ASSERT_TRUE(state_machine->keeps_received_snapshot_apart());
+
+    auto storage = DB::KeeperStorage::create(500, "", ctx);
+    addNode(*storage, "/from_snap10", "x");
+    auto buf = makeInstallBuffer(*storage, 10, ctx);
+    ASSERT_GT(buf->size(), 1);
+    nuraft::snapshot s10(10, 0, std::make_shared<nuraft::cluster_config>());
+    uint64_t obj_id = 0;
+    state_machine->save_logical_snp_obj(
+        s10, obj_id, *sliceBuffer(buf, 0, buf->size() / 2), /*is_first_obj=*/true, /*is_last_obj=*/false);
+    EXPECT_EQ(obj_id, 1);
+    EXPECT_FALSE(snapshotFilesForIdx("./snapshots", 10, /*include_tmp_markers=*/true).empty());
+
+    for (uint64_t idx = 3; idx <= 5; ++idx)
+        commit_create(idx);
+
+    EXPECT_TRUE(committedNodeExists(state_machine->getStorageUnsafe(), "/n5"));
+    EXPECT_FALSE(committedNodeExists(state_machine->getStorageUnsafe(), "/from_snap10"));
+    EXPECT_EQ(state_machine->last_commit_index(), 5);
+    EXPECT_EQ(state_machine->last_snapshot(), nullptr);
+
+    nuraft::snapshot s5(5, 0, std::make_shared<nuraft::cluster_config>());
+    auto info = executeCreateSnapshotTask(*state_machine, snapshots_queue, s5);
+    ASSERT_NE(info, nullptr);
+    EXPECT_TRUE(snapshotFilesForIdx("./snapshots", 10, /*include_tmp_markers=*/true).empty());
+    ASSERT_NE(state_machine->last_snapshot(), nullptr);
+    EXPECT_EQ(state_machine->last_snapshot()->get_last_log_idx(), 5);
+
+    auto storage20 = DB::KeeperStorage::create(500, "", ctx);
+    addNode(*storage20, "/from_snap20", "x");
+    auto buf20 = makeInstallBuffer(*storage20, 20, ctx);
+    ASSERT_GT(buf20->size(), 1);
+    nuraft::snapshot s20(20, 0, std::make_shared<nuraft::cluster_config>());
+    uint64_t obj_id20 = 0;
+    state_machine->save_logical_snp_obj(
+        s20, obj_id20, *sliceBuffer(buf20, 0, buf20->size() / 2), /*is_first_obj=*/true, /*is_last_obj=*/false);
+    EXPECT_EQ(obj_id20, 1);
+    EXPECT_FALSE(snapshotFilesForIdx("./snapshots", 20, /*include_tmp_markers=*/true).empty());
+
+    for (uint64_t idx = 6; idx <= 19; ++idx)
+        commit_create(idx);
+    EXPECT_FALSE(snapshotFilesForIdx("./snapshots", 20, /*include_tmp_markers=*/true).empty());
+
+    commit_create(20);
+    EXPECT_TRUE(snapshotFilesForIdx("./snapshots", 20, /*include_tmp_markers=*/true).empty());
+    EXPECT_FALSE(committedNodeExists(state_machine->getStorageUnsafe(), "/from_snap20"));
+    EXPECT_EQ(state_machine->last_commit_index(), 20);
+    ASSERT_NE(state_machine->last_snapshot(), nullptr);
+    EXPECT_EQ(state_machine->last_snapshot()->get_last_log_idx(), 5);
+}
+
 /// A queued same-index create that drains after a state-equivalent install at the same index was
 /// saved (but not applied) writes a fresh unique file, then publish adopts the registered install
 /// entry and retires+unlinks the loser. The armed disk (failing any write whose path matches the
@@ -5692,6 +5842,50 @@ TEST_P(CoordinationTest, ChunkedSameIndexReceiveDoesNotRewritePublishedSnapshot)
     auto restored = manager.deserializeSnapshotFromBuffer(restored_buf, *restored_storage);
     EXPECT_TRUE(restored_storage->nodes_storage->getCommittedNodeSimple("/original", /*out_stats=*/nullptr, /*out_data=*/nullptr));
     EXPECT_FALSE(restored_storage->nodes_storage->getCommittedNodeSimple("/duplicate", /*out_stats=*/nullptr, /*out_data=*/nullptr));
+}
+
+TEST_P(CoordinationTest, ChunkedLastObjectSaveErrorRestartsTransfer)
+{
+    ChangelogDirTest snapshots("./snapshots");
+    ChangelogDirTest rocks("./rocksdb");
+
+    auto ctx = makeContextForSnapshotApply(use_lsmt_storage, "./snapshots", "./rocksdb");
+    ctx->setServerState(DB::KeeperContext::Phase::RUNNING);
+
+    DB::SnapshotsQueue snapshots_queue{1};
+    auto state_machine = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue, ctx, nullptr);
+    state_machine->init();
+
+    std::shared_ptr<DB::KeeperStorage> storage = DB::KeeperStorage::create(500, "", ctx);
+    addNode(*storage, "/node", "data");
+    auto buf = makeInstallBuffer(*storage, 10, ctx);
+    ASSERT_GT(buf->size(), 1);
+    const size_t first_chunk_size = buf->size() / 2;
+    auto first_chunk = sliceBuffer(buf, 0, first_chunk_size);
+    auto second_chunk = sliceBuffer(buf, first_chunk_size, buf->size() - first_chunk_size);
+    nuraft::snapshot snapshot(10, 0, std::make_shared<nuraft::cluster_config>());
+
+    uint64_t obj_id = 0;
+    state_machine->save_logical_snp_obj(snapshot, obj_id, *first_chunk, /*is_first_obj=*/true, /*is_last_obj=*/false);
+    EXPECT_EQ(obj_id, 1);
+
+    /// Make saving the last chunk fail: finalizing the receive removes its marker file.
+    size_t removed_markers = 0;
+    for (const auto & entry : fs::directory_iterator("./snapshots"))
+        if (entry.path().filename().string().starts_with(DB::tmp_keeper_file_prefix))
+            removed_markers += fs::remove(entry.path());
+    ASSERT_EQ(removed_markers, 1);
+
+    EXPECT_NO_THROW(state_machine->save_logical_snp_obj(snapshot, obj_id, *second_chunk, /*is_first_obj=*/false, /*is_last_obj=*/true));
+    EXPECT_EQ(obj_id, 0);
+
+    state_machine->save_logical_snp_obj(snapshot, obj_id, *first_chunk, /*is_first_obj=*/true, /*is_last_obj=*/false);
+    EXPECT_EQ(obj_id, 1);
+    state_machine->save_logical_snp_obj(snapshot, obj_id, *second_chunk, /*is_first_obj=*/false, /*is_last_obj=*/true);
+    EXPECT_EQ(obj_id, 2);
+    EXPECT_TRUE(state_machine->apply_snapshot(snapshot));
+    EXPECT_TRUE(committedNodeExists(state_machine->getStorageUnsafe(), "/node"));
+    EXPECT_EQ(state_machine->last_commit_index(), 10);
 }
 
 TEST_P(CoordinationTest, ApplySnapshotDoesNotWaitForLocalCreate)

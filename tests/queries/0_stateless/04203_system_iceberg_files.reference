@@ -67,3 +67,5 @@ file_size_positive:           1
 partition:                    {'us', 0}
 sequence_number:              2
 equality_ids:                 []
+--- a user granted only t0 sees the same files ---
+3 3

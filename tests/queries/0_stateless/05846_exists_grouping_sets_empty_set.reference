@@ -1,0 +1,19 @@
+empty input	1
+empty input, aggregate	1
+empty input, LIMIT	1
+empty input, NOT EXISTS	0
+empty input, keyed sets	0
+empty input, suppressed	0
+empty input, arrayJoin above	0
+correlated	3
+correlated, NOT EXISTS	0
+correlated, projection	0	1
+correlated, projection	1	1
+correlated, projection	2	1
+correlated, keyed sets	1
+correlated, suppressed	1
+correlated, arrayJoin above	2
+correlated, empty arrayJoin above, max_rows_to_group_by	0
+correlated input, arrayJoin above, max_rows_to_group_by	1
+correlated, keyed aggregate above, max_rows_to_group_by	3
+correlated, arrayJoin above a keyed aggregate, max_rows_to_group_by	0
