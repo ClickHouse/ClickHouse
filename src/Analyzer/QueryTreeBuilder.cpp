@@ -166,7 +166,7 @@ std::pair<DataTypePtr, ColumnPtr> buildLiteralColumn(const Field & value, bool a
 
     auto offsets = ColumnArray::ColumnOffsets::create();
     offsets->getData().push_back(elements.size());
-    return {std::make_shared<DataTypeArray>(std::move(nested_type)), ColumnArray::create(std::move(data), std::move(offsets))};
+    return {make_intrusive<DataTypeArray>(std::move(nested_type)), ColumnArray::create(std::move(data), std::move(offsets))};
 }
 
 /// Column names from the `name (col1, col2, ...)` alias list of a CTE/table expression
