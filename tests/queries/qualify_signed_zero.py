@@ -2,8 +2,10 @@
 """Check signed-zero set operators in an exact local ClickHouse build.
 
 Pass --binary, --revision (the full Git SHA), --sha256 (executable digest)
-and a new --output directory. Exit 0 means every check passed, 1 indicates
-a mismatch and 2 an incomplete run. Requires Python 3.11 or newer.
+and a new --output directory. Add --optimizer to check mixed-sign keys,
+whole group counts and ordered LIMIT BY results under filter pushdown.
+Exit 0 means every check passed, 1 indicates a mismatch and 2 an
+incomplete run. Requires Python 3.11 or newer.
 """
 
 import argparse
@@ -244,6 +246,120 @@ def mixed_sign_filters(binary, output, mode, switch, writer):
         writer.writerow((mode, op, *before, *disabled, *enabled, status))
 
 
+def optimizer_cases(kind, left, profiles):
+    values = operand(kind, left)
+    data = f"(SELECT {values} AS x)"
+    yield "GROUP BY", "default", f"(SELECT x, count() AS n FROM {data} GROUP BY x)"
+    first, second = (operand(kind, sign) for sign in left)
+    ordered = f"(SELECT arrayJoin([(1, {first}), (2, {second})]) AS r)"
+    yield "LIMIT BY", "default", (
+        f"(SELECT r.1 AS n, r.2 AS x FROM {ordered} ORDER BY n LIMIT 1 BY x)"
+    )
+    if left[0] == left[1]:
+        return
+    yield "DISTINCT", "default", f"(SELECT DISTINCT x FROM {data})"
+    for profile in profiles:
+        for op in OPERATIONS[2:]:
+            right = "+" if op == "INTERSECT DISTINCT" else "1"
+            yield op, profile, source(kind, left, op, right)
+
+
+def optimizer_status(op, left, keep, before, control, result):
+    # A mixed group need not choose a particular zero. Its cardinality is
+    # fixed, and an ordered LIMIT BY must always retain the first row.
+    weight = 2 if op == "GROUP BY" else 1
+    negative, positive = (1, 1, 0, 0, weight), (1, 0, 1, 0, weight)
+    empty = (0, 0, 0, 0, 0)
+    first = negative if left[0] == "-" else positive
+    if before not in (negative, positive):
+        return "invalid_representative"
+    if op == "LIMIT BY" and before != first:
+        return "invalid_control"
+    retained = negative if keep == "-" else positive
+    if control != (before if before == retained else empty):
+        return "invalid_control"
+    if result == control:
+        return "pass"
+    if result not in (empty, retained) or op == "LIMIT BY":
+        return "fail"
+    return "plan_difference"
+
+
+def optimizer_checks(binary, output, profiles, default_pushdown):
+    batch = []
+    cases_to_check = {}
+    switches = {"off": 0, "default": default_pushdown, "on": 1}
+    observations = [("", "off"), *itertools.product("-+", switches)]
+    for kind, left in itertools.product(TYPES, ("+-", "-+", "++", "--")):
+        for op, mode, expr in optimizer_cases(kind, left, profiles):
+            witness = "sum(n)" if op in ("GROUP BY", "LIMIT BY") else "count()"
+            rewrite = (
+                f"toUInt8(getSetting('{REWRITE}'))"
+                if profiles[mode] is not None
+                else "'unsupported'"
+            )
+            key = op, mode, kind, left
+            cases_to_check[key] = {}
+            for keep, setting in observations:
+                pushdown = None if setting == "default" else switches[setting]
+                suffix = condition(kind, keep, pushdown)
+                if mode != "default":
+                    suffix += ", " if pushdown is not None else " SETTINGS "
+                    suffix += f"{REWRITE} = {profiles[mode]}"
+                cases_to_check[key][keep, setting] = len(batch)
+                batch.append(
+                    f"SELECT {len(batch)}, {rewrite}, toUInt8(getSetting('{PUSHDOWN}')), "
+                    f"{counts(kind)}, {witness} FROM {expr}{suffix}"
+                )
+
+    rows = execute(binary, output, batch)
+    if len(rows) != len(batch):
+        raise RuntimeError("Missing optimizer observations")
+    with (output / "optimizer.tsv").open("w") as stream:
+        writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
+        writer.writerow(
+            "operator profile type lhs keep pushdown rewrite effective_pushdown".split()
+            + [
+                f"{state}_{column}"
+                for state in ("before", "off", "actual")
+                for column in ("count", "negative", "positive", "nulls", "weight")
+            ]
+            + ["status"]
+        )
+        for (op, mode, kind, left), indexes in cases_to_check.items():
+            switch = "unsupported" if profiles[mode] is None else str(profiles[mode])
+            values = {}
+            for (keep, setting), index in indexes.items():
+                expected_fields = [str(index), switch, str(switches[setting])]
+                if rows[index][:3] != expected_fields or len(rows[index]) != 8:
+                    raise RuntimeError(
+                        f"Unexpected optimizer result for {batch[index]}"
+                    )
+                values[keep, setting] = tuple(map(int, rows[index][3:]))
+            before = values["", "off"]
+            for keep, setting in itertools.product("-+", ("default", "on")):
+                control = values[keep, "off"]
+                actual = values[keep, setting]
+                status = optimizer_status(op, left, keep, before, control, actual)
+                writer.writerow(
+                    (
+                        op,
+                        mode,
+                        kind,
+                        left,
+                        keep,
+                        setting,
+                        switch,
+                        switches[setting],
+                        *before,
+                        *control,
+                        *actual,
+                        status,
+                    )
+                )
+    return report(output / "optimizer.tsv")
+
+
 def report(path):
     with path.open() as stream:
         return dict(
@@ -322,13 +438,21 @@ def run(args):
             for kind in TYPES
         },
     }
+    if args.optimizer:
+        summary["optimizer"] = optimizer_checks(binary, output, profiles, int(pushdown))
+        print("Optimizer", summary["optimizer"])
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(version, checks, diagnostics)
-    return int(set(checks) != {"pass"} or set(diagnostics) != {"pass"})
+    return int(
+        set(checks) != {"pass"}
+        or set(diagnostics) != {"pass"}
+        or (args.optimizer and set(summary["optimizer"]) != {"pass"})
+    )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--optimizer", action="store_true")
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--sha256", required=True)
