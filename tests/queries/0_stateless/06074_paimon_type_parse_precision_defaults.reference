@@ -1,8 +1,0 @@
-t_timestamp	Nullable(DateTime64(6, \'UTC\'))
-t_char	Nullable(FixedString(1))
-t_binary	Nullable(FixedString(1))
-t_decimal	Nullable(Decimal(10, 0))
-t_decimal_blank	Nullable(Decimal(10, 2))
-bad_char BAD_ARGUMENTS
-bad_type BAD_ARGUMENTS
-bad_decimal BAD_ARGUMENTS

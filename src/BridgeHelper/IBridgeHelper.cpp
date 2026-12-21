@@ -16,6 +16,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int EXTERNAL_SERVER_IS_NOT_RESPONDING;
+    extern const int BAD_ARGUMENTS;
 }
 
 
@@ -97,6 +98,16 @@ std::unique_ptr<ShellCommand> IBridgeHelper::startBridgeCommand()
         cmd_args.push_back(config.getString("logger." + configPrefix() + "_level"));
     }
 
+    if (auto libraries_sandbox_path = getLibrariesSandboxPath())
+    {
+        if (libraries_sandbox_path->contains(':'))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The libraries path of {} cannot contain the colon (:) symbol: {}", serviceAlias(), *libraries_sandbox_path);
+
+        cmd_args.push_back("--libraries-path");
+        cmd_args.push_back(*libraries_sandbox_path);
+    }
+
     LOG_TRACE(getLog(), "Starting {}", serviceAlias());
 
     /// We will terminate it with the KILL signal instead of the TERM signal,
@@ -105,13 +116,7 @@ std::unique_ptr<ShellCommand> IBridgeHelper::startBridgeCommand()
 
     ShellCommand::Config command_config(path.string());
     command_config.arguments = cmd_args;
-#if defined(OS_WINDOWS)
-    /// There is no `SIGKILL` on Windows; 9 is the number it has everywhere else. Moot in practice,
-    /// since `ShellCommand` cannot spawn the bridge there at all.
-    command_config.terminate_in_destructor_strategy = ShellCommand::DestructorStrategy(true, 9);
-#else
     command_config.terminate_in_destructor_strategy = ShellCommand::DestructorStrategy(true, SIGKILL);
-#endif
 
     return ShellCommand::executeDirect(command_config);
 }

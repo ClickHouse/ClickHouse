@@ -52,7 +52,6 @@ public:
         if (child.get() == child_)
         {
             child_active = false; // deactivate
-            flushThroughputOnDeactivation();
             child->setParentNode(nullptr); // detach
             child.reset();
         }
@@ -84,7 +83,7 @@ public:
         // Deactivate if necessary
         child_active = child_now_active;
         if (!active())
-            incrementCounter(busy_periods);
+            busy_periods++;
 
         if (request)
         {
@@ -96,10 +95,9 @@ public:
                 SCHED_DBG("{} -- acquired(cost={}, requests={}/{}, cost={}/{})",
                     getPath(), request->cost, requests, max_requests, cost, max_cost);
             }
-            incrementDequeued(request->cost, active());
+            incrementDequeued(request->cost);
             return {request, active()};
         }
-        flushThroughputOnDeactivation();
         return {nullptr, false};
     }
 
@@ -147,7 +145,6 @@ public:
                 limit_lowered = true;
                 // Drop any activation a concurrent finishRequest queued under the old limit
                 cancelActivation();
-                flushThroughputOnDeactivation();
             }
         }
     }

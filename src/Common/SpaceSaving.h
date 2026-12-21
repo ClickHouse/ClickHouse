@@ -2,20 +2,14 @@
 
 #include <IO/VarInt.h>
 #include <base/sort.h>
-#include <base/arithmeticOverflow.h>
-#include <base/sanitizer_defs.h>
 #include <Common/AllocatorWithMemoryTracking.h>
 #include <Common/ArenaUtils.h>
 #include <Common/ArenaWithFreeLists.h>
 #include <Common/HashTable/ClearableHashMap.h>
 #include <Common/HashTable/Hash.h>
-#include <Common/transformEndianness.h>
 
 #include <Common/FailPoint.h>
 
-#include <cstdint>
-#include <cstring>
-#include <memory>
 #include <vector>
 
 
@@ -51,83 +45,32 @@ struct SpaceSavingArena
     SpaceSavingArena() = default;
     TKey emplace(const TKey & key) { return key; }
     void free(const TKey & /*key*/) {}
-    void clear() {}
 };
 
 /*
- * Specialized storage for std::string_view.
+ * Specialized storage for std::string_view with a freelist arena.
  * Keys of this type that are retained on insertion must be serialized into local storage,
  * otherwise the reference would be invalid after the processed block is released.
- *
- * The first keys are copied into a small buffer inside the state. The freelist arena is used
- * only for the keys that do not fit there: its first chunk takes at least a page, and with many
- * aggregation states that each keep a few short keys that page dominated the memory and the time.
- * Space of a freed key in the buffer is reused only after `clear`. A state is never moved, and copying
- * a state copies each key again, so no key points into the buffer of another state.
  */
 template <>
-struct SpaceSavingArena<std::string_view> /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+struct SpaceSavingArena<std::string_view>
 {
-    /// Not `= default`: with a defaulted constructor, value-initialization (`SpaceSavingArena<TKey> arena{}`)
-    /// would zero the key buffer for every state.
-    SpaceSavingArena() {} /// NOLINT(modernize-use-equals-default,cppcoreguidelines-pro-type-member-init,hicpp-member-init)
-    /// Keys point into `inline_buffer`, so the storage is neither copied nor moved.
-    SpaceSavingArena(const SpaceSavingArena &) = delete;
-    SpaceSavingArena & operator=(const SpaceSavingArena &) = delete;
-
     std::string_view emplace(std::string_view key)
     {
         if (!key.data())
             return key;
 
-        /// An empty key takes no space. It must not be placed at the end of a full buffer.
-        if (key.empty())
-            return std::string_view{inline_buffer, key.size()};
-
-        if (key.size() <= inline_size - inline_used)
-        {
-            char * place = inline_buffer + inline_used;
-            memcpy(place, key.data(), key.size());
-            inline_used += key.size();
-            return std::string_view{place, key.size()};
-        }
-
-        if (!arena)
-            arena = std::make_unique<ArenaWithFreeLists>();
-        return copyStringInArena(*arena, key);
+        return copyStringInArena(arena, key);
     }
 
     void free(std::string_view key)
     {
-        if (!key.data() || isInline(key))
-            return;
-
-        arena->free(const_cast<char *>(key.data()), key.size());
+        if (key.data())
+            arena.free(const_cast<char *>(key.data()), key.size());
     }
-
-    /// Call it only when every key was freed. The arena keeps its freed blocks for the next keys.
-    void clear() { inline_used = 0; }
-
-    /// The size of the buffer inside the state. A few short keys, for example identifiers, fit into it.
-    /// Every state has it, so it is small.
-    static constexpr size_t inline_size = 128;
 
 private:
-    /// Compared as integers: a key in the arena is another allocation, and the relational operators
-    /// on pointers into different objects have an unspecified result.
-    [[nodiscard]] bool isInline(std::string_view key) const
-    {
-        const auto addr = reinterpret_cast<uintptr_t>(key.data()); /// NOLINT(bugprone-suspicious-stringview-data-usage)
-        const auto start = reinterpret_cast<uintptr_t>(inline_buffer);
-        return addr >= start && addr < start + inline_size;
-    }
-
-    /// Not initialized on purpose: only the part that holds keys is read.
-    char inline_buffer[inline_size];
-    size_t inline_used = 0;
-    /// Created at the first key that does not fit into the buffer. Behind a pointer, because the arena itself
-    /// is larger than everything else here, and most small states never need it.
-    std::unique_ptr<ArenaWithFreeLists> arena;
+    ArenaWithFreeLists arena;
 };
 
 
@@ -146,10 +89,6 @@ private:
         constexpr UInt64 alpha_map_elements_per_counter = 6;
         return 1ULL << (sizeof(UInt64) * 8 - std::countl_zero(x * alpha_map_elements_per_counter));
     }
-
-    /// The number of counters that the first key makes room for. See `reserveCounters`.
-    static constexpr size_t initial_reserved_counters = 4;
-    static constexpr size_t min_target_capacity = 64;
 
     /// Limit the max alpha value to avoid overflow with merges or topKWeighted with huge weights
     /// Better to have a less precise value than an overflow (which will lead to incorrect results)
@@ -194,13 +133,10 @@ public:
             readVarUInt(error, rb);
         }
 
-        /// The weights are modular (see `insert`), so `count` may be less than `error`.
-        [[nodiscard]] UInt64 countMinusError() const { return common::subIgnoreOverflow(count, error); }
-
         // greater() taking error into account
         bool operator> (const Counter & b) const
         {
-            return (countMinusError() > b.countMinusError()) || (countMinusError() == b.countMinusError() && count > b.count);
+            return ((count - error) > (b.count - b.error)) || ((count - error) == (b.count - b.error) && count > b.count);
         }
 
         TKey key{};
@@ -217,14 +153,14 @@ public:
 
     ~SpaceSaving() { destroyElements(); }
 
-    [[nodiscard]] bool empty() const { return counter_list.empty(); }
+    bool empty() const { return counter_list.empty(); }
 
-    [[nodiscard]] size_t size() const
+    size_t size() const
     {
         return counter_list.size();
     }
 
-    [[nodiscard]] size_t capacity() const { return requested_capacity; }
+    size_t capacity() const { return requested_capacity; }
 
     void clear()
     {
@@ -239,23 +175,11 @@ public:
             alpha_map.resize(nextAlphaSize(new_capacity), 0);
             requested_capacity = new_capacity;
             /// If the requested capacity is really small we would end up sorting and truncating too often
-            target_capacity = std::max(min_target_capacity, requested_capacity * 2);
+            target_capacity = std::max(size_t{64}, requested_capacity * 2);
+            counter_list.reserve(target_capacity);
         }
     }
 
-    /// A window can rebuild the state for each row. Reserve once for the first batch,
-    /// but limit the allocation because many rows can have the same key.
-    void reserveForBatch(size_t rows)
-    {
-        if (empty() && rows > initial_reserved_counters)
-            counter_list.reserve(std::min(rows, min_target_capacity));
-    }
-
-    /// Every sum here is over weights straight from the caller's column, so `topKWeighted(k)(x, -2)`
-    /// contributes 2^64-2 and all of them are modular, as `merge` below already states. The attribute
-    /// is on the function rather than its individual sums because there are three of them - the two
-    /// below and the alpha-map one at the end - and annotating them one at a time kept missing one.
-    NO_SANITIZE_UNSIGNED_OVERFLOW
     void insert(const TKey & key, UInt64 increment = 1, UInt64 error = 0)
     {
         // Increase weight of a key that already exists
@@ -271,20 +195,19 @@ public:
         // Key doesn't exist, but can fit in the top K
         if (unlikely(counter_list.size() < capacity()))
         {
-            push(key, increment, error, hash);
+            push(Counter{arena.emplace(key), increment, error, hash});
             return;
         }
 
         const UInt64 alpha_mask = alpha_map.size() - 1;
         auto & alpha = alpha_map[hash & alpha_mask];
-        push(key, alpha + increment, alpha + error, hash);
+        push(Counter{arena.emplace(key), alpha + increment, alpha + error, hash});
     }
 
     /*
      * Parallel Space Saving reduction and combine step from:
      *  https://arxiv.org/pdf/1401.0702.pdf
      */
-    NO_SANITIZE_UNSIGNED_OVERFLOW
     void merge(const Self & rhs)
     {
         if (rhs.empty())
@@ -336,7 +259,6 @@ public:
             else
             {
                 // Counters not monitored in S1
-                reserveCounters(counter_list.size() + 1);
                 counter_list.push_back(Counter{arena.emplace(counter.key), counter.count + m1, counter.error + m1, hash});
             }
         }
@@ -350,7 +272,7 @@ public:
         truncateIfNeeded(true);
     }
 
-    [[nodiscard]] std::vector<Counter> topK(size_t k) const
+    std::vector<Counter> topK(size_t k) const
     {
         std::vector<Counter> new_list;
         new_list.reserve(counter_list.size());
@@ -374,27 +296,8 @@ public:
             new_list.push_back(counter);
 
         size_t return_size = std::min(new_list.size(), capacity());
-        /// A total order on the written bytes: the same counters are written as the same bytes on every host, whatever the order of ties.
         ::partial_sort(
-            new_list.begin(), new_list.begin() + return_size, new_list.end(),
-            [](const auto & l, const auto & r)
-            {
-                if (l > r)
-                    return true;
-                if (r > l)
-                    return false;
-                if constexpr (std::is_same_v<TKey, std::string_view>)
-                    return l.key < r.key;
-                else
-                {
-                    TKey l_key = l.key;
-                    TKey r_key = r.key;
-                    transformEndianness<std::endian::little>(l_key);
-                    transformEndianness<std::endian::little>(r_key);
-                    /// NOLINTNEXTLINE(bugprone-suspicious-memory-comparison,cert-exp42-c,cert-flp37-c)
-                    return memcmp(&l_key, &r_key, sizeof(TKey)) < 0;
-                }
-            });
+            new_list.begin(), new_list.begin() + return_size, new_list.end(), [](const auto & l, const auto & r) { return l > r; });
 
         writeVarUInt(return_size, wb);
         for (size_t i = 0; i < return_size; i++)
@@ -423,7 +326,6 @@ public:
         }
 
         resize(capacity);
-        counter_list.reserve(count);
         for (size_t i = 0; i < count; ++i)
         {
             counter_list.emplace_back();
@@ -495,44 +397,12 @@ public:
     }
 
 protected:
-    /// Fields and not a `Counter`: a `Counter` temporary would escape into this `NO_INLINE` call and give the
-    /// per-row `insert` a `-fstack-protector-strong` canary.
-    /// The key is copied here, after the list has room for its counter: the counter owns the copy
-    /// before anything else can throw.
-    NO_INLINE void push(const TKey & key, UInt64 count, UInt64 error, size_t hash)
+    NO_INLINE void push(Counter && counter)
     {
         size_t pos = counter_list.size();
-        reserveCounters(pos + 1);
-        counter_list.push_back(Counter{arena.emplace(key), count, error, hash});
-        try
-        {
-            counter_map.insertIfNotPresent(counter_list[pos].key, hash, pos);
-        }
-        catch (...)
-        {
-            /// The map can allocate. A counter without its entry in the map would never be found again.
-            arena.free(counter_list[pos].key);
-            counter_list.pop_back();
-            throw;
-        }
+        counter_map.insertIfNotPresent(counter.key, counter.hash, pos);
+        counter_list.push_back(std::move(counter));
         truncateIfNeeded(false);
-    }
-
-    /// Makes room for `min_capacity` counters. Call it before a key is copied for a new counter:
-    /// if the allocation throws after the copy, no counter owns the copy.
-    /// The list starts small and grows geometrically: with many aggregation states that keep a few keys each,
-    /// room for `target_capacity` counters from the start is most of the memory of a state.
-    /// `insert` never has more than `target_capacity` counters, so the growth stops there.
-    /// Only `merge` can need more, until it truncates.
-    ALWAYS_INLINE void reserveCounters(size_t min_capacity)
-    {
-        if (likely(min_capacity <= counter_list.capacity()))
-            return;
-
-        size_t new_capacity = std::max({min_capacity, counter_list.capacity() * 2, initial_reserved_counters});
-        if (min_capacity <= target_capacity)
-            new_capacity = std::min(new_capacity, target_capacity);
-        counter_list.reserve(new_capacity);
     }
 
     ALWAYS_INLINE void truncateIfNeeded(bool force_counter_map_rebuild)
@@ -549,7 +419,7 @@ protected:
             for (size_t i = requested_capacity; i < counter_list.size(); ++i)
             {
                 size_t pos = counter_list[i].hash & alpha_mask;
-                alpha_map[pos] = std::min(common::addIgnoreOverflow(alpha_map[pos], counter_list[i].countMinusError()), MAX_ALPHA_VALUE);
+                alpha_map[pos] = std::min(alpha_map[pos] + counter_list[i].count - counter_list[i].error, MAX_ALPHA_VALUE);
                 arena.free(counter_list[i].key);
             }
 
@@ -571,7 +441,6 @@ private:
     {
         for (auto & counter : counter_list)
             arena.free(counter.key);
-        arena.clear();
 
         counter_map.clear();
         counter_list.clear();

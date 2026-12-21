@@ -56,6 +56,7 @@ SUBMODULES = (
     "contrib/fmtlib",
     "contrib/libdivide",
     "contrib/magic_enum",
+    "contrib/miniselect",
     "contrib/re2",
     "contrib/sparsehash-c11",
     "contrib/wyhash",
