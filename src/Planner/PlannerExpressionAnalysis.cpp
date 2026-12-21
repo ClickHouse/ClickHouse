@@ -37,6 +37,7 @@
 #include <memory>
 #include <optional>
 #include <stack>
+#include <unordered_map>
 
 namespace DB
 {
@@ -175,6 +176,7 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
         available_columns_after_aggregation.emplace_back(nullptr, aggregate_description.function->getResultType(), aggregate_description.column_name);
 
     Names aggregation_keys;
+    std::unordered_map<String, Field> constant_key_values;
 
     ActionsAndProjectInputsFlagPtr before_aggregation_actions = std::make_shared<ActionsAndProjectInputsFlag>();
     /// Here it is OK to materialize const columns: if column is used in GROUP BY, it may be expected to become non-const
@@ -270,8 +272,11 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
                 const auto * constant_key = group_by_key_node->as<ConstantNode>();
                 group_by_with_constant_keys |= (constant_key != nullptr);
 
-                if (constant_key && !keep_constant_keys && !aggregates_descriptions.empty()
-                    && (!check_constants_for_group_by_key || canRemoveConstantFromGroupByKey(*constant_key)))
+                /// Whether a GROUPING SETS query drops this key: the condition of its key loop above.
+                const bool dropped_constant_key = constant_key && !aggregates_descriptions.empty()
+                    && (!check_constants_for_group_by_key || canRemoveConstantFromGroupByKey(*constant_key));
+
+                if (dropped_constant_key && !keep_constant_keys)
                     continue;
 
                 auto [expression_dag_nodes, correlated_subtrees] = actions_visitor.visit(before_aggregation_actions->dag, group_by_key_node);
@@ -280,6 +285,7 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
 
                 for (auto & expression_dag_node : expression_dag_nodes)
                 {
+                    /// A repeated key expression is one aggregation key.
                     if (before_aggregation_actions_output_node_names.contains(expression_dag_node->result_name))
                         continue;
 
@@ -290,6 +296,9 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
                     aggregation_keys.push_back(expression_dag_node->result_name);
                     before_aggregation_actions->dag.getOutputs().push_back(expression_dag_node);
                     before_aggregation_actions_output_node_names.insert(expression_dag_node->result_name);
+                    /// Reached only for a key the modifier keeps (see `keep_constant_keys`).
+                    if (dropped_constant_key)
+                        constant_key_values.emplace(expression_dag_node->result_name, constant_key->getValue());
                 }
             }
         }
@@ -336,6 +345,7 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
     aggregation_analysis_result.aggregate_descriptions = std::move(aggregates_descriptions);
     aggregation_analysis_result.grouping_sets_parameters_list = std::move(grouping_sets_parameters_list);
     aggregation_analysis_result.group_by_with_constant_keys = group_by_with_constant_keys;
+    aggregation_analysis_result.constant_key_values = std::move(constant_key_values);
 
     return aggregation_analysis_result;
 }

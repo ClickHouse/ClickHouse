@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/ColumnsWithTypeAndName.h>
+#include <Core/Field.h>
 
 #include <Analyzer/IQueryTreeNode.h>
 
@@ -11,6 +12,8 @@
 #include <Planner/PlannerCorrelatedSubqueries.h>
 #include <Planner/PlannerQueryProcessingInfo.h>
 #include <Planner/PlannerWindowFunctions.h>
+
+#include <unordered_map>
 
 namespace DB
 {
@@ -39,6 +42,10 @@ struct AggregationAnalysisResult
     AggregateDescriptions aggregate_descriptions;
     GroupingSetsParamsList grouping_sets_parameters_list;
     bool group_by_with_constant_keys = false;
+    /// The constant GROUP BY keys that `ROLLUP` and `CUBE` keep although the equivalent GROUPING
+    /// SETS query drops them when aggregate functions exist, with their values. The grouping
+    /// levels made only of those keys aggregate without keys; a repeated key is listed once.
+    std::unordered_map<String, Field> constant_key_values; // STYLE_CHECK_ALLOW_STD_CONTAINERS
 };
 
 struct WindowAnalysisResult
