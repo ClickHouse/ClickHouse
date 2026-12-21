@@ -10,6 +10,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/NestedUtils.h>
 #include <Functions/IFunction.h>
 
@@ -50,11 +51,6 @@ MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeT
         if (!range_reader.getReader()->producesFilterOnly())
             columns_cache_readers.push_back(range_reader.getReader());
     }
-    previous_steps_columns.resize(range_readers.size());
-    for (size_t i = 1; i < range_readers.size(); ++i)
-        for (const auto & column : range_readers[i - 1].getSampleBlock())
-            previous_steps_columns[i].insert(column.name);
-
     for (size_t i = range_readers.size(); i > 1; --i)
     {
         if (range_readers[i - 1].getReader()->mayEvaluateMissingDefaults())
@@ -62,6 +58,17 @@ MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeT
             last_reader_evaluating_defaults = i - 1;
             break;
         }
+    }
+
+    previous_steps_columns.resize(range_readers.size());
+    for (size_t i = 1; i < range_readers.size(); ++i)
+    {
+        /// Steps before `last_reader_evaluating_defaults` preserve projected-out columns in
+        /// `result.additional_columns`, so they remain available to later `evaluateMissingDefaults` passes.
+        if (i <= last_reader_evaluating_defaults)
+            previous_steps_columns[i] = previous_steps_columns[i - 1];
+        for (const auto & column : range_readers[i - 1].getSampleBlock())
+            previous_steps_columns[i].insert(column.name);
     }
 
     /// The PREWHERE granule ProfileEvents are only meaningful when the chain evaluates the query's PREWHERE
@@ -602,7 +609,7 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
 
     auto patch_max_version = getMaxPatchVersionForStep(range_reader);
     const auto & result_header = range_reader.getReadSampleBlock();
-    auto columns_for_patches = getColumnsForPatches(result_header, read_columns);
+    auto columns_for_patches = getColumnsForPatches(result_header, read_columns, merge_tree_reader);
 
     auto apply_patches = [&](ColumnForPatch::Order order)
     {
@@ -911,7 +918,8 @@ void MergeTreeReadersChain::readPatches(const Block & result_header, std::vector
     }
 }
 
-ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & header, const Columns & columns) const
+ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(
+    const Block & header, const Columns & columns, const IMergeTreeReader * merge_tree_reader) const
 {
     ColumnsForPatches res;
     if (patch_readers.empty())
@@ -927,14 +935,25 @@ ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & head
         const auto & alter_conversions = patch.part->getAlterConversions();
 
         const auto & sorting_key_columns = patch.stored_sorting_key_columns;
+        const auto & patch_reader_columns = patch_reader->getReader()->getColumns();
+        const auto options = GetColumnsOptions(GetColumnsOptions::All).withSubcolumns();
         auto & columns_for_patch = res.emplace_back();
 
-        for (const auto & column : block)
+        for (size_t col_pos = 0; col_pos < block.columns(); ++col_pos)
         {
+            const auto & column = block.getByPosition(col_pos);
             if (isPatchPartSystemColumn(column.name))
                 continue;
 
+            /// A skipped subcolumn is extracted in memory from its parent column, which already
+            /// receives all patches directly; also skip any column that `addPatchPartsColumns`
+            /// did not include in this patch reader (e.g. a subcolumn of a mutated parent).
+            if ((merge_tree_reader && merge_tree_reader->isSubcolumnSkippedInPart(col_pos))
+                || !patch_reader_columns.contains(column.name))
+                continue;
+
             String column_name_in_patch = column.name;
+            std::optional<NameAndTypePair> column_in_storage;
             if (alter_conversions && alter_conversions->isColumnRenamed(column.name))
             {
                 column_name_in_patch = alter_conversions->getColumnOldName(column.name);
@@ -942,8 +961,7 @@ ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & head
             else if (alter_conversions && !alter_conversions->getRenameMap().empty())
             {
                 /// A rename is recorded for the column, not for its subcolumns.
-                auto options = GetColumnsOptions(GetColumnsOptions::All).withSubcolumns();
-                auto column_in_storage = patch_reader->getReader()->getStorageSnapshot()->tryGetColumn(options, column.name);
+                column_in_storage = patch_reader->getReader()->getStorageSnapshot()->tryGetColumn(options, column.name);
 
                 if (column_in_storage && column_in_storage->isSubcolumn()
                     && alter_conversions->isColumnRenamed(column_in_storage->getNameInStorage()))
@@ -959,6 +977,22 @@ ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & head
 
             if (!patch_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, column_name_in_patch))
                 continue;
+
+            if (!column_in_storage)
+                column_in_storage = patch_reader->getReader()->getStorageSnapshot()->tryGetColumn(options, column.name);
+            if (column_in_storage && column_in_storage->isSubcolumn())
+            {
+                String parent_name_in_patch = column_in_storage->getNameInStorage();
+                if (alter_conversions && alter_conversions->isColumnRenamed(parent_name_in_patch))
+                    parent_name_in_patch = alter_conversions->getColumnOldName(parent_name_in_patch);
+                if (auto parent_in_patch = patch_columns.tryGetPhysical(parent_name_in_patch);
+                    parent_in_patch
+                    && DataTypeMap::isMapKeySubcolumnWithDifferentType(
+                        *column_in_storage->getTypeInStorage(),
+                        *parent_in_patch->type,
+                        column_in_storage->getSubcolumnName()))
+                    continue;
+            }
 
             /// Add requested column name, not the column name in patch, for correct applying patches.
             /// This column name is translated to the column name in patch in MergeTree reader.

@@ -13,6 +13,7 @@
 #include <Storages/MergeTree/BorrowedMergeTreeDataPartInfoForReader.h>
 #endif
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeObject.h>
@@ -106,8 +107,43 @@ IMergeTreeReader::IMergeTreeReader(
     }
 
     const bool share_nested_offsets_setting = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
+    chassert(getColumns().size() == original_requested_columns.size());
+    skipped_subcolumns.reserve(getColumns().size());
+    auto original_it = original_requested_columns.begin();
     for (const auto & column : getColumns())
     {
+        const auto & original_column = *original_it++;
+        bool skip_subcolumn = false;
+        if (original_column.isSubcolumn())
+        {
+            if (settings.columns_from_previous_mutation_steps
+                && settings.columns_from_previous_mutation_steps->contains(original_column.getNameInStorage()))
+            {
+                skip_subcolumn = true;
+            }
+            else
+            {
+                auto name_pair = getStorageAndSubcolumnNameInPart(original_column);
+                if (auto parent_in_part = part_columns.tryGetPhysical(name_pair.first);
+                    parent_in_part
+                    && DataTypeMap::isMapKeySubcolumnWithDifferentType(
+                        *original_column.getTypeInStorage(),
+                        *parent_in_part->type,
+                        original_column.getSubcolumnName()))
+                {
+                    skip_subcolumn = true;
+                }
+            }
+        }
+        skipped_subcolumns.push_back(skip_subcolumn);
+
+        if (skip_subcolumn)
+        {
+            columns_to_read.emplace_back(column);
+            serializations.emplace_back(IDataType::getSerialization(column));
+            continue;
+        }
+
         auto column_and_serialization_in_part = getColumnAndSerializationInPart(column);
         const auto & column_to_read = columns_to_read.emplace_back(std::move(column_and_serialization_in_part.column));
         auto & serialization = column_and_serialization_in_part.serialization;
@@ -239,6 +275,11 @@ bool IMergeTreeReader::isColumnDroppedByPendingMutation(size_t pos) const
 bool IMergeTreeReader::isSystemColumnInvalidated(size_t pos) const
 {
     return data_part_info_for_read->isSystemColumnInvalidated(columns_to_read[pos].getNameInStorage());
+}
+
+bool IMergeTreeReader::isSubcolumnSkippedInPart(size_t pos) const
+{
+    return pos < skipped_subcolumns.size() && skipped_subcolumns[pos];
 }
 
 void IMergeTreeReader::fillVirtualColumns(Columns & columns, size_t rows) const
@@ -802,7 +843,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
         bool frozen = false;
         /// A subcolumn the marker type lacks is extracted from the converted parent, see `injectRequiredColumnsRecursively`.
         if (const auto * missing = infos.getMissingColumnInfo(name_pair.first); missing && !missing->type_name.empty()
-            && !isSubcolumnMissingFromMarkerType(*data_part_info_for_read, name_pair.first, name_pair.second))
+            && !isSubcolumnMissingFromMarkerType(*data_part_info_for_read, name_pair.first, name_pair.second, required_column.getTypeInStorage()))
         {
             type_in_part = DataTypeFactory::instance().get(missing->type_name);
             requested_type_in_part = name_pair.second.empty()
@@ -1103,7 +1144,7 @@ void IMergeTreeReader::performRequiredConversions(Columns & res_columns) const
               *     ALTER TABLE t ADD COLUMN c UInt32;         -- new column, absent from the part
               *     SELECT c FROM t;                           -- read as UInt32, not converted from UInt64
               */
-            if (isColumnDroppedByPendingMutation(pos))
+            if (isColumnDroppedByPendingMutation(pos) || isSubcolumnSkippedInPart(pos))
                 continue;
 
             const auto & column_in_part = columns_to_read[pos];

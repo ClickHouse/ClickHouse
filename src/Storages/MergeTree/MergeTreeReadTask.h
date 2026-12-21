@@ -106,6 +106,11 @@ struct MergeTreeReadTaskColumns
     NamesAndTypesLists pre_columns;
     /// Column names to read from patch parts.
     NamesAndTypesLists patch_columns;
+    /// Storage column names already updated by earlier on-fly mutation steps (for the main reader
+    /// and for each PREWHERE/mutation step). Subcolumns of these columns must be extracted from the
+    /// updated parent in memory rather than read from stale on-disk streams.
+    std::shared_ptr<const NameSet> mutated_parent_columns;
+    std::vector<std::shared_ptr<const NameSet>> pre_mutated_parent_columns;
 
     [[nodiscard]] String dump() const;
     [[nodiscard]] Names getAllColumnNames() const;

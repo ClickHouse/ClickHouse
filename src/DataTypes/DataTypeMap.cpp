@@ -17,6 +17,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <Common/SipHash.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/Serializations/SerializationMap.h>
@@ -326,6 +327,55 @@ MutableColumnPtr DataTypeMap::tryParseSubcolumnKey(std::string_view subcolumn_na
 bool DataTypeMap::canResolveDynamicSubcolumn(std::string_view subcolumn_name) const
 {
     return tryParseSubcolumnKey(subcolumn_name) != nullptr;
+}
+
+bool DataTypeMap::isMapKeySubcolumnWithDifferentType(
+    const IDataType & storage_type,
+    const IDataType & part_type,
+    std::string_view subcolumn_name)
+{
+    if (subcolumn_name.empty() || storage_type.equals(part_type))
+        return false;
+
+    if (const auto * storage_nullable = typeid_cast<const DataTypeNullable *>(&storage_type))
+    {
+        const auto * part_nullable = typeid_cast<const DataTypeNullable *>(&part_type);
+        return isMapKeySubcolumnWithDifferentType(
+            *storage_nullable->getNestedType(),
+            part_nullable ? *part_nullable->getNestedType() : part_type,
+            subcolumn_name);
+    }
+
+    if (isMap(storage_type))
+        return subcolumn_name.starts_with(KEY_SUBCOLUMN_PREFIX);
+
+    if (const auto * storage_tuple = typeid_cast<const DataTypeTuple *>(&storage_type))
+    {
+        auto dot_pos = subcolumn_name.find('.');
+        if (dot_pos == std::string_view::npos)
+            return false;
+
+        auto elem_name = subcolumn_name.substr(0, dot_pos);
+        auto rest = subcolumn_name.substr(dot_pos + 1);
+        auto storage_pos = storage_tuple->tryGetPositionByName(elem_name);
+        if (!storage_pos)
+            return false;
+
+        const auto * part_tuple = typeid_cast<const DataTypeTuple *>(&part_type);
+        if (!part_tuple)
+            return isMapKeySubcolumnWithDifferentType(*storage_tuple->getElement(*storage_pos), part_type, rest);
+
+        auto part_pos = part_tuple->tryGetPositionByName(elem_name);
+        if (!part_pos)
+            return false;
+
+        return isMapKeySubcolumnWithDifferentType(
+            *storage_tuple->getElement(*storage_pos),
+            *part_tuple->getElement(*part_pos),
+            rest);
+    }
+
+    return false;
 }
 
 /// Resolves a dynamic subcolumn like `map['key']` by parsing the key from the subcolumn name,

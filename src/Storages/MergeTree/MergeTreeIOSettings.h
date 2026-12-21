@@ -5,6 +5,7 @@
 #include <optional>
 #include <Compression/ICompressionCodec.h>
 #include <Core/MergeTreeSerializationEnums.h>
+#include <Core/Names.h>
 #include <IO/ReadSettings.h>
 #include <IO/WriteSettings.h>
 #include <Interpreters/Context_fwd.h>
@@ -145,6 +146,10 @@ struct MergeTreeReaderSettings
     /// String values that do not match are replaced with empty strings during deserialization.
     /// Set only for reading with PREWHERE that is guaranteed to filter the rows (see `StringValueFilter`).
     StringValueFiltersPtr string_value_filters;
+    /// Storage column names already updated by earlier on-fly mutation steps in the read chain.
+    /// Requested subcolumns of these columns must not be read from disk; they are extracted from
+    /// the updated parent column in `evaluateMissingDefaults`.
+    std::shared_ptr<const NameSet> columns_from_previous_mutation_steps;
 
     static MergeTreeReaderSettings createFromContext(const ContextPtr & context);
     /// Note storage_settings used only in private, do not remove

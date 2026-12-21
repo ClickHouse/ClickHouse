@@ -65,6 +65,13 @@ public:
     static bool isNormalizableMap(const DataTypeMap & map_type);
     static bool isNormalizableMapType(const IDataType & type);
 
+    /// Whether `subcolumn_name` accesses a `Map` key subcolumn (`key_<k>`) whose enclosing `Map`
+    /// type differs between `storage_type` and `part_type` (e.g. after an unfinished `ALTER MODIFY COLUMN`).
+    static bool isMapKeySubcolumnWithDifferentType(
+        const IDataType & storage_type,
+        const IDataType & part_type,
+        std::string_view subcolumn_name);
+
     size_t getNumberOfChildren() const override { return 2; }
     const DataTypePtr & getChild(size_t index) const override
     {

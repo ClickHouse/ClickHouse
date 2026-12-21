@@ -91,9 +91,9 @@ MergeTreeReaderWide::MergeTreeReaderWide(
         column_kinds.resize(columns_to_read.size());
         for (size_t i = 0; i < columns_to_read.size(); ++i)
         {
-            /// Column was dropped by a pending mutation or invalidated. Don't read stale data;
+            /// Column was dropped by a pending mutation, invalidated, or deferred to in-memory extraction from parent.
             auto & kind = column_kinds[i];
-            kind.skipped = isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i);
+            kind.skipped = isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i) || isSubcolumnSkippedInPart(i);
             if (!kind.skipped)
                 addStreams(columns_to_read[i], serializations[i], kind);
             has_columns_read_only_from_part = has_columns_read_only_from_part || kind.read_only_from_part;
@@ -1490,7 +1490,7 @@ void MergeTreeReaderWide::deserializePrefixForAllColumnsImpl(size_t num_columns,
         DeserializeBinaryBulkStateMap deserialize_state_map;
         for (size_t pos = 0; pos < num_columns; ++pos)
         {
-            if (isColumnDroppedByPendingMutation(pos) || isSystemColumnInvalidated(pos))
+            if (isColumnSkipped(pos))
                 continue;
 
             try
@@ -1739,11 +1739,14 @@ std::unordered_map<String, std::vector<StreamWithSizeHint>> MergeTreeReaderWide:
     std::unordered_map<String, std::vector<StreamWithSizeHint>> column_to_streams;
     for (size_t i = 0; i < columns_to_read.size(); ++i)
     {
-        const auto & name_and_type = columns_to_read[i];
-        const auto & serialization = serializations[i];
         /// Under the requested name: the part may read the column under another one, as the `size0` of a Nested
         /// array, which is the offsets subcolumn of the collected Nested column.
         auto & streams_of_column = column_to_streams[requested_column_names[i]];
+        if (isColumnSkipped(i))
+            continue;
+
+        const auto & name_and_type = columns_to_read[i];
+        const auto & serialization = serializations[i];
         std::unordered_map<String, size_t> stream_positions;
 
         ISerialization::StreamCallback callback = [&] (const ISerialization::SubstreamPath & substream_path)

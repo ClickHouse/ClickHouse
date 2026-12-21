@@ -6,6 +6,7 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <Core/Block.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/IDataType.h>
@@ -175,10 +176,14 @@ ColumnPtr tryGetSubcolumnFromBlock(const Block & block, const DataTypePtr & requ
 
     /// Cast the parent to the requested type first, then extract, when the block's type lacks the subcolumn
     /// (an older type after a metadata-only `ALTER MODIFY COLUMN T -> Nullable(T)`, or a type without the
-    /// serialization of the column's codec), or when the types differ and the subcolumn is dynamic (its data
-    /// can change after cast). Otherwise extract it from the block directly, without casting the whole parent.
+    /// serialization of the column's codec), when the types differ and the subcolumn is dynamic (its data
+    /// can change after cast), or when extracting a `Map` key subcolumn whose `Map` type changed (key
+    /// parsing and missing-key defaults depend on the target `Map` type). Otherwise extract it from the
+    /// block directly, without casting the whole parent.
     bool block_type_has_subcolumn = elem->type->tryGetSubcolumnType(subcolumn_name) != nullptr;
-    if (!block_type_has_subcolumn || (is_dynamic && !elem->type->equals(*requested_column_type)))
+    if (!block_type_has_subcolumn
+        || (is_dynamic && !elem->type->equals(*requested_column_type))
+        || DataTypeMap::isMapKeySubcolumnWithDifferentType(*requested_column_type, *elem->type, subcolumn_name))
     {
         auto source_column = elem->column->decompress()->convertToFullColumnIfConst();
         auto cast_column = castColumn({source_column, elem->type, ""}, requested_column_type);

@@ -1,0 +1,52 @@
+=== 1. Pending key-type ALTER (Wide & Compact, mixed parts, PREWHERE) ===
+wide_opt1	1	0	0	42
+wide_opt1	2	99	0	7
+wide_opt0	1	0	0	42
+wide_opt0	2	99	0	7
+wide_pw_hit	1	0	42
+wide_pw_miss	0
+compact_opt1	0	0	42
+compact_opt0	0	0	42
+compact_pw_miss	0
+=== 2. Pending value-type ALTER (Wide, Compact, Nullable, missing-column marker) ===
+val_str_opt1	1	[42]	[]
+val_str_opt1	2	[]	[]
+val_str_opt0	1	[42]	[]
+val_str_opt0	2	[]	[]
+val_null_opt1	42	\N	1
+val_null_opt0	42	\N	1
+=== 3. Pending on-fly ALTER UPDATE (Wide & Compact, WHERE/PREWHERE, chained, RENAME, MATERIALIZED) ===
+upd_wide_opt1	1	88
+upd_wide_opt1	2	10
+upd_wide_opt0	1	88
+upd_wide_opt0	2	10
+upd_wide_pw_hit	1
+upd_wide_pw_miss	0
+upd_wide_pw_id	1	88
+upd_chain_opt1	1	93
+upd_chain_opt1	2	10
+upd_chain_opt0	1	93
+upd_chain_opt0	2	10
+upd_compact_opt1	88
+upd_compact_opt0	88
+rename_upd_opt1	99
+rename_upd_opt0	99
+mat_upd_opt1	99
+mat_upd_opt0	99
+=== 4. Combined pending UPDATE + MODIFY COLUMN, patch parts, and with_buckets ===
+combo_opt1	0	0	88
+combo_opt0	0	0	88
+patch_alter_opt1	0	0	77
+patch_alter_opt0	0	0	77
+patch_mut_opt1	1	3
+patch_mut_opt1	2	10
+patch_mut_opt0	1	3
+patch_mut_opt0	2	10
+mut_patch_opt1	1	3
+mut_patch_opt1	2	2
+mut_patch_opt0	1	3
+mut_patch_opt0	2	2
+buckets_alter_opt1	0	0	42
+buckets_alter_opt0	0	0	42
+buckets_upd_opt1	0	99
+buckets_upd_opt0	0	99

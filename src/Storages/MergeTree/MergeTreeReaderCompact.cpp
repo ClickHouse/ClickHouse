@@ -94,8 +94,9 @@ void MergeTreeReaderCompact::fillColumnPositions()
         auto & column_to_read = columns_to_read[i];
         auto position = data_part_info_for_read->getColumnPosition(column_to_read.getNameInStorage());
 
-        /// Column was dropped by a pending mutation or invalidated. Don't read stale data;
-        if (position.has_value() && (isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i)))
+        /// Column was dropped by a pending mutation, invalidated, or deferred to in-memory extraction from parent.
+        if (position.has_value()
+            && (isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i) || isSubcolumnSkippedInPart(i)))
             position.reset();
 
         if (position.has_value() && column_to_read.isSubcolumn())
@@ -129,7 +130,7 @@ void MergeTreeReaderCompact::fillColumnPositions()
 
         /// If array of Nested column is missing in part,
         /// we have to read its offsets if they exist.
-        if (!column_positions[i])
+        if (!column_positions[i] && !isSubcolumnSkippedInPart(i))
             findPositionForMissedNested(i);
 
         if (column_positions[i] && !column_cacheable[i])

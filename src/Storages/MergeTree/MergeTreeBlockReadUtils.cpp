@@ -1,4 +1,5 @@
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
@@ -122,16 +123,22 @@ bool injectRequiredColumnsRecursively(
             /// Resolved against the serialization the part holds for the column - which it always does, the column
             /// comes from its own list - instead of a newly built one.
             if (!column_in_storage->isSubcolumn()
-                || column_in_part->type->tryGetSubcolumnType(
-                       column_in_storage->getSubcolumnName(), data_part_info_for_reader.getSerialization(*column_in_part)))
+                || (!DataTypeMap::isMapKeySubcolumnWithDifferentType(
+                        *column_in_storage->getTypeInStorage(),
+                        *column_in_part->type,
+                        column_in_storage->getSubcolumnName())
+                    && column_in_part->type->tryGetSubcolumnType(
+                           column_in_storage->getSubcolumnName(), data_part_info_for_reader.getSerialization(*column_in_part))))
             {
                 add_column(column_name);
                 return true;
             }
 
             /// Parent is present but the part's (older) type lacks the requested subcolumn (metadata-only
-            /// `ALTER MODIFY COLUMN T -> Nullable(T)`). Read the parent so it can be converted and the
-            /// subcolumn extracted from it, instead of being filled from the storage-type default.
+            /// `ALTER MODIFY COLUMN T -> Nullable(T)`) or cannot resolve a `Map` key subcolumn with the
+            /// storage type's key/value semantics (unfinished `ALTER MODIFY COLUMN` on a `Map`). Read the
+            /// parent so it can be converted and the subcolumn extracted from it, instead of reading from
+            /// old-type streams or filling from the storage-type default.
             add_column(column_in_storage->getNameInStorage());
             return true;
         }
@@ -150,7 +157,8 @@ bool injectRequiredColumnsRecursively(
         {
             /// Filled by the reader from the marker, which is not a physical column; a subcolumn the marker type lacks is extracted from
             /// the converted parent. A wide-part `Nested` leaf ignores the marker, so the inputs of its current default are still read.
-            if (isSubcolumnMissingFromMarkerType(data_part_info_for_reader, column_name_in_part, column_in_storage->getSubcolumnName()))
+            if (isSubcolumnMissingFromMarkerType(
+                    data_part_info_for_reader, column_name_in_part, column_in_storage->getSubcolumnName(), column_in_storage->getTypeInStorage()))
                 add_column(column_in_storage->getNameInStorage());
             else
                 add_column(column_name);
@@ -209,13 +217,19 @@ bool canReadTextIndexInPart(const IMergeTreeIndex & index, const IMergeTreeDataP
 }
 
 bool isSubcolumnMissingFromMarkerType(
-    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader, const String & name_in_part, const String & subcolumn_name)
+    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
+    const String & name_in_part,
+    const String & subcolumn_name,
+    const DataTypePtr & storage_type)
 {
     if (subcolumn_name.empty())
         return false;
     const auto * missing = data_part_info_for_reader.getSerializationInfos().getMissingColumnInfo(name_in_part);
-    return missing && !missing->type_name.empty()
-        && !DataTypeFactory::instance().get(missing->type_name)->tryGetSubcolumnType(subcolumn_name);
+    if (!missing || missing->type_name.empty())
+        return false;
+    auto marker_type = DataTypeFactory::instance().get(missing->type_name);
+    return !marker_type->tryGetSubcolumnType(subcolumn_name)
+        || (storage_type && DataTypeMap::isMapKeySubcolumnWithDifferentType(*storage_type, *marker_type, subcolumn_name));
 }
 
 /** If some of the requested columns are not in the part,
@@ -515,8 +529,20 @@ void addPatchPartsColumns(
             if (alter_conversions && alter_conversions->isColumnRenamed(column_name_in_patch))
                 column_name_in_patch = alter_conversions->getColumnOldName(column_name_in_patch);
 
-            if (!patch_part_columns.hasPhysical(column_name_in_patch))
+            auto column_in_patch = patch_part_columns.tryGetPhysical(column_name_in_patch);
+            if (!column_in_patch)
                 continue;
+
+            if (column_in_storage.isSubcolumn()
+                && ((result.mutated_parent_columns && result.mutated_parent_columns->contains(column_in_storage.getNameInStorage()))
+                    || DataTypeMap::isMapKeySubcolumnWithDifferentType(
+                        *column_in_storage.getTypeInStorage(),
+                        *column_in_patch->type,
+                        column_in_storage.getSubcolumnName())))
+            {
+                patch_columns_to_read_set.insert(column_in_storage.getNameInStorage());
+                continue;
+            }
 
             /// Add requested column name, not the column name in patch, for correct query analysis and applying patches.
             /// This column name will be translated to the column name in patch in MergeTree reader.
@@ -581,6 +607,8 @@ MergeTreeReadTaskColumns getReadTaskColumns(
 {
     MergeTreeReadTaskColumns result;
     NameSet columns_from_previous_steps;
+    NameSet mutated_columns_from_previous_steps;
+    std::shared_ptr<const NameSet> current_mutated_parents;
     Names column_to_read_after_prewhere = required_columns;
 
     /// Inject columns required for defaults evaluation
@@ -588,7 +616,7 @@ MergeTreeReadTaskColumns getReadTaskColumns(
 
     const auto options = getReadTaskColumnsOptions(with_subcolumns);
 
-    auto add_step = [&](const PrewhereExprStep & step)
+    auto add_step = [&](const PrewhereExprStep & step, bool is_mutation_step)
     {
         /// Computation results from previous steps might be used in the current step as well. In such a case these
         /// computed columns will be present in the current step inputs. They don't need to be read from the disk so
@@ -630,18 +658,33 @@ MergeTreeReadTaskColumns getReadTaskColumns(
                 columns_to_read_in_step.push_back(name);
         }
 
+        result.pre_mutated_parent_columns.push_back(current_mutated_parents);
+
         /// Add results of the step to the list of already "known" columns so that we don't read or compute them again.
         if (step.actions)
         {
-            for (const auto & name : step.actions->getActionsDAG().getNames())
+            const auto & dag = step.actions->getActionsDAG();
+            for (const auto & name : dag.getNames())
                 columns_from_previous_steps.insert(name);
+
+            if (is_mutation_step)
+            {
+                bool added_mutated = false;
+                for (const auto * output : dag.getOutputs())
+                {
+                    if (output->type != ActionsDAG::ActionType::INPUT)
+                        added_mutated |= mutated_columns_from_previous_steps.insert(output->result_name).second;
+                }
+                if (added_mutated)
+                    current_mutated_parents = std::make_shared<const NameSet>(mutated_columns_from_previous_steps);
+            }
         }
 
         result.pre_columns.push_back(storage_snapshot->getColumnsByNames(options, columns_to_read_in_step));
     };
 
     for (const auto & step : mutation_steps)
-        add_step(*step);
+        add_step(*step, /*is_mutation_step=*/ true);
 
     if (prewhere_info || row_level_filter || !index_read_tasks.empty())
     {
@@ -655,7 +698,7 @@ MergeTreeReadTaskColumns getReadTaskColumns(
             reader_settings.read_ahead_prewhere_columns);
 
         for (const auto & step : prewhere_actions.steps)
-            add_step(*step);
+            add_step(*step, /*is_mutation_step=*/ false);
     }
 
     /// Remove columns read in prewehere from the list of columns to read.
@@ -666,6 +709,7 @@ MergeTreeReadTaskColumns getReadTaskColumns(
             post_column_names.push_back(name);
     }
 
+    result.mutated_parent_columns = std::move(current_mutated_parents);
     result.columns = storage_snapshot->getColumnsByNames(options, post_column_names);
     return result;
 }

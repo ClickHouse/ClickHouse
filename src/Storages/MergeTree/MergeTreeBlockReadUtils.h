@@ -31,9 +31,13 @@ NameSet injectRequiredColumns(
 /// the default expressions on a block that does not contain the columns they refer to.
 bool canReadTextIndexInPart(const IMergeTreeIndex & index, const IMergeTreeDataPartInfoForReader & part_info);
 
-/// Whether the part omits the column `name_in_part` (a missing-column marker) whose write-time type has no subcolumn `subcolumn_name`.
+/// Whether the part omits the column `name_in_part` (a missing-column marker) whose write-time type has no subcolumn `subcolumn_name`
+/// or cannot resolve a `Map` key subcolumn with the storage type's key/value semantics.
 bool isSubcolumnMissingFromMarkerType(
-    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader, const String & name_in_part, const String & subcolumn_name);
+    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
+    const String & name_in_part,
+    const String & subcolumn_name,
+    const DataTypePtr & storage_type = nullptr);
 
 PrewhereExprStepPtr createLightweightDeleteStep(bool remove_filter_column);
 

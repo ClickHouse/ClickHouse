@@ -161,6 +161,13 @@ public:
 
     [[nodiscard]] const RangesInDataPartReadHints & getReadHints() const { return read_hints; }
 
+    /// Returns true if the subcolumn at position @pos must not be read from the part and should
+    /// instead be extracted in memory from its parent column in `evaluateMissingDefaults` (either
+    /// because it is a `Map` key subcolumn whose enclosing `Map` type in the part differs from the
+    /// storage type after an unfinished `ALTER MODIFY COLUMN`, or because its parent column was
+    /// already updated by an earlier on-fly mutation step).
+    [[nodiscard]] bool isSubcolumnSkippedInPart(size_t pos) const;
+
 protected:
     /// Creates a context copy with experimental settings enabled.
     /// Used when compiling default or virtual-column expressions at read time.
@@ -383,6 +390,7 @@ private:
     [[nodiscard]] SerializationPtr tryGetSerializationFromPart(const NameAndTypePair & column_in_part) const;
 
     /// Columns that are requested to read.
+    std::vector<bool> skipped_subcolumns;
     NamesAndTypesList original_requested_columns;
 
     /// The same as above but with converted Arrays to subcolumns of Nested.

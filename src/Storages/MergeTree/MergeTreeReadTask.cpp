@@ -73,6 +73,7 @@ void MergeTreeReadTaskColumns::moveAllColumnsFromPrewhere()
         columns.splice(columns.end(), std::move(step_columns));
 
     pre_columns.clear();
+    pre_mutated_parent_columns.clear();
 }
 
 void MergeTreeReadTask::Readers::updateAllMarkRanges(const MarkRanges & ranges, const std::vector<MarkRanges> & patches_ranges)
@@ -196,8 +197,12 @@ MergeTreeReadTask::Readers MergeTreeReadTask::createReaders(
 {
     Readers new_readers;
 
-    auto create_reader = [&](const NamesAndTypesList & columns_to_read, bool is_prewhere)
+    auto create_reader = [&](const NamesAndTypesList & columns_to_read, bool is_prewhere, const std::shared_ptr<const NameSet> & mutated_parent_columns)
     {
+        auto reader_settings = extras.reader_settings;
+        if (mutated_parent_columns)
+            reader_settings.columns_from_previous_mutation_steps = mutated_parent_columns;
+
         return createMergeTreeReader(
             read_info->data_part_info,
             columns_to_read,
@@ -209,19 +214,20 @@ MergeTreeReadTask::Readers MergeTreeReadTask::createReaders(
             extras.columns_cache,
             extras.mark_cache,
             is_prewhere ? nullptr : read_info->deserialization_prefixes_cache.get(),
-            extras.reader_settings,
+            reader_settings,
             extras.value_size_map,
             extras.profile_callback);
     };
 
-    new_readers.main = create_reader(read_info->task_columns.columns, false);
+    new_readers.main = create_reader(read_info->task_columns.columns, false, read_info->task_columns.mutated_parent_columns);
 
     bool is_vector_search = read_info->read_hints.vector_search_results.has_value();
     if (is_vector_search)
         new_readers.main->setReadHints(read_info->read_hints, read_info->task_columns.columns);
 
-    for (const auto & pre_columns_per_step : read_info->task_columns.pre_columns)
+    for (size_t step_idx = 0; step_idx < read_info->task_columns.pre_columns.size(); ++step_idx)
     {
+        const auto & pre_columns_per_step = read_info->task_columns.pre_columns[step_idx];
         /// Index-read-tasks (skip-index-on-data-read) are coordinator-only, so the concrete part
         /// is present whenever the list is non-empty; skip the concrete access otherwise.
         const IndexReadTask * index_read_task = read_info->index_read_tasks.empty()
@@ -238,7 +244,10 @@ MergeTreeReadTask::Readers MergeTreeReadTask::createReaders(
         }
         else
         {
-            new_readers.prewhere.push_back(create_reader(pre_columns_per_step, true));
+            const auto & mutated_parents = step_idx < read_info->task_columns.pre_mutated_parent_columns.size()
+                ? read_info->task_columns.pre_mutated_parent_columns[step_idx]
+                : nullptr;
+            new_readers.prewhere.push_back(create_reader(pre_columns_per_step, true, mutated_parents));
         }
 
         if (is_vector_search)
