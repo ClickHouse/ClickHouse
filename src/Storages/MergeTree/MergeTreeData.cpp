@@ -4494,8 +4494,9 @@ bool MergeTreeData::mayRetirePartsFromMemory(bool strict_takeover) const
 
 void MergeTreeData::forgetRetiredParts(const DataPartsVector & retired_parts, DataPartsLock & parts_lock)
 {
-    bool name_can_be_reused = false;
-
+    /// Nothing is invalidated in the caches that are keyed by the name of a part: the name is never given to
+    /// another part (see `MergeTreeLeaderElection::setBlockNumberCounter`), so whatever is cached for it,
+    /// also by a query that still reads the part, is never looked up again and is evicted as usual.
     for (const auto & part : retired_parts)
     {
         auto it = data_parts_by_info.find(part->info);
@@ -4524,23 +4525,6 @@ void MergeTreeData::forgetRetiredParts(const DataPartsVector & retired_parts, Da
         /// cleanup anyway.
         modifyPartState(it, DataPartState::Temporary, parts_lock);
         data_parts_indexes.erase(it);
-
-        /// Not left to the destructor, which a query holding the part delays: a part loaded later under the same
-        /// name would read these entries.
-        std::const_pointer_cast<IMergeTreeDataPart>(part)->clearCaches();
-
-        /// The name of a part that no active part covers can be given to another part: the leader counts the block
-        /// numbers from the parts that it finds on the storage. The caches that are keyed by the name of a part
-        /// must not keep anything for it, as in the refresh of a table on read-only disks
-        /// (see `invalidate_caches_of_reused_names` in `loadNewlyAppearedParts`).
-        name_can_be_reused |= !getActiveContainingPart(part->info, DataPartState::Active, parts_lock);
-    }
-
-    if (name_can_be_reused && getStorageID().hasUUID())
-    {
-        getContext()->clearQueryConditionCache();
-        if (auto columns_cache = getContext()->getColumnsCache())
-            columns_cache->removeTable(getStorageID().uuid);
     }
 }
 
@@ -4565,7 +4549,9 @@ std::optional<String> MergeTreeData::getPartDirectorySharedStorageIncarnation(co
 size_t MergeTreeData::retirePartsReplacedOnStorage(
     const PartDirectoriesByDisk & part_directories_by_disk, bool may_retire_parts)
 {
-    /// The block counter is reconstructed from the remaining parts when a table starts, so after a
+    /// A part name is not assigned twice as long as the lease of the table records the block numbers
+    /// (see `MergeTreeLeaderElection::setBlockNumberCounter`). When the lease is lost or damaged,
+    /// the block counter is reconstructed from the remaining parts, so after a
     /// leader truncated the table, cleaned up all of its parts and restarted, it reuses the same block
     /// numbers, and with them the same part names, for different data. A replica that missed the empty
     /// interval between two refreshes still sees the name it knows, so the other passes of the scan
