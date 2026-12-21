@@ -19,7 +19,7 @@
 
 
 #include <atomic>
-#include <sstream>
+#include <string>
 #include <vector>
 #include "Poco/Dynamic/Var.h"
 #include "Poco/JSON/JSON.h"
@@ -181,8 +181,12 @@ namespace JSON
         void set(unsigned int index, const Dynamic::Var & value);
         /// Update the element on the given index to specified value
 
-        void stringify(std::ostream & out, unsigned int indent = 0, int step = -1) const;
-        /// Prints the array to out. When indent has zero value,
+        void stringify(std::string & out, unsigned int indent = 0, int step = -1) const;
+        /// Appends the array to the out string. When indent has zero value,
+        /// the array will be printed without newline breaks and spaces between elements.
+
+        [[nodiscard]] std::string stringify(unsigned int indent = 0, int step = -1) const;
+        /// Returns the array as a string. When indent has zero value,
         /// the array will be printed without newline breaks and spaces between elements.
 
         void remove(unsigned int index);
@@ -226,6 +230,14 @@ namespace JSON
     inline bool Array::getEscapeUnicode() const
     {
         return _escapeUnicode;
+    }
+
+
+    inline std::string Array::stringify(unsigned int indent, int step) const
+    {
+        std::string out;
+        stringify(out, indent, step);
+        return out;
     }
 
 
@@ -333,12 +345,7 @@ namespace Dynamic
 
         void convert(char &) const { throw BadCastException(); }
 
-        void convert(std::string & s) const
-        {
-            std::ostringstream oss;
-            _val->stringify(oss, 2);
-            s = oss.str();
-        }
+        void convert(std::string & s) const { s = _val->stringify(2); }
 
         void convert(DateTime & /*val*/) const { throw BadCastException("Cannot convert Array to DateTime"); }
 
@@ -397,12 +404,7 @@ namespace Dynamic
 
         void convert(char &) const { throw BadCastException(); }
 
-        void convert(std::string & s) const
-        {
-            std::ostringstream oss;
-            _val.stringify(oss, 2);
-            s = oss.str();
-        }
+        void convert(std::string & s) const { s = _val.stringify(2); }
 
         void convert(DateTime & /*val*/) const { throw BadCastException("Cannot convert Array to DateTime"); }
 
