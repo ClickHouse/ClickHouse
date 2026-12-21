@@ -1,0 +1,35 @@
+-- a comparison that another one covers
+WHERE __table1.x < 7
+WHERE (__table1.x > 3) OR (__table1.id = 1)
+WHERE (__table1.x < 7) OR (__table1.s = \'a\')
+WHERE __table1.x != 3
+WHERE __table1.s < \'d\'
+WHERE __table1.d <= \'2024-01-05\'
+WHERE (__table1.lc > \'a\') OR (__table1.x = 1)
+-- a bound that a comparison widens
+WHERE __table1.x <= 3
+WHERE __table1.x < _CAST(4, \'Int8\')
+-- the chain makes a contradiction visible to the AND chain around it
+WHERE 0
+-- a chain that is always true
+WHERE 1
+WHERE 1
+WHERE 1
+WHERE 1
+-- the bounds of an integer type
+WHERE 1
+WHERE __table1.s = \'a\'
+WHERE 0
+-- kept: a NaN and a NULL are not ordered, a gap of one value, a chain of equalities, a non-deterministic function
+WHERE (__table1.f > 5) OR (__table1.f <= 5)
+WHERE (__table1.f < 3) OR (__table1.f < 7)
+WHERE (__table1.n > 5) OR (__table1.n <= 5)
+WHERE (__table1.x > 3) OR (__table1.x < 3)
+WHERE __table1.x IN (1, 2, 3)
+WHERE ((rand() % 9) < 3) OR ((rand() % 9) < 7)
+-- kept without the setting
+WHERE (__table1.x < 3) OR (__table1.x < 7)
+-- a comparison that throws is not hidden by a constant
+-- the values are the same with and without the optimization
+600	551	600	950	1000	500	50	450	450	0	1000	1000	1000	1000	0	0	888	622	800	950	['UInt8']	['UInt8']	['UInt8']
+600	551	600	950	1000	500	50	450	450	0	1000	1000	1000	1000	0	0	888	622	800	950	['UInt8']	['UInt8']	['UInt8']

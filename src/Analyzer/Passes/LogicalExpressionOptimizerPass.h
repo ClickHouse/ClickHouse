@@ -146,6 +146,24 @@ namespace DB
  * will be transformed into
  * SELECT * FROM table WHERE a < 3;
  * -------------------------------
+ *     The same within OR chains, for expressions of a type whose values are all ordered (not a float, not Nullable):
+ *     `a OR b` is `NOT (NOT a AND NOT b)`, so the negated comparisons go through the analysis above.
+ * -------------------------------
+ * SELECT * FROM table WHERE a < 3 OR a < 7;
+ * -- the wider bound covers the other
+ * will be transformed into
+ * SELECT * FROM table WHERE a < 7;
+ *
+ * SELECT * FROM table WHERE a > 5 OR a <= 5;
+ * -- every value satisfies one of the conditions
+ * will be transformed into
+ * SELECT * FROM table WHERE true;
+ *
+ * SELECT * FROM table WHERE a < 3 OR a = 3;
+ * -- widen: `=` at the bound of a strict range makes it inclusive
+ * will be transformed into
+ * SELECT * FROM table WHERE a <= 3;
+ * -------------------------------
  */
 
 class LogicalExpressionOptimizerPass final : public IQueryTreePass
