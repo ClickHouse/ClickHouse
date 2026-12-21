@@ -17,9 +17,8 @@ using QueryTreeNodePtr = std::shared_ptr<IQueryTreeNode>;
 
 using MaterializedCTESet = UnorderedSetWithMemoryTracking<MaterializedCTEPtr>;
 
-/// The right of one plan to write a materialized CTE (`is_materialization_planned`). It is kept with the resources of
-/// the plan that writes the CTE and then of its pipeline. If they are destroyed before the CTE is built, the claim is
-/// given back, so that the next reference plans and writes the CTE instead of reading it with no writer.
+/// The right of one plan to write a materialized CTE (`is_materialization_planned`), kept in the resources of that
+/// plan and then of its pipeline. Given back if they are destroyed before the CTE is built.
 struct MaterializedCTEClaim final : public ICustomResourceHolder
 {
     /// Takes the claim if no other plan holds it.
@@ -107,7 +106,6 @@ public:
     {
         MaterializedCTEPtr cte;
         std::unique_ptr<QueryPlan> plan;
-        /// Gives the claim back if the plan is dropped before it writes the CTE.
         std::shared_ptr<MaterializedCTEClaim> claim;
     };
 

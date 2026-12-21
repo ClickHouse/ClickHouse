@@ -190,7 +190,6 @@ VectorWithMemoryTracking<DelayedMaterializingCTEsStep::ClaimedCTE> DelayedMateri
         if (!materialized_cte->plan)
             continue;
 
-        /// Allocated before the constructor takes the claim, so a failed allocation cannot leave it taken.
         auto claim = std::make_shared<MaterializedCTEClaim>(materialized_cte);
         if (!claim->is_taken)
             continue;
