@@ -613,9 +613,9 @@ MergeTreeReadTaskColumns getReadTaskColumns(
 
         const bool has_adaptive_granularity = data_part_info_for_reader.getIndexGranularityInfo().mark_type.adaptive;
 
-        /// If part has non-adaptive granularity we always have to read at least one column
-        /// because we cannot determine the correct size of the last granule without reading data.
-        if (!step_column_names.empty() || !has_adaptive_granularity)
+        /// With fixed granularity the first reader needs data to determine the size of the last granule.
+        /// Later steps that only use previous results already know how many rows to process.
+        if (!step_column_names.empty() || (!has_adaptive_granularity && result.pre_columns.empty()))
         {
             injectRequiredColumns(
                 data_part_info_for_reader, storage_snapshot,
