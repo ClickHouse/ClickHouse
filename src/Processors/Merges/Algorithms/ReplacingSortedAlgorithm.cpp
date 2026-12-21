@@ -205,7 +205,7 @@ void ReplacingSortedAlgorithm::insertUniqueRows(const SortCursor & current, size
                 (*selection)[old_size + row - begin] = row;
         }
         else
-            merged_data->insertRows(current->all_columns, begin, end - begin, num_rows);
+            merged_data->insertRowsDeferred(chunk->all_columns, begin, end - begin, num_rows);
         return;
     }
 
@@ -228,13 +228,13 @@ void ReplacingSortedAlgorithm::insertUniqueRows(const SortCursor & current, size
         else if (skipped)
         {
             if (kept_begin < row)
-                merged_data->insertRows(current->all_columns, kept_begin, row - kept_begin, num_rows);
+                merged_data->insertRowsDeferred(chunk->all_columns, kept_begin, row - kept_begin, num_rows);
             kept_begin = row + 1;
         }
     }
 
     if (!selection && kept_begin < end)
-        merged_data->insertRows(current->all_columns, kept_begin, end - kept_begin, num_rows);
+        merged_data->insertRowsDeferred(chunk->all_columns, kept_begin, end - kept_begin, num_rows);
 }
 
 NO_INLINE bool ReplacingSortedAlgorithm::takeUniqueRowsOfBatch(SortCursor * current_ptr, size_t batch_size)
