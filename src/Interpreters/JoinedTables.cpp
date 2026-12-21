@@ -28,12 +28,10 @@ namespace Setting
 {
     extern const SettingsBool asterisk_include_alias_columns;
     extern const SettingsBool asterisk_include_materialized_columns;
-    extern const SettingsBool joined_subquery_requires_alias;
 }
 
 namespace ErrorCodes
 {
-    extern const int ALIAS_REQUIRED;
     extern const int AMBIGUOUS_COLUMN_NAME;
     extern const int LOGICAL_ERROR;
 }
@@ -191,21 +189,6 @@ bool JoinedTables::resolveTables()
     if (tables_with_columns.size() != table_expressions.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected tables count");
 
-    if (settings[Setting::joined_subquery_requires_alias] && tables_with_columns.size() > 1)
-    {
-        for (size_t i = 0; i < tables_with_columns.size(); ++i)
-        {
-            const auto & t = tables_with_columns[i];
-            if (t.table.table.empty() && t.table.alias.empty())
-            {
-                throw Exception(ErrorCodes::ALIAS_REQUIRED,
-                                "No alias for subquery or table function "
-                                "in JOIN (set joined_subquery_requires_alias=0 to disable restriction). "
-                                "While processing '{}'", table_expressions[i]->formatForErrorMessage());
-            }
-        }
-    }
-
     return !tables_with_columns.empty();
 }
 
@@ -226,9 +209,9 @@ void JoinedTables::makeFakeTable(StoragePtr storage, const StorageMetadataPtr & 
         tables_with_columns.emplace_back(DatabaseAndTableWithAlias{}, source_header.getNamesAndTypesList());
 }
 
-void JoinedTables::rewriteDistributedInAndJoins(ASTPtr & query)
+void JoinedTables::rewriteDistributedIn(ASTPtr & query)
 {
-    /// Rewrite IN and/or JOIN for distributed tables according to distributed_product_mode setting.
+    /// Rewrite IN for distributed tables according to distributed_product_mode setting.
     InJoinSubqueriesPreprocessor::SubqueryTables renamed_tables;
     InJoinSubqueriesPreprocessor(context, renamed_tables).visit(query);
 
@@ -247,13 +230,6 @@ void JoinedTables::rewriteDistributedInAndJoins(ASTPtr & query)
         RenameQualifiedIdentifiersVisitor::Data data(renamed);
         RenameQualifiedIdentifiersVisitor(data).visit(subquery);
     }
-}
-
-void JoinedTables::reset(const ASTSelectQuery & select_query_)
-{
-    table_expressions = getTableExpressions(select_query_);
-    left_table_expression = extractTableExpression(select_query_, 0);
-    left_db_and_table = getDatabaseAndTable(select_query_, 0);
 }
 
 }

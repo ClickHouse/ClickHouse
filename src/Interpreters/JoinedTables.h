@@ -22,8 +22,6 @@ class JoinedTables
 public:
     JoinedTables(ContextPtr context, const ASTSelectQuery & select_query_, bool include_all_columns_ = false, bool is_create_parameterized_view_ = false);
 
-    void reset(const ASTSelectQuery & select_query);
-
     StoragePtr getLeftTableStorage();
     bool resolveTables();
 
@@ -36,7 +34,7 @@ public:
     [[nodiscard]] bool isLeftTableFunction() const;
     [[nodiscard]] size_t tablesCount() const { return table_expressions.size(); }
 
-    void rewriteDistributedInAndJoins(ASTPtr & query);
+    void rewriteDistributedIn(ASTPtr & query);
 
     std::unique_ptr<InterpreterSelectWithUnionQuery> makeLeftTableSubquery(const SelectQueryOptions & select_options);
 

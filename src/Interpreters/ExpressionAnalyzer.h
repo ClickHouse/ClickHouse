@@ -24,7 +24,6 @@ using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 class ASTFunction;
 class ASTExpressionList;
 class ASTSelectQuery;
-struct ASTTablesInSelectQueryElement;
 
 struct StorageInMemoryMetadata;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
@@ -34,8 +33,6 @@ using ArrayJoinActionPtr = std::shared_ptr<ArrayJoinAction>;
 
 class Set;
 using SetPtr = std::shared_ptr<Set>;
-
-class QueryPlan;
 
 struct TemporaryTableHolder;
 using TemporaryTableHolderPtr = std::shared_ptr<TemporaryTableHolder>;
@@ -73,7 +70,7 @@ struct ExpressionAnalyzerData
 
     bool has_global_subqueries = false;
 
-    /// All new temporary tables obtained by performing the GLOBAL IN/JOIN subqueries.
+    /// All new temporary tables obtained by performing the GLOBAL IN subqueries.
     TemporaryTablesMapping external_tables;
 
     GroupByKind group_by_kind = GroupByKind::NONE;
@@ -298,7 +295,6 @@ public:
             options_.is_create_parameterized_view)
         , metadata_snapshot(metadata_snapshot_)
         , required_result_columns(required_result_columns_)
-        , query_options(options_)
     {
     }
 
@@ -335,7 +331,6 @@ private:
     StorageMetadataPtr metadata_snapshot;
     /// If non-empty, ignore all expressions not from this list.
     Names required_result_columns;
-    SelectQueryOptions query_options;
 
     [[nodiscard]] const ASTSelectQuery * getAggregatingQuery() const;
 

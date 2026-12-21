@@ -33,7 +33,7 @@ namespace Setting
 /// For the same reason clear the result-size limits, `extremes` and `additional_result_filter`:
 /// they describe the final query result, not the hidden source used for training and generation
 /// (subqueries and `StorageView` clear them for their inner contexts as well). In particular,
-/// `additional_result_filter` is applied by both execution paths to every top-level query, so
+/// `additional_result_filter` is applied to every top-level query, so
 /// without clearing it here `SELECT * FROM obfuscate(SELECT ...) SETTINGS additional_result_filter = 'x > 0'`
 /// would filter the training source instead of only the obfuscated output.
 ContextPtr ObfuscateSource::makeInnerContext(const ContextPtr & context_)

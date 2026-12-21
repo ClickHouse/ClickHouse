@@ -16,7 +16,6 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSubquery.h>
-#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/IAST.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Sinks/SinkToStorage.h>
@@ -49,19 +48,9 @@ void GlobalSubqueriesMatcher::Data::addExternalStorage(ASTPtr & ast)
         return;
 
     bool is_table = false;
-    ASTPtr subquery_or_table_name; /// ASTTableIdentifier | ASTSubquery | ASTTableExpression
+    ASTPtr subquery_or_table_name; /// ASTTableIdentifier | ASTSubquery
 
-    if (const auto * ast_table_expr = ast->as<ASTTableExpression>())
-    {
-        subquery_or_table_name = ast_table_expr->subquery;
-
-        if (ast_table_expr->database_and_table_name)
-        {
-            subquery_or_table_name = ast_table_expr->database_and_table_name;
-            is_table = true;
-        }
-    }
-    else if (ast->as<ASTTableIdentifier>())
+    if (ast->as<ASTTableIdentifier>())
     {
         subquery_or_table_name = ast;
         is_table = true;
@@ -103,22 +92,12 @@ void GlobalSubqueriesMatcher::Data::addExternalStorage(ASTPtr & ast)
         */
 
     auto database_and_table_name = make_intrusive<ASTTableIdentifier>(external_table_name);
-
-    if (auto * ast_table_expr = ast->as<ASTTableExpression>())
-    {
-        ast_table_expr->subquery.reset();
-        ast_table_expr->database_and_table_name = database_and_table_name;
-
-        ast_table_expr->children.clear();
-        ast_table_expr->children.emplace_back(database_and_table_name);
-    }
-    else
-        ast = database_and_table_name;
+    ast = database_and_table_name;
 
     if (external_tables.contains(external_table_name))
         return;
 
-    auto interpreter = interpretSubquery(subquery_or_table_name, getContext(), subquery_depth, {});
+    auto interpreter = interpretSubquery(subquery_or_table_name, getContext(), subquery_depth);
 
     auto sample = interpreter->getSampleBlock();
     NamesAndTypesList columns = sample->getNamesAndTypesList();

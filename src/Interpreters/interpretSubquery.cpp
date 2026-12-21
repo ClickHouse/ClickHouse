@@ -142,12 +142,11 @@ PreparedSubquery prepareSubquery(
 }
 
 std::shared_ptr<InterpreterSelectWithUnionQuery> interpretSubquery(
-    const ASTPtr & table_expression, ContextPtr context, size_t subquery_depth, const Names & required_source_columns)
+    const ASTPtr & table_expression, ContextPtr context, size_t subquery_depth)
 {
     auto subquery_options = SelectQueryOptions(QueryProcessingStage::Complete, subquery_depth);
     auto prepared = prepareSubquery(table_expression, context, subquery_options);
-    return std::make_shared<InterpreterSelectWithUnionQuery>(
-        prepared.query, prepared.context, prepared.options, required_source_columns);
+    return std::make_shared<InterpreterSelectWithUnionQuery>(prepared.query, prepared.context, prepared.options);
 }
 
 std::shared_ptr<InterpreterSelectQueryAnalyzer> interpretSubqueryWithAnalyzer(

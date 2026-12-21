@@ -52,13 +52,10 @@
 #include <Parsers/DumpASTNode.h>
 #include <Parsers/QueryParameterVisitor.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
-#include <Processors/QueryPlan/ExpressionStep.h>
-#include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Storages/StorageDictionary.h>
 #include <Storages/StorageDistributed.h>
 #include <Common/StringUtils.h>
-#include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
 

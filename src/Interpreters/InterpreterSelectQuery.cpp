@@ -725,7 +725,7 @@ InterpreterSelectQuery::InterpreterSelectQuery(
         }
     }
 
-    joined_tables.rewriteDistributedInAndJoins(query_ptr);
+    joined_tables.rewriteDistributedIn(query_ptr);
 
     max_streams = getEffectiveMaxThreads(*context);
     ASTSelectQuery & query = getSelectQuery();
@@ -2405,7 +2405,7 @@ std::optional<UInt64> InterpreterSelectQuery::getTrivialCount(UInt64 allow_exper
     return storage->totalRowsByPartitionPredicate(*filter_actions_dag, context);
 }
 
-/** Optimization - if not specified DISTINCT, WHERE, GROUP, HAVING, ORDER, JOIN, LIMIT BY, WITH TIES
+/** Optimization - if not specified DISTINCT, WHERE, GROUP, HAVING, ORDER, LIMIT BY, WITH TIES
  *  but LIMIT is specified, and limit + offset < max_block_size,
  *  then as the block size we will use limit + offset (not to read more from the table than requested),
  *  and also set the number of threads to 1.
