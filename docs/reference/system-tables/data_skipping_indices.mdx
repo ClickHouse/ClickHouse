@@ -12,6 +12,8 @@ doc_type: 'reference'
 
 Contains information about existing data skipping indices in all the tables.
 
+The `type_full` and `expr` columns are empty unless you have the `SHOW COLUMNS` privilege on the table, the privilege that `DESCRIBE` and `SHOW CREATE TABLE` require. Indices created implicitly (for example by `add_minmax_index_for_numeric_columns`) are listed only with `SHOW COLUMNS`. Before version 27.1, `SHOW TABLES` was enough.
+
 ## Columns {#columns}
 
 - `database` ([String](/reference/data-types/string)) — Database name.
