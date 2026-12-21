@@ -143,37 +143,49 @@ std::optional<size_t> SchemaCache::tryGetNumRows(
 
 std::optional<SchemaCache::SchemaInfo> SchemaCache::tryGetImpl(const Key & key, LastModificationTimeGetter get_last_mod_time)
 {
+    {
+        std::lock_guard lock(mutex);
+        auto it = data.find(key);
+        if (it == data.end())
+        {
+            ProfileEvents::increment(ProfileEvents::SchemaInferenceCacheMisses);
+            return std::nullopt;
+        }
+
+        ProfileEvents::increment(ProfileEvents::SchemaInferenceCacheHits);
+
+        if (!get_last_mod_time)
+        {
+            /// Move key to the end of queue.
+            queue.splice(queue.end(), queue, it->second.iterator);
+            return it->second.schema_info;
+        }
+    }
+
+    /// It's important to call get_last_mod_time only if we have key in cache,
+    /// because this function can do some heavy operations.
+    /// It can be a request to a remote source, so it is called without the lock.
+    auto last_mod_time = get_last_mod_time();
+    /// If get_last_mod_time function was provided but it returned nullopt, it means that
+    /// it failed to get last modification time, so we cannot safely use value from cache.
+    if (!last_mod_time)
+        return std::nullopt;
+
     std::lock_guard lock(mutex);
     auto it = data.find(key);
     if (it == data.end())
-    {
-        ProfileEvents::increment(ProfileEvents::SchemaInferenceCacheMisses);
         return std::nullopt;
-    }
-
-    ProfileEvents::increment(ProfileEvents::SchemaInferenceCacheHits);
 
     auto & schema_info = it->second.schema_info;
     auto & queue_iterator = it->second.iterator;
-    if (get_last_mod_time)
+    if (*last_mod_time >= schema_info.registration_time)
     {
-        /// It's important to call get_last_mod_time only if we have key in cache,
-        /// because this function can do some heavy operations.
-        auto last_mod_time = get_last_mod_time();
-        /// If get_last_mod_time function was provided but it returned nullopt, it means that
-        /// it failed to get last modification time, so we cannot safely use value from cache.
-        if (!last_mod_time)
-            return std::nullopt;
-
-        if (*last_mod_time >= schema_info.registration_time)
-        {
-            /// Object was modified after it was added in cache.
-            /// So, stored value is no more valid and we should remove it.
-            ProfileEvents::increment(ProfileEvents::SchemaInferenceCacheInvalidations);
-            queue.erase(queue_iterator);
-            data.erase(key);
-            return std::nullopt;
-        }
+        /// Object was modified after it was added in cache.
+        /// So, stored value is no more valid and we should remove it.
+        ProfileEvents::increment(ProfileEvents::SchemaInferenceCacheInvalidations);
+        queue.erase(queue_iterator);
+        data.erase(key);
+        return std::nullopt;
     }
 
     /// Move key to the end of queue.
