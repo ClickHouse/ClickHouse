@@ -102,4 +102,10 @@ for object in "${OBJECTS[@]}"
 do
     ${CLICKHOUSE_CURL} --fail -X DELETE "$BUCKET/$object" > /dev/null
 done
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE inferred;
+    DROP TABLE trade;
+"
+
 rm -rf "$DIR"

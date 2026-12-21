@@ -146,4 +146,9 @@ for object in "${OBJECTS[@]}"
 do
     ${CLICKHOUSE_CURL} --fail -X DELETE "$(url_of_object "$object")" > /dev/null
 done
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE src_packed;
+"
+
 rm -rf "$DIR"

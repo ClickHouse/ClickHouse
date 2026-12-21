@@ -177,4 +177,10 @@ for object in "${OBJECTS[@]}"
 do
     delete_object "$object"
 done
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE src_sorted;
+    DROP TABLE trade;
+"
+
 rm -rf "$DIR"
