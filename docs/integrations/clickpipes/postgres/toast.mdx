@@ -105,22 +105,6 @@ If `REPLICA IDENTITY FULL` isn't set for a table with TOAST columns, you may enc
 
 These behaviors can lead to data inconsistencies between your PostgreSQL source and ClickHouse destination. Therefore, it's crucial to set `REPLICA IDENTITY FULL` for tables with TOAST columns to ensure accurate and complete data replication.
 
-## TOAST warning in the ClickPipes table picker {#toast-warning-in-the-table-picker}
-
-When you select tables for a Postgres ClickPipe that replicates changes (CDC), either while creating the pipe or while adding tables to an existing one, ClickPipes checks whether each table holds TOASTed values and whether it's set to `REPLICA IDENTITY FULL`. Tables that hold TOASTed values and aren't `REPLICA IDENTITY FULL` are marked with a **TOAST values** badge. For a partitioned table, this includes the case where any of its partitions isn't `REPLICA IDENTITY FULL`.
-
-Selecting a marked table shows a warning with a **Show fix** link. It gives the SQL to run on the source database: a single `ALTER TABLE` for ordinary tables, or the [block for partitioned tables](#partitioned-tables). After running it, click **Re-check** to clear the warning.
-
-### What the warning doesn't detect {#what-the-warning-does-not-detect}
-
-The check looks at the data currently stored in the table, and only runs in the table picker. It doesn't cover:
-
-- **Tables with no large values yet.** A table whose values are all small today isn't marked, even if larger values are written to it later.
-- **TimescaleDB compressed chunks.** Large values in compressed chunks aren't seen by the check. A hypertable is still marked if any uncompressed chunk holds TOASTed values.
-- **ClickPipes created through the API or Terraform.** These don't go through the table picker, so no warning is shown.
-
-In these cases, use the queries in [Identifying TOAST columns in a table](#identifying-toast-columns-in-a-table) to check your tables yourself.
-
 ## Conclusion {#conclusion}
 
 Properly handling TOAST columns is essential for maintaining data integrity when replicating from PostgreSQL to ClickHouse. By identifying TOAST columns and setting the appropriate `REPLICA IDENTITY`, you can ensure that your data is replicated accurately and completely.
