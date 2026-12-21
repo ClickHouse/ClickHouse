@@ -463,6 +463,15 @@ class JobConfigs:
         # needs permissions to resolve review comments
         gh_auth_lambda_name=GH_AUTH_WRITE_LAMBDA_NAME,
     )
+    # Posts the `CH Inc sync` awaiting marker once `Style check` and `Code Review` pass.
+    # Wired into the `PR` workflow only (see pull_request.py), as it is the only workflow
+    # whose changes are synced to the private repository.
+    set_sync_status_job = Job.Config(
+        name=JobNames.SET_SYNC_STATUS,
+        runs_on=RunnerLabels.ARM_TINY,
+        command="python3 ./ci/jobs/set_sync_status_job.py",
+        enable_gh_auth=True,
+    )
     fast_test = Job.Config(
         name=JobNames.FAST_TEST,
         runs_on=RunnerLabels.ARM_LARGE,
@@ -2071,12 +2080,14 @@ class JobConfigs:
                 "./ci/docker/integration",
                 "./ci/jobs/ast_fuzzer_job.py",
                 "./ci/jobs/buzzhouse_job.py",
+                "./ci/jobs/integration_test_job.py",
                 "./ci/jobs/lacasadeldolor_job.py",
                 "./ci/jobs/scripts/cidb_cluster.py",
                 "./ci/jobs/scripts/clickhouse_service.py",
                 "./ci/jobs/scripts/docker_in_docker.sh",
                 "./ci/jobs/scripts/integration_tests_configs.py",
                 "./ci/jobs/scripts/log_parser.py",
+                "./ci/jobs/scripts/prefetch-integration-test-images",
                 # `run-fuzzer.sh` runs `clickhouse_proc.py logs_export_*`
                 "./ci/jobs/scripts/clickhouse_proc.py",
                 "./ci/jobs/scripts/log_export.py",

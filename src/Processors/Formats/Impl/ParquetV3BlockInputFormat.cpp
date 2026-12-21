@@ -80,6 +80,7 @@ static std::optional<AccessTypeObjects::Source> getColumnsCacheSource(ObjectStor
             return AccessTypeObjects::Source::S3;
         case ObjectStorageType::Azure: return AccessTypeObjects::Source::AZURE;
         case ObjectStorageType::HDFS: return AccessTypeObjects::Source::HDFS;
+        case ObjectStorageType::SFTP: return AccessTypeObjects::Source::SFTP;
         case ObjectStorageType::Web: return AccessTypeObjects::Source::URL;
         case ObjectStorageType::Local: return AccessTypeObjects::Source::FILE;
         case ObjectStorageType::None:
@@ -144,6 +145,7 @@ static std::shared_ptr<const Parquet::ColumnsCacheOptions> getColumnsCacheOption
     /// The format settings that change the values decoded from the file without changing their
     /// types. The types are part of the identity of every column, see `Reader::initColumnsCache`.
     hash.update(format_settings.null_as_default);
+    hash.update(format_settings.check_conversion_from_numbers_to_enum);
     hash.update(format_settings.parquet.allow_geoparquet_parser);
     hash.update(format_settings.parquet.enable_json_parsing);
     hash.update(format_settings.parquet.local_time_as_utc);
@@ -188,8 +190,15 @@ ParquetV3BlockInputFormat::ParquetV3BlockInputFormat(
 void ParquetV3BlockInputFormat::prefetch()
 {
     /// Without random access, reading the footer reads the whole file, while the previous file may still be in memory.
-    if (need_only_count || !Parquet::Prefetcher::supportsRandomAccess(*in, read_options))
+    if (!Parquet::Prefetcher::supportsRandomAccess(*in, read_options))
         return;
+    if (need_only_count)
+    {
+        /// Holds the footer while the previous bucket of the file is still read.
+        if (buckets_to_read && usesSharedFooter())
+            acquireSharedFileFooter();
+        return;
+    }
     readFileFooterIfNeeded();
 }
 
@@ -240,7 +249,20 @@ void ParquetV3BlockInputFormat::readFileFooterIfNeeded()
         footer_cache_key = getMetadataCacheKey();
         if (footer_cache_key)
         {
-            std::tie(footer_cache_cell, footer_cache_hit) = metadata_cache->getOrSetMetadata(*footer_cache_key, load_footer);
+            if (usesSharedFooter())
+            {
+                std::tie(footer_cache_cell, footer_cache_hit, shared_file_footer)
+                    = metadata_cache->getOrSetSharedFooter(*footer_cache_key, load_footer);
+            }
+            else
+            {
+                std::tie(footer_cache_cell, footer_cache_hit) = metadata_cache->getOrSetMetadata(*footer_cache_key, load_footer);
+            }
+            if (shared_file_footer)
+            {
+                chassert(shared_file_footer->footer == footer_cache_cell->footer);
+                shared_column_chunks = shared_file_footer->column_chunks;
+            }
             /// The cell may have been evicted and replaced since the split, then share nothing.
             if (has_bucket_footer && footer_cache_cell->footer != buckets_to_read->file_footer)
                 shared_column_chunks = nullptr;
@@ -332,6 +354,21 @@ std::optional<ParquetMetadataCacheKey> ParquetV3BlockInputFormat::getMetadataCac
     if (metadata_cache && object_with_metadata.has_value())
         return makeMetadataCacheKey(*object_with_metadata);
     return std::nullopt;
+}
+
+bool ParquetV3BlockInputFormat::usesSharedFooter() const
+{
+    return metadata_cache && object_with_metadata && object_with_metadata->metadata
+        && object_with_metadata->metadata->getContentCacheToken() && !(buckets_to_read && buckets_to_read->file_footer);
+}
+
+void ParquetV3BlockInputFormat::acquireSharedFileFooter()
+{
+    if (shared_file_footer)
+        return;
+    Parquet::Prefetcher temp_prefetcher;
+    temp_prefetcher.init(in, read_options, parser_shared_resources);
+    shared_file_footer = std::get<2>(metadata_cache->getOrSetSharedFooter(*getMetadataCacheKey(), [&] { return readFileFooter(temp_prefetcher); }));
 }
 
 std::shared_ptr<const Parquet::FileFooter> ParquetV3BlockInputFormat::readFileFooter(Parquet::Prefetcher & prefetcher) const
@@ -464,13 +501,45 @@ Chunk ParquetV3BlockInputFormat::read()
             return {};
 
         /// Don't init Reader and ReadManager if we only need file metadata.
-        Parquet::Prefetcher temp_prefetcher;
-        temp_prefetcher.init(in, read_options, parser_shared_resources);
-        auto footer = getFileFooter(temp_prefetcher);
+        std::shared_ptr<const Parquet::FileFooter> footer;
+        if (usesSharedFooter())
+        {
+            acquireSharedFileFooter();
+            footer = shared_file_footer->footer;
+        }
+        else
+        {
+            Parquet::Prefetcher temp_prefetcher;
+            temp_prefetcher.init(in, read_options, parser_shared_resources);
+            footer = getFileFooter(temp_prefetcher);
+        }
 
         size_t num_rows = size_t(footer->metadata.num_rows);
         size_t first_row = 0;
-        if (const auto selected_row_groups = Parquet::Reader::selectRowGroups(*footer, rowGroupSelection(), nullptr))
+        const auto row_group_selection = rowGroupSelection();
+        if (shared_file_footer && !std::holds_alternative<std::monostate>(row_group_selection))
+        {
+            auto & shared = *shared_file_footer->column_chunks;
+            const auto * range = std::get_if<Parquet::RowGroupByteRange>(&row_group_selection);
+            const auto selected_row_groups = range
+                ? Parquet::Reader::selectByteRange(*Parquet::Reader::getRowGroupStarts(*footer, shared), *range)
+                : std::get<UnorderedSetWithMemoryTracking<UInt64>>(row_group_selection);
+            const auto first_rows = Parquet::Reader::getFirstRows(*footer, shared);
+            const size_t num_row_groups = footer->metadata.row_groups.size();
+            num_rows = 0;
+            std::optional<size_t> first_selected_row;
+            for (UInt64 row_group_idx : selected_row_groups)
+            {
+                if (row_group_idx >= num_row_groups)
+                    continue;
+                const size_t row_group_first_row = (*first_rows)[row_group_idx];
+                num_rows += (*first_rows)[row_group_idx + 1] - row_group_first_row;
+                if (!first_selected_row || row_group_first_row < *first_selected_row)
+                    first_selected_row = row_group_first_row;
+            }
+            first_row = first_selected_row.value_or(0);
+        }
+        else if (const auto selected_row_groups = Parquet::Reader::selectRowGroups(*footer, row_group_selection, nullptr))
         {
             num_rows = 0;
             std::optional<size_t> first_selected_row;
@@ -644,6 +713,7 @@ void ParquetV3BlockInputFormat::resetParser()
         footer_cache_key.reset();
         footer_cache_cell.reset();
         footer_cache_hit = false;
+        shared_file_footer.reset();
         min_max_from_statistics = false;
         metadata_cache_cell.reset();
         metadata_cache_key.reset();
@@ -708,7 +778,13 @@ std::shared_ptr<ParquetFullyCachedInputFormat> ParquetFullyCachedInputFormat::tr
     try
     {
         format_filter_info->initKeyConditionOnce(sample);
-        reader.setFileFooter(cell->footer, cell->column_chunks);
+        if (object_with_metadata->metadata->getContentCacheToken())
+        {
+            format->shared_file_footer = metadata_cache->shareFileFooter(*cache_key, cell);
+            reader.setFileFooter(cell->footer, cell->column_chunks, format->shared_file_footer->column_chunks);
+        }
+        else
+            reader.setFileFooter(cell->footer, cell->column_chunks);
         reader.init(read_options, sample, format_filter_info);
         reader.prefilterAndInitRowGroups(rowGroupSelectionOf(parquet_buckets), /*only_by_statistics=*/ true);
         /// The column index is in the file, which is not opened here. A row group that it can leave only a part of
@@ -785,6 +861,7 @@ NamesAndTypesList NativeParquetSchemaReader::readSchema()
 {
     initializeIfNeeded();
     Parquet::SchemaConverter schemer(*file_footer, read_options, /*sample_block*/ nullptr);
+    schemer.column_mapper = column_mapper.get();
     return schemer.inferSchema();
 }
 

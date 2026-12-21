@@ -19,6 +19,8 @@ using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
 
 struct QueryPlanResourceHolder;
 
+struct DistributedPlanLocalObject;
+
 class ReadFromMergeTree;
 
 struct RowPolicyFilter;
@@ -238,10 +240,13 @@ public:
     bool canReadInOrder(const InputOrderInfo & order_info_, bool allow_shorter_read_key = false);
     [[nodiscard]] const InputOrderInfoPtr & getInputOrder() const { return order_info; }
 
-    /// Forwards `ReadFromMergeTree::setPreferMultipleStreams` to the child reading steps of the ordered
-    /// pipeline (not to the build side of a join or the source of a set), so that
-    /// per-stream work installed above a `Merge` table is not serialized by the child reads.
-    void setPreferMultipleStreams();
+    /// Makes every table whose plan gives consecutive ranges of one data part (`givesConsecutiveRangesOfOnePart`)
+    /// concatenate its streams. The sorting above then merges one stream of that table. See `useConcatForReadInOrderOfSinglePart`.
+    void concatStreamsOfSinglePartReads(size_t max_bytes_to_prefetch, size_t max_bytes_per_stream)
+    {
+        concat_max_bytes_to_prefetch = max_bytes_to_prefetch;
+        concat_max_bytes_per_stream = max_bytes_per_stream;
+    }
 
     /// Whether the child plans have been created (`filterTablesAndCreateChildrenPlans`).
     [[nodiscard]] bool hasChildPlans() const { return child_plans.has_value(); }
@@ -295,6 +300,10 @@ private:
     QueryProcessingStage::Enum common_processed_stage;
 
     InputOrderInfoPtr order_info;
+
+    /// See `concatStreamsOfSinglePartReads`. 0 means that the tables do not concatenate their streams.
+    size_t concat_max_bytes_to_prefetch = 0;
+    size_t concat_max_bytes_per_stream = 0;
 
     struct AliasData
     {
@@ -365,6 +374,8 @@ private:
         bool forget_aggregation_buckets = false;
         /// Set when the child's plan applies the child's row policy itself (interpreter plan, or the read's row-level filter).
         bool applies_row_policy = false;
+        /// The child's own record of the objects of the initiator it resolved, see `getChildPlanOptimizationSettings`.
+        std::shared_ptr<const DistributedPlanLocalObject> distributed_plan_local_object = nullptr;
     };
 
     /// Answer of `getExpandableReads`, unset until it is asked for. The parallel-replicas pass asks first
@@ -414,7 +425,8 @@ private:
         ContextPtr context,
         ChildPlan & child,
         bool is_smallest_column_requested,
-        const Names & column_names_read);
+        const Names & column_names_read,
+        QueryProcessingStage::Enum processed_stage);
 
     [[nodiscard]] StorageMerge::StorageListWithLocks getSelectedTables(
         ContextPtr query_context) const;
