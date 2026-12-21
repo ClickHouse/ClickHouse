@@ -13,6 +13,7 @@
 #include <atomic>
 #include <set>
 #include <string_view>
+#include <Common/SetWithMemoryTracking.h>
 
 class SipHash;
 
@@ -26,7 +27,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-using IdentifierNameSet = std::set<String>;
+using IdentifierNameSet = SetWithMemoryTracking<String>;
 
 class WriteBuffer;
 
@@ -417,7 +418,6 @@ public:
         const IAST * current_function = nullptr;  /// Pointer to the function whose arguments are being formatted
         bool parent_has_trailing_settings = false; /// A parent ASTQueryWithOutput will append SETTINGS after this node's output.
         bool has_trailing_output_options = false; /// A parent ASTQueryWithOutput has trailing output options (SETTINGS, FORMAT, INTO OUTFILE).
-        bool disable_from_first_syntax = false; /// Disable FROM-first syntax for SELECTs inside INSERT (to avoid parsing ambiguity).
         /// Set by a parent formatter that has explicitly emitted `(` around this child to indicate
         /// that the child should not emit its own `parenthesized` parens (which would duplicate the parent's).
         /// Consumed (cleared) by `IAST::format` so it only applies one level deep.
