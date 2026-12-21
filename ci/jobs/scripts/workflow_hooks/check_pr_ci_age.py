@@ -1,8 +1,8 @@
 """Fails the merge group of a pull request whose PR CI run that ran last on its head
 commit was created more than `MAX_PR_CI_AGE_DAYS` ago, or that has no PR CI run on its
-head commit, or whose head has a PR CI run created more than that ago that ran again
-within it (a re-run tests the old merge), or whose head's `Mergeable Check` status is
-older than that (a reopened PR keeps the status of its earlier run).
+head commit, or whose head has a PR CI run created more than that ago that ran
+within it (such a run tests the old merge), or whose head's `Mergeable Check` status
+is older than that (a reopened PR keeps the status of its earlier run).
 
 A PR CI run tests the pull request merged with the master of the day the run was
 created, with the jobs of that day. The merge queue runs only a subset of them.
@@ -35,6 +35,7 @@ query($owner: String!, $name: String!, $sha: GitObjectID!, $context: String!) {
     object(oid: $sha) {
       ... on Commit {
         checkSuites(last: 100, filterBy: {appId: 15368}) {
+          totalCount
           nodes {
             checkRuns(last: 1) { nodes { startedAt completedAt } }
             workflowRun { event createdAt url workflow { name } }
@@ -76,7 +77,12 @@ def last_pr_run(pr_number, repo):
     mergeable_check_time = ((commit.get("status") or {}).get("context") or {}).get(
         "createdAt"
     )
-    suites = (commit.get("checkSuites") or {}).get("nodes") or []
+    check_suites = commit.get("checkSuites") or {}
+    suites = check_suites.get("nodes") or []
+    if (check_suites.get("totalCount") or 0) > len(suites):
+        raise RuntimeError(
+            f"{check_suites['totalCount']} check suites on the head {head_sha}, more than the {len(suites)} read"
+        )
     now = datetime.now(timezone.utc)
     runs = []
     for suite in suites:
@@ -90,16 +96,21 @@ def last_pr_run(pr_number, repo):
         jobs = (suite.get("checkRuns") or {}).get("nodes") or []
         if not jobs or not jobs[0]:
             active = _parse_time(run["createdAt"])
-        elif jobs[0].get("startedAt") or jobs[0].get("completedAt"):
-            active = _parse_time(jobs[0].get("startedAt") or jobs[0]["completedAt"])
+        elif jobs[0].get("completedAt"):
+            # The end of the last job posts the statuses of the head.
+            active = max(
+                _parse_time(t)
+                for t in (jobs[0]["completedAt"], jobs[0].get("startedAt"))
+                if t
+            )
         else:
-            # A job of this run is queued now.
+            # A job of this run is queued or running now.
             active = now
         runs.append((active, _parse_time(run["createdAt"]), run))
     if not runs:
         return head_sha, None, None, mergeable_check_time
-    # A run created before the limit that ran after it was re-run: it tested the old merge,
-    # and its end may have posted the `Mergeable Check` of the head.
+    # A run created before the limit that ran after it (a re-run, or a run that ended after the
+    # limit) tested the old merge, and its end may have posted the `Mergeable Check` of the head.
     limit = now - timedelta(days=MAX_PR_CI_AGE_DAYS)
     rerun = next((r for active, created, r in runs if created < limit <= active), None)
     # The run that ran last posted the statuses of the head. It is not always the newest one:
@@ -146,7 +157,7 @@ def check(pr_number, repo):
         ).total_seconds() / 86400
         print(
             f"ERROR: The CI run {rerun['url']} on the head {head_sha} of PR #{pr_number} was created "
-            f"{rerun_days:.1f} days ago and ran again in the last {MAX_PR_CI_AGE_DAYS} days. A re-run "
+            f"{rerun_days:.1f} days ago and ran in the last {MAX_PR_CI_AGE_DAYS} days. Such a run "
             f"tests the old merge, and its end may have posted the `{MERGEABLE_CHECK_STATUS}` status. "
             f"Merge master into the pull request to run CI again, then add it to the merge queue again."
         )
