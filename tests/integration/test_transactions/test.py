@@ -82,24 +82,27 @@ def test_failed_start_releases_ephemeral_holders(start_cluster):
     # (helpers/0_common_enforce_zookeeper_component_name.xml).
     zk = cluster.get_kazoo_client("zoo1")
     log_path = "/clickhouse/txn/log"
-    bad_entry = f"{log_path}/csn-0009999999"
+    entry_path = None
+    original_entry = None
     try:
-        # One transaction that must succeed, so the failure below is attributable to the entry
-        # injected afterwards. It creates no data part.
+        # A committed write, so the log has an entry of a real transaction to corrupt below.
+        node.query("DROP TABLE IF EXISTS txn_log_probe SYNC")
+        node.query("CREATE TABLE txn_log_probe (n Int32) ENGINE = MergeTree ORDER BY n")
         tx(100, "BEGIN TRANSACTION")
-        tx(100, "ROLLBACK")
+        tx(100, "INSERT INTO txn_log_probe VALUES (1)")
+        tx(100, "COMMIT")
 
-        # The log root must already exist, created by TransactionLog::initLogRoot: it is the only
-        # thing that fast-forwards the sequential counter past the reserved CSNs, and it only does so
-        # when it finds the log absent -- so the injected node below must never be what brings the
-        # log into existence. That is also why there is no makepath below.
+        # Overwrite the data of that entry instead of adding a node to the log: every create under
+        # the log advances its sequential counter, so an extra node would make the next commit skip
+        # a CSN, and a reader that follows the log CSN by CSN would stall at the gap.
         zk.sync(log_path)
-        assert zk.exists(log_path), f"{log_path} should have been created by initLogRoot"
-
+        newest = max(zk.get_children(log_path), key=lambda name: int(name[len("csn-") :]))
+        entry_path = f"{log_path}/{newest}"
+        original_entry, _ = zk.get(entry_path)
         # A CSN log entry claiming a format version this server does not know. Deserializing it
         # throws from reloadCSNLogs, i.e. after initOwnReplicaState has taken `_active` and the
         # cleanup lease.
-        zk.create(bad_entry, b"version: 2\n")
+        zk.set(entry_path, b"version: 2\n")
 
         # configs/transactions.xml enables transactions, so the next process initializes the log at
         # startup and must refuse to start.
@@ -117,17 +120,20 @@ def test_failed_start_releases_ephemeral_holders(start_cluster):
         # abortOnFailedAssertion, a release build from ~EphemeralNodeHolder's own handler.
         assert int(node.count_in_log("Current component is empty")) == 0
 
-        zk.delete(bad_entry)
+        zk.set(entry_path, original_entry)
         node.start_clickhouse()
         tx(101, "BEGIN TRANSACTION")
         tx(101, "ROLLBACK")
     finally:
-        if zk.exists(bad_entry):
-            zk.delete(bad_entry)
+        if entry_path is not None and original_entry is not None:
+            zk.set(entry_path, original_entry)
         zk.stop()
         zk.close()
         if node.get_process_pid("clickhouse") is None:
             node.start_clickhouse()
+        # The next test starts the server with Keeper unreachable, which must not need to load a
+        # transactional part.
+        node.query("DROP TABLE IF EXISTS txn_log_probe SYNC")
 
 
 def test_start_is_retried_after_keeper_was_unavailable(start_cluster):
