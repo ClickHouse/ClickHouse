@@ -252,7 +252,8 @@ std::function<Poco::Net::HTTPClientSession::ProxyConfig(const Poco::URI &)> make
 bool isGCSDirectOnlyMetadataHost(const String & host, const String & gce_metadata_host);
 
 /// The same for the token requests of Application Default Credentials, which go to several kinds of
-/// destinations: the token endpoints of an ADC file (e.g. the `token_uri` of an `authorized_user` file),
+/// destinations: the token endpoints of an ADC file (e.g. the `token_uri` of an `authorized_user` file,
+/// the IAM Credentials API that an `impersonated_service_account` file gets its tokens from),
 /// which have to go through the configured proxy like every other external request, and metadata
 /// services (`isGCSDirectOnlyMetadataHost`), which must keep being reached directly. The proxy of each
 /// request is resolved for its own scheme, by `https_resolver` or `http_resolver`: an AWS

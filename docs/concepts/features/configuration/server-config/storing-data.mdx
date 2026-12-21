@@ -731,6 +731,42 @@ If none of the explicit credential parameters is set, and `use_environment_crede
 2. The credentials file of `gcloud`, `$HOME/.config/gcloud/application_default_credentials.json`, if the server process can see that it exists. A `HOME` that the server process may not search has no such file for the server: for example, `/root` while the server runs as the `clickhouse` user, as in the official Docker image by default.
 3. The metadata server on GCE/GKE: the service account of the instance, or the one bound to the pod by Workload Identity.
 
+#### Service account impersonation {#native-gcs-storage-impersonation}
+
+A credentials file of the first two sources can be of the type `impersonated_service_account`, which is [service account impersonation](https://cloud.google.com/iam/docs/service-account-impersonation): the client does not access the bucket as the identity that the file holds (the source credentials), but as a service account that this identity is allowed to impersonate. This is the counterpart of `role_arn` of the `s3` disk type: a bucket is opened to the holder of the source credentials by a role on a service account, and no key of that service account is stored on the server.
+
+`gcloud` writes such a file to its own directory:
+
+```bash
+gcloud auth application-default login --impersonate-service-account=reader@project-id.iam.gserviceaccount.com
+```
+
+```json
+{
+    "type": "impersonated_service_account",
+    "service_account_impersonation_url": "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/reader@project-id.iam.gserviceaccount.com:generateAccessToken",
+    "delegates": [],
+    "source_credentials": {
+        "type": "authorized_user",
+        "client_id": "...",
+        "client_secret": "...",
+        "refresh_token": "..."
+    }
+}
+```
+
+| Field                               | Description |
+|-------------------------------------|-------------|
+| `service_account_impersonation_url` | Names the service account to impersonate, as the last component of the path before `:generateAccessToken`. Only that name is taken from the URL. |
+| `source_credentials`                | The credentials that impersonate the service account: a nested credentials file of the type `authorized_user`, `service_account`, `external_account` or `impersonated_service_account`. They need the permission `iam.serviceAccounts.getAccessToken` on the service account (the role `roles/iam.serviceAccountTokenCreator`). |
+| `delegates`                         | Optional. The service accounts of a [delegation chain](https://cloud.google.com/iam/docs/create-short-lived-credentials-delegated): the source credentials need the permission on the first of them, each of them on the next one, and the last of them on the service account to impersonate. |
+
+The client exchanges a token of the source credentials for an access token of the service account in the [IAM Credentials API](https://cloud.google.com/iam/docs/reference/credentials/rest) (the `generateAccessToken` method of `iamcredentials.googleapis.com`). The token has the `https://www.googleapis.com/auth/cloud-platform` scope and is valid for one hour; the client requests the next one before it expires, so a disk keeps working for as long as the source credentials do. The fields `scopes` and `quota_project_id` of the file are not used. The requests to the API use the proxy that is configured for HTTPS requests: the `proxy` parameter of the disk, else the server-wide `<proxy>` section or the proxy environment variables.
+
+If the source credentials may not impersonate the service account, the requests to GCS fail with the answer of the API (`Permission 'iam.serviceAccounts.getAccessToken' denied on resource (or it may not exist)`).
+
+The source credentials are a part of the file, so the identity that the metadata server provides cannot be the source of an impersonation.
+
 #### Apache Iceberg on a native GCS disk {#native-gcs-storage-iceberg}
 
 An [`Iceberg`](/reference/engines/table-engines/integrations/iceberg) table can be read from and written to a native GCS disk by naming the disk in the `disk` setting, which is what the `Iceberg` engine and the `iceberg` table function pick their backend from:
