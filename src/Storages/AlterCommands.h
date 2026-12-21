@@ -167,9 +167,6 @@ struct AlterCommand
     /// For RESET SETTING, MODIFY SETTING name = DEFAULT, or MODIFY COLUMN RESET SETTING
     std::set<String> settings_resets;
 
-    /// For `MODIFY SETTING ... ON LOCAL GROUP` / `RESET SETTING ... ON LOCAL GROUP`
-    bool on_local_group = false;
-
     /// For MODIFY_QUERY
     ASTPtr select = nullptr;
 
@@ -232,9 +229,6 @@ struct AlterCommand
     /// Checks that command will drop something or rename column.
     [[nodiscard]] bool isDropOrRename() const;
 
-    /// `CLEAR COLUMN` of the virtual column `_block_number` or `_block_offset` stored in parts, see `DB::isClearOfBlockColumns`.
-    [[nodiscard]] bool isClearOfBlockColumns(const StorageInMemoryMetadata & metadata) const;
-
     /// If possible, convert alter command to mutation command. In other case
     /// return empty optional. Some storages may execute mutations after
     /// metadata changes.
@@ -284,12 +278,6 @@ public:
 
     /// All commands modify settings only.
     [[nodiscard]] bool isSettingsAlter() const;
-
-    /// Some command has the `on_local_group` flag set.
-    [[nodiscard]] bool anyOnLocalGroup() const;
-
-    /// Applies the `MODIFY SETTING` and `RESET SETTING` commands to a list of settings changes, in command order.
-    void applySettingsCommands(SettingsChanges & changes) const;
 
     /// All commands modify comments only.
     [[nodiscard]] bool isCommentAlter() const;

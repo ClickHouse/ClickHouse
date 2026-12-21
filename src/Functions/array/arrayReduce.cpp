@@ -1,5 +1,3 @@
-#include <Core/Settings.h>
-#include <Interpreters/Context.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionState.h>
 #include <AggregateFunctions/IAggregateFunction.h>
@@ -17,8 +15,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <Common/scope_guard_safe.h>
-
-#include <optional>
 
 
 namespace DB
@@ -104,7 +100,7 @@ ColumnPtr FunctionArrayReduce::executeImpl(const ColumnsWithTypeAndName & argume
     const size_t num_arguments_columns = arguments.size() - 1;
 
     VectorWithMemoryTracking<const IColumn *> aggregate_arguments_vec(num_arguments_columns);
-    std::optional<ColumnArray::OffsetsView> offsets;
+    const ColumnArray::Offsets * offsets = nullptr;
 
     for (size_t i = 0; i < num_arguments_columns; ++i)
     {
@@ -116,18 +112,18 @@ ColumnPtr FunctionArrayReduce::executeImpl(const ColumnsWithTypeAndName & argume
             col = col_no_lowcardinality.get();
         }
 
-        std::optional<ColumnArray::OffsetsView> offsets_i;
+        const ColumnArray::Offsets * offsets_i = nullptr;
         if (const ColumnArray * arr = checkAndGetColumn<ColumnArray>(col))
         {
             aggregate_arguments_vec[i] = &arr->getData();
-            offsets_i = arr->getOffsets();
+            offsets_i = &arr->getOffsets();
         }
         else if (const ColumnConst * const_arr = checkAndGetColumnConst<ColumnArray>(col))
         {
             materialized_columns.emplace_back(const_arr->convertToFullColumn());
             const auto & materialized_arr = typeid_cast<const ColumnArray &>(*materialized_columns.back());
             aggregate_arguments_vec[i] = &materialized_arr.getData();
-            offsets_i = materialized_arr.getOffsets();
+            offsets_i = &materialized_arr.getOffsets();
         }
         else
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} as argument of function {}", col->getName(), getName());
@@ -275,11 +271,7 @@ private:
 
         auto action = NullsAction::EMPTY;
         AggregateFunctionProperties properties;
-        auto aggregate_function = AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
-        /// Not for stored definitions, see `Context::shouldCheckAggregateFunctionsAgainstSettings`.
-        if (getContext()->shouldCheckAggregateFunctionsAgainstSettings())
-            aggregate_function->checkAllowedBySettings(getContext()->getSettingsRef());
-        return aggregate_function;
+        return AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
     }
 };
 

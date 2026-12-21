@@ -151,6 +151,11 @@ public:
         return children[materialized_cte_subquery_index];
     }
 
+    [[nodiscard]] QueryTreeNodeType getNodeType() const override
+    {
+        return QueryTreeNodeType::TABLE;
+    }
+
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;
 
     [[nodiscard]] boost::intrusive_ptr<ASTTableIdentifier> toASTIdentifier() const;

@@ -40,19 +40,12 @@ void HashTablesStatistics<Entry>::update(const Entry & new_entry, const Params &
     if (!cache)
         return;
 
-    std::lock_guard lock(update_mutex);
     const auto hint = cache->get(params.key);
     // We'll maintain the maximum among all the observed values until another prediction is much lower (that should indicate some change)
     if (!hint || hint->shouldBeUpdated(new_entry))
     {
-        auto entry = std::make_shared<Entry>(new_entry);
-        if constexpr (requires { hint->merge(new_entry); })
-        {
-            if (hint)
-                *entry = hint->merge(new_entry);
-        }
-        LOG_TRACE(getLogger("HashTablesStatistics"), "Statistics updated for key={}: {}", params.key, entry->dump());
-        cache->set(params.key, entry);
+        LOG_TRACE(getLogger("HashTablesStatistics"), "Statistics updated for key={}: {}", params.key, new_entry.dump());
+        cache->set(params.key, std::make_shared<Entry>(new_entry));
     }
 }
 
@@ -85,8 +78,7 @@ HashTablesStatistics<Entry>::CachePtr HashTablesStatistics<Entry>::getHashTableS
         if (params.max_entries_for_hash_table_stats == 0)
             return nullptr;
 
-        /// Each entry weighs 1, so the capacity is a number of entries.
-        hash_table_stats = std::make_shared<Cache>(CurrentMetrics::end(), CurrentMetrics::end(), params.max_entries_for_hash_table_stats);
+        hash_table_stats = std::make_shared<Cache>(CurrentMetrics::end(), CurrentMetrics::end(), params.max_entries_for_hash_table_stats * sizeof(Entry));
     }
     return hash_table_stats;
 }

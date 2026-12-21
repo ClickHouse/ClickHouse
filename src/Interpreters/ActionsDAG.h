@@ -10,10 +10,8 @@
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/NamesAndTypes.h>
 #include <Core/Names.h>
-#include <Core/SerializationVersions.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/SipHash.h>
-#include <DataTypes/DataTypePtr_fwd.h>
 #include <Interpreters/Context_fwd.h>
 
 #include "config.h"
@@ -33,6 +31,7 @@ using FunctionOverloadResolverPtr = std::shared_ptr<IFunctionOverloadResolver>;
 class FunctionNode;
 
 class IDataType;
+using DataTypePtr = std::shared_ptr<const IDataType>;
 
 class ColumnConst;
 using ColumnConstPtr = COW<IColumn>::immutable_ptr<ColumnConst>;
@@ -215,31 +214,17 @@ public:
     [[nodiscard]] std::vector<const Node *> getIdToNode() const;
     [[nodiscard]] UnorderedMapWithMemoryTracking<const Node *, size_t> getNodeToIdMap() const;
 
-    /// The version 0 means unversioned: the version is not written. Other versions are written at the start of the stream.
-    void serialize(
-        WriteBuffer & out, ActionsDAGSerializationVersion version, SerializedSetsRegistry & registry, const Block * input_header = nullptr) const;
-    /// The version 0 means unversioned: the version is not read. Else the version in the stream is from 1 to `version`.
+    void serialize(WriteBuffer & out, SerializedSetsRegistry & registry, const Block * input_header = nullptr) const;
     /// max_type_complexity guards binary type decoding (0 == unlimited). Callers pass the effective
     /// input_format_binary_max_type_complexity for client-reachable QueryPlan packets, or leave it at the
     /// default 0 for trusted internal metadata (e.g. data-lake schema transforms).
+    /// `nesting_depth` is the depth of lambda captures, it is used internally to limit the recursion.
     static ActionsDAG deserialize(
         ReadBuffer & in,
-        ActionsDAGSerializationVersion version,
         DeserializedSetsRegistry & registry,
         const ContextPtr & context,
-        size_t max_type_complexity = 0);
-
-    /// The nodes of a DAG without the version: for a DAG inside another DAG (a lambda), which has the version of the
-    /// outer DAG. `nesting_depth` is the depth of lambda captures, it is used to limit the recursion.
-    void serializeNodes(
-        WriteBuffer & out, ActionsDAGSerializationVersion version, SerializedSetsRegistry & registry, const Block * input_header) const;
-    static ActionsDAG deserializeNodes(
-        ReadBuffer & in,
-        ActionsDAGSerializationVersion version,
-        DeserializedSetsRegistry & registry,
-        const ContextPtr & context,
-        size_t max_type_complexity,
-        size_t nesting_depth);
+        size_t max_type_complexity = 0,
+        size_t nesting_depth = 0);
 
     static Node createAlias(const Node & child, std::string alias);
 
@@ -416,9 +401,8 @@ public:
         std::shared_ptr<const ActionsDAG> * uncompiled_actions_dag = nullptr);
     /// The functions `compileExpressions` compiled into `function`, or nullptr if it is not a compiled expression.
     static const std::vector<FunctionBasePtr> * getCompiledFunctions(const IFunctionBase & function);
-    /// For a node compiled by `compileExpressions`: whether its compiled `and`/`or` make it always false, given `is_always_false`
-    /// for its children (`and` needs one argument, `or` all). Any other compiled function is not always false.
-    static bool isCompiledAlwaysFalse(const Node & node, const std::function<bool(const Node *)> & is_always_false);
+    /// For a node compiled from an `and` chain: its children that are conjuncts of that chain. Empty for any other node.
+    static NodeRawConstPtrs getCompiledConjuncts(const Node & node);
 #endif
 
     using NodeMapping = UnorderedMapWithMemoryTracking<const Node *, const Node *>;
@@ -430,9 +414,6 @@ public:
 
     /// Replace each node listed in `substitutions` (a node of this DAG) with a constant COLUMN node.
     void substitute(const std::unordered_map<const Node *, ColumnWithTypeAndName> & substitutions);
-
-    /// turns node into an alias of source in place, so its readers read source
-    void replaceWithAlias(const Node * node, const Node & source);
 
     /// Rewire consumers of the input named `input_name` to a constant. The input node and the output
     /// list are unchanged, so an output that IS that input keeps the value supplied for it; an output
@@ -507,7 +488,6 @@ public:
     /// @param ignore_constant_values - Do not check that constants are same. Use value from result_header.
     /// @param add_cast_columns - Create new columns with converted values instead of replacing original.
     /// @param new_names - Output parameter for new column names when add_cast_columns is used.
-    /// @param nulls_from_source_only - Indexed by result column, marks the casts whose Nullable result must hold only the source NULLs.
     static ActionsDAG makeConvertingActions(
         const ColumnsWithTypeAndName & source,
         const ColumnsWithTypeAndName & result,
@@ -517,8 +497,7 @@ public:
         bool add_cast_columns = false,
         NameToNameMap * new_names = nullptr,
         NameSet * columns_contain_compiled_function = nullptr,
-        bool materialize_constants=true,
-        const std::vector<bool> * nulls_from_source_only = nullptr);
+        bool materialize_constants=true);
     /// Create expression which add const column and then materialize it.
     static ActionsDAG makeAddingColumnActions(ColumnConstPtr column, DataTypePtr type, std::string name);
     static ActionsDAG makeAddingConstantColumnActions(const std::string & name, const DataTypePtr & type, const Field & value);
@@ -560,7 +539,9 @@ public:
     struct SplitArrayJoinResult;
 
     /// Split out the first `arrayJoin` so it can become an ArrayJoinStep between `before` and `after`, nullopt if none.
-    [[nodiscard]] std::optional<SplitArrayJoinResult> extractFirstArrayJoin() const;
+    /// With `nondeterministic_before_expansion`, a non-deterministic node that does not depend on the join
+    /// goes to `before` too, so it is drawn once per source row.
+    [[nodiscard]] std::optional<SplitArrayJoinResult> extractFirstArrayJoin(bool nondeterministic_before_expansion = false) const;
 
     /// Splits actions into two parts. First part has minimal size sufficient for calculation of
     /// column_name and additional_split_nodes. Outputs of initial actions must contain column_name.
@@ -646,7 +627,6 @@ public:
       * @param equivalent_right_stream_column_to_left_stream_column - equivalent right stream column name to left stream column map.
       * @param cross_type_equivalent_columns - the equivalent columns whose replacement is a cast of the opposite side's
       * key rather than a rename of an equal-typed column.
-      * @param null_rejecting_equivalent_columns - equivalent columns that are never null in a matched row
       * @param equivalent_expression_nodes - a JOIN key can be an expression that this DAG computes again, so no input
       * has its name. The map key is a node of this DAG that computes such a JOIN key. The map value is the name
       * that the JOIN key has in the two maps above, which go by name.
@@ -665,7 +645,6 @@ public:
         const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & equivalent_left_stream_column_to_right_stream_column,
         const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & equivalent_right_stream_column_to_left_stream_column,
         const NameSet & cross_type_equivalent_columns,
-        const NameSet & null_rejecting_equivalent_columns,
         const UnorderedMapWithMemoryTracking<const Node *, String> & equivalent_expression_nodes,
         bool keep_runtime_filters_out_of_left_stream,
         bool keep_runtime_filters_out_of_right_stream,
@@ -693,11 +672,8 @@ public:
         bool single_output_condition_node = true);
 
     /// Check if `predicate` is a combination of AND functions.
-    /// Returns a list of nodes representing atomic predicates. Right to left.
-    /// An `and` with several parents contributes its atoms once.
+    /// Returns a list of nodes representing atomic predicates.
     static NodeRawConstPtrs extractConjunctionAtoms(const Node * predicate);
-    /// Same, in the written order, the order `and` evaluates them.
-    static NodeRawConstPtrs extractConjunctionAtomsInWrittenOrder(const Node * predicate);
 
     [[nodiscard]] UInt64 getHash() const;
     /// `build_independent` leaves out anything that differs between two builds of the same query -

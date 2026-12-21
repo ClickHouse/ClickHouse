@@ -76,8 +76,8 @@ public:
         const std::optional<PartitionIdsHint> & partitions_hint);
 
     /** Select all the parts in the specified partition for merge, if possible.
-      * force_full_partition_merge - choose to merge even a single part - that is, allow to merge one part "with itself",
-      * but if skip_merged_partition is true than single part with level > 0
+      * final - choose to merge even a single part - that is, allow to merge one part "with itself",
+      * but if setting optimize_skip_merged_partitions is true than single part with level > 0
       * and without expired TTL won't be merged with itself.
       */
     std::expected<MergeSelectorChoices, SelectMergeFailure> selectAllPartsToMergeWithinPartition(
@@ -85,8 +85,8 @@ public:
         const PartsCollectorPtr & parts_collector,
         const MergePredicatePtr & merge_predicate,
         const String & partition_id,
-        bool force_full_partition_merge,
-        bool skip_merged_partition);
+        bool final,
+        bool optimize_skip_merged_partitions);
 
     /** Creates a task to merge parts.
       * If `reservation != nullptr`, now and then reduces the size of the reserved space
@@ -146,9 +146,6 @@ private:
     /// Time of the last TTL delete merge selected in each partition; lost on restart, see `persist_ttl_merge_times`.
     PartitionIdToTTLs delete_ttl_merge_times_by_partition;
 
-    /// Time of the last TTL `GROUP BY` merge selected in each partition; lost on restart, see `persist_ttl_merge_times`.
-    PartitionIdToTTLs group_by_ttl_merge_times_by_partition;
-
     /// Time of the last TTL recompress merge selected in each partition; lost on restart, see `persist_ttl_merge_times`.
     PartitionIdToTTLs recompress_ttl_merge_times_by_partition;
 
@@ -160,7 +157,6 @@ private:
         std::optional<time_t> previous;
     };
     std::unordered_map<String, TTLMergeTimeAdvance> last_delete_ttl_merge_time_advance;
-    std::unordered_map<String, TTLMergeTimeAdvance> last_group_by_ttl_merge_time_advance;
     std::unordered_map<String, TTLMergeTimeAdvance> last_recompress_ttl_merge_time_advance;
     /// Performing TTL merges independently for each partition guarantees that
     /// there is only a limited number of TTL merges and no partition stores data, that is too stale
@@ -173,7 +169,6 @@ std::unordered_map<String, PartitionStatistics> calculateStatisticsForPartitions
 
 String getBestPartitionToOptimizeEntire(
     size_t max_total_size_to_merge,
-    size_t max_parts_to_merge,
     const ContextPtr & context,
     const MergeTreeSettingsPtr & settings,
     const std::unordered_map<String, PartitionStatistics> & stats,

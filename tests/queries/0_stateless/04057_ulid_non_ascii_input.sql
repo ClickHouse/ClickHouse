@@ -1,3 +1,4 @@
+-- Tags: no-fasttest
 -- Test that ULIDStringToDateTime properly rejects non-ASCII input without buffer overflow
 
 SELECT ULIDStringToDateTime(unhex(repeat('ff', 26))); -- { serverError BAD_ARGUMENTS }

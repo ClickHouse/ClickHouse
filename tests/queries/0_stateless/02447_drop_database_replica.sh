@@ -55,9 +55,9 @@ $CLICKHOUSE_CLIENT -q "create database $db9 engine=Replicated('/test/${CLICKHOUS
 $CLICKHOUSE_CLIENT -q "detach database $db9"
 $CLICKHOUSE_CLIENT -q "insert into system.zookeeper(name, path, value) values ('active', '/test/${CLICKHOUSE_DATABASE}/rdb/replicas/s9|r9', '${REPLICA_UUID}')"
 
-$CLICKHOUSE_CLIENT --distributed_ddl_task_timeout=3 --distributed_ddl_output_mode=none_only_active -q "create table $db.t22 (n int) engine=Log" 2>&1| grep -Fac "TIMEOUT_EXCEEDED"
-$CLICKHOUSE_CLIENT --distributed_ddl_task_timeout=3 --distributed_ddl_output_mode=throw_only_active -q "create table $db.t33 (n int) engine=Log" 2>&1| grep -Fac "TIMEOUT_EXCEEDED"
-$CLICKHOUSE_CLIENT --distributed_ddl_task_timeout=3 --distributed_ddl_output_mode=null_status_on_timeout_only_active -q "create table $db.t44 (n int) engine=Log" | sort
+$CLICKHOUSE_CLIENT --distributed_ddl_task_timeout=5 --distributed_ddl_output_mode=none_only_active -q "create table $db.t22 (n int) engine=Log" 2>&1| grep -Fac "TIMEOUT_EXCEEDED"
+$CLICKHOUSE_CLIENT --distributed_ddl_task_timeout=5 --distributed_ddl_output_mode=throw_only_active -q "create table $db.t33 (n int) engine=Log" 2>&1| grep -Fac "TIMEOUT_EXCEEDED"
+$CLICKHOUSE_CLIENT --distributed_ddl_task_timeout=5 --distributed_ddl_output_mode=null_status_on_timeout_only_active -q "create table $db.t44 (n int) engine=Log" | sort
 
 $CLICKHOUSE_CLIENT -q "attach database $db9"
 $CLICKHOUSE_CLIENT -q "drop database $db9"

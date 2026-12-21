@@ -72,10 +72,10 @@ public:
     {
         DataTypes types
         {
-            make_intrusive<DataTypeNumber<Float64>>(),
-            make_intrusive<DataTypeNumber<Float64>>(),
-            make_intrusive<DataTypeNumber<Float64>>(),
-            make_intrusive<DataTypeNumber<Float64>>(),
+            std::make_shared<DataTypeNumber<Float64>>(),
+            std::make_shared<DataTypeNumber<Float64>>(),
+            std::make_shared<DataTypeNumber<Float64>>(),
+            std::make_shared<DataTypeNumber<Float64>>(),
         };
 
         Strings names
@@ -86,7 +86,7 @@ public:
             "confidence_interval_high"
         };
 
-        return make_intrusive<DataTypeTuple>(
+        return std::make_shared<DataTypeTuple>(
             std::move(types),
             std::move(names)
         );

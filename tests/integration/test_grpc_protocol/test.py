@@ -889,7 +889,7 @@ def test_stream_input_left_open_by_many_concurrent_clients():
 
 
 def wait_for_no_grpc_call_threads(instance=node, timeout=60):
-    # A `gRPCServerCall` thread exists only while a call is being handled: the thread pool
+    # A `gRPCServerCall` thread exists only while a call is being handled: the global thread pool
     # renames its worker back to the default as soon as the call's function returns. So a thread
     # still carrying that name long after every call has been cancelled means the server hung in
     # the teardown of a call.
@@ -910,21 +910,6 @@ def wait_for_no_grpc_call_threads(instance=node, timeout=60):
                 f"{count} gRPC call thread(s) did not finish:\n{traces}"
             )
         time.sleep(0.5)
-
-
-def wait_for_grpc_call_threads(instance, count, timeout=30):
-    # A call runs on a thread once its `gRPCServerCall` thread exists, so it no longer waits for one.
-    deadline = time.time() + timeout
-    while (
-        int(
-            instance.query(
-                "SELECT count() FROM system.stack_trace WHERE thread_name = 'gRPCServerCall'"
-            ).strip()
-        )
-        < count
-    ):
-        assert time.time() < deadline, f"Fewer than {count} gRPC call threads"
-        time.sleep(0.2)
 
 
 def test_stream_io_client_cancelled_while_input_left_open():
@@ -983,8 +968,6 @@ def test_first_query_info_timeout():
             stream_input = stub.ExecuteQueryWithStreamInput.future(
                 send_nothing(), timeout=30
             )
-            # With `listen_backlog` = 1 a second call is refused while the first one still waits for a thread.
-            wait_for_grpc_call_threads(node_limits, 1)
             stream_io = stub.ExecuteQueryWithStreamIO(send_nothing(), timeout=30)
             with pytest.raises(grpc.RpcError) as error:
                 stream_input.result()
@@ -1081,32 +1064,13 @@ def test_streamed_input_after_first_query_info_has_no_timeout():
         node_limits.query("DROP TABLE IF EXISTS t")
 
 
-def test_calls_wait_for_a_connection_thread_then_are_refused():
-    # `node_limits` serves at most `max_connections` = 4 connections and gRPC calls at a time, and
-    # lets `listen_backlog` = 1 call wait for a thread. A native query and 3 gRPC calls take the 4
-    # threads, so a gRPC call waits for a thread a native connection holds. No other TCP query can
-    # run while the 4 threads are taken, so the server is queried only before and after that.
-    tcp_hold_id = f"grpc_limits_tcp_hold_{uuid.uuid4().hex}"
-    tcp_hold = node_limits.get_query_request(
-        "SELECT number FROM system.numbers WHERE NOT ignore(sleepEachRow(0.1)) SETTINGS max_block_size = 1",
-        query_id=tcp_hold_id,
-    )
-    # Polled over HTTP: with `listen_backlog` = 1 a native connection could refuse the native query.
-    deadline = time.time() + 60
-    while (
-        node_limits.http_query(
-            f"SELECT count() FROM system.processes WHERE query_id = '{tcp_hold_id}'"
-        )
-        != "1\n"
-    ):
-        assert time.time() < deadline, "The native query did not start"
-        time.sleep(0.2)
-
+def test_calls_over_max_connections_are_refused():
+    # `node_limits` runs at most `max_connections` = 4 gRPC calls at a time: a new call is refused at once.
     with create_channel(cluster.get_instance_ip("node_limits")) as channel:
         stub = clickhouse_grpc_pb2_grpc.ClickHouseStub(channel)
         holds = []
         try:
-            for _ in range(3):
+            for _ in range(4):
                 hold = stub.ExecuteQueryWithStreamOutput(
                     clickhouse_grpc_pb2.QueryInfo(
                         query="SELECT number FROM system.numbers WHERE NOT ignore(sleepEachRow(0.1))",
@@ -1116,30 +1080,28 @@ def test_calls_wait_for_a_connection_thread_then_are_refused():
                     timeout=120,
                 )
                 holds.append(hold)
-                # A result is sent only by a running call, so this call has taken a thread.
+                # A result is sent only by a running call.
                 next(hold)
 
-            waiting = stub.ExecuteQuery.future(
-                clickhouse_grpc_pb2.QueryInfo(query="SELECT 5"), timeout=120
-            )
             with pytest.raises(grpc.RpcError) as error:
                 stub.ExecuteQuery(
-                    clickhouse_grpc_pb2.QueryInfo(query="SELECT 6"), timeout=30
+                    clickhouse_grpc_pb2.QueryInfo(query="SELECT 5"), timeout=30
                 )
             assert error.value.code() == grpc.StatusCode.CANCELLED
             node_limits.wait_for_log_line(
-                r"Refusing call ExecuteQuery\(\): 1 calls wait for a thread"
+                r"Refusing call ExecuteQuery\(\): 4 calls are running"
             )
-            assert not waiting.done()
         finally:
             for hold in holds:
                 hold.cancel()
-            node_limits.query(f"KILL QUERY WHERE query_id = '{tcp_hold_id}' SYNC")
-            tcp_hold.get_answer_and_error()
 
-        result = waiting.result()
+        # Once the calls have ended, a new call is served.
+        wait_for_no_grpc_call_threads(node_limits)
+        result = stub.ExecuteQuery(
+            clickhouse_grpc_pb2.QueryInfo(query="SELECT 6"), timeout=60
+        )
         assert not result.HasField("exception")
-        assert result.output == b"5\n"
+        assert result.output == b"6\n"
 
     # The row appears with the first update of the asynchronous metrics.
     deadline = time.time() + 120
@@ -1154,71 +1116,6 @@ def test_calls_wait_for_a_connection_thread_then_are_refused():
     ):
         assert time.time() < deadline, "GRPCRejectedConnections is still 0"
         time.sleep(0.5)
-    wait_for_no_grpc_call_threads(node_limits)
-
-
-def test_waiting_call_is_dropped_at_shutdown():
-    # A stopped gRPC listener drops the calls that wait for a thread, so they do not delay the shutdown.
-    refused = int(node_limits.count_in_log("Refusing call ExecuteQuery"))
-    try:
-        with create_channel(cluster.get_instance_ip("node_limits")) as channel:
-            stub = clickhouse_grpc_pb2_grpc.ClickHouseStub(channel)
-            holds = []
-            try:
-                for _ in range(4):
-                    hold = stub.ExecuteQueryWithStreamOutput(
-                        clickhouse_grpc_pb2.QueryInfo(
-                            query="SELECT number FROM system.numbers WHERE NOT ignore(sleepEachRow(0.1))",
-                            settings={
-                                "max_block_size": "1",
-                                "interactive_delay": "100000",
-                            },
-                            output_format="TabSeparated",
-                        ),
-                        timeout=120,
-                    )
-                    holds.append(hold)
-                    # A result is sent only by a running call, so this call has taken a thread.
-                    next(hold)
-
-                waiting = stub.ExecuteQuery.future(
-                    clickhouse_grpc_pb2.QueryInfo(query="SELECT 5"), timeout=120
-                )
-                # The next call is refused only once `waiting` waits for a thread.
-                with pytest.raises(grpc.RpcError) as error:
-                    stub.ExecuteQuery(
-                        clickhouse_grpc_pb2.QueryInfo(query="SELECT 6"), timeout=30
-                    )
-                assert error.value.code() == grpc.StatusCode.CANCELLED
-                deadline = time.time() + 60
-                while (
-                    int(node_limits.count_in_log("Refusing call ExecuteQuery"))
-                    != refused + 1
-                ):
-                    assert time.time() < deadline, "The refusal is not logged"
-                    time.sleep(0.5)
-
-                node_limits.exec_in_container(
-                    [
-                        "bash",
-                        "-c",
-                        f"kill -TERM {node_limits.get_process_pid('clickhouse server')}",
-                    ],
-                    user="root",
-                )
-                # The shutdown then cancels the queries of the holds: without the drop the waiting call would get a
-                # thread and succeed.
-                with pytest.raises(grpc.RpcError) as error:
-                    waiting.result()
-                assert error.value.code() == grpc.StatusCode.CANCELLED
-            finally:
-                for hold in holds:
-                    hold.cancel()
-        node_limits.wait_start_failed(30)
-    finally:
-        if node_limits.get_process_pid("clickhouse server") is not None:
-            node_limits.stop_clickhouse(kill=True)
-        node_limits.start_clickhouse()
 
 
 def test_cancel_while_generating_output():
