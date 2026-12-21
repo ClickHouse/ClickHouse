@@ -1806,14 +1806,17 @@ private:
     bool scheduleMovePartitionToTableByTTL(BackgroundJobsAssignee & assignee);
     bool moveExpiredPartitionToTable(const String & partition_id, const StorageID & destination);
 
-    std::atomic<bool> ttl_move_to_table_scheduled = false;
-    std::mutex ttl_move_to_table_mutex;
-    /// The partition being moved, and the partitions that the rule does not move again because a move of them failed
-    /// after the destination got their rows.
-    std::unordered_set<String> ttl_move_to_table_blocked_partitions TSA_GUARDED_BY(ttl_move_to_table_mutex);
-    /// The moves assignee retries a scheduled task at once, so failed moves are retried with a backoff of their own.
-    size_t ttl_move_to_table_failures TSA_GUARDED_BY(ttl_move_to_table_mutex) = 0;
-    std::chrono::steady_clock::time_point ttl_move_to_table_retry_after TSA_GUARDED_BY(ttl_move_to_table_mutex);
+    struct TTLMoveToTableState
+    {
+        std::atomic<bool> scheduled = false;
+        std::mutex mutex;
+        /// The partition being moved, and the partitions that the rule does not move again because a move of them failed
+        /// after the destination got their rows.
+        std::unordered_set<String> blocked_partitions TSA_GUARDED_BY(mutex);
+        /// The moves assignee retries a scheduled task at once, so failed moves are retried with a backoff of their own.
+        size_t failures TSA_GUARDED_BY(mutex) = 0;
+        std::chrono::steady_clock::time_point retry_after TSA_GUARDED_BY(mutex);
+    };
 
 public:
 
@@ -2133,6 +2136,9 @@ protected:
     /// UNIQUE KEY - sidecar lifecycle helper (load-time SST rebuild).
     /// Constructed unconditionally; methods are no-ops on non-UK tables.
     std::unique_ptr<UniqueKeyDenseIndexOps> unique_key_dense_index_ops;
+
+    /// Only for a table that has had a `TTL ... TO TABLE` rule, so that other tables do not pay for it.
+    std::unique_ptr<TTLMoveToTableState> ttl_move_to_table_state;
 
     /// Executors are common for both ReplicatedMergeTree and plain MergeTree
     /// but they are being started and finished in derived classes, so let them be protected.

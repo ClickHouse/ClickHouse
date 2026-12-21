@@ -16302,7 +16302,7 @@ bool MergeTreeData::scheduleDataMovingJob(BackgroundJobsAssignee & assignee)
 
 bool MergeTreeData::scheduleMovePartitionToTableByTTL(BackgroundJobsAssignee & assignee)
 {
-    if (!supportsTTLToTable() || ttl_move_to_table_scheduled.load())
+    if (!supportsTTLToTable() || (ttl_move_to_table_state && ttl_move_to_table_state->scheduled.load()))
         return false;
 
     auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
@@ -16311,6 +16311,11 @@ bool MergeTreeData::scheduleMovePartitionToTableByTTL(BackgroundJobsAssignee & a
     /// A partition is moved as a whole, so all its parts must be loaded, as for `MOVE PARTITION`.
     if (!rule || !outdated_data_parts_loading_finished.load())
         return false;
+
+    /// Only this function creates it, and the moves assignee never runs it concurrently with itself.
+    if (!ttl_move_to_table_state)
+        ttl_move_to_table_state = std::make_unique<TTLMoveToTableState>();
+    auto & state = *ttl_move_to_table_state;
 
     try
     {
@@ -16327,8 +16332,8 @@ bool MergeTreeData::scheduleMovePartitionToTableByTTL(BackgroundJobsAssignee & a
     }
 
     {
-        std::lock_guard lock(ttl_move_to_table_mutex);
-        if (std::chrono::steady_clock::now() < ttl_move_to_table_retry_after)
+        std::lock_guard lock(state.mutex);
+        if (std::chrono::steady_clock::now() < state.retry_after)
             return false;
     }
 
@@ -16348,8 +16353,8 @@ bool MergeTreeData::scheduleMovePartitionToTableByTTL(BackgroundJobsAssignee & a
             continue;
 
         {
-            std::lock_guard lock(ttl_move_to_table_mutex);
-            if (ttl_move_to_table_blocked_partitions.contains(partition_id))
+            std::lock_guard lock(state.mutex);
+            if (state.blocked_partitions.contains(partition_id))
                 continue;
         }
 
@@ -16362,8 +16367,8 @@ bool MergeTreeData::scheduleMovePartitionToTableByTTL(BackgroundJobsAssignee & a
         return false;
 
     /// Owned by the task, so that it is reset when the task has run or is dropped.
-    auto scheduled_guard = std::make_shared<scope_guard>([this] { ttl_move_to_table_scheduled = false; });
-    ttl_move_to_table_scheduled = true;
+    auto scheduled_guard = std::make_shared<scope_guard>([&state] { state.scheduled = false; });
+    state.scheduled = true;
 
     return assignee.scheduleMoveTask(std::make_shared<ExecutableLambdaAdapter>(
         [this, partition_id = due_partition_id, destination = StorageID(rule->destination_database, rule->destination_name),
@@ -16375,12 +16380,13 @@ bool MergeTreeData::scheduleMovePartitionToTableByTTL(BackgroundJobsAssignee & a
 
 bool MergeTreeData::moveExpiredPartitionToTable(const String & partition_id, const StorageID & destination)
 {
+    auto & state = *ttl_move_to_table_state;
     TTLMoveToTable ttl_move;
     SCOPE_EXIT({
         if (!ttl_move.destination_touched)
         {
-            std::lock_guard lock(ttl_move_to_table_mutex);
-            ttl_move_to_table_blocked_partitions.erase(partition_id);
+            std::lock_guard lock(state.mutex);
+            state.blocked_partitions.erase(partition_id);
         }
     });
 
@@ -16405,16 +16411,16 @@ bool MergeTreeData::moveExpiredPartitionToTable(const String & partition_id, con
 
         /// Marked before the move, so that a failed move needs no allocation to stay marked.
         {
-            std::lock_guard lock(ttl_move_to_table_mutex);
-            ttl_move_to_table_blocked_partitions.insert(partition_id);
+            std::lock_guard lock(state.mutex);
+            state.blocked_partitions.insert(partition_id);
         }
         movePartitionToTableByTTL(dest_table, partition, context, ttl_move);
 
         if (ttl_move.moved)
         {
             {
-                std::lock_guard lock(ttl_move_to_table_mutex);
-                ttl_move_to_table_failures = 0;
+                std::lock_guard lock(state.mutex);
+                state.failures = 0;
             }
             LOG_INFO(log, "Moved partition {} to table {} by TTL", partition_id, destination.getNameForLogs());
         }
@@ -16423,10 +16429,10 @@ bool MergeTreeData::moveExpiredPartitionToTable(const String & partition_id, con
     catch (...)
     {
         {
-            std::lock_guard lock(ttl_move_to_table_mutex);
-            const auto backoff = std::chrono::seconds(std::min<size_t>(600, size_t{1} << std::min<size_t>(ttl_move_to_table_failures, 10)));
-            ++ttl_move_to_table_failures;
-            ttl_move_to_table_retry_after = std::chrono::steady_clock::now() + backoff;
+            std::lock_guard lock(state.mutex);
+            const auto backoff = std::chrono::seconds(std::min<size_t>(600, size_t{1} << std::min<size_t>(state.failures, 10)));
+            ++state.failures;
+            state.retry_after = std::chrono::steady_clock::now() + backoff;
         }
 
         if (ttl_move.destination_touched)
