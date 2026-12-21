@@ -4,6 +4,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Common/checkStackSize.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <base/defines.h>
@@ -1372,6 +1373,8 @@ void applyToFunction(ASTPtr & node, ASTFunction & function)
 
 void visit(ASTPtr & node)
 {
+    checkStackSize();
+
     if (!node)
         return;
 

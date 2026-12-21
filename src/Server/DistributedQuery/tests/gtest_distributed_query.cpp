@@ -628,7 +628,7 @@ TEST_F(DistributedQueryTest, StatelessWorkerClusterPlanSizing)
         getContext().context->setClustersConfig(loaded.configuration);
         /// Planning resolves providers through the process-global registry; keep its cached providers
         /// in step with each sub-config.
-        getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRef());
+        getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRefSlow());
     };
 
     auto make_query_context = [&](const String & cluster, UInt64 workers_num)

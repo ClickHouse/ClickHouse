@@ -47,13 +47,10 @@
 #include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
 #include <Common/setThreadName.h>
-#include <Common/threadPoolCallbackRunner.h>
 
 #include <boost/algorithm/string/join.hpp>
-#include <boost/range/adaptor/map.hpp>
 #include <Poco/String.h>
 
-#include <future>
 #include <ranges>
 
 #include <boost/algorithm/string.hpp>
@@ -181,7 +178,7 @@ RestorerFromBackup::RestorerFromBackup(
     , restore_query_elements(restore_query_elements_)
     , restore_coordination(restore_coordination_)
     , after_task_callback(after_task_callback_)
-    , create_table_timeout(context->getConfigRef().getUInt64("backups.create_table_timeout", 300000))
+    , create_table_timeout(context->getConfigRefSlow().getUInt64("backups.create_table_timeout", 300000))
     , zookeeper_retries_info(
           context->getSettingsRef()[Setting::backup_restore_keeper_max_retries],
           context->getSettingsRef()[Setting::backup_restore_keeper_retry_initial_backoff_ms],
@@ -228,7 +225,7 @@ void RestorerFromBackup::run(Mode mode_)
     if (mode == Mode::CHECK_ACCESS_ONLY)
     {
         std::lock_guard lock{mutex};
-        for (const auto & table_name : table_infos | boost::adaptors::map_keys)
+        for (const auto & table_name : table_infos | std::views::keys)
             if (table_name.database == DatabaseCatalog::TEMPORARY_DATABASE)
                 throw Exception(
                     ErrorCodes::INCORRECT_QUERY, "Temporary table {} cannot be restored ON CLUSTER", backQuoteIfNeed(table_name.table));
@@ -313,28 +310,15 @@ void RestorerFromBackup::setStage(const String & new_stage, const String & messa
 
 void RestorerFromBackup::schedule(std::function<void()> && task_, ThreadName thread_name_)
 {
-    if (exception_caught)
-        return;
-
-    checkIsQueryCancelled();
-
-    auto future = scheduleFromThreadPoolUnsafe<void>(
+    BackupMetadataFinder::schedule(
         [this, task = std::move(task_)]() mutable
         {
-            if (exception_caught)
-                return;
-            checkIsQueryCancelled();
-
             std::move(task)();
 
             if (after_task_callback)
                 after_task_callback();
         },
-        thread_pool,
         thread_name_);
-
-    std::lock_guard lock{mutex};
-    futures.push_back(std::move(future));
 }
 
 void RestorerFromBackup::findDatabasesAndTablesInBackup()
@@ -401,13 +385,13 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
     AccessRights required_access_rights;
     std::optional<String> sql_defined_handlers_data_path;
 
-    /// The hosts of `RESTORE ... ON CLUSTER` create the objects without the user, with only the rights on named collections
-    /// derived from their definitions, which they cannot verify: so their initiator requires them. A local `RESTORE` creates
-    /// them with the user's context, which checks their collections, except for the source of a dictionary, which is loaded
-    /// with the global context.
-    auto named_collection_rights = [&](const ASTCreateQuery & create, const ReplacedToNullOnRestore & replaced)
+    /// The hosts of `RESTORE ... ON CLUSTER` and the replicas of a `Replicated` database create the objects without the user,
+    /// with only the rights on named collections derived from their definitions, which they cannot verify: so their initiator
+    /// requires them. A local `RESTORE` into another database creates them with the user's context, which checks their
+    /// collections, except for the source of a dictionary, which is loaded with the global context.
+    auto named_collection_rights = [&](const ASTCreateQuery & create, const ReplacedToNullOnRestore & replaced, bool created_by_replicas)
     {
-        if (mode == Mode::CHECK_ACCESS_ONLY)
+        if (mode == Mode::CHECK_ACCESS_ONLY || created_by_replicas)
             return getNamedCollectionsOfDefinition(create, replaced).getRights();
         AccessRightsElements rights;
         if (!replaced.external_dictionary_source)
@@ -433,7 +417,8 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             && (mode != Mode::CHECK_ACCESS_ONLY || restore_settings.core_settings.tryGet(setting_name) != nullptr);
     };
 
-    /// The definitions that this restore creates, with what of them the hosts replace by `Null`. The objects are created by
+    /// The definitions that this restore creates, with what of them the hosts replace by `Null`, and whether the replicas of
+    /// a `Replicated` database create the object. The objects are created by
     /// internal queries, which read the collections with full access on the hosts of `ON CLUSTER`: the initiator requires the
     /// rights on the collections of exactly these definitions, and the hosts get exactly these rights.
     auto for_each_created_definition = [&](const std::unordered_map<String, DatabaseInfo> & databases,
@@ -441,6 +426,17 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
     {
         const bool engines_replaced_to_null
             = replaced_to_null(Setting::restore_replace_external_engines_to_null, REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING);
+        /// Whether the database is `Replicated`, whether it exists or the restore creates it from the backup.
+        auto is_replicated_database = [&](const String & database_name)
+        {
+            if (auto database = DatabaseCatalog::instance().tryGetDatabase(database_name))
+                return database->getEngineName() == "Replicated";
+            const auto it = databases.find(database_name);
+            if (it == databases.end() || !it->second.create_database_query)
+                return false;
+            const auto & create_database = it->second.create_database_query->as<const ASTCreateQuery &>();
+            return create_database.storage && create_database.storage->engine && create_database.storage->engine->name == "Replicated";
+        };
         if (restore_settings.create_database != RestoreDatabaseCreationMode::kMustExist)
         {
             for (const auto & [database_name, database_info] : databases)
@@ -449,7 +445,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                     continue;
                 if (engines_replaced_to_null && !getSkippedDatabaseEngine(database_info.create_database_query, context).empty())
                     continue;
-                function(database_info.create_database_query->as<const ASTCreateQuery &>(), ReplacedToNullOnRestore{});
+                function(database_info.create_database_query->as<const ASTCreateQuery &>(), ReplacedToNullOnRestore{}, /*created_by_replicas=*/ false);
             }
         }
         if (restore_settings.create_table == RestoreTableCreationMode::kMustExist)
@@ -479,7 +475,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                     = replaced_to_null(Setting::restore_replace_external_table_functions_to_null, REPLACE_EXTERNAL_TABLE_FUNCTIONS_TO_NULL_SETTING)
                     && !(properties && properties->allow_readonly);
             }
-            function(create, replaced);
+            function(create, replaced, is_replicated_database(table_name.database));
         }
     };
 
@@ -500,16 +496,16 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
         if (context->isReplayWithNamedCollectionRights())
         {
             NamedCollectionsOfQuery collections;
-            for_each_created_definition(database_infos, table_infos, [&](const ASTCreateQuery & create, const ReplacedToNullOnRestore & replaced)
+            for_each_created_definition(database_infos, table_infos, [&](const ASTCreateQuery & create, const ReplacedToNullOnRestore & replaced, bool)
             {
                 collections.merge(getNamedCollectionsOfDefinition(create, replaced));
             });
             context->addReplayNamedCollectionRights(collections.getRights());
         }
 
-        for_each_created_definition(database_infos, table_infos, [&](const ASTCreateQuery & create, const ReplacedToNullOnRestore & replaced)
+        for_each_created_definition(database_infos, table_infos, [&](const ASTCreateQuery & create, const ReplacedToNullOnRestore & replaced, bool created_by_replicas)
         {
-            required_access.append_range(named_collection_rights(create, replaced));
+            required_access.append_range(named_collection_rights(create, replaced, created_by_replicas));
             required_access.append_range(InterpreterCreateQuery::getFileAccessOfDictionary(create, replaced.external_dictionary_source));
         });
 
@@ -900,7 +896,7 @@ void RestorerFromBackup::createAndCheckDatabases()
     {
         std::lock_guard lock{mutex};
         database_names.reserve(database_infos.size());
-        std::ranges::copy(database_infos | boost::adaptors::map_keys, std::back_inserter(database_names));
+        std::ranges::copy(database_infos | std::views::keys, std::back_inserter(database_names));
     }
 
     /// An `Overlay` database checks on creation that its sources exist, and they cannot be other `Overlay` databases,
@@ -1519,6 +1515,9 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
                     existing_table_def->formatForErrorMessage(),
                     table_def_from_backup->formatForErrorMessage());
             }
+
+            std::lock_guard lock{mutex};
+            tables_with_same_definition.insert(storage.get());
         }
     }
     catch (Exception & e)
@@ -1528,13 +1527,19 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
     }
 }
 
+bool RestorerFromBackup::isTableDefinitionSameAsInBackup(const IStorage & storage) const
+{
+    std::lock_guard lock{mutex};
+    return tables_with_same_definition.contains(&storage);
+}
+
 void RestorerFromBackup::insertDataToTables()
 {
     std::vector<QualifiedTableName> table_names;
     {
         std::lock_guard lock{mutex};
         table_names.reserve(table_infos.size());
-        std::ranges::copy(table_infos | boost::adaptors::map_keys, std::back_inserter(table_names));
+        std::ranges::copy(table_infos | std::views::keys, std::back_inserter(table_names));
     }
 
     for (const auto & table_name : table_names)

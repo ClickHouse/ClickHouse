@@ -222,7 +222,7 @@ public:
         Case<IsDataTypeDecimal<RightDataType> && IsFloatingPoint<LeftDataType>, DataTypeFloat64>,
 
         Case<IsOperation<Operation>::bit_hamming_distance && IsIntegral<LeftDataType> && IsIntegral<RightDataType>, DataTypeUInt8>,
-        Case<IsOperation<Operation>::bit_hamming_distance && IsFixedString<LeftDataType> && IsFixedString<RightDataType>, DataTypeUInt16>,
+        Case<IsOperation<Operation>::bit_hamming_distance && IsFixedString<LeftDataType> && IsFixedString<RightDataType>, DataTypeUInt32>,
         Case<IsOperation<Operation>::bit_hamming_distance && IsString<LeftDataType> && IsString<RightDataType>, DataTypeUInt64>,
 
           /// Decimal <op> Real is not supported (traditional DBs convert Decimal <op> Real to Real)
@@ -249,7 +249,7 @@ public:
         Case<IsOperation<Operation>::allow_decimal && IsDataTypeDecimal<RightDataType> && IsFloatingPoint<LeftDataType>, DataTypeFloat64>,
 
         Case<IsOperation<Operation>::bit_hamming_distance && IsIntegral<LeftDataType> && IsIntegral<RightDataType>, DataTypeUInt8>,
-        Case<IsOperation<Operation>::bit_hamming_distance && IsFixedString<LeftDataType> && IsFixedString<RightDataType>, DataTypeUInt16>,
+        Case<IsOperation<Operation>::bit_hamming_distance && IsFixedString<LeftDataType> && IsFixedString<RightDataType>, DataTypeUInt32>,
         Case<IsOperation<Operation>::bit_hamming_distance && IsString<LeftDataType> && IsString<RightDataType>, DataTypeUInt64>,
 
         /// Decimal <op> Real is not supported (traditional DBs convert Decimal <op> Real to Real)
@@ -569,8 +569,10 @@ private:
 template <typename Op>
 struct FixedStringReduceOperationImpl
 {
+    static_assert(MAX_FIXEDSTRING_SIZE * 8 <= std::numeric_limits<UInt32>::max(), "The Hamming distance of two FixedString values must fit in UInt32");
+
     template <OpCase op_case>
-    static void process(const UInt8 * __restrict a, const UInt8 * __restrict b, UInt16 * __restrict result, size_t size, size_t N)
+    static void process(const UInt8 * __restrict a, const UInt8 * __restrict b, UInt32 * __restrict result, size_t size, size_t N)
     {
         if constexpr (op_case == OpCase::Vector)
             vectorVector(a, b, result, size, N);
@@ -581,7 +583,7 @@ struct FixedStringReduceOperationImpl
     }
 
 private:
-    static void vectorVector(const UInt8 * __restrict a, const UInt8 * __restrict b, UInt16 * __restrict result, size_t size, size_t N)
+    static void vectorVector(const UInt8 * __restrict a, const UInt8 * __restrict b, UInt32 * __restrict result, size_t size, size_t N)
     {
         for (size_t i = 0; i < size; ++i)
         {
@@ -593,7 +595,7 @@ private:
         }
     }
 
-    static void vectorConstant(const UInt8 * __restrict a, const UInt8 * __restrict b, UInt16 * __restrict result, size_t size, size_t N)
+    static void vectorConstant(const UInt8 * __restrict a, const UInt8 * __restrict b, UInt32 * __restrict result, size_t size, size_t N)
     {
         for (size_t i = 0; i < size; ++i)
         {
@@ -3081,7 +3083,7 @@ public:
                         if (left.getN() == right.getN())
                         {
                             if constexpr (is_bit_hamming_distance)
-                                type_res = make_intrusive<DataTypeUInt16>();
+                                type_res = make_intrusive<DataTypeUInt32>();
                             else
                                 type_res = make_intrusive<LeftDataType>(left.getN());
                             return true;
@@ -3224,7 +3226,7 @@ public:
 
                 if constexpr (is_bit_hamming_distance)
                 {
-                    auto col_res = ColumnUInt16::create();
+                    auto col_res = ColumnUInt32::create();
                     auto & data = col_res->getData();
                     data.resize_fill(col_left->size());
 
@@ -3268,7 +3270,7 @@ public:
 
             if constexpr (is_bit_hamming_distance)
             {
-                auto col_res = ColumnUInt16::create();
+                auto col_res = ColumnUInt32::create();
                 auto & data = col_res->getData();
                 data.resize_fill(is_right_column_const ? col_left->size() : col_right->size());
 
@@ -3727,9 +3729,8 @@ template <typename LeftColumnType, typename A, typename B>
                     || (!(is_signed_v<T0> && is_signed_v<T1>) && !(sizeof(T0) == sizeof(T1) && is_signed_v<T1>)));
 
             /// `positiveModulo` additionally branches on the sign of the original divisor type when
-            /// adjusting a negative remainder (and throws for the minimal signed divisor value), so
-            /// it is only pruned for a strictly narrower unsigned divisor, where the adjustment
-            /// arithmetic provably coincides.
+            /// adjusting a negative remainder, so it is only pruned for a strictly narrower unsigned
+            /// divisor, where the adjustment arithmetic provably coincides.
             constexpr bool op_is_prunable_positive_modulo = (IsOperation<Op>::positive_modulo || IsOperation<Op>::positive_modulo_or_null)
                 && is_integer<T0> && is_integer<T1> && sizeof(T0) > sizeof(T1) && is_unsigned_v<T1>;
 
