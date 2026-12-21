@@ -108,9 +108,9 @@ public:
             return;
 
         /// It makes sense to execute functions which are deterministic
-        /// in scope of query because they are usually constant expressions.
+        /// in scope of one execution because they are usually constant expressions.
         auto builder = FunctionFactory::instance().get(function.name, data.context);
-        if (builder->isDeterministic() || !builder->isDeterministicInScopeOfQuery())
+        if (builder->isDeterministic() || !builder->isDeterministicInScopeOfExecution())
             return;
 
         Field field;
