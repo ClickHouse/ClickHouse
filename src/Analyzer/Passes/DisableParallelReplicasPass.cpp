@@ -15,6 +15,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
+    extern const SettingsBool parallel_replicas_plan_based;
 }
 
 class DisableParallelReplicasVisitor : public InDepthQueryTreeVisitorWithContext<DisableParallelReplicasVisitor>
@@ -26,6 +27,7 @@ public:
     DisableParallelReplicasVisitor(ContextPtr context, bool dry_run_)
         : Base(std::move(context))
         , dry_run(dry_run_)
+        , query_based(!getSettings()[Setting::parallel_replicas_plan_based])
     {
     }
 
@@ -51,8 +53,11 @@ public:
             if (query_node->isCorrelated())
                 is_correlated = true;
 
+        /// Query-based parallel replicas replace the self-reference of a recursive CTE with a `_data_*` table
+        /// when they ship the query, so the recursion has to stay on the initiator.
         if (auto * union_node = node->as<UnionNode>())
-            if (union_node->isCorrelated())
+            if (union_node->isCorrelated()
+                || (union_node->hasRecursiveCTETable() && query_based))
                 is_correlated = true;
     }
 
@@ -82,6 +87,8 @@ public:
 
 private:
     const bool dry_run;
+    /// One query uses one implementation of parallel replicas, so the top-level context decides.
+    const bool query_based;
     bool is_correlated = false;
     bool kept_in_some_query = false;
     bool reads_opaque_storage = false;
