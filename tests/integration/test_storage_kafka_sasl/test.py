@@ -150,7 +150,7 @@ def test_kafka_sasl_server_credentials_need_server_brokers(kafka_cluster):
 
         CREATE TABLE test.kafka_sasl (key int, value String)
             ENGINE = Kafka
-            SETTINGS kafka_broker_list = 'kafka_sasl:19092',
+            SETTINGS kafka_broker_list = '{broker_list}',
                      kafka_flush_interval_ms = 1000,
                      kafka_topic_list = 'topic_server_credentials',
                      kafka_group_name = 'group_server_credentials',
@@ -162,7 +162,7 @@ def test_kafka_sasl_server_credentials_need_server_brokers(kafka_cluster):
             config_file_path, config.format(user=kafka_sasl_user, password=kafka_sasl_pass, brokers="")
         ):
             instance.restart_clickhouse()
-            instance.query(create_table)
+            instance.query(create_table.format(broker_list="kafka_sasl:19092"))
             error = instance.query_and_get_error("INSERT INTO test.kafka_sasl VALUES (1, 'refused')")
             assert "are used only for the brokers that the server configuration sets" in error
 
@@ -175,7 +175,8 @@ def test_kafka_sasl_server_credentials_need_server_brokers(kafka_cluster):
             ),
         ):
             instance.restart_clickhouse()
-            instance.query(create_table)
+            # The table names a closed port: the client reaches the broker only through `<bootstrap_servers>`.
+            instance.query(create_table.format(broker_list="kafka_sasl:1"))
             instance.query("INSERT INTO test.kafka_sasl VALUES (1, 'produced')")
             instance.query(
                 """
