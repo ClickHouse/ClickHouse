@@ -1,6 +1,7 @@
 #include <Storages/Statistics/StatisticsCountMinSketch.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/IDataType.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/convertFieldToType.h>
@@ -29,6 +30,34 @@ static constexpr auto num_buckets = 2718uz;
 static constexpr UInt64 serialized_size_empty = 2 * sizeof(UInt64);
 static constexpr UInt64 serialized_size_full = serialized_size_empty + (1 + num_hashes * num_buckets) * sizeof(UInt64);
 
+namespace
+{
+
+/// The sketch hashes raw bytes, so `-0` is replaced by `0`, which compares equal to it.
+StringRef normalizeZero(StringRef data, const DataTypePtr & type)
+{
+    static constexpr Float32 zero32 = 0;
+    static constexpr Float64 zero64 = 0;
+    const WhichDataType which(type);
+    if (which.isFloat32())
+    {
+        Float32 value;
+        memcpy(&value, data.data, sizeof(value));
+        if (value == 0)
+            return {reinterpret_cast<const char *>(&zero32), sizeof(zero32)};
+    }
+    else if (which.isFloat64())
+    {
+        Float64 value;
+        memcpy(&value, data.data, sizeof(value));
+        if (value == 0)
+            return {reinterpret_cast<const char *>(&zero64), sizeof(zero64)};
+    }
+    return data;
+}
+
+}
+
 StatisticsCountMinSketch::StatisticsCountMinSketch(const SingleStatisticsDescription & description, const DataTypePtr & data_type_)
     : IStatistics(description)
     , sketch(num_hashes, num_buckets)
@@ -54,7 +83,7 @@ std::optional<Float64> StatisticsCountMinSketch::estimateEqual(const Field & val
         /// stores. Insert into a temporary column to get the same byte representation as build().
         auto temp_col = data_type->createColumn();
         temp_col->insert(val_converted);
-        auto data = temp_col->getDataAt(0);
+        auto data = normalizeZero(temp_col->getDataAt(0), data_type);
         return static_cast<Float64>(sketch.get_estimate(data.data(), data.size()));
     }
 
@@ -70,7 +99,7 @@ void StatisticsCountMinSketch::build(const ColumnPtr & column)
     {
         if (column->isNullAt(row))
             continue;
-        auto data = column->getDataAt(row);
+        auto data = normalizeZero(column->getDataAt(row), data_type);
         sketch.update(data.data(), data.size(), 1);
     }
 }
