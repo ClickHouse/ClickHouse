@@ -49,7 +49,8 @@ DistributedAsyncInsertHeader readHeader(ReadBufferFromFile & in, LoggerPtr log)
 
     /// Check the checksum of the header.
     CityHash_v1_0_2::uint128 expected_checksum;
-    readPODBinary(expected_checksum, in);
+    readBinaryLittleEndian(expected_checksum.low64, in);
+    readBinaryLittleEndian(expected_checksum.high64, in);
     CityHash_v1_0_2::uint128 calculated_checksum =
         CityHash_v1_0_2::CityHash128(header_data.data(), header_data.size());
     if (expected_checksum != calculated_checksum)
