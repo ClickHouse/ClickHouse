@@ -15,6 +15,8 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
+#include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
@@ -53,9 +55,6 @@ void HiddenSecretsCollector::addScalar(const Field & scalar)
     {
         const auto & value = scalar.safeGet<String>();
         addEscaped(value, quoteString);
-        /// A `JSON` value is a string literal cast to `JSON`, and a message can show any of its members on its own.
-        if (value.starts_with('{') || value.starts_with('['))
-            addJSONMembers(value);
         return;
     }
     const String text = applyVisitor(FieldVisitorToString(), scalar);
@@ -68,18 +67,26 @@ void HiddenSecretsCollector::addScalar(const Field & scalar)
 void HiddenSecretsCollector::addJSONString(std::string_view value)
 {
     addEscaped(String(value), quoteString);
-    WriteBufferFromOwnString json;
-    writeJSONString(value, json, FormatSettings{});
-    addValue(std::string_view(json.str()).substr(1, json.str().size() - 2));
+    /// As JSON output writes it, with and without escaping the forward slashes.
+    FormatSettings settings;
+    for (const bool escape_forward_slashes : {true, false})
+    {
+        if (!escape_forward_slashes && value.find('/') == std::string_view::npos)
+            break;
+        settings.json.escape_forward_slashes = escape_forward_slashes;
+        WriteBufferFromOwnString json;
+        writeJSONString(value, json, settings);
+        addValue(std::string_view(json.str()).substr(1, json.str().size() - 2));
+    }
 }
 
-void HiddenSecretsCollector::addJSONMembers([[maybe_unused]] std::string_view text)
+bool HiddenSecretsCollector::addJSONMembers([[maybe_unused]] std::string_view text)
 {
 #if USE_SIMDJSON
     SimdJSONParser parser;
     SimdJSONParser::Element root;
     if (!parser.parse(text, root))
-        return;
+        return false;
 
     VectorWithMemoryTracking<SimdJSONParser::Element> elements{root};
     while (!elements.empty())
@@ -106,7 +113,39 @@ void HiddenSecretsCollector::addJSONMembers([[maybe_unused]] std::string_view te
         else if (element.isUInt64())
             addValue(toString(element.getUInt64()));
     }
+    return true;
+#else
+    return false;
 #endif
+}
+
+void HiddenSecretsCollector::addJSONMembersOfCast(const ASTFunction & cast)
+{
+    const auto * arguments = cast.arguments ? cast.arguments->as<ASTExpressionList>() : nullptr;
+    if (!arguments || arguments->children.size() != 2)
+        return;
+    const auto * value = arguments->children[0]->as<ASTLiteral>();
+    const auto * type = arguments->children[1]->as<ASTLiteral>();
+    if (!value || !type || value->value.getType() != Field::Types::String || type->value.getType() != Field::Types::String
+        || type->value.safeGet<String>().find("JSON") == String::npos)
+        return;
+
+    const auto & text = value->value.safeGet<String>();
+    if (addJSONMembers(text))
+        return;
+    /// A composite with `JSON` values, like `Tuple(JSON)`, is written with each of its values quoted.
+    const char * pos = text.data();
+    const char * const end = text.data() + text.size();
+    while ((pos = find_first_symbols<'\''>(pos, end)) != end)
+    {
+        ReadBufferFromMemory buf(pos, end - pos);
+        String part;
+        if (!tryReadQuotedStringInto<false>(part, buf))
+            return;
+        if (addJSONMembers(part))
+            addEscaped(part, quoteString);
+        pos += buf.count();
+    }
 }
 
 void HiddenSecretsCollector::addMembers(const Field & composite)
@@ -220,6 +259,10 @@ void HiddenSecretsCollector::add(const IAST & hidden)
             for (const auto & change : set_query->changes)
                 add(change.value);
         }
+        /// A `JSON` value, like a query parameter, is a string literal cast to `JSON`, and a message can show any of its
+        /// members on its own.
+        else if (const auto * function = node->as<ASTFunction>(); function && (function->name == "_CAST" || function->name == "CAST"))
+            addJSONMembersOfCast(*function);
         for (const auto & child : node->children)
             nodes.push_back(child.get());
     }

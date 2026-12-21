@@ -7,6 +7,7 @@
 namespace DB
 {
 
+class ASTFunction;
 class ASTIdentifier;
 class IAST;
 class Field;
@@ -36,9 +37,10 @@ private:
     void addIdentifier(const ASTIdentifier & identifier);
     void addQuotedParts(std::string_view text);
     void addMembers(const Field & composite);
-    /// The keys, strings and integers of `text` if it is a JSON object or array.
-    void addJSONMembers(std::string_view text);
+    /// The keys, strings and integers of `text`, and whether it is JSON.
+    bool addJSONMembers(std::string_view text);
     void addJSONString(std::string_view value);
+    void addJSONMembersOfCast(const ASTFunction & cast);
 
     Strings values;
 };
