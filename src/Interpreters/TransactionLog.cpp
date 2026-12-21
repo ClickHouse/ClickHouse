@@ -165,8 +165,9 @@ void TransactionLog::restoreOwnTailPtr(const zkutil::ZooKeeperPtr & zookeeper)
 void TransactionLog::publishSnapshot(CSN csn)
 {
     latest_snapshot = csn;
-    /// Wakes `waitForCSNLoaded`, which a synchronous COMMIT blocks on.
     notifySnapshotWaiters();
+    /// The watermark includes `latest_snapshot`.
+    stamp_advanced.notify_all();
 
     /// CSNs up to `csn` are in `tid_to_csn` now.
     std::lock_guard lock{gap_csn_cache_mutex};
