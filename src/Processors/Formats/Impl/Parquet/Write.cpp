@@ -1554,7 +1554,8 @@ private:
         return 64 - std::countl_zero(UInt64(num_entries - 1));
     }
 
-    UInt32 getOrInsert(const T & value)
+    /// Inlined into `put` and `putMapped`: it is called for every value.
+    ALWAYS_INLINE UInt32 getOrInsert(const T & value)
     {
         typename Map::LookupResult it = nullptr;
         bool inserted = false;
@@ -2494,32 +2495,22 @@ void writeColumnImpl(
                 static constexpr UInt32 salt[8] = {
                     0x47b6137bU, 0x44974d91U, 0x8824ad5bU, 0xa2b7289dU, 0x705495c7U, 0x2df1424bU, 0x9efc4947U, 0x5c6bfb31U};
 
-                for (size_t i = 0; i < data_count; ++i)
+                auto add_to_bloom_filter = [&](const Value & value) ALWAYS_INLINE
                 {
-                    if (low_cardinality)
-                    {
-                        /// Hashing a value into the filter again changes nothing.
-                        UInt8 & in_bloom_filter = entry_in_bloom_filter[batch_entries[i]];
-                        if (in_bloom_filter)
-                            continue;
-                        in_bloom_filter = 1;
-                    }
-
                     UInt64 h = 0;
                     constexpr UInt64 seed = 0;
                     if constexpr (std::is_same_v<ParquetDType, FLBAType>)
-                        h = XXH_INLINE_XXH64(converted[i].ptr, converter.fixedStringSize(), seed);
+                        h = XXH_INLINE_XXH64(value.ptr, converter.fixedStringSize(), seed);
                     else if constexpr (std::is_same_v<ParquetDType, ByteArrayType>)
-                        h = XXH_INLINE_XXH64(converted[i].ptr, converted[i].len, seed);
+                        h = XXH_INLINE_XXH64(value.ptr, value.len, seed);
                     else
                     {
                         /// Parquet bloom filters hash the `PLAIN`-encoded (little-endian) bytes of the value,
                         /// so hash a little-endian copy to produce the same digest on big-endian hosts.
-                        using T = std::decay_t<decltype(converted[i])>;
-                        static_assert(sizeof(T) <= 12, "unexpected non-primitive type");
-                        char le_bytes[sizeof(T)];
-                        unalignedStoreLittleEndian<T>(le_bytes, converted[i]);
-                        h = XXH_INLINE_XXH64(le_bytes, sizeof(T), seed);
+                        static_assert(sizeof(Value) <= 12, "unexpected non-primitive type");
+                        char le_bytes[sizeof(Value)];
+                        unalignedStoreLittleEndian<Value>(le_bytes, value);
+                        h = XXH_INLINE_XXH64(le_bytes, sizeof(Value), seed);
                     }
                     const size_t block_idx = ((h >> 32) * num_blocks) >> 32;
                     chassert(block_idx < num_blocks);
@@ -2532,6 +2523,25 @@ void writeColumnImpl(
                         const size_t bit_idx = y >> 27;
                         bd[block_idx * 8 + word_idx] |= 1u << bit_idx;
                     }
+                };
+
+                if (low_cardinality)
+                {
+                    /// Hashing a value into the filter again changes nothing.
+                    for (size_t i = 0; i < data_count; ++i)
+                    {
+                        UInt8 & in_bloom_filter = entry_in_bloom_filter[batch_entries[i]];
+                        if (!in_bloom_filter)
+                        {
+                            in_bloom_filter = 1;
+                            add_to_bloom_filter(converted[i]);
+                        }
+                    }
+                }
+                else
+                {
+                    for (size_t i = 0; i < data_count; ++i)
+                        add_to_bloom_filter(converted[i]);
                 }
 #pragma clang diagnostic pop
             }
