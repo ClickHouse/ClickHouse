@@ -796,9 +796,7 @@ static VectorWithMemoryTracking<size_t> getLeafPositions(const QueryPlan::Node &
 /// the check, so it is not flattened when the left side stays one relation.
 static bool inputHeadersShareColumnName(const JoinStepLogical & join_step)
 {
-    const auto & left_header = *join_step.getInputHeaders().front();
-    const auto & right_header = *join_step.getInputHeaders().back();
-    return std::ranges::any_of(left_header, [&](const auto & column) { return right_header.has(column.name); });
+    return JoinStepLogical::headersShareColumnName(*join_step.getInputHeaders().front(), *join_step.getInputHeaders().back());
 }
 
 void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, QueryPlan::Nodes & nodes, int join_steps_limit)
@@ -1345,7 +1343,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
         SharedHeaders relation_headers;
         for (const auto * input_node : query_graph_builder.inputs)
             relation_headers.push_back(input_node->step->getOutputHeader());
-        global_expression_actions.checkInputSlots(relation_headers);
+        std::ignore = global_expression_actions.inputsByRelation(relation_headers);
     }
 #endif
 

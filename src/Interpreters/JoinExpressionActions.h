@@ -237,7 +237,7 @@ public:
     /// Checks every input of the DAG: its slot is inside its header, the column there has its name,
     /// and no other input has the same slot.
     [[nodiscard]] VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> inputsByRelation(const SharedHeaders & headers) const;
-    /// Only the checks of `inputsByRelation`.
+    /// The checks of `inputsByRelation`, and that an input reads every column of every header.
     void checkInputSlots(const SharedHeaders & headers) const;
 
     /// Replaces the slots after a change of the inputs or of the layout of a header. `input_slots` has exactly the

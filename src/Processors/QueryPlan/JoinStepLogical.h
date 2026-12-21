@@ -270,6 +270,9 @@ public:
 
     static bool isDummyResultColumn(const ActionsDAG::Node & node);
 
+    /// Whether a column of the left header has the name of a column of the right header.
+    static bool headersShareColumnName(const Block & left_header, const Block & right_header);
+
     [[nodiscard]] UInt64 getRightHashTableCacheKey() const { return right_hash_table_cache_key; }
     void setRightHashTableCacheKey(UInt64 right_hash_table_cache_key_) { right_hash_table_cache_key = right_hash_table_cache_key_; }
 

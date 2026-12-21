@@ -314,6 +314,8 @@ VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> JoinExpressionActions::in
                 "Input {} of the join expressions reads position {} of relation {}, which has column {}: [{}]",
                 input->result_name, slot.position, slot.relation, column.name, headers[slot.relation]->dumpNames());
 
+        chassert(column.type->equals(*input->result_type));
+
         if (std::exchange(result[slot.relation][slot.position], input))
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Two inputs of the join expressions read column {} at position {} of relation {}",
@@ -326,6 +328,16 @@ VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> JoinExpressionActions::in
 void JoinExpressionActions::checkInputSlots(const SharedHeaders & headers) const
 {
     std::ignore = inputsByRelation(headers);
+
+    size_t columns = 0;
+    for (const auto & header : headers)
+        columns += header->columns();
+
+    /// The slots are distinct and inside the headers, so an equal count means that an input reads every column.
+    if (data->actions_dag.getInputs().size() != columns)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The join expressions have {} inputs for the {} columns of the join inputs: {}",
+            data->actions_dag.getInputs().size(), columns, data->actions_dag.dumpDAG());
 }
 
 void JoinExpressionActions::rebindInputs(InputSlots input_slots)
