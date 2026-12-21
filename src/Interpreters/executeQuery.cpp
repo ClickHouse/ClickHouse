@@ -1044,11 +1044,13 @@ static String formatHidingSecretsOnly(const IAST & ast, HiddenSecretsCollector &
     return buf.str();
 }
 
-/// Makes the messages of the query hide the values of the literals of `ast` that are not in `hidden_values` (sorted).
-static void hideLiteralsInQueryMessages(const IAST & ast, const Strings & hidden_values)
+/// Makes the messages of the query hide the values of the literals of `ast` and of the literal tokens of `formatted_text`
+/// that are not in `hidden_values` (sorted).
+static void hideLiteralsInQueryMessages(const IAST & ast, std::string_view formatted_text, const Strings & hidden_values)
 {
     HiddenSecretsCollector collector;
     collector.addLiterals(ast);
+    collector.addLiteralsOfText(formatted_text);
     const Strings values = std::move(collector).extractValues();
     Strings new_values;
     std::ranges::set_difference(values, hidden_values, std::back_inserter(new_values));
@@ -3336,7 +3338,10 @@ static BlockIO executeQueryImpl(
                 text_to_normalize = tryFormatASTForQueryLog(*out_ast).value_or("");
         }
         if (normalize_queries_in_logs && out_ast)
+        {
             hidden_values.addLiterals(*out_ast);
+            hidden_values.addLiteralsOfText(text_to_normalize);
+        }
         hidden_query_values = std::move(hidden_values).extractValues();
         CurrentThread::attachQuerySecrets(hidden_query_values);
 
@@ -3387,8 +3392,9 @@ static BlockIO executeQueryImpl(
         {
             if (out_ast)
             {
-                hideLiteralsInQueryMessages(*out_ast, hidden_query_values);
-                query_for_logging = normalizeQueryTextForLogging(tryFormatASTForQueryLog(*out_ast).value_or(""), log_queries_cut_to_length);
+                const String text = tryFormatASTForQueryLog(*out_ast).value_or("");
+                hideLiteralsInQueryMessages(*out_ast, text, hidden_query_values);
+                query_for_logging = normalizeQueryTextForLogging(text, log_queries_cut_to_length);
             }
             else
                 query_for_logging.clear();
@@ -3598,7 +3604,7 @@ static BlockIO executeQueryImpl(
 
             /// The construction settings add literals that the logged text, made before them, does not have.
             if (normalize_queries_in_logs)
-                hideLiteralsInQueryMessages(*out_ast, hidden_query_values);
+                hideLiteralsInQueryMessages(*out_ast, /*formatted_text=*/ {}, hidden_query_values);
 
             /// A server-owned query lifted above the caller's parser limits must survive being formatted
             /// back to SQL and re-parsed on another node: a `Distributed` / `remote()` fan-out sends the

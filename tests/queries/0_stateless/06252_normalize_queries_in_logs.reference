@@ -15,6 +15,8 @@ c15_0 1 0
 c15b_0 1 0
 c15_1 0 1
 c15b_1 0 1
+c16c_0 1 0
+c16c_1 0 1
 c18_0 1 0
 c18_1 0 1
 -- 1
@@ -76,6 +78,10 @@ c18_0	1	0
 c18_0	1	1	0
 c18_1	0	1
 c18_1	1	0	1
+c16c_0	1	0
+c16c_0	1	1	0
+c16c_1	0	1
+c16c_1	1	0	1
 -- 16
 1	SHOW FUNCTIONS LIKE \'private_pattern_x\'
 1	SELECT COLUMNS(\'dummy|colpattern_secret\') FROM system.one FORMAT Null

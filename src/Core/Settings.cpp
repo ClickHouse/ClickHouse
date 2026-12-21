@@ -2957,7 +2957,7 @@ Possible values:
     DECLARE(Bool, normalize_queries_in_logs, false, R"(
 Replaces the literals in the texts of a query that the logs store with `?`, as the [`normalizeQueryKeepNames`](/reference/functions/regular-functions/other-functions#normalizeQueryKeepNames) function does. The text is the query formatted from its parsed form, so this covers numbers and strings, the values of settings and query parameters, secrets, and strings such as the pattern of `SHOW TABLES LIKE`. `NULL`, `true` and `false` are kept.
 
-The messages that the query makes after it is parsed hide the values of its literals, settings and query parameters, as they hide the secrets of a query. These are its exceptions, including the error that the client receives, and its lines in the server log. A value shorter than 8 bytes is not hidden in the messages.
+The messages that the query makes after it is parsed hide the values that its texts replace with `?`, also the strings that the parser keeps outside of literals, such as the pattern of `COLUMNS`, and the values of its settings and query parameters, as they hide the secrets of a query. These are its exceptions, including the error that the client receives, and its lines in the server log. A value shorter than 8 bytes is not hidden in the messages.
 
 No query plan is stored in the `query_plan` column of `system.query_log` ([`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans)), since a plan holds the constants of the query.
 
@@ -2983,7 +2983,7 @@ Background queries, such as the refreshes of materialized views and the flushes 
 
 Hiding the values in the messages costs time and memory that grow with the total size of the literals, such as a long `IN` list.
 
-Other messages of the server log and error messages can still contain values.
+Other messages of the server log and error messages can still contain values. The `Settings` and `log_comment` columns of `system.query_log` still show the values of the settings of the query. With the setting on, `query_masking_rules` are applied to the formatted text of the query, as for `formatted_query`, so a rule written for the text as it is sent can stop matching it.
 
 Available since version 27.1.
 

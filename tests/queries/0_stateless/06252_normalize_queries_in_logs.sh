@@ -122,6 +122,9 @@ done
 for v in 0 1; do
     ${CLICKHOUSE_CLIENT} --query_id="${q}c16a_$v" --normalize_queries_in_logs=$v --query "SHOW FUNCTIONS LIKE 'private_pattern_x'" > /dev/null
     ${CLICKHOUSE_CLIENT} --query_id="${q}c16b_$v" --normalize_queries_in_logs=$v --query "SELECT COLUMNS('dummy|colpattern_secret') FROM system.one FORMAT Null"
+    out=$(${CLICKHOUSE_CLIENT} --query_id="${q}c16c_$v" --normalize_queries_in_logs=$v \
+        --query "SELECT COLUMNS('colpattern_secret_value[') FROM system.one" 2>&1)
+    echo "c16c_$v $(grep '^Code:' <<< "$out" | grep -c 'colpattern_secret_value') $(grep '^Code:' <<< "$out" | grep -c 'HIDDEN')"
 done
 
 # 17: a secret that the formatter hides in a part of a literal
@@ -271,7 +274,7 @@ done
 sql "SELECT query FROM system.query_log WHERE event_date >= yesterday() AND initial_query_id = '${q}c9a' AND is_initial_query = 0 AND type = 'QueryFinish'"
 
 echo '-- 15'
-for c in c15 c15b c18; do
+for c in c15 c15b c18 c16c; do
     for v in 0 1; do
         sql "SELECT '${c}_$v', position(exception, '_secret_value') > 0, position(exception, '[HIDDEN]') > 0 FROM $(exception_row ${c}_$v)"
         sql "SELECT '${c}_$v', count() > 0, countIf(position(message, '_secret_value') > 0) > 0, countIf(position(message, '[HIDDEN]') > 0) > 0
