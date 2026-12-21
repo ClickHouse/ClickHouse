@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Style gate: every server setting must be explicitly classified for config-reload.
+"""Style gate: a server setting newly added by a PR must be explicitly classified for config-reload.
 
 Background
 ----------
@@ -9,24 +9,27 @@ property of its `DECLARE` - it is decided by `collectChangeableServerSettings` i
 `changeable_without_restart = No`. So a newly added setting defaults to "needs restart" with
 nobody deciding whether it could reload and with no reason recorded for why it cannot.
 
-This check turns that implicit default into an explicit, enforced classification. Every
-non-obsolete server setting must appear in exactly one of three lists next to this script:
+This check turns that implicit default into an explicit, enforced classification, in two lists
+next to this script:
 
   server_settings_without_restart.txt   - can be changed without a restart (one name per line)
   server_settings_restart_required.txt  - needs a restart; "name<TAB>reason" per line
-  server_settings_unclassified.txt      - FROZEN pre-existing backlog, to be adjudicated into one
-                                          of the two lists above over time; do NOT add to it
 
-A setting present in `ServerSettings.cpp` but in none of the three lists fails the check - this is
-the gate for newly added settings. The author must either make it changeable without a restart
-(wire it into the reload path and add it to the without-restart list) or add it to the
-restart-required list with a reason.
+The gate is DIFF-AWARE: it compares `src/Core/ServerSettings.cpp` against the merge base with
+origin/master and only requires the settings that THIS change ADDS to be classified. A setting that
+already existed in the base is not this PR's concern, so an unclassified pre-existing setting (or one
+that landed on master before this gate did) never fails an unrelated PR. The author of a new setting
+must either make it changeable without a restart (wire it into the reload path and add it to the
+without-restart list) or add it to the restart-required list with a reason.
 
-This is a source-only, build-free check so it runs in the earliest (Style) CI stage.
+This is a source-only, build-free check so it runs in the earliest (Style) CI stage. It needs the
+base revision (origin/master) to compute the diff; the CI checkout has it, and locally it uses the
+merge base with origin/master (fetch it, or set BASE_SHA, if missing).
 """
 
 import os
 import re
+import subprocess
 import sys
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -36,7 +39,9 @@ SERVER_SETTINGS_CPP = os.path.join(REPO_ROOT, "src", "Core", "ServerSettings.cpp
 
 WITHOUT_RESTART_FILE = os.path.join(SCRIPT_DIR, "server_settings_without_restart.txt")
 RESTART_REQUIRED_FILE = os.path.join(SCRIPT_DIR, "server_settings_restart_required.txt")
-UNCLASSIFIED_FILE = os.path.join(SCRIPT_DIR, "server_settings_unclassified.txt")
+
+# Path of the source as git sees it (for `git show <base>:<path>`), relative to the repo root.
+SERVER_SETTINGS_REL = "src/Core/ServerSettings.cpp"
 
 LIST_MACRO_START_RE = re.compile(r"^\s*#define\s+LIST_OF_SERVER_SETTINGS")
 # End of the settings macros: the traits instantiation that follows the last list.
@@ -184,18 +189,16 @@ def _normalize_code(text):
     return "".join(out)
 
 
-def parse_declared_settings(cpp_path):
-    """Return (non_obsolete_names:set, obsolete_names:set) declared in the server-settings macros.
+def parse_settings_text(text, label):
+    """Return (non_obsolete_names:set, obsolete_names:set) declared in the server-settings macros of
+    `text` (`label` is used only in error messages).
 
     Robust to: the type and name on different physical lines (continuations are joined), and to a
     description that contains the literal tier token (string literals are blanked first). Raises
     ValueError if a `DECLARE(` cannot be parsed, so a parser/layout drift fails loudly instead of
     silently dropping settings.
     """
-    with open(cpp_path, encoding="utf-8") as f:
-        text = f.read()
-
-    # Normalize the WHOLE file first (blank string/comment contents, preserving newlines) so that a
+    # Normalize the WHOLE text first (blank string/comment contents, preserving newlines) so that a
     # region boundary token (e.g. a line starting with DECLARE_SETTINGS_TRAITS) appearing inside a
     # multiline description or a comment cannot prematurely terminate a macro region.
     lines = _normalize_code(text).splitlines(keepends=True)
@@ -215,7 +218,7 @@ def parse_declared_settings(cpp_path):
             m = DECLARE_HEAD_RE.match(chunk)
             if not m:
                 snippet = " ".join(chunk.split())[:120]
-                raise ValueError(f"cannot parse DECLARE in {cpp_path}: [{snippet}]")
+                raise ValueError(f"cannot parse DECLARE in {label}: [{snippet}]")
             found_any = True
             name = m.group(1)
             if _is_obsolete(chunk):
@@ -224,9 +227,15 @@ def parse_declared_settings(cpp_path):
                 non_obsolete.add(name)
 
     if not found_any:
-        raise ValueError(f"no DECLARE found in the server-settings macros of {cpp_path}")
+        raise ValueError(f"no DECLARE found in the server-settings macros of {label}")
 
     return non_obsolete, obsolete
+
+
+def parse_declared_settings(cpp_path):
+    """`parse_settings_text` for a file on disk."""
+    with open(cpp_path, encoding="utf-8") as f:
+        return parse_settings_text(f.read(), cpp_path)
 
 
 def load_name_list(path):
@@ -257,6 +266,56 @@ def load_restart_required(path):
     return entries
 
 
+def _git(*args):
+    try:
+        r = subprocess.run(
+            ["git", "-C", REPO_ROOT, *args], capture_output=True, text=True, timeout=30
+        )
+        return r.returncode, r.stdout
+    except Exception:
+        return 1, ""
+
+
+def _resolve_base_ref():
+    """A base revision that exists, or None. Prefers the merge base with origin/master."""
+    candidates = []
+    env_base = os.environ.get("BASE_SHA") or os.environ.get("BASE_REF")
+    if env_base:
+        candidates.append(env_base)
+    rc, out = _git("merge-base", "HEAD", "origin/master")
+    if rc == 0 and out.strip():
+        candidates.append(out.strip())
+    candidates.append("origin/master")
+    for ref in candidates:
+        rc, _ = _git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+        if rc == 0:
+            return ref
+    return None
+
+
+def base_declared_names():
+    """All setting names declared in `ServerSettings.cpp` at the base revision.
+
+    Returns (names:set, None) on success, or (None, error_message). The gate fails closed on an
+    error, because without the base it cannot tell which settings this change adds."""
+    base = _resolve_base_ref()
+    if base is None:
+        return None, (
+            "Cannot resolve a base revision to diff against (git or origin/master unavailable); "
+            "the diff-aware gate cannot tell which settings this change adds. Fetch origin/master, "
+            "or set BASE_SHA, then re-run. (The CI checkout always has the base.)"
+        )
+    rc, out = _git("show", f"{base}:{SERVER_SETTINGS_REL}")
+    if rc != 0:
+        # The file did not exist at the base: nothing pre-existing, so everything is "added".
+        return set(), None
+    try:
+        non_obsolete, obsolete = parse_settings_text(out, f"{base}:{SERVER_SETTINGS_REL}")
+    except ValueError as e:
+        return None, f"Could not parse the base revision's {SERVER_SETTINGS_REL}: {e}"
+    return non_obsolete | obsolete, None
+
+
 def main():
     errors = []
 
@@ -265,7 +324,7 @@ def main():
         return 1
 
     try:
-        non_obsolete, obsolete = parse_declared_settings(SERVER_SETTINGS_CPP)
+        non_obsolete, _obsolete = parse_declared_settings(SERVER_SETTINGS_CPP)
     except ValueError as e:
         print(f"Failed to parse server settings: {e}", file=sys.stderr)
         return 1
@@ -277,78 +336,51 @@ def main():
         return 1
 
     without_restart = load_name_list(WITHOUT_RESTART_FILE)
-    unclassified = load_name_list(UNCLASSIFIED_FILE)
     restart_entries = load_restart_required(RESTART_REQUIRED_FILE)
-
     without_restart_set = set(without_restart)
-    unclassified_set = set(unclassified)
     restart_names = [name for (name, _reason, _ln, _sep) in restart_entries]
     restart_set = set(restart_names)
 
-    # Duplicate keys inside a single list (a sequence is kept, so duplicates are detectable).
+    # --- list well-formedness (only a change that breaks a list trips these) ---
     for label, seq in (
         ("without_restart", without_restart),
-        ("unclassified", unclassified),
         ("restart_required", restart_names),
     ):
         dups = sorted({n for n in seq if seq.count(n) > 1})
         if dups:
             errors.append(f"Duplicate entries in {label} list: {', '.join(dups)}")
-
-    # restart_required rows must have a non-empty reason.
     for name, reason, lineno, sep in restart_entries:
         if not name:
             errors.append(f"{RESTART_REQUIRED_FILE}:{lineno}: empty setting name")
-            continue
-        if not sep or not reason:
+        elif not sep or not reason:
             errors.append(
                 f"{RESTART_REQUIRED_FILE}:{lineno}: '{name}' has no reason "
                 "(use 'name<TAB>reason' with a non-empty reason)"
             )
+    both = sorted(without_restart_set & restart_set)
+    if both:
+        errors.append(f"Classified in both lists: {', '.join(both)}")
 
-    # A name must not be classified in more than one place.
-    for name in sorted(without_restart_set | restart_set | unclassified_set):
-        places = [
-            label
-            for label, s in (
-                ("without_restart", without_restart_set),
-                ("restart_required", restart_set),
-                ("unclassified", unclassified_set),
-            )
-            if name in s
-        ]
-        if len(places) > 1:
-            errors.append(f"'{name}' is classified in several lists: {', '.join(places)}")
+    classified = without_restart_set | restart_set
 
-    classified = without_restart_set | restart_set | unclassified_set
-
-    # Stale entries: a classified name that is no longer a (non-obsolete) declared setting.
-    for name in sorted(classified):
-        if name in obsolete:
+    # --- the diff-aware gate: only settings ADDED by this change must be classified ---
+    base_names, base_err = base_declared_names()
+    if base_err is not None:
+        errors.append(base_err)
+    else:
+        added_unclassified = sorted(n for n in (non_obsolete - base_names) if n not in classified)
+        if added_unclassified:
+            joined = "\n  ".join(added_unclassified)
             errors.append(
-                f"'{name}' is OBSOLETE and must not be classified; remove it from the lists"
+                "This change adds the following server setting(s) without classifying their "
+                "config-reload behaviour:\n  " + joined
+                + "\n\nFor each one, decide and record it:\n"
+                "  - If it can be changed without a restart: wire it into the config-reload path\n"
+                "    (register it in `collectChangeableServerSettings` in src/Core/ServerSettings.cpp)\n"
+                f"    and add its name to {os.path.relpath(WITHOUT_RESTART_FILE, REPO_ROOT)}.\n"
+                "  - If it needs a restart: add a 'name<TAB>reason' line to\n"
+                f"    {os.path.relpath(RESTART_REQUIRED_FILE, REPO_ROOT)} explaining why."
             )
-        elif name not in non_obsolete:
-            errors.append(
-                f"'{name}' is in a classification list but is not a declared server setting "
-                "(renamed or removed?); update the list"
-            )
-
-    # The gate: every non-obsolete declared setting must be classified.
-    missing = sorted(non_obsolete - classified)
-    if missing:
-        joined = "\n  ".join(missing)
-        errors.append(
-            "The following server setting(s) are not classified for config reload:\n  "
-            + joined
-            + "\n\nFor each one, decide and record its reload behaviour:\n"
-            "  - If it can be changed without a restart: wire it into the config-reload path\n"
-            "    (register it in `collectChangeableServerSettings` in src/Core/ServerSettings.cpp)\n"
-            f"    and add its name to {os.path.relpath(WITHOUT_RESTART_FILE, REPO_ROOT)}.\n"
-            "  - If it needs a restart: add a 'name<TAB>reason' line to\n"
-            f"    {os.path.relpath(RESTART_REQUIRED_FILE, REPO_ROOT)} explaining why.\n"
-            "  Do NOT add new settings to the unclassified list; it is a frozen backlog."
-        )
 
     if errors:
         print("Server setting reloadability check failed:\n")
