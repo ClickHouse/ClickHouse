@@ -96,10 +96,11 @@ $CLICKHOUSE_CLIENT --schema_inference_use_cache_for_url 1 \
     --query "SELECT * FROM url('$SOURCE/data', 'TSVWithNamesAndTypes')"
 
 # The second query finds the schema in the cache and waits for the modification time of /data.
+# It is a DESCRIBE, which reads no data, so the HEAD of the cache lookup is its only request to /data.
 curl -sS "$SOURCE/arm" -o /dev/null
 QUERY_ID="${CLICKHOUSE_DATABASE}_cache_hit"
-$CLICKHOUSE_CLIENT --query_id "$QUERY_ID" --schema_inference_use_cache_for_url 1 \
-    --query "SELECT * FROM url('$SOURCE/data', 'TSVWithNamesAndTypes')" &
+$CLICKHOUSE_CLIENT --query_id "$QUERY_ID" --schema_inference_use_cache_for_url 1 --http_make_head_request 1 \
+    --describe_compact_output 1 --query "DESCRIBE TABLE url('$SOURCE/data', 'TSVWithNamesAndTypes')" &
 QUERY_PID=$!
 
 for _ in {1..600}; do

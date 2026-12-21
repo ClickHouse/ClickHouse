@@ -2,6 +2,6 @@
 the query with the cache hit waits for the source: 1
 1	2
 the query with the cache hit still waits: 1 1
-1
+x	UInt8
 the query with the cache hit used the cached schema: 1
 the other query looked up the schema cache: 1
