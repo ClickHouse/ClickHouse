@@ -1,6 +1,5 @@
 #include <chrono>
 #include <variant>
-#include <Analyzer/IQueryTreeNode.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/SipHash.h>
 #include <Core/Block.h>
@@ -10,6 +9,7 @@
 #include <Interpreters/castColumn.h>
 #include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Interpreters/PreparedSets.h>
+#include <Interpreters/ProcessorsProfileLog.h>
 #include <Interpreters/Set.h>
 #include <Interpreters/Context.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
@@ -138,8 +138,8 @@ SetPtr FutureSetFromStorage::buildOrderedSetInplace(const ContextPtr &)
 
 FutureSetFromTuple::FutureSetFromTuple(
     Hash hash_, ASTPtr ast_, ColumnsWithTypeAndName block,
-    bool transform_null_in, SizeLimits size_limits, QueryTreeNodePtr source_node_)
-    : hash(hash_), ast(std::move(ast_)), source_node(std::move(source_node_))
+    bool transform_null_in, SizeLimits size_limits)
+    : hash(hash_), ast(std::move(ast_))
 {
     ColumnsWithTypeAndName header = block;
     for (auto & elem : header)
@@ -171,19 +171,6 @@ FutureSetFromTuple::FutureSetFromTuple(
 
 DataTypes FutureSetFromTuple::getTypes() const { return set->getElementsTypes(); }
 FutureSet::Hash FutureSetFromTuple::getHash() const { return hash; }
-
-ASTPtr FutureSetFromTuple::getSourceAST() const
-{
-    callOnce(source_ast_once, [this]
-    {
-        if (source_node)
-        {
-            ast = source_node->toAST();
-            source_node.reset();
-        }
-    });
-    return ast;
-}
 
 void FutureSetFromTuple::fillSetElementsOnce() const
 {
@@ -438,28 +425,6 @@ std::unique_ptr<QueryPlan> FutureSetFromSubquery::build(
     return plan;
 }
 
-bool FutureSetFromSubquery::keepQueryPlanForShipping()
-{
-    std::lock_guard lock(inplace_build_mutex);
-    if (source_for_shipping)
-        return true;
-    if (!source)
-        return false;
-
-    try
-    {
-        source_for_shipping = std::make_unique<QueryPlan>(QueryPlan::cloneSubtreeForShipping(source->getRootNode(), *source));
-    }
-    catch (const Exception & e)
-    {
-        if (e.code() != ErrorCodes::NOT_IMPLEMENTED)
-            throw;
-        LOG_TRACE(getLogger("FutureSetFromSubquery"), "Cannot copy the plan of the set for shipping: {}", e.message());
-        return false;
-    }
-    return true;
-}
-
 void FutureSetFromSubquery::prepareForDistributedPlan(const ContextPtr & context)
 {
     if (set_and_key->set->isCreated())
@@ -480,7 +445,7 @@ void FutureSetFromSubquery::prepareForDistributedPlan(const ContextPtr & context
         convertSetSourceForDistributedPlan(*source, context);
 }
 
-void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context, const std::optional<SizeLimits> & keep_elements_within_limits)
+void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context)
 {
     if (external_table_set)
         external_table_set->buildSetInplace(context);
@@ -497,13 +462,6 @@ void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context, const st
     if (settings[Setting::make_distributed_plan])
     {
         prepareForDistributedPlan(context);
-        prepared_sets_cache = nullptr;
-    }
-    else if (keep_elements_within_limits && !set_and_key->set->isCreated() && !set_and_key->set->hasExplicitSetElements())
-    {
-        /// A cached set has no elements. Unlike `prepareForDistributedPlan`, spilling stays allowed: a spilled set drops its
-        /// elements, and the caller has to do without them.
-        set_and_key->set->fillSetElements(*keep_elements_within_limits);
         prepared_sets_cache = nullptr;
     }
 
@@ -638,7 +596,8 @@ SetPtr FutureSetFromSubquery::buildOrderedSetInplace(const ContextPtr & context)
     }
 
     /// Run the cloned subquery as a distributed plan; `source` itself stays untouched. The
-    /// destructive fallback below converts `source` before it consumes it.
+    /// fallback below runs locally: a plan that cannot be cloned (e.g. it reads from an
+    /// already-created `Pipe`) cannot be serialized for a worker either.
     if (plan && context->getSettingsRef()[Setting::make_distributed_plan])
         convertSetSourceForDistributedPlan(*plan, context);
 
@@ -706,10 +665,6 @@ SetPtr FutureSetFromSubquery::buildOrderedSetInplace(const ContextPtr & context)
         /// `CreatingSetStep` to the canonical `set_and_key` (as this code always did). On a silent failure
         /// `source` is gone, so the deferred build cannot rebuild — exactly the previous behavior; the set
         /// is never reused with partial rows, because the deferred build throws "Not-ready Set" instead.
-        ///
-        /// Without the conversion the initiator alone would read all the data of the subquery.
-        if (settings[Setting::make_distributed_plan])
-            convertSetSourceForDistributedPlan(*source, context);
         plan = build(network_transfer_limits, prepared_sets_cache, /*recoverable_build=*/false);
         if (!plan)
             return nullptr;
@@ -768,6 +723,8 @@ SetPtr FutureSetFromSubquery::buildOrderedSetInplace(const ContextPtr & context)
         if (!built_set.isCreated())
             return false;
 
+        logProcessorProfile(context, pipeline.getProcessors());
+
         /// Finalize write in query cache to save subquery result (no-op if no cache writers exist in the pipeline)
         pipeline.finalizeWriteInQueryResultCache();
         return true;
@@ -820,13 +777,12 @@ String PreparedSets::toString(const PreparedSets::Hash & key, const DataTypes & 
     return buf.str();
 }
 
-FutureSetFromTuplePtr PreparedSets::addFromTuple(
-    const Hash & key, ASTPtr ast, ColumnsWithTypeAndName block, const Settings & settings, QueryTreeNodePtr source_node)
+FutureSetFromTuplePtr PreparedSets::addFromTuple(const Hash & key, ASTPtr ast, ColumnsWithTypeAndName block, const Settings & settings)
 {
     const FutureSetSettings set_settings(settings);
     auto from_tuple = std::make_shared<FutureSetFromTuple>(
         key, std::move(ast), std::move(block),
-        set_settings.transform_null_in, set_settings.size_limits, std::move(source_node));
+        set_settings.transform_null_in, set_settings.size_limits);
 
     const auto & set_types = from_tuple->getTypes();
     auto & sets_by_hash = sets_from_tuple[key];
@@ -929,46 +885,7 @@ PreparedSets::Subqueries PreparedSets::getSubqueries() const
     return res;
 }
 
-PreparedSetsCache::PreparedSetsCache(std::shared_ptr<PreparedSetsCache> shared_cache_)
-    : shared_cache(std::move(shared_cache_))
-{
-    chassert(shared_cache);
-}
-
-static bool isReady(const SharedSet & future)
-{
-    return future.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
-}
-
 std::variant<std::promise<SetPtr>, SharedSet> PreparedSetsCache::findOrPromiseToBuild(const String & key)
-{
-    if (!shared_cache)
-    {
-        SharedSet promised_future;
-        return findOrPromiseToBuildImpl(key, promised_future);
-    }
-
-    SharedSet promised_future;
-    auto from_cache = shared_cache->findOrPromiseToBuildImpl(key, promised_future);
-
-    std::lock_guard lock(cache_mutex);
-    if (from_cache.index() == 0)
-    {
-        own_builds.push_back(std::move(promised_future));
-        return from_cache;
-    }
-
-    if (isReady(std::get<1>(from_cache)))
-        return from_cache;
-
-    std::erase_if(own_builds, isReady);
-    if (!own_builds.empty())
-        return std::promise<SetPtr>{};
-
-    return from_cache;
-}
-
-std::variant<std::promise<SetPtr>, SharedSet> PreparedSetsCache::findOrPromiseToBuildImpl(const String & key, SharedSet & promised_future)
 {
     std::lock_guard lock(cache_mutex);
 
@@ -996,7 +913,6 @@ std::variant<std::promise<SetPtr>, SharedSet> PreparedSetsCache::findOrPromiseTo
     std::promise<SetPtr> promise_to_fill_set;
     Entry & entry = cache[key];
     entry.future = promise_to_fill_set.get_future();
-    promised_future = entry.future;
     return promise_to_fill_set;
 }
 

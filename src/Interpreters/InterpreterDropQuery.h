@@ -38,7 +38,7 @@ public:
                                  const StorageID & target_table_id, bool sync, bool ignore_sync_setting = false, bool need_ddl_guard = false,
                                  bool propagate_metadata_transaction = true);
 
-    [[nodiscard]] bool supportsTransactions() const override;
+    bool supportsTransactions() const override;
 
     void extendQueryLogElemImpl(QueryLogElement & elem, const ASTPtr & ast, ContextPtr context_) const override;
 
@@ -48,7 +48,7 @@ public:
     }
 
 private:
-    [[nodiscard]] AccessRightsElements getRequiredAccessForDDLOnCluster() const;
+    AccessRightsElements getRequiredAccessForDDLOnCluster() const;
     ASTPtr query_ptr;
     ASTPtr current_query_ptr;
     /// Is this a step of another statement rather than a DROP the user issued.
@@ -65,6 +65,6 @@ private:
 
     BlockIO executeToDictionary(const String & database_name, const String & dictionary_name, ASTDropQuery::Kind kind, bool if_exists, bool is_temporary, bool no_ddl_lock);
 
-    BlockIO executeToTemporaryTable(const String & table_name, const ASTDropQuery & query);
+    BlockIO executeToTemporaryTable(const String & table_name, ASTDropQuery::Kind kind);
 };
 }

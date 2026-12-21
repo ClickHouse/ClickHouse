@@ -1,16 +1,13 @@
 #include <Server/MySQLHandler.h>
-#include <Server/MySQLHandlerFactory.h>
 
 #include <algorithm>
 #include <array>
-#include <limits>
 #include <optional>
 #include <Access/AccessControl.h>
 #include <Access/Authentication.h>
 #include <Access/Common/AccessFlags.h>
 #include <Access/User.h>
 #include <Core/MySQL/Authentication.h>
-#include <Core/MySQL/ClientCharsets.h>
 #include <Core/MySQL/PacketsConnection.h>
 #include <Core/MySQL/PacketsGeneric.h>
 #include <Core/MySQL/PacketsPreparedStatements.h>
@@ -18,7 +15,6 @@
 #include <Core/NamesAndTypes.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
-#include <Core/SettingsEnums.h>
 #include <Core/UUID.h>
 #include <IO/LimitReadBuffer.h>
 #include <IO/ReadBufferFromPocoSocket.h>
@@ -34,19 +30,10 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTSelectIntersectExceptQuery.h>
-#include <Parsers/ASTSelectQuery.h>
-#include <Parsers/ASTSelectWithUnionQuery.h>
-#include <Parsers/ASTShowColumnsQuery.h>
-#include <Parsers/ASTShowIndexesQuery.h>
-#include <Parsers/ASTShowTablesQuery.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/IParser.h>
-#include <Parsers/ParserQuery.h>
-#include <Parsers/parseQuery.h>
-#include <Parsers/TablePropertiesQueriesASTs.h>
 #include <Parsers/TokenIterator.h>
 #include <Server/TCPServer.h>
 #include <Storages/IStorage.h>
@@ -76,12 +63,6 @@ namespace DB
 {
 namespace Setting
 {
-    extern const SettingsBool allow_settings_after_format_in_insert;
-    extern const SettingsDialect dialect;
-    extern const SettingsBool implicit_select;
-    extern const SettingsUInt64 max_parser_backtracks;
-    extern const SettingsUInt64 max_parser_depth;
-    extern const SettingsUInt64 max_query_size;
     extern const SettingsSeconds receive_timeout;
     extern const SettingsSeconds send_timeout;
 }
@@ -106,19 +87,15 @@ using Poco::Net::SSLManager;
 namespace ErrorCodes
 {
     extern const int AUTHENTICATION_FAILED;
-    extern const int BAD_ARGUMENTS;
     extern const int CANNOT_READ_ALL_DATA;
     extern const int NOT_IMPLEMENTED;
     extern const int MYSQL_CLIENT_INSUFFICIENT_CAPABILITIES;
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNSUPPORTED_METHOD;
     extern const int OPENSSL_ERROR;
-    extern const int REQUIRED_SECOND_FACTOR;
     extern const int SOCKET_TIMEOUT;
     extern const int SYNTAX_ERROR;
-    extern const int TOO_MANY_COLUMNS;
     extern const int UNKNOWN_PACKET_FROM_CLIENT;
-    extern const int UNSUPPORTED_PARAMETER;
 }
 
 static const size_t PACKET_HEADER_SIZE = 4;
@@ -153,62 +130,6 @@ static bool isFederatedServerSetupSetCommand(const String & query)
         "|(^(SET SESSION TRANSACTION ISOLATION LEVEL(.*)))", regexp_options);
     chassert(expr.ok());
     return re2::RE2::FullMatch(query, expr);
-}
-
-static void validateAndTrimSetupStatement(String & query)
-{
-    Tokens tokens(query.data(), query.data() + query.size());
-    IParser::Pos pos(tokens, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-    const auto begin = pos;
-    while (pos.isValid() && pos->type != TokenType::Semicolon)
-        ++pos;
-    const auto end = pos;
-
-    ParserToken(TokenType::Semicolon).ignore(pos);
-    if (begin == end || !pos->isEnd())
-        throw Exception(ErrorCodes::SYNTAX_ERROR, "Expected a single MySQL setup statement");
-
-    query = textBetween(begin, end);
-}
-
-/// The character set that a federated `SET` statement declares for the text of the next queries:
-/// `SET NAMES <charset> [COLLATE <collation>]` or `SET @@[SESSION.]character_set_client = <charset>`.
-/// `DEFAULT` is the character set of the server. Returns nothing if the statement declares no character set.
-/// A statement that mentions a declaration in another form (`SET @@autocommit = 1, NAMES gbk`, for example) is refused,
-/// so that each character set of the client is checked (see `ClientCharsets.h`). The search looks for whole words in
-/// the whole text with its comments, so separators do not matter: MySQL runs the text of `/*! ... */`, and reads `/**/`
-/// or a vertical tab as a space.
-static std::optional<String> getDeclaredClientCharset(const String & query)
-{
-    re2::RE2::Options regexp_options;
-    regexp_options.set_case_sensitive(false);
-    static const re2::RE2 set_names(
-        R"(SET\s+NAMES\s*=?\s*['"`]?(\w+)['"`]?(?:\s+COLLATE\s+['"`]?\w+['"`]?)?\s*;?\s*)", regexp_options);
-    static const re2::RE2 set_character_set_client(
-        R"(SET\s+@@(?:SESSION\.|LOCAL\.)?character_set_client\s*=\s*['"`]?(\w+)['"`]?\s*;?\s*)", regexp_options);
-    static const re2::RE2 declares_charset(
-        R"((?s)SET\s+NAMES.*|.*character_set_client.*|.*\b(?:NAMES|CHARACTER|CHARSET)\b.*)", regexp_options);
-    chassert(set_names.ok() && set_character_set_client.ok() && declares_charset.ok());
-
-    String charset;
-    if (re2::RE2::FullMatch(query, set_names, &charset) || re2::RE2::FullMatch(query, set_character_set_client, &charset))
-        return equalsCaseInsensitive(charset, "DEFAULT") ? "utf8mb4" : charset;
-
-    if (re2::RE2::FullMatch(query, declares_charset))
-        throw Exception(
-            ErrorCodes::UNSUPPORTED_PARAMETER,
-            "The MySQL interface accepts the character set of the client only in the forms "
-            "`SET NAMES <charset> [COLLATE <collation>]` and `SET @@character_set_client = <charset>`");
-
-    return {};
-}
-
-static Exception unsupportedClientCharsetException(std::string_view charset)
-{
-    return Exception(
-        ErrorCodes::UNSUPPORTED_PARAMETER,
-        "The MySQL interface does not support the character set '{}' of the client. Use utf8mb4",
-        charset);
 }
 
 /// Always return an empty set with appropriate column definitions for SHOW WARNINGS queries
@@ -680,20 +601,6 @@ void MySQLHandler::run()
         if (secure_required && !secure_connection)
             throw Exception(ErrorCodes::OPENSSL_ERROR, "SSL connection required.");
 
-        /// See `ClientCharsets.h`.
-        if (const std::string_view charset = getCharsetOfCollation(handshake_response.character_set);
-            !isClientCharsetSupported(charset))
-        {
-            auto exception = charset.empty()
-                ? Exception(
-                      ErrorCodes::UNSUPPORTED_PARAMETER,
-                      "The MySQL interface does not support the collation {} of the client. Use utf8mb4",
-                      static_cast<int>(handshake_response.character_set))
-                : unsupportedClientCharsetException(charset);
-            packet_endpoint->sendPacket(ERRPacket(exception.code(), mysql_error_code, exception.message()));
-            return;
-        }
-
         /// An empty user name means the default session user: the `default_session_user`
         /// server setting, possibly overridden for this listener in the `protocols` section.
         /// If the resolved name is empty too (explicitly configured to prohibit connections
@@ -712,7 +619,6 @@ void MySQLHandler::run()
         }
 
         authenticate(handshake_response.username, handshake_response.auth_plugin_name, handshake_response.auth_response);
-        handshake_response.auth_response = {};
 
         in->clearHandshakeTimeout();
 
@@ -789,12 +695,8 @@ void MySQLHandler::run()
                     case COM_STMT_CLOSE:
                         comStmtClose(payload);
                         break;
-                    case COM_STMT_RESET:
-                        comStmtReset(payload);
-                        break;
                     default:
-                        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Command {} is not implemented.",
-                            static_cast<int>(static_cast<unsigned char>(command)));
+                        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Command {} is not implemented.", command);
                 }
             }
             catch (const NetException & exc)
@@ -806,8 +708,6 @@ void MySQLHandler::run()
             {
                 tryLogCurrentException(log, "MySQLHandler: Cannot read packet: ");
                 packet_endpoint->sendPacket(ERRPacket(getCurrentExceptionCode(), mysql_error_code, getCurrentExceptionMessage(false)));
-                if (!payload.isFullyReceived())
-                    return;
             }
         }
     }
@@ -917,9 +817,7 @@ void MySQLHandler::authenticate(const String & user_name, const String & auth_pl
     catch (const Exception & exc)
     {
         LOG_ERROR(log, "Authentication for user {} failed.", user_name);
-        /// Reply as `AccessControl::authenticate` does, whatever failed (e.g. no such user), so the reply does not reveal whether the user exists.
-        const int error_code = exc.code() == ErrorCodes::REQUIRED_SECOND_FACTOR ? ErrorCodes::REQUIRED_SECOND_FACTOR : ErrorCodes::AUTHENTICATION_FAILED;
-        packet_endpoint->sendPacket(ERRPacket(error_code, mysql_error_code, AccessControl::getAuthenticationFailedMessage(user_name)));
+        packet_endpoint->sendPacket(ERRPacket(exc.code(), mysql_error_code, exc.message()));
         throw;
     }
     LOG_DEBUG(log, "Authentication for user {} succeeded.", user_name);
@@ -954,11 +852,16 @@ void MySQLHandler::comFieldList(ReadBuffer & payload)
     auto metadata_snapshot = table_ptr->getInMemoryMetadataPtr(session_context, false);
     for (const NameAndTypePair & column : metadata_snapshot->getColumns().getAll())
     {
-        /// Describe the column with `getColumnDefinition`, as result-set metadata does,
-        /// so `COM_FIELD_LIST` and a plain `SELECT` of the column describe it identically.
-        ResultColumnOrigin origin{.database = database, .table = packet.table, .org_table = packet.table, .column = column.name};
-        ColumnDefinition column_definition = getColumnDefinition(column.name, column.type, &origin);
-        column_definition.is_comm_field_list_response = true;
+        /// Report the same type, charset and flags as result-set metadata (`getColumnDefinition`) does
+        /// for this column, so `COM_FIELD_LIST` and a plain `SELECT` describe the column identically:
+        /// string columns as `utf8mb4_0900_ai_ci` strings (matching the handshake collation),
+        /// numeric and other non-string columns as `binary` with their native wire types.
+        ColumnDefinition type_definition = getColumnDefinition(column.name, column.type);
+        ColumnDefinition column_definition(
+            database, packet.table, packet.table, column.name, column.name,
+            type_definition.character_set, type_definition.column_length, type_definition.column_type,
+            type_definition.flags, type_definition.decimals, true
+        );
         packet_endpoint->sendPacket(column_definition);
     }
     packet_endpoint->sendPacket(OKPacket(0xfe, client_capabilities, 0, 0, 0));
@@ -977,29 +880,39 @@ void MySQLHandler::comQuery(ReadBuffer & payload, bool binary_protocol)
     // As ClickHouse doesn't support these statements, we just send OK packet in response.
     if (isFederatedServerSetupSetCommand(query))
     {
-        const size_t max_query_size = session->sessionContext()->getSettingsRef()[Setting::max_query_size];
-        LimitReadBuffer setup_payload(payload,
-        {
-            .read_no_more = max_query_size ? max_query_size : std::numeric_limits<size_t>::max(),
-            .expect_eof = true,
-            .excetion_hint = "MySQL setup query exceeds max_query_size"
-        });
-        readStringUntilEOF(query, setup_payload);
-
-        /// The check of the character set reads the comments, which `validateAndTrimSetupStatement` removes at the end.
-        const String setup_statement = query;
-        validateAndTrimSetupStatement(query);
-
-        /// See `ClientCharsets.h`.
-        if (const auto charset = getDeclaredClientCharset(setup_statement); charset && !isClientCharsetSupported(*charset))
-            throw unsupportedClientCharsetException(*charset);
-
         packet_endpoint->sendPacket(OKPacket(0x00, client_capabilities, 0, 0, 0));
     }
     else
     {
-        std::optional<String> replacement_query = getReplacementQuery(query);
+        String replacement_query;
+        bool should_replace = false;
         bool with_output = false;
+
+        // Queries replacements
+        for (auto const & [query_to_replace, replacement_fn] : queries_replacements)
+        {
+            if (checkShouldReplaceQuery(query, query_to_replace))
+            {
+                should_replace = true;
+                replacement_query = replacement_fn(query);
+                break;
+            }
+        }
+
+        // Settings replacements
+        if (!should_replace)
+        {
+            for (auto const & [mysql_setting, clickhouse_setting] : settings_replacements)
+            {
+                const auto replacement_query_opt = setSettingReplacementQuery(query, mysql_setting, clickhouse_setting);
+                if (replacement_query_opt.has_value())
+                {
+                    should_replace = true;
+                    replacement_query = replacement_query_opt.value();
+                    break;
+                }
+            }
+        }
 
         auto query_context = session->makeQueryContext();
         query_context->setCurrentQueryId(fmt::format("mysql:{}:{}", connection_id, toString(UUIDHelpers::generateV4())));
@@ -1028,11 +941,7 @@ void MySQLHandler::comQuery(ReadBuffer & payload, bool binary_protocol)
         format_settings.mysql_wire.sequence_id = &sequence_id;
         format_settings.mysql_wire.binary_protocol = binary_protocol;
 
-        /// Filled by `set_result_details`, which is called before the output format writes the column definitions.
-        ResultColumnOrigins result_column_origins;
-        format_settings.mysql_wire.result_column_origins = &result_column_origins;
-
-        auto set_result_details = [&with_output, &result_column_origins](const QueryResultDetails & details)
+        auto set_result_details = [&with_output](const QueryResultDetails & details)
         {
             if (details.format)
             {
@@ -1041,19 +950,15 @@ void MySQLHandler::comQuery(ReadBuffer & payload, bool binary_protocol)
 
                 with_output = true;
             }
-
-            result_column_origins = details.result_column_origins;
         };
 
-        QueryFlags query_flags{.collect_result_column_origins = true};
-
-        if (replacement_query)
+        if (should_replace)
         {
-            ReadBufferFromString replacement(*replacement_query);
-            executeQuery(replacement, *out, query_context, set_result_details, query_flags, format_settings);
+            ReadBufferFromString replacement(replacement_query);
+            executeQuery(replacement, *out, query_context, set_result_details, QueryFlags{}, format_settings);
         }
         else
-            executeQuery(payload, *out, query_context, set_result_details, query_flags, format_settings);
+            executeQuery(payload, *out, query_context, set_result_details, QueryFlags{}, format_settings);
 
 
         if (!with_output)
@@ -1061,95 +966,16 @@ void MySQLHandler::comQuery(ReadBuffer & payload, bool binary_protocol)
     }
 }
 
-std::optional<String> MySQLHandler::getReplacementQuery(const String & query) const
-{
-    for (const auto & [query_to_replace, replacement_fn] : queries_replacements)
-        if (checkShouldReplaceQuery(query, query_to_replace))
-            return replacement_fn(query);
-
-    for (const auto & [mysql_setting, clickhouse_setting] : settings_replacements)
-        if (auto replacement_query = setSettingReplacementQuery(query, mysql_setting, clickhouse_setting))
-            return replacement_query;
-
-    return {};
-}
-
-Block MySQLHandler::describePreparedStatement(const String & statement, ResultColumnOrigins & result_column_origins)
-{
-    /// Answered with an OK packet by `comQuery`.
-    if (isFederatedServerSetupSetCommand(statement))
-        return {};
-
-    std::optional<String> replacement_query = getReplacementQuery(statement);
-    const String & query = replacement_query ? *replacement_query : statement;
-
-    auto query_context = session->makeQueryContext();
-    query_context->setCurrentQueryId(fmt::format("mysql:{}:{}", connection_id, toString(UUIDHelpers::generateV4())));
-    QueryScope query_scope = QueryScope::create(query_context);
-
-    const auto & settings = query_context->getSettingsRef();
-
-    /// Only queries in the ClickHouse dialect can be analyzed here; for others the result is described at execution.
-    if (settings[Setting::dialect] != Dialect::clickhouse)
-        return {};
-
-    /// Only read-only queries returning a result set are described, as mutations must not be executed here.
-    const char * begin = query.data();
-    const char * end = begin + query.size();
-    ParserQuery parser(end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
-    ASTPtr ast = parseQuery(parser, begin, end, "", settings[Setting::max_query_size], settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
-
-    const bool returns_result_set = ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>() || ast->as<ASTSelectIntersectExceptQuery>()
-        || ast->as<ASTShowTablesQuery>() || ast->as<ASTShowColumnsQuery>() || ast->as<ASTShowIndexesQuery>() || ast->as<ASTDescribeQuery>()
-        || ast->as<ASTShowCreateTableQuery>() || ast->as<ASTShowCreateViewQuery>() || ast->as<ASTShowCreateDatabaseQuery>()
-        || ast->as<ASTShowCreateDictionaryQuery>() || ast->as<ASTExistsTableQuery>() || ast->as<ASTExistsViewQuery>()
-        || ast->as<ASTExistsDatabaseQuery>() || ast->as<ASTExistsDictionaryQuery>();
-    if (!returns_result_set)
-        return {};
-
-    /// Build the query the same way its execution does (with the settings, the access checks, the limits and an entry
-    /// in the process list), but don't run it: only the header of its result is needed here.
-    QueryResultDetails result_details;
-    BlockIO io = executeQuery(query, query_context, QueryFlags{.collect_result_column_origins = true}, QueryProcessingStage::Complete, &result_details).second;
-    Block header = io.pipeline.getHeader();
-    result_column_origins = std::move(result_details.result_column_origins);
-
-    /// The pipeline is reset before `onFinish`, so nothing is written into the query result cache.
-    io.resetPipeline(/*cancel=*/ true);
-    io.onFinish();
-    return header;
-}
-
 void MySQLHandler::comStmtPrepare(DB::ReadBuffer & payload)
 {
     String statement;
     readStringUntilEOF(statement, payload);
 
-    /// Like MySQL, describe the result columns in the response, so clients know the shape of the result before executing the statement.
-    ResultColumnOrigins result_column_origins;
-    Block header = describePreparedStatement(statement, result_column_origins);
-    if (header.columns() > std::numeric_limits<uint16_t>::max())
-        throw Exception(ErrorCodes::TOO_MANY_COLUMNS, "The prepared statement returns {} columns, while the MySQL protocol supports at most {}",
-            header.columns(), std::numeric_limits<uint16_t>::max());
-
     auto statement_id_opt = emplacePreparedStatement(std::move(statement));
-    if (!statement_id_opt.has_value())
-    {
+    if (statement_id_opt.has_value())
+        packet_endpoint->sendPacket(PreparedStatementResponseOK(statement_id_opt.value(), 0, 0, 0));
+    else
         packet_endpoint->sendPacket(ERRPacket());
-        return;
-    }
-
-    packet_endpoint->sendPacket(PreparedStatementResponseOK(statement_id_opt.value(), static_cast<uint16_t>(header.columns()), 0, 0));
-
-    for (size_t i = 0; i < header.columns(); ++i)
-    {
-        const auto & column = header.getByPosition(i);
-        const ResultColumnOrigin * origin = result_column_origins.size() == header.columns() ? &result_column_origins[i] : nullptr;
-        packet_endpoint->sendPacket(getColumnDefinition(column.name, column.type, origin));
-    }
-
-    if (header.columns() && !(client_capabilities & Capability::CLIENT_DEPRECATE_EOF))
-        packet_endpoint->sendPacket(EOFPacket(0, 0));
 }
 
 void MySQLHandler::comStmtExecute(ReadBuffer & payload)
@@ -1173,23 +999,6 @@ void MySQLHandler::comStmtClose(ReadBuffer & payload)
     // No response packet is sent back to the client.
     erasePreparedStatement(statement_id);
 };
-
-void MySQLHandler::comStmtReset(ReadBuffer & payload)
-{
-    uint32_t statement_id = 0;
-    payload.readStrict(reinterpret_cast<char *>(&statement_id), 4);
-
-    // https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_com_stmt_reset.html
-    // Resets the data sent with `COM_STMT_SEND_LONG_DATA` and closes the cursor of the statement.
-    // Neither is supported, so there is nothing to reset, but the statement must exist.
-    {
-        std::lock_guard<std::mutex> lock(prepared_statements_mutex);
-        if (!prepared_statements.contains(statement_id))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown prepared statement with id {}", statement_id);
-    }
-
-    packet_endpoint->sendPacket(OKPacket(0x00, client_capabilities, 0, 0, 0));
-}
 
 std::optional<UInt32> MySQLHandler::emplacePreparedStatement(String statement)
 {
@@ -1263,7 +1072,7 @@ MySQLHandlerSSL::MySQLHandlerSSL(
     bool secure_required_,
     uint32_t connection_id_,
     std::optional<String> default_session_user_,
-    MySQLKeyPairHolder & private_key_,
+    KeyPair & private_key_,
     const ProfileEvents::Event & read_event_,
     const ProfileEvents::Event & write_event_)
     : MySQLHandler(server_, tcp_server_, socket_, ssl_enabled, secure_required_, connection_id_, std::move(default_session_user_), read_event_, write_event_)
@@ -1272,7 +1081,7 @@ MySQLHandlerSSL::MySQLHandlerSSL(
 
 void MySQLHandlerSSL::authPluginSSL()
 {
-    auth_plugin = std::make_unique<MySQLProtocol::Authentication::Sha256Password>(private_key.get(), log);
+    auth_plugin = std::make_unique<MySQLProtocol::Authentication::Sha256Password>(private_key, log);
 }
 
 void MySQLHandlerSSL::finishHandshakeSSL(

@@ -2,6 +2,7 @@
 
 #include <Interpreters/FileCache/FileCacheKey.h>
 #include <Interpreters/FileCache/FileCache_fwd.h>
+#include <Interpreters/FileCache/QueryLimit.h>
 #include <IO/SeekableReadBuffer.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/ReadSettings.h>
@@ -42,8 +43,7 @@ public:
         bool use_external_buffer_,
         std::optional<size_t> read_until_position_,
         std::shared_ptr<FilesystemCacheLog> cache_log_,
-        ThrottlerPtr local_throttler_ = nullptr,
-        const IOSchedulingSettings & io_scheduling_ = {});
+        ThrottlerPtr local_throttler_ = nullptr);
 
     ~CachedOnDiskReadBufferFromFile() override;
 
@@ -63,8 +63,6 @@ public:
 
     void setReadUntilEnd() override;
 
-    void setIOSchedulingSettings(const IOSchedulingSettings & io_scheduling) override;
-
     String getFileName() const override { return info.source_file_path; }
 
     enum class ReadType : uint8_t
@@ -78,8 +76,6 @@ public:
     bool isSeekCheap() override;
 
     bool isContentCached(size_t offset, size_t size) override;
-
-    bool isRangeCachedLocally(size_t offset, size_t size) const override;
 
     std::optional<size_t> tryGetFileSize() override;
     std::optional<Field> getMetadata(const String & name) const override;
@@ -127,8 +123,6 @@ public:
         const size_t local_fs_buffer_size;
         /// Throttler for local filesystem reads (cache file reads).
         const ThrottlerPtr local_throttler;
-        /// IO scheduling links of the remote reads.
-        IOSchedulingSettings io_scheduling;
 
         /// Non-included range end offset.
         size_t read_until_position = 0;
@@ -252,6 +246,7 @@ private:
     const bool allow_seeks_after_first_read;
     const bool use_external_buffer;
     const std::shared_ptr<FilesystemCacheLog> cache_log;
+    const FileCacheQueryLimit::QueryContextHolderPtr query_context_holder;
 
     bool initialized = false;
     size_t file_offset_of_buffer_end = 0;

@@ -92,7 +92,9 @@ ATTACH TABLE remote_inferred_02184;
 SELECT name, create_table_query LIKE '%TTL%' FROM system.tables
 WHERE database = currentDatabase() AND (name LIKE '%inferred_02184' OR name = 'src_ttl_02184') ORDER BY name;
 
--- A Merge table over sources with differing types infers a supertype, and takes no codec from them.
+-- Stripping the inherited TTL must leave the rest of each column alone. A Merge table over sources
+-- with differing types infers a supertype, and a codec that is only valid for the source type rides
+-- along on it, so re-validating a column here would reject a structure that reads fine.
 SET enable_quantized_codec = 1;
 
 DROP TABLE IF EXISTS qv_narrow_02184;
@@ -110,7 +112,8 @@ SELECT count() FROM qv_merge_02184;
 -- as a supertype that is not an Array of floats.
 SELECT type FROM system.columns WHERE database = currentDatabase() AND table = 'qv_merge_02184' AND name = 'vec';
 
--- The other three engines take their structure from the Merge table above, so none of them gets a codec.
+-- The other three engines take their structure from a single table, so the same conflict reaches them
+-- through the Merge table above.
 DROP TABLE IF EXISTS qv_buffer_02184;
 CREATE TABLE qv_buffer_02184 ENGINE = Buffer(currentDatabase(), qv_merge_02184, 16, 10, 100, 10000, 1000000, 10000000, 100000000);
 
@@ -125,10 +128,22 @@ CREATE TABLE qv_remote_02184 ENGINE = Remote('127.0.0.1', currentDatabase(), qv_
 SELECT name, create_table_query LIKE '%TTL%' FROM system.tables
 WHERE database = currentDatabase() AND name LIKE 'qv_%_02184' ORDER BY name;
 
-SELECT table, compression_codec FROM system.columns
-WHERE database = currentDatabase() AND table IN ('qv_merge_02184', 'qv_buffer_02184', 'qv_distributed_02184', 'qv_remote_02184') AND name = 'vec'
-ORDER BY table;
-
--- Copying that structure to another TTL-less engine writes an explicit column list without a codec.
+-- Copying that structure to another TTL-less engine writes an explicit column list, so the conflict
+-- has to be refused here and not persisted into a table that would fail to load afterwards.
 DROP TABLE IF EXISTS qv_copy_02184;
-CREATE TABLE qv_copy_02184 ENGINE = Memory AS qv_merge_02184;
+CREATE TABLE qv_copy_02184 ENGINE = Memory AS qv_merge_02184; -- { serverError ILLEGAL_COLUMN }
+
+-- Clearing the TTL must not rebuild the column either: an ALIAS column has no real subcolumns, so
+-- registering them makes a subcolumn read of the alias fail.
+DROP TABLE IF EXISTS qv_alias_02184;
+CREATE TABLE qv_alias_02184 (id UInt64, dt Date, arr Array(UInt64), al Array(UInt64) ALIAS arr TTL dt + INTERVAL 1 MONTH)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO qv_alias_02184 VALUES (1, '2026-01-01', [1, 2, 3]);
+
+DROP TABLE IF EXISTS qv_alias_merge_02184;
+CREATE TABLE qv_alias_merge_02184 ENGINE = Merge(currentDatabase(), '^qv_alias_02184$');
+SELECT al, al.size0 FROM qv_alias_merge_02184;
+
+DROP TABLE IF EXISTS qv_alias_buffer_02184;
+CREATE TABLE qv_alias_buffer_02184 ENGINE = Buffer(currentDatabase(), qv_alias_02184, 16, 10, 100, 10000, 1000000, 10000000, 100000000);
+SELECT al, al.size0 FROM qv_alias_buffer_02184;

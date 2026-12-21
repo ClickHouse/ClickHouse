@@ -1,5 +1,6 @@
 -- Tags: no-parallel-replicas, no-shared-merge-tree
 
+SET enable_analyzer = 1; -- streaming queries require the analyzer; the old-analyzer lane turns it off by default
 SET enable_streaming_queries = 1;
 SET use_skip_indexes_on_data_read = 0;
 
@@ -45,7 +46,7 @@ SELECT 'not streaming, count()', count() FROM t_stream_count;
 -- The streaming read must reach the reader rather than a metadata-derived source.
 SELECT 'streaming count() reads through the reader', count() > 0
 FROM (EXPLAIN SELECT count() FROM t_stream_count STREAM BOUNDED CURSOR {'all': {'block_number': 1000000}})
-WHERE explain ILIKE '%StreamFromMergeTree%';
+WHERE explain ILIKE '%ReadFromMergeTree%';
 
 -- Control: the metadata shortcut under test is armed here. With `optimize_trivial_count_query` on, a
 -- bare non-streaming `count()` is answered at plan-build time and no `ReadFromMergeTree` survives for

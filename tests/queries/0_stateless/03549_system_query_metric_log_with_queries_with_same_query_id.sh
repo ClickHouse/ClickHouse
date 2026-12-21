@@ -5,10 +5,6 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-
-# Disable force_primary_key_reverse_order: tests query_metric_log, creates MergeTree tables internally
-CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
-
 readonly query_prefix=$CLICKHOUSE_DATABASE
 readonly same_query_not_finish="${query_prefix}_not_two_finish"
 readonly same_query_finish="${query_prefix}_two_finish"
@@ -20,7 +16,7 @@ $CLICKHOUSE_CLIENT --query-id="$same_query_not_finish" -q "SELECT sleep(120) SET
 $CLICKHOUSE_CLIENT --query-id="$same_query_finish" -q "SELECT sleep(120) SETTINGS function_sleep_max_microseconds_per_block=1000000000, query_metric_log_interval=0, replace_running_query=0 FORMAT Null; -- { serverError QUERY_WAS_CANCELLED}" &
 
 # Ensure both queries have started
-while clickhouse_test_time_left; do
+while true; do
     $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS system.query_log;"
     count=$($CLICKHOUSE_CLIENT -q """
         SELECT

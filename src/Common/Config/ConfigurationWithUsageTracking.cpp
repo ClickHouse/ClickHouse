@@ -2,8 +2,6 @@
 
 #include <Common/Exception.h>
 
-#include <Poco/Util/XMLConfiguration.h>
-
 
 namespace DB
 {
@@ -27,21 +25,16 @@ String normalizeKey(const String & key)
     return key.substr(pos);
 }
 
-/// The position of the last component of `key` (the name of the element inside its section).
-/// A dot inside a name is escaped with a backslash, and so is a backslash itself
-/// (see `Poco::Util::XMLConfiguration::escapeKey`), so the key is read from its beginning:
-/// whether a dot is escaped cannot be told by the character before it alone.
+/// The position of the last component of `key` (the name of the element inside its section),
+/// skipping the escaped dots (see `unescapeDots`).
 size_t getNamePosition(const String & key)
 {
-    size_t name_pos = 0;
-    for (size_t pos = 0; pos < key.size(); ++pos)
+    for (size_t pos = key.size(); pos > 0; --pos)
     {
-        if (key[pos] == '\\')
-            ++pos;
-        else if (key[pos] == '.')
-            name_pos = pos + 1;
+        if (key[pos - 1] == '.' && (pos < 2 || key[pos - 2] != '\\'))
+            return pos;
     }
-    return name_pos;
+    return 0;
 }
 
 /// The key of the section containing `key`.
@@ -83,6 +76,19 @@ bool matchesNameReadInSection(const String & key, const std::unordered_set<Strin
 
 }
 
+String ConfigurationWithUsageTracking::unescapeDots(const String & key)
+{
+    String result;
+    result.reserve(key.size());
+    for (size_t i = 0; i < key.size(); ++i)
+    {
+        if (key[i] == '\\' && i + 1 < key.size() && key[i + 1] == '.')
+            continue;
+        result += key[i];
+    }
+    return result;
+}
+
 ConfigurationWithUsageTracking::ConfigurationWithUsageTracking(const Poco::Util::AbstractConfiguration & config_)
     : config(config_)
 {
@@ -105,11 +111,11 @@ bool ConfigurationWithUsageTracking::getRaw(const std::string & key, std::string
         usage.used.insert(std::move(normalized_key));
     }
 
-    /// A missing key is reported by returning false, while `getString` throws.
+    /// A missing key is reported by returning false, while `getRawString` throws.
     if (!present)
         return false;
 
-    value = config.getString(key);
+    value = config.getRawString(key);
     return true;
 }
 
@@ -193,13 +199,7 @@ void ConfigurationWithUsageTracking::collectUnusedKeys(
         /// with a typo next to the keys of an `encrypted` disk would let a reload be applied partially.
         if (!relative_key.empty() && !isUsed(key)
             && !(in_enumerated_section && matchesNameReadInSection(normalized_key, previous->used)))
-        {
-            /// `Poco::Util::AbstractConfiguration::keys` escapes the names, because a dot is the separator of the path
-            /// (see `Poco::Util::XMLConfiguration::escapeKey`). Such a name appears when a disk is defined in a query as
-            /// `disk(..., a.b = 1)`: it is a single element named `a.b`, not a section `a` with an element `b`.
-            /// The escaping is an implementation detail of the path syntax, and it is removed before reporting.
-            result.push_back(Poco::Util::XMLConfiguration::unescapeKey(relative_key));
-        }
+            result.push_back(unescapeDots(relative_key));
         return;
     }
 

@@ -26,7 +26,6 @@ private:
 
 public:
     static constexpr auto name = "splitByWhitespace";
-    static constexpr auto signature = "(String, [const NativeInteger]) -> Array(String)";
 
     static bool isVariadic() { return true; }
     static size_t getNumberOfArguments() { return 0; }
@@ -39,8 +38,6 @@ public:
     }
 
     static constexpr auto strings_argument_position = 0uz;
-
-    static std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) { return false; }
 
     void init(const ColumnsWithTypeAndName & arguments, bool max_substrings_includes_remaining_string_)
     {

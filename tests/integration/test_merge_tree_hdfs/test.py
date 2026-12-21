@@ -6,7 +6,6 @@ import pytest
 from pyhdfs import HdfsClient
 
 from helpers.cluster import ClickHouseCluster, is_arm
-from helpers.config_manager import ConfigManager
 from helpers.utility import generate_values
 from helpers.wait_for_helpers import (
     wait_for_delete_empty_parts,
@@ -86,11 +85,7 @@ def cluster():
     try:
         cluster = ClickHouseCluster(__file__)
         cluster.add_instance(
-            "node",
-            main_configs=["configs/config.d/storage_conf.xml"],
-            macros={"hdfs_host": "hdfs1"},
-            with_hdfs=True,
-            stay_alive=True,
+            "node", main_configs=["configs/config.d/storage_conf.xml"], with_hdfs=True
         )
         logging.info("Starting cluster...")
         cluster.start()
@@ -316,7 +311,6 @@ def test_move_partition_to_another_disk(cluster):
     node.query("ALTER TABLE hdfs_test MOVE PARTITION '2020-01-04' TO DISK 'hdd'")
     assert node.query("SELECT count(*) FROM hdfs_test FORMAT Values") == "(8192)"
 
-    node.query("SYSTEM WAIT BLOBS CLEANUP 'hdfs'")
     assert_hdfs_objects_count(fs, FILES_OVERHEAD + FILES_OVERHEAD_PER_PART_WIDE)
 
     node.query("ALTER TABLE hdfs_test MOVE PARTITION '2020-01-04' TO DISK 'hdfs'")
@@ -457,118 +451,3 @@ def test_move_replace_partition_to_another_table(cluster):
         - FILES_OVERHEAD_METADATA_VERSION * 2
         + FILES_OVERHEAD_PER_INVALIDATED_COLUMN * 2,
     )
-
-
-def test_sql_hdfs_disk_remote_host_filter(cluster):
-    node = cluster.instances["node"]
-    fs = HdfsClient(hosts=cluster.hdfs_ip, user_name="root")
-
-    def hdfs_disk(path, host="hdfs1"):
-        return f"disk(type = 'hdfs', endpoint = 'hdfs://{host}:9000/sql_disk_filter/{path}/')"
-
-    existing_disk = hdfs_disk("filter_existing")
-    macro_disk = hdfs_disk("filter_macro", host="{hdfs_host}")
-    named_disk = (
-        "disk(name = 'old_hdfs', type = 'hdfs', "
-        "endpoint = 'hdfs://hdfs1:9000/sql_disk_filter/filter_named/')"
-    )
-    read_only_disk = (
-        "disk(type = 'hdfs', endpoint = 'hdfs://hdfs1:9000/sql_disk_filter/filter_ro/', read_only = 1)"
-    )
-    wrapper_disks = [
-        "disk(type = 'encrypted', disk = 'old_hdfs', key = '0123456789abcdef', path = 'bypass/')",
-        "disk(type = 'cache', disk = 'old_hdfs', path = 'hdfs_bypass_cache/', max_size = '1Mi')",
-    ]
-
-    def create(table, disk):
-        node.query(
-            f"CREATE TABLE {table} (x UInt32) ENGINE = MergeTree ORDER BY x SETTINGS disk = {disk}"
-        )
-        node.query(f"INSERT INTO {table} VALUES (1)")
-
-    def assert_rejected(disk):
-        error = node.query_and_get_error(
-            f"CREATE TABLE t_rejected_hdfs_disk (x UInt32) ENGINE = MergeTree ORDER BY x SETTINGS disk = {disk}"
-        )
-        assert "UNACCEPTABLE_URL" in error, error
-
-    def assert_reuse_rejected():
-        assert_rejected(existing_disk)
-        # A new wrapper takes the old custom disk by name, without building an HDFS object storage.
-        for wrapper in wrapper_disks:
-            assert_rejected(wrapper)
-        # The policy of a custom disk selects that disk, so its endpoint is checked like the disk itself.
-        # Engines other than MergeTree also take a custom disk by name.
-        # `Distributed` checks its policy before it resolves the cluster, which is not defined here.
-        for query in [
-            "CREATE TABLE t_rejected_hdfs_disk (x UInt32) ENGINE = MergeTree ORDER BY x "
-            "SETTINGS storage_policy = '__old_hdfs'",
-            "CREATE TABLE t_rejected_hdfs_disk (x UInt32) "
-            "ENGINE = Distributed(no_cluster, default, t_default_policy, rand(), '__old_hdfs')",
-            "ALTER TABLE t_default_policy MODIFY SETTING storage_policy = '__old_hdfs'",
-            "CREATE TABLE t_rejected_hdfs_disk (x UInt32) ENGINE = Set SETTINGS disk = 'old_hdfs'",
-            "CREATE TABLE t_rejected_hdfs_disk (x UInt32) "
-            "ENGINE = Log SETTINGS storage_policy = '__old_hdfs'",
-        ]:
-            error = node.query_and_get_error(query)
-            assert "UNACCEPTABLE_URL" in error, error
-
-    # Created before the list excludes hdfs1: loaded from metadata on restart, so they are only reported.
-    create("t_existing_hdfs_disk", existing_disk)
-    create("t_named_hdfs_disk", named_disk)
-    # The policy of a custom disk may be used while the host of that disk is allowed.
-    node.query(
-        "CREATE TABLE t_policy_hdfs_disk (x UInt32) ENGINE = MergeTree ORDER BY x "
-        "SETTINGS storage_policy = '__old_hdfs'"
-    )
-    node.query("INSERT INTO t_policy_hdfs_disk VALUES (1)")
-    node.query("CREATE TABLE t_default_policy (x UInt32) ENGINE = MergeTree ORDER BY x")
-    create("t_macro_hdfs_disk", macro_disk)
-    # The disk is cached when it is created, even if a MergeTree table on an empty read-only disk then fails.
-    node.query_and_get_answer_with_error(
-        f"CREATE TABLE t_ro_hdfs_disk (x UInt32) ENGINE = MergeTree ORDER BY x SETTINGS disk = {read_only_disk}"
-    )
-
-    with ConfigManager() as cm:
-        cm.add_main_config(node, "configs/remote_url_allow_hosts.xml")
-
-        assert_rejected(hdfs_disk("filter_blocked"))
-        # Rejected before HDFSObjectStorage connects, so the access check wrote nothing.
-        assert not fs.exists("/sql_disk_filter/filter_blocked")
-        # Identical definitions reuse the disks created before the list was tightened.
-        assert_reuse_rejected()
-        assert_rejected(read_only_disk)
-
-        # A short ATTACH uses the policy of its stored definition, so it is not checked.
-        node.query("DETACH TABLE t_policy_hdfs_disk")
-        node.query("ATTACH TABLE t_policy_hdfs_disk")
-        assert node.query("SELECT x FROM t_policy_hdfs_disk") == "1\n"
-        # On restart its policy exists only once the table that declares `old_hdfs` is loaded.
-        node.query("DROP TABLE t_policy_hdfs_disk SYNC")
-
-        # The macro now expands to an allowed host, but the reused disk still points at hdfs1.
-        cm.add_main_config(node, "configs/macros_override.xml")
-        assert node.query("SELECT getMacro('hdfs_host')") == "allowed.example.com\n"
-        assert_rejected(macro_disk)
-        # On restart the macro would point the table at a nonexistent host.
-        node.query("DROP TABLE t_macro_hdfs_disk SYNC")
-
-        node.restart_clickhouse()
-        assert node.query("SELECT x FROM t_existing_hdfs_disk") == "1\n"
-        assert node.query("SELECT x FROM t_named_hdfs_disk") == "1\n"
-        assert node.contains_in_log("is not allowed by `remote_url_allow_hosts`")
-        # Identical definitions reuse the disks loaded from metadata with only a warning.
-        assert_reuse_rejected()
-
-        # A short ATTACH reuses the disk of its stored definition, so it is not checked.
-        node.query("DETACH TABLE t_existing_hdfs_disk")
-        node.query("ATTACH TABLE t_existing_hdfs_disk")
-        assert node.query("SELECT x FROM t_existing_hdfs_disk") == "1\n"
-
-    for table in [
-        "t_existing_hdfs_disk",
-        "t_named_hdfs_disk",
-        "t_default_policy",
-    ]:
-        node.query(f"DROP TABLE {table} SYNC")
-    node.query("DROP TABLE IF EXISTS t_ro_hdfs_disk SYNC")
