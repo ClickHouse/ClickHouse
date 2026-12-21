@@ -401,8 +401,7 @@ struct SplitResult
 /// together with a plan for the non-intersecting parts (or null when there are none), and updates the
 /// reading step's analyzed result to contain only intersecting parts; if either is unset, leaves the
 /// reading step untouched and returns DeclinedLeaveUntouched to stop.
-/// The two returns for a key this splitter cannot analyse sit above the checks at the bottom, so they
-/// re-test them and yield BuildLazyBranch only when all three preconditions hold.
+/// For a key this splitter cannot analyse, returns BuildLazyBranch when lazy_branch_available is set.
 static SplitResult trySplitNonIntersectingParts(
     ReadFromMergeTree * reading_step,
     ReadFromMergeTree::AnalysisResultPtr analyzed_result,
@@ -416,19 +415,10 @@ static SplitResult trySplitNonIntersectingParts(
     const auto & primary_key = metadata_snapshot->getPrimaryKey();
     const auto & sorting_key = metadata_snapshot->getSortingKey();
 
-    /// The two returns below for a key this splitter cannot analyse skip the checks at the bottom of
-    /// this function, so they must re-test them: a direct text-index read cannot produce its virtual
-    /// columns through the lazy source, and a query that stops reading early (read-in-order or a small
-    /// limit) needs the ordinary FINAL read because the lazy replacement is unordered.
-    const bool unanalysable_key_may_build_lazy_branch
-        = lazy_branch_available && allow_partial_split && reading_step->getIndexReadTasks().empty();
-
     if (!isSafePrimaryKey(primary_key))
         return {
             .non_intersecting_plan = nullptr,
-            .outcome = unanalysable_key_may_build_lazy_branch
-                ? SplitResult::Outcome::BuildLazyBranch
-                : SplitResult::Outcome::DeclinedLeaveUntouched};
+            .outcome = lazy_branch_available ? SplitResult::Outcome::BuildLazyBranch : SplitResult::Outcome::DeclinedLeaveUntouched};
 
     bool in_reverse_order = false;
     if (!sorting_key.reverse_flags.empty())
@@ -440,9 +430,7 @@ static SplitResult trySplitNonIntersectingParts(
             if (in_reverse_order != sorting_key.reverse_flags[i])
                 return {
                     .non_intersecting_plan = nullptr,
-                    .outcome = unanalysable_key_may_build_lazy_branch
-                        ? SplitResult::Outcome::BuildLazyBranch
-                        : SplitResult::Outcome::DeclinedLeaveUntouched};
+                    .outcome = lazy_branch_available ? SplitResult::Outcome::BuildLazyBranch : SplitResult::Outcome::DeclinedLeaveUntouched};
         }
     }
 
@@ -465,8 +453,7 @@ static SplitResult trySplitNonIntersectingParts(
     /// The set/true-branch machinery built for intersecting parts reads through the lazy true-branch
     /// source, which cannot produce the `__text_index_*` virtual columns of a direct read from a text
     /// index. Leave the reading step untouched so the query falls back to a regular FINAL read.
-    /// Must precede every BuildLazyBranch return, including the two unanalysable-key ones above, which
-    /// re-test it through `unanalysable_key_may_build_lazy_branch`.
+    /// Must come before the `non_intersecting_parts_ranges.empty()` check to cover the all-intersecting case.
     if (!reading_step->getIndexReadTasks().empty())
         return {.non_intersecting_plan = nullptr, .outcome = SplitResult::Outcome::DeclinedLeaveUntouched};
 

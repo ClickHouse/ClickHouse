@@ -27,8 +27,6 @@ struct LazyFinalPreFinalFilters
     PrewhereInfoPtr prewhere_info;
     /// Storage columns the filters consume, read in addition to the aggregation's own columns.
     Names extra_columns;
-
-    bool empty() const { return !row_level_filter && !prewhere_info; }
 };
 
 /// Waits for the set to be built, then:

@@ -14,16 +14,6 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # statement, but `INSERT ... SELECT` builds a query pipeline sized by `max_threads`
 # (InterpreterInsertQuery.cpp:135-139), so a single-row insert fans out to one thread per core:
 # measured 150 threads and 69 s of server CPU per test run, against 2 threads and 0.06 s for `VALUES`.
-#
-# `optimize_lazy_final` is `query_plan_optimize_lazy_final && allow_experimental_analyzer`
-# (QueryPlanOptimizationSettings.cpp), so with the old analyzer the optimization never runs and every
-# plan-shape assertion below changes answer. Two lanes reach that state: the dedicated old-analyzer job
-# (install.sh symlinks users.d/analyzer.xml) and stress `compatibility` randomization
-# (allow_experimental_analyzer flipped to true in the 24.3 block, so a pre-24.3 value reverts it). A
-# pin defends against both: for the client because applyCompatibilitySetting skips manually-changed
-# settings, and for curl because the last occurrence of a repeated URL parameter is the one applied.
-CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --enable_analyzer=1"
-CLICKHOUSE_URL="${CLICKHOUSE_URL}&enable_analyzer=1"
 
 # Send one statement over HTTP. `--data-binary` keeps the query bytes verbatim, and `-sS` reports
 # transport errors while staying quiet about progress.
@@ -317,7 +307,7 @@ echo "-- the part splitter's early declines must keep the ordinary FINAL read, n
 # lazy branch, so before the fix the pre-FINAL filter was dropped there and the wrong rows came back
 # (measured on the merge-base: [2.5] instead of [1.5,2.5], [2] instead of [1,2] twice). Because these
 # two returns leave the read un-narrowed they may build the lazy branch, but only when the read-order
-# and text-index checks at the bottom of the function pass too, which is why they re-test all three.
+# and text-index checks that the caller re-runs after the split pass too.
 run_pair   "unsafe_pk_float"           "SELECT arraySort(groupArray(k)) FROM t_float FINAL PREWHERE flag = 0 AND rand() % 1 = 0" ""
 lazy_fires "unsafe_pk_float_optimized" "SELECT arraySort(groupArray(k)) FROM t_float FINAL PREWHERE flag = 0 AND rand() % 1 = 0" ""
 run_pair   "safe_pk_float"           "SELECT arraySort(groupArray(k)) FROM t_float FINAL PREWHERE flag = 0" ""
@@ -331,9 +321,9 @@ run_pair   "mixed_reverse_key"           "SELECT arraySort(groupArray(a)) FROM t
 lazy_fires "mixed_reverse_key_optimized" "SELECT arraySort(groupArray(a)) FROM t_rev FINAL PREWHERE flag = 0 AND rand() % 1 = 0" ""
 run_pair   "safe_mixed_reverse_key"           "SELECT arraySort(groupArray(a)) FROM t_rev FINAL PREWHERE flag = 0" ""
 lazy_fires "safe_mixed_reverse_key_optimized" "SELECT arraySort(groupArray(a)) FROM t_rev FINAL PREWHERE flag = 0" ""
-# The third precondition the unsafe-key returns re-test: a direct read from a text index. Both arms
-# above vary only `allow_partial_split`, so without these the text-index term could be deleted from the
-# unsafe-key guard and every test in the tree would stay green - measured. The predicate is safe and the
+# The text-index check the caller re-runs for an unsafe key: a direct read from a text index. Both arms
+# above vary only `allow_partial_split`, so without these that check could be dropped for unsafe keys
+# and every test in this file would stay green. The predicate is safe and the
 # key is unsafe, so the read is un-narrowed and the branch would be built if the term were missing.
 # Two settings gate the direct read, and the runner randomizes both: query_plan_direct_read_from_text_index
 # turns the token predicate into one (off ~5% of runs), and use_skip_indexes_if_final = 0 makes index
