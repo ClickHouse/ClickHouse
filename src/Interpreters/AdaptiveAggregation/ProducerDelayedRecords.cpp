@@ -378,4 +378,20 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
 APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
 #undef M
 
+/// `executeFrozen` also instantiates the variants whose `ChunkedState` differs from `StateNoCache`.
+#define M(NAME) \
+    template AdaptiveStagedBytes Aggregator::appendDelayedRecords< \
+        std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME##_two_level)>, \
+        ColumnsHashing::ChunkedState<typename std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME)>::StateNoCache>>( \
+        const AggregateFunctionInstruction *, \
+        AdaptiveAggregationProducer &, \
+        ColumnsHashing::ChunkedState<typename std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME)>::StateNoCache> &, \
+        Arena &) const;
+
+M(keys128)
+M(keys128_void)
+M(nullable_keys128)
+M(nullable_keys128_void)
+#undef M
+
 }
