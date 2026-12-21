@@ -81,6 +81,8 @@ VectorWithMemoryTracking<HighlightedRange> expandHighlights(const SetWithMemoryT
   */
 struct Expected
 {
+    /// Descriptions of what the parser could accept at `max_parsed_pos`, the rightmost position it reached;
+    /// a syntax error lists them as "Expected one of: ...".
     InlineVector<const char *, 7> variants;
     const char * max_parsed_pos = nullptr;
 
@@ -104,6 +106,23 @@ struct Expected
 
     /// Positions where reading a data type for a cast failed in this parse; copies share it.
     std::shared_ptr<FailedDataTypeReadings> failed_data_type_readings;
+
+    /// The state a parser restores when it takes a reading back. Not `highlights`: the re-read tokens are highlighted again.
+    struct SavedState
+    {
+        InlineVector<const char *, 7> variants;
+        const char * max_parsed_pos = nullptr;
+        LiteralTokenMap * literal_token_map = nullptr;
+    };
+
+    [[nodiscard]] SavedState save() const { return {variants, max_parsed_pos, literal_token_map}; }
+
+    void restore(const SavedState & state)
+    {
+        variants = state.variants;
+        max_parsed_pos = state.max_parsed_pos;
+        literal_token_map = state.literal_token_map;
+    }
 
     /// 'description' should be statically allocated string.
     ALWAYS_INLINE void add(const char * current_pos, const char * description)
