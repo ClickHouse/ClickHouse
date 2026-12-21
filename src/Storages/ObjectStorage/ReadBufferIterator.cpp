@@ -142,14 +142,19 @@ std::optional<ColumnsDescription> ReadBufferIterator::tryGetColumnsFromCache(
 void ReadBufferIterator::setNumRowsToLastFile(size_t num_rows)
 {
     /// Same as `StorageObjectStorageSource::addNumRowsToCache`: the key does not include the compression method.
-    if (query_settings.schema_inference_use_cache && isCompressionMethodHintAuto(configuration->compression_method))
+    /// A file of `sftp` is read only up to its size at the listing, see `ObjectInfo::read_bounded_by_listed_size`.
+    if (query_settings.schema_inference_use_cache && isCompressionMethodHintAuto(configuration->compression_method)
+        && object_storage->getType() != ObjectStorageType::SFTP)
         schema_cache.addNumRows(getKeyForSchemaCache(*current_object_info, *format), num_rows);
 }
 
 void ReadBufferIterator::setSchemaToLastFile(const ColumnsDescription & columns)
 {
-    /// See `tryGetColumnsFromCache`.
-    if (query_settings.schema_inference_use_cache && isCompressionMethodHintAuto(configuration->compression_method))
+    /// See `tryGetColumnsFromCache`. As for row counts, a file of `sftp` is read only up to its size at the listing:
+    /// if it grew in the meantime, the schema was inferred from a prefix, and an entry registered after the append
+    /// would still be considered valid against the file's modification time.
+    if (query_settings.schema_inference_use_cache && isCompressionMethodHintAuto(configuration->compression_method)
+        && object_storage->getType() != ObjectStorageType::SFTP)
         schema_cache.addColumns(getKeyForSchemaCache(*current_object_info, *format), columns);
 }
 
