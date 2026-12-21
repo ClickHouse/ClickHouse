@@ -119,12 +119,12 @@ bool setErrorResponseForZKCode(const Coordination::Error error, HTTPServerRespon
             *response.send() << "Node has children. Remove them first.\n";
             return true;
         case Coordination::Error::ZBADARGUMENTS:
-            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_BAD_REQUEST, "Bad arguments.");
-            *response.send() << "Keeper rejected the request, for example a write to a system node under /keeper.\n";
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_BAD_REQUEST, "Invalid Keeper request.");
+            *response.send() << "Invalid Keeper request.\n";
             return true;
         case Coordination::Error::ZNOAUTH:
-            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_FORBIDDEN, "Not authenticated.");
-            *response.send() << "Not authenticated to access the node.\n";
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_FORBIDDEN, "Insufficient permissions.");
+            *response.send() << "Insufficient permissions to access the node.\n";
             return true;
         default:
             response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
