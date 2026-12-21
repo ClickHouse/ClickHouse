@@ -30,3 +30,11 @@ ORDER BY event_time_microseconds;
 -- The description of a step of the query plan in `EXPLAIN`.
 SELECT 'explain', countSubstrings(arrayStringConcat(groupArray(explain)), 'https://user:') + countSubstrings(arrayStringConcat(groupArray(explain)), 'TOPSECRET') AS secrets
 FROM (EXPLAIN WITH RECURSIVE r AS (SELECT 'https://TOPSECRET@TOPSECRET.example/ xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxhttps://user:K06323PASSWORD@host/x' AS x UNION ALL SELECT x FROM r WHERE 0) SELECT * FROM r SETTINGS query_plan_max_step_description_length = 500);
+
+-- The details of a step in `EXPLAIN tree = 1`, cut to the width of its box.
+SELECT 'explain tree details', countSubstrings(arrayStringConcat(groupArray(explain)), 'https://user:') + countSubstrings(arrayStringConcat(groupArray(explain)), 'K06323') AS secrets
+FROM (EXPLAIN tree = 1, actions = 1 SELECT number FROM numbers(2) WHERE toString(number) = 'https://user:K06323PASSWORD@host/path');
+
+-- The description of a step in `EXPLAIN tree = 1`, wrapped to the width of its box.
+SELECT 'explain tree description', countSubstrings(arrayStringConcat(groupArray(explain)), 'https://user:') + countSubstrings(arrayStringConcat(groupArray(explain)), 'K06323') AS secrets
+FROM (EXPLAIN tree = 1 WITH RECURSIVE r AS (SELECT 'https://user:K06323PASSWORD_K06323PASSWORD_K06323PASSWORD@host/path' AS x UNION ALL SELECT x FROM r WHERE 0) SELECT * FROM r);

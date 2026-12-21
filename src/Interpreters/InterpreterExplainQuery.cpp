@@ -1238,6 +1238,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 }
 
             auto settings = checkAndGetSettings<QueryPlanSettings>(ast_settings, pretty_version);
+            settings.query_plan_options.mask_secrets = !canDisplaySecrets(query_context);
 
             if (settings.query_plan_options.tree)
             {

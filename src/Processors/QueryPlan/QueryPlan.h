@@ -95,6 +95,9 @@ struct ExplainPlanOptions
     /// Draw a plan executed by stateless workers as boxes: one box per step, a frame per query fragment, and the
     /// exchanges as edges between the fragments. Not sent to remote shards by `toSettingsChanges`, like `fragments`.
     bool tree = false;
+    /// Set by `EXPLAIN` when the user may not see secrets: `tree` masks the text it cuts or wraps, because the masking
+    /// of the whole output does not find a cut or wrapped secret.
+    bool mask_secrets = false;
     /// Add input headers to step.
     bool input_headers = false;
     /// Print structure of columns instead of just their names and types.
