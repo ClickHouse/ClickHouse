@@ -62,7 +62,7 @@
 
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Core/ServerSettings.h>
 #include <Common/logger_useful.h>
 
@@ -1084,6 +1084,7 @@ static DatabaseDataLakeStorageType toDataLakeStorageType(ObjectStorageType type)
             return DatabaseDataLakeStorageType::Local;
         case ObjectStorageType::None:
         case ObjectStorageType::Web:
+        case ObjectStorageType::SFTP:
         case ObjectStorageType::Max:
             return DatabaseDataLakeStorageType::Other;
     }

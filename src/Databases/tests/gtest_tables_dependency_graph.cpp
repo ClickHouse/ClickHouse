@@ -1,6 +1,6 @@
 #include <Databases/TablesDependencyGraph.h>
 #include <Core/UUID.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 
 #include <gtest/gtest.h>
 
