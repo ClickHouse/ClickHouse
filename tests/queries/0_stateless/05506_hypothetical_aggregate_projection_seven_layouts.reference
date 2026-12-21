@@ -3,5 +3,5 @@ Baseline (after PK + partition + existing indexes):
 marks: 7535
 With p (aggregate projection, hypothetical):
 marks: 5
-marks_span: 5 to 38
+marks_span: 5 to 25
 verdict: too close to call
