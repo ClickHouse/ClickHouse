@@ -11352,15 +11352,21 @@ Allow to create databases with `Engine = MaterializedPostgreSQL(...)`.
 )", EXPERIMENTAL, allow_experimental_database_materialized_postgresql, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_database_materialized_postgresql`."}) \
     \
-    DECLARE(Bool, enable_database_overlay, false, R"(
+    DECLARE(Bool, enable_database_overlay, true, R"(
 Allow to create databases with `Engine = Overlay(...)`.
-)", EXPERIMENTAL, \
-        {"26.11", false, false, "New setting to enable the experimental `Overlay` database engine."}) \
+
+Enabled by default. In version 26.10 the `Overlay` database engine is experimental, and this setting is disabled by default there.
+A database that already exists is loaded regardless of the setting.
+)", 0, \
+        {"26.11", true, true, "New setting. The `Overlay` database engine stays available by default; the setting is disabled by default only in 26.10, where the engine is experimental."}) \
     \
-    DECLARE(Bool, enable_database_cluster, false, R"(
+    DECLARE(Bool, enable_database_cluster, true, R"(
 Allow to create databases with `Engine = Cluster(...)`.
-)", EXPERIMENTAL, \
-        {"26.11", false, false, "New setting to enable the experimental `Cluster` database engine."}) \
+
+Enabled by default. In version 26.10 the `Cluster` database engine is experimental, and this setting is disabled by default there.
+A database that already exists is loaded regardless of the setting.
+)", 0, \
+        {"26.11", true, true, "New setting. The `Cluster` database engine stays available by default; the setting is disabled by default only in 26.10, where the engine is experimental."}) \
     \
     DECLARE(Bool, allow_nullable_tuple_in_extracted_subcolumns, true, R"(
 Controls whether extracted subcolumns of type `Tuple(...)` can be typed as `Nullable(Tuple(...))`.
