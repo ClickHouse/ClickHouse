@@ -30,6 +30,10 @@ SELECT 'nb array', groupArray(b) FROM (SELECT b FROM t_nb_part WHERE b NOT IN [2
 SELECT 'nb subquery', groupArray(b) FROM (SELECT b FROM t_nb_part WHERE b NOT IN (SELECT 10) ORDER BY b);
 SELECT 'nb has', groupArray(b) FROM (SELECT b FROM t_nb_part WHERE NOT has([10], b) ORDER BY b) SETTINGS optimize_rewrite_has_to_in = 0;
 SELECT 'nb in', groupArray(b) FROM (SELECT b FROM t_nb_part WHERE b IN (1, 10) ORDER BY b);
+SELECT 'nb wide', groupArray(b) FROM (SELECT b FROM t_nb_part WHERE b NOT IN (toUInt128(2)) ORDER BY b);
+SELECT 'nb wide signed', groupArray(b) FROM (SELECT b FROM t_nb_part WHERE b NOT IN (toInt256(2)) ORDER BY b);
+SELECT 'nb float', groupArray(b) FROM (SELECT b FROM t_nb_part WHERE b NOT IN (2.) ORDER BY b);
+SELECT 'nb float in', groupArray(b) FROM (SELECT b FROM t_nb_part WHERE b IN (1., 2.) ORDER BY b);
 SELECT 'nb tlp', count() FROM (
     SELECT DISTINCT b FROM t_nb_part WHERE b GLOBAL IN (NULL, 1024, 10)
     UNION DISTINCT SELECT DISTINCT b FROM t_nb_part WHERE NOT (b GLOBAL IN (NULL, 1024, 10))

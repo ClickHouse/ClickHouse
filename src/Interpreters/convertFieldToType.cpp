@@ -1028,23 +1028,17 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     {
         /// Bool is not represented in which_type, so we need to handle it separately.
         /// See the comment for `strict` in convertFieldToType.h for details.
-        if (isInt64OrUInt64orBoolFieldType(src.getType()) && (type.getName() == "Bool" || isSimpleAggregateFunctionOfBool(type)))
+        if (type.getName() == "Bool" || isSimpleAggregateFunctionOfBool(type))
         {
             if (strict)
             {
-                if (src.getType() == Field::Types::Int64)
-                {
-                    Int64 val = src.safeGet<Int64>();
-                    if (val == 0 || val == 1)
-                        return bool(val);
+                const Field value = convertNumericType<UInt8>(src, type, strict, convert_inexact_floats);
+                if (value.isNull() || value.safeGet<UInt64>() > 1)
                     return {};
-                }
-                UInt64 val = src.safeGet<UInt64>();
-                if (val <= 1)
-                    return bool(val);
-                return {};
+                return bool(value.safeGet<UInt64>());
             }
-            return bool(src.safeGet<bool>());
+            if (isInt64OrUInt64orBoolFieldType(src.getType()))
+                return bool(src.safeGet<bool>());
         }
 
         if (which_type.isUInt8())
