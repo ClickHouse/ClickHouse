@@ -1,7 +1,6 @@
 #include <Processors/QueryPlan/AdaptivePrewhereStepOrder.h>
 
 #include <Core/Settings.h>
-#include <DataTypes/Utils.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/logical.h>
 #include <Interpreters/ActionsDAGTraversal.h>
@@ -44,49 +43,10 @@ bool canRunOnOtherRows(const ActionsDAG::Node * condition)
     });
 }
 
-/// Whether `node` is a runtime filter key that may run on rows that another condition would have removed. It is one of:
-/// - an expression that `canRunOnOtherRows` accepts;
-/// - a `CAST` that can't fail (`canBeSafelyCast`) of such a key: `CAST` doesn't say whether it can throw;
-/// - a `tuple` of such keys: a tuple over a cast fails the first check at the cast.
-bool isSafeKey(const ActionsDAG::Node * node)
-{
-    node = node->getWithoutAlias();
-    if (canRunOnOtherRows(node))
-        return true;
-    if ((isFunctionNamed(node, "_CAST") || isFunctionNamed(node, "CAST"))
-        && canBeSafelyCast(node->children.front()->result_type, node->result_type))
-        return isSafeKey(node->children.front());
-    return isFunctionNamed(node, "tuple") && std::ranges::all_of(node->children, isSafeKey);
-}
-
-/// Whether the condition is a join runtime filter lookup on a key that can't throw, `__applyFilter(filter_id, key)`, alone or inside
-/// the `or(..., isNull(key))` that an ANTI join adds. `canRunOnOtherRows` rejects a lookup: `__applyFilter` doesn't say whether it can
-/// throw, which counts as it can.
-bool isRuntimeFilterLookup(const ActionsDAG::Node * condition)
-{
-    const auto * node = condition->getWithoutAlias();
-    if (isFunctionNamed(node, "or"))
-    {
-        const ActionsDAG::Node * filter = nullptr;
-        for (const auto * child : node->children)
-        {
-            if (isFunctionNamed(child, "__applyFilter") && !filter)
-                filter = child;
-            else if (!isFunctionNamed(child, "isNull") || !isSafeKey(child->children.front()))
-                return false;
-        }
-        if (!filter)
-            return false;
-        node = filter;
-    }
-    return isFunctionNamed(node, "__applyFilter") && node->children.size() == 2 && node->children.front()->column
-        && isSafeKey(node->children.back());
-}
-
 /// Whether the condition can move: it may run on other rows, and reads only columns the file reads as stored.
 bool isConditionMovable(const ActionsDAG::Node * condition, const NameSet & columns_read_as_stored)
 {
-    return (isRuntimeFilterLookup(condition) || canRunOnOtherRows(condition))
+    return canRunOnOtherRows(condition)
         && allReachableNodes({condition}, [&](const ActionsDAG::Node * node)
         {
             return node->type != ActionsDAG::ActionType::INPUT || columns_read_as_stored.contains(node->result_name);

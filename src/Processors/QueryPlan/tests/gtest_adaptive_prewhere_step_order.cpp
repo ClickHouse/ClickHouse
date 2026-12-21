@@ -6,6 +6,7 @@
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
@@ -120,7 +121,22 @@ struct Conditions
     {
         return function("notEquals", {&column, function("rowNumberInBlock", {})});
     }
+
+    /// `_CAST(column, type)`.
+    const ActionsDAG::Node & cast(const ActionsDAG::Node & column, const String & type)
+    {
+        return dag.addCast(column, DataTypeFactory::instance().get(type), {}, getContext().context);
+    }
 };
+
+/// Whether the function of `node` says it can throw.
+bool saysItCanThrow(const ActionsDAG::Node & node)
+{
+    DataTypesWithConstInfo arguments;
+    for (const auto * child : node.children)
+        arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
+    return node.function_base->canThrow(arguments);
+}
 
 /// A PREWHERE that is the `and` of `conditions`, which are nodes of `dag`. Built on a copy of `dag`.
 PrewhereInfoPtr prewhereOf(const ActionsDAG & dag, const ActionsDAG::NodeRawConstPtrs & conditions)
@@ -272,6 +288,39 @@ TEST(AdaptivePrewhereStepOrder, ConditionThatMayThrowStaysInPlace)
     EXPECT_EQ(movableSteps(conditions.dag, all), (std::vector<bool>{true, true, true, false}));
 }
 
+/// A runtime filter lookup says it can't throw, and so does a cast that every value of the column passes. A cast that narrows or
+/// parses says it can, and so does one of an `Enum`, whose column may hold a value missing in the enum.
+TEST(AdaptivePrewhereStepOrder, LookupAndCastThatCannotFailSayTheyCannotThrow)
+{
+    Conditions conditions;
+    EXPECT_FALSE(saysItCanThrow(*conditions.lookup("rf_a", conditions.a)));
+    EXPECT_FALSE(saysItCanThrow(conditions.cast(conditions.a, "UInt64")));
+    EXPECT_FALSE(saysItCanThrow(conditions.cast(conditions.a, "Nullable(UInt8)")));
+    EXPECT_FALSE(saysItCanThrow(conditions.cast(conditions.a, "String")));
+
+    EXPECT_TRUE(saysItCanThrow(conditions.cast(conditions.b, "UInt32")));
+    EXPECT_TRUE(saysItCanThrow(conditions.cast(conditions.b, "Int64")));
+    const auto & string = conditions.dag.addInput("s", make_intrusive<DataTypeString>());
+    EXPECT_TRUE(saysItCanThrow(conditions.cast(string, "UInt64")));
+    const auto & nullable = conditions.dag.addInput("n", DataTypeFactory::instance().get("Nullable(UInt8)"));
+    EXPECT_TRUE(saysItCanThrow(conditions.cast(nullable, "UInt8")));
+    const auto & enumeration = conditions.dag.addInput("e", DataTypeFactory::instance().get("Enum8('x' = 1)"));
+    EXPECT_TRUE(saysItCanThrow(conditions.cast(enumeration, "String")));
+}
+
+/// `_CAST(a, 'UInt64') < 90 AND c < 10`: the cast can't fail, so both steps move. With `_CAST(b, 'UInt8') < 90`, whose cast can,
+/// that step stays and `c < 10` has nothing to swap with.
+TEST(AdaptivePrewhereStepOrder, ConditionOnACastThatCannotFailMoves)
+{
+    Conditions conditions;
+    auto movable = [&](const ActionsDAG::Node & cast)
+    {
+        return movableSteps(conditions.dag, {conditions.compare("less", cast, 90), conditions.compare("less", conditions.c, 10)});
+    };
+    EXPECT_EQ(movable(conditions.cast(conditions.a, "UInt64")), (std::vector<bool>{true, true}));
+    EXPECT_EQ(movable(conditions.cast(conditions.b, "UInt8")), (std::vector<bool>{false, false}));
+}
+
 /// `__applyFilter('rf_div', intDiv(100, a)) AND b < 10 AND c < 10 AND __applyFilter('rf_cast_a', _CAST(a, 'UInt64')) AND
 /// __applyFilter('rf_a', a)`: the split starts a step at the lookup on the cast and puts `rf_a` in it. The two lookups on `a` are one
 /// step, which can move; the lookup on `intDiv(100, a)` can't.
@@ -287,8 +336,8 @@ TEST(AdaptivePrewhereStepOrder, LookupOnAColumnOrItsSafeCastMoves)
     EXPECT_EQ(movableSteps(conditions.dag, all), (std::vector<bool>{false, true, true, true}));
 }
 
-/// `or(__applyFilter('rf_a', a), isNull(a))`, what an ANTI join adds, moves. With `isNull` of `intDiv(100, a)`, or with `a < 90` as a
-/// third child, it stays.
+/// `or(__applyFilter('rf_a', a), isNull(a))`, what an ANTI join adds, moves, also with `a < 90` as a third child and with `isNull` of
+/// a `Nullable`, which has no constant result. With `isNull` of `intDiv(100, a)` it stays.
 TEST(AdaptivePrewhereStepOrder, LookupOfAnAntiJoinMoves)
 {
     Conditions conditions;
@@ -301,7 +350,9 @@ TEST(AdaptivePrewhereStepOrder, LookupOfAnAntiJoinMoves)
     EXPECT_EQ(movable({lookup, a_is_null}), (std::vector<bool>{true, true}));
     const auto * division = conditions.function("intDiv", {conditions.constant(100), &conditions.a});
     EXPECT_EQ(movable({lookup, conditions.function("isNull", {division})}), (std::vector<bool>{false, false}));
-    EXPECT_EQ(movable({lookup, a_is_null, conditions.compare("less", conditions.a, 90)}), (std::vector<bool>{false, false}));
+    EXPECT_EQ(movable({lookup, a_is_null, conditions.compare("less", conditions.a, 90)}), (std::vector<bool>{true, true}));
+    const auto * nullable_is_null = conditions.function("isNull", {&conditions.cast(conditions.a, "Nullable(UInt8)")});
+    EXPECT_EQ(movable({lookup, nullable_is_null}), (std::vector<bool>{true, true}));
 }
 
 /// A lookup on `tuple(a, b)` moves. On `tuple(a, _CAST(b, 'UInt8'))`, whose cast isn't safe, it stays.
