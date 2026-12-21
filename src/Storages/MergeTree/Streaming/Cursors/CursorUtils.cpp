@@ -14,7 +14,7 @@
 #include <Core/UUID.h>
 
 #include <Storages/MergeTree/MergeTreeData.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 
 #include <Common/Exception.h>
 
