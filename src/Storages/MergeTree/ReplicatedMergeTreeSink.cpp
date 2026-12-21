@@ -1,6 +1,7 @@
 #include <Common/timespanFromSeconds.h>
 #include <base/pathToString.h>
 #include <Storages/StorageReplicatedMergeTree.h>
+#include <Storages/MergeTree/ReplicatedMergeTreeQuorumAddedParts.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeQuorumEntry.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeSink.h>
 #include <Storages/MergeTree/InsertBlockInfo.h>
@@ -863,34 +864,49 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
 
     auto get_quorum_ops = [&] (Coordination::Requests & ops)
     {
-        /** If we need a quorum - create a node in which the quorum is monitored.
-         * (If such a node already exists, then someone has managed to make another quorum record at the same time,
-         *  but for it the quorum has not yet been reached.
-         *  You can not do the next quorum record at this time.)
-         */
         if (isQuorumEnabled())
         {
-            ReplicatedMergeTreeQuorumEntry quorum_entry;
-            quorum_entry.part_name = part->name;
-            quorum_entry.required_number_of_replicas = getQuorumSize(total_replicas_count);
-            quorum_entry.replicas.insert(storage.replica_name);
-
-            /** At this point, this node will contain information that the current replica received a part.
-                * When other replicas will receive this part (in the usual way, processing the replication log),
-                *  they will add themselves to the contents of this node.
-                * When it contains information about `quorum` number of replicas, this node is deleted,
-                *  which indicates that the quorum has been reached.
-                */
-
             quorum_info.status_path = zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "status");
             if (quorum_parallel)
                 quorum_info.status_path = zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "parallel", retry_context.actual_part_name);
 
-            ops.emplace_back(
-                    zkutil::makeCreateRequest(
-                            quorum_info.status_path,
-                            quorum_entry.toString(),
-                            zkutil::CreateMode::Persistent));
+            if (!required_quorum_size && total_replicas_count == 1)
+            {
+                /// The writer already satisfies the quorum. Publish the sequential watermark
+                /// in the part commit so an interrupted insert cannot leave a pending quorum.
+                if (!quorum_parallel)
+                {
+                    zkutil::addCheckNotExistsRequest(ops, *zookeeper, quorum_info.status_path);
+
+                    const auto last_part_path = zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "last_part");
+                    Coordination::Stat stat;
+                    const auto value = zookeeper->get(last_part_path, &stat);
+                    ReplicatedMergeTreeQuorumAddedParts parts(storage.format_version);
+                    if (!value.empty())
+                        parts.fromString(value);
+
+                    /// Concurrent writers can commit out of block number order.
+                    const auto & partition_id = part->info.getPartitionId();
+                    auto it = parts.added_parts.find(partition_id);
+                    if (it == parts.added_parts.end()
+                        || MergeTreePartInfo::fromPartName(it->second, storage.format_version).max_block < part->info.max_block)
+                    {
+                        parts.added_parts[partition_id] = part->name;
+                        ops.emplace_back(zkutil::makeSetRequest(last_part_path, parts.toString(), stat.version));
+                    }
+                    else
+                        ops.emplace_back(zkutil::makeCheckRequest(last_part_path, stat.version));
+                }
+            }
+            else
+            {
+                /// Other replicas add their acknowledgements and remove the node once quorum is reached.
+                ReplicatedMergeTreeQuorumEntry quorum_entry;
+                quorum_entry.part_name = part->name;
+                quorum_entry.required_number_of_replicas = getQuorumSize(total_replicas_count);
+                quorum_entry.replicas.insert(storage.replica_name);
+                ops.emplace_back(zkutil::makeCreateRequest(quorum_info.status_path, quorum_entry.toString(), zkutil::CreateMode::Persistent));
+            }
 
             /// Make sure that during the insertion time, the replica was not reinitialized or disabled (when the server is finished).
             ops.emplace_back(
@@ -1259,6 +1275,19 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
             LOG_TRACE(log, "conflict when committing, the conflict block ids are {}",
                 fmt::join(getDeduplicationBlockIds(retry_context.conflict_deduplication_hashes), ", "));
             return CommitRetryContext::RESOLVE_CONFLICTS;
+        }
+
+        if (multi_code == Coordination::Error::ZBADVERSION
+            && failed_op_path == zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "last_part"))
+        {
+            /// Retry the uncommitted part with a fresh block number and watermark.
+            transaction.rollbackPartsToTemporaryState();
+            part->is_temp = true;
+            part->setName(initial_part_name);
+            part->renameTo(temporary_part_relative_path, false);
+            retries_ctl.setUserError(
+                Exception(ErrorCodes::UNEXPECTED_ZOOKEEPER_ERROR, "Quorum watermark changed while committing block {}", block_number));
+            return CommitRetryContext::LOCK_AND_COMMIT;
         }
 
         transaction.rollback();
