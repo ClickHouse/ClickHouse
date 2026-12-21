@@ -133,7 +133,9 @@ workflow = Workflow.Config(
         # First wave, like the regular builds: nearly every test now runs on the release
         # binary, so it must start as early as possible rather than after the other builds.
         *[
-            job.set_run_after(BUILD_GATE_JOBS)
+            job.set_run_after(BUILD_GATE_JOBS).set_provides(
+                [ArtifactConfigs.arm_header_dependencies] if job.name == "Build (arm_release)" else []
+            )
             for job in JobConfigs.release_build_jobs
         ],
         # The other cross-compiled builds run in the merge queue, see `MERGE_QUEUE_SPECIAL_BUILD_TYPES`.
@@ -299,6 +301,7 @@ workflow = Workflow.Config(
         ),
         # TODO: stabilize and remove set_allow_failure
         JobConfigs.build_profile_diff_job.set_allow_failure(),
+        JobConfigs.header_dependencies_job,
         JobConfigs.docs_examples_job.set_run_after(CORE_BLOCKING_JOB_NAMES),
         # Keeper stress (PR): 3 no-fault scenarios (prod-mix, read-multi, write-multi),
         # default backend only, 15 min each. Runs when `KEEPER_STRESS_PATHS` (filter_job.py) change.
@@ -313,6 +316,7 @@ workflow = Workflow.Config(
         ],
     ],
     artifacts=[
+        ArtifactConfigs.arm_header_dependencies,
         *ArtifactConfigs.unittests_binaries,
         *ArtifactConfigs.clickhouse_binaries,
         *ArtifactConfigs.clickhouse_darwin_plain_binaries,

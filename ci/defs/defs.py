@@ -465,6 +465,7 @@ class JobNames:
     LLVM_COVERAGE = "LLVM Coverage"
     PROMQL_COMPLIANCE = "PromQL Compliance"
     BUILD_PROFILE_DIFF = "Build profile diff"
+    HEADER_DEPENDENCIES = "Header dependencies"
     INSTALL_TEST = "Install packages"
     ASTFUZZER = "AST fuzzer"
     LACASADELDOLOR = "La Casa Del Dolor"
@@ -533,6 +534,7 @@ class ArtifactNames:
     CH_AMD_MSAN = "CH_AMD_MSAN"
     CH_AMD_BINARY = "CH_AMD_BINARY"
     CH_ARM_RELEASE = "CH_ARM_RELEASE"
+    ARM_HEADER_DEPENDENCIES = "ARM_HEADER_DEPENDENCIES"
     CH_ARM_RELEASE_PERFORMANCE_REFERENCE = "CH_ARM_RELEASE_PERFORMANCE_REFERENCE"
     CH_ARM_DEBUG = "CH_ARM_DEBUG"
     CH_ARM_ASAN_UBSAN = "CH_ARM_ASAN_UBSAN"
@@ -706,6 +708,11 @@ def with_long_retention_tags(artifacts):
 
 
 class ArtifactConfigs:
+    arm_header_dependencies = Artifact.Config(
+        name=ArtifactNames.ARM_HEADER_DEPENDENCIES,
+        type=Artifact.Type.S3,
+        path=f"{TEMP_DIR}/header_dependencies.json.gz",
+    )
     clickhouse_binaries = Artifact.Config(
         name="...",
         type=Artifact.Type.S3,
