@@ -1522,9 +1522,11 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
         metadata_as_of_data_version.column_ttls_by_name.erase(column_name);
     }
 
-    /// A merge writes the columns that the source parts do not have with their defaults. An `ALTER` that changes a default
-    /// creates no mutation, so the previous default would be written instead of the current one, and the values that the
-    /// queries see would change. The current default is used for such a column, if it can be evaluated with the previous metadata.
+    /// A merge writes the columns that the source parts do not have with their defaults. An `ALTER` that changes or removes
+    /// a default creates no mutation, so the previous default would be written instead of what the queries read from the parts
+    /// that do not have the column, and the values that the queries see would change. The current default is used for such a column
+    /// (or no default, if the column does not have it anymore), if it can be evaluated with the previous metadata.
+    /// A column that had no default is not written by the merge, so the queries keep reading its current default.
     for (const auto & column : metadata_as_of_data_version.columns.getAllPhysical())
     {
         const auto previous_column = metadata_as_of_data_version.columns.get(column.name);
@@ -1543,8 +1545,19 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
             continue;
 
         const auto & current_default = current_metadata->columns.get(current_name).default_desc;
-        if (current_default.kind != previous_column.default_desc.kind || !current_default.expression)
+
+        /// The column is not stored in the parts anymore (`ALIAS`, `EPHEMERAL`): what the merge writes into it is not read.
+        if (current_default.kind != ColumnDefaultKind::Default && current_default.kind != ColumnDefaultKind::Materialized)
             continue;
+
+        if (!current_default.expression)
+        {
+            /// The column has no default anymore (`REMOVE DEFAULT`): the queries read the default value of its type
+            /// from the parts that do not have the column, and the merge writes it.
+            metadata_as_of_data_version.columns.modify(
+                column.name, [](ColumnDescription & description) { description.default_desc = ColumnDefault{}; });
+            continue;
+        }
 
         /// The current default refers to the columns by their current names, so it is renamed back to the previous names.
         ASTPtr expression = current_default.expression->clone();
@@ -1554,7 +1567,8 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
             RenameColumnVisitor(rename_data).visit(expression);
         }
 
-        if (expression->formatIgnoringRedundantParentheses() == previous_column.default_desc.expression->formatIgnoringRedundantParentheses())
+        if (previous_column.default_desc.kind == current_default.kind
+            && expression->formatIgnoringRedundantParentheses() == previous_column.default_desc.expression->formatIgnoringRedundantParentheses())
             continue;
 
         /// The expression must refer only to the columns that the previous metadata has (a column added later is not there).
@@ -1579,8 +1593,12 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
             continue;
         }
 
-        metadata_as_of_data_version.columns.modify(
-            column.name, [&](ColumnDescription & description) { description.default_desc.expression = expression; });
+        /// The kind is taken as well: `DEFAULT` can be changed to `MATERIALIZED` and back.
+        metadata_as_of_data_version.columns.modify(column.name, [&](ColumnDescription & description)
+        {
+            description.default_desc.kind = current_default.kind;
+            description.default_desc.expression = expression;
+        });
     }
 
     return std::make_shared<const StorageInMemoryMetadata>(std::move(metadata_as_of_data_version));

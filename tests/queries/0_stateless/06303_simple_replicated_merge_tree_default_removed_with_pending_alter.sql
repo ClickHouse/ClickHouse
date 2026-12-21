@@ -1,0 +1,80 @@
+-- Tags: zookeeper, no-shared-merge-tree
+-- no-shared-merge-tree: the test is about another table engine.
+
+-- The parts that a pending mutation of an `ALTER` is not applied to yet are merged with the metadata that the table had
+-- before that `ALTER`. A later `ALTER` that removes the default of a column, adds a default to a column that did not have it,
+-- or changes `DEFAULT` to `MATERIALIZED` creates no mutation, so the merge must write into the columns that the source parts
+-- do not have what the queries read from these parts now, not what the previous metadata tells.
+
+SET enable_simple_replicated_merge_tree = 1;
+
+DROP TABLE IF EXISTS t_default_removed SYNC;
+
+-- The default is removed: the queries read the default value of the type.
+CREATE TABLE t_default_removed (k UInt64, u UInt64)
+ENGINE = SimpleReplicatedMergeTree('/clickhouse/tables/{database}/t_default_removed', 'r1')
+ORDER BY k
+SETTINGS max_replicated_merges_in_queue = 0, max_replicated_mutations_in_queue = 0;
+
+INSERT INTO t_default_removed VALUES (1, 10);
+INSERT INTO t_default_removed VALUES (2, 20);
+
+ALTER TABLE t_default_removed ADD COLUMN v UInt64 DEFAULT 1 SETTINGS alter_sync = 0;
+ALTER TABLE t_default_removed RENAME COLUMN u TO u2 SETTINGS alter_sync = 0;
+ALTER TABLE t_default_removed MODIFY COLUMN v REMOVE DEFAULT SETTINGS alter_sync = 0;
+
+SELECT 'removed', k, v FROM t_default_removed ORDER BY k;
+OPTIMIZE TABLE t_default_removed FINAL;
+SELECT 'removed', k, v FROM t_default_removed ORDER BY k;
+
+ALTER TABLE t_default_removed MODIFY SETTING max_replicated_merges_in_queue = 16, max_replicated_mutations_in_queue = 16;
+ALTER TABLE t_default_removed DELETE WHERE 0 SETTINGS mutations_sync = 1;
+SELECT 'removed', k, v FROM t_default_removed ORDER BY k;
+
+DROP TABLE t_default_removed SYNC;
+
+-- A default is added to a column that did not have it.
+CREATE TABLE t_default_removed (k UInt64, u UInt64)
+ENGINE = SimpleReplicatedMergeTree('/clickhouse/tables/{database}/t_default_added', 'r1')
+ORDER BY k
+SETTINGS max_replicated_merges_in_queue = 0, max_replicated_mutations_in_queue = 0;
+
+INSERT INTO t_default_removed VALUES (1, 10);
+INSERT INTO t_default_removed VALUES (2, 20);
+
+ALTER TABLE t_default_removed ADD COLUMN v UInt64 SETTINGS alter_sync = 0;
+ALTER TABLE t_default_removed RENAME COLUMN u TO u2 SETTINGS alter_sync = 0;
+ALTER TABLE t_default_removed MODIFY COLUMN v UInt64 DEFAULT u2 + 5 SETTINGS alter_sync = 0;
+
+SELECT 'added', k, v FROM t_default_removed ORDER BY k;
+OPTIMIZE TABLE t_default_removed FINAL;
+SELECT 'added', k, v FROM t_default_removed ORDER BY k;
+
+ALTER TABLE t_default_removed MODIFY SETTING max_replicated_merges_in_queue = 16, max_replicated_mutations_in_queue = 16;
+ALTER TABLE t_default_removed DELETE WHERE 0 SETTINGS mutations_sync = 1;
+SELECT 'added', k, v FROM t_default_removed ORDER BY k;
+
+DROP TABLE t_default_removed SYNC;
+
+-- `DEFAULT` is changed to `MATERIALIZED` with another expression.
+CREATE TABLE t_default_removed (k UInt64, u UInt64)
+ENGINE = SimpleReplicatedMergeTree('/clickhouse/tables/{database}/t_default_materialized', 'r1')
+ORDER BY k
+SETTINGS max_replicated_merges_in_queue = 0, max_replicated_mutations_in_queue = 0;
+
+INSERT INTO t_default_removed VALUES (1, 10);
+INSERT INTO t_default_removed VALUES (2, 20);
+
+ALTER TABLE t_default_removed ADD COLUMN v UInt64 DEFAULT 1 SETTINGS alter_sync = 0;
+ALTER TABLE t_default_removed RENAME COLUMN u TO u2 SETTINGS alter_sync = 0;
+ALTER TABLE t_default_removed MODIFY COLUMN v UInt64 MATERIALIZED k + 7 SETTINGS alter_sync = 0;
+
+SELECT 'materialized', k, v FROM t_default_removed ORDER BY k;
+OPTIMIZE TABLE t_default_removed FINAL;
+SELECT 'materialized', k, v FROM t_default_removed ORDER BY k;
+
+ALTER TABLE t_default_removed MODIFY SETTING max_replicated_merges_in_queue = 16, max_replicated_mutations_in_queue = 16;
+ALTER TABLE t_default_removed DELETE WHERE 0 SETTINGS mutations_sync = 1;
+SELECT 'materialized', k, v FROM t_default_removed ORDER BY k;
+
+DROP TABLE t_default_removed SYNC;
