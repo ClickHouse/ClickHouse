@@ -1342,7 +1342,8 @@ ReadBuffer * MergeTreeReaderWide::getStream(
         /// `Nested` column altered to `JSON`).
         auto column = data_part_info_for_read->getColumnsDescription().tryGetColumn(GetColumnsOptions::AllPhysical, name_and_type.getNameInStorage());
         if (column
-            && column->type->equals(*name_and_type.getTypeInStorage())
+            && (column->type.get() == name_and_type.getTypeInStorage().get()
+                || column->type->equals(*name_and_type.getTypeInStorage()))
             && (!name_and_type.isSubcolumn() || column->type->hasSubcolumn(name_and_type.getSubcolumnName())))
         {
             throw Exception(

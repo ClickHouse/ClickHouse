@@ -691,14 +691,23 @@ bool isAlteredMapKeyValueSubcolumn(
     std::string_view subcolumn_name_in_part,
     std::string_view subcolumn_name_in_storage)
 {
-    if (subcolumn_name_in_part == subcolumn_name_in_storage && type_in_part.equals(type_in_storage))
-        return false;
-
+    /// Fast path: reject subcolumn names that cannot denote a `Map` dynamic key subcolumn (`key_<k>`)
+    /// before inspecting or comparing data types (which can be O(schema_size) for wide `JSON`/`Tuple`).
     if (!subcolumn_name_in_storage.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX)
         && !subcolumn_name_in_storage.contains(map_key_marker)
         && !subcolumn_name_in_part.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX)
         && !subcolumn_name_in_part.contains(map_key_marker))
         return false;
+
+    if (subcolumn_name_in_part == subcolumn_name_in_storage)
+    {
+        if (&type_in_part == &type_in_storage)
+            return false;
+        /// Avoid O(schema_size) `DataTypeObject::equals` on wide `JSON` columns whose paths happen
+        /// to start with `key_`; for those, `tryGetSubcolumnInfo` below is an O(1) path lookup.
+        if (!isObject(type_in_part) && !isObject(type_in_storage) && type_in_part.equals(type_in_storage))
+            return false;
+    }
 
     auto storage_info = type_in_storage.tryGetSubcolumnInfo(subcolumn_name_in_storage);
     if (!storage_info || !SerializationMap::isKeyValueSubcolumn(storage_info->substreams_path))
