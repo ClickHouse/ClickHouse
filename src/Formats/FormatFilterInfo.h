@@ -8,6 +8,7 @@
 #include <Interpreters/Context_fwd.h>
 #include <Core/Block.h>
 #include <Core/Field.h>
+#include <Common/HashTable/Hash.h>
 #include <Common/PODArray_fwd.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -19,6 +20,7 @@ namespace DB
 
 class ActionsDAG;
 struct Settings;
+struct SelectQueryInfo;
 struct FormatSettings;
 class KeyCondition;
 struct PrewhereInfo;
@@ -216,6 +218,26 @@ using ColumnMapperPtr = std::shared_ptr<ColumnMapper>;
 struct FormatFilterInfo;
 using FormatFilterInfoPtr = std::shared_ptr<FormatFilterInfo>;
 
+/// Bernoulli sampling over the original positions in a file. A file can be split
+/// among readers, and a filter can discard rows before the sample is applied.
+struct FileSampling
+{
+    UInt64 threshold;
+    bool by_row_group;
+
+    static std::optional<FileSampling> fromQuery(const SelectQueryInfo & query_info, const ContextPtr & context);
+
+    bool contains(UInt64 file_hash, UInt64 position) const
+    {
+        return intHash64(file_hash ^ position) < threshold;
+    }
+
+    bool mayReadRowGroup(UInt64 file_hash, size_t index) const
+    {
+        return threshold && (!by_row_group || contains(file_hash, index));
+    }
+};
+
 /// Information telling which columns and rows to read when parsing a format.
 /// Can be shared across multiple IInputFormat instances in one query to avoid doing the same
 /// preprocessing multiple times. E.g. `SELECT ... FROM file('part{00..99}.parquet')`.
@@ -229,7 +251,8 @@ struct FormatFilterInfo
         const ContextPtr & context_,
         ColumnMapperPtr column_mapper_,
         FilterDAGInfoPtr row_level_filter_,
-        PrewhereInfoPtr prewhere_info_);
+        PrewhereInfoPtr prewhere_info_,
+        std::optional<FileSampling> sampling_ = {});
 
     FormatFilterInfo();
 
@@ -257,6 +280,8 @@ struct FormatFilterInfo
 
     /// The query condition cache key of `filter_actions_dag` (see `computeConditionHash`).
     std::optional<size_t> condition_hash;
+
+    const std::optional<FileSampling> sampling;
 
     /// Lazy materialization: if set, read only the rows with these row numbers and skip everything
     /// else. Sorted, unique, absolute (pre-filtering) row indexes within the file. The format must

@@ -1587,6 +1587,11 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         if (is_read_by_other_reader)
             continue;
 
+        /// Sample by the original row group index before scheduling any column data reads.
+        const auto & sampling = format_filter_info->sampling;
+        if (sampling && !sampling->mayReadRowGroup(options.sampling_seed, row_group_idx))
+            continue;
+
         if (options.format.parquet.filter_push_down && format_filter_info->key_condition)
         {
             if (!format_filter_info->key_condition->checkInHyperrectangle(
@@ -3696,6 +3701,21 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
                             row_subgroup.filter.filter[*it - row_group.start_global_row_idx - substart] = 1;
                     }
                 }
+            }
+            const auto & sampling = format_filter_info->sampling;
+            if (sampling && !sampling->by_row_group && row_subgroup.filter.rows_pass)
+            {
+                auto & filter = row_subgroup.filter;
+                if (filter.filter.empty())
+                    filter.filter.resize_fill(filter.rows_total, 1);
+                filter.rows_pass = 0;
+                for (size_t i = 0; i < filter.rows_total; ++i)
+                {
+                    filter.filter[i] &= sampling->contains(options.sampling_seed, row_group.start_global_row_idx + substart + i);
+                    filter.rows_pass += filter.filter[i];
+                }
+                if (filter.rows_pass == filter.rows_total)
+                    filter.filter.clear();
             }
             row_subgroup.rows_pass_before_prewhere = row_subgroup.filter.rows_pass;
 

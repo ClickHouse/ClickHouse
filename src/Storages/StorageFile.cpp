@@ -2049,6 +2049,11 @@ bool StorageFile::supportsSubsetOfColumns(const ContextPtr & context) const
     return format_name != "Distributed" && FormatFactory::instance().checkIfFormatSupportsSubsetOfColumns(format_name, context, format_settings);
 }
 
+bool StorageFile::supportsSampling() const
+{
+    return !use_table_fd && !archive_info && !distributed_processing && boost::iequals(format_name, "Parquet");
+}
+
 bool StorageFile::supportsPrewhere() const
 {
     return supports_prewhere;
@@ -2573,7 +2578,7 @@ void StorageFileSource::writePendingTopKQueryConditionCacheEntries()
 
 bool StorageFileSource::tryGetCountFromCache(const struct stat & file_stat)
 {
-    if (!getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files])
+    if ((format_filter_info && format_filter_info->sampling) || !getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files])
         return false;
 
     auto num_rows_from_cache = tryGetNumRowsFromCache(current_archive_entry_cache_key.value_or(current_path), file_stat.st_mtime);
@@ -3078,6 +3083,8 @@ Chunk StorageFileSource::generate()
                     need_only_count);
             }
 
+            if (format_filter_info && format_filter_info->sampling)
+                input_format->setSamplingSeed(sipHash64(current_path));
             input_format->setBucketsToRead(split_file ? split_file->buckets.at(split_file_bucket) : buckets_to_read);
             input_format->setSerializationHints(serialization_hints);
             input_format->setMapColumnsReadByOneSide(map_columns_read_by_keys, map_columns_read_by_values);
@@ -3464,6 +3471,9 @@ std::optional<size_t> StorageFileSource::tryGetNumRowsFromCache(const String & p
 
 bool ReadFromFile::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
 {
+    if (sampling)
+        return false;
+
     if (!formatSupportsTopKDynamicFilter(
             storage->format_name, sort_column.type, storage->format_settings ? *storage->format_settings : getFormatSettings(getContext())))
         return false;
@@ -3502,7 +3512,7 @@ bool ReadFromFile::canSkipDataByFilterOn(const ColumnWithTypeAndName & column) c
 bool ReadFromFile::supportsMinMaxFromStatistics() const
 {
     if (!(boost::iequals(storage->format_name, "Parquet") || boost::iequals(storage->format_name, "Vortex")) || storage->archive_info
-        || need_only_count)
+        || need_only_count || sampling)
         return false;
 
     if (info.formatReadsHivePartitionColumns() || filter_actions_dag || query_info.prewhere_info || query_info.row_level_filter)
@@ -3960,7 +3970,7 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
         progress_callback(FileProgress(0, storage->total_bytes_to_read));
 
     auto format_filter_info = std::make_shared<FormatFilterInfo>(
-        info.getFormatFilter(filter_actions_dag), ctx, nullptr, query_info.row_level_filter, query_info.prewhere_info);
+        info.getFormatFilter(filter_actions_dag), ctx, nullptr, query_info.row_level_filter, query_info.prewhere_info, sampling);
     format_filter_info->need_row_numbers
         = lazy_row_index_registry != nullptr || VirtualColumnUtils::hasRowDependentVirtualColumns(info.requested_virtual_columns);
     format_filter_info->top_k_filter = top_k_filter;
@@ -4986,10 +4996,10 @@ $ echo -e "1,2\n3,4" | clickhouse-local -q "CREATE TABLE table (a Int64, b Int64
 
 - Multiple `SELECT` queries can be performed concurrently, but `INSERT` queries will wait each other.
 - Supported creating new file by `INSERT` query.
+- [Fractional sampling](/reference/statements/select/sample#sample-parquet) is available for Parquet files read by path, excluding archives.
 - If file exists, `INSERT` would append new values in it, but only for formats that support appending. Formats that do not support it, such as `Avro`, `Arrow`, `JSON`, `Npy`, `ORC` and `Parquet`, reject an `INSERT` into a non-empty file with `CANNOT_APPEND_TO_FILE`. For a plain file path, use the `engine_file_truncate_on_insert` or `engine_file_allow_create_multiple_files` settings listed below instead; neither applies when writing through a file descriptor, where the caller owns the descriptor.
 - Not supported:
   - `ALTER`
-  - `SELECT ... SAMPLE`
   - Indices
   - Replication
 

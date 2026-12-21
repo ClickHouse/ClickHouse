@@ -7801,6 +7801,11 @@ Find the latest metadata file of an Iceberg table read by path on S3 or Azure by
 Enable it only for tables whose metadata files are all named `v<N>...` (as ClickHouse and Hadoop catalogs name them): in a directory that also holds `<N>-<uuid>.metadata.json` files, those files are never candidates, so the commits of their writer are not seen.
 )", 0, \
         {"26.11", false, false, "New setting to list only the `metadata/v` key prefix when looking for the latest metadata file of an Iceberg table read by path."}) \
+    DECLARE(Bool, use_parquet_row_group_sampling, false, R"(
+With `SAMPLE` on a Parquet file, sample whole row groups instead of individual rows.
+This lets the reader skip data pages, but rows in a group are often correlated. A sample can be empty, especially for files with few row groups.
+)", 0, \
+        {"27.1", false, false, "New setting to sample whole Parquet row groups."}) \
     DECLARE(Bool, use_parquet_metadata_cache, true, R"(
 If turned on, parquet format may utilize the parquet metadata cache.
 

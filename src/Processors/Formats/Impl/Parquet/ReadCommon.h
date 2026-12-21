@@ -58,6 +58,9 @@ struct ReadOptions
 {
     FormatSettings format;
 
+    /// All readers of the same file must agree on the sample, including readers of different buckets.
+    UInt64 sampling_seed = 0;
+
     bool schema_inference_force_nullable = false;
     bool schema_inference_force_not_nullable = false;
 

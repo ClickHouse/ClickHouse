@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Formats/FormatFilterInfo.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
@@ -127,6 +128,7 @@ private:
     LazyObjectStorageFileRegistryPtr lazy_row_index_registry;
 
     ReadFromFormatInfo info;
+    const std::optional<FileSampling> sampling;
     const NamesAndTypesList virtual_columns;
     /// Not const: the in-order path pins Parquet's preserve_order, which is what makes a single
     /// file a sorted run at all.

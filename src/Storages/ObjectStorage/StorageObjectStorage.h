@@ -144,6 +144,7 @@ public:
     bool supportsColumnsWithDynamicStructure() const override { return true; }
 
     bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr) const override { return true; }
+    bool supportsTrivialCountWithSampling() const override { return supportsSampling(); }
 
     bool supportsSubsetOfColumns(const ContextPtr & context) const;
 
@@ -157,6 +158,7 @@ public:
 
     /// Things required for PREWHERE.
     bool supportsPrewhere() const override;
+    bool supportsSampling() const override;
     bool canMoveConditionsToPrewhere() const override;
     std::optional<NameSet> supportedPrewhereColumns() const override;
     ColumnSizeByName getColumnSizes() const override;
