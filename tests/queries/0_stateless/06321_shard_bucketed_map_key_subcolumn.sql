@@ -27,6 +27,8 @@ DROP TABLE IF EXISTS t_shard_map_sum;
 DROP TABLE IF EXISTS t_shard_map_mut;
 DROP TABLE IF EXISTS t_shard_map_wide_local;
 DROP TABLE IF EXISTS t_shard_map_wide_dist;
+DROP TABLE IF EXISTS t_shard_map_dst_local;
+DROP TABLE IF EXISTS t_shard_map_dst_dist;
 
 CREATE TABLE t_shard_map_local
 (
@@ -442,6 +444,24 @@ WHERE event_date >= yesterday()
   AND (current_database = currentDatabase() OR has(databases, currentDatabase()))
   AND log_comment IN ('shard_map_wide_opt_on', 'shard_map_wide_opt_off');
 
+SELECT '--- 9. Non-injective DateTime DST repeated hour must not alias keys ---';
+CREATE TABLE t_shard_map_dst_local (id UInt64, m Map(DateTime('Europe/Berlin'), String))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets';
+INSERT INTO t_shard_map_dst_local
+SELECT 1, map(toDateTime(1761438600, 'Europe/Berlin'), 'first', toDateTime(1761442200, 'Europe/Berlin'), 'second');
+CREATE TABLE t_shard_map_dst_dist AS t_shard_map_dst_local
+ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_shard_map_dst_local, id);
+
+SELECT m[toDateTime(1761438600, 'Europe/Berlin')], m[toDateTime(1761442200, 'Europe/Berlin')] FROM t_shard_map_dst_local;
+SELECT m[toDateTime(1761438600, 'Europe/Berlin')], m[toDateTime(1761442200, 'Europe/Berlin')] FROM (SELECT * FROM t_shard_map_dst_local);
+SELECT m[toDateTime(1761438600, 'Europe/Berlin')], m[toDateTime(1761442200, 'Europe/Berlin')] FROM t_shard_map_dst_dist SETTINGS prefer_localhost_replica = 0;
+
+DROP TABLE t_shard_map_dst_dist;
+DROP TABLE t_shard_map_dst_local;
 DROP TABLE t_shard_map_wide_dist;
 DROP TABLE t_shard_map_wide_local;
 DROP TABLE t_shard_map_idx_dist;

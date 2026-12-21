@@ -64,3 +64,8 @@ val_400	4	344
 4000	payload_42_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 4000	payload_42_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 1	1	1
+--- 9. Non-injective DateTime DST repeated hour must not alias keys ---
+first	second
+first	second
+first	second
+first	second
