@@ -1,4 +1,6 @@
 <clickhouse>
+    <!-- The profiler timer fires every second, so a delayed bind request is interrupted by a signal. -->
+    <global_profiler_real_time_period_ns>1000000000</global_profiler_real_time_period_ns>
     <ldap_servers>
         <failover>
             <host>ldap-multi</host>
@@ -25,5 +27,13 @@
             <network_timeout>1</network_timeout>
             <verification_cooldown>300</verification_cooldown>
         </cached>
+        <delayed>
+            <host>127.0.0.1</host>
+            <port>2389</port>
+            <bind_dn>cn=janedoe,ou=users,dc=example,dc=org</bind_dn>
+            <enable_tls>no</enable_tls>
+            <network_timeout>10</network_timeout>
+            <operation_timeout>10</operation_timeout>
+        </delayed>
     </ldap_servers>
 </clickhouse>

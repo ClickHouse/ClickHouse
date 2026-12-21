@@ -15,5 +15,10 @@
                 <server>cached</server>
             </ldap>
         </user_cached>
+        <user_delayed>
+            <ldap>
+                <server>delayed</server>
+            </ldap>
+        </user_delayed>
     </users>
 </clickhouse>

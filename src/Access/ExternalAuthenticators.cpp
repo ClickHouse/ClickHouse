@@ -358,7 +358,7 @@ void ExternalAuthenticators::resetImpl()
 {
     ldap_client_params_blueprint.clear();
     ldap_caches.clear();
-    ldap_unreachable_until.clear();
+    ldap_reachability.clear();
     kerberos_params.reset();
 }
 
@@ -486,7 +486,7 @@ void ExternalAuthenticators::setConfiguration(const Poco::Util::AbstractConfigur
 
     /// A reload may change the connection identity of a server (host, port, TLS settings), so the
     /// breaker state from before the reload must not reject logins against the new target.
-    ldap_unreachable_until.clear();
+    ldap_reachability.clear();
 
     kerberos_params = std::move(new_kerberos_params);
 }
@@ -580,21 +580,22 @@ bool ExternalAuthenticators::checkLDAPCredentials(const String & server, const B
         /// server has become unreachable during the cooldown period.
         if (params->unreachable_cooldown > std::chrono::seconds{0})
         {
-            const auto bit = ldap_unreachable_until.find(server);
-            if (bit != ldap_unreachable_until.end())
+            const auto rit = ldap_reachability.find(server);
+            if (rit != ldap_reachability.end())
             {
                 const auto now = std::chrono::steady_clock::now();
-                if (now < bit->second.until)
+                if (now < rit->second.until)
                 {
                     /// Round up: while the breaker is open the reported number must never be zero.
-                    const auto remaining_seconds = std::chrono::ceil<std::chrono::seconds>(bit->second.until - now).count();
+                    const auto remaining_seconds = std::chrono::ceil<std::chrono::seconds>(rit->second.until - now).count();
                     throw Exception(ErrorCodes::LDAP_ERROR,
                                     "LDAP server '{}' is unreachable (last error: {}), authentication attempts are "
                                     "skipped for {} more second(s) because of 'unreachable_cooldown'",
-                                    server, bit->second.last_error, remaining_seconds);
+                                    server, rit->second.last_error, remaining_seconds);
                 }
 
-                ldap_unreachable_until.erase(bit);
+                /// The entry is kept after the breaker expires: `last_success` and `last_failure`
+                /// are needed to order later contacts by their timestamps.
             }
         }
     }
@@ -612,7 +613,7 @@ bool ExternalAuthenticators::checkLDAPCredentials(const String & server, const B
         /// a concurrent successful contact is still treated as the older evidence.
         const auto failure_timestamp = std::chrono::steady_clock::now();
 
-        if (params->unreachable_cooldown > std::chrono::seconds{0} && isLDAPConnectionError(client.getLastErrorCode()))
+        if (isLDAPConnectionError(client.getLastErrorCode()))
         {
             try
             {
@@ -629,13 +630,20 @@ bool ExternalAuthenticators::checkLDAPCredentials(const String & server, const B
                     current_params.user = credentials.getUserName();
                     current_params.password = credentials.getPassword();
 
-                    if (params_hash == computeParamsHash(current_params, role_search_params))
+                    /// The current configuration decides whether the breaker is enabled and for how
+                    /// long: a reload may have changed `unreachable_cooldown` while the attempt was
+                    /// in flight, and the captured parameters would still hold the old value.
+                    if (current_params.unreachable_cooldown > std::chrono::seconds{0}
+                        && params_hash == computeParamsHash(current_params, role_search_params))
                     {
-                        auto & entry = ldap_unreachable_until[server];
-                        if (entry.last_failure < failure_timestamp)
+                        auto & entry = ldap_reachability[server];
+                        /// Only a failure newer than both the last successful contact and the last
+                        /// recorded failure may arm the breaker. Otherwise a delayed failure from
+                        /// before a successful contact would reopen the breaker on a reachable server.
+                        if (entry.last_success < failure_timestamp && entry.last_failure < failure_timestamp)
                         {
                             entry.last_failure = failure_timestamp;
-                            entry.until = failure_timestamp + params->unreachable_cooldown;
+                            entry.until = failure_timestamp + current_params.unreachable_cooldown;
                             entry.last_error = error_text;
                         }
                     }
@@ -660,23 +668,40 @@ bool ExternalAuthenticators::checkLDAPCredentials(const String & server, const B
     {
         const auto success_timestamp = std::chrono::steady_clock::now();
 
-        std::lock_guard lock(mutex);
-
-        /// An attempt that was already in flight during a reload must not clear a breaker that a
-        /// failure against the new configuration has armed.
-        const auto pit = ldap_client_params_blueprint.find(server);
-        if (pit != ldap_client_params_blueprint.end())
+        try
         {
-            auto current_params = pit->second;
-            current_params.user = credentials.getUserName();
-            current_params.password = credentials.getPassword();
+            std::lock_guard lock(mutex);
 
-            if (params_hash == computeParamsHash(current_params, role_search_params))
+            /// An attempt that was already in flight during a reload must not clear a breaker that a
+            /// failure against the new configuration has armed.
+            const auto pit = ldap_client_params_blueprint.find(server);
+            if (pit != ldap_client_params_blueprint.end())
             {
-                const auto bit = ldap_unreachable_until.find(server);
-                if (bit != ldap_unreachable_until.end() && bit->second.last_failure < success_timestamp)
-                    ldap_unreachable_until.erase(bit);
+                auto current_params = pit->second;
+                current_params.user = credentials.getUserName();
+                current_params.password = credentials.getPassword();
+
+                if (current_params.unreachable_cooldown > std::chrono::seconds{0}
+                    && params_hash == computeParamsHash(current_params, role_search_params))
+                {
+                    auto & entry = ldap_reachability[server];
+                    if (entry.last_success < success_timestamp)
+                        entry.last_success = success_timestamp;
+
+                    if (entry.last_failure < success_timestamp)
+                    {
+                        /// The successful contact is newer than the failure that armed the breaker.
+                        entry.until = std::chrono::steady_clock::time_point{};
+                        entry.last_error.clear();
+                    }
+                }
             }
+        }
+        catch (...)
+        {
+            /// Recording the successful contact allocates, and a failure there must not replace
+            /// the authentication result.
+            tryLogCurrentException("ExternalAuthenticators", "Failed to record a successful LDAP contact");
         }
     }
 

@@ -1,4 +1,5 @@
 import ipaddress
+import os
 import time
 
 import pytest
@@ -124,7 +125,8 @@ def test_unreachable_cooldown_rejects_subsequent_logins_fast():
         )
         first_elapsed = time.time() - start
         # `network_timeout` is 10 seconds, so the first attempt cannot take longer than that.
-        # A periodic profiler signal may interrupt the connect earlier, which is allowed.
+        # The periodic profiler signal is blocked during authentication, so it does not interrupt
+        # the connect before the timeout expires.
         assert first_elapsed < 25, f"The first attempt took {first_elapsed} seconds"
         assert "Authentication failed" in error, error
         assert int(node.count_in_log(COOLDOWN_LOG_LINE)) == rejected_before, (
@@ -148,6 +150,42 @@ def test_unreachable_cooldown_rejects_subsequent_logins_fast():
     finally:
         remove_host("ldap-blackhole")
         iptables(blackhole, add=False)
+
+
+def test_profiler_signal_does_not_fail_valid_login():
+    proxy_path = os.path.join(os.path.dirname(__file__), "slow_ldap_proxy.py")
+    node.copy_file_to_container(proxy_path, "/tmp/slow_ldap_proxy.py")
+    node.exec_in_container(["python3", "/tmp/slow_ldap_proxy.py"], detach=True)
+    try:
+        # Wait until the proxy accepts connections.
+        deadline = time.time() + 10
+        while True:
+            try:
+                node.exec_in_container(
+                    [
+                        "python3",
+                        "-c",
+                        "import socket; socket.create_connection(('127.0.0.1', 2389), 0.2).close()",
+                    ]
+                )
+                break
+            except Exception:
+                if time.time() >= deadline:
+                    raise
+                time.sleep(0.1)
+
+        # The proxy delays the bind response by two seconds, so the one-second profiler timer fires
+        # while the login waits for the response.
+        assert authenticate("user_delayed") == "user_delayed"
+    finally:
+        node.exec_in_container(
+            [
+                "bash",
+                "-c",
+                "if test -f /tmp/slow_ldap_proxy.pid; then kill $(cat /tmp/slow_ldap_proxy.pid); rm -f /tmp/slow_ldap_proxy.pid; fi; rm -f /tmp/slow_ldap_proxy.py",
+            ],
+            user="root",
+        )
 
 
 def test_verification_cache_survives_config_reload():

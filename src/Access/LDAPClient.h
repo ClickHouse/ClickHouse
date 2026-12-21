@@ -146,9 +146,14 @@ protected:
 
     const Params params;
 
-    /// The result code of the last failed LDAP call, used to distinguish a server that is unreachable
-    /// from an authentication failure or a local misconfiguration.
+    /// The result code of the last failed connection-phase LDAP call, used to distinguish a server
+    /// that is unreachable from an authentication failure or a local misconfiguration. Failures during
+    /// searches are not recorded: with `follow_referrals` they may belong to a referral server while
+    /// the configured server is healthy.
     int last_error_code = 0;
+
+    /// Set once the bind with the configured server succeeds.
+    bool primary_server_bound = false;
 #if USE_LDAP
     LDAP * handle = nullptr;
 #endif
