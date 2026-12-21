@@ -4,6 +4,7 @@
 #include <Common/HiddenSecret.h>
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
+#include <Common/SipHash.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/find_symbols.h>
 #include <IO/ReadBufferFromMemory.h>
@@ -11,6 +12,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/IAST.h>
 
@@ -21,8 +23,12 @@ static constexpr size_t MIN_VALUE_SIZE = 8;
 
 void HiddenSecretsCollector::addValue(std::string_view value)
 {
-    if (value.size() >= MIN_VALUE_SIZE && value != HIDDEN_SECRET)
+    if (value == HIDDEN_SECRET)
+        return;
+    if (value.size() >= MIN_VALUE_SIZE)
         values.emplace_back(value);
+    else
+        value_hashes.insert(sipHash64(value.data(), value.size()));
 }
 
 void HiddenSecretsCollector::addEscaped(const String & value, String (*quote)(std::string_view))
@@ -166,14 +172,20 @@ void HiddenSecretsCollector::add(const IAST & hidden)
             for (const auto & change : set_query->changes)
                 add(change.value);
         }
+        else if (const auto * parameter = node->as<ASTQueryParameter>())
+            hidden_parameters.insert(parameter->name);
         for (const auto & child : node->children)
             nodes.push_back(child.get());
     }
 }
 
-bool HiddenSecretsCollector::containsAddedValue(std::string_view text) const
+bool HiddenSecretsCollector::hidesBinding(const String & name, std::string_view value)
 {
-    return std::ranges::any_of(values, [&](const String & value) { return text.contains(value); });
+    if (hidden_parameters.contains(name))
+        return true;
+    for (; hashed_values < values.size(); ++hashed_values)
+        value_hashes.insert(sipHash64(values[hashed_values].data(), values[hashed_values].size()));
+    return value_hashes.contains(sipHash64(value.data(), value.size()));
 }
 
 String formatHidingSecrets(const IAST & ast, IAST::FormatSettings settings, HiddenSecretsCollector & hidden_secrets)
@@ -182,7 +194,8 @@ String formatHidingSecrets(const IAST & ast, IAST::FormatSettings settings, Hidd
     settings.hidden_secrets = &hidden_secrets;
     WriteBufferFromOwnString buf;
     ast.format(buf, settings);
-    if (!hidden_secrets.has_visible_binding || hidden_secrets.values.empty())
+    if (!hidden_secrets.has_visible_binding || (hidden_secrets.values.empty() && hidden_secrets.value_hashes.empty()
+        && hidden_secrets.hidden_parameters.empty()))
         return buf.str();
 
     hidden_secrets.has_visible_binding = false;

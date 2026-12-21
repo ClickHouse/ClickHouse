@@ -2,6 +2,7 @@
 
 #include <Core/Types.h>
 #include <Parsers/IAST.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <string_view>
 
@@ -28,8 +29,9 @@ public:
     /// A text of the query that is hidden whole, as it is written.
     void addText(std::string_view text) { addValue(text); }
 
-    /// Whether `text` contains one of the values added so far.
-    bool containsAddedValue(std::string_view text) const;
+    /// Whether the `SETTINGS` binding `name = value` binds a placeholder hidden so far, or is a value hidden so far,
+    /// short ones included.
+    bool hidesBinding(const String & name, std::string_view value);
     /// A `SETTINGS` binding of a query parameter was formatted as it is.
     void addVisibleBinding() { has_visible_binding = true; }
 
@@ -44,6 +46,11 @@ private:
     void addMembers(const Field & composite);
 
     Strings values;
+    /// The hashes of `values` up to `hashed_values`, and of the values too short for them.
+    UnorderedSetWithMemoryTracking<UInt64> value_hashes;
+    size_t hashed_values = 0;
+    /// The names of the placeholders hidden before they are substituted.
+    UnorderedSetWithMemoryTracking<String> hidden_parameters;
     bool has_visible_binding = false;
 
     friend String formatHidingSecrets(const IAST & ast, IAST::FormatSettings settings, HiddenSecretsCollector & hidden_secrets);

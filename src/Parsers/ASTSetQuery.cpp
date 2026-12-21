@@ -193,8 +193,8 @@ void ASTSetQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & format, 
             first = false;
 
         formatSettingName(QUERY_PARAMETER_NAME_PREFIX + name, ostr);
-        /// The binding of a placeholder that the query hides, formatted before its settings, contains the hidden value.
-        if (!format.show_secrets && format.hidden_secrets && format.hidden_secrets->containsAddedValue(value))
+        /// The binding of a placeholder that the query hides, which is formatted before its settings.
+        if (!format.show_secrets && format.hidden_secrets && format.hidden_secrets->hidesBinding(name, value))
         {
             ostr << " = " << HIDDEN_SECRET_LITERAL;
             format.hidden_secrets->addText(value);

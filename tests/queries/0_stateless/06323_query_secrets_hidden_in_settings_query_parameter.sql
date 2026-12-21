@@ -16,16 +16,20 @@ DROP TABLE t_06323;
 
 -- A query that fails because another parameter is not set.
 SELECT encrypt('aes-128-ecb', 'x', {k:String}), {missing:UInt64} SETTINGS param_k = 'K06323_FAILING16'; -- { serverError UNKNOWN_QUERY_PARAMETER }
+SELECT {missing:UInt64}, encrypt('aes-128-ecb', 'x', {k:String}) SETTINGS param_k = 'K06323_BEFORE_16'; -- { serverError UNKNOWN_QUERY_PARAMETER }
+
+-- A short value.
+SELECT length(encrypt('aes-128-ecb', {s:String}, '0123456789abcdef')) SETTINGS param_s = 'K06323' FORMAT Null;
 
 SYSTEM FLUSH LOGS query_log;
 
 SELECT type, extract(query, 'SETTINGS .*'), extract(formatted_query, 'SETTINGS .*')
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type != 'QueryStart'
-    AND (query LIKE 'SELECT length(encrypt%' OR query LIKE 'INSERT INTO t_06323%' OR query LIKE 'SELECT encrypt%')
+    AND (query LIKE 'SELECT length(encrypt%' OR query LIKE 'INSERT INTO t_06323%' OR query LIKE 'SELECT encrypt%' OR query LIKE 'SELECT {missing%')
 ORDER BY event_time_microseconds;
 
 SELECT 'leaks', count()
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase()
-    AND (query LIKE '%K06323\_%' OR formatted_query LIKE '%K06323\_%');
+    AND (query LIKE '%K06323%' OR formatted_query LIKE '%K06323%') AND query NOT LIKE '%system.query_log%';
