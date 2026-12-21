@@ -293,6 +293,9 @@ ColumnPtr executeNumericKernels(
     if (!left_data || !right_data)
         return nullptr;
 
+    if (kernels.shouldSwap(left_const, right_const))
+        std::swap(left_data, right_data);
+
     const size_t size = left.size();
     char * result_data = nullptr;
 

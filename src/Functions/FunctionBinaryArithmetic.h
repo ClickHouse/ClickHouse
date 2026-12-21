@@ -5,6 +5,7 @@
 // sanitizer/asan_interface.h
 #include <memory>
 #include <type_traits>
+#include <utility>
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnAggregateFunction.h>
@@ -702,6 +703,19 @@ struct NumericKernels
     TypeIndex left;
     TypeIndex right;
     TypeIndex result;
+
+    /// The column types above are in argument order, even when the loop takes its arguments in reverse order.
+    bool swap_vectors;
+    bool swap_left_constant;
+    bool swap_right_constant;
+
+    bool shouldSwap(bool left_const, bool right_const) const
+    {
+        /// Two constants also use the vector loop, on a single row.
+        if (left_const == right_const)
+            return swap_vectors;
+        return left_const ? swap_left_constant : swap_right_constant;
+    }
 };
 
 template <typename OpImpl, OpCase op_case, typename A, typename B, typename ResultType>
@@ -3523,7 +3537,7 @@ template <typename LeftColumnType, typename A, typename B>
     }
 
     /// The loop for a constant argument, if the operation has it (see `NumericKernels`).
-    template <OpCase op_case, typename T0, typename T1, typename ResultType>
+    template <OpCase op_case, typename T0, typename T1, typename ResultType, bool swap = false>
     static constexpr NumericKernels::Loop getConstantLoop()
     {
         using OpImpl = BinaryOperationImpl<T0, T1, Op<T0, T1>, ResultType, can_have_division_by_nullable>;
@@ -3543,7 +3557,12 @@ template <typename LeftColumnType, typename A, typename B>
             return false;
         }();
 
-        if constexpr (has_loop)
+        if constexpr (swap)
+        {
+            constexpr auto reversed = op_case == OpCase::LeftConstant ? OpCase::RightConstant : OpCase::LeftConstant;
+            return getConstantLoop<reversed, T1, T0, ResultType>();
+        }
+        else if constexpr (has_loop)
             return numericKernel<OpImpl, op_case, T0, T1, ResultType>;
         else
             return nullptr;
@@ -3552,18 +3571,34 @@ template <typename LeftColumnType, typename A, typename B>
     template <typename T0, typename T1, typename ResultType>
     static constexpr const NumericKernels & getNumericKernels()
     {
-        using OpImpl = BinaryOperationImpl<T0, T1, Op<T0, T1>, ResultType, can_have_division_by_nullable>;
+        /// Share one loop for both orders of two integer columns and one for both positions of a constant.
+        /// For floating point the order can affect which NaN is returned.
+        constexpr bool commutative = is_integer<T0> && is_integer<T1> && requires { requires Op<T0, T1>::is_commutative; };
+        constexpr bool swap_vectors = commutative
+            && std::pair{sizeof(T0), TypeToTypeIndex<T0>} > std::pair{sizeof(T1), TypeToTypeIndex<T1>};
+
+        /// With the constant first, clang can hoist part of the carry calculation out of the loop for 128-bit addition.
+        constexpr bool swap_left_constant = commutative && !is_plus;
+        constexpr bool swap_right_constant = commutative && is_plus;
+
+        using A = std::conditional_t<swap_vectors, T1, T0>;
+        using B = std::conditional_t<swap_vectors, T0, T1>;
+        using OpImpl = BinaryOperationImpl<A, B, Op<A, B>, ResultType, can_have_division_by_nullable>;
 
         static constexpr NumericKernels kernels
         {
-            .vector_vector = numericKernel<OpImpl, OpCase::Vector, T0, T1, ResultType>,
-            .constant_vector = getConstantLoop<OpCase::LeftConstant, T0, T1, ResultType>(),
-            .vector_constant = getConstantLoop<OpCase::RightConstant, T0, T1, ResultType>(),
+            .vector_vector = numericKernel<OpImpl, OpCase::Vector, A, B, ResultType>,
+            .constant_vector = getConstantLoop<OpCase::LeftConstant, T0, T1, ResultType, swap_left_constant>(),
+            .vector_constant = getConstantLoop<OpCase::RightConstant, T0, T1, ResultType, swap_right_constant>(),
             .division_null_map = getDivisionNullMapLoop<T0, T1>(),
             .left = TypeToTypeIndex<T0>,
             .right = TypeToTypeIndex<T1>,
             .result = TypeToTypeIndex<ResultType>,
+            .swap_vectors = swap_vectors,
+            .swap_left_constant = swap_left_constant,
+            .swap_right_constant = swap_right_constant,
         };
+        static_assert(!commutative || (kernels.constant_vector && kernels.vector_constant && !can_have_division_by_nullable && !is_division_or_null));
 
         return kernels;
     }
