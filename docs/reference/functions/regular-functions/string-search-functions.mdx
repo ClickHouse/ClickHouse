@@ -984,7 +984,7 @@ Prior to searching, the function tokenizes the `input` and, when it is a `String
 If the column has no text index defined, the `splitByNonAlpha` tokenizer is used instead — unless a tokenizer is provided as the optional third argument.
 The tokenizer argument must be one of `splitByNonAlpha`, `splitByString`, `splitByRegexp`, `array`, `ngrams`, `asciiCJK`, or `icu`.
 
-If `input` is an [Array(String)](/reference/data-types/array), its elements are tokenized like any other input and their tokens form a single sequence per row, so a phrase may span two elements. With the `array` tokenizer each element is one token, which is how a column of already tokenized values is searched.
+If `input` is an [Array(String)](/reference/data-types/array), its elements are tokenized like any other input and a phrase must lie within a single element. With the `array` tokenizer each element is one token, so only a phrase of one token, equal to an element, matches.
 If `phrase` is an [Array(String)](/reference/data-types/array), its elements are the tokens to search for, in order and
 including duplicates. Empty phrase elements are ignored, because no tokenizer produces an empty token.
 
@@ -1042,28 +1042,28 @@ SELECT hasPhrase('the quick brown fox jumps', 'quick fox')
 └─────────────────────────────────────────────────────┘
 ```
 
-**Token sequence given as arrays**
+**Every element is one token with the `array` tokenizer**
 
 ```sql title=Query
-SELECT hasPhrase(['the', 'quick', 'brown', 'fox'], ['quick', 'brown'])
+SELECT hasPhrase(['quick brown', 'fox'], 'quick brown', 'array')
 ```
 
 ```response title=Response
-┌─hasPhrase(['the', 'quick', 'brown', 'fox'], ['quick', 'brown'])─┐
-│                                                               1 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Phrase spanning two elements**
-
-```sql title=Query
-SELECT hasPhrase(['the quick', 'brown fox'], ['quick', 'brown'])
-```
-
-```response title=Response
-┌─hasPhrase(['the quick', 'brown fox'], ['quick', 'brown'])─┐
+┌─hasPhrase(['quick brown', 'fox'], 'quick brown', 'array')─┐
 │                                                         1 │
 └───────────────────────────────────────────────────────────┘
+```
+
+**A phrase does not span two elements**
+
+```sql title=Query
+SELECT hasPhrase(['the quick', 'brown fox'], 'quick brown')
+```
+
+```response title=Response
+┌─hasPhrase(['the quick', 'brown fox'], 'quick brown')─┐
+│                                                    0 │
+└──────────────────────────────────────────────────────┘
 ```
 
 ## hasSubsequence {#hasSubsequence}
@@ -2739,7 +2739,9 @@ SELECT ngramDistanceUTF8('abcde','cde')
 
 Introduced in: v20.1.0
 
-Checks if the 4-gram distance between two strings is less than or equal to a given threshold.
+Like [`ngramDistance`](#ngramDistance), but calculates the non-symmetric difference between a `needle` string and a `haystack` string: the result is the share of the 4-grams of the needle that are also present in the haystack.
+The bigger the returned value, the more likely it is that the needle is in the haystack.
+This function is useful for fuzzy string search.
 
 For case-insensitive search or/and in UTF8 format use functions `ngramSearchCaseInsensitive`, `ngramSearchUTF8`, `ngramSearchCaseInsensitiveUTF8`.
     
@@ -2757,7 +2759,7 @@ ngramSearch(haystack, needle)
 
 **Returned value**
 
-Returns `1` if the 4-gram distance between the strings is less than or equal to a threshold (`1.0` by default), `0` otherwise. [`UInt8`](/reference/data-types/int-uint)
+Returns a `Float32` number between `0` and `1`. The bigger the returned value, the more likely it is that the needle is in the haystack. [`Float32`](/reference/data-types/float)
 
 **Examples**
 
@@ -2778,8 +2780,8 @@ SELECT ngramSearch('ClickHouse', 'Click')
 Introduced in: v20.1.0
 
 Provides a case-insensitive variant of [`ngramSearch`](#ngramSearch).
-Calculates the non-symmetric difference between a needle string and a haystack string, i.e. the number of n-grams from the needle minus the common number of n-grams normalized by the number of needle n-grams.
-Checks if the 4-gram distance between two strings is less than or equal to a given threshold, ignoring case.
+Calculates the non-symmetric difference between a needle string and a haystack string, ignoring case: the result is the share of the 4-grams of the needle that are also present in the haystack.
+The bigger the returned value, the more likely it is that the needle is in the haystack.
     
 
 **Syntax**
@@ -2795,7 +2797,7 @@ ngramSearchCaseInsensitive(haystack, needle)
 
 **Returned value**
 
-Returns `1` if the 4-gram distance between the strings is less than or equal to a threshold (`1.0` by default), `0` otherwise. [`UInt8`](/reference/data-types/int-uint)
+Returns a `Float32` number between `0` and `1`. The bigger the returned value, the more likely it is that the needle is in the haystack. [`Float32`](/reference/data-types/float)
 
 **Examples**
 
@@ -2817,7 +2819,10 @@ Introduced in: v20.1.0
 
 Provides a case-insensitive UTF-8 variant of [`ngramSearch`](#ngramSearch).
 Assumes `haystack` and `needle` to be UTF-8 strings and ignores case.
-Checks if the 3-gram distance between two UTF-8 strings is less than or equal to a given threshold, ignoring case.
+Calculates the share of the 3-grams of the needle that are also present in the haystack.
+The bigger the returned value, the more likely it is that the needle is in the haystack.
+
+The case folding of non-ASCII characters is approximate: it works for most Cyrillic letters, but, for example, `ё` and `Ё` are treated as different letters.
     
 
 **Syntax**
@@ -2833,19 +2838,19 @@ ngramSearchCaseInsensitiveUTF8(haystack, needle)
 
 **Returned value**
 
-Returns `1` if the 3-gram distance between the strings is less than or equal to a threshold (`1.0` by default), `0` otherwise. [`UInt8`](/reference/data-types/int-uint)
+Returns a `Float32` number between `0` and `1`. The bigger the returned value, the more likely it is that the needle is in the haystack. [`Float32`](/reference/data-types/float)
 
 **Examples**
 
 **Case-insensitive UTF-8 search using 3-grams**
 
 ```sql title=Query
-SELECT ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕЁжз')
+SELECT ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕёжз')
 ```
 
 ```response title=Response
-┌─ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕЁжз')─┐
-│                                               0.57142854 │
+┌─ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕёжз')─┐
+│                                                        1 │
 └──────────────────────────────────────────────────────────┘
 ```
 
@@ -2855,7 +2860,8 @@ Introduced in: v20.1.0
 
 Provides a UTF-8 variant of `ngramSearch`.
 Assumes `haystack` and `needle` to be UTF-8 strings.
-Checks if the 3-gram distance between two UTF-8 strings is less than or equal to a given threshold.
+Calculates the share of the 3-grams of the needle that are also present in the haystack.
+The bigger the returned value, the more likely it is that the needle is in the haystack.
     
 
 **Syntax**
@@ -2871,7 +2877,7 @@ ngramSearchUTF8(haystack, needle)
 
 **Returned value**
 
-Returns `1` if the 3-gram distance between the strings is less than or equal to a threshold (`1.0` by default), `0` otherwise. [`UInt8`](/reference/data-types/int-uint)
+Returns a `Float32` number between `0` and `1`. The bigger the returned value, the more likely it is that the needle is in the haystack. [`Float32`](/reference/data-types/float)
 
 **Examples**
 

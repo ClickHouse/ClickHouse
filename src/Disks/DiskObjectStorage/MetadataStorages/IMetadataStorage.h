@@ -28,6 +28,9 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
 }
 
+/// Identifies a batch of blobs in the removal queue.
+using BatchId = std::string;
+
 /// Tries to provide some "transactions" interface, which allow
 /// to execute (commit) operations simultaneously. We don't provide
 /// any snapshot isolation here, so no read operations in transactions
@@ -39,6 +42,10 @@ class IMetadataTransaction : private boost::noncopyable
 public:
     virtual void commit(const TransactionCommitOptionsVariant & options) = 0;
     virtual TransactionCommitOutcomeVariant tryCommit(const TransactionCommitOptionsVariant & options) = 0;
+
+    /// Request that every metadata file this transaction writes is fsync'ed once written.
+    /// Default is a no-op for metadata not backed by a syncable local file.
+    virtual void setSyncMetadata(bool /* sync */) {}
 
     /// General purpose methods
 
@@ -177,6 +184,10 @@ public:
     [[nodiscard]] virtual const std::string & getPath() const = 0;
 
     [[nodiscard]] virtual MetadataStorageType getType() const = 0;
+
+    /// fsync the already-committed metadata file for `path`. Throws if it does not exist: callers
+    /// reach this only after the metadata was written. Default no-op where there is no local file.
+    virtual void syncMetadataFile(const std::string & /* path */) {}
 
     [[nodiscard]] virtual std::string getZooKeeperName() const { return ""; }
     [[nodiscard]] virtual std::string getZooKeeperPath() const { return ""; }
@@ -331,9 +342,17 @@ public:
     }
 
     using BlobsToRemove = std::unordered_map<StoredObject, LocationSet>;
+    /// Blobs that share one queue node. Record the batch only after all its blobs are removed from all locations.
+    struct BatchToRemove
+    {
+        BatchId batch_id;
+        BlobsToRemove blobs;
+    };
+    using BatchesToRemove = std::vector<BatchToRemove>;
     virtual BlobsToRemove getBlobsToRemove(const ClusterConfigurationPtr & /*cluster*/, int64_t /*max_count*/) { return {}; }
+    virtual BatchesToRemove getBatchesToRemove(const ClusterConfigurationPtr & /*cluster*/, int64_t /*max_count*/) { return {}; }
     virtual int64_t recordAsRemoved(const StoredObjects & /*blobs*/) { return 0; }
-    [[nodiscard]] virtual bool hasPendingRemovalBlobs(const StoredObjects & /*blobs*/) const { return false; }
+    virtual int64_t recordBatchesAsRemoved(const BatchesToRemove & /*batches*/) { return 0; }
     virtual int64_t getDeadBlobsQueueEstimate() { return 0; }
 
     /// Whether this storage ever puts anything into the queue of dead blobs above. The queue is drained in
