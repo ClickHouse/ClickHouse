@@ -1,6 +1,6 @@
 ---
 description: 'Install ClickHouse'
-keywords: ['clickhouse', 'install', 'getting started', 'quick start']
+keywords: ['clickhouse', 'install', 'getting started', 'quick start', 'kubernetes']
 sidebarTitle: 'Install'
 slug: /install
 title: 'Installation instructions'
@@ -26,8 +26,9 @@ doc_type: 'guide'
 </div>
 
 If you prefer to self-manage, select one of the open-source ClickHouse options below.
-Use the quick install script or the `clickhousectl` CLI for a local setup, or install
-ClickHouse Server from packages or binaries for a production deployment.
+Use the quick install script or the `clickhousectl` CLI for a local setup, install
+ClickHouse Server from packages or binaries for a production deployment, or run it
+on Kubernetes with the official ClickHouse Operator.
 
 <h3 className="install-group-heading">Local development</h3>
 <p className="install-group-description">
@@ -54,4 +55,17 @@ ClickHouse Server from packages or binaries for a production deployment.
   <Card title="Redhat" icon="/images/install/redhat.svg" href="/get-started/setup/self-managed/redhat" />
   <Card title="NixOS" icon="/images/install/nixos.svg" href="/get-started/setup/self-managed/nixos" />
   <Card title="Other Linux" icon="/images/install/linux.svg" href="/get-started/setup/self-managed/other-linux" />
+</Columns>
+
+<h3 className="install-group-heading">Kubernetes</h3>
+<p className="install-group-description">
+    Run ClickHouse and ClickHouse Keeper clusters on Kubernetes with
+    the official ClickHouse Operator.
+</p>
+
+<Columns cols={4}>
+  <Card title="ClickHouse Operator" icon="/images/kubernetes-logo.svg" href="/products/kubernetes-operator/overview" />
+  <Card title="Helm" icon="box-archive" href="/products/kubernetes-operator/install/helm" />
+  <Card title="kubectl" icon="terminal" href="/products/kubernetes-operator/install/kubectl" />
+  <Card title="OLM" icon="layer-group" href="/products/kubernetes-operator/install/olm" />
 </Columns>

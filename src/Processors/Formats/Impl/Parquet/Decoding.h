@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Columns/ColumnsNumber.h>
+#include <Common/PODArray.h>
 #include <Processors/Formats/Impl/ArrowGeoTypes.h>
 #include <Processors/Formats/Impl/Parquet/ReadCommon.h>
 #include <Processors/Formats/Impl/Parquet/ThriftUtil.h>
@@ -128,6 +130,7 @@ struct Dictionary
 struct PageDecoder
 {
     virtual void skip(size_t num_values) = 0;
+    /// Value `i` passes `filter` if `filter[filter_offset + i]` is nonzero (not necessarily 1).
     virtual void decode(size_t num_values, IColumn & col, const UInt8 * filter, size_t filter_offset) = 0;
 
     /// Fused decode-and-gather for dictionary-encoded data pages: append the *dictionary values*
@@ -186,6 +189,9 @@ struct FixedSizeConverter
     /// True if convertField can return a Null Field, so a chunk is bounded only if both its min and max are known.
     [[nodiscard]] virtual bool statsNeedBothBounds() const { return false; }
 
+    /// True if the stored min is greater than the stored max in the column's sort order.
+    [[nodiscard]] virtual bool statsInverted(std::span<const char> /*min*/, std::span<const char> /*max*/) const { return false; }
+
     virtual ~FixedSizeConverter() = default;
 };
 
@@ -194,7 +200,7 @@ struct StringConverter
     /// If true, the output is ColumnString, and no special conversion is needed.
     [[nodiscard]] virtual bool isTrivial() const { return false; }
 
-    /// i-th string is range [offsets[i-1], offsets[i]-separator_bytes) in `chars`.
+    /// i-th string is range [offsets[static_cast<ssize_t>(i) - 1], offsets[i]-separator_bytes) in `chars`.
     /// `offsets[-1]` must be valid and is not necessarily 0.
     /// Does no range checks, the caller must ensure that `offsets` are valid and `chars` are long enough.
     virtual void convertColumn(std::span<const char> chars, const UInt64 * offsets, size_t separator_bytes, size_t num_values, IColumn &) const = 0;
@@ -263,6 +269,9 @@ struct PageDecoderInfo
     /// `final_output_type` (see cast_stats_to_output_type), leaves `out` unchanged.
     /// Returns false if none of the chunk's statistics may be used (see FixedSizeConverter::convertField).
     bool decodeField(std::span<const char> data, bool is_max, const IDataType & decoded_type, const IDataType & final_output_type, Field & out) const;
+
+    /// Checked before decodeField, which can leave an out-of-range bound at infinity and so hide the inversion.
+    [[nodiscard]] bool statsInverted(std::span<const char> min, std::span<const char> max) const;
 };
 
 
@@ -315,11 +324,16 @@ struct IntConverter : public FixedSizeConverter
 
     void convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const override;
     [[nodiscard]] std::optional<Field> convertField(std::span<const char> data, bool /*is_max*/) const override;
+    [[nodiscard]] bool statsInverted(std::span<const char> min, std::span<const char> max) const override;
 
     [[nodiscard]] bool statsNeedBothBounds() const override
     {
         return date_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw;
     }
+
+private:
+    /// The stored value, sign-extended to 64 bits if `input_signed`.
+    [[nodiscard]] UInt64 loadValue(std::span<const char> data) const;
 };
 
 /// Input physical type: FLOAT or DOUBLE.
@@ -369,7 +383,7 @@ struct TrivialStringConverter : public StringConverter
     [[nodiscard]] std::optional<Field> convertField(std::span<const char> data, bool /*is_max*/) const override;
 };
 
-/// A thing that byteswaps and sign-extends integers up to 32 bytes long.
+/// A thing that byteswaps and sign-extends integers up to 64 bytes long.
 /// It's a struct (instead of a function) to allow precalculating some values if input size is fixed.
 /// (I didn't test whether this precalculation actually improves performance.)
 template <typename T>
@@ -393,9 +407,10 @@ extern template struct BigEndianHelper<Int32>;
 extern template struct BigEndianHelper<Int64>;
 extern template struct BigEndianHelper<Int128>;
 extern template struct BigEndianHelper<Int256>;
+extern template struct BigEndianHelper<Int512>;
 
 /// Input physical type: FIXED_LEN_BYTE_ARRAY.
-/// Output column type: Decimal<T>, where T = Int{32,64,128,256}.
+/// Output column type: Decimal<T>, where T = Int{32,64,128,256,512}.
 /// Output Field type: Decimal<T>.
 template <typename T>
 struct BigEndianDecimalFixedSizeConverter : public FixedSizeConverter
@@ -420,9 +435,10 @@ extern template struct BigEndianDecimalFixedSizeConverter<Int32>;
 extern template struct BigEndianDecimalFixedSizeConverter<Int64>;
 extern template struct BigEndianDecimalFixedSizeConverter<Int128>;
 extern template struct BigEndianDecimalFixedSizeConverter<Int256>;
+extern template struct BigEndianDecimalFixedSizeConverter<Int512>;
 
 /// Input physical type: a `DECIMAL`-annotated `FIXED_LEN_BYTE_ARRAY`.
-/// Output column and `Field` type: `T`, where `T` is `Int128`, `UInt128`, `Int256`, or `UInt256`.
+/// Output column and `Field` type: `T`, where `T` is `Int128`, `UInt128`, `Int256`, `UInt256`, `Int512`, or `UInt512`.
 /// Values are range-checked instead of truncating leading sign-extension bytes.
 template <typename T>
 struct BigEndianDecimalWideIntegerConverter : public FixedSizeConverter
@@ -441,9 +457,11 @@ extern template struct BigEndianDecimalWideIntegerConverter<Int128>;
 extern template struct BigEndianDecimalWideIntegerConverter<UInt128>;
 extern template struct BigEndianDecimalWideIntegerConverter<Int256>;
 extern template struct BigEndianDecimalWideIntegerConverter<UInt256>;
+extern template struct BigEndianDecimalWideIntegerConverter<Int512>;
+extern template struct BigEndianDecimalWideIntegerConverter<UInt512>;
 
 /// Input physical type: a `DECIMAL`-annotated `BYTE_ARRAY`.
-/// Output column and `Field` type: `T`, where `T` is `Int128`, `UInt128`, `Int256`, or `UInt256`.
+/// Output column and `Field` type: `T`, where `T` is `Int128`, `UInt128`, `Int256`, `UInt256`, `Int512`, or `UInt512`.
 /// Values are range-checked instead of truncating leading sign-extension bytes.
 template <typename T>
 struct BigEndianDecimalWideIntegerStringConverter : public StringConverter
@@ -456,9 +474,11 @@ extern template struct BigEndianDecimalWideIntegerStringConverter<Int128>;
 extern template struct BigEndianDecimalWideIntegerStringConverter<UInt128>;
 extern template struct BigEndianDecimalWideIntegerStringConverter<Int256>;
 extern template struct BigEndianDecimalWideIntegerStringConverter<UInt256>;
+extern template struct BigEndianDecimalWideIntegerStringConverter<Int512>;
+extern template struct BigEndianDecimalWideIntegerStringConverter<UInt512>;
 
 /// Input physical type: BYTE_ARRAY.
-/// Output column type: Decimal<T>, where T = Int{32,64,128,256}.
+/// Output column type: Decimal<T>, where T = Int{32,64,128,256,512}.
 /// Output Field type: Decimal<T>.
 template <typename T>
 struct BigEndianDecimalStringConverter : public StringConverter
@@ -475,6 +495,7 @@ extern template struct BigEndianDecimalStringConverter<Int32>;
 extern template struct BigEndianDecimalStringConverter<Int64>;
 extern template struct BigEndianDecimalStringConverter<Int128>;
 extern template struct BigEndianDecimalStringConverter<Int256>;
+extern template struct BigEndianDecimalStringConverter<Int512>;
 
 struct Int96Converter : public FixedSizeConverter
 {

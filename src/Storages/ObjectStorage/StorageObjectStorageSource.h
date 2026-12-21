@@ -1,8 +1,10 @@
 #pragma once
 
+#include <atomic>
 #include <future>
 #include <mutex>
 #include <optional>
+#include <Common/DequeWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/re2.h>
 #include <Common/threadPoolCallbackRunner.h>
@@ -72,6 +74,9 @@ public:
         iterator->setEmitProfileEvents(value);
     }
 
+    /// No `requestScanTotals`: this iterator is put over one that was already asked (or not).
+    [[nodiscard]] std::optional<ObjectIteratorScanTotals> takeScanTotals() override { return iterator->takeScanTotals(); }
+
     /// With more objects, the key is not made, so as not to keep all of them in memory.
     static constexpr size_t MAX_OBJECTS = 100000;
 
@@ -100,6 +105,10 @@ public:
     class KeysIterator;
     class ArchiveIterator;
 
+    /// The readers that the sources of one iterator create ahead, see `createReaderAhead`.
+    struct ReadersAhead;
+    using ReadersAheadPtr = std::shared_ptr<ReadersAhead>;
+
     StorageObjectStorageSource(
         const StorageID & storage_id_,
         String name_,
@@ -114,11 +123,15 @@ public:
         FormatParserSharedResourcesPtr parser_shared_resources_,
         FormatFilterInfoPtr format_filter_info_,
         bool need_only_count_,
+        bool count_in_one_chunk_ = false,
         LazyObjectStorageFileRegistryPtr lazy_row_index_registry_ = nullptr,
         ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_ = nullptr,
         /// When set, the reader pool is shared with the other sources of this read instead of
         /// private to this one. A shared pool must outlive every source using it.
-        std::shared_ptr<ThreadPool> shared_create_reader_pool_ = nullptr);
+        std::shared_ptr<ThreadPool> shared_create_reader_pool_ = nullptr,
+        /// When set, the source shares the readers that it creates ahead with the other sources
+        /// that have it, which take the files of the same iterator, see `createReaderAhead`.
+        ReadersAheadPtr readers_ahead_ = nullptr);
 
     ~StorageObjectStorageSource() override;
 
@@ -127,6 +140,13 @@ public:
     Chunk generate() override;
 
     void onFinish() override;
+
+    /// The source of the lazy branch of lazy materialization reads the rows already selected by the main branch,
+    /// and a partial result still needs them, so such a source must not stop on `CancelReason::PartialResult`.
+    void keepReadingOnPartialResult() { keep_reading_on_partial_result = true; }
+
+    void cancel(CancelReason reason) noexcept override;
+    using ISource::cancel;
 
     static std::shared_ptr<IObjectIterator> createFileIterator(
         StorageObjectStorageConfigurationPtr configuration,
@@ -176,6 +196,8 @@ protected:
     const std::optional<FormatSettings> format_settings;
     const UInt64 max_block_size;
     const bool need_only_count;
+    const bool count_in_one_chunk;
+    bool keep_reading_on_partial_result = false;
     FormatParserSharedResourcesPtr parser_shared_resources;
     FormatFilterInfoPtr format_filter_info;
     /// The `table_id` of the query condition cache entries (see `QueryConditionCache::getTableIdForFileEntries`).
@@ -216,14 +238,16 @@ protected:
             std::shared_ptr<ISource> source_,
             std::unique_ptr<QueryPipeline> pipeline_,
             std::unique_ptr<PullingPipelineExecutor> reader_);
+        /// Reads `input_format` directly, without a pipeline.
+        ReaderHolder(ObjectInfoPtr object_info_, InputFormatPtr input_format_, NamesAndTypesList columns_to_extract_);
 
         ReaderHolder() = default;
         ReaderHolder(ReaderHolder && other) noexcept { *this = std::move(other); }
         ReaderHolder & operator=(ReaderHolder && other) noexcept;
 
-        explicit operator bool() const { return reader != nullptr; }
-        PullingPipelineExecutor * operator->() { return reader.get(); }
-        const PullingPipelineExecutor * operator->() const { return reader.get(); }
+        explicit operator bool() const { return reader != nullptr || source != nullptr; }
+        bool pull(Chunk & chunk);
+        void cancel();
 
         [[nodiscard]] ObjectInfoPtr getObjectInfo() const { return object_info; }
 
@@ -242,11 +266,43 @@ protected:
         std::shared_ptr<ISource> source;
         std::unique_ptr<QueryPipeline> pipeline;
         std::unique_ptr<PullingPipelineExecutor> reader;
+        NamesAndTypesList columns_to_extract;
     };
 
+public:
+    struct ReadersAhead
+    {
+        struct Entry
+        {
+            /// Gets its value when the task that creates the reader is scheduled: the future of that task,
+            /// or the exception if the task could not be scheduled.
+            /// So a place in `readers` can be made under `mutex`, and the task scheduled without it.
+            std::future<std::future<ReaderHolder>> reader;
+            const StorageObjectStorageSource * creator = nullptr;
+        };
+
+        std::mutex mutex;
+        /// In the order of creation.
+        DequeWithMemoryTracking<Entry> readers TSA_GUARDED_BY(mutex);
+        /// The size of `readers`: changed under `mutex`, read without it.
+        std::atomic<size_t> num_readers{0};
+        /// The number of sources that have a reader: changed under `mutex`, read without it.
+        std::atomic<size_t> sources_reading{0};
+        /// The iterator has no more files.
+        std::atomic<bool> no_more_files{false};
+    };
+
+protected:
     ReaderHolder reader;
     ThreadPoolCallbackRunnerUnsafe<ReaderHolder> create_reader_scheduler;
-    std::future<ReaderHolder> reader_future;
+    /// Private to the source if none was given to it.
+    const ReadersAheadPtr readers_ahead;
+    /// Whether the source is counted in `ReadersAhead::sources_reading`.
+    bool is_counted_as_reading = false;
+    /// A task of this source is creating a reader ahead. Set by the source, unset by the task.
+    std::atomic<bool> is_creating_reader_ahead{false};
+    /// A reader may be created ahead by a task of the source while the source creates another one itself.
+    std::mutex create_reader_mutex;
 
     /// Lazy materialization: when set, a `__global_row_index` column is appended to every chunk
     /// (the header must contain it), and every file is registered in the registry so that the
@@ -272,6 +328,7 @@ protected:
         FormatParserSharedResourcesPtr parser_shared_resources,
         FormatFilterInfoPtr format_filter_info,
         bool need_only_count,
+        bool count_in_one_chunk = false,
         ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key = nullptr,
         bool prefetch_input_format = false);
 
@@ -282,10 +339,42 @@ protected:
 
     std::future<ReaderHolder> createReaderAsync();
 
+    /// While the sources read their files, the readers of the next files are created ahead: such a reader
+    /// takes its file from the iterator, opens it and starts to read it. It does not belong to the source
+    /// that created it: the sources of one iterator share these readers, and the source that needs a reader
+    /// first takes the one that was created first. So a file that was taken from the iterator ahead is read
+    /// by the source that is free first, which may be one that started late and found no file in the
+    /// iterator, and not by the source that took it, after its own file. Otherwise, if the files are fewer
+    /// than twice the sources, the sources that start first read two files each while the others read
+    /// nothing, and the longest of these pairs sets the time of the query.
+    ///
+    /// There are at most as many of these readers as there are sources with a reader, as if every source
+    /// had the reader of its own next file, and a source creates one at a time.
+    void createReaderAhead();
+    /// Takes the first of the readers created ahead that has a file. Waits for it to be created.
+    /// Returns an empty holder if there is none.
+    ReaderHolder takeReaderCreatedAhead();
+    /// The reader of the next file for this source: one of the readers created ahead, or a new one.
+    /// A source that starts creates a new one first, so that the readers created ahead are left to
+    /// the sources that have read their files. Returns an empty holder if there are no more files.
+    ReaderHolder takeNextReader(bool created_ahead_first);
+    /// Takes away the readers that this source created ahead and nobody took. Waits for them to be created.
+    void removeReadersCreatedAhead();
+    /// The source has a reader / is not going to read anymore, see `ReadersAhead::sources_reading`.
+    void startReading();
+    void stopReading();
+
     void addNumRowsToCache(const ObjectInfo & object_info, size_t num_rows);
     /// Add the number of rows of the object recorded in the table metadata (e.g. `record_count` of an
     /// Iceberg data file) to the total number of rows to read, so that the progress of the query is known.
     void addTotalRowsApproxFromMetadata(const ObjectInfo & object_info);
+    /// Add the totals of the whole scan to the totals of the query when `file_iterator` gets to know them
+    /// (see `IObjectIterator::requestScanTotals`). The sources of a read share the iterator, and only one of
+    /// them gets the totals.
+    void addScanTotalsFromIterator();
+    /// Count the size of an object the source is done with (read to the end, or skipped without reading)
+    /// in `ObjectStorageFinishedObjectsBytes`, the counterpart of the total number of bytes to read.
+    static void addFinishedObjectBytes(const ObjectInfo & object_info);
     void lazyInitialize();
 };
 
@@ -308,7 +397,8 @@ private:
         const std::string & path_to_archive,
         const std::string & path_in_archive,
         std::optional<size_t> read_source_index,
-        std::optional<size_t> archive_entry_index);
+        std::optional<size_t> archive_entry_index,
+        std::optional<size_t> listed_archive_size);
 
     ClusterFunctionReadTaskCallback callback;
     ObjectInfos buffer;
@@ -333,6 +423,7 @@ public:
         ContextPtr context_,
         ObjectInfos * read_keys_,
         size_t list_object_keys_size,
+        size_t list_object_parallelism,
         bool throw_on_zero_files_match_,
         bool skip_hidden_files_,
         bool with_tags,

@@ -1,10 +1,13 @@
 #include <string_view>
+#include <base/pathToString.h>
 #include <Databases/DataLake/DataLakeConstants.h>
 #include "config.h"
 
 #include <Core/Settings.h>
 #include <Core/SettingsEnums.h>
 
+#include <Access/Common/AccessType.h>
+#include <Access/ContextAccess.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Interpreters/Context.h>
@@ -19,12 +22,19 @@
 
 #include <Interpreters/parseColumnsListForTableFunction.h>
 
+#include <Common/FullyQualifiedObjectPath.h>
+#include <Poco/URI.h>
+
 #include <Storages/ObjectStorage/Utils.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/Local/Configuration.h>
+#include <Storages/ObjectStorage/SFTP/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+#include <Storages/ObjectStorage/GCS/Configuration.h>
+#endif
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageCluster.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
@@ -42,13 +52,16 @@ namespace Setting
     extern const SettingsInt64 delta_lake_snapshot_end_version;
     extern const SettingsInt64 delta_lake_snapshot_start_version;
     extern const SettingsParallelReplicasMode parallel_replicas_mode;
+    extern const SettingsBool use_native_gcs;
 }
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace DataLakeStorageSetting
@@ -63,6 +76,7 @@ ObjectStoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_l
     /// is created only while a client is built, so a cached writable client can also serve a read-only request.
     if (!object_storage || (object_storage_is_readonly && !create_readonly))
     {
+        configuration->belongs_to_table = creates_table;
         object_storage = configuration->createObjectStorage(context, create_readonly, std::nullopt);
         object_storage_is_readonly = create_readonly;
     }
@@ -89,7 +103,7 @@ StorageObjectStorageConfigurationPtr TableFunctionObjectStorage<Definition, Conf
                 if (!is_iceberg && !is_delta_lake)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `disk` is not supported by table function {}", function_name);
 
-                auto disk = context->getDisk(disk_name);
+                auto disk = getDiskForDataLake(disk_name, context, arguments_from_stored_definition);
                 switch (disk->getObjectStorage()->getType())
                 {
 #if USE_AWS_S3 && USE_AVRO
@@ -103,6 +117,19 @@ StorageObjectStorageConfigurationPtr TableFunctionObjectStorage<Definition, Conf
                     else if (is_delta_lake)
                         configuration = std::make_shared<StorageS3DeltaLakeConfiguration>(settings);
 #endif
+                    break;
+#endif
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD && USE_AVRO
+                case ObjectStorageType::GCS:
+                    /// A native GCS disk is only reachable for the backend-agnostic `iceberg` function, not for
+                    /// a backend-named one: `icebergS3` names the S3-compatibility API, which is a different
+                    /// path to the same bucket, and there is no `icebergGCS`. Delta Lake is not wired to the
+                    /// native backend at all, so a `deltaLake` over a `gcs` disk falls through to the error
+                    /// below rather than silently reading through the wrong configuration.
+                    if (Definition::name != "iceberg" && Definition::name != "icebergCluster")
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Disk type doesn't match with table engine type storage");
+
+                    configuration = std::make_shared<StorageGCSIcebergConfiguration>(settings);
                     break;
 #endif
 #if USE_AZURE_BLOB_STORAGE && USE_AVRO
@@ -155,20 +182,99 @@ StorageObjectStorageConfigurationPtr TableFunctionObjectStorage<Definition, Conf
 }
 
 template <typename Definition, typename Configuration, bool is_data_lake>
+void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::checkPathsIfSourceGrantFiltered(
+    const ContextPtr & context, bool is_insert_query) const
+{
+    if constexpr (is_data_lake)
+    {
+        /// An HDFS grant filters the authority only, which no path of the metadata can leave.
+        const auto source = getSourceAccessObject();
+        if (!source || *source == AccessTypeObjects::Source::HDFS
+            || !(configuration->isIcebergConfiguration() || configuration->isDeltaLakeConfiguration()))
+            return;
+
+        /// A copy of the query context, e.g. of `viewIfPermitted` or a `JOIN`, can be gone before the files are read. It has the user
+        /// of the query context, and the body of a `DEFINER` view has a query context of its own.
+        const auto access_context = context->hasQueryContext() ? ContextPtr(context->getQueryContext()) : context;
+
+        /// An insert reads the files of the current snapshot and writes new ones.
+        const auto access = access_context->getAccess();
+        const bool check_read = !access->isGranted(AccessType::READ, toStringSource(*source));
+        const bool check_write = is_insert_query && !access->isGranted(AccessType::WRITE, toStringSource(*source));
+
+        /// Decided once, before the metadata is built. Resolving the structure decides for a read, so an insert that resolved
+        /// it first, through `viewIfPermitted`, cannot check WRITE.
+        if (paths_checked_for_insert)
+        {
+            if (check_write && !*paths_checked_for_insert)
+                throw Exception(
+                    ErrorCodes::ACCESS_DENIED,
+                    "Not enough privileges. To execute this query, it's necessary to have the grant WRITE ON {} without a filter, "
+                    "or to pass the structure of the table, which was resolved for a read before the insert",
+                    toStringSource(*source));
+            return;
+        }
+        paths_checked_for_insert = is_insert_query;
+        if (!check_read && !check_write)
+            return;
+
+        /// The server lists the files of a relative local path by their absolute paths in `user_files_path`.
+        String user_files_path;
+        if (configuration->getType() == ObjectStorageType::Local && access_context->getApplicationType() == Context::ApplicationType::SERVER
+            && pathFromString(configuration->getRawPath().path).is_relative())
+            user_files_path = pathToGenericString((pathFromString(access_context->getUserFilesPath()) / "").lexically_normal());
+
+        /// The context can hold the storage of this function, which holds the configuration.
+        configuration->setSourceAccessCheck(
+            [weak_context = ContextWeakPtr(access_context),
+             weak_configuration = StorageObjectStorageConfigurationWeakPtr(configuration),
+             checked_source = *source,
+             check_read,
+             check_write,
+             user_files_path](const String & path, bool is_uri)
+            {
+                const auto checked_context = weak_context.lock();
+                const auto checked_configuration = weak_configuration.lock();
+                if (!checked_context || !checked_configuration)
+                    throw Exception(ErrorCodes::ACCESS_DENIED, "Cannot check the source grant for '{}' after the query finished", path);
+                String uri;
+                if (!is_uri)
+                {
+                    const bool in_user_files = !user_files_path.empty() && path.starts_with(user_files_path);
+                    uri = checked_configuration->getURIForAccessCheck(in_user_files ? path.substr(user_files_path.size()) : path);
+                }
+                else if (const auto qualified = trySplitFullyQualifiedObjectPath(path))
+                {
+                    /// The storage reads the key in another bucket as written, and the check decodes the path of the URI.
+                    String encoded_key;
+                    Poco::URI::encode(qualified->key, "", encoded_key);
+                    uri = fmt::format("{}://{}/{}", qualified->scheme, qualified->object_namespace, encoded_key);
+                }
+                try
+                {
+                    if (check_read)
+                        checkSourceAccessForURI(checked_context, AccessType::READ, checked_source, uri);
+                    if (check_write)
+                        checkSourceAccessForURI(checked_context, AccessType::WRITE, checked_source, uri);
+                }
+                catch (Exception & e)
+                {
+                    e.addMessage("while checking the source grant for the file '{}' of the table", path);
+                    throw;
+                }
+            });
+    }
+}
+
+template <typename Definition, typename Configuration, bool is_data_lake>
 VectorWithMemoryTracking<size_t> TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::skipAnalysisForArguments(
     const QueryTreeNodePtr & query_node_table_function, ContextPtr) const
 {
-    auto & table_function_node = query_node_table_function->as<TableFunctionNode &>();
-    auto & table_function_arguments_nodes = table_function_node.getArguments().getNodes();
-    size_t table_function_arguments_size = table_function_arguments_nodes.size();
-
+    /// `headers(...)` and `extra_credentials(...)` are wrappers that the storage parser removes before it classifies
+    /// positional and named arguments (see `S3SecretArguments` and the S3/Azure `Configuration` parsers), so their
+    /// nested `key = value` arguments (e.g. `role_arn = ...`) are skipped with them.
     VectorWithMemoryTracking<size_t> result;
-    for (size_t i = 0; i < table_function_arguments_size; ++i)
-    {
-        auto * function_node = table_function_arguments_nodes[i]->as<FunctionNode>();
-        if (function_node && function_node->getFunctionName() == "headers")
-            result.push_back(i);
-    }
+    appendNamedArgumentIndexes(query_node_table_function, result, {"headers", "extra_credentials"});
     return result;
 }
 
@@ -217,6 +323,10 @@ ColumnsDescription TableFunctionObjectStorage<
 {
     if (configuration->structure == "auto")
     {
+        /// The metadata is initialized here, so the check is set before. Resolving the structure only reads: `DESCRIBE` passes
+        /// is_insert_query = true too. A table created from the function is not checked, as in `executeImpl`.
+        if (!creates_table)
+            checkPathsIfSourceGrantFiltered(context, /*is_insert_query*/ false);
         configuration->check(context);
         auto storage = getObjectStorage(context, /*create_readonly=*/ true);
         configuration->lazyInitializeIfNeeded(object_storage, context);
@@ -254,6 +364,8 @@ StoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::
     bool is_insert_query) const
 {
     chassert(configuration);
+    if (!isTableDefinition(cached_columns))
+        checkPathsIfSourceGrantFiltered(context, is_insert_query);
     ColumnsDescription columns;
 
     if (configuration->structure != "auto")
@@ -270,8 +382,8 @@ StoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::
     /// Only use parallel replicas if the Cluster variant of this table function exists
     /// (e.g. `s3Cluster` for `s3`). Table functions without a Cluster variant (e.g. `paimonLocal`)
     /// cannot distribute work via task iterators, so distributing would just read all data on every replica.
-    /// The change data feed of a Delta Lake table (`delta_lake_snapshot_start_version`) is read by
-    /// `ReadFromDeltaLakeTableChangesStep`, which does not distribute work either, so every replica would return all changes.
+    /// The data files of the change data feed of a Delta Lake table (`delta_lake_snapshot_start_version`) are not
+    /// distributed between replicas, because their selected rows and additional columns are not sent to replicas.
     const bool is_delta_lake_change_data_feed = configuration->isDataLakeConfiguration()
         && (query_settings[Setting::delta_lake_snapshot_start_version] != -1
             || query_settings[Setting::delta_lake_snapshot_end_version] != -1);
@@ -281,7 +393,11 @@ StoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::
 
     const auto is_secondary_query = context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
 
-    if (can_use_parallel_replicas && !is_secondary_query && !is_insert_query && !context->isSQLSecurityOverriddenBody())
+    /// Stored columns accompany a table definition rather than an ad-hoc query, so creation and
+    /// replay must resolve to the same storage.
+    if (can_use_parallel_replicas && !is_secondary_query && !is_insert_query && cached_columns.empty()
+        && !context->isSQLSecurityOverriddenBody()
+        && StorageObjectStorageCluster::canSendToNodes(*configuration, context, parallel_replicas_cluster_name))
     {
         storage = std::make_shared<StorageObjectStorageCluster>(
             parallel_replicas_cluster_name,
@@ -325,6 +441,56 @@ StoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::
     storage->startup();
     return storage;
 }
+
+#if USE_AWS_S3
+/// `gcs()` table function. Picks the backend per query: the native GCS configuration when
+/// `use_native_gcs` is set, otherwise the S3-compatibility configuration (the default, unchanged).
+/// The argument grammar is identical to `s3()` in both cases.
+/// On builds without the Google Cloud SDK the setting must fail closed rather than silently
+/// falling through to the S3-compatibility path.
+class TableFunctionGCS : public TableFunctionObjectStorage<GCSDefinition, StorageS3Configuration>
+{
+public:
+    void parseArgumentsImpl(ASTs & args, const ContextPtr & context) override
+    {
+        /// A replayed stored definition (`CREATE TABLE ... AS gcs(...)`) always uses the S3-compatibility backend: a new
+        /// one cannot be created with `use_native_gcs` (see `checkCanBeUsedToCreateTable`), so it was created on that
+        /// backend, and the setting of the session that attaches it must not change the backend.
+        if (context->getSettingsRef()[Setting::use_native_gcs] && !arguments_from_stored_definition)
+        {
+#if USE_GOOGLE_CLOUD
+            configuration = std::make_shared<StorageGCSConfiguration>();
+#else
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "The setting `use_native_gcs` is enabled, but ClickHouse was built without Google Cloud support. "
+                "Unset `use_native_gcs` to use the S3-compatibility path");
+#endif
+        }
+        else
+            configuration = std::make_shared<StorageS3Configuration>();
+
+        configuration->arguments_from_stored_definition = arguments_from_stored_definition;
+        StorageObjectStorageConfiguration::initialize(*configuration, args, context, /* with_structure */ true);
+    }
+
+    /// A table created with `CREATE TABLE ... AS gcs(...)` is stored as that definition, which does not record the backend:
+    /// it is chosen again by `use_native_gcs` of the session that attaches it, or of the server on startup, so a native
+    /// table would turn into an S3-compatibility one (another API and other credentials). Refuse to create one, as
+    /// `ENGINE = GCS` stays on the S3-compatibility backend for the same reason. A stored definition is not refused: it
+    /// was created without the setting, and it is attached on the S3-compatibility backend whatever the setting is.
+    void checkCanBeUsedToCreateTable(const ContextPtr & context) const override
+    {
+        if (!arguments_from_stored_definition && context->getSettingsRef()[Setting::use_native_gcs])
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "A table cannot be created from the `gcs` table function with `use_native_gcs`: the table definition does not "
+                "record the backend, so the table would use the S3-compatibility backend after it is attached again. Use "
+                "a native GCS disk (`disk = disk(type = object_storage, object_storage_type = gcs, ...)`), or create the "
+                "table without `use_native_gcs`");
+    }
+};
+#endif
 
 void registerTableFunctionObjectStorage(TableFunctionFactory & factory)
 {
@@ -706,13 +872,14 @@ SELECT * FROM s3('s3://data/path/date=*/country=*/code=*/*.parquet') WHERE date 
 
 ## Accessing requester-pays buckets {#accessing-requester-pays-buckets}
 
-To access a requester-pays bucket, a header `x-amz-request-payer = requester` must be passed in any requests. This is achieved by passing the parameter `headers('x-amz-request-payer' = 'requester')` to the s3 function. For example:
+To access a requester-pays bucket, a header `x-amz-request-payer = requester` must be passed in any requests. This is achieved with the setting [`s3_request_payer`](/reference/settings/session-settings/s3#s3_request_payer) set to `requester`, or with the `request_payer` key of the endpoint section in the server configuration. For example:
 
 ```sql
 SELECT
     count() AS num_rows,
     uniqExact(_file) AS num_files
-FROM s3('https://coiled-datasets-rp.s3.us-east-1.amazonaws.com/1trc/measurements-100*.parquet', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', headers('x-amz-request-payer' = 'requester'))
+FROM s3('https://coiled-datasets-rp.s3.us-east-1.amazonaws.com/1trc/measurements-100*.parquet', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY')
+SETTINGS s3_request_payer = 'requester'
 
 ┌───num_rows─┬─num_files─┐
 │ 1110000000 │       111 │
@@ -721,6 +888,8 @@ FROM s3('https://coiled-datasets-rp.s3.us-east-1.amazonaws.com/1trc/measurements
 1 row in set. Elapsed: 3.089 sec. Processed 1.09 billion rows, 0.00 B (353.55 million rows/s., 0.00 B/s.)
 Peak memory usage: 192.27 KiB.
 ```
+
+Passing the parameter `headers('x-amz-request-payer' = 'requester')` to the `s3` function works as well.
 
 ## Resolving relative URLs {#resolving-relative-urls}
 
@@ -777,11 +946,14 @@ SETTINGS schema_inference_mode='union';
 - [Integrating S3 with ClickHouse](/integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         s3TableFunctionSecretArguments(false),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 0}
     );
 
-    factory.registerFunction<TableFunctionObjectStorage<GCSDefinition, StorageS3Configuration>>(
-        {.description = R"DOCS_MD(
+    /// The `gcs` reference page (docs/reference/functions/table-functions/gcs.mdx) is regenerated from this
+    /// description, so both registration branches carry the full page body, including the "Native GCS
+    /// integration" section: the page documents the feature (experimental, off by default) regardless of
+    /// whether this particular build has the native backend compiled in.
+    const String gcs_description = R"DOCS_MD(
 Provides a table-like interface to `SELECT` and `INSERT` data from [Google Cloud Storage](https://cloud.google.com/storage/). Requires the [`Storage Object User` IAM role](https://cloud.google.com/storage/docs/access-control/iam-roles).
 
 This is an alias of the [s3 table function](/reference/functions/table-functions/s3).
@@ -801,6 +973,34 @@ gcs(named_collection[, option=value [,..]])
 The GCS Table Function integrates with Google Cloud Storage by using the GCS XML API and HMAC keys.
 See the [Google interoperability docs](https://cloud.google.com/storage/docs/interoperability) for more details about the endpoint and HMAC.
 </Tip>
+
+## Native GCS integration {#native-gcs}
+
+<Note>
+**Experimental feature**
+
+Native GCS integration is an experimental feature (the `use_native_gcs` setting is in the experimental tier and off by default). Its behavior may change in future releases.
+</Note>
+
+By default `gcs` talks to Google Cloud Storage through its S3-compatible XML API (using the AWS SDK and HMAC keys). Enable the [`use_native_gcs`](/reference/settings/session-settings/use#use_native_gcs) setting to instead use the native Google Cloud SDK (`google-cloud-cpp`, the GCS JSON API):
+
+```sql
+SELECT * FROM gcs('https://storage.googleapis.com/my-bucket/data.parquet')
+SETTINGS use_native_gcs = 1;
+```
+
+In native mode credentials are resolved via the Google-native mechanisms rather than S3 HMAC keys:
+
+- **Application Default Credentials** (the default when no credentials are given): `GOOGLE_APPLICATION_CREDENTIALS`, the GCE/GKE metadata server, or the `gcloud` SDK configuration.
+- **`NOSIGN`**, and **`use_environment_credentials = 0`** — anonymous access (public buckets and the GCS emulator). A named collection that only specifies a `url` is anonymous, because that is what `use_environment_credentials = 0` means and named collections default it to `0`.
+- **`google_adc_client_id`, `google_adc_client_secret`, `google_adc_refresh_token`** — a Google "authorized user" refresh-token triple. The access token minted from it is renewed as it nears expiry, so it is also usable by a long-lived disk.
+- Those are the authentication modes supported by the SQL surface. Service-account keys are supported by server-configured GCS disks.
+
+Positional HMAC `access_key_id`/`secret_access_key` arguments only apply to the default S3-compatibility path; leave `use_native_gcs` unset (the default) to keep using them.
+
+The native backend uploads objects in the bucket's default storage class, so `storage_class_name` is rejected when `use_native_gcs` is enabled.
+
+Native GCS is also available as a MergeTree storage disk via `object_storage_type: gcs` (or `type: gcs`). `use_native_gcs` gates the `gcs` table function and a dynamic `disk(...)` definition, while a disk defined in the server configuration is selected by that configuration alone and needs no session setting. The `GCS` table engine always stays on the S3-compatible backend, because table metadata must describe a stable backend across `ATTACH` and server restart and the backend choice is not persisted there yet. For the same reason a table cannot be created with `CREATE TABLE ... AS gcs(...)` while `use_native_gcs` is enabled. Such a disk can back an [`Iceberg`](/reference/engines/table-engines/integrations/iceberg) table through the `disk` setting.
 
 ## Arguments {#arguments}
 
@@ -833,7 +1033,7 @@ Arguments can also be passed using [named collections](/concepts/features/config
 | `access_key_id`               | `hmac_key`, optional.                                                                                                                                                                                                             |
 | `secret_access_key`           | `hmac_secret`, optional.                                                                                                                                                                                                          |
 | `filename`                    | Appended to the url if specified.                                                                                                                                                                                                 |
-| `use_environment_credentials` | Enabled by default, allows passing extra parameters using environment variables `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`, `AWS_CONTAINER_CREDENTIALS_FULL_URI`, `AWS_CONTAINER_AUTHORIZATION_TOKEN`, `AWS_EC2_METADATA_DISABLED`. |
+| `use_environment_credentials` | Whether a request that carries no credentials of its own may resolve the ones of the server: the environment variables `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`, `AWS_CONTAINER_CREDENTIALS_FULL_URI`, `AWS_CONTAINER_AUTHORIZATION_TOKEN`, `AWS_EC2_METADATA_DISABLED` on the S3-compatibility path, and Application Default Credentials with `use_native_gcs`. **Named collections default it to `0`**, which is why a collection that only specifies a `url` reads anonymously; the built-in default of `1` applies to the other shapes. Whether `1` is honoured at all for a user query is decided by [`s3_allow_server_credentials_in_user_queries`](/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries). |
 | `no_sign_request`             | Disabled by default.                                                                                                                                                                                                              |
 | `expiration_window_seconds`   | Default value is 120.                                                                                                                                                                                                             |
 
@@ -994,9 +1194,11 @@ As a result, the data is written into three files in different buckets: `my_buck
 ## Related {#related}
 - [S3 table function](/reference/functions/table-functions/s3)
 - [S3 engine](/reference/engines/table-engines/integrations/s3)
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
+)DOCS_MD";
+    factory.registerFunction<TableFunctionGCS>(
+        {.description = gcs_description, .category = FunctionDocumentation::Category::TableFunction},
         s3TableFunctionSecretArguments(false),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 0}
     );
 
     factory.registerFunction<TableFunctionObjectStorage<COSNDefinition, StorageS3Configuration>>(
@@ -1006,7 +1208,7 @@ As a result, the data is written into three files in different buckets: `my_buck
             .category = FunctionDocumentation::Category::TableFunction
         },
         s3TableFunctionSecretArguments(false),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 0}
     );
 
     factory.registerFunction<TableFunctionObjectStorage<OSSDefinition, StorageS3Configuration>>(
@@ -1016,7 +1218,7 @@ As a result, the data is written into three files in different buckets: `my_buck
             .category = FunctionDocumentation::Category::TableFunction
         },
         s3TableFunctionSecretArguments(false),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 0}
     );
 #endif
 
@@ -1046,6 +1248,17 @@ azureBlobStorage(storage_account_url, container_name, blobpath, account_name, ac
 ```
 
 </Tab>
+<Tab title="Workload identity">
+
+Uses Azure workload identity via `extra_credentials`; mutually exclusive with `account_name` / `account_key` and requires `storage_account_url` (not `connection_string`):
+
+```sql
+azureBlobStorage(storage_account_url, container_name, blobpath, extra_credentials(client_id=, tenant_id=) [, format, compression, partition_strategy, structure])
+```
+
+Workload identity uses the server's own identity, so it is refused by default: enable `allow_server_credentials_in_user_queries` in the querying session or its settings profile.
+
+</Tab>
 <Tab title="Named collection">
 
 See [Named Collections](#named-collections) below for the full list of supported keys:
@@ -1062,7 +1275,7 @@ azureBlobStorage(named_collection[, option=value [,..]])
 | Argument                         | Description                                                                                                                                                                                                                                                                                                                                               |
 |----------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `connection_string`              | A connection string that includes embedded credentials (account name + account key or SAS token). When using this form, `account_name` and `account_key` should **not** be passed separately. See [Configure a connection string](https://learn.microsoft.com/en-us/azure/storage/common/storage-configure-connection-string?toc=%2Fazure%2Fstorage%2Fblobs%2Ftoc.json&bc=%2Fazure%2Fstorage%2Fblobs%2Fbreadcrumb%2Ftoc.json#configure-a-connection-string-for-an-azure-storage-account). |
-| `storage_account_url`            | The storage account endpoint URL, e.g. `https://myaccount.blob.core.windows.net/`. When using this form, you **must** also pass `account_name` and `account_key`.                                                                                                                                                                                         |
+| `storage_account_url`            | The storage account endpoint URL, e.g. `https://<account>.blob.core.windows.net/`. When using this form, pass either `account_name` and `account_key`, or `extra_credentials(client_id=, tenant_id=)` for workload identity.                                                                                                                              |
 | `container_name`                 | Container name.                                                                                                                                                                                                                                                                                                                                           |
 | `blobpath`                       | File path. Supports the following wildcards in read-only mode: `*`, `**`, `?`, `{abc,def}` and `{N..M}` where `N`, `M` — numbers, `'abc'`, `'def'` — strings.                                                                                                                                                                                            |
 | `account_name`                   | Storage account name. **Required** when using `storage_account_url` without SAS; must **not** be passed when using `connection_string`.                                                                                                                                                                                                                               |
@@ -1072,7 +1285,8 @@ azureBlobStorage(named_collection[, option=value [,..]])
 | `structure`                      | Structure of the table. Format `'column1_name column1_type, column2_name column2_type, ...'`.                                                                                                                                                                                                                                                             |
 | `partition_strategy`             | Optional. Supported values: `WILDCARD` or `HIVE`. `WILDCARD` requires a `{_partition_id}` in the path, which is replaced with the partition key. `HIVE` does not allow wildcards, assumes the path is the table root, and generates Hive-style partitioned directories with Snowflake IDs as filenames and the file format as the extension. Without an explicit strategy, a path with `{_partition_id}` uses `WILDCARD`. A path with another glob uses no partition strategy and ignores `PARTITION BY`. A path without a glob uses `HIVE` when `file_like_engine_default_partition_strategy` is `HIVE`; otherwise it uses no partition strategy. |
 | `partition_columns_in_data_file` | Optional. Only used with `HIVE` partition strategy. Tells ClickHouse whether to expect partition columns to be written in the data file. Defaults `false`.                                                                                                                                                                                                 |
-| `extra_credentials`              | Use `client_id` and `tenant_id` for authentication. If extra_credentials are provided, they are given priority over `account_name` and `account_key`.                                                                                                                                                                                                     |
+| `extra_credentials`              | Use `client_id` and `tenant_id` for Azure workload identity authentication. Mutually exclusive with `account_name` / `account_key`, and requires `storage_account_url` (not `connection_string`).                                                                                                                                                          |
+| `version_id`                     | Optional. The version of the blob to read, passed as a key-value argument: `version_id = '<DateTime>'`. The version ID is the timestamp when the blob was updated, and Azure returns it in the `x-ms-version-id` header of the response to a write. Requires blob versioning to be enabled for the storage account, and works only for a read of a single blob: not with wildcards in `blobpath`, hive partitioning, `AzureQueue`, data lake tables or writes. By default, the current version is read. |
 
 ## Named Collections {#named-collections}
 
@@ -1082,15 +1296,16 @@ Arguments can also be passed using [named collections](/concepts/features/config
 |----------------------------------|----------|--------------------------------------------------------------------------------------------------------|
 | `container`                      | Yes      | Container name. Corresponds to the positional argument `container_name`.                               |
 | `blob_path`                      | Yes      | File path (with optional wildcards). Corresponds to the positional argument `blobpath`.                |
-| `connection_string`              | No*      | Connection string with embedded credentials. *Either `connection_string` or `storage_account_url` must be provided. |
-| `storage_account_url`            | No*      | Storage account endpoint URL. *Either `connection_string` or `storage_account_url` must be provided.   |
-| `account_name`                   | No       | Required when using `storage_account_url`                                                            |
-| `account_key`                    | No       | Required when using `storage_account_url`                                                            |
+| `connection_string`              | No*      | Connection string with embedded credentials. *Either `connection_string` or `storage_account_url` must be provided. Cannot be combined with `client_id` / `tenant_id`. |
+| `storage_account_url`            | No*      | Storage account endpoint URL. *Either `connection_string` or `storage_account_url` must be provided. Required for workload identity (`client_id` / `tenant_id`). |
+| `account_name`                   | No       | Required when using `storage_account_url` with account-key authentication. Cannot be combined with `client_id` / `tenant_id`. |
+| `account_key`                    | No       | Required when using `storage_account_url` with account-key authentication. Cannot be combined with `client_id` / `tenant_id`. |
 | `format`                         | No       | File format.                                                                                           |
 | `compression`                    | No       | Compression type.                                                                                      |
 | `structure`                      | No       | Table structure.                                                                                       |
-| `client_id`                      | No       | Client ID for authentication.                                                                          |
-| `tenant_id`                      | No       | Tenant ID for authentication.                                                                          |
+| `client_id`                      | No       | Client ID for Azure workload identity. Requires `tenant_id` and `storage_account_url`; the server process must have `AZURE_FEDERATED_TOKEN_FILE` set. |
+| `tenant_id`                      | No       | Tenant ID for Azure workload identity. Requires `client_id` and `storage_account_url`; the server process must have `AZURE_FEDERATED_TOKEN_FILE` set. |
+| `version_id`                     | No       | The version of the blob to read. By default, the current version is read.                              |
 
 <Note>
 Named collection key names differ from positional function argument names: `container` (not `container_name`) and `blob_path` (not `blobpath`).
@@ -1152,6 +1367,21 @@ FROM azureBlobStorage(
     'CSVWithNames'
 )
 LIMIT 5;
+```
+
+### Reading a version of a blob {#reading-a-version-of-a-blob}
+
+In a storage account with blob versioning enabled, a version of a blob other than the current one is read with the `version_id` key-value argument. Its value is the version ID of the blob, which is the timestamp when the blob was updated. It is sent to Azure as the `versionid` query parameter. This also reads a version of a deleted blob. A version ID belongs to a single blob, so `version_id` works only for a read of a single blob. It is rejected with wildcards in the path, with hive partitioning, with `AzureQueue`, with data lake tables and for writes.
+
+```sql
+SELECT *
+FROM azureBlobStorage(
+    'DefaultEndpointsProtocol=https;AccountName=myaccount;AccountKey=mykey...==;EndPointSuffix=core.windows.net',
+    'mycontainer',
+    'data/file.csv',
+    'CSVWithNames',
+    version_id = '<DateTime>'
+);
 ```
 
 ### Writing with partitions {#writing-with-partitions}
@@ -1290,7 +1520,7 @@ FROM azureBlobStorage('https://clickhousedocstest.blob.core.windows.net/?sp=r&st
 - [AzureBlobStorage Table Engine](/reference/engines/table-engines/integrations/azureBlobStorage)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         azureTableFunctionSecretArguments(false),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 0}
     );
 #endif
 #if USE_HDFS
@@ -1416,8 +1646,174 @@ SELECT * FROM HDFS('hdfs://hdfs1:9000/data/path/date=*/country=*/code=*/*.parque
 
 - [Virtual columns](/reference/engines/table-engines/index#table_engines-virtual_columns)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
-        SecretArgumentsSpec{},
-        {.allow_readonly = false}
+        hdfsSecretArguments(),
+        {.allow_readonly = false, .named_collection_argument = 0}
+    );
+#endif
+#if USE_SSH
+    factory.registerFunction<TableFunctionObjectStorage<SFTPDefinition, StorageSFTPConfiguration>>(
+        {.description = R"DOCS_MD(
+Reads files from a server over SFTP, the file transfer protocol that works on top of SSH. This table function is similar to the [url](/reference/functions/table-functions/url) and [file](/reference/functions/table-functions/file) table functions. The files can be read, but not written.
+
+## Syntax {#syntax}
+
+```sql
+sftp(url [, format [, structure [, compression_method]]] [, user = '...'] [, password = '...'] [, private_key = '...'] [, private_key_passphrase = '...'] [, host_key = '...'])
+sftp(named_collection [, option = value [, ...]])
+```
+
+## Arguments {#arguments}
+
+| Argument                 | Description |
+|--------------------------|-------------|
+| `url`                    | The address of the files: `sftp://[user[:password]@]host[:port]/path`. The default port is 22. The path is absolute. A path that starts with `/~/` is relative to the home directory of the user: `sftp://host/~/data.csv` is the file `data.csv` in the home directory. The path can contain globs: `*`, `?`, `{abc,def}`, `{N..M}` where `N` and `M` are numbers, and `**`. Repeated `/` in the path mean the same as one `/`. Starting with the component of the first glob, the path cannot have `.`, `..` or empty components, also as alternatives in `{abc,def}`: this part is compared with the listings of directories, which have none of them. A path whose only glob is one `{abc,def}` is not limited this way. Special characters in the user name and in the password have to be percent-encoded, and the characters `?`, `#` and `\|` are not allowed there otherwise. |
+| `format`                 | The [format](/reference/formats/index) of the files. By default, it is determined by the file name. |
+| `structure`              | The structure of the table: `'column1_name column1_type, column2_name column2_type, ...'`. By default, it is inferred from the data. |
+| `compression_method`     | The compression of the files. By default, it is determined by the file name. |
+| `user`                   | The user name, if it is not in the URL. |
+| `password`               | The password, if it is not in the URL. It is used for the `password` and the `keyboard-interactive` authentication methods. |
+| `private_key`            | The private key for the `publickey` authentication method: the content of a key file in the OpenSSH or the PEM format, not a path to the file. |
+| `private_key_passphrase` | The passphrase of the private key, if the key is encrypted. |
+| `host_key`               | The host key that the server must have: either its fingerprint as `ssh` and `ssh-keygen -l` print it (`SHA256:...`), or the public key as it is written in the `known_hosts` file (`ssh-ed25519 AAAA...`). |
+
+Arguments can also be passed using [named collections](/concepts/features/configuration/server-config/named-collections) with the keys `url`, `filename`, `format`, `structure`, `compression_method`, `user`, `password`, `private_key`, `private_key_passphrase` and `host_key`.
+
+## Returned value {#returned-value}
+
+A table with the specified structure for reading the data of the specified files.
+
+## Host key verification {#host-key-verification}
+
+The host key tells the server from an impostor, and it is checked before the credentials are sent:
+
+- If the `host_key` argument is specified, the server must have this key.
+- Otherwise the server is looked up in the known hosts file, which is specified by the `sftp_known_hosts_file` server setting and has the format of the `known_hosts` file of OpenSSH. In `clickhouse-local`, if the setting is not specified, the files `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts` are used, the same as `ssh` does, or the ones that the [configuration files of `ssh`](#ssh-configuration-files) tell.
+- If the key of the server is not known, the query fails. The error message has the fingerprint of the key that the server has presented, to compare it with the one obtained from the administrator of the server and to put it into the `host_key` argument.
+
+The setting `sftp_strict_host_key_checking = 0` lets the query connect to a server whose key is not known. Then anyone in the network path can read and replace the data and get the password. It is the choice of a query for itself, so it works for the table functions that the query calls. A table, whether it has the `SFTP` engine or is created with `CREATE TABLE ... AS sftp(...)`, is read by other sessions, and it always verifies the host key. If a table is read on a cluster, the other servers of the cluster verify the host key as well, whatever the settings of the query that reads the table are.
+
+A server usually has several host keys of different types and presents one of them. If `host_key` is a public key, the server is asked for the key of this type. A fingerprint does not tell the type, so it has to be the fingerprint of the key that the server presents to ClickHouse, the one from the error message.
+
+An old server (OpenSSH before 7.2 and other servers of that age) can sign with its RSA key only by the `ssh-rsa` algorithm, which uses SHA-1 and which the current servers and clients have turned off. ClickHouse accepts such a signature only if `host_key` is the RSA public key of the server (`ssh-rsa AAAA...`). The algorithms with SHA-2 go first, so it is used only with a server that has no other. With a fingerprint or with the known hosts file, such a server is refused, and the error message tells the algorithms that the server has.
+
+## Authentication {#authentication}
+
+- If `private_key` is specified, it is used for the `publickey` method.
+- If the password is specified, it is used for the `password` method, and then for the `keyboard-interactive` method, which is how the servers that authenticate with PAM ask for the password. A server that requires both a key and a password gets both, in the order it asks for them.
+- In `clickhouse-local`, if `private_key` is not specified, the keys of `ssh-agent`, the key files of the `~/.ssh` directory and the ones that the [configuration files of `ssh`](#ssh-configuration-files) tell are tried, and the default user name is the name of the current user, the same as with `ssh`. If there is a password, these keys are tried only where the server does not take the password: when it requires a key before the password or after it, or when it has refused the password.
+
+A server never uses the keys of its own OS account for a query, and the user name is required there.
+
+An RSA key signs with SHA-2 for a server that announces that it accepts such signatures, as the current servers do, and by the `ssh-rsa` algorithm with SHA-1 for an old server that accepts nothing else.
+
+## Configuration files of ssh {#ssh-configuration-files}
+
+`clickhouse-local` reads the configuration files of `ssh`, which are `~/.ssh/config` and `/etc/ssh/ssh_config`, so it connects to a server the same way as `ssh`, `scp` and `sftp` do, and the server can be addressed by the name it has in these files:
+
+```text
+Host warehouse
+    HostName sftp.example.com
+    Port 2222
+    User reader
+    IdentityFile ~/.ssh/warehouse_ed25519
+```
+
+```bash
+clickhouse-local --query "SELECT count() FROM 'sftp://warehouse/exports/events.parquet'"
+```
+
+The files tell the host name, the port and the user name (`HostName`, `Port`, `User`), the keys (`IdentityFile`, `CertificateFile`, `IdentityAgent`, `IdentitiesOnly`), the known hosts files (`UserKnownHostsFile`, `GlobalKnownHostsFile`) and the algorithms. What the query specifies takes precedence: the user name and the port of the URL, and the `user`, `private_key` and `host_key` arguments.
+
+- `StrictHostKeyChecking` is not taken from the files: a server whose key is not known is accepted only with the `sftp_strict_host_key_checking` setting.
+- `ProxyJump` and `ProxyCommand` are not supported: if the files tell to connect to the server through another host or through a program, the query fails.
+- No programs are run, so `Match exec` never matches.
+- Unlike `ssh`, once `HostName` is read, the `Host` sections that follow it are compared with that host name, not with the name from the URL. So keep what is told about a server in one section, or put `HostName` into the last of them.
+
+A server does not read these files: they belong to its own OS account, not to the users of its queries.
+
+## Examples {#examples}
+
+```sql
+SELECT *
+FROM sftp(
+    'sftp://reader@sftp.example.com/exports/2026/*.csv.gz',
+    'CSVWithNames',
+    password = 'secret',
+    host_key = 'SHA256:mVPwvezndPv/ARoIadVY98vAC0g+P/5633yTC4d/wXE')
+LIMIT 10;
+```
+
+With a named collection:
+
+```sql
+CREATE NAMED COLLECTION exports AS
+    url = 'sftp://reader@sftp.example.com/exports/',
+    private_key = '-----BEGIN OPENSSH PRIVATE KEY-----
+...
+-----END OPENSSH PRIVATE KEY-----',
+    host_key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMrkXMjHckwIMZ0Zcd0kuFL7UT6Ys6TdhoYEB3wqTNeT';
+
+SELECT count() FROM sftp(exports, filename = 'events.parquet');
+```
+
+The [url](/reference/functions/table-functions/url) table function reads `sftp://` URLs as well, and so does `clickhouse-local` when a URL is used in place of a table. The `url` table function has no arguments for the keys, so the password is a part of the URL, and the host key of the server has to be in the known hosts file:
+
+```sql
+SELECT * FROM url('sftp://reader:secret@sftp.example.com/exports/events.parquet');
+```
+
+```bash
+clickhouse-local --query "SELECT count() FROM 'sftp://sftp.example.com/~/events.parquet'"
+```
+
+## Globs in path {#globs-in-path}
+
+Files are listed by directories. Only the directories that can have matching files are listed: `sftp://host/data/2026-*/part-*.parquet` lists the directory `/data/` and its subdirectories whose names start with `2026-`. A path with `**`, or with alternatives in braces that have `/` inside, lists the whole tree below the directory where the first wildcard is.
+
+A symbolic link to a file is read as the file it points to. A symbolic link to a directory is followed where the path names it or a wildcard matches it, and the files under it have the link in their paths: with a file `/data/real/a.csv` and a link `/data/link` to `real`, the path `/data/*/*.csv` gives `/data/real/a.csv` and `/data/link/a.csv`. Where the whole tree is listed (see above), symbolic links to directories are not followed: a link to a directory above itself would make the tree endless, and a link to a directory of the same tree would give its files twice. A link can always be a part of the path before the first wildcard.
+
+The directories are listed one after another, not at one moment. A directory that has been removed since its parent directory was listed has no files: it is passed over, and the query goes on with the other directories.
+
+## Files that change while they are read {#files-that-change-while-they-are-read}
+
+A file is read through several connections at once, and every connection opens the file on its own. SFTP has no means to tell the versions of a file apart, so if a file is replaced on the server while a query reads it, the query can get a mix of the old and the new content. A file that only grows is read up to the size it had when the query has found it, and a file that has become shorter makes the query fail.
+
+## Servers that tell less about files {#servers-that-tell-less-about-files}
+
+Every attribute of a file is optional in the SFTP protocol, and what a server has not told is not taken for a zero:
+
+- A file whose size the server does not tell is read until the server tells that it has ended. The formats that need the size of the file, such as Parquet, cannot be read from such a server. There is no size to bound such a file by, so what is said above about the files that change while they are read does not hold for it: the data appended while the query reads it are read as well, and if it becomes shorter, the query reads it up to its new end without an error.
+- For a file whose modification time the server does not tell, the caches of the inferred schema and of the number of rows are not used.
+- If the server does not tell whether a name in a directory is a file or a directory, neither in the listing nor when it is asked about this name, a path with wildcards makes the query fail, because the matching files cannot be found. A file can still be read by its full path.
+
+## Virtual columns {#virtual-columns}
+
+- `_path` — Path to the file. Type: `LowCardinality(String)`.
+- `_file` — Name of the file. Type: `LowCardinality(String)`.
+- `_size` — Size of the file in bytes. Type: `Nullable(UInt64)`. If the size is unknown, the value is `NULL`.
+- `_time` — Last modified time of the file. Type: `Nullable(DateTime)`. If the time is unknown, the value is `NULL`.
+- `_etag` — SFTP has no ETag, so the value is made of the modification time of the file in seconds and its size: `<mtime>_<size>`. It is empty if one of them is unknown. Type: `LowCardinality(String)`.
+
+## Settings {#settings}
+
+- `sftp_strict_host_key_checking` — refuse to connect to a server whose host key is not known. Enabled by default. A table always refuses.
+- `sftp_max_connections` — the maximum number of simultaneous connections to a server that a table or a table function opens. The default is 8.
+- `sftp_connect_timeout_ms` — the timeout of connecting and of every step of the handshake. The default is 10 seconds.
+- `sftp_request_timeout_ms` — how long to wait for the data from the server. The default is 30 seconds.
+- `sftp_skip_empty_files` — skip empty files. Disabled by default.
+- `sftp_ignore_file_doesnt_exist` — return no rows instead of an error if the file does not exist. Disabled by default.
+- `sftp_throw_on_zero_files_match` — throw an error if a glob matches no files. Disabled by default.
+- `schema_inference_use_cache_for_sftp` — use the cache of inferred schemas. Enabled by default.
+
+The servers that queries can connect to are restricted with [remote_url_allow_hosts](/reference/settings/server-settings/settings/network#remote_url_allow_hosts), and the function requires the `READ ON SFTP` privilege.
+
+## Related {#related}
+
+- [SFTP table engine](/reference/engines/table-engines/integrations/sftp)
+- [sftpCluster table function](/reference/functions/table-functions/sftpCluster)
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
+        sftpSecretArguments(0),
+        {.allow_readonly = false, .named_collection_argument = 0}
     );
 #endif
 }
@@ -1438,6 +1834,11 @@ template class TableFunctionObjectStorage<OSSDefinition, StorageS3Configuration>
 #if USE_HDFS
 template class TableFunctionObjectStorage<HDFSDefinition, StorageHDFSConfiguration>;
 template class TableFunctionObjectStorage<HDFSClusterDefinition, StorageHDFSConfiguration>;
+#endif
+
+#if USE_SSH
+template class TableFunctionObjectStorage<SFTPDefinition, StorageSFTPConfiguration>;
+template class TableFunctionObjectStorage<SFTPClusterDefinition, StorageSFTPConfiguration>;
 #endif
 
 #if USE_AVRO
@@ -1526,7 +1927,7 @@ SELECT * FROM icebergS3('http://test.s3.amazonaws.com/clickhouse-bucket/test_tab
 ```
 
 <Warning>
-ClickHouse supports reading v1 and v2 of the Iceberg format via the `icebergS3`, `icebergAzure`, `icebergHDFS` and `icebergLocal` table functions and `IcebergS3`, `IcebergAzure`, `IcebergHDFS` and `IcebergLocal` table engines. Support for v3 is partial: deletion vector reads are supported; manifest compaction isn't supported.
+ClickHouse supports reading v1 and v2 of the Iceberg format via the `icebergS3`, `icebergAzure`, `icebergHDFS` and `icebergLocal` table functions and `IcebergS3`, `IcebergAzure`, `IcebergHDFS` and `IcebergLocal` table engines. Support for v3 is partial: deletion vectors are supported; manifest compaction isn't supported.
 </Warning>
 
 ## Defining a named collection {#defining-a-named-collection}
@@ -1604,7 +2005,7 @@ ClickHouse supports time travel for Iceberg tables, allowing you to query histor
 
 ClickHouse supports Iceberg tables with [position deletes](https://iceberg.apache.org/spec/#position-delete-files) and [equality deletes](https://iceberg.apache.org/spec/#equality-delete-files). Equality deletes are supported from v25.8.
 
-ClickHouse also supports reading [deletion vectors](https://iceberg.apache.org/spec/#deletion-vectors) (introduced in v3). This support is read-only: ClickHouse does not write, update, or compact deletion vectors, and `ALTER TABLE ... DELETE` and `ALTER TABLE ... UPDATE` are not supported for Iceberg format-version 3 tables.
+ClickHouse also supports [deletion vectors](https://iceberg.apache.org/spec/#deletion-vectors) (introduced in v3): it reads them. `ALTER TABLE ... DELETE` and `ALTER TABLE ... UPDATE` require a `Parquet` write format and `Parquet` data files in the current snapshot. For format-version 2 tables, they write position delete files. For format-version 3 tables, they write deletion vectors. ClickHouse does not compact deletion vectors.
 
 ### Basic usage {#basic-usage}
 
@@ -1787,6 +2188,7 @@ After identifying candidate files using the above rules, the system determines w
 * Otherwise:
 * The file with the highest version number is selected
 * (Version appears as `V` in filenames formatted as `V.metadata.json` or `V-uuid.metadata.json`)
+* When reading, a file whose name has no version number (a name other than `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`) is skipped
 
 **Note**: All mentioned settings except `iceberg_list_only_v_prefixed_metadata_files` are table function settings (not global or query-level settings) and must be specified as shown below:
 
@@ -2235,13 +2637,13 @@ The command returns a table with `metric_name` and `metric_value` columns showin
 * [Iceberg cluster table function](/reference/functions/table-functions/icebergCluster)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         DataLake::withSecretSettings(s3TableFunctionSecretArguments(false)),
-        {.allow_readonly = false});
+        {.allow_readonly = false, .named_collection_argument = 0});
     factory.registerFunction<TableFunctionIcebergS3>(
          {.description = R"(The table function can be used to read from and insert into an existing Iceberg table stored on S3 object storage.)",
             .syntax = "icebergS3(url, access_key_id, secret_access_key)",
             .category = FunctionDocumentation::Category::TableFunction},
         DataLake::withSecretSettings(s3TableFunctionSecretArguments(false)),
-        {.allow_readonly = false});
+        {.allow_readonly = false, .named_collection_argument = 0});
 
 #endif
 #if USE_AZURE_BLOB_STORAGE
@@ -2250,22 +2652,22 @@ The command returns a table with `metric_name` and `metric_value` columns showin
             .syntax = "icebergAzure(url, access_key_id, secret_access_key)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(azureTableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 #endif
 #if USE_HDFS
     factory.registerFunction<TableFunctionIcebergHDFS>(
          {.description = R"(The table function can be used to read the Iceberg table stored on HDFS virtual filesystem.)",
             .syntax = "icebergHDFS(url)",
             .category = FunctionDocumentation::Category::TableFunction},
-         DataLake::withSecretSettings(SecretArgumentsSpec{}),
-         {.allow_readonly = false});
+         DataLake::withSecretSettings(hdfsSecretArguments()),
+         {.allow_readonly = false, .named_collection_argument = 0});
 #endif
     factory.registerFunction<TableFunctionIcebergLocal>(
          {.description = R"(The table function can be used to read from and insert into an existing Iceberg table stored locally.)",
             .syntax = "icebergLocal(filename)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(SecretArgumentsSpec{}),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 }
 #endif
 
@@ -2378,10 +2780,10 @@ Table function `paimon` is an alias to `paimonS3` now.
 |DOUBLE     |Float64      |
 |STRING,VARCHAR,BYTES,VARBINARY     |String      |
 |DATE     |Date32      |
-|TIME(p),TIME     |Time('UTC')      |
-|TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64      |
-|TIMESTAMP(p)     |DateTime64('UTC')      |
-|CHAR     |FixedString(1)      |
+|TIME(p),TIME     |Int64      |
+|TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64(p)      |
+|TIMESTAMP(p)     |DateTime64(p, 'UTC')      |
+|CHAR(n)     |FixedString(n)      |
 |BINARY(n)     |FixedString(n)      |
 |DECIMAL(P,S)     |Decimal(P,S)      |
 |ARRAY     |Array      |
@@ -2410,13 +2812,13 @@ Data types supported in Paimon partition keys:
 * [Paimon cluster table function](/reference/functions/table-functions/paimonCluster)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(s3TableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
     factory.registerFunction<TableFunctionPaimonS3>(
          {.description = R"(The table function can be used to read the Paimon table stored on S3 object store.)",
             .syntax = "paimonS3(url, access_key_id, secret_access_key)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(s3TableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 
 #endif
 #if USE_AZURE_BLOB_STORAGE
@@ -2425,22 +2827,22 @@ Data types supported in Paimon partition keys:
             .syntax = "paimonAzure(url, access_key_id, secret_access_key)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(azureTableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 #endif
 #if USE_HDFS
     factory.registerFunction<TableFunctionPaimonHDFS>(
          {.description = R"(The table function can be used to read the Paimon table stored on HDFS virtual filesystem.)",
             .syntax = "paimonHDFS(url)",
             .category = FunctionDocumentation::Category::TableFunction},
-         DataLake::withSecretSettings(SecretArgumentsSpec{}),
-         {.allow_readonly = false});
+         DataLake::withSecretSettings(hdfsSecretArguments()),
+         {.allow_readonly = false, .named_collection_argument = 0});
 #endif
     factory.registerFunction<TableFunctionPaimonLocal>(
          {.description = R"(The table function can be used to read the Paimon table stored locally.)",
             .syntax = "paimonLocal(filename)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(SecretArgumentsSpec{}),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 }
 #endif
 
@@ -2463,16 +2865,19 @@ deltaLake(url [,aws_access_key_id, aws_secret_access_key] [,format] [,structure]
 deltaLakeS3(url [,aws_access_key_id, aws_secret_access_key] [,format] [,structure] [,compression] [,extra_credentials])
 
 deltaLakeAzure(connection_string|storage_account_url, container_name, blobpath, [,account_name], [,account_key] [,format] [,compression_method])
+deltaLakeAzure(storage_account_url, container_name, blobpath, extra_credentials(client_id=, tenant_id=) [,format] [,compression_method])
 
 deltaLakeLocal(path, [,format])
 ```
 
 ## Arguments {#arguments}
 
-The arguments for this table function are the same as for the `s3`, `azureBlobStorage`, `HDFS` and `file` table functions respectively.
+The arguments for this table function are the same as for the `s3`, `azureBlobStorage`, and `file` table functions respectively.
 The `format` argument stands for the format of data files in the Delta lake table.
 
 An optional `extra_credentials` parameter can be used to pass a `role_arn` for role-based access in ClickHouse Cloud. See [Secure S3](/products/cloud/guides/data-sources/accessing-s3-data-securely) for configuration steps.
+
+For Azure (`deltaLakeAzure`), `extra_credentials` takes `client_id` and `tenant_id` for workload identity and cannot be combined with `account_name` / `account_key`. The process must also have `AZURE_FEDERATED_TOKEN_FILE` set (`AZURE_TENANT_ID` / `AZURE_CLIENT_ID` if not passed explicitly; `AZURE_AUTHORITY_HOST` is optional). Workload identity uses the server's own identity, so it is refused by default: enable `allow_server_credentials_in_user_queries` in the querying session or its settings profile.
 
 ## Returned value {#returned-value}
 
@@ -2554,23 +2959,24 @@ Query id: 65032944-bed6-4d45-86b3-a71205a2b659
 - [DeltaLake cluster table function](/reference/functions/table-functions/deltalakeCluster)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(s3TableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 
     factory.registerFunction<TableFunctionDeltaLakeS3>(
          {.description = R"(The table function can be used to read and write the DeltaLake table stored on S3.)",
             .syntax = "deltaLakeS3(url, access_key_id, secret_access_key)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(s3TableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 #endif
 
 #if USE_AZURE_BLOB_STORAGE
     factory.registerFunction<TableFunctionDeltaLakeAzure>(
          {.description = R"(The table function can be used to read and write the DeltaLake table stored on Azure object store (writes from version 26.9).)",
-            .syntax = "deltaLakeAzure(connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format, compression, structure])",
+            .syntax = "deltaLakeAzure(connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format, compression, structure])\n"
+                      "deltaLakeAzure(storage_account_url, container_name, blobpath, extra_credentials(client_id=, tenant_id=) [,format] [,compression] [,structure])",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(azureTableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 #endif
     // Register the new local Delta Lake table function
     factory.registerFunction<TableFunctionDeltaLakeLocal>(
@@ -2578,7 +2984,7 @@ Query id: 65032944-bed6-4d45-86b3-a71205a2b659
             .syntax = "deltaLakeLocal(path)",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(SecretArgumentsSpec{}),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 }
 #endif
 
@@ -2629,7 +3035,7 @@ Merge-on-Read is not implemented: the log files of a Merge-on-Read table are not
 - [Hudi cluster table function](/reference/functions/table-functions/hudiCluster)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(s3TableFunctionSecretArguments(false)),
-         {.allow_readonly = false});
+         {.allow_readonly = false, .named_collection_argument = 0});
 }
 #endif
 

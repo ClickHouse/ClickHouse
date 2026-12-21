@@ -11,8 +11,6 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Array.h>
 
-#include <sstream>
-
 namespace DB
 {
 
@@ -36,8 +34,9 @@ void setCommonHeaders(Poco::Net::HTTPRequest & http_request, const AIRequest & a
 
 }
 
-OpenAIProvider::OpenAIProvider(const String & endpoint_, const String & api_key_)
-    : endpoint(endpoint_)
+OpenAIProvider::OpenAIProvider(const String & endpoint_, std::string_view api_key_, HTTPHeaderEntries custom_headers_)
+    : IAIProvider(std::move(custom_headers_))
+    , endpoint(endpoint_)
     , api_key(api_key_)
     , uri(endpoint_)
 {
@@ -45,9 +44,10 @@ OpenAIProvider::OpenAIProvider(const String & endpoint_, const String & api_key_
 
 HTTPHeaderEntries OpenAIProvider::getHeaders() const
 {
-    if (api_key.empty()) /// not all providers need API key
-        return {};
-    return {{"Authorization", "Bearer " + api_key}};
+    HTTPHeaderEntries headers;
+    if (!api_key.empty()) /// not all providers need API key
+        headers.emplace_back("Authorization", fmt::format("Bearer {}", api_key));
+    return addCustomHeaders(std::move(headers));
 }
 
 void OpenAIProvider::call(const AIChatRequest & ai_request, const ConnectionTimeouts & timeouts, AIResponse & response)
@@ -79,16 +79,14 @@ void OpenAIProvider::call(const AIChatRequest & ai_request, const ConnectionTime
     if (ai_request.response_format)
         root->set("response_format", ai_request.response_format);
 
-    std::ostringstream body_stream; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    root->stringify(body_stream);
-    String body = std::move(body_stream).str();
+    String body = root->stringify();
 
     auto session = makeHTTPSession(HTTPConnectionGroupType::HTTP, uri, timeouts, ProxyConfiguration{});
 
     Poco::Net::HTTPRequest http_request(Poco::Net::HTTPRequest::HTTP_POST, uri.getPathAndQuery(), Poco::Net::HTTPMessage::HTTP_1_1);
     http_request.setContentType("application/json");
     for (const auto & header : getHeaders())
-        http_request.set(header.name, header.value);
+        http_request.set(header.name, String(header.value));
     setCommonHeaders(http_request, ai_request);
     http_request.setContentLength(body.size());
 
@@ -107,7 +105,7 @@ void OpenAIProvider::call(const AIChatRequest & ai_request, const ConnectionTime
     {
         throw AIProviderHTTPException(
             status,
-            PreformattedMessage::create("AI provider error: {}", formatProviderError(static_cast<int>(status), response_body)));
+            PreformattedMessage::create("AI provider error: {}", formatProviderError(static_cast<int>(status), response_body, api_key)));
     }
 
     Poco::JSON::Parser parser;
@@ -189,16 +187,14 @@ void OpenAIProvider::embed(
     if (ai_embedding_request.dimensions > 0)
         root->set("dimensions", static_cast<Int64>(ai_embedding_request.dimensions));
 
-    std::ostringstream body_stream; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    root->stringify(body_stream);
-    String body = std::move(body_stream).str();
+    String body = root->stringify();
 
     auto session = makeHTTPSession(HTTPConnectionGroupType::HTTP, uri, timeouts, ProxyConfiguration{});
 
     Poco::Net::HTTPRequest http_request(Poco::Net::HTTPRequest::HTTP_POST, uri.getPathAndQuery(), Poco::Net::HTTPMessage::HTTP_1_1);
     http_request.setContentType("application/json");
     for (const auto & header : getHeaders())
-        http_request.set(header.name, header.value);
+        http_request.set(header.name, String(header.value));
     setCommonHeaders(http_request, ai_embedding_request);
     http_request.setContentLength(body.size());
 
@@ -217,7 +213,7 @@ void OpenAIProvider::embed(
     {
         throw AIProviderHTTPException(
             status,
-            PreformattedMessage::create("AI provider error: {}", formatProviderError(static_cast<int>(status), response_body)));
+            PreformattedMessage::create("AI provider error: {}", formatProviderError(static_cast<int>(status), response_body, api_key)));
     }
 
     Poco::JSON::Parser parser;

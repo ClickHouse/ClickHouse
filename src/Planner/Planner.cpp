@@ -26,10 +26,12 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/keyTypeBreaksHashSharding.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/IntersectOrExceptStep.h>
+#include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
@@ -52,11 +54,13 @@
 #include <Processors/QueryPlan/WindowStep.h>
 #include <Processors/QueryPlan/ReadFromRecursiveCTEStep.h>
 #include <Processors/QueryPlan/ReadFromQueryResultCacheStep.h>
+#include <Processors/QueryPlan/Streaming/hasUnboundedStream.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/HashTablesStatistics.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/StorageID.h>
 #include <Interpreters/Cache/QueryResultCache.h>
 #include <Interpreters/Cache/QueryResultCacheOnDisk.h>
@@ -69,6 +73,7 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageDummy.h>
+#include <Storages/StorageInput.h>
 #include <Storages/StorageMerge.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageView.h>
@@ -88,7 +93,6 @@
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/WindowFunctionsUtils.h>
-#include <Analyzer/traverseQueryTree.h>
 
 #include <Planner/CollectColumnIdentifiers.h>
 #include <Planner/CollectMaterializedCTE.h>
@@ -104,8 +108,10 @@
 #include <Planner/PlannerQueryProcessingInfo.h>
 #include <Planner/PlannerSorting.h>
 #include <Planner/PlannerSteps.h>
+#include <Planner/PlannerUncorrelatedSubqueries.h>
 #include <Planner/PlannerWindowFunctions.h>
 #include <Planner/QueryAnalysisResult.h>
+#include <Planner/Streaming/PlannerStreamingQuery.h>
 #include <Planner/Utils.h>
 #include <base/types.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -146,6 +152,7 @@ namespace Setting
     extern const SettingsUInt64 max_rows_to_group_by;
     extern const SettingsOverflowModeGroupBy group_by_overflow_mode;
     extern const SettingsBool use_variant_as_common_type;
+    extern const SettingsBool rewrite_intersect_except_distinct_to_join;
     extern const SettingsBool make_distributed_plan;
     extern const SettingsUInt64 query_plan_max_limit_for_top_k_optimization;
 }
@@ -161,6 +168,7 @@ namespace ErrorCodes
     extern const int TOO_DEEP_SUBQUERIES;
     extern const int NOT_IMPLEMENTED;
     extern const int SUPPORT_IS_DISABLED;
+    extern const int ILLEGAL_STREAM;
 }
 
 namespace
@@ -193,6 +201,31 @@ void checkStoragesSupportTransactions(const PlannerContextPtr & planner_context)
                 storage->getName(),
                 storage->getStorageID().getNameForLogs());
     }
+}
+
+/// A query inside a transaction does not use parallel replicas: only this server has the transaction, and other replicas
+/// would read without its snapshot (`Context::canUseTaskBasedParallelReplicasImpl`). When parallel replicas are forced and
+/// the query reads a MergeTree table, which they would read, say why instead of executing it without them.
+void checkParallelReplicasInsideTransaction(const PlannerContextPtr & planner_context)
+{
+    const auto & query_context = planner_context->getQueryContext();
+    if (!query_context->getCurrentTransaction() || !query_context->canUseParallelReplicasOnInitiatorIgnoringTransaction())
+        return;
+
+    const auto & table_expressions = planner_context->getTableExpressionNodeToData();
+    const bool reads_merge_tree = std::ranges::any_of(table_expressions, [](const auto & table_expression_and_data)
+    {
+        const auto * table_node = table_expression_and_data.first->template as<TableNode>();
+        return table_node && table_node->getStorage()->isMergeTree();
+    });
+    if (!reads_merge_tree)
+        return;
+
+    if (query_context->getSettingsRef()[Setting::allow_experimental_parallel_reading_from_replicas] >= 2)
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Parallel replicas are not supported inside a transaction: other replicas cannot read its snapshot");
+
+    LOG_DEBUG(getLogger("Planner"), "Parallel replicas are not used inside a transaction. Query will be executed without using them.");
 }
 
 /// Extend lifetime of query context, storages, and table locks
@@ -257,6 +290,38 @@ void addReadFromQueryResultCacheStep(
     query_plan.addStep(std::move(read_from_query_result_cache_step));
 }
 
+/// `input()` is a one-shot stream from the client: the data arrives on the connection that carries
+/// the query, so the storage is only readable on the server the client is talking to.
+/// An unresolved table function node, such as one inside the query `view()` takes, has no storage, so only its name identifies it.
+bool readsInputTableFunction(const QueryTreeNodePtr & root)
+{
+    std::vector<const IQueryTreeNode *> to_visit{root.get()};
+    while (!to_visit.empty())
+    {
+        const auto * node = to_visit.back();
+        to_visit.pop_back();
+
+        if (const auto * table_function_node = node->as<TableFunctionNode>())
+        {
+            if (table_function_node->getTableFunctionName() == "input"
+                || typeid_cast<const StorageInput *>(table_function_node->getStorage().get()))
+                return true;
+        }
+
+        /// A reused materialized CTE reaches a replica as an external table under its temporary name, so its subquery is not sent.
+        const auto * table_node = node->as<TableNode>();
+        const auto * materialized_cte_subquery = table_node && table_node->isMaterializedCTE()
+            ? table_node->getMaterializedCTESubquery().get()
+            : nullptr;
+
+        for (const auto & child : node->getChildren())
+            if (child && child.get() != materialized_cte_subquery)
+                to_visit.push_back(child.get());
+    }
+
+    return false;
+}
+
 }
 
 static PlannerContextPtr buildPlannerContext(const QueryTreeNodePtr & query_tree_node,
@@ -306,6 +371,7 @@ Planner::Planner(const QueryTreeNodePtr & query_tree_,
             findTableUnionForParallelReplicas(query_tree, select_query_options),
             collectFiltersForAnalysis(query_tree, select_query_options, post_filter_))))
 {
+    markDistributedPlanContext();
 }
 
 Planner::Planner(const QueryTreeNodePtr & query_tree_,
@@ -315,6 +381,7 @@ Planner::Planner(const QueryTreeNodePtr & query_tree_,
     , select_query_options(select_query_options_)
     , planner_context(buildPlannerContext(query_tree_, select_query_options, std::move(global_planner_context_)))
 {
+    markDistributedPlanContext();
 }
 
 Planner::Planner(const QueryTreeNodePtr & query_tree_,
@@ -324,6 +391,29 @@ Planner::Planner(const QueryTreeNodePtr & query_tree_,
     , select_query_options(select_query_options_)
     , planner_context(std::move(planner_context_))
 {
+    markDistributedPlanContext();
+}
+
+/// Make the distributed-planning context sticky: once any query in the planning recursion runs
+/// with `make_distributed_plan` enabled, every nested plan (subqueries inherit the options via
+/// `SelectQueryOptions::subquery`) knows it may end up inside a plan that
+/// `QueryPlan::convertToDistributed` splits into fragments, even when the subquery's own SETTINGS
+/// clause turned the setting off for its local context. See `shouldReadFromQueryCacheForSubquery`.
+void Planner::markDistributedPlanContext()
+{
+    if (planner_context->getQueryContext()->getSettingsRef()[Setting::make_distributed_plan])
+        select_query_options.building_distributed_plan = true;
+}
+
+/// Whether the planned query runs a subquery, in its expressions or in a row policy or an additional filter,
+/// or ran a scalar subquery not exempt from quotas while it was analyzed.
+static bool runsSubquery(const QueryTreeNodePtr & query_tree, PlannerContext & planner_context)
+{
+    if (planner_context.getPreparedSets().hasSubqueries() || containsCorrelatedSubquery(query_tree))
+        return true;
+
+    auto process_list_element = planner_context.getQueryContext()->getProcessListElement();
+    return process_list_element && process_list_element->hasExecutedNonExemptScalarSubquery();
 }
 
 void Planner::buildQueryPlanIfNeeded()
@@ -352,6 +442,10 @@ void Planner::buildQueryPlanIfNeeded()
         buildPlanForUnionNode();
     else
         buildPlanForQueryNode();
+
+    /// The quota exemption of a system table does not cover the subqueries the query runs.
+    if (select_query_options.ignore_quota && runsSubquery(query_tree, *planner_context))
+        select_query_options.ignore_quota = false;
 
     extendQueryContextAndStoragesLifetime(query_plan, planner_context);
 }
@@ -490,6 +584,7 @@ static bool tryAddReadFromQueryResultCacheStep(
     const ContextPtr & query_context,
     const Settings & settings,
     const Settings & settings_for_key,
+    const StorageLimitsList & storage_limits,
     const QueryResultCachePtr & query_result_cache,
     const QueryResultCacheOnDiskPtr & query_result_cache_on_disk)
 {
@@ -498,7 +593,9 @@ static bool tryAddReadFromQueryResultCacheStep(
     if (!reads_from_memory && !reads_from_disk)
         return false;
 
-    QueryResultCache::Key key(ast, query_context->getCurrentDatabase(), settings_for_key, query_context->getCurrentQueryId(), query_context->getUserID(), query_context->getCurrentRoles(), /* is_subquery = */ true);
+    QueryResultCache::Key key(
+        ast, query_context->getCurrentDatabase(), settings_for_key, query_context->getCurrentQueryId(),
+        query_context->getUserID(), query_context->getCurrentRoles(), &storage_limits);
 
     std::optional<QueryResultCacheReader> reader;
     if (reads_from_memory)
@@ -534,6 +631,7 @@ static void addStreamInQueryResultCacheStepIfNeeded(
     const ContextPtr & query_context,
     const Settings & settings,
     const Settings & settings_for_key,
+    const StorageLimitsList & storage_limits,
     const QueryResultCachePtr & query_result_cache,
     const QueryResultCacheOnDiskPtr & query_result_cache_on_disk,
     bool skip_context_check)
@@ -550,7 +648,7 @@ static void addStreamInQueryResultCacheStepIfNeeded(
         settings[Setting::query_cache_share_between_users],
         created_at, expires_at,
         settings[Setting::query_cache_compress_entries],
-        /* is_subquery = */ true);
+        &storage_limits);
 
     const size_t num_query_runs = settings[Setting::query_cache_min_query_runs] ? query_result_cache->recordQueryRun(key) : 1; /// try to avoid locking a mutex in recordQueryRun()
     if (num_query_runs <= settings[Setting::query_cache_min_query_runs])
@@ -580,6 +678,126 @@ static void addStreamInQueryResultCacheStepIfNeeded(
 
     auto stream_into_query_result_cache_step = std::make_unique<StreamInQueryResultCacheStep>(query_plan.getRootNode()->step->getOutputHeader(), query_result_cache_writer);
     query_plan.addStep(std::move(stream_into_query_result_cache_step));
+}
+
+/// A cache hit replaces the whole subquery plan with a `ReadFromQueryResultCacheStep`, a node-local
+/// source of the cached chunks. Unlike the write step, it cannot be dropped when the plan is split
+/// into fragments - there is no subplan left behind it to run instead - so a hit would either fail
+/// serialization or make the query fall back to local execution depending on what the cache happens
+/// to hold. Do not read the cache while a distributed plan is being built, so the plan shape never
+/// depends on cache contents.
+///
+/// The ban is keyed to the sticky `building_distributed_plan` option rather than to the local
+/// `make_distributed_plan` setting: the subquery context applies the subquery's own SETTINGS
+/// changes (see `QueryTreeBuilder::buildSelectExpression`), so a subquery could otherwise escape
+/// the ban - and make the outer distributed plan's shape depend on cache contents again - just by
+/// specifying `SETTINGS make_distributed_plan = 0` while the outer query is still planned
+/// distributed.
+///
+/// There is no exception for the in-process local plans of a distributed query
+/// (`is_local_plan_for_distributed_query`, e.g. the local shard plan of a `Distributed` table): that
+/// flag only means nothing unmarshalls the blocks of the plan. The local plan is still united into
+/// the enclosing plan, which `QueryPlan::convertToDistributed` may split into fragments, so a cache
+/// hit there would make the shape of the outer plan depend on cache contents as well.
+///
+/// The sticky option only travels through `SelectQueryOptions::subquery`, but some storages plan a
+/// generated query with fresh options (e.g. `StorageView`, `loop`, `StorageExecutable`, `TimeSeries`
+/// and PromQL storages). So the setting of the query-level context is consulted as well: it is the
+/// one the outer interpreter optimizes the top-level plan under, and no SETTINGS clause of a subquery
+/// or of a generated query can change it.
+///
+/// The same rule disables the cap on the groups of a trivial `GROUP BY ... LIMIT` (see `buildPlanForQueryNode`).
+static bool mayBeInDistributedPlan(
+    const Settings & settings,
+    const SelectQueryOptions & select_query_options,
+    const ContextPtr & query_context)
+{
+    if (settings[Setting::make_distributed_plan] || select_query_options.building_distributed_plan)
+        return true;
+    return query_context->hasQueryContext() && query_context->getQueryContext()->getSettingsRef()[Setting::make_distributed_plan];
+}
+
+static bool shouldReadFromQueryCacheForSubquery(
+    const Settings & settings,
+    const SelectQueryOptions & select_query_options,
+    const ContextPtr & query_context)
+{
+    return !mayBeInDistributedPlan(settings, select_query_options, query_context);
+}
+
+static void renameColumnsByPosition(QueryPlan & plan, const Block & header, const std::function<String(size_t)> & name_of)
+{
+    auto columns = header.getColumnsWithTypeAndName();
+    for (size_t i = 0; i < columns.size(); ++i)
+    {
+        columns[i].name = name_of(i);
+        columns[i].column = nullptr;
+    }
+
+    auto dag = ActionsDAG::makeConvertingActions(plan.getCurrentHeader()->getColumnsWithTypeAndName(), columns, ActionsDAG::MatchColumnsMode::Position, nullptr);
+    plan.addStep(std::make_unique<ExpressionStep>(plan.getCurrentHeader(), std::move(dag)));
+}
+
+/// Executes `INTERSECT DISTINCT` or `EXCEPT DISTINCT` of the two arms as a join on all columns with `<=>`, which
+/// matches `NULL` with `NULL` like the set operation does. The `DISTINCT` step added after it deduplicates only after
+/// LEFT ANTI: INNER ANY and RIGHT ANTI emit each key once.
+static QueryPlan buildIntersectOrExceptDistinctAsJoin(
+    SelectUnionMode union_mode, VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> query_plans, const Block & header, const ContextPtr & query_context)
+{
+    chassert(query_plans.size() == 2);
+
+    const auto & settings = query_context->getSettingsRef();
+    const bool is_intersect = union_mode == SelectUnionMode::INTERSECT_DISTINCT;
+    const size_t num_columns = header.columns();
+
+    /// The join addresses columns by name, and both arms have the names of the union header, possibly repeated.
+    for (size_t arm = 0; arm < 2; ++arm)
+        renameColumnsByPosition(*query_plans[arm], header, [arm](size_t i) { return fmt::format("__set_operation_{}_{}", arm, i); });
+
+    const auto & left_header = query_plans[0]->getCurrentHeader();
+    const auto & right_header = query_plans[1]->getCurrentHeader();
+
+    JoinExpressionActions join_expression_actions(*left_header, *right_header);
+    VectorWithMemoryTracking<JoinActionRef> predicates;
+    predicates.reserve(num_columns);
+    std::vector<const ActionsDAG::Node *> output_nodes;
+    output_nodes.reserve(num_columns);
+    for (size_t i = 0; i < num_columns; ++i)
+    {
+        auto left = join_expression_actions.findNode(left_header->getByPosition(i).name, /*is_input=*/ true);
+        auto right = join_expression_actions.findNode(right_header->getByPosition(i).name, /*is_input=*/ true);
+        predicates.push_back(JoinActionRef::transform({left, right}, JoinActionRef::AddFunction(JoinConditionOperator::NullSafeEquals)));
+        output_nodes.push_back(left.getNode());
+    }
+    join_expression_actions.getActionsDAG()->getOutputs() = output_nodes;
+
+    /// EXCEPT is LEFT ANTI built on the right arm, so the left arm streams, as in the set-operation step. The optimizer
+    /// may swap the sides to RIGHT ANTI when the left arm is the smaller one.
+    JoinOperator join_operator(
+        is_intersect ? JoinKind::Inner : JoinKind::Left,
+        is_intersect ? JoinStrictness::Any : JoinStrictness::Anti,
+        JoinLocality::Unspecified,
+        std::move(predicates));
+    join_operator.set_operation = is_intersect ? JoinSetOperation::IntersectDistinct : JoinSetOperation::ExceptDistinct;
+
+    auto join_step = std::make_unique<JoinStepLogical>(
+        left_header,
+        right_header,
+        std::move(join_operator),
+        std::move(join_expression_actions),
+        std::move(output_nodes),
+        JoinSettings(settings, query_context->getJoinAnalyzeMode()),
+        SortingStep::Settings(settings));
+    if (is_intersect)
+        join_step->setStepDescription("INTERSECT DISTINCT");
+    else
+        join_step->setStepDescription("EXCEPT DISTINCT");
+
+    QueryPlan result;
+    result.unitePlans(std::move(join_step), std::move(query_plans));
+    /// Back to the names that the set-operation step would output.
+    renameColumnsByPosition(result, header, [&header](size_t i) { return header.getByPosition(i).name; });
+    return result;
 }
 
 void Planner::buildPlanForUnionNode()
@@ -642,7 +860,9 @@ void Planner::buildPlanForUnionNode()
         /// The query result cache on disk (backed by a preconfigured filesystem cache), see setting `query_cache_on_disk_cache_name`.
         query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(settings);
 
-        if (tryAddReadFromQueryResultCacheStep(query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk))
+        if (shouldReadFromQueryCacheForSubquery(settings, select_query_options, query_context)
+            && tryAddReadFromQueryResultCacheStep(
+                query_plan, ast, query_context, settings, *settings_copy, storage_limits, query_result_cache, query_result_cache_on_disk))
             return;
     }
 
@@ -658,9 +878,16 @@ void Planner::buildPlanForUnionNode()
     SharedHeaders query_plans_headers;
     query_plans_headers.reserve(queries_size);
 
+    bool all_branches_ignore_quota = true;
     for (const auto & query_node : union_queries_nodes)
     {
-        Planner query_planner(query_node, select_query_options, planner_context->getGlobalPlannerContext());
+        /// Every branch of a `UNION` has its own context with its own SETTINGS clause, so branches
+        /// must stay isolated from each other: the `Planner` mutates the options it is given (see
+        /// `markDistributedPlanContext`), and sharing one object would let a branch-local
+        /// `make_distributed_plan` of an earlier branch ban the query result cache reads of its
+        /// siblings. Sticky options still travel downwards, because the copy carries them in.
+        SelectQueryOptions branch_select_query_options = select_query_options;
+        Planner query_planner(query_node, branch_select_query_options, planner_context->getGlobalPlannerContext());
         if (!allow_propagation_to_arms)
             query_planner.disableQueryCacheForSubqueriesPropagation();
 
@@ -672,7 +899,20 @@ void Planner::buildPlanForUnionNode()
         auto query_node_plan = std::make_unique<QueryPlan>(std::move(query_planner).extractQueryPlan());
         query_plans_headers.push_back(query_node_plan->getCurrentHeader());
         query_plans.push_back(std::move(query_node_plan));
+
+        /// The quota and limit exemptions of the system tables are a property of the whole query -
+        /// `InterpreterSelectQueryAnalyzer` reads them back from the options after the plan is
+        /// built. The quota exemption holds only if every branch is exempt.
+        all_branches_ignore_quota = all_branches_ignore_quota && branch_select_query_options.ignore_quota;
+        select_query_options.ignore_limits |= branch_select_query_options.ignore_limits;
     }
+    select_query_options.ignore_quota |= all_branches_ignore_quota;
+
+    bool has_unbounded_arm = std::ranges::any_of(query_plans, [](const auto & plan) { return hasUnboundedStream(*plan); });
+    if (has_unbounded_arm && union_mode != SelectUnionMode::UNION_ALL && union_mode != SelectUnionMode::UNION_DISTINCT)
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "INTERSECT and EXCEPT are not supported over an unbounded STREAM");
+    if (has_unbounded_arm && settings[Setting::use_query_cache])
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "The setting use_query_cache is not supported over an unbounded STREAM");
 
     Block union_common_header = buildCommonHeaderForUnion(
         query_plans_headers, union_mode, union_node.getContext()->getSettingsRef()[Setting::use_variant_as_common_type]);
@@ -682,10 +922,19 @@ void Planner::buildPlanForUnionNode()
     bool is_distinct = union_mode == SelectUnionMode::UNION_DISTINCT || union_mode == SelectUnionMode::INTERSECT_DISTINCT
         || union_mode == SelectUnionMode::EXCEPT_DISTINCT;
 
+    /// The join does not pass on the totals of the arms, so set operations that can produce them skip the join rewrite.
+    const bool execute_as_join = (union_mode == SelectUnionMode::INTERSECT_DISTINCT || union_mode == SelectUnionMode::EXCEPT_DISTINCT)
+        && settings[Setting::rewrite_intersect_except_distinct_to_join] && union_common_header.columns() != 0
+        && std::ranges::none_of(query_plans, [](const auto & plan) { return QueryPlanOptimizations::canProduceTotals(*plan->getRootNode()); });
+
     if (union_mode == SelectUnionMode::UNION_ALL || union_mode == SelectUnionMode::UNION_DISTINCT)
     {
-        auto union_step = std::make_unique<UnionStep>(std::move(query_plans_headers), max_threads, /* allow_narrowing = */ true);
+        auto union_step = std::make_unique<UnionStep>(std::move(query_plans_headers), max_threads, /* allow_narrowing = */ !has_unbounded_arm);
         query_plan.unitePlans(std::move(union_step), std::move(query_plans));
+    }
+    else if (execute_as_join)
+    {
+        query_plan = buildIntersectOrExceptDistinctAsJoin(union_mode, std::move(query_plans), union_common_header, query_context);
     }
     else if (union_mode == SelectUnionMode::INTERSECT_ALL || union_mode == SelectUnionMode::INTERSECT_DISTINCT
         || union_mode == SelectUnionMode::EXCEPT_ALL || union_mode == SelectUnionMode::EXCEPT_DISTINCT)
@@ -714,7 +963,7 @@ void Planner::buildPlanForUnionNode()
         /// UNION concatenates its branches' streams instead of merging them, so a preliminary DISTINCT
         /// runs in parallel and shrinks what the final single-stream DISTINCT must merge. INTERSECT/EXCEPT
         /// already narrow their output to one stream, so a preliminary step there is pure overhead.
-        const bool add_pre_distinct = union_mode == SelectUnionMode::UNION_DISTINCT && preliminaryDistinctIsUseful(max_threads);
+        const bool add_pre_distinct = !has_unbounded_arm && union_mode == SelectUnionMode::UNION_DISTINCT && preliminaryDistinctIsUseful(max_threads);
 
         if (add_pre_distinct)
         {
@@ -736,8 +985,22 @@ void Planner::buildPlanForUnionNode()
             false /*pre distinct*/);
         if (add_pre_distinct)
             distinct_step->setStepDescription("DISTINCT");
+
+        /// INNER ANY emits each key once whichever side is built, so `INTERSECT DISTINCT` needs only the limit on rows.
+        if (execute_as_join)
+        {
+            if (union_mode == SelectUnionMode::INTERSECT_DISTINCT)
+                distinct_step->skipDeduplication();
+            else
+                distinct_step->markDeduplicatesExceptJoin();
+        }
+
         query_plan.addStep(std::move(distinct_step));
     }
+
+    /// The join drops the extremes of the arms, so they are computed on the result.
+    if (execute_as_join)
+        addExtremesStepIfNeeded(query_plan, planner_context);
 
     /// Each child of the UNION/INTERSECT/EXCEPT may independently add a DelayedMaterializingCTEsStep
     /// for the same CTE. During optimization only one child wins the atomic is_materialization_planned
@@ -756,7 +1019,7 @@ void Planner::buildPlanForUnionNode()
 
     if (should_cache)
         addStreamInQueryResultCacheStepIfNeeded(
-            query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk,
+            query_plan, ast, query_context, settings, *settings_copy, storage_limits, query_result_cache, query_result_cache_on_disk,
             /* skip_context_check = */ !can_use_query_result_cache);
 }
 
@@ -813,8 +1076,9 @@ void Planner::buildPlanForQueryNode()
         query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(settings);
 
     /// If it is a non-internal SELECT, and passive (read) use of the query cache is enabled, and the cache knows the query, then add a ReadFromQueryResultCacheStep instead of building the rest of the plan.
-    if (should_cache
-        && tryAddReadFromQueryResultCacheStep(query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk))
+    if (should_cache && shouldReadFromQueryCacheForSubquery(settings, select_query_options, query_context)
+        && tryAddReadFromQueryResultCacheStep(
+            query_plan, ast, query_context, settings, *settings_copy, storage_limits, query_result_cache, query_result_cache_on_disk))
         return;
 
     StorageLimitsList current_storage_limits = storage_limits;
@@ -895,8 +1159,17 @@ void Planner::buildPlanForQueryNode()
         LOG_DEBUG(log, "Disabling parallel replicas to execute a query with additional_table_filters");
     }
 
+    /// Custom-key parallel replicas send the whole query to every replica, which cannot read `input()`.
+    if (query_context->canUseParallelReplicasCustomKey() && readsInputTableFunction(query_tree))
+    {
+        auto & mutable_context = planner_context->getMutableQueryContext();
+        mutable_context->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
+        LOG_DEBUG(log, "Disabling parallel replicas to execute a query reading input()");
+    }
+
     collectTableExpressionData(query_tree, planner_context);
     checkStoragesSupportTransactions(planner_context);
+    checkParallelReplicasInsideTransaction(planner_context);
 
     const auto & table_filters = planner_context->getGlobalPlannerContext()->filters_for_table_expressions;
     if (!select_query_options.only_analyze && !table_filters.empty())
@@ -1027,6 +1300,23 @@ void Planner::buildPlanForQueryNode()
         query_processing_info,
         join_tree_query_plan.source_constants);
 
+    if (hasUnboundedStream(query_plan))
+    {
+        buildStreamingPlan(
+            query_plan,
+            planner_context,
+            expression_analysis_result,
+            useful_sets,
+            query_tree,
+            select_query_options,
+            query_processing_info,
+            query_analysis_result,
+            materialized_ctes);
+
+        query_node_to_plan_step_mapping[&query_node] = query_plan.getRootNode();
+        return;
+    }
+
     if (query_processing_info.isIntermediateStage())
     {
         addPreliminarySortOrDistinctOrLimitStepsIfNeeded(
@@ -1049,7 +1339,7 @@ void Planner::buildPlanForQueryNode()
     if (query_processing_info.isFirstStage())
     {
         if (expression_analysis_result.hasWhere())
-            addFilterStep(planner_context, query_plan, expression_analysis_result.getWhere(), select_query_options, "WHERE", useful_sets);
+            addFilterStep(planner_context, query_plan, expression_analysis_result.getWhere(), select_query_options, "WHERE", useful_sets, /*allow_in_to_join=*/ true);
 
         if (expression_analysis_result.hasAggregation())
         {
@@ -1062,28 +1352,42 @@ void Planner::buildPlanForQueryNode()
                     /*correlated_subtrees=*/{},
                     select_query_options,
                     "Before GROUP BY",
-                    useful_sets);
+                    useful_sets, /*allow_in_to_join=*/ true);
 
             /// For the trivial `GROUP BY ... LIMIT` shape, cap the aggregation at `LIMIT + OFFSET`
-            /// keys. Unlike the settings-based rewrite of `OptimizeTrivialGroupByLimitPass`
-            /// (which is restricted to aggregate-free projections), the shared kept-keys cutoff
-            /// keeps the aggregate values of the kept keys exact, so it also fires with aggregate
-            /// functions in the projection. It is only sound when this node performs the complete
+            /// keys. The cap goes only into the parameters of this aggregation. It is not set with
+            /// `max_rows_to_group_by`: the views that the query reads, and the shards with all the
+            /// subqueries that they execute, inherit the settings, so that would cap their aggregations too.
+            ///
+            /// Without aggregate functions in the projection, any `LIMIT + OFFSET` keys are a correct
+            /// result, so every thread and every node can keep other keys, and the cap is sound at any
+            /// stage. The shards see the full query, so they find the same cap themselves.
+            ///
+            /// With aggregate functions, the shared kept-keys cutoff keeps the aggregate values of the
+            /// kept keys exact. It is only sound when this node performs the complete
             /// aggregation itself (both stages): partial states sent to a remote initiator would
             /// be merged with other nodes' states, whose kept keys differ, and the values of the
             /// kept keys would be undercounted again — one level up, across nodes instead of
             /// across threads. On the shards of distributed queries and on the replicas of
             /// parallel-replicas reading, `isSecondStage` is false, so the cutoff stays off there.
+            ///
+            /// `make_distributed_plan` cannot split an aggregation with a cap, so the cap is not used in a plan
+            /// that it may split. That is the case also when only an enclosing query enables the setting, and this
+            /// query disables it in its SETTINGS clause (see `mayBeInDistributedPlan`).
+            ///
             /// `settings` holds this node's SETTINGS clause as constrained and clamped. A nested change equal to the inherited
             /// value is not applied there, so an explicit `group_by_overflow_mode` is not marked as changed.
             Settings query_settings = settings;
             if (query_node.getSettingsChanges().tryGet("group_by_overflow_mode"))
                 query_settings[Setting::group_by_overflow_mode].setChanged(true);
 
+            const bool has_aggregates = !aggregation_analysis_result.aggregate_descriptions.empty();
+            const bool can_cap_aggregation
+                = !mayBeInDistributedPlan(query_settings, select_query_options, query_context)
+                && (!has_aggregates || query_processing_info.isSecondStage());
+
             std::optional<UInt64> trivial_group_by_limit;
-            if (!query_settings[Setting::make_distributed_plan]
-                && query_processing_info.isFirstStage() && query_processing_info.isSecondStage()
-                && hasAggregateFunctionNodes(query_node.getProjectionNode()))
+            if (can_cap_aggregation)
             {
                 trivial_group_by_limit = getTrivialGroupByLimit(query_node, query_settings);
 
@@ -1097,7 +1401,7 @@ void Planner::buildPlanForQueryNode()
                     trivial_group_by_limit.reset();
 
                 /// Leave the `GROUP BY` top-K heap in charge wherever it applies: it is faster.
-                if (trivial_group_by_limit && preferGroupByTopKOverKeptKeysCutoff(query_settings, *trivial_group_by_limit))
+                if (trivial_group_by_limit && has_aggregates && preferGroupByTopKOverKeptKeysCutoff(query_settings, *trivial_group_by_limit))
                     trivial_group_by_limit.reset();
             }
 
@@ -1125,7 +1429,7 @@ void Planner::buildPlanForQueryNode()
                         /*correlated_subtrees=*/{},
                         select_query_options,
                         "Before WINDOW",
-                        useful_sets);
+                        useful_sets, /*allow_in_to_join=*/ true);
             }
             else
             {
@@ -1141,7 +1445,7 @@ void Planner::buildPlanForQueryNode()
                     projection_analysis_result.correlated_subtrees,
                     select_query_options,
                     "Projection",
-                    useful_sets);
+                    useful_sets, /*allow_in_to_join=*/ true);
 
                 if (query_node.isDistinct())
                 {
@@ -1164,7 +1468,7 @@ void Planner::buildPlanForQueryNode()
                         /*correlated_subtrees=*/{},
                         select_query_options,
                         "Before ORDER BY",
-                        useful_sets);
+                        useful_sets, /*allow_in_to_join=*/ true);
                 }
             }
         }
@@ -1206,7 +1510,7 @@ void Planner::buildPlanForQueryNode()
             addCubeOrRollupStepIfNeeded(query_plan, aggregation_analysis_result, query_analysis_result, planner_context, query_node);
 
             if (!having_executed && expression_analysis_result.hasHaving())
-                addFilterStep(planner_context, query_plan, expression_analysis_result.getHaving(), select_query_options, "HAVING", useful_sets);
+                addFilterStep(planner_context, query_plan, expression_analysis_result.getHaving(), select_query_options, "HAVING", useful_sets, /*allow_in_to_join=*/ true);
         }
 
         if (query_processing_info.isFromAggregationState())
@@ -1228,13 +1532,13 @@ void Planner::buildPlanForQueryNode()
                         /*correlated_subtrees=*/{},
                         select_query_options,
                         "Before window functions",
-                        useful_sets);
+                        useful_sets, /*allow_in_to_join=*/ true);
 
                 addWindowSteps(query_plan, planner_context, window_analysis_result, select_query_options.max_step_description_length);
             }
 
             if (expression_analysis_result.hasQualify())
-                addFilterStep(planner_context, query_plan, expression_analysis_result.getQualify(), select_query_options, "QUALIFY", useful_sets);
+                addFilterStep(planner_context, query_plan, expression_analysis_result.getQualify(), select_query_options, "QUALIFY", useful_sets, /*allow_in_to_join=*/ true);
 
             auto & projection_analysis_result = expression_analysis_result.getProjection();
             addExpressionStep(
@@ -1244,7 +1548,7 @@ void Planner::buildPlanForQueryNode()
                 projection_analysis_result.correlated_subtrees,
                 select_query_options,
                 "Projection",
-                useful_sets);
+                useful_sets, /*allow_in_to_join=*/ true);
 
             if (query_node.isDistinct())
             {
@@ -1267,7 +1571,7 @@ void Planner::buildPlanForQueryNode()
                     /*correlated_subtrees=*/{},
                     select_query_options,
                     "Before ORDER BY",
-                    useful_sets);
+                    useful_sets, /*allow_in_to_join=*/ true);
             }
         }
         else
@@ -1348,7 +1652,7 @@ void Planner::buildPlanForQueryNode()
                 /*correlated_subtrees=*/{},
                 select_query_options,
                 "Before LIMIT BY",
-                useful_sets);
+                useful_sets, /*allow_in_to_join=*/ limitByAllowsInToJoin(query_node));
             addLimitByStep(
                 query_plan,
                 limit_by_analysis_result,
@@ -1398,7 +1702,7 @@ void Planner::buildPlanForQueryNode()
                     /*correlated_subtrees=*/{},
                     select_query_options,
                     "Before LIMIT range (AFTER/UNTIL)",
-                    useful_sets);
+                    useful_sets, /*allow_in_to_join=*/ false);
 
             addLimitRangeStep(
                 query_plan,
@@ -1424,7 +1728,7 @@ void Planner::buildPlanForQueryNode()
                 /*correlated_subtrees=*/{},
                 select_query_options,
                 "Project names",
-                useful_sets);
+                useful_sets, /*allow_in_to_join=*/ false);
         }
 
         // For additional_result_filter setting
@@ -1462,7 +1766,7 @@ void Planner::buildPlanForQueryNode()
     /// then add a step which stores the result in the query cache.
     if (should_cache)
         addStreamInQueryResultCacheStepIfNeeded(
-            query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk,
+            query_plan, ast, query_context, settings, *settings_copy, storage_limits, query_result_cache, query_result_cache_on_disk,
             /* skip_context_check = */ !can_use_query_result_cache);
 
     query_node_to_plan_step_mapping[&query_node] = query_plan.getRootNode();
