@@ -28,6 +28,7 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeSeriesResultWriter.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
+#include <AggregateFunctions/TimeSeries/TimeSeriesBuckets.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/TargetSpecific.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -43,35 +44,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_DATA;
 }
-
-/// Grower for the bucket maps. The stock `HashTableGrower` quadruples the buffer below `max_size_degree`,
-/// which leaves the table at a load factor as low as ~0.125; with the whole `Bucket` stored in every cell that
-/// wastes a lot of memory across many aggregation states. This one doubles the buffer and fills it up to 3/4:
-/// bucket keys are mostly consecutive, and `TrivialHash` puts a run of them in consecutive cells without collisions.
-struct TimeSeriesBucketsHashTableGrower : public HashTableGrower<4>
-{
-    [[nodiscard]] size_t maxFill() const { return bufSize() / 4 * 3; }
-    [[nodiscard]] bool overflow(size_t elems) const { return elems > maxFill(); }
-
-    void increaseSize()
-    {
-        ++size_degree;
-    }
-
-    /// `reserve` sizes the buffer here, so it follows the same 3/4 limit.
-    void set(size_t num_elems)
-    {
-        size_degree = 4;
-        while (overflow(num_elems))
-            ++size_degree;
-    }
-};
-
-/// The bucket map of the `timeSeries*ToGrid` aggregation states: maps a bucket index in `[0, bucket_count)` to
-/// the bucket's aggregate data. Also used by the `timeseries_to_grid_range_scan_vs_std_sort` example, which
-/// tunes `BUCKET_DENSITY_TO_ENABLE_RANGE_SCAN` for this exact container.
-template <typename Bucket>
-using TimeSeriesBucketsMap = HashMap<UInt64, Bucket, TrivialHash, TimeSeriesBucketsHashTableGrower>;
 
 /// Base class for time series aggregate functions that map values to a grid specified by start timestamp, end timestamp, step and window.
 /// It implements the common logic for handling input data as either scalar timestamps and values or vectors of timestamps and values of
@@ -111,7 +83,7 @@ public:
     struct BucketsState
     {
         /// Maps bucket index to the set of all timestamps and values
-        TimeSeriesBucketsMap<Bucket> buckets;
+        TimeSeriesBuckets<Bucket> buckets;
     };
 
     struct RawSamplesState
@@ -409,11 +381,6 @@ public:
 
             if (buckets_size > bucket_count)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot deserialize data with more buckets than expected");
-
-            /// `bucket_count` is derived from the function parameters and a huge window makes it enormous, so the
-            /// number of buckets is only reserved up to a bound and the map grows while the buckets are read. That way
-            /// a corrupted count fails with an end-of-buffer error instead of allocating memory for the claimed number.
-            data(place)->buckets.reserve(std::min(buckets_size, MAX_BUCKETS_TO_RESERVE));
 
             for (size_t i = 0; i < buckets_size; ++i)
             {
@@ -1192,10 +1159,9 @@ private:
     }
 
     /// Chooses the two-stacks queue size for a sliding aggregator with a non-invertible `SlidingSum`, 0 for the recompute strategy.
-    [[nodiscard]] size_t getStackSizeForTwoStacks(const TimeSeriesBucketsMap<Bucket> & buckets) const requires (!raw_samples)
+    [[nodiscard]] size_t getStackSizeForTwoStacks(size_t num_populated_buckets) const requires (!raw_samples)
     {
-        /// The populated buckets of a bucket map are its entries.
-        return getStackSizeForTwoStacksImpl(buckets.size());
+        return getStackSizeForTwoStacksImpl(num_populated_buckets);
     }
 
     /// The same for a state with raw samples.
