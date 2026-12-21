@@ -9,6 +9,7 @@ SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 SET move_primary_key_columns_to_end_of_prewhere = 1, use_query_condition_cache = 0, short_circuit_function_evaluation = 'enable';
 SET enable_join_runtime_filters = 1, enable_join_runtime_filters_index_analysis = 0, query_plan_join_swap_table = 'false';
 SET use_join_disjunctions_push_down = 1;
+SET join_algorithm = 'hash', max_rows_in_join = 0;
 
 DROP TABLE IF EXISTS t_rf_pk;
 DROP TABLE IF EXISTS t_rf_pk_stats;
@@ -221,7 +222,7 @@ INSERT INTO t_rf_group_build SELECT number FROM numbers(100000);
 
 SELECT '-- The runtime filter stays after a condition that is computed lazily only after a condition on the same column';
 WITH replaceRegexpAll(explain, '__table[0-9]+\\.', '') AS e
-SELECT position(e, 'match(v') > 0 AND position(e, '__applyFilter(') > position(e, 'match(v')
+SELECT position(e, 'match(v') > 0 AND position(e, 'equals(v') > 0 AND position(e, '__applyFilter(') > position(e, 'match(v')
     AND position(e, '__applyFilter(') > position(e, 'equals(v')
 FROM (
     EXPLAIN actions = 1 SELECT count() FROM t_rf_group AS t INNER JOIN t_rf_group_build AS b ON t.id = b.id
