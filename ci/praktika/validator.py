@@ -370,6 +370,18 @@ class Validator:
                     workflow_name=workflow.name,
                 )
 
+            if workflow.enable_merge_queue_culprit_removal:
+                cls.evaluate_check(
+                    workflow.event == Workflow.Event.MERGE_QUEUE,
+                    ".enable_merge_queue_culprit_removal workflow setting is applicable to a merge queue workflow (event=Workflow.Event.MERGE_QUEUE)",
+                    workflow_name=workflow.name,
+                )
+                cls.evaluate_check(
+                    not workflow.enable_open_issues_check,
+                    ".enable_merge_queue_culprit_removal workflow setting is not applicable with .enable_open_issues_check=True: the final job can forgive a failed job that has an open issue",
+                    workflow_name=workflow.name,
+                )
+
             if (
                 workflow.enable_cache
                 or workflow.enable_report

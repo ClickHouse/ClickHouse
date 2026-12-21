@@ -10,7 +10,6 @@
 #include <Poco/JSON/Stringifier.h>
 
 #include <optional>
-#include <sstream>
 
 #if USE_AWS_S3
 #include <Common/StringUtils.h>
@@ -191,10 +190,7 @@ String CredentialVendor::buildSessionPolicy(const String & bucket, const String 
     policy.set("Statement", statements);
 
     /// STS accepts only characters up to U+00FF in a policy. IAM decodes `\uXXXX` back to original characters.
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    oss.exceptions(std::ios::failbit);
-    Poco::JSON::Stringifier::stringify(policy, oss, 0, -1, Poco::JSON_WRAP_STRINGS | Poco::JSON_ESCAPE_UNICODE);
-    return oss.str();
+    return Poco::JSON::Stringifier::stringify(policy, 0, -1, Poco::JSON_WRAP_STRINGS | Poco::JSON_ESCAPE_UNICODE);
 }
 
 S3::AssumeRoleResult CredentialVendor::assumeRole(const String & location, VendedAccessLevel access) const
