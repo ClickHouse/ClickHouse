@@ -128,7 +128,7 @@ IMergeTreeReader::IMergeTreeReader(
             if (column_to_read.isSubcolumn())
                 default_row = frozen_type->getSubcolumn(column_to_read.getSubcolumnName(), default_row);
             frozen_columns.push_back(
-                {columns_to_read.size() - 1, column.getNameInStorage(), default_row->convertToFullColumnIfConst(), isOncePerBlockSubcolumn(column_to_read)});
+                {columns_to_read.size() - 1, column.getNameInStorage(), column.isSubcolumn(), default_row->convertToFullColumnIfConst(), isOncePerBlockSubcolumn(column_to_read)});
         }
 
         if (data_part_info_for_read->isCompactPart()
@@ -306,6 +306,10 @@ void IMergeTreeReader::fillMissingColumns(
             if (res_columns[frozen.index])
                 continue;
 
+            /// A subcolumn whose parent a previous step produced is derived from it by `evaluateMissingDefaults`.
+            if (frozen.is_subcolumn && previous_step_columns.contains(frozen.name_in_storage))
+                continue;
+
             /// The distinct-paths subcolumn of a `JSON` column holds the paths in the first row of a block and nothing in the
             /// other rows; `distinctJSONPaths` would otherwise process the paths once per row.
             res_columns[frozen.index] = frozen.once_per_block
@@ -473,6 +477,9 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
                 /// is not converted by performRequiredConversions); tryGetSubcolumnFromBlock casts it
                 /// to the storage type before extracting.
                 res_columns[pos] = tryGetSubcolumnFromBlock(additional_columns, it->getTypeInStorage(), *it);
+                if (!res_columns[pos])
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Subcolumn {} of type {} cannot be extracted from a column in memory",
+                        it->getSubcolumnName(), it->getTypeInStorage()->getName());
             }
             else
             {

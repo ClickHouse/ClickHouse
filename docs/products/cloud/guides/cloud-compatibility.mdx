@@ -50,6 +50,7 @@ The following table engines are also supported and used as written. The supporte
 - Null
 - Buffer
 - Memory
+- [RemoteSecure](/reference/engines/table-engines/special/remote)
 - `IcebergS3` and `IcebergAzure`
 - Deltalake
 - Hudi
@@ -73,6 +74,7 @@ When creating a dictionary that reads from a ClickHouse table, include a dedicat
 
 ### Federated queries {#federated-queries}
 We support federated ClickHouse queries for cross-cluster communication in the cloud, and for communication with external self-managed ClickHouse clusters. ClickHouse Cloud currently supports federated queries using the following integration engines:
+- [`RemoteSecure`](/reference/engines/table-engines/special/remote) table engine, for querying remote ClickHouse services or clusters with shards
 - `IcebergS3` and `IcebergAzure`
 - `PaimonS3` and `PaimonAzure` (experimental; contact Support for availability)
 - Deltalake

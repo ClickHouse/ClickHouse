@@ -35,6 +35,9 @@ public:
     /// Example: "s3://bucket/path/to/table/data".
     [[nodiscard]] virtual const std::string & getTableLocation() const = 0;
 
+    /// The location to register in a data lake catalog, in the form its reader resolves back to this table.
+    [[nodiscard]] virtual std::string getCatalogLocation() const { return getTableLocation(); }
+
     /// Returns only data path.
     /// Example: "path/to/table/data"
     /// (while full location would be "s3://bucket/path/to/table/data")
