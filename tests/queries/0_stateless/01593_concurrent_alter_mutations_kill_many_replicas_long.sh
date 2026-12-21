@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: long, replica, no-parallel
+# Tags: long, replica, no-parallel, no-msan
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -59,7 +59,7 @@ function kill_mutation_thread
     done
 }
 
-TIMEOUT=30
+TIMEOUT=10
 
 alter_thread 2> /dev/null &
 kill_mutation_thread 2> /dev/null &

@@ -95,7 +95,7 @@ public:
     }
 
     /// Number of distinct right rows marked as matched.
-    size_t countMatched() const
+    [[nodiscard]] size_t countMatched() const
     {
         size_t result = 0;
         for (const auto & [_, flags] : per_row_flags)
@@ -120,6 +120,8 @@ public:
     void markRightMatched(UInt64 ref_word);
 
     void collectNonJoined(UInt64 non_joined_rows);
+    /// Called once by each of the `num_streams` non-joined streams of the join, when it is exhausted
+    void finishNonJoinedStream(size_t num_streams);
 
     void prepareRightFlagsIfNeeded(const HashJoin::StoredBlocksList & stored_blocks);
     void prepareRightFlags(const HashJoin::StoredBlocksList & stored_blocks);
@@ -136,6 +138,8 @@ private:
     std::atomic<UInt64> left_rows_matched = 0;
     std::atomic<bool> left_matched_available = true;
     std::atomic<UInt64> non_joined_right_rows = 0;
+    std::atomic<size_t> finished_non_joined_streams = 0;
+    std::atomic<bool> non_joined_finished = false;
 
     JoinKind join_kind;
     JoinStrictness join_strictness;
@@ -152,7 +156,7 @@ static std::optional<UInt64> countMatchedLeftRows(const AddedColumns & added_col
         const auto & offsets = added_columns.offsets_to_replicate;
         UInt64 matched = 0;
         for (size_t i = 0; i < probed_rows; ++i)
-            matched += offsets[i] > offsets[i - 1];
+            matched += offsets[i] > offsets[static_cast<ssize_t>(i) - 1];
         return matched;
     }
     else if constexpr (source == LeftMatchedSource::DefaultRowMarkers)
@@ -170,15 +174,12 @@ static std::optional<UInt64> countMatchedLeftRows(const AddedColumns & added_col
             not_matched += ref_word == 0;
         return probed_rows - not_matched;
     }
-    else if constexpr (source == LeftMatchedSource::OutputFilter)
+    else if constexpr (source == LeftMatchedSource::OutputFilter || source == LeftMatchedSource::OutputFilterComplement)
     {
         chassert(added_columns.need_filter);
-        return countBytesInFilter(added_columns.filter);
-    }
-    else if constexpr (source == LeftMatchedSource::OutputFilterComplement)
-    {
-        chassert(added_columns.need_filter);
-        return probed_rows - countBytesInFilter(added_columns.filter);
+        /// Each kept left row appears once in `matched_rows`, even when AMAC leaves `filter` empty.
+        const size_t kept = added_columns.matched_rows.size();
+        return source == LeftMatchedSource::OutputFilter ? kept : probed_rows - kept;
     }
     else
     {

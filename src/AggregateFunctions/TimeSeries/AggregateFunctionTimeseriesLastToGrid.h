@@ -11,7 +11,7 @@
 #include <IO/WriteHelpers.h>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
-#include <AggregateFunctions/TimeSeries/timeseriesMaxValueForDuplicateTimestamp.h>
+#include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
 
 
 namespace DB
@@ -43,14 +43,14 @@ struct AggregateFunctionTimeseriesLastToGridTraits
         return return_timestamp ? "timeSeriesTimestampOfLastToGrid" : "timeSeriesLastToGrid";
     }
 
-    /// The latest sample. Samples at the same timestamp are collapsed by `timeseriesMaxValueForDuplicateTimestamp`.
+    /// The latest sample. Samples at the same timestamp are collapsed by `TimeSeriesDuplicateTimestampRule::floatSampleWinner`.
     struct Summary
     {
         TimestampType timestamp{};
         ValueType value{};
         bool has_value = false;
 
-        bool empty() const { return !has_value; }
+        [[nodiscard]] bool empty() const { return !has_value; }
 
         void add(TimestampType sample_timestamp, ValueType sample_value)
         {
@@ -62,7 +62,7 @@ struct AggregateFunctionTimeseriesLastToGridTraits
             }
             else if (sample_timestamp == timestamp)
             {
-                value = timeseriesMaxValueForDuplicateTimestamp(value, sample_value);
+                value = TimeSeriesDuplicateTimestampRule::floatSampleWinner(value, sample_value);
             }
         }
 
@@ -128,7 +128,7 @@ struct AggregateFunctionTimeseriesLastToGridTraits
                 latest = Summary{};
         }
 
-        std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
+        [[nodiscard]] std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
         {
             if (latest.empty())
                 return std::nullopt;

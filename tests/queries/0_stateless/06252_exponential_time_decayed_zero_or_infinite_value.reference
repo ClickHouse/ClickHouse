@@ -1,0 +1,29 @@
+1	7000	0	inf	inf	inf	inf	inf
+1	7000	7000	5	inf	inf	inf	inf
+1	7500	0	inf	inf	inf	inf	inf
+1	7500	7500	5	inf	inf	inf	inf
+2	7000	0	-inf	-inf	-inf	-inf	-inf
+2	7000	7000	5	-inf	-inf	5	5
+2	7500	0	-inf	-inf	-inf	-inf	-inf
+2	7500	7500	5	-inf	-inf	5	5
+3	7000	0	-inf	-inf	-inf	-inf	-inf
+3	7000	7000	-inf	-inf	-inf	-inf	-inf
+3	7500	0	-inf	-inf	-inf	-inf	-inf
+3	7500	7500	-inf	-inf	-inf	-inf	-inf
+1	2026-01-01 13:00:00	0	0	0	0
+2	2026-01-01 00:00:00	3	3	0	3
+1	5
+2	0
+3	4.524187
+4	5
+0	inf	inf	inf	inf
+7500	5	inf	inf	inf
+1	10000	0	0
+2	10000	0	0
+3	0	2	2
+1	0
+2	5
+3	6.524187
+1	1	1
+5	4	0
+6	4	0

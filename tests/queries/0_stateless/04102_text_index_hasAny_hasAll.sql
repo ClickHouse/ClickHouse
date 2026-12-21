@@ -1,10 +1,11 @@
 -- Tests that the text index is used for `hasAny` and `hasAll` predicates.
+-- Disable force_primary_key_reverse_order: Test output depends on the physical sort order or on index analysis of an ascending key
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS tab_array;
 DROP TABLE IF EXISTS tab_split;
 DROP TABLE IF EXISTS tab_fallback;
 SET explain_query_plan_default = 'legacy';
-SET enable_analyzer = 1;
 SET use_skip_indexes_on_data_read = 1;
 SET query_plan_direct_read_from_text_index = 1;
 SET query_plan_text_index_add_hint = 1;

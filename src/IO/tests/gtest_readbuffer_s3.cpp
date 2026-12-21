@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <base/clickhouseGetEnv.h>
 
 #include <atomic>
 #include <chrono>
@@ -60,14 +61,14 @@ class ReadBufferFromS3Test : public ::testing::Test
 public:
     static void setupLogs(const std::string & level)
     {
-        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
+        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
         Poco::Logger::root().setChannel(channel);
         Poco::Logger::root().setLevel(level);
     }
 
     void SetUp() override
     {
-        if (const char * test_log_level = std::getenv("TEST_LOG_LEVEL")) // NOLINT(concurrency-mt-unsafe)
+        if (const char * test_log_level = clickhouseGetEnv("TEST_LOG_LEVEL"))
             setupLogs(test_log_level);
         else
             setupLogs(TEST_LOG_LEVEL);
@@ -113,7 +114,7 @@ public:
     {
     }
 
-    bool supportsExternalBufferMode() const override { return true; }
+    [[nodiscard]] bool supportsExternalBufferMode() const override { return true; }
 
     /// Like the body of a real response, reads straight into the memory of the caller: this
     /// buffer has no memory of its own, so the default `readBig` would see an empty buffer.
@@ -193,7 +194,7 @@ public:
     {
     }
 
-    bool supportsExternalBufferMode() const override { return true; }
+    [[nodiscard]] bool supportsExternalBufferMode() const override { return true; }
 
 private:
     bool nextImpl() override
@@ -230,7 +231,7 @@ struct ClientFake : DB::S3::Client
                   true,
                   true,
                   true,
-                  false,
+                  DB::HTTPConnectionGroupType::STORAGE,
                   {},
                   /* request_throttler = */ {},
                   "http"),
@@ -262,7 +263,7 @@ struct ClientFake : DB::S3::Client
                 std::make_unique<FakeResponseBody>(body, weak_session_ptr.lock()),
                 body.size()));
             Aws::AmazonWebServiceResult<Aws::Utils::Stream::ResponseStream> aws_result(
-                std::move(response_stream), Aws::Http::HeaderValueCollection{{"content-length", std::to_string(body.size())}});
+                std::move(response_stream), Aws::Http::HeaderValueCollection{{"content-length", Aws::Utils::StringUtils::to_string(body.size())}});
             DB::S3::Model::GetObjectResult result(std::move(aws_result));
             return DB::S3::Model::GetObjectOutcome(std::move(result));
         };
@@ -277,7 +278,7 @@ struct ClientFake : DB::S3::Client
             size_t end = body.size();
             if (request.RangeHasBeenSet())
             {
-                const std::string & range = request.GetRange();
+                const std::string range(request.GetRange());
                 const size_t prefix = std::string_view("bytes=").size();
                 const size_t dash = range.find('-');
                 begin = std::stoull(range.substr(prefix, dash - prefix));
@@ -290,7 +291,7 @@ struct ClientFake : DB::S3::Client
                 std::make_unique<FakeResponseBody>(body.substr(begin, size), std::make_shared<CountedSession>()),
                 size));
             Aws::AmazonWebServiceResult<Aws::Utils::Stream::ResponseStream> aws_result(
-                std::move(response_stream), Aws::Http::HeaderValueCollection{{"content-length", std::to_string(size)}});
+                std::move(response_stream), Aws::Http::HeaderValueCollection{{"content-length", Aws::Utils::StringUtils::to_string(size)}});
             return DB::S3::Model::GetObjectOutcome(DB::S3::Model::GetObjectResult(std::move(aws_result)));
         };
     }
@@ -305,8 +306,8 @@ struct ClientFake : DB::S3::Client
     {
         last_start_after = request.GetStartAfter().c_str();
         list_requests.emplace_back(ListRequest{
-            .start_after = request.GetStartAfter(),
-            .continuation_token = request.GetContinuationToken(),
+            .start_after = String(request.GetStartAfter()),
+            .continuation_token = String(request.GetContinuationToken()),
             .start_after_has_been_set = request.StartAfterHasBeenSet()});
 
         if (listObjectsV2Impl)
@@ -420,7 +421,7 @@ TEST_F(ReadBufferFromS3Test, ReadBigAtReleasesSessionBeforeRetryBackoff)
         auto response_stream = Aws::Utils::Stream::ResponseStream(
             Aws::New<DB::StdStreamFromReadBuffer>("test response stream", std::move(response_body), body.size()));
         Aws::AmazonWebServiceResult<Aws::Utils::Stream::ResponseStream> aws_result(
-            std::move(response_stream), Aws::Http::HeaderValueCollection{{"content-length", std::to_string(body.size())}});
+            std::move(response_stream), Aws::Http::HeaderValueCollection{{"content-length", Aws::Utils::StringUtils::to_string(body.size())}});
         return DB::S3::Model::GetObjectOutcome(DB::S3::Model::GetObjectResult(std::move(aws_result)));
     };
 
@@ -678,7 +679,6 @@ TEST_F(ReadBufferFromS3Test, HavingZeroBytes)
     const_cast<DB::Settings &>(settings)[DB::Setting::max_read_buffer_size_remote_fs] = 4;
     const_cast<DB::Settings &>(settings)[DB::Setting::filesystem_cache_name] = "cache1";
     const_cast<DB::Settings &>(settings)[DB::Setting::filesystem_cache_prefer_bigger_buffer_size] = false;
-    //const_cast<DB::Settings &>(settings)[DB::Setting::read_from_filesystem_cache_if_exists_otherwise_bypass_cache] = true;
     const_cast<DB::Settings &>(settings)[DB::Setting::remote_read_min_bytes_for_seek] = 0;
 
     DB::FileCacheSettings cache_settings;
