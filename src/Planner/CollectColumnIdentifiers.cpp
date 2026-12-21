@@ -25,10 +25,8 @@ public:
         , planner_context(planner_context_)
     {}
 
-    [[nodiscard]] bool needChildVisit(const QueryTreeNodePtr & parent, const QueryTreeNodePtr & child) const
+    static bool needChildVisit(const QueryTreeNodePtr &, const QueryTreeNodePtr & child)
     {
-        if (planner_context->hasShardMapKeyExpression(parent))
-            return false;
         auto child_node_type = child->getNodeType();
         return child_node_type != QueryTreeNodeType::TABLE
             && child_node_type != QueryTreeNodeType::TABLE_FUNCTION
@@ -43,11 +41,6 @@ public:
     {
         if (node->getNodeType() == QueryTreeNodeType::FUNCTION)
         {
-            if (auto physical = planner_context->getShardMapKeyExpression(node))
-            {
-                visit(physical);
-                return;
-            }
             auto * function_node = node->as<FunctionNode>();
             for (const auto & argument : function_node->getArguments().getNodes())
             {

@@ -1,6 +1,5 @@
 #include <Analyzer/Passes/FunctionToSubcolumnsPass.h>
 #include <DataTypes/IDataType.h>
-#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeString.h>
 
 #include <DataTypes/DataTypesNumber.h>
@@ -24,8 +23,6 @@
 #include <DataTypes/Serializations/SerializationVariant.h>
 
 #include <Storages/IStorage.h>
-#include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/StorageProxy.h>
 
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -57,7 +54,6 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
-#include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
@@ -382,89 +378,33 @@ void optimizeFunctionEmpty(QueryTreeNodePtr &, FunctionNode & function_node, Col
     resolveOrdinaryFunctionNodeByName(function_node, function_name, ctx.context);
 }
 
-std::optional<NameAndTypePair> tryResolveMapArrayElementSubcolumn(
-    const FunctionNode & function_node, const NameAndTypePair & column, const TableExpressionNodePtr & column_source)
+void optimizeFunctionArrayElementForMap(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
 {
-    const auto & function_arguments_nodes = function_node.getArguments().getNodes();
+    /// Replace `m['key']` (which is internally `arrayElement(m, 'key')`) with the subcolumn `m.key_<serialized_key>`.
+
+    auto & function_arguments_nodes = function_node.getArguments().getNodes();
     if (function_arguments_nodes.size() != 2)
-        return {};
+        return;
 
     /// The key must be a compile-time constant — dynamic key lookups cannot be rewritten to a fixed subcolumn.
     /// Masked secret constants must not become visible column identifiers in plans or query logs.
     const auto * second_argument_constant_node = function_arguments_nodes[1]->as<ConstantNode>();
     if (!second_argument_constant_node || second_argument_constant_node->isMasked())
-        return {};
+        return;
 
-    Field key_value = second_argument_constant_node->getValue();
-    if (key_value.isNull())
-        return {};
-
-    const auto & data_type_map = assert_cast<const DataTypeMap &>(*column.type);
-    const auto & key_type = data_type_map.getKeyType();
-
-    if (const auto * fixed_string_key = typeid_cast<const DataTypeFixedString *>(removeLowCardinality(key_type).get());
-        fixed_string_key && key_value.getType() == Field::Types::String
-        && key_value.safeGet<String>().size() != fixed_string_key->getN())
-        /// `arrayElement` compares `FixedString(N)` against `String` by exact byte length without zero-padding.
-        return {};
-
-    const auto raw_key_type = removeNullable(removeLowCardinality(second_argument_constant_node->getResultType()));
-    if (isEnum(key_type) || (isInteger(key_type) && isInteger(raw_key_type)))
-    {
-        /// Convert compatible integer literals (e.g. `UInt8(42)` for `Map(Int64, V)`) and Enum names/numbers
-        /// strictly to the map's key type, rejecting out-of-range or unknown Enum values so `arrayElement`
-        /// handles them unchanged.
-        key_value = tryConvertFieldToType(key_value, *key_type, raw_key_type.get(), {}, /*strict=*/true);
-        if (key_value.isNull())
-            return {};
-    }
-
-    auto tmp_key_column = key_type->createColumn();
-    /// Verify that the constant value is compatible with the map's key type.
-    if (!tmp_key_column->tryInsert(key_value))
-        return {};
-
-    /// Serialize the key to its text representation to construct the subcolumn name,
-    /// e.g. the string key "foo" becomes the subcolumn suffix "key_foo".
-    WriteBufferFromOwnString buf;
-    const auto key_serialization = key_type->getDefaultSerialization();
-    const auto & format_settings = getDefaultFormatSettings();
-    key_serialization->serializeText(*tmp_key_column, 0, buf, format_settings);
-    const String key_text = buf.str();
-
-    /// Verify lossless round-trip through the text parser used by `DataTypeMap::tryParseSubcolumnKey`.
-    /// Skip `compareAt` for dynamic types (`JSON`/`Dynamic`): `ColumnDynamic::insert(Field)` narrows integer
-    /// fields via `FieldToDataType` (e.g. `Int64(7)` -> `Int8(7)`), whereas text parsing produces `Int64(7)`.
-    if (!key_type->hasDynamicStructure())
-    {
-        auto parsed_key_column = key_type->createColumn();
-        ReadBufferFromString read_buf(key_text);
-        if (!key_serialization->tryDeserializeWholeText(*parsed_key_column, read_buf, format_settings) || !read_buf.eof())
-            return {};
-        if (tmp_key_column->compareAt(0, 0, *parsed_key_column, 1) != 0)
-            return {};
-    }
-
-    String subcolumn_name = String(DataTypeMap::KEY_SUBCOLUMN_PREFIX) + key_text;
+    const auto & data_type_map = assert_cast<const DataTypeMap &>(*ctx.column.type);
+    const auto subcolumn_name = data_type_map.tryGetKeySubcolumnName(
+        second_argument_constant_node->getValue(), second_argument_constant_node->getResultType().get());
+    if (!subcolumn_name)
+        return;
 
     /// The resulting subcolumn has the map's value type, e.g. `m.key_foo : V` for `Map(K, V)`.
-    NameAndTypePair subcolumn{column.name + "." + subcolumn_name, data_type_map.getValueType()};
-    auto storage_snapshot = getStorageSnapshotForColumnSource(column_source);
-    if (!storage_snapshot || sourceHasColumn(column_source, subcolumn.name))
-        return {};
+    NameAndTypePair column{ctx.column.name + "." + *subcolumn_name, data_type_map.getValueType()};
+    if (sourceHasColumn(ctx.column_source, column.name)
+        || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationMap::isKeyValueSubcolumn, column.type))
+        return;
 
-    const auto path = tryGetPathOfSubcolumnOfColumn(storage_snapshot, column.name, subcolumn.name, subcolumn.type);
-    if (!path || !SerializationMap::isKeyValueSubcolumn(*path))
-        return {};
-
-    return subcolumn;
-}
-
-void optimizeFunctionArrayElementForMap(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
-{
-    /// Replace `m['key']` (which is internally `arrayElement(m, 'key')`) with the subcolumn `m.key_<serialized_key>`.
-    if (auto subcolumn = tryResolveMapArrayElementSubcolumn(function_node, ctx.column, ctx.column_source))
-        node = std::make_shared<ColumnNode>(std::move(*subcolumn), ctx.column_source);
+    node = std::make_shared<ColumnNode>(column, ctx.column_source);
 }
 
 /// Forward declaration: the chained transformer also handles the single-key case.
@@ -2232,113 +2172,6 @@ public:
     std::unordered_set<const IQueryTreeNode *> outer_joined_tables;
 };
 
-}
-
-bool isShardBucketedMapReadEligible(const TableNode & table)
-{
-    auto merge_tree = castStorage<MergeTreeData>(table.getStorage(), DeferredTable::Load);
-    return merge_tree && merge_tree->hasBucketedMapSerialization();
-}
-
-NameSet getShardBucketedMapEligibleColumns(
-    const StorageInMemoryMetadata & metadata, bool use_projections, bool has_aggregation)
-{
-    auto contains_map = [](const auto & self, const IDataType & type) -> bool
-    {
-        if (isMap(type))
-            return true;
-        const size_t num_children = type.getNumberOfChildren();
-        for (size_t i = 0; i < num_children; ++i)
-            if (self(self, *type.getChild(i)))
-                return true;
-        return false;
-    };
-
-    NameSet eligible;
-    for (const auto & column : metadata.getColumns().getAllPhysical())
-        if (contains_map(contains_map, *column.type))
-            eligible.insert(column.name);
-    if (eligible.empty())
-        return eligible;
-
-    const auto & columns = metadata.getColumns();
-    auto exclude_columns = [&](const Names & names)
-    {
-        for (const auto & name : names)
-        {
-            eligible.erase(name);
-            if (auto col = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name))
-            {
-                if (!col->isSubcolumn())
-                {
-                    eligible.erase(col->getNameInStorage());
-                }
-                else if (auto info = col->getTypeInStorage()->tryGetSubcolumnInfo(col->getSubcolumnName());
-                    !info || !SerializationMap::isKeyValueSubcolumn(info->substreams_path))
-                {
-                    /// Preserve eligibility when an index/key is defined directly on `m.key_<k>` so
-                    /// `m['k']` rewrites to match that subcolumn index; exclude when the parent `Map`
-                    /// or a non-key subcolumn (e.g. `m.keys`, `t.m`) is referenced.
-                    eligible.erase(col->getNameInStorage());
-                }
-            }
-        }
-    };
-
-    exclude_columns(metadata.getColumnsRequiredForPrimaryKey());
-    exclude_columns(metadata.getColumnsRequiredForSortingKey());
-    exclude_columns(metadata.getColumnsRequiredForPartitionKey());
-    exclude_columns(metadata.getColumnsRequiredForSampling());
-    for (const auto & index : metadata.getSecondaryIndices())
-        exclude_columns(index.expression->getRequiredColumns());
-    if (use_projections)
-    {
-        for (const auto & projection : metadata.getProjections())
-            if (projection.type != ProjectionDescription::Type::Aggregate || has_aggregation)
-                exclude_columns(projection.required_columns);
-    }
-
-    return eligible;
-}
-
-std::optional<ShardMapKeyRewrite> tryBuildShardMapKeyExpression(
-    const FunctionNode & function, const TableExpressionNodePtr & table_node, const NameSet & eligible_columns)
-{
-    if (function.getFunctionName() != "arrayElement")
-        return {};
-    const auto & args = function.getArguments().getNodes();
-    if (args.size() != 2)
-        return {};
-
-    const auto * base_column = args[0]->as<ColumnNode>();
-    /// Keep expressions on `ALIAS` columns intact so logical column access checks remain in place.
-    if (!base_column || base_column->hasExpression() || base_column->getColumnSourceOrNull().get() != table_node.get())
-        return {};
-    if (!isMap(base_column->getColumnType()))
-        return {};
-
-    const auto snapshot = getStorageSnapshotForColumnSource(table_node);
-    if (!snapshot)
-        return {};
-
-    auto resolved_base = snapshot->tryGetColumn(
-        GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns(), base_column->getColumnName());
-    if (!resolved_base || !resolved_base->type->equals(*base_column->getColumnType()))
-        return {};
-
-    const String root_column_name = resolved_base->getNameInStorage();
-    if (!eligible_columns.contains(root_column_name))
-        return {};
-
-    auto subcolumn = tryResolveMapArrayElementSubcolumn(function, base_column->getColumn(), table_node);
-    if (!subcolumn)
-        return {};
-
-    return ShardMapKeyRewrite{
-        std::make_shared<ColumnNode>(std::move(*subcolumn), table_node),
-        base_column,
-        base_column->getColumnName(),
-        root_column_name};
 }
 
 void FunctionToSubcolumnsPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)

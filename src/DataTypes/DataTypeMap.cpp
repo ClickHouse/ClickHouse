@@ -9,9 +9,11 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeFixedString.h>
 #include <Common/SipHash.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/Serializations/SerializationMap.h>
 #include <DataTypes/Serializations/SerializationMapKeyValue.h>
@@ -22,6 +24,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/Operators.h>
+#include <Interpreters/convertFieldToType.h>
 #include <DataTypes/Serializations/SerializationArray.h>
 
 
@@ -178,6 +181,52 @@ void DataTypeMap::updateHashImpl(SipHash & hash) const
 DataTypePtr DataTypeMap::doCloneWithChildren(const DataTypes & new_children) const
 {
     return make_intrusive<DataTypeMap>(new_children[0], new_children[1]);
+}
+
+std::optional<String> DataTypeMap::tryGetKeySubcolumnName(const Field & raw_key_value, const IDataType * raw_key_type) const
+{
+    if (raw_key_value.isNull())
+        return {};
+
+    Field key_value = raw_key_value;
+    const auto base_key_type = removeLowCardinality(key_type);
+    if (const auto * fixed_string_key = typeid_cast<const DataTypeFixedString *>(base_key_type.get());
+        fixed_string_key && key_value.getType() == Field::Types::String
+        && key_value.safeGet<String>().size() != fixed_string_key->getN())
+        /// `arrayElement` compares `FixedString(N)` against `String` by exact byte length without zero-padding.
+        return {};
+
+    const DataTypePtr base_raw_type = raw_key_type ? removeNullable(removeLowCardinality(raw_key_type->getPtr())) : nullptr;
+    if (isEnum(key_type) || (isInteger(key_type) && base_raw_type && isInteger(base_raw_type)))
+    {
+        /// Convert Enum names/numbers and compatible integer literals (e.g. `UInt8(42)` for `Map(Int64, V)`)
+        /// strictly to the map's key type; reject out-of-range or unknown values so `arrayElement` handles them.
+        key_value = tryConvertFieldToType(key_value, *key_type, base_raw_type.get(), {}, /*strict=*/true);
+        if (key_value.isNull())
+            return {};
+    }
+
+    auto tmp_key_column = key_type->createColumn();
+    if (!tmp_key_column->tryInsert(key_value))
+        return {};
+
+    WriteBufferFromOwnString buf;
+    const auto key_serialization = key_type->getDefaultSerialization();
+    const auto & format_settings = getDefaultFormatSettings();
+    key_serialization->serializeText(*tmp_key_column, 0, buf, format_settings);
+    const String key_text = buf.str();
+
+    /// Verify that `tryParseSubcolumnKey` can parse `key_text` back without throwing.
+    /// Skip `compareAt` for dynamic types (`JSON`/`Dynamic`), where `ColumnDynamic::insert(Field)` narrows
+    /// integers via `FieldToDataType` while text parsing yields `Int64`.
+    auto parsed_key_column = key_type->createColumn();
+    ReadBufferFromString read_buf(key_text);
+    if (!key_serialization->tryDeserializeWholeText(*parsed_key_column, read_buf, format_settings) || !read_buf.eof())
+        return {};
+    if (!key_type->hasDynamicStructure() && tmp_key_column->compareAt(0, 0, *parsed_key_column, 1) != 0)
+        return {};
+
+    return String(KEY_SUBCOLUMN_PREFIX) + key_text;
 }
 
 MutableColumnPtr DataTypeMap::tryParseSubcolumnKey(std::string_view subcolumn_name) const

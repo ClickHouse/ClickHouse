@@ -209,22 +209,6 @@ public:
         return &it->second;
     }
 
-    /// Logical identifier for a `Map` column whose reads were substituted by shard `key_<k>` subcolumns.
-    /// Keeps action node names (and thus distributed output headers) identical to the initiator without reading the full `Map`.
-    void addLogicalMapColumnIdentifier(const std::string & column_name, ColumnIdentifier column_identifier)
-    {
-        logical_map_column_identifiers.try_emplace(column_name, std::move(column_identifier));
-    }
-
-    [[nodiscard]] const ColumnIdentifier * getLogicalMapColumnIdentifierOrNull(const std::string & column_name) const
-    {
-        auto it = logical_map_column_identifiers.find(column_name);
-        if (it == logical_map_column_identifiers.end())
-            return nullptr;
-
-        return &it->second;
-    }
-
     /** Get column name for column identifier.
       * Null is returned if there are no column name for column identifier.
       */
@@ -372,9 +356,6 @@ private:
 
     /// Valid for table, table function, array join, query, union nodes
     ColumnNameToColumnIdentifier column_name_to_column_identifier;
-
-    /// Logical identifiers for `Map` columns substituted by shard `key_<k>` subcolumns.
-    ColumnNameToColumnIdentifier logical_map_column_identifiers;
 
     /// Valid for table, table function, array join, query, union nodes
     ColumnIdentifierToColumnName column_identifier_to_column_name;

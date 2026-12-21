@@ -1126,7 +1126,7 @@ void Planner::buildPlanForQueryNode()
         LOG_DEBUG(log, "Disabling parallel replicas to execute a query with additional_table_filters");
     }
 
-    collectTableExpressionData(query_tree, planner_context, select_query_options);
+    collectTableExpressionData(query_tree, planner_context);
     checkStoragesSupportTransactions(planner_context);
     checkParallelReplicasInsideTransaction(planner_context);
 

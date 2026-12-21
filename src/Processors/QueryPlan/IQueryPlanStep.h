@@ -223,8 +223,15 @@ public:
     /// Can be used only if canRemoveUnusedColumns returns true, for a step with children.
     [[nodiscard]] virtual UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & /*unneeded_output_positions*/) const;
 
+    /// Subcolumns requested for one input column: the subcolumn names plus whether any came from
+    /// rewriting a function call (e.g. `arrayElement(map, const_key)`) rather than explicit `getSubcolumn`.
+    struct NeededSubcolumns
+    {
+        NameOrderedSet names;
+        bool from_function_rewrite = false;
+    };
     /// header position of a column -> subcolumns that may replace it, a column not listed stays whole
-    using ColumnsToSubcolumns = MapWithMemoryTracking<size_t, NameOrderedSet>;
+    using ColumnsToSubcolumns = MapWithMemoryTracking<size_t, NeededSubcolumns>;
     /// old header position -> subcolumn -> name of the new column, unique in the new header
     using ReplacedColumns = MapWithMemoryTracking<size_t, MapWithMemoryTracking<String, String>>;
 

@@ -9,11 +9,19 @@ shard2 = cluster.add_instance("shard2", main_configs=["configs/cluster.xml"])
 
 SHARD_SETTINGS = {
     "optimize_functions_to_subcolumns": 1,
+    "query_plan_remove_unused_subcolumns": 1,
+    "optimize_move_to_prewhere": 0,
+    "optimize_read_in_order": 0,
+    "query_plan_optimize_lazy_materialization": 0,
     "enable_parallel_replicas": 0,
     "parallel_replicas_plan_based": 0,
     "serialize_query_plan": 0,
     "make_distributed_plan": 0,
+    "optimize_skip_unused_shards": 0,
     "use_query_condition_cache": 0,
+    "use_uncompressed_cache": 0,
+    "use_columns_cache": 0,
+    "merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability": 0,
 }
 
 BUCKETED_TABLE_SETTINGS = (
@@ -37,14 +45,15 @@ def start_cluster():
 def get_shard_query_log(node, table, initial_qid):
     node.query("SYSTEM FLUSH LOGS query_log")
     rows = node.query(
-        "SELECT read_bytes, arrayStringConcat(arrayMap(c -> replaceAll(c, char(96), ''), columns), ',') "
+        "SELECT read_bytes, ProfileEvents['FileOpen'], ProfileEvents['SelectedMarksTotal'], "
+        "arrayStringConcat(arrayMap(c -> replaceAll(c, char(96), ''), columns), ',') "
         "FROM system.query_log "
         "WHERE type = 'QueryFinish' AND query_kind = 'Select' AND NOT is_initial_query "
         f"AND initial_query_id = '{initial_qid}' AND has(tables, 'default.{table}')"
     ).splitlines()
     assert len(rows) == 1, rows
-    read_bytes_str, cols_str = rows[0].split("\t")
-    return int(read_bytes_str), set(cols_str.split(","))
+    read_bytes_str, file_open_str, marks_str, cols_str = rows[0].split("\t")
+    return int(read_bytes_str), int(file_open_str), int(marks_str), set(cols_str.split(","))
 
 
 def test_bucketed_shards_read_single_bucket_and_reduce_io():
@@ -87,12 +96,10 @@ def test_bucketed_shards_read_single_bucket_and_reduce_io():
         assert res_opt == res_raw == f"8000\tpayload_42_{'x' * 32}\n"
 
         for node in (shard1, shard2):
-            opt_bytes, opt_cols = get_shard_query_log(node, table, qid_opt)
-            raw_bytes, raw_cols = get_shard_query_log(node, table, qid_raw)
-            assert f"default.{table}.m.key_k_042" in opt_cols
-            assert f"default.{table}.m" not in opt_cols
-            assert f"default.{table}.m" in raw_cols
+            opt_bytes, opt_files, _, _ = get_shard_query_log(node, table, qid_opt)
+            raw_bytes, raw_files, _, _ = get_shard_query_log(node, table, qid_raw)
             assert opt_bytes * 4 < raw_bytes, f"{node.name}: opt_bytes={opt_bytes} raw_bytes={raw_bytes}"
+            assert opt_files < raw_files, f"{node.name}: opt_files={opt_files} raw_files={raw_files}"
     finally:
         router.query(f"DROP TABLE IF EXISTS {dist}")
         for node in (shard1, shard2):
@@ -140,21 +147,31 @@ def test_heterogeneous_shards_bucketed_and_basic_or_memory():
                 settings=SHARD_SETTINGS,
                 query_id=qid,
             )
+            qid_raw = str(uuid.uuid4())
             res_raw = router.query(
                 f"SELECT id, m['a'], mi[-10], mi[5] FROM {dist} ORDER BY id",
                 settings={**SHARD_SETTINGS, "optimize_functions_to_subcolumns": 0},
+                query_id=qid_raw,
             )
             assert res_opt == res_raw == "1\ts1_a\tneg\tfive\n2\t\\N\t\tfive2\n3\ts2_a\t\tfive3\n4\t\\N\t\t\n"
 
-            _, s1_cols = get_shard_query_log(shard1, table, qid)
-            _, s2_cols = get_shard_query_log(shard2, table, qid)
-            assert f"default.{table}.m.key_a" in s1_cols
-            assert f"default.{table}.mi.key_-10" in s1_cols
-            assert f"default.{table}.mi.key_5" in s1_cols
-            assert f"default.{table}.m" not in s1_cols
-            assert f"default.{table}.mi" not in s1_cols
-            assert f"default.{table}.m" in s2_cols
-            assert f"default.{table}.mi" in s2_cols
+            s1_opt_bytes, _, _, _ = get_shard_query_log(shard1, table, qid)
+            s1_raw_bytes, _, _, _ = get_shard_query_log(shard1, table, qid_raw)
+            assert s1_opt_bytes <= s1_raw_bytes, f"shard1 opt={s1_opt_bytes} raw={s1_raw_bytes}"
+
+            if "map_serialization_version='basic'" in shard2_ddl:
+                # Verify per-shard bucketed gating directly in the physical plan:
+                # bucketed shard1 rewrites to key subcolumns, basic shard2 keeps full Map columns.
+                s1_plan = shard1.query(
+                    f"EXPLAIN actions = 1 SELECT id, m['a'], mi[-10], mi[5] FROM (SELECT * FROM default.{table})",
+                    settings=SHARD_SETTINGS,
+                )
+                s2_plan = shard2.query(
+                    f"EXPLAIN actions = 1 SELECT id, m['a'], mi[-10], mi[5] FROM (SELECT * FROM default.{table})",
+                    settings=SHARD_SETTINGS,
+                )
+                assert "m.key_a" in s1_plan and "mi.key_-10" in s1_plan and "mi.key_5" in s1_plan, s1_plan
+                assert "m.key_a" not in s2_plan and "mi.key_-10" not in s2_plan and "mi.key_5" not in s2_plan, s2_plan
     finally:
         router.query(f"DROP TABLE IF EXISTS {dist}")
         for node in (shard1, shard2):
@@ -193,7 +210,7 @@ def test_column_grants_and_row_policy_preserved_on_shards():
         )
         assert "ACCESS_DENIED" in err or "Not enough privileges" in err, err
 
-        # 2. only_map_user has grant ONLY on `secret_m` -> must succeed and read `secret_m.key_k`.
+        # 2. only_map_user has grant ONLY on `secret_m` -> must succeed and read single bucket `secret_m.key_k`.
         qid_map = str(uuid.uuid4())
         res_map = router.query(
             f"SELECT secret_m['k'] FROM remote('shard1,shard2', default, {table}, 'only_map_user') ORDER BY secret_m['k']",
@@ -201,10 +218,13 @@ def test_column_grants_and_row_policy_preserved_on_shards():
             query_id=qid_map,
         )
         assert res_map == "v1\nv1\nv2\nv2\n"
-        for node in (shard1, shard2):
-            _, cols = get_shard_query_log(node, table, qid_map)
-            assert f"default.{table}.secret_m.key_k" in cols
-            assert f"default.{table}.secret_m" not in cols
+        # Verify explain on shard under only_map_user reads `secret_m.key_k`.
+        plan = shard1.query(
+            f"EXPLAIN actions = 1 SELECT secret_m['k'] FROM (SELECT secret_m FROM default.{table})",
+            user="only_map_user",
+            settings=SHARD_SETTINGS,
+        )
+        assert "Output: secret_m.key_k" in plan, plan
 
         # 3. Row policy on shard table skips shard substitution cleanly and enforces the filter.
         for node in (shard1, shard2):

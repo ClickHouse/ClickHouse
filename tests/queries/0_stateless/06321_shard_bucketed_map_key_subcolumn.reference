@@ -1,8 +1,9 @@
 --- 1. Distributed agg + filter (prefer_localhost_replica = 0 and 1) ---
 4	1604
 4	1604
-1	1
---- 2. cluster(), PREWHERE, GROUP BY/HAVING, ORDER BY/LIMIT, window, alias, unrelated ALIAS ---
+1	1	1
+1
+--- 2. cluster(), PREWHERE, GROUP BY/HAVING, ORDER BY/LIMIT, window, JOIN, GLOBAL JOIN ---
 4	1604
 4	1604
 val_400	4	344
@@ -18,53 +19,59 @@ val_400	4	344
 80	val_400	401
 80	val_400	401
 80	val_400	401
---- 3. Non-String keys, FixedString length check, Enum, LowCardinality, Tuple-nested Map ---
-80	neg_80	pos_80	90	100	0	80	160	0	87	180
-80	neg_80	pos_80	90	100	0	80	160	0	87	180
-80	neg_80	pos_80	90	100	0	80	160	0	87	180
-80	neg_80	pos_80	90	100	0	80	160	0	87	180
-80	80	160
-80	80	160
---- 4. Uncorrelated subqueries, lambdas, anti-double-read, ALIAS over Map, FINAL, opt=0 ---
 2	802
 80	val_400	[402,403]
 80	val_400	[402,403]
 90	val_400	[402,403]
 90	val_400	[402,403]
-80	401	10
-80	401	10
-80	180	t_80	('t_80',{'nk':180,'other':1})
-80	180	t_80	('t_80',{'nk':180,'other':1})
+--- 3. Subqueries, Views, CTEs, ORDER BY/LIMIT/OFFSET, make_distributed_plan, toggles ---
+['int_params.key_k_400','string_params.key_k_400']
+['int_params.key_k_400','string_params.key_k_400']
+['id','int_params.key_k_400']
+802
+['id','m']
+['id','int_params']
+0	\N
+80	401
+['string_params']
+['string_params.key_k_400']
+['string_params']
+--- 4. Key types, out-of-range integers, FixedString, Enum, LC, Nullable const, Tuple values ---
+80	neg_80	pos_80	i8_80	neg2		u64_80		90	100	0	80	160	0	87	180	val_400	\N	85
+80	neg_80	pos_80	i8_80	neg2		u64_80		90	100	0	80	160	0	87	180	val_400	\N	85
+80	neg_80	pos_80	i8_80	neg2		u64_80		90	100	0	80	160	0	87	180	val_400	\N	85
+80	neg_80	pos_80	i8_80	neg2		u64_80		90	100	0	80	160	0	87	180	val_400	\N	85
+['enum_params.key_a','enum_params.key_c','fs_params.key_abcd','lc_params.key_lc_hit','mi8_params.key_-2','mi8_params.key_1','mu64_params.key_42','num_params.key_-5','num_params.key_42','string_params.key_k_400','tuple_val_params.key_tk']
+['enum_params','fs_params','mi8_params','mu64_params','string_params']
+--- 5. Anti-double-read, ALIAS over Map, m.keys + m[k], masked secret ---
+['int_params']
+['int_params.key_k_400','int_params.keys']
 80	401	401
 80	401	401
-4	1604
---- 5. Masked secret constant must NOT leak into shard columns ---
+0
 2
---- 6. Shadowed physical column `m.key_x` must NOT be substituted for `m[x]` ---
+--- 6. Shadowed physical column `m.key_x`, FINAL, pending mutation ---
 1	10	20	999
 1	10	20	999
---- 7. Skip index on parent Map vs subcolumn `m.key_k` ---
+['m']
+['m.key_y']
+1	20
+['id','m.key_a']
+['id','m']
+1	999
+['id','m']
+--- 7. Skip index on parent Map vs subcolumn `m.key_k`, and projections ---
 2
 2
 0	20
 1	20
 2	20
 3	20
-5	1
-5	1
---- 8. Verify shard-side query_log column reads ---
-shard_map_agg_r0	1	1	0	1	0
-shard_map_cluster	1	1	0	1	0
-shard_map_in_subquery	1	1	0	1	0
-shard_map_opt_off	1	0	1	0	1
-shard_map_prewhere	1	1	0	1	0
-shard_map_alias_on_map	1	0	0	1	0
-shard_map_full_read	1	0	0	0	0
-shard_map_full_tuple	1	0	0	0	0
-shard_map_groupby_alias	1	1	0	0	0
-shard_map_lambda_capture	1	1	0	0	0
-1	1	0	1	0	1	0
-1	1	1	0
-0
-1	1	0
-1	1	0
+['m_indexed']
+['m_subidx.key_k']
+['id','m_proj']
+['id','m_proj.key_k']
+--- 8. Remote shard I/O volume reduction on wide bucketed Map ---
+4000	payload_42_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+4000	payload_42_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+1	1	1

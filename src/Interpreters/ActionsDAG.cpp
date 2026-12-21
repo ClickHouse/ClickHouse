@@ -1966,6 +1966,19 @@ void ActionsDAG::replaceWithAlias(const Node * node, const Node & source)
     replaced = createAlias(source, std::move(replaced.result_name));
 }
 
+void ActionsDAG::replaceWithCastOrAlias(const Node * node, const Node & source, ContextPtr context)
+{
+    if (source.result_type->equals(*node->result_type))
+    {
+        replaceWithAlias(node, source);
+        return;
+    }
+
+    auto & replaced = const_cast<Node &>(*node);
+    const auto & cast_node = addCast(source, replaced.result_type, {}, std::move(context));
+    replaced = createAlias(cast_node, std::move(replaced.result_name));
+}
+
 void ActionsDAG::substituteInputForConsumersOnly(const std::string & input_name, const ColumnWithTypeAndName & replacement)
 {
     auto it = std::ranges::find_if(inputs, [&](const Node * node) { return node->result_name == input_name; });

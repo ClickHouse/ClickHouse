@@ -1,6 +1,5 @@
 #include <Planner/CollectTableExpressionData.h>
 
-#include <unordered_map>
 #include <unordered_set>
 
 #include <Storages/ColumnsDescription.h>
@@ -11,18 +10,13 @@
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
-#include <Analyzer/LambdaNode.h>
 #include <Analyzer/ListNode.h>
-#include <Analyzer/Passes/FunctionToSubcolumnsPass.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
 
-#include <Access/Common/RowPolicyDefs.h>
-#include <Core/Settings.h>
-#include <Interpreters/Context.h>
 #include <Planner/CollectSets.h>
 #include <Planner/PlannerActionsVisitor.h>
 #include <Planner/PlannerContext.h>
@@ -35,14 +29,6 @@
 namespace DB
 {
 
-namespace Setting
-{
-    extern const SettingsMap additional_table_filters;
-    extern const SettingsBool final;
-    extern const SettingsBool optimize_functions_to_subcolumns;
-    extern const SettingsBool optimize_use_projections;
-}
-
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
@@ -52,188 +38,6 @@ namespace ErrorCodes
 
 namespace
 {
-
-/// On Distributed shards (both remote `SECONDARY_QUERY` and local shard plans), `FunctionToSubcolumnsPass`
-/// is skipped so that shard output headers keep the initiator's logical `arrayElement(m, const_key)` names.
-/// When the shard's local MergeTree table uses bucketed `Map` serialization, substitute the physical read
-/// with `m.key_<k>` in the planner while preserving the original logical action name, result type, and
-/// column access checks.
-void collectShardMapKeyExpressions(const QueryNode & query, PlannerContext & planner_context, const SelectQueryOptions & options)
-{
-    const auto context = planner_context.getQueryContext();
-    const bool is_remote_shard = context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
-    const bool is_local_shard = options.shard_num && options.is_local_plan_for_distributed_query;
-    if (!is_remote_shard && !is_local_shard)
-        return;
-
-    /// This is a shard-local physical read substitution, not an analyzer rewrite.
-    /// Gate options, settings, query flags, and modifiers before probing storage eligibility so a
-    /// deferred table is never loaded when the optimization is disabled or inapplicable.
-    if (options.only_analyze || options.build_logical_plan || planner_context.mayBeSerializedForRemoteExecution()
-        || options.is_create_view || options.is_create_parameterized_view
-        || options.ignore_setting_constraints || options.to_stage == QueryProcessingStage::FetchColumns
-        || context->getViewSource())
-        return;
-
-    const auto table = query.getJoinTreeNodeTyped();
-    const auto * table_node = table ? table->as<TableNode>() : nullptr;
-    if (!table_node || table_node->getMaterializedCTESubquery())
-        return;
-
-    const auto & modifiers = table_node->getTableExpressionModifiers();
-    if (modifiers && (modifiers->hasFinal() || modifiers->hasStream()))
-        return;
-
-    const auto & settings = context->getSettingsRef();
-    const auto & global = *planner_context.getGlobalPlannerContext();
-    const auto & storage_id = table_node->getStorageID();
-    if (!settings[Setting::optimize_functions_to_subcolumns] || settings[Setting::final]
-        || !settings[Setting::additional_table_filters].value.empty()
-        || context->getRowPolicyFilter(storage_id.database_name, storage_id.table_name, RowPolicyFilterType::SELECT_FILTER)
-        || context->canUseParallelReplicasOnInitiator() || context->canUseParallelReplicasOnFollower()
-        || context->canUseParallelReplicasCustomKey()
-        || global.parallel_replicas_table || !global.filters_for_table_expressions.empty()
-        || query.isGroupByWithRollup() || query.isGroupByWithCube() || query.isGroupByWithGroupingSets()
-        || query.hasInterpolate() || query.isCorrelated())
-        return;
-
-    if (!isShardBucketedMapReadEligible(*table_node))
-        return;
-
-    const auto & snapshot = *table_node->getStorageSnapshot();
-    const bool use_projections = settings[Setting::optimize_use_projections];
-    bool has_aggregation = query.hasGroupBy() || query.hasHaving();
-    auto eligible = getShardBucketedMapEligibleColumns(*snapshot.metadata, use_projections, has_aggregation);
-    if (eligible.empty())
-        return;
-
-    /// First pass: collect candidate `arrayElement(m, const_key)` lookups and all other reads of eligible columns.
-    /// Inside lambdas and `ALIAS` column expressions we do not substitute lookups, but still scan for references
-    /// to eligible `Map` columns so we never double-read both the full `Map` and a key subcolumn.
-    std::vector<std::pair<QueryTreeNodePtr, ShardMapKeyRewrite>> candidates;
-    struct PendingNode
-    {
-        QueryTreeNodePtr node;
-        bool inside_lambda = false;
-        bool can_rewrite = true;
-    };
-    std::unordered_map<const IQueryTreeNode *, UInt8> visited;
-    NameSet other_column_reads;
-    const auto physical_columns = GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns();
-    std::vector<PendingNode> pending;
-    pending.reserve(query.getChildren().size());
-    for (const auto & child : query.getChildren())
-        pending.push_back(PendingNode{child, /*inside_lambda=*/false, /*can_rewrite=*/true});
-
-    while (!pending.empty())
-    {
-        auto [node, inside_lambda, can_rewrite] = std::move(pending.back());
-        pending.pop_back();
-        if (!node || node.get() == table.get())
-            continue;
-
-        const UInt8 visit_mask = static_cast<UInt8>((inside_lambda ? 2 : 1) << (can_rewrite ? 0 : 2));
-        auto & seen = visited[node.get()];
-        if (seen & visit_mask)
-            continue;
-        seen |= visit_mask;
-
-        const auto type = node->getNodeType();
-        if (type == QueryTreeNodeType::QUERY || type == QueryTreeNodeType::UNION)
-        {
-            if (isCorrelatedQueryOrUnionNode(node))
-                return;
-            continue;
-        }
-        if (type == QueryTreeNodeType::LAMBDA)
-        {
-            /// Do not rewrite lookups inside a lambda body: `PlannerActionsVisitor` captures outer columns
-            /// for the lambda scope and `CollectPrewhereTableExpressionVisitor` skips lambdas.
-            if (const auto * lambda = node->as<LambdaNode>(); lambda && lambda->getExpression())
-                pending.push_back(PendingNode{lambda->getExpression(), /*inside_lambda=*/true, /*can_rewrite=*/false});
-            continue;
-        }
-        if (const auto * column = node->as<ColumnNode>())
-        {
-            const auto column_source = column->getColumnSourceOrNull();
-            if (inside_lambda && column_source && column_source->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS)
-                continue;
-            if (column_source.get() != table.get())
-                return;
-            if (column->hasExpression())
-            {
-                /// Scan `ALIAS` column expressions to detect full-Map reads without rewriting inside them.
-                pending.push_back(PendingNode{column->getExpression(), inside_lambda, /*can_rewrite=*/false});
-                continue;
-            }
-            auto resolved = snapshot.tryGetColumn(physical_columns, column->getColumnName());
-            if (resolved && eligible.contains(resolved->getNameInStorage()))
-                other_column_reads.insert(column->getColumnName());
-            continue;
-        }
-        if (const auto * function = node->as<FunctionNode>())
-        {
-            has_aggregation |= function->isAggregationCall();
-            const auto & name = function->getFunctionName();
-            /// At partial stages the initiator still needs the window's original inputs.
-            if ((function->isWindowCall() && options.to_stage != QueryProcessingStage::Complete)
-                || name == "indexHint" || name == "arrayJoin")
-                return;
-            if (can_rewrite)
-            {
-                if (auto rewrite = tryBuildShardMapKeyExpression(*function, table, eligible))
-                {
-                    candidates.emplace_back(std::move(node), std::move(*rewrite));
-                    continue;
-                }
-            }
-        }
-        for (const auto & child : node->getChildren())
-            pending.push_back(PendingNode{child, inside_lambda, can_rewrite});
-    }
-
-    if (candidates.empty())
-        return;
-
-    /// If an aggregate function appeared in SELECT/ORDER BY without GROUP BY, also respect aggregate projections.
-    if (has_aggregation && use_projections && !snapshot.metadata->getProjections().empty())
-        eligible = getShardBucketedMapEligibleColumns(*snapshot.metadata, use_projections, /*has_aggregation=*/true);
-
-    /// Second pass: if the shard already reads the whole `Map` or an enclosing container, the lookup
-    /// can use that data without a second physical read. Stop at the storage root, which may contain dots.
-    const auto full_map_already_read = [&](const ShardMapKeyRewrite & rewrite)
-    {
-        if (other_column_reads.empty())
-            return false;
-        if (other_column_reads.contains(rewrite.logical_leaf_name))
-            return true;
-        if (rewrite.logical_leaf_name.size() <= rewrite.root_column_name.size())
-            return false;
-        String path = rewrite.logical_leaf_name;
-        while (path.size() > rewrite.root_column_name.size())
-        {
-            const auto dot = path.rfind('.');
-            if (dot == String::npos || dot < rewrite.root_column_name.size())
-                break;
-            path.resize(dot);
-            if (other_column_reads.contains(path))
-                return true;
-        }
-        return false;
-    };
-
-    auto & data = planner_context.getOrCreateTableExpressionData(table);
-    for (auto & [logical, rewrite] : candidates)
-    {
-        if (!eligible.contains(rewrite.root_column_name) || full_map_already_read(rewrite))
-            continue;
-        const auto & column = rewrite.logical_column->getColumn();
-        /// Authorize the original reference and keep its logical action name, while only reading the subcolumn.
-        data.markColumnForAccessCheck(column.name);
-        data.addLogicalMapColumnIdentifier(column.name, GlobalPlannerContext::buildColumnIdentifier(column, table));
-        planner_context.addShardMapKeyExpression(logical, std::move(rewrite.physical));
-    }
-}
 
 class CollectSourceColumnsVisitor : public InDepthQueryTreeVisitorWithContext<CollectSourceColumnsVisitor>
 {
@@ -247,19 +51,6 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
-        if (auto physical = planner_context->getShardMapKeyExpression(node))
-        {
-            const auto & column_node = physical->as<ColumnNode &>();
-            auto & data = planner_context->getOrCreateTableExpressionData(column_node.getColumnSource());
-            const auto & column = column_node.getColumn();
-            if (!data.hasColumn(column.name))
-                data.addColumn(
-                    column,
-                    planner_context->getGlobalPlannerContext()->createColumnIdentifierOrGet(column, column_node.getColumnSource()),
-                    /*is_selected_column=*/false);
-            return;
-        }
-
         if (isIndexHintFunction(node))
         {
             is_inside_index_hint_function = true;
@@ -455,8 +246,7 @@ public:
         /// Do not traverse Materialized CTE subquery, because it is executed separately.
         if (auto * table_node = parent_node->as<TableNode>())
             return child_node != table_node->getMaterializedCTESubquery();
-        return !(planner_context->hasShardMapKeyExpression(parent_node) || checkSubquery(child_node)
-            || isAliasColumn(parent_node) || inlined_alias_expressions.contains(parent_node.get()));
+        return !(checkSubquery(child_node) || isAliasColumn(parent_node) || inlined_alias_expressions.contains(parent_node.get()));
     }
 
     static bool isIndexHintFunction(const QueryTreeNodePtr & node)
@@ -501,9 +291,8 @@ private:
 class CollectPrewhereTableExpressionVisitor : public ConstInDepthQueryTreeVisitor<CollectPrewhereTableExpressionVisitor>
 {
 public:
-    CollectPrewhereTableExpressionVisitor(const QueryTreeNodePtr & query_node_, const PlannerContext & planner_context_)
+    explicit CollectPrewhereTableExpressionVisitor(const QueryTreeNodePtr & query_node_)
         : query_node(query_node_)
-        , planner_context(planner_context_)
     {}
 
     [[nodiscard]] const QueryTreeNodePtr & getPrewhereTableExpression() const
@@ -513,13 +302,6 @@ public:
 
     void visitImpl(const QueryTreeNodePtr & node)
     {
-        if (auto physical = planner_context.getShardMapKeyExpression(node))
-        {
-            /// Check PREWHERE support for the subcolumn that storage will actually read.
-            visit(physical);
-            return;
-        }
-
         auto * column_node = node->as<ColumnNode>();
         if (!column_node)
             return;
@@ -580,10 +362,8 @@ public:
                 query_node->formatASTForErrorMessage());
     }
 
-    [[nodiscard]] bool needChildVisit(const QueryTreeNodePtr & parent, const QueryTreeNodePtr & child_node) const
+    static bool needChildVisit(const QueryTreeNodePtr &, const QueryTreeNodePtr & child_node)
     {
-        if (planner_context.hasShardMapKeyExpression(parent))
-            return false;
         auto child_node_type = child_node->getNodeType();
         return child_node_type != QueryTreeNodeType::QUERY &&
                child_node_type != QueryTreeNodeType::UNION &&
@@ -592,7 +372,6 @@ public:
 
 private:
     QueryTreeNodePtr query_node;
-    const PlannerContext & planner_context;
     QueryTreeNodePtr table_expression;
     StorageSnapshotPtr table_storage_snapshot;
     std::optional<NameSet> table_supported_prewhere_columns;
@@ -643,10 +422,9 @@ void markWatermarkColumnsForAccessCheck(const TableNode & table_node, TableExpre
 
 }
 
-void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr & planner_context, const SelectQueryOptions & options)
+void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr & planner_context)
 {
     auto & query_node_typed = query_node->as<QueryNode &>();
-    collectShardMapKeyExpressions(query_node_typed, *planner_context, options);
     auto table_expressions_nodes = extractTableExpressions(query_node_typed.getJoinTreeNodeTyped());
 
     const auto query_context = planner_context->getQueryContext();
@@ -684,7 +462,7 @@ void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr
 
     if (query_node_typed.hasPrewhere())
     {
-        CollectPrewhereTableExpressionVisitor collect_prewhere_table_expression_visitor(query_node, *planner_context);
+        CollectPrewhereTableExpressionVisitor collect_prewhere_table_expression_visitor(query_node);
         collect_prewhere_table_expression_visitor.visit(query_node_typed.getPrewhere());
 
         auto prewhere_table_expression = collect_prewhere_table_expression_visitor.getPrewhereTableExpression();
