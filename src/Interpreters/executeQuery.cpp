@@ -37,6 +37,7 @@
 #include <Processors/Transforms/getSourceFromASTInsertQuery.h>
 #include <Processors/Formats/Impl/NullFormat.h>
 
+#include <Parsers/HiddenSecretsCollector.h>
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/ASTIdentifier.h>
@@ -980,12 +981,13 @@ static String maskQueryTextForLogging(const String & query, size_t max_length)
     return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
 }
 
-/// The one-line format of `ast` with its secrets hidden, but without `query_masking_rules`.
-static String formatHidingSecretsOnly(const IAST & ast)
+/// The one-line format of `ast` with its secrets hidden, but without `query_masking_rules`, and the values it hides.
+static String formatHidingSecretsOnly(const IAST & ast, HiddenSecretsCollector & hidden_secrets)
 {
     WriteBufferFromOwnString buf;
     IAST::FormatSettings settings(/*one_line=*/ true);
     settings.show_secrets = false;
+    settings.hidden_secrets = &hidden_secrets;
     settings.print_pretty_type_names = false;
     settings.identifier_quoting_rule = IdentifierQuotingRule::WhenNecessary;
     settings.identifier_quoting_style = IdentifierQuotingStyle::Backticks;
@@ -3225,10 +3227,10 @@ static BlockIO executeQueryImpl(
         if (out_ast && out_ast->hasSecretParts())
         {
             /// An error can quote a value the query text hides, like a setting value it rejects: the messages of
-            /// the query hide these values too. Compared without `query_masking_rules`, whose replacements would
-            /// stop the comparison.
-            String hiding_secrets = formatHidingSecretsOnly(*out_ast);
-            CurrentThread::attachQuerySecrets(collectHiddenValues(out_ast->formatWithSecretsOneLine(), hiding_secrets));
+            /// the query hide these values too.
+            HiddenSecretsCollector hidden_secrets;
+            String hiding_secrets = formatHidingSecretsOnly(*out_ast, hidden_secrets);
+            CurrentThread::attachQuerySecrets(std::move(hidden_secrets).extractValues());
 
             query_for_logging = formattedASTForQueryLog(std::move(hiding_secrets), log_queries_cut_to_length);
         }
@@ -3674,6 +3676,13 @@ static BlockIO executeQueryImpl(
                 // Increment InsertQuery for async insert with inline data
                 ProfileEvents::increment(ProfileEvents::InsertQuery);
 
+                /// Report buffered data size so X-ClickHouse-Summary is not all-zero (issue #57768).
+                /// Not via QueryStatus::updateProgressIn: it may block on `priority` after the data is already queued.
+                Progress accepted_progress;
+                accepted_progress.async_accepted_bytes = result.async_accepted_bytes;
+                if (auto progress_callback = context->getProgressCallback())
+                    progress_callback(accepted_progress);
+
                 if (settings[Setting::wait_for_async_insert])
                 {
                     auto timeout = saturatedMilliseconds(settings[Setting::wait_for_async_insert_timeout].totalMilliseconds()).count();
@@ -4022,7 +4031,8 @@ static BlockIO executeQueryImpl(
             }
         }
 
-        if (process_list_entry)
+        /// A query without a pipeline has done all its work in the interpreter, so it has finished even if it was killed meanwhile.
+        if (process_list_entry && (query_plan || res.pipeline.initialized()))
         {
             /// Query was killed before execution
             auto query_status = process_list_entry->getQueryStatus();
@@ -4283,8 +4293,9 @@ static bool isReadOnlyQuery(const ASTPtr & ast)
 /// Nothing else drops the databases and tables the fuzzer creates, so each one gets a UUID chosen here, to be found and dropped
 /// right after its statement. The statements of `PARALLEL WITH` and `EXECUTE AS` run as internal queries, which are not fuzzed
 /// on their own. A temporary table goes with the fuzzed query's session, and an `ATTACH` without a definition brings back an
-/// existing object with its own UUID.
-static VectorWithMemoryTracking<UUID> assignUUIDsToFuzzedCreates(const ASTPtr & ast)
+/// existing object with its own UUID. Returns nothing for a statement with a table `ATTACH` that has a definition and no `FROM`,
+/// which is not run: with a new UUID the replicas of a `Replicated` database fail to replay it, and without one nothing drops it.
+static std::optional<VectorWithMemoryTracking<UUID>> assignUUIDsToFuzzedCreates(const ASTPtr & ast)
 {
     VectorWithMemoryTracking<UUID> uuids;
     VectorWithMemoryTracking<ASTPtr> statements{ast};
@@ -4302,6 +4313,8 @@ static VectorWithMemoryTracking<UUID> assignUUIDsToFuzzedCreates(const ASTPtr & 
             /// For a database, a `SETTINGS` clause without `ENGINE` defines an `Atomic` one.
             const bool has_definition = create->columns_list
                 || (create->storage && (create->storage->engine || (!create->table && create->storage->settings)));
+            if (create->attach && create->table && !create->has_attach_from_path && has_definition)
+                return std::nullopt;
             if (!create->attach || has_definition)
             {
                 /// A generated name can already belong to the seed or another table or view.
@@ -4483,6 +4496,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         removeOnClusterFromFuzzedQuery(fuzzed_ast);
 
         const auto created_uuids = assignUUIDsToFuzzedCreates(fuzzed_ast);
+        if (!created_uuids)
+            continue;
 
         /// The fuzzer can produce structurally invalid ASTs (e.g. mismatched children counts)
         /// that cause crashes during formatting. Catch and skip those.
@@ -4523,7 +4538,7 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             if (fuzz_session_context)
                 fuzz_session_context->setCurrentTransaction(NO_TRANSACTION_PTR);
 
-            for (const auto & uuid : created_uuids)
+            for (const auto & uuid : *created_uuids)
                 dropFuzzedCopy(uuid, context);
         };
 
