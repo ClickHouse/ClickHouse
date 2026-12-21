@@ -187,15 +187,18 @@ def _extract_macro_regions(lines):
     return regions
 
 
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+
 def _normalize_code(text):
     """Single-pass lexer: blank the *contents* of string literals and replace comments with spaces,
     so no token inside a description, a comment or a custom raw-string delimiter can be mistaken for
     the tier argument, and no stray quote inside a comment can swallow a declaration. Newlines and
     macro-continuation backslashes are preserved for later line joining.
 
-    Handles: line comments, block comments, normal strings, and raw strings with an arbitrary
-    delimiter (`R"delim(...)delim"`). A `'` is left as-is (it is a digit separator like 10'000 in
-    this macro body, not a char-literal delimiter)."""
+    Handles: line comments, block comments, normal strings, raw strings with an arbitrary delimiter
+    (`R"delim(...)delim"`), and char literals. A `'` flanked by (hex) digits is a digit separator
+    (e.g. 10'000) and kept; otherwise it opens a char literal whose contents are blanked."""
     out = []
     i, n = 0, len(text)
     while i < n:
@@ -240,9 +243,23 @@ def _normalize_code(text):
             i += 1  # skip closing quote
             out.append('""')
             continue
-        # Note: `'` is NOT treated as a char-literal delimiter. In this macro body an apostrophe is a
-        # digit separator (e.g. 10'000); there are no char literals to blank, and char-literal
-        # handling would mis-span across digit separators.
+        if c == "'":
+            # A `'` is either a digit separator (e.g. 10'000) or a char-literal delimiter. It is a
+            # digit separator only when flanked by (hex) digits; otherwise it opens a char literal,
+            # whose contents must be blanked - a char literal like '"' would otherwise have its inner
+            # double-quote mistaken for the start of a string literal and swallow following code.
+            prev = text[i - 1] if i > 0 else ""
+            nxt = text[i + 1] if i + 1 < n else ""
+            if prev in _HEX_DIGITS and nxt in _HEX_DIGITS:
+                out.append("'")
+                i += 1
+                continue
+            i += 1
+            while i < n and text[i] != "'":
+                i += 2 if text[i] == "\\" else 1
+            i += 1  # skip closing quote
+            out.append("'x'")  # neutral placeholder, no commas/parens/quotes
+            continue
         out.append(c)
         i += 1
     return "".join(out)
@@ -387,6 +404,13 @@ def base_declared_names():
 def _list_wellformedness_errors():
     """Errors that depend only on the two lists (no source/base needed)."""
     errors = []
+    # Both classification files are mandatory: a missing one is not an empty list but a deleted
+    # registry, which would silently drop every existing classification - fail instead of pass.
+    for path in (WITHOUT_RESTART_FILE, RESTART_REQUIRED_FILE):
+        if not os.path.exists(path):
+            errors.append(
+                f"Missing mandatory classification list {os.path.relpath(path, REPO_ROOT)}"
+            )
     without_restart = load_name_list(WITHOUT_RESTART_FILE)
     restart_entries = load_restart_required(RESTART_REQUIRED_FILE)
     without_restart_set = set(without_restart)

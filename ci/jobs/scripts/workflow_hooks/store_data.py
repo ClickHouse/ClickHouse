@@ -297,34 +297,37 @@ def store_server_settings_added_names(info):
             pr_number = info.linked_pr_number
         if pr_number <= 0:
             raise RuntimeError("could not resolve the PR number for the server-settings diff")
-        refs = json.loads(
-            GH.get_output_with_retries(
-                f"gh api repos/{info.repo_name}/pulls/{pr_number} --jq '{{base: .base.sha, head: .head.sha}}'",
-                verbose=True,
-                strict=True,
-            )
-        )
-        if not (_is_commit_sha(refs.get("base")) and _is_commit_sha(refs.get("head"))):
-            raise RuntimeError(
-                f"could not resolve the base and head commits of PR {pr_number}: {refs}"
-            )
+        # Pin the head to THIS workflow's triggering revision (`info.sha`), not the live PR head,
+        # which may have advanced by a later push - otherwise the added set could reflect a commit
+        # other than the one the Style job is checking. Only the base BRANCH is taken from the PR;
+        # the merge base of a pinned head with it is the stable fork point regardless of base drift.
+        head = info.sha
+        if not _is_commit_sha(head):
+            raise RuntimeError(f"the triggering revision is not a commit id: {head!r}")
+        base_ref = GH.get_output_with_retries(
+            f"gh api repos/{info.repo_name}/pulls/{pr_number} --jq .base.ref",
+            verbose=True,
+            strict=True,
+        ).strip()
+        if not base_ref:
+            raise RuntimeError(f"could not resolve the base ref of PR {pr_number}")
         merge_base = GH.get_output_with_retries(
-            f"gh api 'repos/{info.repo_name}/compare/{refs['base']}...{refs['head']}?per_page=1' "
+            f"gh api 'repos/{info.repo_name}/compare/{base_ref}...{head}?per_page=1' "
             "--jq .merge_base_commit.sha",
             verbose=True,
             strict=True,
         ).strip()
         if not _is_commit_sha(merge_base):
             raise RuntimeError(
-                f"could not resolve the merge base of PR {pr_number}: {merge_base!r}"
+                f"could not resolve the merge base of PR {pr_number} ({base_ref}...{head}): {merge_base!r}"
             )
         head_non_obsolete, head_obsolete = parse_server_settings_text(
-            "\n".join(fetch_file_at(info.repo_name, SERVER_SETTINGS_FILE, refs["head"])),
-            f"{refs['head']}:{SERVER_SETTINGS_FILE}",
+            "\n".join(fetch_file_at(info.repo_name, SERVER_SETTINGS_FILE, head)),
+            f"{head}:{SERVER_SETTINGS_FILE}",
         )
         if not head_non_obsolete:
             raise RuntimeError(
-                f"parsed zero server settings from {SERVER_SETTINGS_FILE} at head {refs['head']}"
+                f"parsed zero server settings from {SERVER_SETTINGS_FILE} at head {head}"
             )
         base_non_obsolete, base_obsolete = parse_server_settings_text(
             "\n".join(fetch_file_at(info.repo_name, SERVER_SETTINGS_FILE, merge_base)),
@@ -337,7 +340,7 @@ def store_server_settings_added_names(info):
             )
         added = sorted(head_non_obsolete - base_declared)
         info.store_kv_data("server_settings_added_names", added)
-        print(f"Stored {len(added)} added server settings ({merge_base}...{refs['head']}): {added}")
+        print(f"Stored {len(added)} added server settings ({merge_base}...{head}): {added}")
     except Exception as e:
         message = settings_history_fetch_error_message(e)
         print(f"WARNING: failed to compute added server settings: {message}")
