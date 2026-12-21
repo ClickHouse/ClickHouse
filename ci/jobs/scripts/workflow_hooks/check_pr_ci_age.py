@@ -1,5 +1,7 @@
 """Fails the merge group of a pull request whose newest PR CI run on its head commit is
-older than `MAX_PR_CI_AGE_DAYS`, or that has no PR CI run on its head commit.
+older than `MAX_PR_CI_AGE_DAYS`, or that has no PR CI run on its head commit, or whose
+head's `Mergeable Check` status is older than that (a reopened PR keeps the status of its
+earlier run).
 
 A PR CI run tests the pull request merged with the master of the day the run was
 created, with the jobs of that day. The merge queue runs only a subset of them.
@@ -11,9 +13,11 @@ from datetime import datetime, timedelta, timezone
 
 from praktika.gh import GH
 from praktika.info import Info
+from praktika.settings import Settings
 
 MAX_PR_CI_AGE_DAYS = 14
 PR_WORKFLOW_NAME = "PR"
+MERGEABLE_CHECK_STATUS = Settings.READY_FOR_MERGE_CUSTOM_STATUS_NAME
 
 _HEAD_QUERY = """
 query($owner: String!, $name: String!, $number: Int!) {
@@ -25,13 +29,14 @@ query($owner: String!, $name: String!, $number: Int!) {
 
 # appId 15368 is the GitHub Actions app: its check suites are the workflow runs.
 _RUNS_QUERY = """
-query($owner: String!, $name: String!, $sha: GitObjectID!) {
+query($owner: String!, $name: String!, $sha: GitObjectID!, $context: String!) {
   repository(owner: $owner, name: $name) {
     object(oid: $sha) {
       ... on Commit {
         checkSuites(last: 100, filterBy: {appId: 15368}) {
           nodes { workflowRun { event createdAt url workflow { name } } }
         }
+        status { context(name: $context) { createdAt } }
       }
     }
   }
@@ -44,8 +49,9 @@ def _parse_time(value):
 
 
 def newest_pr_run(pr_number, repo):
-    """The head sha of the pull request and its newest PR workflow run on that sha
-    (`None` if there is none)."""
+    """The head sha of the pull request, its newest PR workflow run on that sha
+    (`None` if there is none), and when the `Mergeable Check` status of that sha was
+    posted (`None` if it has none)."""
     owner, name = repo.split("/", 1)
     data = GH._gh_graphql_json(
         _HEAD_QUERY, {"owner": owner, "name": name, "number": int(pr_number)}
@@ -53,9 +59,18 @@ def newest_pr_run(pr_number, repo):
     head_sha = data["data"]["repository"]["pullRequest"]["headRefOid"]
 
     data = GH._gh_graphql_json(
-        _RUNS_QUERY, {"owner": owner, "name": name, "sha": head_sha}
+        _RUNS_QUERY,
+        {
+            "owner": owner,
+            "name": name,
+            "sha": head_sha,
+            "context": MERGEABLE_CHECK_STATUS,
+        },
     )
     commit = data["data"]["repository"]["object"] or {}
+    mergeable_check_time = ((commit.get("status") or {}).get("context") or {}).get(
+        "createdAt"
+    )
     suites = (commit.get("checkSuites") or {}).get("nodes") or []
     runs = [
         suite["workflowRun"]
@@ -65,8 +80,12 @@ def newest_pr_run(pr_number, repo):
         and (suite["workflowRun"]["workflow"] or {}).get("name") == PR_WORKFLOW_NAME
     ]
     if not runs:
-        return head_sha, None
-    return head_sha, max(runs, key=lambda run: _parse_time(run["createdAt"]))
+        return head_sha, None, mergeable_check_time
+    return (
+        head_sha,
+        max(runs, key=lambda run: _parse_time(run["createdAt"])),
+        mergeable_check_time,
+    )
 
 
 def check(pr_number, repo):
@@ -74,7 +93,7 @@ def check(pr_number, repo):
         print(f"ERROR: unknown pull request number: {pr_number}")
         return False
 
-    head_sha, run = newest_pr_run(pr_number, repo)
+    head_sha, run, mergeable_check_time = newest_pr_run(pr_number, repo)
     if run is None:
         print(
             f"ERROR: No CI run found on the head {head_sha} of PR #{pr_number}. "
@@ -96,6 +115,19 @@ def check(pr_number, repo):
             f"add it to the merge queue again."
         )
         return False
+
+    # A new run does not reset `Mergeable Check`, only its end posts it: after a reopen, the status that let
+    # the PR into the queue can still be the one of an older run.
+    if mergeable_check_time:
+        status_age = datetime.now(timezone.utc) - _parse_time(mergeable_check_time)
+        if status_age > timedelta(days=MAX_PR_CI_AGE_DAYS):
+            print(
+                f"ERROR: The `{MERGEABLE_CHECK_STATUS}` status on the head {head_sha} of PR #{pr_number} was "
+                f"posted {status_age.total_seconds() / 86400:.1f} days ago, by a CI run older than the newest one "
+                f"({run['url']}, created {age_days:.1f} days ago). Wait for the newest run to finish, then add "
+                f"the pull request to the merge queue again."
+            )
+            return False
 
     print(
         f"The newest CI run on the head {head_sha} of PR #{pr_number} ({run['url']}) "
