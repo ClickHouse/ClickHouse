@@ -45,7 +45,7 @@ If you have data populated on a target topic, you can adapt the following for us
 </Step>
 <Step title="Configure ClickHouse" id="2-configure-clickhouse">
 
-This step is required if you're connecting to a secure Kafka. These settings can't be passed through the SQL DDL commands and must be configured in the ClickHouse config.xml. We assume you're connecting to a SASL secured instance. This is the simplest method when interacting with Confluent Cloud.
+This step is required if you're connecting to a secure Kafka. We assume you're connecting to a SASL secured instance. This is the simplest method when interacting with Confluent Cloud.
 
 ```xml
 <clickhouse>
@@ -54,9 +54,12 @@ This step is required if you're connecting to a secure Kafka. These settings can
        <sasl_password>password</sasl_password>
        <security_protocol>sasl_ssl</security_protocol>
        <sasl_mechanisms>PLAIN</sasl_mechanisms>
+       <bootstrap_servers>kafka_host:9092</bootstrap_servers>
    </kafka>
 </clickhouse>
 ```
+
+Since version 27.1, the SASL username and password of the `<kafka>` section are used only with the brokers that this section sets in `<bootstrap_servers>`. These brokers replace the broker list of every Kafka table that does not use a named collection. To connect a table to other brokers, use a named collection. Without `<bootstrap_servers>` in `<kafka>`, a table that sets its own brokers must also set `kafka_sasl_username` and `kafka_sasl_password` in its `SETTINGS`.
 
 Either place the above snippet inside a new file under your conf.d/ directory or merge it into existing configuration files. For settings that can be configured, see [here](/reference/engines/table-engines/integrations/kafka#configuration).
 
