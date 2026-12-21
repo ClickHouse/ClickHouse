@@ -18,7 +18,8 @@ It also covers the per-query secret hash over a cluster with a `<secret>`:
 from protocol revision 54503 each field of the hash is prefixed with its
 size, so moving bytes from `initial_user` into `query_id` no longer keeps
 the hash, and a Hello that lowers the revision of such an initiator is
-refused.
+refused. From protocol revision 54504 the hash also covers `initial_address`,
+which the shard uses for the `HOST` check of the initial user.
 """
 
 import hashlib
@@ -364,6 +365,10 @@ REVISION_V3 = 54503
 # (DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE).
 REVISION_QUERY_PLAN_SERIALIZATION_RANGE = 54502
 SALT_MARKER_V3 = b"hash_v3:"
+# From this revision on, the hash also covers `initial_address`, and the salt of the initiator starts with
+# `SALT_MARKER_V4` (DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V4).
+REVISION_V4 = 54504
+SALT_MARKER_V4 = b"hash_v3:hash_v4:"
 CLUSTER_SECRET = b"interserver_secret_for_test"
 
 
@@ -426,14 +431,16 @@ def open_interserver_connection(revision, salt):
     return connection, nonce
 
 
-def build_interserver_query(revision, query_id, initial_user, query, auth_hash):
+def build_interserver_query(
+    revision, query_id, initial_user, query, auth_hash, initial_address=b"127.0.0.1:9000"
+):
     """A SECONDARY_QUERY `Query` packet, laid out as `Connection::sendQuery` and `ClientInfo::write`."""
     client_info = b"".join(
         [
             b"\x02",  # query_kind = SECONDARY_QUERY
             encode_string(initial_user),
             encode_string(b""),  # initial_query_id
-            encode_string(b"127.0.0.1:9000"),  # initial_address
+            encode_string(initial_address),
             (0).to_bytes(8, "little"),  # initial_query_start_time_microseconds
             b"\x01",  # interface = TCP
             encode_string(b""),  # os_user
@@ -485,6 +492,34 @@ def framed_hash(fields):
     return hashlib.sha256(
         b"".join(str(len(f)).encode() + b":" + f for f in fields + [b""])
     ).digest()
+
+
+def hash_with_address(fields, initial_address):
+    # From `REVISION_V4` on the initial address is the last field, after the current roles.
+    return hashlib.sha256(
+        b"".join(str(len(f)).encode() + b":" + f for f in fields + [b"", initial_address])
+    ).digest()
+
+
+def send_query_with_initial_address(hashed_address, sent_address, query):
+    """Send a `REVISION_V4` SECONDARY_QUERY of the user `host_limited` whose hash covers `hashed_address`
+    while the packet carries `sent_address`, as a relay that rewrites the address would do."""
+    salt = SALT_MARKER_V4 + b"A" * 16
+    query_id = b"initial_address_query_id"
+    connection, nonce = open_interserver_connection(REVISION_V4, salt)
+    with connection:
+        fields = [salt, str(nonce).encode(), CLUSTER_SECRET, query, query_id, b"host_limited", b"\x00"]
+        connection.sendall(
+            build_interserver_query(
+                REVISION_V4,
+                query_id,
+                b"host_limited",
+                query,
+                hash_with_address(fields, hashed_address),
+                initial_address=sent_address,
+            )
+        )
+        return read_until_idle(connection)
 
 
 def send_interserver_query(revision, salt, hash_function, hashed, sent, query):
@@ -569,27 +604,65 @@ def test_legacy_hash_from_older_initiator(secret_data):
     assert b"TOP_SECRET_ADMIN_ONLY" not in response
 
 
-def test_downgraded_initiator_rejected(started_cluster):
-    """The salt of a `REVISION_V3` initiator carries a marker that every hash covers, so a relay that
-    lowers the revision in both Hello packets to fall back to the legacy hash is refused."""
-    salt = SALT_MARKER_V3 + b"A" * 24
+@pytest.fixture
+def host_limited_data(started_cluster):
+    """A table that the user `host_limited` may read, but only from 10.0.0.0/8."""
+    node.query(
+        "CREATE TABLE default.host_limited_data (value String) ENGINE = MergeTree ORDER BY value"
+    )
+    node.query("INSERT INTO default.host_limited_data VALUES ('READ_FROM_ALLOWED_ADDRESS')")
+    node.query("CREATE USER host_limited IDENTIFIED WITH no_password HOST IP '10.0.0.0/8'")
+    node.query("GRANT SELECT ON default.host_limited_data TO host_limited")
+    try:
+        yield b"SELECT * FROM default.host_limited_data"
+    finally:
+        node.query("DROP TABLE IF EXISTS default.host_limited_data SYNC")
+        node.query("DROP USER IF EXISTS host_limited")
+
+
+def test_hash_binds_initial_address(host_limited_data):
+    """The shard checks the `HOST` restriction of the initial user against `initial_address`, so a relay
+    that replaces a denied address with an allowed one must break the hash."""
+    allowed = b"10.9.8.7:12345"
+    denied = b"192.0.2.123:2222"
+
+    response = send_query_with_initial_address(allowed, allowed, host_limited_data)
+    assert b"READ_FROM_ALLOWED_ADDRESS" in response
+
+    needle = "Interserver authentication failed. (AUTHENTICATION_FAILED)"
+    log_before = int(node.count_in_log(needle))
+    response = send_query_with_initial_address(denied, allowed, host_limited_data)
+    assert b"READ_FROM_ALLOWED_ADDRESS" not in response
+    assert wait_for_log_growth(needle, log_before) > log_before
+
+
+@pytest.mark.parametrize(
+    "revision, salt",
+    [
+        pytest.param(REVISION_V3, SALT_MARKER_V3 + b"A" * 24, id="v3"),
+        pytest.param(REVISION_V4, SALT_MARKER_V4 + b"A" * 16, id="v4"),
+    ],
+)
+def test_downgraded_initiator_rejected(started_cluster, revision, salt):
+    """The salt of an initiator carries a marker of its hash that every hash covers, so a relay that
+    lowers the revision in both Hello packets to fall back to an older hash is refused."""
     failure_reason = (
         f"Interserver authentication failed: the initiator uses the secret hash of protocol revision "
-        f"{REVISION_V3}, but declares revision {REVISION_V3 - 1}"
+        f"{revision}, but declares revision {revision - 1}"
     )
     log_before = int(node.count_in_log(failure_reason))
     session_log_before = count_login_failures(failure_reason)
 
     kind, _ = send_hello_and_classify_response(
-        node, build_interserver_hello(b"secret_cluster", REVISION_V3 - 1, salt)
+        node, build_interserver_hello(b"secret_cluster", revision - 1, salt)
     )
     assert kind == "closed"
     assert wait_for_log_growth(failure_reason, log_before) > log_before
     assert count_login_failures(failure_reason) > session_log_before
 
     # The same salt with the revision it implies, and an older initiator's salt, are accepted.
-    for revision, accepted_salt in [(REVISION_V3, salt), (REVISION_V3 - 1, b"A" * 32)]:
+    for accepted_revision, accepted_salt in [(revision, salt), (REVISION_V3 - 1, b"A" * 32)]:
         kind, response = send_hello_and_classify_response(
-            node, build_interserver_hello(b"secret_cluster", revision, accepted_salt)
+            node, build_interserver_hello(b"secret_cluster", accepted_revision, accepted_salt)
         )
-        assert kind == "other" and response[0] == 0, (revision, accepted_salt, kind)
+        assert kind == "other" and response[0] == 0, (accepted_revision, accepted_salt, kind)

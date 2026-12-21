@@ -938,7 +938,7 @@ void Connection::sendClusterNameAndSalt()
     pcg64_fast rng(randomSeed());
     UInt64 rand = rng();
 
-    salt = String(INTERSERVER_SALT_MARKER_V3) + encodeSHA256(&rand, sizeof(rand)).substr(0, 32 - INTERSERVER_SALT_MARKER_V3.size());
+    salt = String(INTERSERVER_SALT_MARKER_V4) + encodeSHA256(&rand, sizeof(rand)).substr(0, 32 - INTERSERVER_SALT_MARKER_V4.size());
 
     writeStringBinary(cluster, *out);
     writeStringBinary(salt, *out);
@@ -1257,7 +1257,8 @@ void Connection::sendQuery(
 
             std::string hash = calculateInterserverQueryHash(
                 server_revision, salt, nonce.value(), cluster_secret, query, query_id,
-                client_info->initial_user, external_roles_str, client_info->current_roles);
+                client_info->initial_user, external_roles_str, client_info->current_roles,
+                client_info->initial_address ? client_info->initial_address->toString() : "");
             writeStringBinary(hash, *out);
 #else
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
