@@ -905,6 +905,14 @@ Possible values:
 - 0 — `SELECT` returns empty result.
 )", 0, \
         {"24.6", false, false, "Allow to throw an error when ListObjects request cannot match any files in HDFS engine instead of empty query result"}) \
+    DECLARE(Bool, sftp_throw_on_zero_files_match, false, R"(
+Throw an error if no files match the globs in the path of the [sftp](/reference/functions/table-functions/sftp) table function or of an [SFTP](/reference/engines/table-engines/integrations/sftp) table.
+
+Possible values:
+- 1 — `SELECT` throws an exception.
+- 0 — `SELECT` returns empty result.
+)", 0, \
+        {"27.1", false, false, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
     DECLARE(Bool, azure_throw_on_zero_files_match, false, R"(
 Throw an error if matched zero files according to glob expansion rules.
 
@@ -929,6 +937,14 @@ Possible values:
 - 0 — `SELECT` throws an exception.
 )", 0, \
         {"24.6", false, false, "Allow to return 0 rows when the requested files don't exist instead of throwing an exception in HDFS table engine"}) \
+    DECLARE(Bool, sftp_ignore_file_doesnt_exist, false, R"(
+Ignore the absence of a file when the [sftp](/reference/functions/table-functions/sftp) table function or an [SFTP](/reference/engines/table-engines/integrations/sftp) table reads a path without globs.
+
+Possible values:
+- 1 — `SELECT` returns empty result.
+- 0 — `SELECT` throws an exception.
+)", 0, \
+        {"27.1", false, false, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
     DECLARE(Bool, azure_ignore_file_doesnt_exist, false, R"(
 Ignore absence of file if it does not exist when reading certain keys.
 
@@ -1036,6 +1052,34 @@ Possible values:
 - 0 — `SELECT` throws an exception if empty file is not compatible with requested format.
 - 1 — `SELECT` returns empty result for empty file.
 )", 0) \
+    DECLARE(Bool, sftp_skip_empty_files, false, R"(
+Enables or disables skipping empty files in the [sftp](/reference/functions/table-functions/sftp) table function and in [SFTP](/reference/engines/table-engines/integrations/sftp) tables.
+
+Possible values:
+- 0 — `SELECT` throws an exception if empty file is not compatible with requested format.
+- 1 — `SELECT` returns empty result for empty file.
+)", 0, \
+        {"27.1", false, false, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
+    DECLARE(Bool, sftp_strict_host_key_checking, true, R"(
+Refuse to connect to an SFTP server whose host key is not known. The host key is known if it is specified in the `host_key` argument of the [sftp](/reference/functions/table-functions/sftp) table function or of the [SFTP](/reference/engines/table-engines/integrations/sftp) table engine, or if the server is in the known hosts file, which is specified by the `sftp_known_hosts_file` server setting.
+
+If disabled, a server with an unknown host key is accepted. Then the server is not authenticated: anyone in the network path can read and replace the data and get the password. A host key that differs from the known one is refused regardless of this setting.
+
+The setting is for the table functions that a query calls. A table, whether it has the `SFTP` engine or is created with `CREATE TABLE ... AS sftp(...)`, is read by other sessions as well, and it always refuses a server with an unknown host key.
+)", 0, \
+        {"27.1", true, true, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
+    DECLARE(UInt64, sftp_max_connections, 8, R"(
+The maximum number of simultaneous connections to an SFTP server that are opened by one [sftp](/reference/functions/table-functions/sftp) table function or by one [SFTP](/reference/engines/table-engines/integrations/sftp) table. Parallel reads of several files, and of several parts of a file in a format such as Parquet, are distributed over these connections. The value is limited to the range from 1 to 64. SSH servers also limit the number of sessions that are being authenticated at the same time (`MaxStartups` in OpenSSH, 10 by default).
+)", 0, \
+        {"27.1", 8, 8, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
+    DECLARE(Milliseconds, sftp_connect_timeout_ms, 10000, R"(
+The timeout in milliseconds for connecting to an SFTP server and for every step of the SSH handshake and of the authentication.
+)", 0, \
+        {"27.1", 10000, 10000, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
+    DECLARE(Milliseconds, sftp_request_timeout_ms, 30000, R"(
+The timeout in milliseconds for waiting for a response of an SFTP server to a request, such as a part of the data of a file or a part of the listing of a directory. When it is exceeded, the connection is closed, and the request is repeated once over a new connection.
+)", 0, \
+        {"27.1", 30000, 30000, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
     DECLARE(Bool, hdfs_skip_hidden_files, false, R"(
 Enables or disables skipping hidden paths when listing files by glob in [HDFS](/reference/engines/table-engines/integrations/hdfs) engine tables: files with a path segment starting with `_` or `.` below the non-glob prefix of the path. A segment containing `=` is a partition directory (such as `_p=1` for a partition column `_p`) and is not hidden. Hive-ecosystem writers (Hive, Spark, Trino) stage in-progress output and write marker files under such paths (`_temporary/`, `.spark-staging-<id>/`, `_SUCCESS`), and reading them races with the writer's commit. Segments within the non-glob prefix are not checked. Tables with `partition_strategy = 'hive'` always skip hidden paths regardless of this setting.
 
@@ -1599,7 +1643,7 @@ Allow suspicious `PRIMARY KEY`/`ORDER BY` for MergeTree (i.e. SimpleAggregateFun
 )", FEATURE_GATE, \
         {"24.3", true, false, "Forbid suspicious PRIMARY KEY/ORDER BY for MergeTree (i.e. SimpleAggregateFunction)"}) \
     DECLARE(Bool, allow_reserved_column_names, false, R"(
-Allow a column of a `MergeTree`-family table to have the name of one of the table's virtual columns (for example `_part`, `_part_offset` or `_table`) in `CREATE TABLE`, `ATTACH TABLE` with a full definition, and `ALTER TABLE ... ADD COLUMN` and `RENAME COLUMN`. Such a column hides the virtual column. Tables that already have such a column are loaded regardless of this setting. Names of persistent virtual columns are always rejected.
+Allow a column of a `MergeTree`-family table to have the name of one of the table's virtual columns (for example `_part`, `_part_offset` or `_table`) in `CREATE TABLE`, `ATTACH TABLE` with a full definition, and `ALTER TABLE ... ADD COLUMN` and `RENAME COLUMN`. Such a column hides the virtual column. Tables that already have such a column are loaded regardless of this setting. Names of persistent virtual columns are always rejected. A column of a `MergeTree` table cannot be renamed to `_part`, `_part_offset` or `_part_data_version`.
 )", FEATURE_GATE, \
         {"26.11", true, false, "Reject columns named like a virtual column of a MergeTree table"}) \
     DECLARE(Bool, allow_suspicious_types_in_group_by, false, R"(
@@ -9729,6 +9773,10 @@ Use cache in schema inference while using azure table function
     DECLARE(Bool, schema_inference_use_cache_for_hdfs, true, R"(
 Use cache in schema inference while using hdfs table function
 )", 0) \
+    DECLARE(Bool, schema_inference_use_cache_for_sftp, true, R"(
+Use cache in schema inference while using the `sftp` table function
+)", 0, \
+        {"27.1", true, true, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
     DECLARE(Bool, schema_inference_use_cache_for_url, true, R"(
 Use cache in schema inference while using url table function
 )", 0) \
@@ -9800,6 +9848,9 @@ To restrict which rows a user can read, use [row policies](/concepts/features/se
     DECLARE(String, additional_result_filter, "", R"(
 An additional filter expression to apply to the result of `SELECT` query.
 This setting is not applied to any subquery.
+In a view with `SQL SECURITY DEFINER` or `NONE`, the value set by the user who runs the query is not applied.
+This includes the query that such a materialized view runs on an `INSERT` into its source.
+A `DEFINER` view uses the value from the settings of its definer.
 
 **Example**
 
@@ -11188,7 +11239,10 @@ You can use functions `timeZone()` and `serverTimeZone()` to get the session tim
 Possible values:
 
 -    Any time zone name from `system.time_zones`, e.g. `Europe/Berlin`, `UTC` or `Zulu`
--    A fixed offset from UTC, spelled `Fixed/UTC±HH:MM:SS`, e.g. `Fixed/UTC+05:30:00`. The offset has to be a whole number of quarters of an hour and no further from UTC than 14 hours, which covers every offset a real time zone has.
+-    An offset from UTC, e.g. `+05:30`, `-0800` or `UTC+3`. A positive offset is east of Greenwich. The offset has to be a whole number of quarters of an hour and no further from UTC than 14 hours, which covers every offset a real time zone has.
+-    An abbreviation that stands for a fixed offset from UTC, e.g. `PST` or `CEST`
+
+An offset and an abbreviation are aliases of the time zone with this fixed offset, whose name is spelled `Fixed/UTC±HH:MM:SS`, e.g. `Fixed/UTC+05:30:00`. The setting keeps this name, which is accepted as well. See [Time zone names](/reference/data-types/datetime#time-zone-names) for the details and for the list of the abbreviations.
 
 Only these names are accepted. A name that only the operating system's time zone database has is not, because ClickHouse ships its own copy of the time zone database so that results do not depend on the host.
 
@@ -12300,6 +12354,22 @@ On server startup, prevent scheduling of refreshable materialized views, as if w
 Allow to create databases with `Engine = MaterializedPostgreSQL(...)`.
 )", EXPERIMENTAL | FEATURE_GATE, allow_experimental_database_materialized_postgresql, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_database_materialized_postgresql`."}) \
+    \
+    DECLARE(Bool, enable_database_overlay, true, R"(
+Allow to create databases with `Engine = Overlay(...)`.
+
+Enabled by default. In version 26.10 the `Overlay` database engine is experimental, and this setting is disabled by default there.
+A database that already exists is loaded regardless of the setting.
+)", 0, \
+        {"27.1", true, true, "New setting. The `Overlay` database engine stays available by default; the setting is disabled by default only in 26.10, where the engine is experimental."}) \
+    \
+    DECLARE(Bool, enable_database_cluster, true, R"(
+Allow to create databases with `Engine = Cluster(...)`.
+
+Enabled by default. In version 26.10 the `Cluster` database engine is experimental, and this setting is disabled by default there.
+A database that already exists is loaded regardless of the setting.
+)", 0, \
+        {"27.1", true, true, "New setting. The `Cluster` database engine stays available by default; the setting is disabled by default only in 26.10, where the engine is experimental."}) \
     \
     DECLARE(Bool, allow_nullable_tuple_in_extracted_subcolumns, true, R"(
 Controls whether extracted subcolumns of type `Tuple(...)` can be typed as `Nullable(Tuple(...))`.
