@@ -69,6 +69,8 @@ protected:
 
     /// Set by a derived algorithm before `initialize` to also enable batch detection when `sourcesHaveLongBatchesOfUniqueKeys`.
     bool uses_batches_of_unique_keys = false;
+    /// Whether `sourcesHaveLongBatchesOfUniqueKeys` held in `initialize`, sampled for every sort description.
+    bool has_long_batches_of_unique_keys = false;
 
     static constexpr size_t min_batch_size_to_take = 8;
     /// At most 1 / `max_share_of_rows_to_check` of the rows is sampled.

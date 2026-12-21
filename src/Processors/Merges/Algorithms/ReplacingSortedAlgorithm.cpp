@@ -81,12 +81,6 @@ void ReplacingSortedAlgorithm::initialize(Inputs inputs)
     /// that block holds no runs of equal keys, the detection is disabled and the merge has to
     /// cost exactly what it costs with the plain heap.
     skip_runs_of_equal_keys = can_skip_to_run_end && batch_detection_enabled;
-
-    take_batches_of_unique_keys = false;
-    if (uses_batches_of_unique_keys && batch_detection_enabled)
-        for (size_t source_num = 0; source_num < sources.size(); ++source_num)
-            if (sources[source_num].chunk && sourceHasUniqueKeys(source_num))
-                take_batches_of_unique_keys = true;
     source_key_runs.assign(sources.size(), {});
 }
 
@@ -300,7 +294,7 @@ NO_INLINE bool ReplacingSortedAlgorithm::takeUniqueRowsOfBatch(SortCursor * curr
 
 IMergingAlgorithm::Status ReplacingSortedAlgorithm::merge()
 {
-    if (take_batches_of_unique_keys)
+    if (has_long_batches_of_unique_keys)
         return mergeImpl<true>();
     return mergeImpl<false>();
 }

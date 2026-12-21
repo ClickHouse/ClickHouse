@@ -108,7 +108,6 @@ private:
     /// Writes the group of the current row and the following rows of the batch in one go. Returns false if nothing was taken.
     bool takeUniqueRowsOfBatch(SortCursor * current_ptr, size_t batch_size);
 
-    bool take_batches_of_unique_keys = false;
     template <bool take_batches>
     Status mergeImpl();
     void insertUniqueRows(const SortCursor & current, size_t begin, size_t end);

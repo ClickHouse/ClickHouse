@@ -46,8 +46,8 @@ void IMergingAlgorithmWithSharedChunks::initialize(Inputs inputs)
     /// `SortCursor`, so it keeps the heap container (see `sortDescriptionCompareIsExpensive`),
     /// and the batches are detected only when the algorithm can make use of them.
     bool compare_is_expensive = sortDescriptionCompareIsExpensive(description);
-    batch_detection_enabled = compare_is_expensive
-        || (uses_batches_of_unique_keys && sourcesHaveLongBatchesOfUniqueKeys())
+    has_long_batches_of_unique_keys = uses_batches_of_unique_keys && sourcesHaveLongBatchesOfUniqueKeys();
+    batch_detection_enabled = compare_is_expensive || has_long_batches_of_unique_keys
         || (uses_runs_of_equal_keys && sourcesHaveRunsWorthSkipping());
     queue = SortingQueueForCursor<SortCursor, SortingQueueStrategy::Batch>(cursors, compare_is_expensive, batch_detection_enabled);
 }
