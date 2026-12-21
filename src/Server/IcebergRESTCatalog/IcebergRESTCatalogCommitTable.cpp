@@ -18,6 +18,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 
+#include <Poco/JSON/Stringifier.h>
 #include <Poco/String.h>
 
 #include <fmt/ranges.h>
@@ -276,7 +277,7 @@ void collectColumns(const Poco::JSON::Object & type, std::optional<Int64> parent
         if (column.isObject(type_key))
         {
             const auto nested_type = getObject(column, type_key);
-            columns[id] = {column_kind, getString(*nested_type, f_type), toJSONString(*nested_type), required, parent_id};
+            columns[id] = {column_kind, getString(*nested_type, f_type), Poco::JSON::Stringifier::stringify(*nested_type), required, parent_id};
             collectColumns(*nested_type, id, columns);
         }
         else
@@ -410,7 +411,7 @@ String getSchemaContent(const Poco::JSON::Object & schema)
 {
     Poco::JSON::Object schema_without_id(schema);
     schema_without_id.remove(f_schema_id);
-    return toJSONString(schema_without_id);
+    return Poco::JSON::Stringifier::stringify(schema_without_id);
 }
 
 void validateSnapshot(const Poco::JSON::Object & snapshot)
