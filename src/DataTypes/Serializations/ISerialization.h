@@ -264,6 +264,8 @@ public:
         double map_buckets_coefficient = 1.0;
         /// Minimum average map size to apply bucketing; if avg size is below this, a single bucket is used.
         size_t map_buckets_min_avg_size = 0;
+        /// In Compact parts, the SHARED typed paths of Object are stored separately if there are at most this many.
+        size_t max_shared_typed_paths_to_store_separately_in_compact_parts = 0;
         /// Type of MergeTree data part we serialize/deserialize data from if any.
         MergeTreeDataPartType data_part_type = MergeTreeDataPartType::Unknown;
 
@@ -363,6 +365,8 @@ public:
         /// Serialization version of the typed shared data of Object. 0 is reserved, so the field is not value-initialized.
         MergeTreeObjectTypedSharedDataSerializationVersion object_typed_shared_data_serialization_version
             = MergeTreeObjectTypedSharedDataSerializationVersion::V1;
+        /// In Compact parts, the SHARED typed paths of Object are stored separately if there are at most this many.
+        size_t max_shared_typed_paths_to_store_separately_in_compact_parts = 0;
 
         /// Type of MergeTree data part we serialize data from if any.
         /// Some serializations may differ from type part for more optimal deserialization.
@@ -539,9 +543,19 @@ public:
     virtual void serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const;
 
     /// `serializeForHashCalculation` of the rows from `begin` to `end`, stopping after the row that takes `ostr.count` to
-    /// `max_bytes` or past. Appends `ostr.count` after each row to `row_ends` and returns the row after the last one written.
+    /// `max_bytes` or past. Before each row, writes zero bytes until `ostr.count` is a multiple of `row_alignment`.
+    /// Appends `ostr.count` after each row to `row_ends` and returns the row after the last one written.
     [[nodiscard]] virtual size_t serializeRangeForHashCalculation(
-        const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, size_t max_bytes, PaddedPODArray<UInt64> & row_ends) const;
+        const IColumn & column,
+        size_t begin,
+        size_t end,
+        WriteBuffer & ostr,
+        size_t max_bytes,
+        size_t row_alignment,
+        PaddedPODArray<UInt64> & row_ends) const;
+
+    /// Writes zero bytes until `ostr.count` is a multiple of `row_alignment`, a power of two of at most 8.
+    static void alignRowForHashCalculation(WriteBuffer & ostr, size_t row_alignment);
 
     /** Text serialization with escaping but without quoting.
       */

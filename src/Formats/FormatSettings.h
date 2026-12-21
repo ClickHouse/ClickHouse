@@ -133,6 +133,7 @@ struct FormatSettings : FormatSettingsEnums
     bool check_integer_text_overflow = false;
     bool trim_fixed_string = false;
     bool defaults_for_omitted_fields = true;
+    bool text_batch_parsing = true;
     bool is_writing_to_terminal = false;
     bool try_infer_variant = false;
 
@@ -552,6 +553,9 @@ struct FormatSettings : FormatSettingsEnums
         bool accurate_types_of_literals = true;
         bool allow_data_after_semicolon = false;
         bool escape_quote_with_quote = false;
+        /// Not a setting: `StorageMySQL` sets it for the values it sends to MySQL. Strings are written as
+        /// MySQL string literals (`writeQuotedStringMySQL`), whatever `escape_quote_with_quote` is.
+        bool mysql_string_literals = false;
     } values{};
 
     struct
