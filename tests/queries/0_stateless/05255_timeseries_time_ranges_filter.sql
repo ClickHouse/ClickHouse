@@ -29,8 +29,8 @@ INSERT INTO FUNCTION timeSeriesTimeRanges({CLICKHOUSE_DATABASE:Identifier}.ts) (
 SELECT min_time, max_time FROM timeSeriesTimeRanges(ts) ORDER BY min_time;
 
 -- h1 is hidden from all the selectors: without the filter the results would be 5, 4 and 4.
-SELECT sum(length(samples)) FROM timeSeriesSelector(ts, 'm', 0, 2500, 'samples');
-SELECT sum(length(samples)) FROM timeSeriesSelector(ts, 'm{host="h1"}', 0, 2500, 'samples');
-SELECT sum(length(samples)) FROM timeSeriesSelector(ts, 'm{host="h1"}', 0, 1500, 'samples');
+SELECT sum(length(samples)) FROM timeSeriesSelector(ts, 'm', min_time = 0, max_time = 2500, return_columns = 'samples');
+SELECT sum(length(samples)) FROM timeSeriesSelector(ts, 'm{host="h1"}', min_time = 0, max_time = 2500, return_columns = 'samples');
+SELECT sum(length(samples)) FROM timeSeriesSelector(ts, 'm{host="h1"}', min_time = 0, max_time = 1500, return_columns = 'samples');
 
 DROP TABLE ts;
