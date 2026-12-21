@@ -37,4 +37,14 @@ SET enable_time_series_table = 1;
 CREATE TABLE t_uuid_for_columns_ts_inner ENGINE = TimeSeries TAGS INNER COLUMNS (id UInt64 COLUMN_UUID 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'); -- { serverError BAD_ARGUMENTS }
 SELECT count() FROM system.tables WHERE database = currentDatabase() AND (name = 't_uuid_for_columns_ts_inner' OR name LIKE '.inner_id.%');
 
+-- A table-function structure string is a user-written declaration list as well.
+CREATE TABLE t_uuid_for_columns_disabled_generate_random AS generateRandom('x UInt8 COLUMN_UUID ''22222222-2222-4222-8222-222222222222'''); -- { serverError BAD_ARGUMENTS }
+
+CREATE TABLE t_uuid_for_columns_disabled_file AS file('nonexistent_uuid_structure.csv', 'CSV', 'x UInt8 COLUMN_UUID ''22222222-2222-4222-8222-222222222222'''); -- { serverError BAD_ARGUMENTS }
+
+CREATE DATABASE t_uuid_for_columns_disabled_memory ENGINE = Memory;
+CREATE TABLE t_uuid_for_columns_disabled_memory.t AS generateRandom('x UInt8 COLUMN_UUID ''22222222-2222-4222-8222-222222222222'''); -- { serverError BAD_ARGUMENTS }
+DROP DATABASE t_uuid_for_columns_disabled_memory;
+SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('t_uuid_for_columns_disabled_generate_random', 't_uuid_for_columns_disabled_file');
+
 DROP TABLE IF EXISTS t_uuid_for_columns_attach;

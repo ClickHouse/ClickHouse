@@ -1665,3 +1665,83 @@ def test_create_as_table_after_disabling(started_cluster):
         f"SELECT uuid FROM system.columns WHERE database = currentDatabase() "
         f"AND (table = 'uuid_timeseries_copy' OR table LIKE '%{copy_table_uuid}')"
     ))
+
+
+def test_table_function_structure_column_uuid_disabled(started_cluster):
+    """
+    With the setting off, a fresh table-function structure string cannot introduce `COLUMN_UUID`
+    identities; stored table-function tables from when it was on still load and keep them.
+    """
+    config = "/etc/clickhouse-server/config.d/enable_uuids_for_columns_is_true.xml"
+    stored_uuid = "11111111-1111-4111-8111-111111111111"
+    try:
+        node_1.query("DROP TABLE IF EXISTS uuid_tf_structure_stored SYNC")
+        node_1.query(
+            "CREATE TABLE uuid_tf_structure_stored "
+            f"AS generateRandom('x UInt8 COLUMN_UUID ''{stored_uuid}''')"
+        )
+        assert column_uuid(node_1, "uuid_tf_structure_stored", "x") == stored_uuid
+
+        node_1.exec_in_container(
+            ["bash", "-c", f"sed -i 's|true|false|' {config}"]
+        )
+        node_1.restart_clickhouse()
+
+        assert (
+            node_1.query(
+                "SELECT count() FROM system.tables WHERE database = currentDatabase() "
+                "AND name = 'uuid_tf_structure_stored'"
+            ).strip()
+            == "1"
+        )
+
+        node_1.query("DROP TABLE IF EXISTS uuid_tf_structure_disabled")
+        with pytest.raises(QueryRuntimeException) as exc:
+            node_1.query(
+                "CREATE TABLE uuid_tf_structure_disabled "
+                "AS generateRandom('x UInt8 COLUMN_UUID ''22222222-2222-4222-8222-222222222222''')"
+            )
+        assert "Column UUIDs are disabled" in str(exc.value)
+        assert (
+            node_1.query(
+                "SELECT count() FROM system.tables WHERE database = currentDatabase() "
+                "AND name = 'uuid_tf_structure_disabled'"
+            ).strip()
+            == "0"
+        )
+
+        node_1.query("DROP TABLE IF EXISTS uuid_tf_structure_disabled_file")
+        with pytest.raises(QueryRuntimeException) as exc:
+            node_1.query(
+                "CREATE TABLE uuid_tf_structure_disabled_file "
+                "AS file('uuid_tf_structure_disabled.csv', 'CSV', "
+                "'x UInt8 COLUMN_UUID ''33333333-3333-4333-8333-333333333333''')"
+            )
+        assert "Column UUIDs are disabled" in str(exc.value)
+
+        node_1.query("DROP DATABASE IF EXISTS uuid_tf_structure_disabled_memory")
+        node_1.query("CREATE DATABASE uuid_tf_structure_disabled_memory ENGINE = Memory")
+        try:
+            with pytest.raises(QueryRuntimeException) as exc:
+                node_1.query(
+                    "CREATE TABLE uuid_tf_structure_disabled_memory.t "
+                    "AS generateRandom('x UInt8 COLUMN_UUID ''44444444-4444-4444-8444-444444444444''')"
+                )
+            assert "Column UUIDs are disabled" in str(exc.value)
+            assert (
+                node_1.query(
+                    "SELECT count() FROM system.tables "
+                    "WHERE database = 'uuid_tf_structure_disabled_memory' AND name = 't'"
+                ).strip()
+                == "0"
+            )
+        finally:
+            node_1.query("DROP DATABASE IF EXISTS uuid_tf_structure_disabled_memory")
+    finally:
+        node_1.exec_in_container(
+            ["bash", "-c", f"sed -i 's|false|true|' {config}"]
+        )
+        node_1.restart_clickhouse()
+
+    assert column_uuid(node_1, "uuid_tf_structure_stored", "x") == stored_uuid
+    node_1.query("DROP TABLE IF EXISTS uuid_tf_structure_stored SYNC")
