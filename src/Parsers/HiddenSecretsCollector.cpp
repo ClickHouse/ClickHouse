@@ -2,13 +2,10 @@
 
 #include <Common/FieldVisitorToString.h>
 #include <Common/HiddenSecret.h>
+#include <Formats/FormatSettings.h>
 #include "config.h"
 #if USE_SIMDJSON
 #include <Common/JSONParsers/SimdJSONParser.h>
-#elif USE_RAPIDJSON
-#include <Common/JSONParsers/RapidJSONParser.h>
-#else
-#include <Common/JSONParsers/DummyJSONParser.h>
 #endif
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
@@ -17,6 +14,7 @@
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
@@ -26,14 +24,6 @@ namespace DB
 {
 
 static constexpr size_t MIN_VALUE_SIZE = 8;
-
-#if USE_SIMDJSON
-using JSONParser = SimdJSONParser;
-#elif USE_RAPIDJSON
-using JSONParser = RapidJSONParser;
-#else
-using JSONParser = DummyJSONParser;
-#endif
 
 void HiddenSecretsCollector::addValue(std::string_view value)
 {
@@ -64,11 +54,8 @@ void HiddenSecretsCollector::addScalar(const Field & scalar)
         const auto & value = scalar.safeGet<String>();
         addEscaped(value, quoteString);
         /// A `JSON` value is a string literal cast to `JSON`, and a message can show any of its members on its own.
-        if ((value.starts_with('{') || value.starts_with('[')) && addJSONMembers(value))
-            return;
-        /// A composite with `JSON` values, like a `Tuple(JSON)` parameter, is its text, with each `JSON` value quoted.
-        if (value.starts_with('(') || value.starts_with('[') || value.starts_with('{'))
-            addQuotedJSONMembers(value);
+        if (value.starts_with('{') || value.starts_with('['))
+            addJSONMembers(value);
         return;
     }
     const String text = applyVisitor(FieldVisitorToString(), scalar);
@@ -78,14 +65,23 @@ void HiddenSecretsCollector::addScalar(const Field & scalar)
         addValue(std::string_view(text).substr(1, text.size() - 2));
 }
 
-bool HiddenSecretsCollector::addJSONMembers(std::string_view text)
+void HiddenSecretsCollector::addJSONString(std::string_view value)
 {
-    JSONParser parser;
-    JSONParser::Element root;
-    if (!parser.parse(text, root))
-        return false;
+    addEscaped(String(value), quoteString);
+    WriteBufferFromOwnString json;
+    writeJSONString(value, json, FormatSettings{});
+    addValue(std::string_view(json.str()).substr(1, json.str().size() - 2));
+}
 
-    VectorWithMemoryTracking<JSONParser::Element> elements{root};
+void HiddenSecretsCollector::addJSONMembers([[maybe_unused]] std::string_view text)
+{
+#if USE_SIMDJSON
+    SimdJSONParser parser;
+    SimdJSONParser::Element root;
+    if (!parser.parse(text, root))
+        return;
+
+    VectorWithMemoryTracking<SimdJSONParser::Element> elements{root};
     while (!elements.empty())
     {
         const auto element = elements.back();
@@ -94,7 +90,7 @@ bool HiddenSecretsCollector::addJSONMembers(std::string_view text)
         {
             for (const auto [key, value] : element.getObject())
             {
-                addEscaped(String(key), quoteString);
+                addJSONString(key);
                 elements.push_back(value);
             }
         }
@@ -104,31 +100,13 @@ bool HiddenSecretsCollector::addJSONMembers(std::string_view text)
                 elements.push_back(value);
         }
         else if (element.isString())
-            addEscaped(String(element.getString()), quoteString);
+            addJSONString(element.getString());
         else if (element.isInt64())
-            addValue(fmt::format("{}", element.getInt64()));
+            addValue(toString(element.getInt64()));
         else if (element.isUInt64())
-            addValue(fmt::format("{}", element.getUInt64()));
-        else if (element.isDouble())
-            addValue(fmt::format("{}", element.getDouble()));
+            addValue(toString(element.getUInt64()));
     }
-    return true;
-}
-
-void HiddenSecretsCollector::addQuotedJSONMembers(std::string_view text)
-{
-    const char * pos = text.data();
-    const char * const end = text.data() + text.size();
-    while ((pos = find_first_symbols<'\''>(pos, end)) != end)
-    {
-        ReadBufferFromMemory buf(pos, end - pos);
-        String part;
-        if (!tryReadQuotedStringInto<false>(part, buf))
-            return;
-        if ((part.starts_with('{') || part.starts_with('[')) && addJSONMembers(part))
-            addEscaped(part, quoteString);
-        pos += buf.count();
-    }
+#endif
 }
 
 void HiddenSecretsCollector::addMembers(const Field & composite)

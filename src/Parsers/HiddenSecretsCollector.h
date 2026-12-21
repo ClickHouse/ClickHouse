@@ -36,9 +36,9 @@ private:
     void addIdentifier(const ASTIdentifier & identifier);
     void addQuotedParts(std::string_view text);
     void addMembers(const Field & composite);
-    /// Adds the members of `text` if it is a JSON object or array, and returns whether it is.
-    bool addJSONMembers(std::string_view text);
-    void addQuotedJSONMembers(std::string_view text);
+    /// The keys, strings and integers of `text` if it is a JSON object or array.
+    void addJSONMembers(std::string_view text);
+    void addJSONString(std::string_view value);
 
     Strings values;
 };
