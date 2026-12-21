@@ -1,0 +1,8 @@
+drop_part: is_done before the drop 0
+drop_part: rows before the drop 1
+drop_part: is_done after the drop 1
+drop_part: rows after the drop 0
+drop_range: is_done before the drop 0
+drop_range: rows before the drop 1
+drop_range: is_done after the drop 1
+drop_range: rows after the drop 0

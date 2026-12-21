@@ -637,6 +637,10 @@ void ReplicatedMergeTreeQueue::updateStateOnQueueEntryRemoval(
             removeCoveredPartsFromMutations(virtual_part_name, /*remove_part = */ true, /*remove_covered_parts = */ false);
         }
     }
+
+    /// A mutation can wait for the parts that this entry drops to be removed.
+    if (entry->type == LogEntry::DROP_PART)
+        storage.mutations_finalizing_task->schedule();
 }
 
 
