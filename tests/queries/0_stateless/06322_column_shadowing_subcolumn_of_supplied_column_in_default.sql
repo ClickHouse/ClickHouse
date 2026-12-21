@@ -123,3 +123,33 @@ ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_shadow_alias_function (id, a, `a.key_x`) VALUES (1, map('x.y', 11), tuple(44));
 SELECT id, d1, d2 FROM t_shadow_alias_function ORDER BY id;
 DROP TABLE t_shadow_alias_function;
+
+SELECT '-- a lambda with the alias getSubcolumn and a reading of a subcolumn in one default, calls of getSubcolumn in others';
+DROP TABLE IF EXISTS t_shadow_alias_function_call;
+CREATE TABLE t_shadow_alias_function_call
+(
+    id UInt64,
+    p Array(UInt64),
+    d1 UInt64 DEFAULT arrayMap(((x, y) -> 42) AS getSubcolumn, [1], [2])[1] + `p.size0`,
+    d2 UInt64 DEFAULT getSubcolumn(p, 'size0'),
+    d3 Array(UInt64) DEFAULT arrayMap(getSubcolumn, [1], [2])
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_shadow_alias_function_call (id, p) VALUES (1, [7]);
+SELECT id, d1, d2, d3 FROM t_shadow_alias_function_call ORDER BY id;
+DROP TABLE t_shadow_alias_function_call;
+
+SELECT '-- a lambda with the alias getSubcolumn and a column getSubcolumn';
+DROP TABLE IF EXISTS t_shadow_column_function_name;
+CREATE TABLE t_shadow_column_function_name
+(
+    id UInt64,
+    p Array(UInt64),
+    `getSubcolumn` UInt64,
+    d1 UInt64 DEFAULT arrayMap(((x, y) -> 42) AS getSubcolumn, [1], [2])[1],
+    d2 UInt64 DEFAULT `p.size0` + `getSubcolumn`
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_shadow_column_function_name (id, p, `getSubcolumn`) VALUES (1, [7], 10);
+SELECT id, d1, d2 FROM t_shadow_column_function_name ORDER BY id;
+DROP TABLE t_shadow_column_function_name;

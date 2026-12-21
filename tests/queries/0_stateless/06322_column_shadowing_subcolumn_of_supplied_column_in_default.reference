@@ -18,3 +18,7 @@
 1	3	1
 -- a lambda with the alias getSubcolumn in another default
 1	42	44
+-- a lambda with the alias getSubcolumn and a reading of a subcolumn in one default, calls of getSubcolumn in others
+1	43	42	[42]
+-- a lambda with the alias getSubcolumn and a column getSubcolumn
+1	42	11

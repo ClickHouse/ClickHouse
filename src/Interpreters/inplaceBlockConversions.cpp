@@ -515,24 +515,6 @@ void addDefaultRequiredExpressionsRecursively(
             if (expression_aliases.contains(name))
                 continue;
 
-            /// The function `getSubcolumn` of the replacement must not call a callable alias with its name
-            /// outside of the lambdas, see `collectLambdaBodyLambdaAliases`.
-            if (hasFreeReference(column_default_expr, name, {}))
-            {
-                NameSet callable_aliases;
-                collectLambdaBodyLambdaAliases(column_default_expr, callable_aliases);
-                if (callable_aliases.contains("getSubcolumn"))
-                {
-                    NameSet used_names;
-                    collectIdentifierNames(column_default_expr, used_names);
-                    String new_name = "__alias_getSubcolumn";
-                    while (used_names.contains(new_name))
-                        new_name += "_";
-                    renameLambdaParameterReferences(column_default_expr, "getSubcolumn", new_name, {}, /*rename_calls=*/ true, callable_aliases);
-                    renameLambdaBodyAliases(column_default_expr, "getSubcolumn", new_name);
-                }
-            }
-
             NameSet callable_names;
             collectLambdaBodyLambdaAliases(column_default_expr, callable_names);
             replaceIdentifierWithSubcolumnExtraction(
@@ -630,7 +612,10 @@ DefaultRequiredExpressions defaultRequiredExpressions(
         String new_name = "__alias_getSubcolumn";
         while (used_names.contains(new_name))
             new_name += "_";
-        renameLambdaParameterReferences(default_expr_list, "getSubcolumn", new_name, {}, /*rename_calls=*/ true, callable_aliases);
+        /// As a value, the identifier `getSubcolumn` refers to the column with this name, if the table has one.
+        bool rename_identifiers = !block.has("getSubcolumn") && !columns.has("getSubcolumn");
+        renameLambdaParameterReferences(
+            default_expr_list, "getSubcolumn", new_name, {}, /*rename_calls=*/ true, callable_aliases, {}, rename_identifiers);
         renameLambdaBodyAliases(default_expr_list, "getSubcolumn", new_name);
         for (auto & [extraction, column_name] : extractions)
             extraction->as<ASTFunction &>().name = "getSubcolumn";
