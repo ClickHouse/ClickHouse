@@ -23,6 +23,7 @@ class TC:
 # to get stuck during shutdown while writing .profraw coverage data.
 LLVM_COVERAGE_SKIP_PREFIXES = [
     "test_storage_s3_queue/test_6.py",
+    "test_storage_s3_queue/test_7.py",
     "test_named_collections_encrypted2/",
     "test_multiple_disks/",
     # Starts 20 server nodes. Under continuous-mode coverage (%c) every node
