@@ -44,10 +44,10 @@ RABBITMQ_RECREATE_TOKEN = "RABBITMQ_RECREATE"
 MAX_FAILS_BEFORE_DROP = 5
 # The merge-queue targeted check stops after this many failed tests (fail fast).
 MERGE_QUEUE_MAX_FAILURES = 3
-# The wall time of the tests one batch of the merge-queue targeted check is planned to run,
-# below `MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT` (10 minutes from the job start) by the setup
-# before the tests: the sessions of the capped runs get 485 to 540 seconds.
-MERGE_QUEUE_TARGETED_BATCH_CAPACITY_S = 8 * 60
+# The wall time of the tests one batch of the merge-queue targeted check is planned to run:
+# `MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT` (15 minutes from the job start) less the setup before
+# the tests, 2.3 to 3.2 minutes on 2026-12-21 (Docker-in-Docker and the image prefetch).
+MERGE_QUEUE_TARGETED_BATCH_CAPACITY_S = 12 * 60
 # The selection sources that are run whatever the coverage ranking (see `protect_selection`).
 MANDATORY_SELECTION_SOURCES = {"changed", "previously_failed"}
 # Flaky-check best-effort scope cap: the maximum number of changed test modules a single
@@ -2259,7 +2259,12 @@ tar -czf ./ci/tmp/logs.tar.gz \
     # (the changed ones, the ones owning changed files) are the first in the order
     # (see the sort of the modules above), so the budget cuts the tail of the
     # coverage ranking.
-    MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT = 10 * 60
+    #
+    # With 10 minutes, 5 of 9 runs on 2026-12-21 hit the budget, and selections of about
+    # 100 modules ran 18 to 25 of them: about 7 minutes of tests after the setup. 15 minutes
+    # in each of the two batch jobs (see `JobConfigs.integration_test_targeted_mq_jobs`)
+    # gives about 24 minutes of tests at a wall time of 15.
+    MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT = 15 * 60
     check_time_limit = 0
     if is_flaky_check:
         check_time_limit = FLAKY_CHECK_TIME_LIMIT
