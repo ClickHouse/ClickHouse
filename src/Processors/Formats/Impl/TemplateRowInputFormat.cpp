@@ -17,6 +17,7 @@ namespace ErrorCodes
     extern const int CANNOT_READ_ALL_DATA;
     extern const int CANNOT_PARSE_ESCAPE_SEQUENCE;
     extern const int CANNOT_PARSE_QUOTED_STRING;
+    extern const int INVALID_TEMPLATE_FORMAT;
     extern const int SYNTAX_ERROR;
 }
 
@@ -542,10 +543,41 @@ void TemplateSchemaReader::transformTypesIfNeeded(DataTypePtr & type, DataTypePt
     transformInferredTypesByEscapingRuleIfNeeded(type, new_type, format_settings, row_format.escaping_rules[field_index], &json_inference_info);
 }
 
+void TemplateSchemaReader::transformFinalTypeIfNeeded(DataTypePtr & type)
+{
+    transformFinalInferredTypeByEscapingRuleIfNeeded(type, format_settings, row_format.escaping_rules[field_index], &json_inference_info);
+}
+
 static ParsedTemplateFormatString fillResultSetFormat(const FormatSettings & settings)
 {
+    const auto & file = settings.template_settings.resultset_format;
+    const auto & inline_format = settings.template_settings.resultset_format_template;
+    auto idx_getter = [](const String & part_name) -> std::optional<size_t>
+    {
+        if (part_name == "data")
+            return 0;
+        throw Exception(ErrorCodes::SYNTAX_ERROR, "Unknown input part {}", part_name);
+    };
     ParsedTemplateFormatString resultset_format;
-    if (settings.template_settings.resultset_format.empty())
+    if (!file.empty())
+    {
+        if (!inline_format.empty())
+            throw Exception(ErrorCodes::INVALID_TEMPLATE_FORMAT, "Expected either format_template_resultset or format_template_resultset_format, but not both");
+
+        return ParsedTemplateFormatString(
+            FormatSchemaInfo(
+                /*format_schema_source=*/FormatSettings::FORMAT_SCHEMA_SOURCE_FILE,
+                /*format_schema=*/file,
+                /*format_schema_message_name=*/"",
+                /*format=*/"Template",
+                /*require_message=*/false,
+                /*is_server=*/settings.schema.is_server,
+                /*format_schema_path=*/settings.schema.format_schema_path),
+            idx_getter);
+    }
+    if (!inline_format.empty())
+        resultset_format.parse(inline_format, idx_getter);
+    else
     {
         /// Default format string: "${data}"
         resultset_format.delimiters.resize(2);
@@ -553,30 +585,21 @@ static ParsedTemplateFormatString fillResultSetFormat(const FormatSettings & set
         resultset_format.format_idx_to_column_idx.emplace_back(0);
         resultset_format.column_names.emplace_back("data");
     }
-    else
-    {
-        /// Read format string from file
-        resultset_format = ParsedTemplateFormatString(
-            FormatSchemaInfo(
-                /*format_schema_source=*/FormatSettings::FORMAT_SCHEMA_SOURCE_FILE,
-                /*format_schema=*/settings.template_settings.resultset_format,
-                /*format_schema_message_name=*/"",
-                /*format=*/"Template",
-                /*require_message=*/false,
-                /*is_server=*/settings.schema.is_server,
-                /*format_schema_path=*/settings.schema.format_schema_path),
-            [&](const String & partName) -> std::optional<size_t>
-            {
-                if (partName == "data")
-                    return 0;
-                throw Exception(ErrorCodes::SYNTAX_ERROR, "Unknown input part {}", partName);
-            });
-    }
     return resultset_format;
 }
 
 static ParsedTemplateFormatString fillRowFormat(const FormatSettings & settings, ParsedTemplateFormatString::ColumnIdxGetter idx_getter, bool allow_indexes)
 {
+    if (!settings.template_settings.row_format_template.empty())
+    {
+        if (!settings.template_settings.row_format.empty())
+            throw Exception(ErrorCodes::INVALID_TEMPLATE_FORMAT, "Expected either format_template_row or format_template_row_format, but not both");
+
+        ParsedTemplateFormatString row_format;
+        row_format.parse(settings.template_settings.row_format_template, idx_getter, allow_indexes);
+        return row_format;
+    }
+
     return ParsedTemplateFormatString(
         FormatSchemaInfo(
             /*format_schema_source=*/FormatSettings::FORMAT_SCHEMA_SOURCE_FILE,
@@ -910,13 +933,23 @@ void registerTemplateSchemaReader(FormatFactory & factory)
             size_t index = 0;
             auto idx_getter = [&](const String &) -> std::optional<size_t> { return index++; };
             ParsedTemplateFormatString row_format;
-            if (!settings.template_settings.row_format.empty())
-                row_format = fillRowFormat(settings, idx_getter, false);
+            const auto & template_settings = settings.template_settings;
+            /// Format detection and row count caching also build this key. Only schema inference requires column names.
+            if (!template_settings.row_format.empty() || !template_settings.row_format_template.empty())
+                row_format = fillRowFormat(settings, idx_getter, /*allow_indexes=*/true);
             UnorderedSetWithMemoryTracking<FormatSettings::EscapingRule> visited_escaping_rules;
-            String result = fmt::format("row_format={}, resultset_format={}, row_between_delimiter={}",
-                settings.template_settings.row_format,
-                settings.template_settings.resultset_format,
-                settings.template_settings.row_between_delimiter);
+            /// Length prefixes keep the cache key unambiguous when templates contain separators.
+            String result = fmt::format("row_format={}:{}, resultset_format={}:{}, row_between_delimiter={}:{}, row_format_template={}:{}, resultset_format_template={}:{}",
+                template_settings.row_format.size(),
+                template_settings.row_format,
+                template_settings.resultset_format.size(),
+                template_settings.resultset_format,
+                template_settings.row_between_delimiter.size(),
+                template_settings.row_between_delimiter,
+                template_settings.row_format_template.size(),
+                template_settings.row_format_template,
+                template_settings.resultset_format_template.size(),
+                template_settings.resultset_format_template);
             for (auto escaping_rule : row_format.escaping_rules)
             {
                 if (!visited_escaping_rules.contains(escaping_rule))

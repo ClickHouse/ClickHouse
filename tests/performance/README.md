@@ -21,7 +21,14 @@ a commit and job with failures in 20 or more tests is excluded from this history
 Changes to included XML, query files and settings count as changes to their owning test. Tests that
 have no coverage, including shell tests, are included too. Every query in every
 selected XML runs, with the usual adaptive timing repetitions. These runs use six
-shards per enabled architecture.
+shards per enabled architecture. The selected tests are placed on the shards
+longest first, as in the shard assignment of the coverage collection, weighted by
+the median runtime of each test in the PR runs of the same architecture with its
+largest recorded number of queries, from 8 days to 1 day before the workflow run
+started, so that a rerun of some shards with the same selection keeps the
+placement of the others. A test without such a runtime gets the upper quartile, a
+test changed since, or absent from, the coverage timings at least that. When no
+test has such a runtime, the coverage timings are used instead.
 
 The `pr-performance` label runs the full test suite on eight ARM shards; AMD
 uses coverage selection on six shards. Changes that coverage cannot see use the
@@ -100,7 +107,7 @@ If your test takes more than 10 minutes, please, add tag `long` to have an oppor
 
 ### Queries whose time keeps growing with each run
 
-Every query runs several times on the same tables, with nothing reset between the runs. The check of a pull request that adds or changes a test fails when the time of a query of the test keeps growing with each run on the tested server (at least 5 runs, correlation of run number and time above 0.8, last run over first above 1.2). Usually each run reads what the previous runs changed, for example a table that grows with every timed `INSERT`. Make every run do the same work, for example write to `/dev/null` instead of a file, or make an `UPDATE` skip the rows it already rewrote.
+Every query runs several times on the same tables, with nothing reset between the runs. The check of a pull request that adds or changes a test fails when the time of a query of the test keeps growing with each run on the tested server (at least 5 runs, correlation of run number and time above 0.8, last run over first above 1.2). Queries that only read (no shell script and no `INSERT`, `ALTER`, `OPTIMIZE`, `SYSTEM` or other statement that writes) are not checked: their runs read the same data, so a slower run there comes from the host. Usually each run reads what the previous runs changed, for example a table that grows with every timed `INSERT`. Make every run do the same work, for example write to `/dev/null` instead of a file, or make an `UPDATE` skip the rows it already rewrote.
 
 ### Unstable queries in a new or changed test
 
@@ -110,11 +117,11 @@ The check of a pull request also fails when a query of a test it adds or changes
 
 A slowdown that the check of a pull request flags is rerun on restarted servers, and it blocks only if it reproduces. A slowdown that reproduces can still be not a property of the change: the two servers execute the same machine code and do the same work, and one of them needs more CPU cycles for it, because the linker put the functions at other addresses (other alignment of loops and branch targets, other neighbours in the instruction cache and in the branch predictor). The next unrelated change moves the functions again, so there is nothing to fix in the pull request.
 
-The rerun checks for this when at most 10 queries are flagged. After the measured runs of a query, `perf.py --code-placement-runs` runs it a few more times on each server with six hardware counters and nothing else (so few that they are exact), and as many times with the CPU profiler only (a short query is repeated there, the same number of times on both servers). `ci/jobs/scripts/perf/code_placement.py` then gives the verdict `placement`, which makes the slowdown non-blocking, only when all of these hold:
+The rerun checks for this when at most 10 queries are flagged. After the measured runs of a query, `perf.py --code-placement-runs` runs it a few more times on each server with each of six hardware counters alone (one counter alone is exact; a machine with fewer free counters than events counts each of them a part of the time), and as many times with the CPU profiler only (a short query is repeated there, the same number of times on both servers). `ci/jobs/scripts/perf/code_placement.py` then gives the verdict `placement`, which makes the slowdown non-blocking, only when all of these hold:
 
 * The same work: the retired instructions and the retired branches of the query differ by at most 1% between the servers.
 * The slowdown is CPU cycles: the extra cycles are at least half of the extra time, and where the machine counts stalled cycles (aarch64), at least half of the extra cycles are stalls of the front end. A change of the data layout stalls the back end instead.
-* The same code: at most 2% of the CPU samples of either server, and at most 10% of the extra samples (of what the right server has more than the left one in all), are outside of functions whose machine code is the same in both executables. Such a function takes the time on both servers: what it has on one server beyond five times its samples on the other one, and beyond the noise of counting, counts as samples outside, because then the query runs other code, which both executables have. Fields that depend on addresses (branch targets, addresses of data, offsets of thread-local variables) have to lead to the same thing in both, whether their bytes differ or not; nothing else may differ. A function is paired with the function of the same name in the other executable; when several functions have the name, as functions that are local to their files can, with the one that the same direct call of a caller with identical code leads to, and it does not count as identical when the stacks show no such call.
+* The same code: at most 2% of the CPU samples of either server, and at most 10% of the extra samples (of what the right server has more than the left one in all), are outside of functions whose machine code is the same in both executables. Such a function takes the time on both servers: what it has on one server beyond five times its samples on the other one, and beyond the noise of counting, counts as samples outside, because then the query runs other code, which both executables have. Fields that depend on addresses (branch targets, addresses of data, offsets of thread-local variables) have to lead to the same thing in both, whether their bytes differ or not, and so does the number of an entry of `ProfileEvents` or `CurrentMetrics` that the code loads (a new entry renumbers the ones after it); nothing else may differ. A function is paired with the function of the same name in the other executable; when several functions have the name, as functions that are local to their files can, with the one that the same direct call of a caller with identical code leads to, and it does not count as identical when the stacks show no such call.
 
 Otherwise the verdict is `not placement` or `undetermined` (too few samples or runs, no counters), and the slowdown keeps blocking, as it does when anything in the check fails. The verdict and its reason are in the row of the query in the report; the counters, the shares of the samples and the hottest functions with the distance each one moved by are in `analyze-dashboard-confirm/code-placement-details.txt` of the job's `logs.tar.zst`.
 
