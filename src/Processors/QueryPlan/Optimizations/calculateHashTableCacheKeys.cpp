@@ -80,8 +80,11 @@ UInt64 calculateHashFromStep(const ReadFromRemote & source)
     return hash.get64();
 }
 
+/// With `table_by_name` a table is identified by its name, not by its UUID, so a table that is created again with the same
+/// definition, or on another server, hashes the same.
 UInt64 calculateHashFromStep(
-    const SourceStepWithFilter & read, bool for_autopr_plan_matching, const QueryFoldedConstantsCache * folded_constants)
+    const SourceStepWithFilter & read, bool for_autopr_plan_matching, const QueryFoldedConstantsCache * folded_constants,
+    bool table_by_name = false)
 {
     SipHash hash;
     /// `SipHash::update` of a string mixes in its bytes and nothing else, so a sequence of strings
@@ -97,7 +100,7 @@ UInt64 calculateHashFromStep(
     if (const auto & snapshot = read.getStorageSnapshot())
     {
         StorageID storage_id = snapshot->storage.getStorageID();
-        if (storage_id.hasUUID())
+        if (storage_id.hasUUID() && !table_by_name)
             hash.update(storage_id.uuid.toUnderType());
         else
             update_with_size(storage_id.getFullTableName());
@@ -422,7 +425,7 @@ UInt64 calculateStepContentHash(const IQueryPlanStep & step, const QueryFoldedCo
     SipHash hash;
     if (const auto * read = dynamic_cast<const SourceStepWithFilter *>(&step))
     {
-        hash.update(calculateHashFromStep(*read, /*for_autopr_plan_matching=*/false, folded_constants));
+        hash.update(calculateHashFromStep(*read, /*for_autopr_plan_matching=*/false, folded_constants, /*table_by_name=*/true));
         if (const auto & prewhere = read->getPrewhereInfo())
             update_with_all_constant_values(hash, prewhere->prewhere_actions);
         return hash.get64();

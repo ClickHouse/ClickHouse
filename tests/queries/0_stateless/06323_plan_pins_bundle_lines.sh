@@ -84,3 +84,24 @@ fact_conditions "$GROUP_ORDERS" length
 # shellcheck disable=SC2086
 $CLICKHOUSE_CLIENT $PREWHERE_SETTINGS -q "$GROUP_QUERY" --param__internal_prewhere_order="$(reversed_with_other_ids "$GROUP_ORDERS")" 2>&1 \
     | grep -q "Code: 36.*one step of PREWHERE" && echo "refused: the conditions on the same columns are one step of PREWHERE"
+
+echo "a bundle imported after the table is created again with the same definition:"
+BUNDLE_QUERY="SELECT v, count() FROM pins_dim GROUP BY v"
+# shellcheck disable=SC2086
+BUNDLE=$($CLICKHOUSE_CLIENT $EXPORT_SETTINGS --format TSVRaw -q "EXPLAIN cascades_choices = 3 $BUNDLE_QUERY" | grep '^{')
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE pins_dim SYNC;
+    CREATE TABLE pins_dim (k UInt32, v UInt32) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
+    INSERT INTO pins_dim SELECT number, number % 10 FROM numbers(100);
+"
+# shellcheck disable=SC2086
+$CLICKHOUSE_CLIENT $EXPORT_SETTINGS --format TSVRaw --param__internal_cascades_statistics="$BUNDLE" \
+    -q "EXPLAIN cascades_choices = 3 $BUNDLE_QUERY" | grep '^{' \
+    | $CLICKHOUSE_LOCAL --input-format LineAsString --structure 'line String' \
+        -q "SELECT max(arrayExists(g -> JSONExtractBool(g, 'imported'), JSONExtractArrayRaw(line, 'groups'))) FROM table"
+
+echo "a join order with too deep nesting:"
+DEEP=$(printf '(%.0s' $(seq 1 2000))pins_fact$(printf ')%.0s' $(seq 1 2000))
+# shellcheck disable=SC2086
+$CLICKHOUSE_CLIENT $EXPORT_SETTINGS -q "$JOIN_QUERY" --param__internal_join_order="$DEEP" 2>&1 \
+    | grep -q "Code: 36.*more than 1000 nested parentheses" && echo "refused: more than 1000 nested parentheses"

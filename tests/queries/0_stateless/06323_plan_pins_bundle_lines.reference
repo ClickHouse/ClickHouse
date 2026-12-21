@@ -9,3 +9,7 @@ the export with the reversed order pinned has the reversed order
 a PREWHERE order that reorders the conditions on the same columns:
 3
 refused: the conditions on the same columns are one step of PREWHERE
+a bundle imported after the table is created again with the same definition:
+1
+a join order with too deep nesting:
+refused: more than 1000 nested parentheses
