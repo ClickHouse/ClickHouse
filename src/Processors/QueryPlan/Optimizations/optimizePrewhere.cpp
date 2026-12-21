@@ -592,13 +592,20 @@ bool optimizePrewhere(
             top_k_filter_column = column;
     }
 
+    auto can_read_columns_ahead = [&](const NameSet & columns)
+    {
+        return read_from_merge_tree_step
+            && read_from_merge_tree_step->canReadColumnsAhead(Names(columns.begin(), columns.end()), read_from_merge_tree_step->getParts());
+    };
+
     auto optimize_result = where_optimizer.optimize(filter_step->getExpression(),
         filter_step->getFilterColumnName(),
         source_step_with_filter->getContext(),
         is_final,
         columns_read_before_filter,
         top_k_filter_column,
-        existing_prewhere_info ? &existing_prewhere_info->prewhere_actions : nullptr);
+        existing_prewhere_info ? &existing_prewhere_info->prewhere_actions : nullptr,
+        can_read_columns_ahead);
 
     if (optimize_result.prewhere_nodes.empty())
         return false;

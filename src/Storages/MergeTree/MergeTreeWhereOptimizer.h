@@ -11,6 +11,7 @@
 
 #include <boost/noncopyable.hpp>
 
+#include <functional>
 #include <memory>
 #include <unordered_map>
 
@@ -60,13 +61,15 @@ public:
     /// during the scan to them (see `extractStringValueFilters`).
     /// `top_k_filter_column` is the column of the `__topKFilter` that will be prepended to PREWHERE, empty if none.
     /// `existing_prewhere_actions` is the PREWHERE that the moved conditions are appended to, nullptr if none.
+    /// `can_read_columns_ahead` tells whether no part converts or fills these columns on read (see `ReadFromMergeTree::canReadColumnsAhead`), empty if unknown.
     FilterActionsOptimizeResult optimize(const ActionsDAG & filter_dag,
         const std::string & filter_column_name,
         const ContextPtr & context,
         bool is_final,
         const NameSet & columns_read_before_filter = {},
         const String & top_k_filter_column = {},
-        const ActionsDAG * existing_prewhere_actions = nullptr);
+        const ActionsDAG * existing_prewhere_actions = nullptr,
+        const std::function<bool(const NameSet &)> & can_read_columns_ahead = {});
 
 private:
     struct Condition
@@ -182,6 +185,7 @@ private:
         bool apply_string_filters_during_scan = false;
         const NameSet * columns_read_before_filter = nullptr;
         String top_k_filter_column;
+        std::function<bool(const NameSet &)> can_read_columns_ahead;
     };
 
     struct OptimizeResult

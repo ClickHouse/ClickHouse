@@ -221,7 +221,8 @@ MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::op
     bool is_final,
     const NameSet & columns_read_before_filter,
     const String & top_k_filter_column,
-    const ActionsDAG * existing_prewhere_actions)
+    const ActionsDAG * existing_prewhere_actions,
+    const std::function<bool(const NameSet &)> & can_read_columns_ahead)
 {
     const auto & settings = context->getSettingsRef();
     WhereOptimizerContext where_optimizer_context;
@@ -255,6 +256,7 @@ MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::op
     }
     where_optimizer_context.columns_read_before_filter = &storage_columns_read_before_filter;
     where_optimizer_context.top_k_filter_column = top_k_filter_column;
+    where_optimizer_context.can_read_columns_ahead = can_read_columns_ahead;
 
     const auto & filter_node = filter_dag.findInOutputs(filter_column_name);
     /// PREWHERE evaluated in one step computes the nodes it passes on for all rows. Besides the setting,
@@ -1029,18 +1031,6 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
         });
     };
 
-    /// A column with a default expression is computed from other columns in the parts written before it was added,
-    /// and that expression can throw for rows the lazily evaluated condition would have dropped.
-    auto has_no_default_expression = [&](const Condition & condition)
-    {
-        const auto & columns_description = storage_metadata->getColumns();
-        return std::ranges::all_of(condition.table_columns, [&](const String & column)
-        {
-            auto resolved = columns_description.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column);
-            return resolved && !columns_description.hasDefault(resolved->getNameInStorage());
-        });
-    };
-
     /// Move conditions unless the ratio of total_size_of_moved_conditions to the total_size_of_queried_columns is less than some threshold.
     while (!where_conditions.empty())
     {
@@ -1078,8 +1068,9 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
             {
                 if (candidate->is_runtime_filter && candidate->viable && !candidate->must_follow_preceding_conditions
                     && !candidate->must_be_first_in_prewhere && candidate->tupleBeforeRuntimeFilter() == it->tupleBeforeRuntimeFilter()
-                    && has_measured_size(*candidate) && has_no_default_expression(*candidate) && candidate->columns_size <= it->columns_size
-                    && (runtime_filter == where_conditions.end() || *candidate < *runtime_filter))
+                    && has_measured_size(*candidate) && candidate->columns_size <= it->columns_size
+                    && (runtime_filter == where_conditions.end() || *candidate < *runtime_filter)
+                    && where_optimizer_context.can_read_columns_ahead && where_optimizer_context.can_read_columns_ahead(candidate->table_columns))
                     runtime_filter = candidate;
             }
             if (runtime_filter != where_conditions.end())
