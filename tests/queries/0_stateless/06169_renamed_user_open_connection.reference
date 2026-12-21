@@ -1,0 +1,12 @@
+--- the open connection before the rename
+old_name old_name
+--- the user may not read the table on the shards
+error 497
+--- a new connection of the renamed user may not read it either
+error 497
+--- a new connection of the other user with the old name may read it
+2
+--- the open connection after the rename
+new_name new_name
+2
+error 497
