@@ -74,7 +74,7 @@ FROM bits
 
 Introduced in: v20.3.0
 
-Calculates the number of bits set to one in the binary representation of a number.
+Calculates the number of bits set to one in the binary representation of a number, or in all bytes of a `String` or `FixedString` value.
 
 **Syntax**
 
@@ -84,11 +84,15 @@ bitCount(x)
 
 **Arguments**
 
-- `x` — An integer or float value. [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float)
+- `x` — An integer, float, `String` or `FixedString` value. [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float) or [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring)
 
 **Returned value**
 
-Returns the number of bits set to one in `x`. [`UInt8`](/reference/data-types/int-uint).
+Returns the number of bits set to one in `x`:
+- [`UInt8`](/reference/data-types/int-uint) for a float or an integer of up to 128 bits.
+- [`UInt16`](/reference/data-types/int-uint) for a 256-bit or 512-bit integer.
+- [`UInt64`](/reference/data-types/int-uint) for a `String`.
+- [`UInt32`](/reference/data-types/int-uint) for a `FixedString` (since version 27.1; earlier versions return `UInt16`).
 
 <Note>
 The function does not convert the input value to a larger type ([sign extension](https://en.wikipedia.org/wiki/Sign_extension)).
@@ -130,7 +134,7 @@ bitHammingDistance(x, y)
 
 **Returned value**
 
-Returns the hamming distance between `x` and `y` [`UInt8`](/reference/data-types/int-uint)
+Returns the hamming distance between `x` and `y`: `UInt16` if `x` or `y` has 256 or more bits, otherwise `UInt8` [`UInt8`](/reference/data-types/int-uint) or [`UInt16`](/reference/data-types/int-uint)
 
 **Examples**
 

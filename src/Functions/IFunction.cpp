@@ -2,10 +2,12 @@
 #include <Functions/FunctionVariantAdaptor.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNothing.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/ColumnString.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsCommon.h>
 #include <Core/Block.h>
@@ -162,6 +164,19 @@ ColumnPtr replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
     return indexes;
 }
 
+bool repeatsStringValues(const ColumnsWithTypeAndName & args, size_t input_rows_count)
+{
+    for (const auto & arg : args)
+    {
+        if (const auto * low_cardinality = checkAndGetColumn<ColumnLowCardinality>(arg.column.get()))
+        {
+            const IColumn * values = low_cardinality->getDictionary().getNestedNotNullableColumn().get();
+            return (typeid_cast<const ColumnString *>(values) || typeid_cast<const ColumnFixedString *>(values))
+                && low_cardinality->getDictionary().size() * 2 <= input_rows_count;
+        }
+    }
+    return false;
+}
 
 }
 
@@ -252,9 +267,9 @@ namespace
 /// formed value of its type, and a function that rejects it - `match` handed an invalid regular
 /// expression, `hasToken` handed a token separator - rejects it as data, exactly as it would in a
 /// non-null row. Installing the type default there would only swap one arbitrary value for another,
-/// while costing a per-row copy of every `Nullable` argument on paths whose whole point is to avoid
-/// even a `countBytesInFilter`. The fix for that family is to stop evaluating the discarded rows,
-/// which is what the short-circuit branch below already does when
+/// while costing a copy of every `Nullable` argument on paths whose whole point is to avoid even a
+/// `countBytesInFilter`. The fix for that family is to stop evaluating the discarded rows, which is
+/// what the short-circuit branch below already does when
 /// `short_circuit_function_evaluation_for_nulls_threshold` lets it;
 /// see https://github.com/ClickHouse/ClickHouse/issues/119614.
 void patchNullSlots(
@@ -280,28 +295,17 @@ void patchNullSlots(
         if (!null_map_ptr)
             continue;
         const auto & null_map = *null_map_ptr;
-
-        bool has_any_null = false;
-        for (size_t row = 0; row < input_rows_count; ++row)
-        {
-            if (null_map[row])
-            {
-                has_any_null = true;
-                break;
-            }
-        }
-        if (!has_any_null)
+        if (memoryIsZero(null_map.data(), 0, input_rows_count))
             continue;
+
+        /// The default as `insertDefaultInto` defines it, which for an `Enum` is its lowest value, not 0.
+        auto default_value = nested_type->createColumn();
+        nested_type->insertDefaultInto(*default_value);
 
         auto patched = nested_type->createColumn();
         patched->reserve(input_rows_count);
-        for (size_t row = 0; row < input_rows_count; ++row)
-        {
-            if (null_map[row])
-                nested_type->insertDefaultInto(*patched);
-            else
-                patched->insertFrom(*nested_args[i].column, row);
-        }
+        patched->insertFromEither(
+            *default_value, /*src_true_is_const=*/ true, *nested_args[i].column, /*src_false_is_const=*/ false, null_map);
         nested_args[i].column = std::move(patched);
     }
 }
@@ -467,19 +471,20 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
                     && null_ratio >= short_circuit_function_evaluation_for_nulls_threshold));
 
         ColumnsWithTypeAndName temporary_columns = createBlockWithNestedColumns(args);
-        patchNullSlots(args, temporary_columns, input_rows_count, /*only_enum_containing_types=*/ true);
         auto temporary_result_type = removeNullable(result_type);
 
         if (!should_short_circuit)
         {
             /// Each row should be evaluated if there are no nulls or short circuiting is disabled.
+            patchNullSlots(args, temporary_columns, input_rows_count, /*only_enum_containing_types=*/ true);
             auto res = executeWithoutLowCardinalityColumns(temporary_columns, temporary_result_type, input_rows_count, dry_run);
             auto new_res = wrapInNullable(res, std::move(result_null_map));
             return new_res;
         }
         else
         {
-            /// If short circuit is enabled, we only execute the function on rows with all arguments not null
+            /// If short circuit is enabled, we only execute the function on rows with all arguments not null.
+            /// The null slots are among the rows filtered out below, so there is nothing to patch.
 
             /// Generate Filter
             IColumn::Filter filter_mask(input_rows_count);
@@ -673,6 +678,21 @@ ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
                 return executeWithoutLowCardinalityColumns(arguments, result_type, input_rows_count, dry_run);
 
             ColumnsWithTypeAndName columns_without_low_cardinality = arguments;
+
+            /// Run the function once per dictionary value the rows use and expand the result to the rows.
+            if (!result_type->canBeInsideLowCardinality() && !isArray(result_type)
+                && isCallDeterministicInScopeOfQuery(arguments) && repeatsStringValues(arguments, input_rows_count))
+            {
+                if (ColumnPtr indexes = replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
+                        columns_without_low_cardinality, /*can_be_executed_on_default_arguments=*/ false))
+                {
+                    size_t num_values = columns_without_low_cardinality.front().column->size();
+                    checkFunctionArgumentSizes(columns_without_low_cardinality, num_values);
+                    return executeWithoutLowCardinalityColumns(columns_without_low_cardinality, result_type, num_values, dry_run)
+                        ->index(*indexes, 0);
+                }
+            }
+
             convertLowCardinalityColumnsToFull(columns_without_low_cardinality);
             result = executeWithoutLowCardinalityColumns(columns_without_low_cardinality, result_type, input_rows_count, dry_run);
         }
