@@ -24,10 +24,10 @@ Crée une base de données ClickHouse à partir des tables d’une base de donn�
 La réplication s’appuie sur le protocole de réplication logique de PostgreSQL, qui ne permet pas de répliquer le DDL, mais permet de savoir si des changements incompatibles avec la réplication se sont produits (modification du type de colonne, ajout/suppression de colonnes). Ces changements sont détectés et les tables concernées cessent alors de recevoir des mises à jour. Dans ce cas, vous devez utiliser les requêtes `ATTACH`/ `DETACH PERMANENTLY` pour recharger entièrement la table. Si le DDL ne casse pas la réplication (par exemple, en renommant une colonne), la table continuera à recevoir des mises à jour (l’insertion se fait par position).
 
 <Note>
-  Ce moteur de base de données est expérimental. Pour l’utiliser, définissez `allow_experimental_database_materialized_postgresql` sur 1 dans vos fichiers de configuration ou à l’aide de la commande `SET` :
+  Ce moteur de base de données est expérimental. Pour l’utiliser, définissez `enable_database_materialized_postgresql` sur 1 dans vos fichiers de configuration ou à l’aide de la commande `SET` :
 
   ```sql
-  SET allow_experimental_database_materialized_postgresql=1
+  SET enable_database_materialized_postgresql=1
   ```
 </Note>
 
@@ -232,9 +232,9 @@ Ce paramètre contrôle uniquement les types de colonne choisis par l&#39;infér
 
 ## TLS/SSL {#tls-ssl}
 
-Les paramètres TLS/SSL sont transmis à `libpq` et peuvent être fournis via une [collection nommée](/fr/concepts/features/configuration/server-config/named-collections) ou sous forme d’arguments clé-valeur ajoutés à la fin du moteur : `sslmode` (`disable`, `allow`, `prefer`, `require`, `verify-ca` ou `verify-full` ; s’il n’est pas défini, la valeur par défaut de `libpq`, `prefer`, s’applique), ainsi que les certificats et la clé, sous l’une de deux formes. `sslrootcert` (certificat de CA), `sslcert` (certificat client) et `sslkey` (clé privée client) sont des chemins vers des fichiers locaux au serveur, acceptés uniquement depuis une collection nommée définie dans le fichier de configuration du serveur. `sslrootcert_pem`, `sslcert_pem` et `sslkey_pem` acceptent à la place le contenu littéral du fichier correspondant, peuvent être spécifiés en SQL et sont masqués dans les logs et les requêtes `SHOW`, comme un mot de passe.
+Les paramètres TLS/SSL sont transmis à `libpq` et peuvent être fournis via une [collection nommée](/fr/concepts/features/configuration/server-config/named-collections) ou sous forme d’arguments clé-valeur ajoutés à la fin du moteur : `sslmode` (`disable`, `allow`, `prefer`, `require`, `verify-ca` ou `verify-full` ; s’il n’est pas défini, la valeur par défaut de `libpq`, `prefer`, s’applique), ainsi que les certificats et la clé, sous l’une de deux formes. `sslrootcert` (certificat de CA), `sslcert` (certificat client) et `sslkey` (clé privée client) sont des chemins vers des fichiers locaux au serveur, acceptés uniquement depuis une collection nommée définie dans le fichier de configuration du serveur. `sslrootcert_pem`, `sslcert_pem` et `sslkey_pem` acceptent à la place le contenu littéral du fichier correspondant, peuvent être spécifiés en SQL et sont masqués dans les logs et les requêtes `SHOW`, comme un mot de passe. Si un certificat client (`sslcert` ou `sslcert_pem`) et une clé du client (`sslkey` ou `sslkey_pem`) ne sont pas configurés tous les deux, ClickHouse envoie `sslcertmode=disable` afin que `libpq` ne s’authentifie pas avec le certificat ou la clé ambiants par défaut du compte de service (`~/.postgresql/postgresql.{crt,key}`).
 
-Exemple de connexion à un serveur PostgreSQL imposant TLS, avec vérification du certificat du serveur :
+Exemple de connexion à un serveur PostgreSQL imposant TLS, avec vérification du certificat du serveur :
 
 ```sql
 CREATE DATABASE postgres_db

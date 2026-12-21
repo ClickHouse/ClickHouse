@@ -13,6 +13,7 @@
 #include <Poco/URI.h>
 #include <Common/Base64.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <IO/HTTPCommon.h>
 
@@ -103,8 +104,9 @@ GCPOAuthToken postTokenRequest(
             ErrorCodes::AUTHENTICATION_FAILED,
             "Unexpected GCP token response: missing 'access_token' or 'token_type'");
 
+    /// RFC 6749, section 5.1: the value of `token_type` is case insensitive.
     auto token_type = object->getValue<String>("token_type");
-    if (token_type != "Bearer")
+    if (!equalsCaseInsensitive(token_type, "Bearer"))
         throw Exception(
             ErrorCodes::AUTHENTICATION_FAILED,
             "Unexpected GCP token type: expected 'Bearer', got '{}'",
@@ -121,16 +123,16 @@ GCPOAuthToken postTokenRequest(
 
 }
 
-void checkGCPOAuthAccessToken(const std::string & access_token)
+void checkGCPOAuthAccessToken(std::string_view access_token)
 {
-    if (access_token.find_first_of("\r\n") != std::string::npos)
+    if (access_token.find_first_of("\r\n") != std::string_view::npos)
         throw Exception(ErrorCodes::AUTHENTICATION_FAILED, "GCP access token contains CR or LF");
 }
 
 GCPOAuthToken fetchGCPOAuthToken(
     const std::string & client_id,
-    const std::string & client_secret,
-    const std::string & refresh_token,
+    std::string_view client_secret,
+    std::string_view refresh_token,
     const ConnectionTimeouts & timeouts,
     HTTPConnectionGroupType group,
     const std::string & token_endpoint)
@@ -166,7 +168,7 @@ GCPOAuthToken fetchGCPOAuthTokenWithJWTAssertion(
 }
 
 GCPServiceAccountAssertion makeGCPServiceAccountAssertion(
-    const std::string & service_account_key,
+    std::string_view service_account_key,
     [[maybe_unused]] const std::string & scope, /// Unused without SSL.
     const std::string & token_endpoint_override)
 {
@@ -174,7 +176,7 @@ GCPServiceAccountAssertion makeGCPServiceAccountAssertion(
     try
     {
         Poco::JSON::Parser parser;
-        key_object = parser.parse(service_account_key).extract<Poco::JSON::Object::Ptr>();
+        key_object = parser.parse(String(service_account_key)).extract<Poco::JSON::Object::Ptr>();
     }
     catch (const Poco::Exception & e)
     {

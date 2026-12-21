@@ -2,6 +2,7 @@
 #include <Formats/FormatSettings.h>
 #include <DataTypes/Serializations/SerializationReplicated.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/Serializations/SerializationNumber.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnReplicated.h>
@@ -83,9 +84,9 @@ ISerialization::KindStack SerializationReplicated::getKindStack() const
     return kind_stack;
 }
 
-MutableColumnPtr SerializationReplicated::wrapColumnForDeserialization(MutableColumnPtr column) const
+MutableColumnPtr SerializationReplicated::createColumnForDeserialization(const IDataType & type) const
 {
-    return ColumnReplicated::create(nested->wrapColumnForDeserialization(std::move(column)), ColumnUInt8::create());
+    return ColumnReplicated::create(nested->createColumnForDeserialization(type), ColumnUInt8::create());
 }
 
 SerializationPtr SerializationReplicated::SubcolumnCreator::create(const SerializationPtr & prev, const DataTypePtr &) const
@@ -93,7 +94,7 @@ SerializationPtr SerializationReplicated::SubcolumnCreator::create(const Seriali
     return SerializationReplicated::create(prev);
 }
 
-ColumnPtr SerializationReplicated::SubcolumnCreator::create(const ColumnPtr & prev) const
+ColumnPtr SerializationReplicated::SubcolumnCreator::create(const ColumnPtr & prev, const DataTypePtr &) const
 {
     return ColumnReplicated::create(prev, indexes);
 }
@@ -419,6 +420,12 @@ void SerializationReplicated::serializeTextXML(const IColumn & column, size_t ro
 {
     const auto & column_replicated = assert_cast<const ColumnReplicated &>(column);
     nested->serializeTextXML(*column_replicated.getNestedColumn(), column_replicated.getIndexes().getIndexAt(row_num), ostr, settings);
+}
+
+void SerializationReplicated::serializeTextMarkdown(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
+{
+    const auto & column_replicated = assert_cast<const ColumnReplicated &>(column);
+    nested->serializeTextMarkdown(*column_replicated.getNestedColumn(), column_replicated.getIndexes().getIndexAt(row_num), ostr, settings);
 }
 
 void SerializationReplicated::serializeTextRaw(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const

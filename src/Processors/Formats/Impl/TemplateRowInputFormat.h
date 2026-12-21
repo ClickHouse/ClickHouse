@@ -97,7 +97,7 @@ public:
     void skipRowEndDelimiter();
     void skipRowBetweenDelimiter();
 
-    size_t getFormatDataIdx() const { return format_data_idx; }
+    [[nodiscard]] size_t getFormatDataIdx() const { return format_data_idx; }
 
 private:
     PeekableReadBuffer * buf;
@@ -124,6 +124,7 @@ public:
 
 private:
     void transformTypesIfNeeded(DataTypePtr & type, DataTypePtr & new_type) override;
+    void transformFinalTypeIfNeeded(DataTypePtr & type) override;
 
     PeekableReadBuffer buf;
     const ParsedTemplateFormatString format;

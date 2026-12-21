@@ -2,16 +2,21 @@
 
 import difflib
 import hashlib
+import http.client
 import json
 import re
+import subprocess
+import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections import defaultdict
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 
-from ci.jobs.performance_coverage_sharding import test_identity
+from ci.jobs.performance_coverage_sharding import assign_tests, load_timings, test_identity
 from ci.jobs.scripts.coverage_selection import (
     attach_bracket_owners,
     build_bracket_owners_queries,
@@ -27,12 +32,13 @@ from ci.jobs.scripts.coverage_selection import (
     timestamp,
     validate_snapshots,
 )
-from ci.jobs.scripts.find_tests import Targeting
+from ci.jobs.scripts.find_tests import GitHubUnavailableError, Targeting
 from ci.jobs.scripts.perf import test_discovery
 from ci.jobs.scripts.test_selection_config import (
     INTEGRATION_SELECTION_CONFIG,
     SELECTION_CONFIG,
 )
+from ci.praktika.utils import Utils
 
 VERSION = "performance-combined-query300-header300-fixed196-v1"
 FIXED_TESTS = Path(__file__).with_name("performance_fixed_tests.json")
@@ -60,6 +66,8 @@ HARNESS_PATHS = (
     "programs/server/users.xml",
     "programs/server/config.d/",
 )
+# What git reports when the transfer broke, not the request: no connection, a TLS or HTTP failure, a cut-off pack.
+GIT_TRANSPORT_ERRORS = ("unable to access", "RPC failed", "early EOF", "unexpected disconnect")
 
 
 def full_suite_reason(info, build_type):
@@ -75,8 +83,6 @@ def full_suite_reason(info, build_type):
         return "Requested by ci-force-all"
     # Missing inputs fail in `select`, not in the pre-hook that starts the whole workflow.
     changed = [f.removeprefix("./") for f in info.get_changed_files() or []]
-    # `PerformanceSelection.source` reads every changed file at two revisions through the GitHub API, in every
-    # shard, so a wider change exhausts the API rate limit and no test runs at all.
     if len(changed) > MAX_SELECTION_CHANGED_FILES:
         return f"Too many changed files for test selection: {len(changed)} > {MAX_SELECTION_CHANGED_FILES}"
     # Labels and automatic full-suite requests use ARM; AMD keeps query coverage selection.
@@ -249,6 +255,23 @@ def manifest_url(job):
     return f"https://s3.amazonaws.com/clickhouse-test-reports/REFs/{branch}/{job['commit_sha']}/nightlycoverage/{name}/manifest.json"
 
 
+def read_manifest(url):
+    # 403 and 404 are answers: `coverage_cohort` treats them as an unpublished manifest.
+    for attempt in range(1, 6):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                return json.load(response)
+        except (OSError, http.client.HTTPException) as error:
+            if attempt == 5 or (
+                isinstance(error, urllib.error.HTTPError) and error.code < 500
+            ):
+                raise
+            print(
+                f"WARNING: Coverage manifest read failed, attempt {attempt}: {url}: {error}"
+            )
+            time.sleep(2**attempt)
+
+
 def coverage_identity(manifest):
     # A corrected wrapper can finish a collection without changing its inputs.
     # The workflow SHA binds each manifest to its own successful job below;
@@ -325,12 +348,25 @@ def coverage_cohort(jobs, read_manifest):
             or not 1 <= plan["shard"] <= 16
         ):
             raise ValueError("Coverage manifest has an unexpected shard assignment")
-        group = groups[coverage_identity(manifest)]
+        identity = coverage_identity(manifest)
+        group = groups[identity]
         group.setdefault(plan["shard"], (job, manifest))
         if len(group) == 16:
             # Descending start time minimizes the age of the oldest shard. A
             # partial newer collection cannot displace a complete older one.
             selected = [group[n] for n in range(1, 17)]
+            if not any(
+                state["status"] == "collected"
+                for _, shard_manifest in selected
+                for state in shard_manifest["tests"].values()
+            ):
+                # Nothing was collected, so an older collection is used.
+                superseded.extend(
+                    {**shard_job, "reason": "Coverage collection covered no test"}
+                    for shard_job, _ in selected
+                )
+                del groups[identity]
+                continue
             return [j for j, _ in selected], [m for _, m in selected], superseded
     raise ValueError("No complete compatible performance coverage within 72 hours")
 
@@ -484,11 +520,6 @@ class PerformanceSelection(Targeting):
               AND check_start_time + toIntervalSecond(ceil(check_duration_ms / 1000)) < toDateTime({sql_string(cutoff)}, 'UTC')
             ORDER BY check_start_time DESC FORMAT JSONEachRow
         """)
-
-        def read_manifest(url):
-            with urllib.request.urlopen(url, timeout=60) as response:
-                return json.load(response)
-
         jobs, manifests, superseded = coverage_cohort(jobs, read_manifest)
         snapshots, tests = validate_manifests(manifests, cutoff)
         rows = self.rows(f"""
@@ -526,24 +557,48 @@ class PerformanceSelection(Targeting):
         }
         return snapshots, tests, manifests[0]["binary_sha"]
 
-    def source(self, revision, path):
-        import requests
+    def fetch_revisions(self, *revisions):
+        """The checkout is shallow: fetch the revisions `source` reads, without history.
+        A failed transfer is retried like `_github_get`, then `GitHubUnavailableError`."""
+        deadline = time.monotonic() + self.config.github_retry_sec
+        attempt = 0
+        while True:
+            attempt += 1
+            # SIGTERM, so git removes its lock files; a stalled TLS handshake would hold the attempt for 300 s.
+            fetch = subprocess.run(
+                ["timeout", "--kill-after=10", "60",
+                 "git", "fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "origin", *revisions],
+                stderr=subprocess.PIPE,
+                text=True,
+                errors="replace",
+            )
+            sys.stderr.write(fetch.stderr)
+            if fetch.returncode == 0:
+                return
+            error = fetch.stderr.strip() or f"exit code {fetch.returncode}"
+            if fetch.returncode not in (124, 137) and not any(e in fetch.stderr for e in GIT_TRANSPORT_ERRORS):
+                raise RuntimeError(f"git fetch of {' '.join(revisions)} failed: {error}")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise GitHubUnavailableError(f"git fetch of {' '.join(revisions)} failed {attempt} times: {error}")
+            print(f"WARNING: git fetch failed, attempt {attempt}, {remaining:.0f} s left to retry")
+            time.sleep(min(2**attempt, remaining))
 
+    def source(self, revision, path):
         key = revision, path
         if key not in self._sources:
-            try:
-                response = self._github_get(
-                    f"contents/{urllib.parse.quote(path, safe='/')}?ref={revision}",
-                    accept="application/vnd.github.raw+json",
-                )
-            except requests.HTTPError as error:
-                if error.response.status_code != 404:
-                    raise
+            if subprocess.run(["git", "cat-file", "-e", f"{revision}:{path}"], stderr=subprocess.DEVNULL).returncode:
                 # A file added after collection has no source coordinates in
                 # that binary. It is reported as unmapped, never as coverage.
                 self._sources[key] = []
             else:
-                self._sources[key] = response.text.splitlines()
+                self._sources[key] = subprocess.run(
+                    ["git", "show", f"{revision}:{path}"],
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    text=True,
+                    errors="replace",
+                ).stdout.splitlines()
         return self._sources[key]
 
     def select(self, test_files, directory=Path("tests/performance")):
@@ -554,12 +609,10 @@ class PerformanceSelection(Targeting):
                 "Changed files or setting default changes are unavailable"
             )
         snapshots, covered_tests, binary_sha = self.snapshot()
-        metadata = self._github_get(f"pulls/{self.pr_number}").json()
-        if metadata["head"]["sha"] != self.info.sha:
-            raise ValueError("PR head changed before performance selection")
-        compare = f"compare/{metadata['base']['sha']}...{self.info.sha}"
-        base = self._github_get(compare).json()["merge_base_commit"]["sha"]
-        diff = self._github_get(compare, accept="application/vnd.github.diff").text
+        change_diff = self.get_change_diff()
+        base = change_diff["merge_base_sha"]
+        diff = change_diff["diff"]
+        self.fetch_revisions(base, binary_sha)
         # Added files have no old text. They are explicitly recorded as unmapped,
         # not attributed to arbitrary nearby code or a fabricated full-suite rule.
         added = {m[1] for m in re.finditer(r"--- /dev/null\n\+\+\+ b/(.+)", diff)}
@@ -673,3 +726,117 @@ class PerformanceSelection(Targeting):
         )
         selected_files = sorted(available[name] for name in selected)
         return selected_files, set(selected_files)
+
+    def shard_tests(self, test_files, shards, arch, directory=Path("tests/performance")):
+        # Selected tests run all their queries; balance the runtimes of the earlier PR runs that did too.
+        # Every attempt of the run reads the same rows, so a rerun of some shards with the same selection keeps the assignment of the others.
+        start = datetime.fromtimestamp(self.info.workflow_start_time, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        cutoff = sql_string(start)
+        rows = self.rows(f"""
+            SELECT test, quantileExact(wall_clock_sec) AS seconds
+            FROM (
+                SELECT test, wall_clock_sec, queries, max(queries) OVER (PARTITION BY test) AS all_queries
+                FROM perf_test_times_v1
+                WHERE arch = {sql_string(arch)} AND workflow_name = 'PR' AND wall_clock_sec > 0
+                  AND check_start_time >= toDateTime({cutoff}, 'UTC') - INTERVAL 8 DAY
+                  AND check_start_time < toDateTime({cutoff}, 'UTC') - INTERVAL 1 DAY
+            )
+            WHERE queries = all_queries
+            GROUP BY test FORMAT JSONEachRow
+        """)
+        coverage = load_timings()
+        timings = {
+            "job_overhead_seconds": 0,
+            "tests": {
+                row["test"] + ".xml": {
+                    "seconds": float(row["seconds"]),
+                    "kind": "measured_wall",
+                    # A test changed since the coverage table was measured keeps the changed-input floor.
+                    "input_sha256": coverage["tests"].get(row["test"] + ".xml", {}).get("input_sha256"),
+                }
+                for row in rows
+            },
+        }
+        buckets, plan = assign_tests(
+            [directory / name for name in test_files],
+            shards,
+            timings if timings["tests"] else coverage,
+            skip_shell_queries=False,
+        )
+        self.selection_diagnostics["shard_balance"] = {
+            "weights_before": start,
+            "weighted_tests": len(timings["tests"]),
+            "predicted_seconds": plan["predicted_job_seconds"],
+        }
+        return [sorted(path.name for path in bucket) for bucket in buckets]
+
+
+# Where the `perf_select_tests_hook` pre-hook leaves the selection it ran on the
+# host (where the privileged CIDB connection is reachable), and the in-docker job
+# reads it from - never the secret. Mirrors `PREHOOK_SELECTION_MANIFEST` of the
+# targeted stateless/integration selection.
+PERF_SELECTION_PREHOOK_MANIFEST = Path("ci/tmp/perf_selection_prehook.json")
+
+
+def run_perf_prehook_selection(info, shards):
+    """Run the PR performance selection and return the manifest payload.
+
+    Runs on the host in `perf_select_tests_hook`, where `_ci_db` can resolve the
+    privileged CIDB connection. Classifies the same failures the in-docker
+    `PerformanceSelection.select` raised so the job reproduces its skip/rerun/error
+    handling from the payload."""
+    from ci.jobs.scripts.find_tests import GitHubUnavailableError
+    from ci.praktika.cidb import CIDBTimeoutError
+
+    selector = PerformanceSelection(info)
+    try:
+        test_files = test_discovery.list_test_files("./tests/performance/")
+        selected, _ = selector.select(test_files)
+        placement = selector.shard_tests(selected, shards, "arm" if Utils.is_arm() else "amd")
+        return {
+            "status": "ok",
+            "selected": selected,
+            "placement": placement,
+            "selection_diagnostics": selector.selection_diagnostics,
+        }
+    except CIDBTimeoutError as ex:
+        return {"status": "cidb_timeout", "message": str(ex)}
+    except GitHubUnavailableError as ex:
+        return {"status": "github_unavailable", "message": str(ex)}
+    except Exception as ex:  # noqa: BLE001 - classified and handed to the job
+        import traceback
+
+        return {
+            "status": "error",
+            "message": f"{ex}\n{traceback.format_exc()}",
+            "selection_diagnostics": selector.selection_diagnostics,
+        }
+
+
+def load_perf_prehook_selection():
+    """Return `(placement, selection_diagnostics)` the `perf_select_tests_hook`
+    pre-hook computed host-side, `placement[i]` being the selected tests of shard
+    `i`, re-raising the same exception types the in-docker
+    `PerformanceSelection.select` raised so the job's handling is unchanged.
+
+    On the error path the (partial) diagnostics travel on the raised exception's
+    `selection_diagnostics` attribute, so the job can still write them."""
+    from ci.jobs.scripts.find_tests import GitHubUnavailableError
+    from ci.praktika.cidb import CIDBTimeoutError
+
+    if not PERF_SELECTION_PREHOOK_MANIFEST.is_file():
+        raise RuntimeError(
+            f"Performance selection pre-hook left no manifest at [{PERF_SELECTION_PREHOOK_MANIFEST}]"
+        )
+    payload = json.loads(PERF_SELECTION_PREHOOK_MANIFEST.read_text())
+    status = payload.get("status")
+    if status == "ok":
+        return payload["placement"], payload["selection_diagnostics"]
+    message = payload.get("message", "")
+    if status == "cidb_timeout":
+        raise CIDBTimeoutError(message or "CIDB timed out during performance selection")
+    if status == "github_unavailable":
+        raise GitHubUnavailableError(message or "GitHub API failed during performance selection")
+    error = RuntimeError(message or f"Performance selection pre-hook failed (status [{status}])")
+    error.selection_diagnostics = payload.get("selection_diagnostics", {})
+    raise error

@@ -19,6 +19,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/JoinExpressionActions.h>
 #include <Interpreters/JoinOperator.h>
+#include <Interpreters/JoinUtils.h>
 #include <Interpreters/ProcessList.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <base/defines.h>
@@ -100,11 +101,18 @@ DPJoinEntry::DPJoinEntry(DPJoinEntryPtr lhs,
         }
     }
 
-    /// Cap all NDVs at the estimated output rows.
+    /// Cap all NDVs at the estimated output rows. The estimate is not a proven row-count upper bound,
+    /// so an NDV reduced by it is no longer a proven upper bound either.
     if (cardinality_)
     {
         for (auto & [_, stats] : column_stats)
-            stats.num_distinct_values = std::min(stats.num_distinct_values, *cardinality_);
+        {
+            if (stats.num_distinct_values > *cardinality_)
+            {
+                stats.num_distinct_values = *cardinality_;
+                stats.ndv_provenance.add(EstimatedRowCountClamp);
+            }
+        }
     }
 }
 
@@ -138,6 +146,10 @@ void QueryGraph::buildColumnEquivalences()
         if (!lhs_resolved || !rhs_resolved)
             continue;
 
+        /// Only an exact equality is transitive: for `FixedString` x and `String` y, z, `x = y AND x = z` does not imply `y = z`.
+        if (!JoinCommon::isExactJoinKeyEquality(lhs_resolved->getType(), rhs_resolved->getType()))
+            continue;
+
         auto lhs_rel = lhs_resolved->getSourceRelations().getSingleBit();
         auto rhs_rel = rhs_resolved->getSourceRelations().getSingleBit();
 
@@ -165,14 +177,13 @@ void QueryGraph::buildColumnEquivalences()
 
 bool QueryGraph::areTransitivelyConnected(const BitSet & left, const BitSet & right) const
 {
-    for (const auto & [member, _] : column_equivalences.getMemberToClassMap())
+    for (const auto & [member, equiv_class] : column_equivalences.getMembersInOrder())
     {
         auto member_rel = member.getSourceRelations().getSingleBit();
 
         if (!member_rel || !left.test(*member_rel))
             continue;
 
-        auto equiv_class = column_equivalences.getClass(member);
         if (!equiv_class)
             continue;
 
@@ -244,6 +255,10 @@ static void cleanupJoinPredicates(
             if (!lhs_resolved || !rhs_resolved)
                 return false;
 
+            /// Same rule as in `buildColumnEquivalences`: such a predicate is neither redundant nor a source of equivalences.
+            if (!JoinCommon::isExactJoinKeyEquality(lhs_resolved->getType(), rhs_resolved->getType()))
+                return false;
+
             auto lhs_class = equiv.getClass(*lhs_resolved);
             auto rhs_class = equiv.getClass(*rhs_resolved);
             if (lhs_class && rhs_class && lhs_class == rhs_class)
@@ -295,13 +310,12 @@ static void cleanupJoinPredicates(
             using ConstClassPtr = EquivClasses::ConstClassPtr;
             UnorderedSetWithMemoryTracking<ConstClassPtr> visited;
 
-            for (const auto & [member, _] : column_equivalences.getMemberToClassMap())
+            for (const auto & [member, equiv_class] : column_equivalences.getMembersInOrder())
             {
                 auto member_rel = member.getSourceRelations().getSingleBit();
                 if (!member_rel || !left_rels.test(*member_rel))
                     continue;
 
-                auto equiv_class = column_equivalences.getClass(member);
                 if (!equiv_class || !visited.insert(equiv_class).second)
                     continue;
 
@@ -451,7 +465,6 @@ DPJoinEntryPtr optimizeJoinOrder(QueryGraph query_graph, const QueryPlanOptimiza
     /// Carry the conflict-detector setting on the graph so DPsub (which only receives the
     /// `QueryGraph`) can decide whether to build its reordering constraints from CD-A/CD-C.
     query_graph.conflict_detector = optimization_settings.query_plan_optimize_join_order_conflict_detector;
-    query_graph.join_swap_table = optimization_settings.join_swap_table;
     query_graph.use_interesting_orders = query_graph.use_interesting_orders && optimization_settings.enable_join_transitive_predicates;
     query_graph.reuse_join_output_order = optimization_settings.optimize_sorting_by_input_stream_properties;
     /// The runtime filter skips granules at read time only with `use_skip_indexes_on_data_read`, taken as the query runs it.

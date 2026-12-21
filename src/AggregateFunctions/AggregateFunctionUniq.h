@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <bit>
 #include <functional>
 #include <memory>
 #include <type_traits>
@@ -29,6 +30,7 @@
 #include <AggregateFunctions/UniquesHashSet.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnsCommon.h>
 #include <Core/ProtocolDefines.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -152,11 +154,7 @@ struct AggregateFunctionUniqExactData
 {
     using Key = T;
 
-    /// When creating, the hash table must be small.
-    static constexpr size_t initial_size_degree = 4;
-    using SingleLevelSet = HashSetWithStackMemory<Key, HashCRC32<Key>, initial_size_degree>;
-    using TwoLevelSet = TwoLevelHashSet<Key, HashCRC32<Key>>;
-    using Set = UniqExactSet<SingleLevelSet, TwoLevelSet>;
+    using Set = UniqExactSet<Key, HashCRC32<Key>>;
 
     Set set;
 
@@ -173,11 +171,7 @@ struct AggregateFunctionUniqExactData<std::string_view, is_able_to_parallelize_m
 {
     using Key = UInt128;
 
-    /// When creating, the hash table must be small.
-    static constexpr size_t initial_size_degree = 3;
-    using SingleLevelSet = HashSetWithStackMemory<Key, UInt128TrivialHash, initial_size_degree>;
-    using TwoLevelSet = TwoLevelHashSet<Key, UInt128TrivialHash>;
-    using Set = UniqExactSet<SingleLevelSet, TwoLevelSet>;
+    using Set = UniqExactSet<Key, UInt128TrivialHash>;
 
     Set set;
 
@@ -194,11 +188,7 @@ struct AggregateFunctionUniqExactData<IPv6, is_able_to_parallelize_merge_>
 {
     using Key = UInt128;
 
-    /// When creating, the hash table must be small.
-    static constexpr size_t initial_size_degree = 3;
-    using SingleLevelSet = HashSetWithStackMemory<Key, UInt128TrivialHash, initial_size_degree>;
-    using TwoLevelSet = TwoLevelHashSet<Key, UInt128TrivialHash>;
-    using Set = UniqExactSet<SingleLevelSet, TwoLevelSet>;
+    using Set = UniqExactSet<Key, UInt128TrivialHash>;
 
     Set set;
 
@@ -268,6 +258,10 @@ template <typename Hash>
 struct IsUniquesHashSet<UniquesHashSet<Hash>> : std::true_type
 {
 };
+
+/// The sets that implement `intersect`: `UniquesHashSet`, `UniqExactSet` and `ThetaSketchData`, but not HyperLogLog.
+template <typename Set>
+concept IntersectableSet = requires(Set & lhs, const Set & rhs) { lhs.intersect(rhs); };
 
 /** Hash function for uniq.
   */
@@ -610,11 +604,23 @@ private:
         {
             const size_t chunk_size = std::min(hash_chunk_size, row_end - row);
             size_t num_keys = 0;
-            for (size_t i = 0; i < chunk_size; ++i)
+            /// Test the filter and null map once per 64 rows. Sparse filters select few keys per chunk.
+            size_t i = 0;
+            for (; i + 64 <= chunk_size; i += 64)
             {
-                key_rows[num_keys] = static_cast<UInt32>(i);
-                num_keys += (!null_map || !null_map[row + i]) & (!flags || flags[row + i]);
+                UInt64 mask = flags ? bytes64MaskToBits64Mask(flags + row + i) : ~UInt64{0};
+                if (null_map)
+                    mask &= ~bytes64MaskToBits64Mask(null_map + row + i);
+                for (; mask; mask &= mask - 1)
+                    key_rows[num_keys++] = static_cast<UInt32>(i + std::countr_zero(mask));
             }
+            for (; i < chunk_size; ++i)
+            {
+                if ((!null_map || !null_map[row + i]) && (!flags || flags[row + i]))
+                    key_rows[num_keys++] = static_cast<UInt32>(i);
+            }
+            if (!num_keys)
+                continue;
             AggregateFunctionUniqTraits<T, ColumnType>::hashExactChunk(column, row, chunk_size, key_rows.data(), num_keys, keys.data());
             insertManyKeys<hint>(data, keys.data(), num_keys);
         }
@@ -792,36 +798,36 @@ private:
 
 public:
     explicit AggregateFunctionUniq(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionUniq<T, ColumnType, Data>>(argument_types_, {}, std::make_shared<DataTypeUInt64>())
+        : IAggregateFunctionDataHelper<Data, AggregateFunctionUniq<T, ColumnType, Data>>(argument_types_, {}, make_intrusive<DataTypeUInt64>())
     {
     }
 
-    String getName() const override { return Data::getName(); }
+    [[nodiscard]] String getName() const override { return Data::getName(); }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     /// Version 1 of the `uniq` state carries an additional small sample of 64-bit hashes,
     /// which fixes the overflow of the estimate at cardinalities above ten billion (issue #6078).
-    bool isVersioned() const override { return is_uniques_hash_set; }
+    [[nodiscard]] bool isVersioned() const override { return is_uniques_hash_set; }
 
     /// The default version - the one used when the type carries no explicit version - must stay 0,
     /// so that unversioned `AggregateFunction(uniq, ...)` types in persisted data keep the byte
     /// layout unversioned data always had. Version 1 applies only where it is spelled out
     /// in the type name (see `getStateType`) or derived from the negotiated revision on the `Native` wire.
     /// See the analogous comment for `quantileDeterministic` in AggregateFunctionQuantile.h for the full reasoning.
-    size_t getDefaultVersion() const override { return 0; }
+    [[nodiscard]] size_t getDefaultVersion() const override { return 0; }
 
     /// The state type spells the version out, so that the type name and the payload stay consistent
     /// on every medium the state can travel through.
-    DataTypePtr getStateType() const override
+    [[nodiscard]] DataTypePtr getStateType() const override
     {
         if constexpr (is_uniques_hash_set)
-            return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, 1);
+            return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, 1);
         else
             return IAggregateFunction::getStateType();
     }
 
-    size_t getVersionFromRevision(size_t revision) const override
+    [[nodiscard]] size_t getVersionFromRevision(size_t revision) const override
     {
         if (is_uniques_hash_set && revision >= DBMS_MIN_REVISION_WITH_UNIQ_STATE_VERSION_1)
             return 1;
@@ -900,7 +906,7 @@ public:
         detail::Adder<T, ColumnType, Data>::addMany(this->data(place), columns, num_args, row_begin, row_end, flags, null_map);
     }
 
-    bool isParallelizeMergePrepareNeeded() const override { return is_parallelize_merge_prepare_needed; }
+    [[nodiscard]] bool isParallelizeMergePrepareNeeded() const override { return is_parallelize_merge_prepare_needed; }
 
     size_t getEstimatedMergeWork(ConstAggregateDataPtr place) const override
     {
@@ -909,7 +915,7 @@ public:
         return 0;
     }
 
-    size_t getStateBytesPerDistinctInput() const override
+    [[nodiscard]] size_t getStateBytesPerDistinctInput() const override
     {
         if constexpr (detail::IsUniqExactSet<typename Data::Set>::value)
             return Data::Set::getEstimatedBytesPerValue();
@@ -935,9 +941,26 @@ public:
         this->data(place).set.merge(this->data(rhs).set);
     }
 
-    bool isAbleToParallelizeMerge() const override { return is_able_to_parallelize_merge; }
-    bool canOptimizeEqualKeysRanges() const override { return !is_able_to_parallelize_merge; }
-    bool ignoresRepeatedValues() const override { return true; }
+    [[nodiscard]] bool canIntersect() const override { return detail::IntersectableSet<typename Data::Set>; }
+
+    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    {
+        if constexpr (detail::IntersectableSet<typename Data::Set>)
+        {
+            auto & set = this->data(place).set;
+            set.intersect(this->data(rhs).set);
+            return set.size() > 0;
+        }
+        else
+            return IAggregateFunction::intersect(place, rhs, arena);
+    }
+
+    [[nodiscard]] bool isAbleToParallelizeMerge() const override { return is_able_to_parallelize_merge; }
+    [[nodiscard]] bool canOptimizeEqualKeysRanges() const override { return !is_able_to_parallelize_merge; }
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     bool isLargeMergePair(ConstAggregateDataPtr __restrict place, ConstAggregateDataPtr __restrict rhs) const override
     {
@@ -991,7 +1014,7 @@ public:
     /// `uniqExact` counts an exact set union: at least the largest and at most the sum of the
     /// partial counts. The bound is not declared for the estimating variants (`uniq`,
     /// `uniqHLL12`): their estimates are only approximately subadditive.
-    MergedValueBound getMergedValueBound() const override
+    [[nodiscard]] MergedValueBound getMergedValueBound() const override
     {
         if constexpr (detail::IsUniqExactSet<typename Data::Set>::value)
             return MergedValueBound::Subadditive;
@@ -1095,7 +1118,7 @@ private:
 
 public:
     explicit AggregateFunctionUniqVariadic(const DataTypes & arguments)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionUniqVariadic<Data>>(arguments, {}, std::make_shared<DataTypeUInt64>())
+        : IAggregateFunctionDataHelper<Data, AggregateFunctionUniqVariadic<Data>>(arguments, {}, make_intrusive<DataTypeUInt64>())
     {
         if (argument_is_tuple)
             num_args = typeid_cast<const DataTypeTuple &>(*arguments[0]).getElements().size();
@@ -1103,33 +1126,33 @@ public:
             num_args = arguments.size();
     }
 
-    String getName() const override { return Data::getName(); }
+    [[nodiscard]] String getName() const override { return Data::getName(); }
 
-    size_t getStateBytesPerDistinctInput() const override
+    [[nodiscard]] size_t getStateBytesPerDistinctInput() const override
     {
         if constexpr (detail::IsUniqExactSet<typename Data::Set>::value)
             return Data::Set::getEstimatedBytesPerValue();
         return 0;
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     /// Version 1 of the `uniq` state carries an additional small sample of 64-bit hashes,
     /// which fixes the overflow of the estimate at cardinalities above ten billion (issue #6078).
     /// The versioning follows the same scheme as the single-argument `uniq` above, see the comments there.
-    bool isVersioned() const override { return is_uniques_hash_set; }
+    [[nodiscard]] bool isVersioned() const override { return is_uniques_hash_set; }
 
-    size_t getDefaultVersion() const override { return 0; }
+    [[nodiscard]] size_t getDefaultVersion() const override { return 0; }
 
-    DataTypePtr getStateType() const override
+    [[nodiscard]] DataTypePtr getStateType() const override
     {
         if constexpr (is_uniques_hash_set)
-            return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, 1);
+            return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, 1);
         else
             return IAggregateFunction::getStateType();
     }
 
-    size_t getVersionFromRevision(size_t revision) const override
+    [[nodiscard]] size_t getVersionFromRevision(size_t revision) const override
     {
         if (is_uniques_hash_set && revision >= DBMS_MIN_REVISION_WITH_UNIQ_STATE_VERSION_1)
             return 1;
@@ -1211,17 +1234,34 @@ public:
         this->data(place).set.merge(this->data(rhs).set);
     }
 
-    bool isAbleToParallelizeMerge() const override { return is_able_to_parallelize_merge; }
-    size_t getEstimatedMergeWork(ConstAggregateDataPtr place) const override
+    [[nodiscard]] bool canIntersect() const override { return detail::IntersectableSet<typename Data::Set>; }
+
+    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    {
+        if constexpr (detail::IntersectableSet<typename Data::Set>)
+        {
+            auto & set = this->data(place).set;
+            set.intersect(this->data(rhs).set);
+            return set.size() > 0;
+        }
+        else
+            return IAggregateFunction::intersect(place, rhs, arena);
+    }
+
+    [[nodiscard]] bool isAbleToParallelizeMerge() const override { return is_able_to_parallelize_merge; }
+    [[nodiscard]] size_t getEstimatedMergeWork(ConstAggregateDataPtr place) const override
     {
         if constexpr (detail::IsUniqExactSet<typename Data::Set>::value)
             return this->data(place).set.size();
         return 0;
     }
-    bool canOptimizeEqualKeysRanges() const override { return !is_able_to_parallelize_merge; }
-    bool ignoresRepeatedValues() const override { return true; }
+    [[nodiscard]] bool canOptimizeEqualKeysRanges() const override { return !is_able_to_parallelize_merge; }
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
-    bool isParallelizeMergePrepareNeeded() const override { return is_parallelize_merge_prepare_needed; }
+    [[nodiscard]] bool isParallelizeMergePrepareNeeded() const override { return is_parallelize_merge_prepare_needed; }
 
     constexpr static bool parallelizeMergeWithKey() { return true; }
 
@@ -1289,7 +1329,7 @@ public:
     }
 
     /// See `AggregateFunctionUniq::getMergedValueBound`.
-    MergedValueBound getMergedValueBound() const override
+    [[nodiscard]] MergedValueBound getMergedValueBound() const override
     {
         if constexpr (detail::IsUniqExactSet<typename Data::Set>::value)
             return MergedValueBound::Subadditive;
