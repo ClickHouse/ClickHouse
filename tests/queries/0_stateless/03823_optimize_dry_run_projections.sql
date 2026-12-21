@@ -90,8 +90,13 @@ ORDER BY d;
 INSERT INTO t_proj_cov_05077 (d, key, val) SELECT toDate('2024-01-01'), number, number * 2 FROM numbers(100);
 OPTIMIZE TABLE t_proj_cov_05077 FINAL;
 
+-- Reload the projection from disk before checking its modification time.
+DETACH TABLE t_proj_cov_05077 SYNC;
+ATTACH TABLE t_proj_cov_05077;
+
 -- system.projection_parts: previously-uncovered columns
 SELECT
+    min(modification_time) > toDateTime(0) AS has_modification_time,
     count(parent_uuid) = count(*)         AS has_parent_uuid,
     count(parent_part_type) = count(*)    AS has_parent_part_type,
     countIf(bytes_on_disk > 0)            AS has_bytes_on_disk,

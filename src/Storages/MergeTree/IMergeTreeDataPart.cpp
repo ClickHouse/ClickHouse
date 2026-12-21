@@ -2171,6 +2171,8 @@ void IMergeTreeDataPart::loadProjections(
 
                 try
                 {
+                    part->modification_time = part->getDataPartStorage().getLastModified().epochTime();
+
                     if (only_metadata)
                     {
                         /// The metadata-only path does not go through `loadColumnsChecksumsIndexes`, so
