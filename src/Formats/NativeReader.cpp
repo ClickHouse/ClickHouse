@@ -19,7 +19,6 @@
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 
-#include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 
 
@@ -130,32 +129,20 @@ void NativeReader::resetParser()
     use_index = false;
 }
 
-/// A `Variant` element is named by its type, so the names of a path can be as long as a type name.
-/// A path whose names exceed 1 KiB in total gets no key, and its substream is read without a size hint.
-static std::optional<String> getAvgValueSizeHintKey(SipHash hash, const ISerialization::SubstreamPath & path)
+/// A `Variant` element is named by its type, so the stream name of a path in a nested type can be as long as the type.
+/// A path whose names exceed 1 KiB in total is read without a size hint.
+static bool hasLongNames(const ISerialization::SubstreamPath & path)
 {
     static constexpr size_t max_names_size = 1024;
-
-    auto update_with_string = [&](const String & value)
-    {
-        hash.update(value.size());
-        hash.update(value);
-    };
 
     size_t names_size = 0;
     for (const auto & substream : path)
     {
         names_size += substream.name_of_substream.size() + substream.variant_element_name.size() + substream.object_path_name.size();
         if (names_size > max_names_size)
-            return {};
-
-        hash.update(static_cast<UInt64>(substream.type));
-        hash.update(substream.bucket);
-        update_with_string(substream.name_of_substream);
-        update_with_string(substream.variant_element_name);
-        update_with_string(substream.object_path_name);
+            return true;
     }
-    return getSipHash128AsHexString(hash);
+    return false;
 }
 
 void NativeReader::readData(
@@ -168,29 +155,27 @@ void NativeReader::readData(
     ValueSizeMap * avg_value_size_hints_)
 {
     ISerialization::DeserializeBinaryBulkSettings settings;
-    settings.getter = [&](const ISerialization::SubstreamPath &) -> ReadBuffer * { return &istr; };
+    settings.getter = [&](ISerialization::SubstreamPath) -> ReadBuffer * { return &istr; };
     settings.position_independent_encoding = false;
     settings.native_format = true;
     settings.format_settings = format_settings;
 
     if (name_and_type != nullptr && avg_value_size_hints_ != nullptr)
     {
-        SipHash column_hash;
-        const String name_in_storage = name_and_type->getNameInStorage();
-        column_hash.update(name_in_storage.size());
-        column_hash.update(name_in_storage);
-
-        settings.get_avg_value_size_hint_callback = [column_hash, avg_value_size_hints_](const ISerialization::SubstreamPath & substream_path) -> double
+        settings.get_avg_value_size_hint_callback = [&](const ISerialization::SubstreamPath & substream_path) -> double
         {
-            const auto key = getAvgValueSizeHintKey(column_hash, substream_path);
-            return key ? (*avg_value_size_hints_)[*key] : 0.0;
+            if (hasLongNames(substream_path))
+                return 0.0;
+            auto stream_name = ISerialization::getFileNameForStream(*name_and_type, substream_path, {});
+            return (*avg_value_size_hints_)[stream_name];
         };
 
-        settings.update_avg_value_size_hint_callback
-            = [column_hash, avg_value_size_hints_](const ISerialization::SubstreamPath & substream_path, const IColumn & column_)
+        settings.update_avg_value_size_hint_callback = [&](const ISerialization::SubstreamPath & substream_path, const IColumn & column_)
         {
-            if (const auto key = getAvgValueSizeHintKey(column_hash, substream_path))
-                IDataType::updateAvgValueSizeHint(column_, (*avg_value_size_hints_)[*key]);
+            if (hasLongNames(substream_path))
+                return;
+            auto stream_name = ISerialization::getFileNameForStream(*name_and_type, substream_path, {});
+            IDataType::updateAvgValueSizeHint(column_, (*avg_value_size_hints_)[stream_name]);
         };
     }
 
