@@ -34,7 +34,6 @@ public:
         const ContextPtr & writer_context = nullptr);
 
     void write(const Block & block) override;
-    void finalizeIndexGranularity();
     MergeTreeData::DataPart::Checksums fillChecksums(MergeTreeData::MutableDataPartPtr & new_part, MergeTreeDataPartChecksums & all_checksums);
 
     /// Forwarded to the underlying writer; see IMergeTreeDataPartWriter::preloadPackedSkipIndicesArchive.
