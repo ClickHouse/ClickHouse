@@ -69,6 +69,18 @@ enum class StoreMethod
 };
 
 
+/// What a selector over a Distributed table reads on each shard, see fromSelector().
+struct ShardSelector
+{
+    String instant_selector_text;
+    TimestampType min_time = {};
+    TimestampType max_time = {};
+    bool filter_stale_markers = false;
+    /// The query collecting the samples from the shards, the `select_query` of the selector's piece.
+    ASTPtr select_query;
+};
+
+
 /// How many distinct metric names, i.e. values of the tag `__name__`, the series of an `SQLQueryPiece` have.
 enum class MetricNameCount
 {
@@ -140,9 +152,15 @@ struct SQLQueryPiece
     /// (see the comments for these store methods for the types of `samples`, `timestamp` and `value`).
     /// If `store_method` is CONST_SCALAR or CONST_STRING then the SELECT query is not used.
     ASTPtr select_query;
+
+    /// Set by a selector over a Distributed table, see getShardSelector().
+    std::shared_ptr<const ShardSelector> shard_selector;
 };
 
 String getPromQLText(const SQLQueryPiece & query_piece, const ConverterContext & context);
+
+/// Returns the shard selector while `select_query` is still the selector's own query, nullptr after a step replaced it.
+const ShardSelector * getShardSelector(const SQLQueryPiece & query_piece);
 
 /// Called when the store method can't be handled because it's incompatible with the type of `query_piece`.
 [[noreturn]] void throwUnexpectedStoreMethod(const SQLQueryPiece & query_piece, const ConverterContext & context);
