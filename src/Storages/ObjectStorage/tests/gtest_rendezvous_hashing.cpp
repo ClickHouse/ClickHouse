@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <AggregateFunctions/AggregateFunctionGroupBitmapData.h>
 #include <Core/ProtocolDefines.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
@@ -675,4 +676,57 @@ TEST(ClusterFunctionReadTaskResponse, ArchiveEntryIndexNeedsProtocolVersion)
         ASSERT_EQ(deserialized.getObjectInfo()->getPath(), "archive.zip::a");
         ASSERT_FALSE(deserialized.getObjectInfo()->archive_entry_index.has_value());
     }
+}
+
+TEST(ClusterFunctionReadTaskResponse, ExcludedRowsNeedProtocolVersion)
+{
+    ClusterFunctionReadTaskResponse response;
+    response.path = "table/part.parquet";
+    response.data_lake_metadata.excluded_rows = std::make_shared<DataLakeObjectMetadata::ExcludedRows>();
+    response.data_lake_metadata.excluded_rows->add(7);
+
+    auto serialization_error_code = [&response](size_t worker_protocol_version)
+    {
+        String serialized;
+        WriteBufferFromString out(serialized);
+        std::optional<int> error_code;
+        try
+        {
+            response.serialize(out, worker_protocol_version);
+        }
+        catch (const Exception & e)
+        {
+            error_code = e.code();
+        }
+        out.finalize();
+        return error_code;
+    };
+
+    {
+        String serialized;
+        WriteBufferFromString out(serialized);
+        response.serialize(out, DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_EXCLUDED_ROWS);
+        out.finalize();
+
+        ReadBufferFromString in(serialized);
+        ClusterFunctionReadTaskResponse deserialized;
+        deserialized.deserialize(in, Context::getGlobalContextInstance());
+
+        auto object_info = deserialized.getObjectInfo();
+        ASSERT_EQ(object_info->data_lake_metadata->excluded_rows->size(), 1);
+        ASSERT_TRUE(object_info->data_lake_metadata->excluded_rows->rb_contains(7));
+    }
+
+    ASSERT_EQ(
+        serialization_error_code(DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_FILE_BUCKETS_INFO),
+        std::optional<int>(ErrorCodes::UNKNOWN_PROTOCOL));
+    ASSERT_EQ(
+        serialization_error_code(DBMS_CLUSTER_INITIAL_PROCESSING_PROTOCOL_VERSION),
+        std::optional<int>(ErrorCodes::UNKNOWN_PROTOCOL));
+
+    response.data_lake_metadata.excluded_rows = std::make_shared<DataLakeObjectMetadata::ExcludedRows>();
+    ASSERT_EQ(serialization_error_code(DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_FILE_BUCKETS_INFO), std::nullopt);
+
+    response.data_lake_metadata.excluded_rows.reset();
+    ASSERT_EQ(serialization_error_code(DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_FILE_BUCKETS_INFO), std::nullopt);
 }

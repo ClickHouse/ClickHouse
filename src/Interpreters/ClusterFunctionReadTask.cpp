@@ -105,6 +105,19 @@ void ClusterFunctionReadTaskResponse::serialize(WriteBuffer & out, size_t worker
     writeVarUInt(protocol_version, out);
     writeStringBinary(path, out);
 
+    if (protocol_version < DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_EXCLUDED_ROWS
+        && data_lake_metadata.excluded_rows
+        && data_lake_metadata.excluded_rows->size() > 0)
+    {
+        /// Fail closed: without the excluded rows the worker would return the rows that a deletion vector removes.
+        throw Exception(
+            ErrorCodes::UNKNOWN_PROTOCOL,
+            "Worker protocol version {} cannot carry `excluded_rows`, which is required to skip the rows that "
+            "a deletion vector of Delta Lake removes (minimum protocol version: {})",
+            protocol_version,
+            DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_EXCLUDED_ROWS);
+    }
+
     if (protocol_version >= DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_DATA_LAKE_METADATA)
     {
         SerializedSetsRegistry registry;
