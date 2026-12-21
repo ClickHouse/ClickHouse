@@ -119,6 +119,10 @@ public:
 
     [[nodiscard]] VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & needed) const override;
 
+    [[nodiscard]] bool canRemoveUnusedColumns() const override { return type == Type::Full; }
+    [[nodiscard]] UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const override;
+    RemoveUnusedColumnsResult removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
+
     [[nodiscard]] bool hasPartitions() const { return !partition_by_description.empty(); }
     [[nodiscard]] const SortDescription & getPartitionByDescription() const { return partition_by_description; }
     void setPartitionByDescription(SortDescription partition_by_description_) { partition_by_description = std::move(partition_by_description_); }
