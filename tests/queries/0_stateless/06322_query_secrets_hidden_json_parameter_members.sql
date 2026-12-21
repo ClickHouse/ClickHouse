@@ -9,6 +9,8 @@ SET param_p = '{"user":"K06322_STRING_01","nested":{"list":["K06322_NESTED_02"]}
 SELECT encrypt('aes-128-ecb', toString({p:JSON}), '0123456789abcdef'), throwIf(1, concat('echo K06322_', 'STRING_01')); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 SELECT encrypt('aes-128-ecb', toString({p:JSON}), '0123456789abcdef'), throwIf(1, concat('echo K06322_', 'NESTED_02')); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 SELECT encrypt('aes-128-ecb', toString({p:JSON}), '0123456789abcdef'), throwIf(1, concat('echo ', '6322006322006322')); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+-- The type in lowercase.
+SELECT encrypt('aes-128-ecb', toString({p:json}), '0123456789abcdef'), throwIf(1, concat('echo K06322_', 'STRING_01')); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 -- A string member as it is written in JSON, escaped.
 SET param_q = '{"q":"K06322_QUOTE\\\\"03"}';
 SELECT encrypt('aes-128-ecb', toString({q:JSON}), '0123456789abcdef'), throwIf(1, concat('echo K06322_', 'QUOTE\\"03')); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }

@@ -11,6 +11,7 @@
 #include <Common/quoteString.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/find_symbols.h>
+#include <Poco/String.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
@@ -127,7 +128,7 @@ void HiddenSecretsCollector::addJSONMembersOfCast(const ASTFunction & cast)
     const auto * value = arguments->children[0]->as<ASTLiteral>();
     const auto * type = arguments->children[1]->as<ASTLiteral>();
     if (!value || !type || value->value.getType() != Field::Types::String || type->value.getType() != Field::Types::String
-        || type->value.safeGet<String>().find("JSON") == String::npos)
+        || !Poco::toUpper(type->value.safeGet<String>()).contains("JSON"))
         return;
 
     const auto & text = value->value.safeGet<String>();
