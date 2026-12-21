@@ -17,6 +17,8 @@ namespace DB
 {
 
 /// A vector that keeps its first `N` elements inline and allocates through `Allocator` beyond them.
+/// Like `absl::InlinedVector`, it keeps more elements inline if they fit in the space of the heap pointer and capacity,
+/// so `N = 0` is a vector of 24 bytes that has inline storage only for elements of up to 16 bytes.
 ///
 /// It has the size and layout of `absl::InlinedVector<T, N>`, but leaves the inline storage uninitialized on
 /// construction, and it gives the exception guarantees of `std::vector`: an allocation or an element constructor
@@ -26,7 +28,6 @@ template <typename T, size_t N, typename Allocator = std::allocator<T>>
 requires std::is_nothrow_move_constructible_v<T> && std::is_nothrow_destructible_v<T>
 class InlinedVector
 {
-    static_assert(N > 0);
     static_assert(std::is_empty_v<Allocator> && std::is_default_constructible_v<Allocator>, "The allocator is not stored");
     static_assert(std::is_same_v<typename std::allocator_traits<Allocator>::value_type, T>);
 
@@ -76,7 +77,7 @@ public:
 
     [[nodiscard]] size_t size() const { return metadata >> 1; }
     [[nodiscard]] bool empty() const { return size() == 0; }
-    [[nodiscard]] size_t capacity() const { return isAllocated() ? storage.allocated.capacity : N; }
+    [[nodiscard]] size_t capacity() const { return isAllocated() ? storage.allocated.capacity : inline_capacity; }
 
     [[nodiscard]] T * data() { return isAllocated() ? allocatedData() : inlinedData(); }
     [[nodiscard]] const T * data() const { return isAllocated() ? allocatedData() : inlinedData(); }
@@ -105,10 +106,11 @@ public:
         /// One test of the allocated bit for both the capacity and the data.
         const bool allocated = isAllocated();
         const size_t old_size = size();
-        if (old_size == (allocated ? storage.allocated.capacity : N)) [[unlikely]]
+        if (old_size == (allocated ? storage.allocated.capacity : inline_capacity)) [[unlikely]]
         {
             /// The element is made before the allocation only if that is trivial, so a refused allocation has nothing to undo.
-            if constexpr (pass_by_value && sizeof...(Args) == 1 && std::is_trivially_constructible_v<T, Args &&...>)
+            if constexpr (pass_by_value && sizeof...(Args) == 1 && (std::is_same_v<std::remove_cvref_t<Args>, T> && ...)
+                && std::is_trivially_constructible_v<T, Args &&...>)
                 return growAndEmplaceBackValue(std::forward<Args>(args)...);
             else
                 return growAndEmplaceBack(std::forward<Args>(args)...);
@@ -124,7 +126,7 @@ public:
     void pop_back() /// NOLINT(readability-identifier-naming)
     {
         chassert(!empty());
-        std::destroy_at(&back());
+        std::destroy_at(std::addressof(back()));
         metadata -= 2;
     }
 
@@ -168,7 +170,7 @@ public:
         if (n <= capacity())
         {
             clear();
-            std::uninitialized_copy(first, last, data());
+            copyConstruct(first, last, data());
             setSize(n);
             return;
         }
@@ -176,7 +178,7 @@ public:
         T * new_data = allocate(n);
         try
         {
-            std::uninitialized_copy(first, last, new_data);
+            copyConstruct(first, last, new_data);
         }
         catch (...)
         {
@@ -199,10 +201,12 @@ private:
         size_t capacity;
     };
 
+    static constexpr size_t inline_capacity = std::max(N, sizeof(Allocated) / sizeof(T));
+
     union Storage
     {
         Allocated allocated;
-        alignas(T) unsigned char inlined[N * sizeof(T)];
+        alignas(T) unsigned char inlined[std::max<size_t>(inline_capacity * sizeof(T), 1)];
     };
 
     /// Relocation by `memcpy` needs only a trivial move constructor and destructor, unlike `std::is_trivially_copyable`,
@@ -259,6 +263,34 @@ private:
     {
         Allocator allocator;
         std::allocator_traits<Allocator>::deallocate(allocator, p, n);
+    }
+
+    /// Constructs copies of `[first, last)` in the uninitialized `out` or, if a copy or the iterator throws, destroys
+    /// those already made. `std::uninitialized_copy` advances the iterator before it counts the last copy.
+    template <typename It>
+    static void copyConstruct(It first, It last, T * out)
+    {
+        if constexpr (std::is_pointer_v<It>)
+        {
+            std::uninitialized_copy(first, last, out);
+        }
+        else
+        {
+            T * current = out;
+            try
+            {
+                for (; first != last; ++first)
+                {
+                    std::construct_at(current, *first);
+                    ++current;
+                }
+            }
+            catch (...)
+            {
+                std::destroy(out, current);
+                throw;
+            }
+        }
     }
 
     /// Moves `n` elements from `from` to the uninitialized `to` and destroys them in `from`.

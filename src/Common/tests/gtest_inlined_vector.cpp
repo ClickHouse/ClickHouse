@@ -36,14 +36,19 @@ static_assert(same_size_as_absl<UInt64, 1>);
 static_assert(same_size_as_absl<std::string, 4>);
 static_assert(same_size_as_absl<std::pair<const void *, void *>, 16>);
 static_assert(sizeof(InlinedVector<size_t, 7>) == 64);
+static_assert(sizeof(InlinedVector<UInt64, 0>) == 24);
+static_assert(sizeof(InlinedVector<std::string, 0>) == 24);
 
-/// Counts live elements and refuses to be copied once `copies_left` reaches zero.
+/// Counts live elements and refuses to be copied once `copies_left` reaches zero. It fills the space of the heap pointer
+/// and capacity, so a vector of it keeps exactly `N` elements inline.
 struct Element
 {
     static inline int live = 0;
     static inline int copies_left = -1;
+    static inline int copies = 0;
 
     int value = 0;
+    char padding[12] = {};
 
     Element() { ++live; }
     Element(int value_) : value(value_) { ++live; } /// NOLINT(google-explicit-constructor)
@@ -54,6 +59,7 @@ struct Element
         if (copies_left > 0)
             --copies_left;
         ++live;
+        ++copies;
     }
     Element(Element && other) noexcept : value(other.value) { ++live; }
     Element & operator=(const Element &) = default;
@@ -251,6 +257,7 @@ TEST(InlinedVector, EraseEmptyRangeKeepsElements)
 struct MutatingCopy
 {
     int value = 0;
+    char padding[12] = {};
 
     MutatingCopy() = default;
     explicit MutatingCopy(int value_) : value(value_) {}
@@ -282,6 +289,119 @@ TEST(InlinedVector, ReserveBeyondMaxSizeThrowsLengthError)
     DB::InlinedVectorWithMemoryTracking<UInt8, 4> v;
     EXPECT_THROW(v.reserve(size_t(1) << 63), std::length_error);
     EXPECT_TRUE(v.empty());
+}
+
+TEST(InlinedVector, InlineCapacityIsAsInAbsl)
+{
+    EXPECT_EQ((InlinedVector<UInt64, 1>().capacity()), (absl::InlinedVector<UInt64, 1>().capacity()));
+    EXPECT_EQ((InlinedVector<UInt8, 3>().capacity()), (absl::InlinedVector<UInt8, 3>().capacity()));
+    EXPECT_EQ((InlinedVector<UInt32, 6>().capacity()), (absl::InlinedVector<UInt32, 6>().capacity()));
+    EXPECT_EQ((InlinedVector<std::string, 4>().capacity()), (absl::InlinedVector<std::string, 4>().capacity()));
+    EXPECT_EQ((InlinedVector<std::pair<const void *, void *>, 1>().capacity()), 1u);
+    EXPECT_EQ((InlinedVector<UInt64, 0>().capacity()), 2u);
+    EXPECT_EQ((InlinedVector<std::string, 0>().capacity()), 0u);
+}
+
+TEST(InlinedVector, WithoutInlineElements)
+{
+    InlinedVector<std::string, 0> v;
+    for (int i = 0; i < 10; ++i)
+        v.emplace_back(std::to_string(i));
+    EXPECT_EQ(v.size(), 10u);
+    EXPECT_EQ(v.back(), "9");
+
+    InlinedVector<std::string, 0> copy(v);
+    InlinedVector<std::string, 0> moved(std::move(v));
+    EXPECT_EQ(copy, moved);
+    EXPECT_TRUE(v.empty()); /// NOLINT(bugprone-use-after-move,hicpp-invalid-access-moved)
+    v = copy;
+    v.resize(3);
+    EXPECT_EQ(v.back(), "2");
+}
+
+struct Aggregate
+{
+    int value;
+};
+
+TEST(InlinedVector, EmplaceBackOfAggregateWhileGrowing)
+{
+    InlinedVector<Aggregate, 1> v;
+    v.emplace_back(41);
+    v.emplace_back(42);
+    EXPECT_EQ(v.size(), 2u);
+    EXPECT_EQ(v[0].value, 41);
+    EXPECT_EQ(v[1].value, 42);
+}
+
+/// An element whose unary `operator&` does not return its address.
+struct OverloadedAddressOf
+{
+    static inline int live = 0;
+    int value = 0;
+
+    OverloadedAddressOf() { ++live; }
+    OverloadedAddressOf(const OverloadedAddressOf &) { ++live; }
+    OverloadedAddressOf(OverloadedAddressOf &&) noexcept { ++live; }
+    ~OverloadedAddressOf() { --live; }
+    int * operator&() { return &value; } /// NOLINT(google-runtime-operator)
+};
+
+TEST(InlinedVector, PopBackDestroysElementWithOverloadedAddressOf)
+{
+    {
+        InlinedVector<OverloadedAddressOf, 2> v(3);
+        v.pop_back();
+        v.pop_back();
+        EXPECT_EQ(OverloadedAddressOf::live, 1);
+    }
+    EXPECT_EQ(OverloadedAddressOf::live, 0);
+}
+
+/// A forward iterator over `Element`s that throws when it is advanced after `throw_after_copies` copies of `Element`.
+struct ThrowingIterator
+{
+    using iterator_category = std::forward_iterator_tag;
+    using value_type = Element;
+    using difference_type = std::ptrdiff_t;
+    using pointer = const Element *;
+    using reference = const Element &;
+
+    const Element * current = nullptr;
+    int throw_after_copies = 0;
+
+    reference operator*() const { return *current; }
+    ThrowingIterator & operator++()
+    {
+        if (Element::copies >= throw_after_copies)
+            throw std::runtime_error("increment");
+        ++current;
+        return *this;
+    }
+    ThrowingIterator operator++(int)
+    {
+        auto old = *this;
+        ++*this;
+        return old;
+    }
+    bool operator==(const ThrowingIterator & other) const { return current == other.current; }
+};
+
+TEST_F(InlinedVectorTest, ThrowingIteratorDoesNotLeak)
+{
+    const Element source[] = {1, 2, 3, 4, 5};
+    for (int throw_after = 1; throw_after <= 5; ++throw_after)
+    {
+        ThrowingIterator first{source, throw_after};
+        ThrowingIterator last{source + 5, throw_after};
+
+        Element::copies = 0;
+        EXPECT_THROW(Vector(first, last), std::runtime_error);
+
+        Vector target{9};
+        Element::copies = 0;
+        EXPECT_THROW(target.assign(first, last), std::runtime_error);
+    }
 }
 
 TEST(InlinedVectorWithMemoryTracking, RespectsMemoryLimit)
