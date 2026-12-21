@@ -48,7 +48,7 @@ SELECT '-- an IN set that is neither Array nor folded: returns before the predic
 -- This row guards the `isArray` clause added by #105894 instead of the predicate.
 EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT toString(rand()) IN ('a', 'b');
 
-SELECT '-- folded constants: the source-expression check short-circuits before the predicate';
+SELECT '-- folded constants: these return before the predicate';
 -- No row can witness the predicate's boundary for `LowCardinality`, `Map`, `Variant` or `Dynamic`: such a constant
 -- only arises through a function, which sets a source expression, so that boundary is held by `requiresCastCall`'s type-id equality alone.
 EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT CAST('a', 'LowCardinality(String)');
@@ -59,7 +59,7 @@ EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT CAST(CAST(1, 'UInt64'), 'V
 EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT CAST([1, 2], 'Dynamic');
 EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT CAST(1, 'Int8');
 EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT toDate('2020-01-01');
-EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT toDateTime64('2020-01-01 00:00:00.123', 3);
+EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT toDateTime64('2020-01-01 00:00:00.123', 3, 'UTC');
 EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT toDecimal64(1.5, 2);
 
 SELECT '-- the value that reaches a remote server is unchanged (why the wrapper exists)';
