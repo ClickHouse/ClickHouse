@@ -12,7 +12,8 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # truncated the cache. The retry has to ask Keeper, or it finds the hash in the cache again and
 # counts a repeat that nothing caused. The failpoint below leaves the hash in the cache instead.
 
-SETTINGS="--async_insert 1 --wait_for_async_insert 1 --deduplicate_insert enable
+# The test checks that the deduplication cache was hit, so it must be on.
+SETTINGS="--async_insert 1 --wait_for_async_insert 1 --deduplicate_insert enable --async_insert_use_deduplication_cache 1
     --async_insert_busy_timeout_min_ms 10 --async_insert_busy_timeout_max_ms 20
     --insert_keeper_fault_injection_probability 0 --insert_keeper_max_retries 0"
 
