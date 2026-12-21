@@ -1226,7 +1226,8 @@ void SerializationString::deserializeBinaryBulkWithSizeStream(
     else
     {
         data.resize(initial_size + bytes_to_read);
-        stream->readBigStrict(reinterpret_cast<char*>(&data[initial_size]), bytes_to_read);
+        stream->readBigStrict(
+            reinterpret_cast<char*>(&data[initial_size]), bytes_to_read, data.capacity() - data.size() + ColumnString::Chars::pad_right);
     }
 
     /// Nothing is shared across reads, so the rows read equal the growth of the offsets column.
