@@ -11,6 +11,8 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/ExpressionListParsers.h>
+#include <Parsers/parseQuery.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
@@ -260,6 +262,19 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
             table = named_collection->get<String>("table");
         username = named_collection->getAnyOrDefault<String>({"username", "user"}, "default");
         password = named_collection->getOrDefault<String>("password", "");
+
+        /// A literal override such as `sharding_key = 0` is merged into the collection as text, a complex one is set above.
+        if (!sharding_key && named_collection->has("sharding_key"))
+        {
+            ParserExpression parser;
+            sharding_key = parseQuery(
+                parser,
+                named_collection->get<String>("sharding_key"),
+                "sharding key",
+                0,
+                DBMS_DEFAULT_MAX_PARSER_DEPTH,
+                DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+        }
     }
     else
     {

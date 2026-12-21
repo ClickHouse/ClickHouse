@@ -660,11 +660,11 @@ Changing this setting affects only tables created afterwards; the stored definit
 </Note>
 )", 0)  \
     DECLARE(Bool, create_table_as_table_function_with_engine, true, R"(
-If true, a new `CREATE TABLE t AS f(...)` query is stored as `CREATE TABLE t (columns) ENGINE = E(...)`, where `E` is the table engine of the table function `f`. This applies to the table functions `merge`, `null`, `generateRandom`, `dictionary`, `url`, `s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage`, `hdfs`, `remote` and `remoteSecure`. The arguments are evaluated once, by the server that receives the query. The other hosts of `ON CLUSTER` and the other replicas of a `Replicated` database get the rewritten query.
+If true, a new `CREATE TABLE t AS f(...)` query is stored as `CREATE TABLE t (columns) ENGINE = E(...)`, where `E` is the table engine of the table function `f`. This applies to the table functions `merge`, `null`, `generateRandom`, `dictionary`, `url`, `s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage`, `hdfs`, `sftp`, `remote` and `remoteSecure`. The arguments are evaluated once, by the server that receives the query. The other hosts of `ON CLUSTER` and the other replicas of a `Replicated` database get the rewritten query.
 
 For `null`, `generateRandom` and `dictionary`, a query with a column list, and a copy `AS` such a table, is stored as written.
 
-For `url`, `s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage` and `hdfs`, the engine (`URL`, `S3`, `GCS`, `COSN`, `OSS`, `AzureBlobStorage`, `HDFS`) takes the same arguments without `structure`. For these, a query with a column list, a call with `SETTINGS`, a relative URL (`url_base`, `s3_base`), and a `url` that has a `*` in its path or names another backend (`s3://`, `file://`, ...) is stored as written.
+For `url`, `s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage`, `hdfs` and `sftp`, the engine (`URL`, `S3`, `GCS`, `COSN`, `OSS`, `AzureBlobStorage`, `HDFS`, `SFTP`) takes the same arguments without `structure`. For these, a query with a column list, a call with `SETTINGS`, a relative URL (`url_base`, `s3_base`), and a `url` that has a `*` in its path or a `Range` header, or names another backend (`s3://`, `file://`, ...) is stored as written.
 
 For `remote` and `remoteSecure`, the engine (`Remote`, `RemoteSecure`) takes the same arguments, and the `SETTINGS` of the call become the `SETTINGS` clause of the table. For these, a query with a column list, and a call whose target holds `view(SELECT ...)` or a nested `SETTINGS`, is stored as written.
 
@@ -2355,6 +2355,13 @@ The server will not exit if IPv6 or IPv4 networks are unavailable while trying t
 )", 0) \
     DECLARE(Bool, mysql_require_secure_transport, false, R"(If set to true, secure communication is required with clients over [mysql_port](/reference/settings/server-settings/settings/mysql#mysql_port). Connection with option `<--ssl-mode=none>` will be refused. Use it with [OpenSSL](/reference/settings/server-settings/settings/other#openssl) settings.)", 0) \
     DECLARE(Bool, postgresql_require_secure_transport, false, R"(If set to true, secure communication is required with clients over [postgresql_port](/reference/settings/server-settings/settings/postgresql#postgresql_port). Connection with option `<sslmode=disable>` will be refused. Use it with [OpenSSL](/reference/settings/server-settings/settings/other#openssl) settings.)", 0) \
+    DECLARE(String, sftp_known_hosts_file, "", R"(
+The path to a file with the host keys of the SFTP servers that the [sftp](/reference/functions/table-functions/sftp) table function and the [SFTP](/reference/engines/table-engines/integrations/sftp) table engine can connect to, in the format of the `known_hosts` file of OpenSSH. A server that is not in this file is refused, unless its host key is specified in the `host_key` argument, or, for a table function only, the `sftp_strict_host_key_checking` setting is disabled. A table always verifies the host key.
+
+If it is not specified, the server knows no host keys besides the ones in the `host_key` arguments: the `known_hosts` files of the OS account of the server are never used. Only `clickhouse-local` uses `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts` in this case, the same as `ssh` does.
+
+The file is read on every connection, so a change of it does not require a restart of the server.
+)", 0) \
     DECLARE(Bool, skip_check_for_incorrect_settings, false, R"(
 If set to true, server settings will not be checked for correctness.
 
@@ -2938,6 +2945,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "schema_inference_cache_max_elements_for_url",
         "schema_inference_cache_max_elements_for_azure",
         "schema_inference_cache_max_elements_for_hdfs",
+        "schema_inference_cache_max_elements_for_sftp",
         "schema_inference_cache_max_elements_for_local",
 
         /// Config processing

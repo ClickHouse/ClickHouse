@@ -1197,9 +1197,9 @@ SELECT * FROM system.build_options LIMIT 5
 ┌─name─────────────┬─value─┐
 │ USE_AWS_S3       │ 1     │
 │ USE_BROTLI       │ 1     │
-│ USE_BZIP2        │ 1     │
 │ USE_CASSANDRA    │ 1     │
 │ USE_DATASKETCHES │ 1     │
+│ USE_ICU          │ 1     │
 └──────────────────┴───────┘
 ```
 )DOCS_MD");
@@ -1547,6 +1547,8 @@ The following kinds of entities are collected (the value of the `type` column is
 - Asynchronous metrics (`Asynchronous Metric`)
 - System tables (`System Table`)
 - SQL statements (`Statement`)
+
+For regular functions, the documentation ends with the declarative signature of the function: the types of the arguments it accepts and the type of its result, as in the `signature` column of [`system.functions`](/reference/system-tables/functions), with the alternatives of the signature on separate lines. A function without a declarative signature, an alias, and a function whose `description` is the entire reference page do not have this section.
 
 For settings (of any kind), the documentation is the setting's description, together with its type and default value; obsolete settings are not exposed. It also carries the history of the changes of the setting's default value across ClickHouse versions: the version in which the setting was introduced and every later change of its default, with the previous value, the new value and the reason for the change. This is the same data that backs the `compatibility` setting and [`system.settings_changes`](/reference/system-tables/settings_changes), so it covers the changes recorded since that mechanism was introduced: an older setting whose default never changed has no history, and neither do server settings, which `compatibility` does not cover. The records are part of the declaration of a setting, so the history of a setting that was renamed is not cut at the rename. An alias carries the history of its own name: the records of its setting that name it as an alias or as a former name of the setting.
 
