@@ -32,3 +32,7 @@ SELECT count() FROM pe_a JOIN pe_b ON pe_a.x = pe_b.x JOIN pe_c ON pe_b.y = pe_c
 SELECT 'Without a pin';
 SET param__internal_join_order = '';
 SELECT count() FROM pe_a JOIN pe_b ON pe_a.x = pe_b.x JOIN pe_c ON pe_b.y = pe_c.y;
+
+DROP TABLE pe_a;
+DROP TABLE pe_b;
+DROP TABLE pe_c;

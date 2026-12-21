@@ -83,3 +83,5 @@ echo "errors:"
 run --param__internal_cascades_statistics="$BUNDLE" --param__internal_cascades_statistics_scope="some" 2>&1 | grep -o -m1 "Code: 36"
 run --param__internal_cascades_statistics='{"version": 2}' 2>&1 | grep -o -m1 "Code: 36"
 run --param__internal_cascades_statistics='not json' 2>&1 | grep -o -m1 "Code: 36"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE bundle_fact; DROP TABLE bundle_dim;"

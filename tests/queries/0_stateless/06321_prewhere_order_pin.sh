@@ -80,3 +80,5 @@ echo "exported conditions: $(count_conditions "$GUARDED_ORDERS")"
 # shellcheck disable=SC2086
 $CLICKHOUSE_CLIENT $PREWHERE_SETTINGS --param__internal_prewhere_order="$(reversed "$GUARDED_ORDERS")" -q "$GUARDED" 2>&1 \
     | grep -o -m1 "Code: 36"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE prewhere_pin;"

@@ -32,3 +32,6 @@ SETTINGS enable_analyzer = 1, query_plan_optimize_join_order_limit = 10, query_p
 SELECT count(), sum(m), sum(c) FROM names_fact
     JOIN (SELECT k, max(kind) AS m FROM names_dim GROUP BY k) USING (k)
     JOIN (SELECT k, count() AS c FROM names_dim GROUP BY k) USING (k);
+
+DROP TABLE names_fact;
+DROP TABLE names_dim;

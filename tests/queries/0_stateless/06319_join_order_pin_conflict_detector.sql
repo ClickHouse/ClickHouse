@@ -76,3 +76,8 @@ JOIN cd_d ON cd_a.k = cd_d.k;
 SELECT count(), sum(cd_a.k)
 FROM cd_a JOIN cd_d ON cd_a.k = cd_d.k
 WHERE EXISTS (SELECT 1 FROM cd_b JOIN cd_c ON cd_b.k = cd_c.k WHERE cd_b.k = cd_a.k);
+
+DROP TABLE cd_a;
+DROP TABLE cd_b;
+DROP TABLE cd_c;
+DROP TABLE cd_d;
