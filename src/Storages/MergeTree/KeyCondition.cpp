@@ -72,7 +72,7 @@
 #include <span>
 #include <stack>
 
-#include <absl/container/inlined_vector.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 
 #include <Common/Geometry/BoxPredicates.h>
 #include <Common/Geometry/Envelope.h>
@@ -5715,7 +5715,7 @@ bool isRealNullOrNaN(const Field & field)
 /// depth of the value off the native stack.
 bool anyFieldBelowTuplesSatisfies(const Field & field, bool (*predicate)(const Field &))
 {
-    absl::InlinedVector<const Field *, 16> pending{&field};
+    InlinedVectorWithMemoryTracking<const Field *, 16> pending{&field};
 
     while (!pending.empty())
     {
@@ -9012,7 +9012,7 @@ BoolMask KeyCondition::checkInHyperrectangle(
     const ColumnIndexToBloomFilter & column_index_to_column_bf,
     const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
 {
-    absl::InlinedVector<BoolMask, 16> rpn_stack;
+    InlinedVectorWithMemoryTracking<BoolMask, 16> rpn_stack;
 
     auto curve_type = [&](size_t key_column_pos)
     {
@@ -9511,7 +9511,7 @@ BoolMask KeyCondition::checkInHyperrectangle(
     const DataTypes & sparse_data_types,
     const DataTypes & key_types) const
 {
-    absl::InlinedVector<BoolMask, 16> rpn_stack;
+    InlinedVectorWithMemoryTracking<BoolMask, 16> rpn_stack;
 
     auto get_sparse_info = [&](size_t key_column) -> std::pair<bool, size_t>
     {

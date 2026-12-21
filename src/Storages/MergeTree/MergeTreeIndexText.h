@@ -10,6 +10,7 @@
 #include <Common/Logger.h>
 #include <Common/PODArray.h>
 #include <Common/HashTable/HashMap.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Common/BitHelpers.h>
 #include <Common/logger_useful.h>
 #include <Storages/MergeTree/TextIndexBlockedPositionsCodec.h>
@@ -345,11 +346,11 @@ struct TokenPostingsInfo
 
     /// The majority of tokens have only one block,
     /// so use inlined vector to avoid heap allocations.
-    absl::InlinedVector<UInt64, 1> offsets;
-    absl::InlinedVector<RowsRange, 1> ranges;
-    absl::InlinedVector<UInt32, MAX_CARDINALITY_FOR_EMBEDDED_POSTINGS> embedded_postings;
+    InlinedVectorWithMemoryTracking<UInt64, 1> offsets;
+    InlinedVectorWithMemoryTracking<RowsRange, 1> ranges;
+    InlinedVectorWithMemoryTracking<UInt32, MAX_CARDINALITY_FOR_EMBEDDED_POSTINGS> embedded_postings;
     /// The per-row weights of the embedded postings. Empty without HasWeights.
-    absl::InlinedVector<UInt32, MAX_CARDINALITY_FOR_EMBEDDED_POSTINGS> embedded_weights;
+    InlinedVectorWithMemoryTracking<UInt32, MAX_CARDINALITY_FOR_EMBEDDED_POSTINGS> embedded_weights;
     /// The posting list ends no later than this offset in the .pst file, where the next one of its block starts; zero if unknown.
     UInt64 postings_end = 0;
 

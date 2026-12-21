@@ -37,7 +37,7 @@
 #include <Storages/MergeTree/TextIndexAnalyzer.h>
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Storages/VirtualColumnUtils.h>
-#include <absl/container/inlined_vector.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFixedString.h>
@@ -664,7 +664,7 @@ bool MergeTreeIndexConditionText::mayBeTrueOnGranule(const MergeTreeIndexGranule
     const auto & current_range = granule->getCurrentRange();
 
     /// Check like in KeyCondition.
-    absl::InlinedVector<BoolMask, 8> rpn_stack;
+    InlinedVectorWithMemoryTracking<BoolMask, 8> rpn_stack;
     size_t element_idx = 0;
     for (const auto & element : rpn)
     {

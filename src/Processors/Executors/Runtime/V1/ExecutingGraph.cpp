@@ -17,7 +17,7 @@
 #include <Common/Scheduler/MemoryReservation.h>
 #include <Common/ThreadStatus.h>
 
-#include <absl/container/inlined_vector.h>
+#include <Common/InlinedVector.h>
 
 #include <algorithm>
 #include <memory>
@@ -175,7 +175,8 @@ void ExecutingGraph::SpillState::unregisterSpillables(Node & node)
         auto it = spillable_owners.find(spillable);
         if (it == spillable_owners.end())
             continue;
-        absl::erase_if(it->second, [&](const auto & n) { return n == &node; });
+        auto & owners = it->second;
+        owners.erase(std::remove(owners.begin(), owners.end(), &node), owners.end());
         if (it->second.empty())
             spillable_owners.erase(it);
     }
@@ -203,9 +204,9 @@ void ExecutingGraph::SpillState::scheduleSpills(Queue & queue)
     {
         ISpillable * spillable;
         Int64 bytes;
-        absl::InlinedVector<Node *, 2> owners; /// STYLE_CHECK_ALLOW_STD_CONTAINERS
+        InlinedVector<Node *, 2> owners; /// STYLE_CHECK_ALLOW_STD_CONTAINERS
     };
-    absl::InlinedVector<Candidate, 8> candidates; /// STYLE_CHECK_ALLOW_STD_CONTAINERS
+    InlinedVector<Candidate, 8> candidates; /// STYLE_CHECK_ALLOW_STD_CONTAINERS
     {
         std::lock_guard lock(spillables_mutex);
         for (const auto & [spillable, owners] : spillable_owners)

@@ -8,7 +8,7 @@
 #include <Poco/String.h>
 #include <Poco/StringTokenizer.h>
 
-#include <absl/container/inlined_vector.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 
 #include <fmt/format.h>
 
@@ -52,7 +52,7 @@ bool checkRegexExpression(std::string_view match_str, const CompiledRegexPtr & c
 {
     int num_captures = compiled_regex->NumberOfCapturingGroups() + 1;
 
-    absl::InlinedVector<std::string_view, 5> matches(num_captures);
+    InlinedVectorWithMemoryTracking<std::string_view, 5> matches(num_captures);
     return compiled_regex->Match(
         {match_str.data(), match_str.size()}, 0, match_str.size(), re2::RE2::Anchor::ANCHOR_BOTH, matches.data(), num_captures);
 }
