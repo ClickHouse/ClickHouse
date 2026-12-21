@@ -1,0 +1,23 @@
+<test>
+    <!-- LZ4 matches of 17 to 64 bytes. In the table, each row repeats 33 bytes of the previous row from 44 bytes before
+         them. In the `hits` strings, such matches mostly repeat data from 64 or more bytes before them. -->
+
+    <create_query>
+        CREATE TABLE lz4_short_matches (s String CODEC(LZ4))
+        ENGINE = MergeTree ORDER BY tuple()
+        SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0
+    </create_query>
+
+    <fill_query>
+        INSERT INTO lz4_short_matches
+        SELECT concat('attribute_', hex(cityHash64(number)), '_', hex(cityHash64(number + 1)), '_', hex(cityHash64(number + 2)))
+        FROM numbers(20000000)
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE lz4_short_matches FINAL</fill_query>
+
+    <query>SELECT s FROM lz4_short_matches FORMAT Null SETTINGS max_threads = 1</query>
+    <query>SELECT URL FROM hits_100m_single FORMAT Null</query>
+    <query>SELECT OriginalURL FROM hits_100m_single FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS lz4_short_matches</drop_query>
+</test>
