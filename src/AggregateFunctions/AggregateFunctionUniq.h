@@ -624,12 +624,18 @@ private:
                 if (null_map)
                     mask &= ~bytes64MaskToBits64Mask(null_map + row + i);
                 for (; mask; mask &= mask - 1)
-                    key_rows[num_keys++] = static_cast<UInt32>(i + std::countr_zero(mask));
+                {
+                    key_rows[num_keys] = static_cast<UInt32>(i + std::countr_zero(mask));
+                    ++num_keys;
+                }
             }
             for (; i < chunk_size; ++i)
             {
                 if ((!null_map || !null_map[row + i]) && (!flags || flags[row + i]))
-                    key_rows[num_keys++] = static_cast<UInt32>(i);
+                {
+                    key_rows[num_keys] = static_cast<UInt32>(i);
+                    ++num_keys;
+                }
             }
             if (!num_keys)
                 continue;

@@ -238,7 +238,8 @@ public:
 
             while (n && std::holds_alternative<InlineSet>(storage))
             {
-                insertSingleLevel(*values++);
+                insertSingleLevel(*values);
+                ++values;
                 --n;
             }
             if (!n)
