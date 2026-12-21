@@ -77,7 +77,6 @@
 #include <memory>
 #include <optional>
 #include <random>
-#include <sstream>
 
 #if USE_AVRO
 
@@ -173,9 +172,7 @@ String removeEscapedSlashes(const String & json_str)
 
 String stringifyJSON(const Poco::Dynamic::Var & json, unsigned indent)
 {
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    Poco::JSON::Stringifier::stringify(json, oss, indent);
-    return removeEscapedSlashes(oss.str());
+    return removeEscapedSlashes(Poco::JSON::Stringifier::stringify(json, indent));
 }
 
 /// The schema with id `schema_id` among the schemas of `metadata`; null if there is none.
@@ -1368,6 +1365,9 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
         /// The snapshot that references the files is published, or may be.
         if (!committed && !commit_outcome_unknown)
             removeDataFilesAndManifests();
+        /// The catalog may have published the new snapshot: do not serve the metadata cached before the commit.
+        if (commit_outcome_unknown)
+            persistent_table_components.invalidateMetadataCache();
         throw;
     }
     return true;
