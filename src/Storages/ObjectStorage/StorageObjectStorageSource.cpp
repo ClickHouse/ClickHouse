@@ -80,6 +80,10 @@
 #include <IO/S3/Client.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>
 #endif
+#if USE_AZURE_BLOB_STORAGE
+#include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureObjectStorage.h>
+#include <Storages/ObjectStorage/Azure/Configuration.h>
+#endif
 #if ENABLE_DISTRIBUTED_CACHE
 #include <DistributedCache/DistributedCacheRegistry.h>
 #include <DistributedCache/DistributedCacheCommon.h>
@@ -355,14 +359,18 @@ namespace
         }
     }
 
-    /// Whether `object_storage` reads a version of an object other than the current one (`?versionId=` of `S3`). The
-    /// caches are keyed on the path and the ETag, and the metadata from a listing is of the current version, so such
-    /// a read must not use them.
+    /// Whether `object_storage` reads a version of an object other than the current one (`?versionId=` of `S3`,
+    /// the `version_id` argument of `azureBlobStorage`). The caches are keyed on the path and the ETag, and the
+    /// metadata from a listing is of the current version, so such a read must not use them.
     bool readsExplicitObjectVersion([[maybe_unused]] const IObjectStorage & object_storage)
     {
 #if USE_AWS_S3
         if (const auto * s3_object_storage = dynamic_cast<const S3ObjectStorage *>(&object_storage))
             return !s3_object_storage->getURI().version_id.empty();
+#endif
+#if USE_AZURE_BLOB_STORAGE
+        if (const auto * azure_object_storage = dynamic_cast<const AzureObjectStorage *>(&object_storage))
+            return !azure_object_storage->getBlobVersionId().empty();
 #endif
         return false;
     }
@@ -1067,6 +1075,15 @@ std::string StorageObjectStorageSource::getUniqueStoragePathIdentifier(
             result += fmt::format("#versionId={}", s3_configuration->url.version_id);
     }
 #endif
+#if USE_AZURE_BLOB_STORAGE
+    /// The same for the `version_id` argument of `azureBlobStorage`.
+    if (include_connection_info)
+    {
+        if (const auto * azure_configuration = dynamic_cast<const StorageAzureConfiguration *>(&configuration);
+            azure_configuration && !azure_configuration->getBlobVersionId().empty())
+            result += fmt::format("#versionId={}", azure_configuration->getBlobVersionId());
+    }
+#endif
 
     if (include_connection_info)
         result = getArchiveEntryKey(result, object_info.archive_entry_index);
@@ -1279,8 +1296,16 @@ std::shared_ptr<IObjectIterator> StorageObjectStorageSource::createFileIterator(
         /// outer glob happens to match the full entry string). Archives keep `GlobIterator`, and the
         /// entry-level predicate is applied after `ArchiveIterator` has created entry object infos.
         std::optional<Strings> paths;
+
+        /// Not for a storage with real directories under a path that makes it walk the whole tree (see `GlobIterator`):
+        /// that walk does not go through the symbolic links to directories, while a key can name a file behind
+        /// such a link. The filter must not find a file that the listing does not give, so the listing decides.
+        const bool listing_passes_over_directory_links = object_storage->supportsIterationWithDirectoryFilter()
+            && (globPathHasRecursiveWildcard(reading_path.path) || globSelectorSpansPathComponents(reading_path.path));
+
         /// Not when a data column named `_path` shadows the virtual one.
-        if (!match_web_paths_only && !is_archive && filter_actions_dag && virtual_columns.contains("_path")
+        if (!match_web_paths_only && !is_archive && !listing_passes_over_directory_links
+            && filter_actions_dag && virtual_columns.contains("_path")
             && local_context->getSettingsRef()[Setting::s3_path_filter_limit])
             paths = VirtualColumnUtils::extractPathValuesFromFilter(
                 filter_actions_dag, local_context, local_context->getSettingsRef()[Setting::s3_path_filter_limit]);
@@ -1653,6 +1678,14 @@ void StorageObjectStorageSource::onFinish()
     parser_shared_resources->finishStream();
 }
 
+void StorageObjectStorageSource::cancel(CancelReason reason) noexcept
+{
+    if (reason == CancelReason::PartialResult && keep_reading_on_partial_result)
+        return;
+
+    ISource::cancel(reason);
+}
+
 Chunk StorageObjectStorageSource::generate()
 {
     lazyInitialize();
@@ -1965,7 +1998,8 @@ Chunk StorageObjectStorageSource::generate()
             && !reader.getInputFormat()->isJoinRuntimeFilterApplied()
             && !hasAttachedDeletes(*reader.getObjectInfo())
             && !reader.getObjectInfo()->rows_to_read
-            && !reader.getObjectInfo()->file_bucket_info)
+            && !reader.getObjectInfo()->file_bucket_info
+            && !reader.getObjectInfo()->read_bounded_by_listed_size)
             addNumRowsToCache(*reader.getObjectInfo(), total_rows_in_file);
 
         total_rows_in_file = 0;
@@ -2214,7 +2248,24 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 object_info->setObjectMetadata(getObjectMetadataForRead(*object_storage, metadata_object, with_tags));
                 object_read_authorized = true;
             }
+
+            /// A file of `sftpCluster` is read up to the size that the listing on the initiator has given, as `sftp`
+            /// reads it, even if the file has changed since (see `StorageObjectStorageCluster::getTaskIteratorExtension`).
+            if (object_storage->getType() == ObjectStorageType::SFTP && !object_info->isArchive() && !metadata_from_table)
+            {
+                if (auto listed_size = object_info->getFileSizeHint())
+                {
+                    auto metadata = *object_info->getObjectMetadata();
+                    metadata.size_bytes = *listed_size;
+                    metadata.is_size_known = true;
+                    object_info->setObjectMetadata(metadata);
+                }
+            }
         }
+
+        /// `SFTPObjectStorage::readObject` reads a file only up to its size in the metadata, see `read_bounded_by_listed_size`.
+        if (object_storage->getType() == ObjectStorageType::SFTP)
+            object_info->read_bounded_by_listed_size = true;
 
         if (query_settings.skip_empty_files && object_info->getObjectMetadata()->size_bytes == 0
             && object_info->getObjectMetadata()->is_size_known)
@@ -2400,6 +2451,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
     std::optional<size_t> num_rows_from_cache
         = need_only_count && !headers_requested && !object_info->file_bucket_info
+            && !object_info->read_bounded_by_listed_size
             && context_->getSettingsRef()[Setting::use_cache_for_count_from_files]
         ? try_get_num_rows_from_cache() : std::nullopt;
 
@@ -2438,7 +2490,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             else if (const auto * object_info_in_archive = dynamic_cast<const ArchiveIterator::ObjectInfoInArchive *>(object_info.get()))
             {
                 ProfileEvents::increment(ProfileEvents::ObjectStorageReadObjects);
-                compression_method = chooseCompressionMethod(configuration->getPathInArchive(), configuration->compression_method);
+                compression_method = chooseCompressionMethod(object_info->getFileName(), configuration->compression_method);
                 read_buf = object_info_in_archive->readFile();
             }
             else
@@ -2831,6 +2883,63 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             }
         }
 
+        /// A file read under an older schema gets only the columns that the schema transform, pruned to the
+        /// needed outputs, still reads. Equality deletes are applied before the transform by the names of the
+        /// file's columns, so a file with them is read with its whole schema.
+        std::optional<ActionsDAG> iceberg_pruned_transform;
+#if USE_AVRO
+        const auto * iceberg_object_info = dynamic_cast<const IcebergDataObjectInfo *>(object_info.get());
+        if (schema_changed && iceberg_object_info && iceberg_object_info->info.equality_deletes_objects.empty())
+        {
+            if (auto transform = configuration->getSchemaTransformer(context_, object_info))
+            {
+                NameSet needed_names_set;
+                Names needed_names;
+                auto add_needed = [&](const String & needed_name)
+                {
+                    if (needed_names_set.insert(needed_name).second)
+                        needed_names.push_back(needed_name);
+                };
+                for (const auto & column : read_from_format_info.requested_columns)
+                    add_needed(column.getNameInStorage());
+                if (stripped_row_level_filter)
+                    for (const auto & required : stripped_row_level_filter->actions.getRequiredColumns())
+                        add_needed(required.name);
+                if (stripped_prewhere_info)
+                    for (const auto & required : stripped_prewhere_info->prewhere_actions.getRequiredColumns())
+                        add_needed(required.name);
+
+                NameSet output_names;
+                for (const auto * output : transform->getOutputs())
+                    output_names.insert(output->result_name);
+
+                /// A needed name that is not an output (e.g. a tuple element `t.x`) keeps the whole schema.
+                if (std::ranges::all_of(needed_names, [&](const String & name) { return output_names.contains(name); }))
+                {
+                    ActionsDAG pruned = transform->clone();
+                    pruned.removeUnusedActions(needed_names);
+                    const auto required_columns = pruned.getRequiredColumns();
+
+                    /// Like `format_header`, the header keeps a column of the file: not every format can read none.
+                    if (!required_columns.empty())
+                    {
+                        NameSet columns_to_read(row_lineage_columns.begin(), row_lineage_columns.end());
+                        for (const auto & required : required_columns)
+                            columns_to_read.insert(required.name);
+
+                        Block pruned_header;
+                        for (const auto & column : initial_header)
+                            if (columns_to_read.contains(column.name))
+                                pruned_header.insert(column);
+
+                        initial_header = std::move(pruned_header);
+                        iceberg_pruned_transform = std::move(pruned);
+                    }
+                }
+            }
+        }
+#endif
+
         chassert(object_info->getObjectMetadata().has_value());
 
         LOG_DEBUG(
@@ -2997,9 +3106,6 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             /// inputs). For non-stripped (Parquet) reads the filter columns aren't
             /// referenced after the format reader so this is a no-op.
             ///
-            /// FIXME: This is currently not done for the below case (configuration->getSchemaTransformer())
-            /// because it is an iceberg case where transformer contains columns ids (just increasing numbers)
-            /// which do not match requested_columns (while here requested_columns were adjusted to match physical columns).
             /// The columns in storage: the requested subcolumns are extracted from them after the transform.
             Names needed_names;
             for (const auto & column : read_from_format_info.requested_columns)
@@ -3020,8 +3126,9 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         }
         if (!schema_transform)
         {
-            auto transform = configuration->getSchemaTransformer(context_, object_info);
-            if (transform)
+            if (iceberg_pruned_transform)
+                schema_transform = std::move(iceberg_pruned_transform);
+            else if (auto transform = configuration->getSchemaTransformer(context_, object_info))
                 schema_transform = transform->clone();
         }
 
@@ -3842,6 +3949,14 @@ StorageObjectStorageSource::GlobIterator::GlobIterator(
                 /// listing does not list that prefix.
                 /* start_as_serial_listing */ walk_starts_from_fixed_prefix);
         }
+        else if (object_storage->supportsIterationWithDirectoryFilter()
+            && !globPathHasRecursiveWildcard(key_with_globs.path)
+            && !globSelectorSpansPathComponents(key_with_globs.path))
+        {
+            /// A storage with real directories walks the directory tree, and it skips the directories
+            /// where nothing matches the glob. It is possible if the glob can be checked per path component.
+            object_storage_iterator = object_storage->iterateWithDirectoryFilter(key_prefix, makeShouldDescendPredicate(key_with_globs.path));
+        }
         else
         {
             object_storage_iterator = object_storage->iterate(key_prefix, list_object_keys_size, with_tags, std::nullopt);
@@ -4304,19 +4419,31 @@ ObjectInfoPtr StorageObjectStorageSource::ReadTaskIterator::next(size_t)
         path_to_archive,
         path_in_archive.value(),
         object_info->relative_path_with_metadata.read_source_index,
-        object_info->archive_entry_index);
+        object_info->archive_entry_index,
+        object_info->getFileSizeHint());
 }
 
 ObjectInfoPtr StorageObjectStorageSource::ReadTaskIterator::createObjectInfoInArchive(
     const std::string & path_to_archive,
     const std::string & path_in_archive,
     std::optional<size_t> read_source_index,
-    std::optional<size_t> archive_entry_index)
+    std::optional<size_t> archive_entry_index,
+    std::optional<size_t> listed_archive_size)
 {
     auto archive_object = std::make_shared<ObjectInfo>(RelativePathWithMetadata{path_to_archive, std::optional<ObjectMetadata>{}});
     archive_object->relative_path_with_metadata.read_source_index = read_source_index;
     if (!archive_object->getObjectMetadata())
         archive_object->setObjectMetadata(getObjectMetadataForRead(*object_storage, archive_object->relative_path_with_metadata, /*with_tags=*/ false));
+
+    /// The archive of `sftpCluster` is read up to the size that the listing on the initiator has given, as `sftp` reads it,
+    /// even if the file has changed since (see `StorageObjectStorageCluster::getTaskIteratorExtension`).
+    if (object_storage->getType() == ObjectStorageType::SFTP && listed_archive_size)
+    {
+        auto metadata = *archive_object->getObjectMetadata();
+        metadata.size_bytes = *listed_archive_size;
+        metadata.is_size_known = true;
+        archive_object->setObjectMetadata(metadata);
+    }
 
     std::shared_ptr<IArchiveReader> archive_reader;
     {
