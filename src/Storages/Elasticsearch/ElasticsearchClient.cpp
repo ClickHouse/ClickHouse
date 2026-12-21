@@ -9,6 +9,7 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/Net/HTTPRequest.h>
+#include <Poco/Net/HTTPResponse.h>
 #include <Common/Exception.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/ProfileEvents.h>
@@ -17,8 +18,10 @@
 #include <Storages/Elasticsearch/ElasticsearchSettings.h>
 #include <base/types.h>
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 
 #include <array>
+#include <charconv>
 
 namespace ProfileEvents
 {
@@ -43,7 +46,8 @@ namespace ErrorCodes
 namespace
 {
 
-constexpr std::array<std::string_view, 2> sort_keys = {"_doc", "_shard_doc"};
+constexpr std::array<std::string_view, 1> shard_doc_sort_keys = {"_shard_doc"};
+constexpr std::array<std::string_view, 2> doc_and_shard_doc_sort_keys = {"_doc", "_shard_doc"};
 
 String responseExcerpt(const Poco::JSON::Object::Ptr & response)
 {
@@ -119,6 +123,9 @@ std::unique_ptr<ElasticsearchSearchResponse> ElasticsearchClient::searchIndex(co
 {
     static constexpr std::string_view search = "_search";
     static constexpr std::string_view parameters = "?allow_partial_search_results=false";
+
+    if (sort_keys.empty())
+        sort_keys = chooseSortKeys();
 
     if (pit_id.empty())
         setPointInTime();
@@ -237,6 +244,41 @@ void ElasticsearchClient::deletePointInTime()
 
     if (!response->optValue<bool>("succeeded", false))
       throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER, "Elasticsearch did not close the point in time");
+}
+
+std::span<const std::string_view> ElasticsearchClient::chooseSortKeys() const
+{
+    const auto uri = Poco::URI(fmt::format("{}/", config.url));
+
+    Poco::JSON::Object::Ptr response;
+    try
+    {
+        response = readJSONObject(*sendRequest(Poco::Net::HTTPRequest::HTTP_GET, uri, "", read_settings, timeouts));
+    }
+    catch (const HTTPException & e)
+    {
+        if (e.getHTTPStatus() != Poco::Net::HTTPResponse::HTTP_FORBIDDEN)
+            throw;
+
+        LOG_INFO(log, "Cannot get the Elasticsearch version: the server returned HTTP status {}. Sorting by `_shard_doc` only", static_cast<int>(e.getHTTPStatus()));
+        return shard_doc_sort_keys;
+    }
+
+    const auto version = response->getObject("version");
+    const String number = version ? version->optValue<String>("number", "") : "";
+
+    UInt64 major = 0;
+    const char * end = number.data() + number.size();
+    const auto [ptr, ec] = std::from_chars(number.data(), end, major);
+    if (ec != std::errc() || ptr == end || *ptr != '.')
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Elasticsearch response has no valid version number: {}", responseExcerpt(response));
+
+    std::span<const std::string_view> keys = shard_doc_sort_keys;
+    if (major >= 8)
+        keys = doc_and_shard_doc_sort_keys;
+
+    LOG_DEBUG(log, "Elasticsearch version {}, sorting by {}", number, fmt::join(keys, ", "));
+    return keys;
 }
 
 std::unique_ptr<ReadBuffer> ElasticsearchClient::sendRequest(
