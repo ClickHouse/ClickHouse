@@ -18,7 +18,6 @@
 #define Net_HTTPSession_INCLUDED
 
 
-#include <cstddef>
 #include <ios>
 #include <memory>
 #include <functional>
@@ -52,25 +51,18 @@ namespace Net
 
         virtual void atFail() = 0;
         /// If an error occurred during send/receive `fail()` is called instead of `finish()`.
-
-        virtual void atUnrequested(int /*bytes*/) { }
-        /// Called after `bytes` were received without `atStart`, where the caller must not wait: the hooks
-        /// may account them, but must never block.
     };
 
 
     using HTTPSessionDataHooksPtr = std::shared_ptr<IHTTPSessionDataHooks>;
 
 
-    constexpr std::size_t HTTP_DEFAULT_BUFFER_SIZE = 8 * 1024;
-    /// The size of the buffer a session reads the headers and the framing of a message through.
-
-
     class Net_API HTTPSession
     /// HTTPSession implements basic HTTP session management
     /// for both HTTP clients and HTTP servers.
     ///
-    /// HTTPSession implements buffering for HTTP connections.
+    /// HTTPSession implements buffering for HTTP connections, as well
+    /// as specific support for the various HTTP stream classes.
     ///
     /// This class can not be instantiated. HTTPClientSession or
     /// HTTPServerSession must be used instead.
@@ -112,8 +104,7 @@ namespace Net
         /// Returns receive timeout for the HTTP session.
 
         void setSendDataHooks(const HTTPSessionDataHooksPtr & sendDataHooks = {});
-        /// Sets data hooks that will be called around every blocking write to the socket, and once for every
-        /// `SendNowScope`.
+        /// Sets data hooks that will be called on every sent to the socket.
 
         void setReceiveDataHooks(const HTTPSessionDataHooksPtr & receiveDataHooks = {});
         /// Sets data hooks that will be called on every receive from the socket.
@@ -168,92 +159,6 @@ namespace Net
         /// obtain any data already read from the socket, but not
         /// yet processed.
 
-        int getCharRaw();
-        /// Returns the next byte of the message, or `eof` at the end of the connection.
-        ///
-        /// Buffered: it refills the internal buffer from the socket when needed, so parsing a
-        /// response line, a header block or a chunk header byte by byte costs one system call
-        /// per buffer, not one per byte. Bytes past the parsed part stay in the buffer and are
-        /// returned by the following `readRaw`.
-
-        int readRaw(char * buffer, std::streamsize length);
-        /// Reads up to `length` bytes.
-        ///
-        /// Returns the number of bytes read, which can be less than `length`,
-        /// or 0 when the peer has closed the connection. Data left over in the
-        /// internal buffer by header parsing is returned first, everything else
-        /// is read from the socket straight into `buffer`.
-        ///
-        /// Intended for clients that do their own buffering (in ClickHouse, the
-        /// `ReadBuffer` hierarchy): the data is not copied through the buffer of the session.
-
-        int writeRaw(const char * buffer, std::streamsize length);
-        /// Writes up to `length` bytes to the socket.
-        ///
-        /// Returns the number of bytes written, which can be less than `length`,
-        /// so callers have to loop.
-
-        void writeAllRaw(const char * buffer, std::streamsize length);
-        /// Same as `writeRaw`, but loops until all `length` bytes are written.
-        /// Throws `MessageException` if the socket stops accepting data.
-
-        class SendNowScope
-        /// One request to the send data hooks for data that leaves in several non-blocking sends, the waits
-        /// between them included, as for one blocking write: a non-blocking send only copies data into the
-        /// kernel, so a request for each of them would not limit the transfer.
-        {
-        public:
-            SendNowScope(HTTPSession & session, int bytes);
-            /// Calls `atStart(bytes)` of the send data hooks.
-
-            ~SendNowScope();
-            /// Calls `atFail` of the send data hooks, unless `finish` was called.
-
-            SendNowScope(const SendNowScope &) = delete;
-            SendNowScope & operator=(const SendNowScope &) = delete;
-
-            [[nodiscard]] int sendNow(const char * buffer, std::streamsize length);
-            /// `SocketImpl::sendNow` on the socket of the session; counts the bytes sent.
-
-            void finish();
-            /// Calls `atFinish` of the send data hooks with the bytes sent.
-
-        private:
-            HTTPSession & _session;
-            HTTPSessionDataHooksPtr _hooks;
-            int _sent = 0;
-            bool _finished = false;
-        };
-
-        [[nodiscard]] int waitForSendOrReceive(Poco::Timespan & timeout, int mode);
-        /// `SocketImpl::waitForSendOrReceive` on the socket of the session.
-
-        [[nodiscard]] Poco::UInt64 bytesSentNow() const;
-        /// `SocketImpl::bytesSentNow` of the socket of the session.
-
-        [[noreturn]] void throwHeldSendError();
-        /// Throws the held send error, and stores it in the session as a failed write does.
-
-        int buffered() const;
-        /// Returns the number of bytes in the buffer.
-
-        int fillBuffer();
-        /// Appends data from the socket to the read buffer, after moving the unread bytes to its
-        /// beginning. On a socket that the caller has set to non-blocking mode, takes only what has
-        /// already arrived. Returns the number of bytes added, 0 when nothing is available or the
-        /// buffer is full, and -1 when the peer has closed the connection.
-
-        [[nodiscard]] int fillBufferNow();
-        /// Same as `fillBuffer`, but takes only what has already arrived, in any socket mode. It never asks
-        /// the receive data hooks for permission: its caller reads inside a send request, which can hold the
-        /// only slot of a resource for both directions. The bytes go to `IHTTPSessionDataHooks::atUnrequested`.
-
-        const char * bufferedData() const { return _pCurrent; }
-        /// Returns the unread bytes of the read buffer; `buffered` is their number.
-
-        void consumeBuffered(int length) { _pCurrent += length; }
-        /// Marks `length` unread bytes of the read buffer as read.
-
     protected:
         HTTPSession();
         /// Creates a HTTP session using an
@@ -298,6 +203,12 @@ namespace Net
         int receive(char * buffer, int length);
         /// Reads up to length bytes.
 
+        int buffered() const;
+        /// Returns the number of bytes in the buffer.
+
+        void consumeBuffered(int length) { _pCurrent += length; }
+        /// Marks `length` unread bytes of the read buffer as read.
+
         void refill();
         /// Refills the internal buffer.
 
@@ -328,12 +239,6 @@ namespace Net
         HTTPSession(const HTTPSession &);
         HTTPSession & operator=(const HTTPSession &);
 
-        [[nodiscard]] int sendNow(const char * buffer, std::streamsize length);
-        /// `SocketImpl::sendNow`, for `SendNowScope`, which calls the send data hooks around the whole transfer.
-
-        int prepareBufferSpace();
-        /// Creates the read buffer, or moves its unread bytes to its beginning. Returns its free space.
-
         StreamSocket _socket;
         std::unique_ptr<char[]> _pBuffer;
         char * _pCurrent;
@@ -350,6 +255,11 @@ namespace Net
         // Data hooks
         HTTPSessionDataHooksPtr _sendDataHooks;
         HTTPSessionDataHooksPtr _receiveDataHooks;
+
+        friend class HTTPStreamBuf;
+        friend class HTTPHeaderStreamBuf;
+        friend class HTTPFixedLengthStreamBuf;
+        friend class HTTPChunkedStreamBuf;
     };
 
 

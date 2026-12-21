@@ -36,45 +36,42 @@ function run_as_column_user()
     run_as "$column_user_name" "$1"
 }
 
-# Every user can read `system.server_settings` and `system.merge_tree_settings`, so also `getServerSetting` and
-# `getMergeTreeSetting`, which return the same values. The user below has no grants.
-run_as_user "SELECT getServerSetting('mark_cache_policy') = (SELECT value FROM system.server_settings WHERE name = 'mark_cache_policy')"
-run_as_user "SELECT toString(getMergeTreeSetting('index_granularity')) = (SELECT value FROM system.merge_tree_settings WHERE name = 'index_granularity')"
+# `getServerSetting`, `getMergeTreeSetting` and `getMacro` return the same values as `system.server_settings`,
+# `system.merge_tree_settings` and `system.macros`, so they require the same grant. The user below has no grants.
+run_as_user "SELECT getServerSetting('mark_cache_policy')"
+run_as_user "SELECT getMergeTreeSetting('index_granularity')"
+run_as_user "SELECT getMacro('test')"
 
 # The settings of the current session are not privileged.
 run_as_user "SELECT toString(getSetting('max_block_size')) = (SELECT value FROM system.settings WHERE name = 'max_block_size')"
 
-# Without the grant on `system.macros`, a user reads only the macros of the server setting `public_macros`,
-# which are `replica`, `shard` and `cluster` by default, both in the table and with `getMacro`.
-run_as_user "SELECT countIf(macro IN ('replica', 'shard')) = 2, countIf(macro NOT IN ('replica', 'shard', 'cluster')) FROM system.macros"
-run_as_user "SELECT getMacro('replica') = (SELECT substitution FROM system.macros WHERE macro = 'replica')"
-run_as_user "SELECT getMacro('shard') = (SELECT substitution FROM system.macros WHERE macro = 'shard')"
+$CLICKHOUSE_CLIENT -q "GRANT SELECT ON system.server_settings TO $user_name"
+
+# The value must be the same one the system table reports.
+run_as_user "SELECT getServerSetting('mark_cache_policy') = (SELECT value FROM system.server_settings WHERE name = 'mark_cache_policy')"
+run_as_user "SELECT getMergeTreeSetting('index_granularity')"
+
+$CLICKHOUSE_CLIENT -q "GRANT SELECT ON system.merge_tree_settings TO $user_name"
+
+run_as_user "SELECT toString(getMergeTreeSetting('index_granularity')) = (SELECT value FROM system.merge_tree_settings WHERE name = 'index_granularity')"
 run_as_user "SELECT getMacro('test')"
-run_as_user "SELECT getMacro('nonexistent_macro_05055')"
 
-# The name is checked as `getMacro` reads it, so any constant expression naming a public macro works.
-run_as_user "SELECT getMacro(toNullable('replica')) = (SELECT substitution FROM system.macros WHERE macro = 'replica')"
-run_as_user "SELECT getMacro((SELECT 'replica')) = (SELECT substitution FROM system.macros WHERE macro = 'replica')"
-run_as_user "SELECT getMacro(toNullable('test'))"
+$CLICKHOUSE_CLIENT -q "GRANT SELECT ON system.macros TO $user_name"
 
-# A name that is not a constant when the query is analyzed is not known to be public, also in a stored expression.
-$CLICKHOUSE_CLIENT -q "GRANT CREATE TABLE ON ${CLICKHOUSE_DATABASE}.* TO $user_name; GRANT TABLE ENGINE ON MergeTree TO $user_name"
-run_as_user "SELECT getMacro(if(ignore(number), 'replica', 'test')) FROM numbers(1)"
-run_as_user "CREATE TABLE ${CLICKHOUSE_DATABASE}.t_05055 (id UInt64, v String DEFAULT getMacro(if(ignore(id), 'replica', 'test'))) ENGINE = MergeTree ORDER BY id"
-$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ${CLICKHOUSE_DATABASE}.t_05055"
+run_as_user "SELECT getMacro('test') = (SELECT substitution FROM system.macros WHERE macro = 'test')"
 
-# A grant on some columns shows all the rows to the queries reading only those columns, and `getMacro` reads both.
-$CLICKHOUSE_CLIENT -q "GRANT SELECT(macro) ON system.macros TO $column_user_name"
+# A grant on just the columns the mirrored query reads is enough, exactly as it is for the table itself,
+# so a column grant must not be rejected. One column short of what the query reads is still not enough.
+$CLICKHOUSE_CLIENT -q "GRANT SELECT(name) ON system.server_settings TO $column_user_name"
 
-run_as_column_user "SELECT count() FROM system.macros WHERE macro = 'test'"
-run_as_column_user "SELECT count() FROM system.macros WHERE macro = 'test' AND substitution != ''"
-run_as_column_user "SELECT getMacro('test')"
+run_as_column_user "SELECT getServerSetting('mark_cache_policy')"
 
-# A grant on the columns the mirrored query reads is enough, exactly as it is for the table itself.
 $CLICKHOUSE_CLIENT -q "
+GRANT SELECT(value) ON system.server_settings TO $column_user_name;
+GRANT SELECT(name, value) ON system.merge_tree_settings TO $column_user_name;
 GRANT SELECT(macro, substitution) ON system.macros TO $column_user_name;
-GRANT SELECT ON system.macros TO $user_name;
 "
 
+run_as_column_user "SELECT getServerSetting('mark_cache_policy') = (SELECT value FROM system.server_settings WHERE name = 'mark_cache_policy')"
+run_as_column_user "SELECT toString(getMergeTreeSetting('index_granularity')) = (SELECT value FROM system.merge_tree_settings WHERE name = 'index_granularity')"
 run_as_column_user "SELECT getMacro('test') = (SELECT substitution FROM system.macros WHERE macro = 'test')"
-run_as_user "SELECT getMacro('test') = (SELECT substitution FROM system.macros WHERE macro = 'test')"
