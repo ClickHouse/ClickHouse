@@ -86,6 +86,9 @@ public:
     /// query structure for oracle correctness testing.
     bool oracle_mode = false;
 
+    /// When false, the tables a fuzzed `CREATE` names are not used as targets of later queries.
+    bool register_fuzzed_tables = true;
+
     /// The queries repeating `full_query` on the fuzzed copies of its table (or database)
     ASTs getQueriesForFuzzedTables(const IAST & ast, std::string_view full_query);
     ASTs getDropQueriesForFuzzedTables(const ASTDropQuery & drop_query);
