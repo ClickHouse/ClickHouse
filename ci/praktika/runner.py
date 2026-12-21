@@ -112,6 +112,26 @@ def _should_post_commit_status(workflow):
     return workflow.engine != Workflow.Engine.PRAKTIKA
 
 
+def _fails_merge_group(workflow, job, result) -> bool:
+    """Whether the result of this job alone decides that its merge group cannot be merged.
+
+    The verdict belongs to the final job (`_finish_workflow`), and this must never be
+    stricter than it: a group reported as failed is thrown away by the merge queue, and
+    the final job cannot take that back.
+    """
+    if not workflow.enable_merge_ready_status:
+        return False
+    if not result.is_completed() or result.is_ok() or result.is_dropped():
+        return False
+    if job.allow_failure:
+        return False
+    # The final job checks the open issues once more and forgives the failures that
+    # have one by then.
+    if workflow.enable_open_issues_check:
+        return False
+    return True
+
+
 class _TimestampedStream:
     """Prepends a [YYYY-MM-DD HH:MM:SS] timestamp to each output line."""
 
@@ -1205,6 +1225,34 @@ class Runner:
                         "Failed to post GH commit status for the job"
                     )
                     print("ERROR: Failed to post commit status for the job")
+
+        # The merge queue reads the merge-ready status, which the final job posts when
+        # every other job has finished. A merge group is lost with its first failed job,
+        # though, and while the queue does not know it, the pull request stays in the
+        # queue and the groups behind it keep building on top of it. Say so at once.
+        # The final job posts the status again, with all the failed jobs.
+        if (
+            info.is_merge_queue_event
+            and not is_final_job
+            and _should_post_commit_status(workflow)
+            and _fails_merge_group(workflow, job, result)
+        ):
+            print(
+                f"Merge group cannot be merged: [{job.name}] is [{result.status}] - "
+                f"report it without waiting for the other jobs"
+            )
+            if not (
+                GHAuth.auth(workflow, no_strict=True)
+                and GH.post_commit_status(
+                    name=Settings.READY_FOR_MERGE_CUSTOM_STATUS_NAME
+                    or f"Ready For Merge [{workflow.name}]",
+                    status=Result.Status.FAIL,
+                    description=f"Failed: {job.name}",
+                    url="",
+                )
+            ):
+                print("ERROR: failed to set ReadyForMerge status")
+                env.add_workflow_error(ResultInfo.GH_STATUS_ERROR)
 
         # Always run report generation at the end to finalize workflow status with latest job result
         if workflow.enable_report:
