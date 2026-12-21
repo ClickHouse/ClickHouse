@@ -9,6 +9,7 @@
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
+#include <Formats/FormatSettings.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
@@ -45,7 +46,11 @@ void HiddenSecretsCollector::addScalar(const Field & scalar)
 {
     if (scalar.getType() == Field::Types::String)
     {
-        addEscaped(scalar.safeGet<String>(), quoteString);
+        const auto & value = scalar.safeGet<String>();
+        addEscaped(value, quoteString);
+        /// A `JSON` value is a string literal cast to `JSON`, and a message can show any of its members on its own.
+        if (value.starts_with('{') || value.starts_with('['))
+            addJSONMembers(value);
         return;
     }
     const String text = applyVisitor(FieldVisitorToString(), scalar);
@@ -53,6 +58,31 @@ void HiddenSecretsCollector::addScalar(const Field & scalar)
     /// Some types are written as a quoted literal, like `'2001:db8::1'`, and a message can show the value without the quotes.
     if (text.size() > 2 && text.front() == '\'' && text.back() == '\'')
         addValue(std::string_view(text).substr(1, text.size() - 2));
+}
+
+void HiddenSecretsCollector::addJSONMembers(std::string_view text)
+{
+    const FormatSettings::JSON settings;
+    const char * pos = text.data();
+    const char * const end = text.data() + text.size();
+    while (pos != end)
+    {
+        if (*pos == '"')
+        {
+            ReadBufferFromMemory buf(pos, end - pos);
+            String member;
+            if (!tryReadJSONStringInto(member, buf, settings))
+                return;
+            addValue(std::string_view(pos + 1, buf.count() - 2));
+            addEscaped(member, quoteString);
+            pos += buf.count();
+            continue;
+        }
+        /// A number or a literal like `true`.
+        const char * token_end = find_first_symbols<'{', '}', '[', ']', ':', ',', ' ', '\t', '\n', '\r', '"'>(pos, end);
+        addValue(std::string_view(pos, token_end - pos));
+        pos = token_end == pos ? pos + 1 : token_end;
+    }
 }
 
 void HiddenSecretsCollector::addMembers(const Field & composite)

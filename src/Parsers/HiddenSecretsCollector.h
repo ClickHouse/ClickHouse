@@ -36,6 +36,7 @@ private:
     void addIdentifier(const ASTIdentifier & identifier);
     void addQuotedParts(std::string_view text);
     void addMembers(const Field & composite);
+    void addJSONMembers(std::string_view text);
 
     Strings values;
 };
