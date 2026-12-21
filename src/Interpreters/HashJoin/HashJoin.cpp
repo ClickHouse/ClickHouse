@@ -331,10 +331,12 @@ HashJoin::HashJoin(
     size_t reserve_num_,
     const String & instance_id_,
     HashJoinBuildLayout build_layout_,
-    const HashJoinStatsCollectingParams & stats_collecting_params_)
+    const HashJoinStatsCollectingParams & stats_collecting_params_,
+    JoinRightColumnLabels right_column_labels_)
     : table_join(table_join_)
     , kind(table_join->kind())
     , strictness(table_join->strictness())
+    , right_column_labels(std::move(right_column_labels_))
     , any_take_last_row(any_take_last_row_)
     , reserve_num(reserve_num_)
     , instance_id(instance_id_)
@@ -385,7 +387,7 @@ HashJoin::HashJoin(
     {
         const auto & key_names_right = table_join->getOnlyClause().key_names_right;
         JoinCommon::splitAdditionalColumns(key_names_right, right_sample_block, right_table_keys, sample_block_with_columns_to_add);
-        required_right_keys = table_join->getRequiredRightKeys(right_table_keys, required_right_keys_sources);
+        required_right_keys = table_join->getRequiredRightKeys(right_table_keys, right_column_labels, required_right_keys_sources);
         /// The blocks of a `Join` engine table do not keep the keys of an INNER or LEFT join.
         if (!table_join->getStorageJoin())
             moveKeysThatCannotBeRestoredFromLeft(
@@ -2030,7 +2032,7 @@ HashJoin::getNonJoinedBlocks(const Block & left_sample_block, const Block & resu
     }
 
     auto non_joined = std::make_unique<NotJoinedHash>(*this, max_block_size, flag_per_row, bucket_idx, num_buckets);
-    return std::make_unique<NotJoinedBlocks>(std::move(non_joined), result_sample_block, left_columns_count, *table_join);
+    return std::make_unique<NotJoinedBlocks>(std::move(non_joined), result_sample_block, left_columns_count, right_column_labels);
 }
 
 void HashJoin::reuseJoinedData(const HashJoin & join)

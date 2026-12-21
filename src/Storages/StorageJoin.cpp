@@ -64,6 +64,51 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
+namespace
+{
+
+/// The table stores every column as `Nullable` when a join of its kind returns the right columns as `Nullable`.
+bool storesNullableColumns(bool use_nulls, JoinKind kind)
+{
+    return use_nulls && isLeftOrFull(kind);
+}
+
+JoinBuildSpec makeJoinBuildSpec(
+    const StorageMetadataHandle & metadata,
+    const Names & key_names,
+    bool use_nulls,
+    SizeLimits limits,
+    JoinKind kind,
+    JoinStrictness strictness,
+    bool overwrite)
+{
+    for (const auto & key : key_names)
+        if (!metadata->getColumns().hasPhysical(key))
+            throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE, "Key column ({}) does not exist in table declaration.", key);
+
+    Block header = metadata->getSampleBlock();
+    if (storesNullableColumns(use_nulls, kind))
+        for (auto & column : header)
+            JoinCommon::convertColumnToNullable(column);
+
+    VectorWithMemoryTracking<size_t> storage_keys;
+    storage_keys.reserve(key_names.size());
+    for (const auto & key : key_names)
+        storage_keys.push_back(header.getPositionByName(key));
+
+    return JoinBuildSpec{
+        .storage_header = std::make_shared<const Block>(std::move(header)),
+        .storage_keys = std::move(storage_keys),
+        .kind = kind,
+        .strictness = strictness,
+        .use_nulls = use_nulls,
+        .overwrite = overwrite,
+        .limits = limits,
+    };
+}
+
+}
+
 StorageJoin::StorageJoin(
     DiskPtr disk_,
     const String & relative_path_,
@@ -79,23 +124,35 @@ StorageJoin::StorageJoin(
     bool overwrite_,
     bool persistent_)
     : StorageSetOrJoinBase{disk_, relative_path_, table_id_, columns_, constraints_, comment, persistent_}
-    , key_names(key_names_)
-    , use_nulls(use_nulls_)
-    , limits(limits_)
-    , kind(kind_)
-    , strictness(strictness_)
-    , overwrite(overwrite_)
+    , build_spec(makeJoinBuildSpec(
+          getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false),
+          key_names_,
+          use_nulls_,
+          limits_,
+          kind_,
+          strictness_,
+          overwrite_))
+    , table_join(std::make_shared<TableJoin>(
+          build_spec.limits, build_spec.use_nulls, build_spec.kind, build_spec.strictness, getKeyNames()))
+    , join(createEmptyJoin())
 {
-    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    for (const auto & key : key_names)
-        if (!metadata_snapshot->getColumns().hasPhysical(key))
-            throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE, "Key column ({}) does not exist in table declaration.", key);
-
-    table_join = std::make_shared<TableJoin>(limits, use_nulls, kind, strictness, key_names);
-    /// Filled from one thread, then shared unchanged. A `SELECT` from the table can read only the serial map layout.
-    join = HashJoin::create(table_join, std::make_shared<const Block>(getRightSampleBlock()), HashJoinBuildLayout::oneBucket(1), overwrite);
     restore();
     optimizeUnlocked();
+}
+
+Names StorageJoin::getKeyNames() const
+{
+    Names key_names;
+    key_names.reserve(build_spec.storage_keys.size());
+    for (size_t position : build_spec.storage_keys)
+        key_names.push_back(build_spec.storage_header->getByPosition(position).name);
+    return key_names;
+}
+
+HashJoinPtr StorageJoin::createEmptyJoin() const
+{
+    /// Filled from one thread, then shared unchanged. A `SELECT` from the table can read only the serial map layout.
+    return HashJoin::create(table_join, build_spec.storage_header, HashJoinBuildLayout::oneBucket(1), build_spec.overwrite);
 }
 
 RWLockImpl::LockHolder StorageJoin::tryLockTimedWithContext(const RWLock & lock, RWLockImpl::Type type, ContextPtr context) const
@@ -182,8 +239,7 @@ void StorageJoin::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPt
     increment = 0;
     {
         ServerOwnedMemoryScope table_data_not_charged_to_the_query;
-        join = HashJoin::create(
-            table_join, std::make_shared<const Block>(getRightSampleBlock()), HashJoinBuildLayout::oneBucket(1), overwrite);
+        join = createEmptyJoin();
     }
 }
 
@@ -209,8 +265,7 @@ void StorageJoin::mutate(const MutationCommands & commands, ContextPtr context)
     auto compressed_backup_buf = CompressedWriteBuffer(*backup_buf);
     auto backup_stream = NativeWriter(compressed_backup_buf, 0, std::make_shared<const Block>(metadata_snapshot->getSampleBlock()));
 
-    auto new_data
-        = HashJoin::create(table_join, std::make_shared<const Block>(getRightSampleBlock()), HashJoinBuildLayout::oneBucket(1), overwrite);
+    auto new_data = createEmptyJoin();
 
     // New scope controls lifetime of pipeline.
     {
@@ -264,10 +319,16 @@ void StorageJoin::mutate(const MutationCommands & commands, ContextPtr context)
     }
 }
 
-HashJoinPtr StorageJoin::getJoinLocked(std::shared_ptr<TableJoin> analyzed_join, const String & query_id, std::chrono::milliseconds acquire_timeout, const Names & required_columns_names) const
+HashJoinPtr StorageJoin::getJoinLocked(
+    std::shared_ptr<TableJoin> analyzed_join,
+    const String & query_id,
+    std::chrono::milliseconds acquire_timeout,
+    const NamesWithAliases & query_columns) const
 {
-    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    if (!analyzed_join->sameStrictnessAndKind(strictness, kind))
+    const Names key_names = getKeyNames();
+    const bool use_nulls = build_spec.use_nulls;
+
+    if (!analyzed_join->sameStrictnessAndKind(build_spec.strictness, build_spec.kind))
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN, "Table '{}' has incompatible type of JOIN", getStorageID().getNameForLogs());
 
     if ((analyzed_join->forceNullableRight() && !use_nulls) ||
@@ -279,7 +340,7 @@ HashJoinPtr StorageJoin::getJoinLocked(std::shared_ptr<TableJoin> analyzed_join,
 
     if (analyzed_join->getClauses().size() != 1)
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN, "JOIN keys should match to the Join engine keys [{}]",
-                        fmt::join(getKeyNames(), ", "));
+                        fmt::join(key_names, ", "));
 
     const auto & join_on = analyzed_join->getOnlyClause();
 
@@ -310,12 +371,15 @@ HashJoinPtr StorageJoin::getJoinLocked(std::shared_ptr<TableJoin> analyzed_join,
      * ```
      * In that case right keys should still be (a, b), need to change the order of the left keys to (x, y).
      */
+    JoinRightColumnLabels right_column_labels;
+    for (const auto & [storage_name, query_name] : query_columns)
+        right_column_labels.set(storage_name, query_name);
+
     Names left_key_names_resorted;
     for (const auto & key_name : key_names)
     {
-        const auto & renamed_key = analyzed_join->renamedRightColumnName(key_name);
-        /// find position of renamed_key in key_names_right
-        auto it = std::find(key_names_right.begin(), key_names_right.end(), renamed_key);
+        /// The first equality of the clause that uses the key of the table.
+        auto it = std::find(key_names_right.begin(), key_names_right.end(), right_column_labels.get(key_name));
         if (it == key_names_right.end())
             throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
                 "Key '{}' not found in JOIN ON section. Join engine key{} '{}' have to be used",
@@ -324,31 +388,26 @@ HashJoinPtr StorageJoin::getJoinLocked(std::shared_ptr<TableJoin> analyzed_join,
         left_key_names_resorted.push_back(key_names_left[key_position]);
     }
 
-    /// Set qualified identifiers to original names (table.column -> column).
-    /// It's required because storage join stores non-qualified names.
-    /// Qualifies will be added by join implementation (TableJoin contains a rename mapping).
+    /// The blocks of the join keep the names of the table. The join gives the names of the query to its result.
     analyzed_join->setRightKeys(key_names);
     analyzed_join->setLeftKeys(left_key_names_resorted);
     Block right_sample_block;
-    for (const auto & name : required_columns_names)
-        right_sample_block.insert(getRightSampleBlock().getByName(name));
-    HashJoinPtr join_clone
-        = HashJoin::create(analyzed_join, std::make_shared<const Block>(std::move(right_sample_block)), HashJoinBuildLayout::oneBucket(1));
+    for (const auto & [storage_name, _] : query_columns)
+        if (!right_sample_block.has(storage_name))
+            right_sample_block.insert(build_spec.storage_header->getByName(storage_name));
+    HashJoinPtr join_clone = HashJoin::create(
+        analyzed_join,
+        std::make_shared<const Block>(std::move(right_sample_block)),
+        HashJoinBuildLayout::oneBucket(1),
+        /*any_take_last_row_=*/false,
+        /*stats_collecting_params_=*/{},
+        std::move(right_column_labels));
 
     RWLockImpl::LockHolder holder = tryLockTimed(rwlock, RWLockImpl::Read, query_id, Poco::Timespan(acquire_timeout.count() * 1000));
     join_clone->setLock(holder);
     join_clone->reuseJoinedData(*join);
 
     return join_clone;
-}
-
-HashJoinPtr StorageJoin::getJoinLocked(std::shared_ptr<TableJoin> analyzed_join, ContextPtr context, const Names & required_columns_names) const
-{
-    const String query_id = context ? context->getInitialQueryId() : RWLockImpl::NO_QUERY;
-    const std::chrono::milliseconds acquire_timeout
-        = context ? std::chrono::milliseconds(context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds()) : std::chrono::seconds(DBMS_DEFAULT_LOCK_ACQUIRE_TIMEOUT_SEC);
-
-    return getJoinLocked(analyzed_join, query_id, acquire_timeout, required_columns_names);
 }
 
 void StorageJoin::insertBlock(const Block & block, ContextPtr context)
@@ -428,8 +487,7 @@ ColumnWithTypeAndName StorageJoin::joinGet(const Block & block, const Block & bl
 
 void StorageJoin::convertRightBlock(Block & block) const
 {
-    bool need_covert = use_nulls && isLeftOrFull(kind);
-    if (!need_covert)
+    if (!storesNullableColumns(build_spec.use_nulls, build_spec.kind))
         return;
 
     for (auto & col : block)

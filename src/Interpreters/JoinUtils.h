@@ -7,6 +7,7 @@
 #include <Core/Block_fwd.h>
 #include <Core/Joins.h>
 #include <Interpreters/IJoin.h>
+#include <Interpreters/JoinRightColumnLabels.h>
 #include <base/FnTraits.h>
 
 namespace DB
@@ -233,8 +234,6 @@ ColumnPtr filterWithBlanks(
 class NotJoinedBlocks final : public IBlocksStream
 {
 public:
-    using LeftToRightKeyRemap = std::unordered_map<String, String>;
-
     /// Returns non joined columns from right part of join
     class RightColumnsFiller
     {
@@ -250,7 +249,7 @@ public:
     NotJoinedBlocks(std::unique_ptr<RightColumnsFiller> filler_,
               const Block & result_sample_block_,
               size_t left_columns_count,
-              const TableJoin & table_join);
+              const JoinRightColumnLabels & right_column_labels = {});
 
     Block nextImpl() override;
 

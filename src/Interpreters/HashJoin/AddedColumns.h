@@ -187,7 +187,7 @@ public:
         {
             /// Column names `src_column.name` and `qualified_name` can differ for StorageJoin,
             /// because it uses not qualified right block column names
-            auto qualified_name = join.getTableJoin().renamedRightColumnName(src_column.name);
+            auto qualified_name = join.rightColumnLabels().get(src_column.name);
             /// Don't insert column if it's in left block
             if (!left_block.has(qualified_name))
                 addColumn(src_column);

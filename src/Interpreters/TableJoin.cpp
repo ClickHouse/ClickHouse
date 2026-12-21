@@ -301,20 +301,12 @@ const NamesAndTypesList & TableJoin::getOutputColumns(JoinTableSide side) const
     return columns_added_by_join;
 }
 
-String TableJoin::getOriginalName(const String & column_name) const
-{
-    auto it = original_names.find(column_name);
-    if (it != original_names.end())
-        return it->second;
-    return column_name;
-}
-
-NameSet TableJoin::requiredRightKeys() const
+NameSet TableJoin::requiredRightKeys(const JoinRightColumnLabels & right_column_labels) const
 {
     NameSet required;
-    forAllKeys<RightSideTag>(clauses, [this, &required](const auto & name)
+    forAllKeys<RightSideTag>(clauses, [&](const auto & name)
     {
-        auto rename = renamedRightColumnName(name);
+        auto rename = right_column_labels.get(name);
         for (const auto & column : columns_added_by_join)
             if (rename == column.name)
                 required.insert(name);
@@ -323,9 +315,10 @@ NameSet TableJoin::requiredRightKeys() const
     return required;
 }
 
-Block TableJoin::getRequiredRightKeys(const Block & right_table_keys, std::vector<String> & keys_sources) const
+Block TableJoin::getRequiredRightKeys(
+    const Block & right_table_keys, const JoinRightColumnLabels & right_column_labels, std::vector<String> & keys_sources) const
 {
-    NameSet required_keys = requiredRightKeys();
+    NameSet required_keys = requiredRightKeys(right_column_labels);
     Block required_right_keys;
     if (required_keys.empty())
         return required_right_keys;
@@ -340,7 +333,7 @@ Block TableJoin::getRequiredRightKeys(const Block & right_table_keys, std::vecto
             /// storage default, which `firstNonDefault` would then prefer over the left NULL.
             /// A matched row cannot have a NULL left key here, so matched values are unchanged.
             if ((using_promoted_right_keys.contains(right_key_name)
-                 || using_promoted_right_keys.contains(renamedRightColumnName(right_key_name)))
+                 || using_promoted_right_keys.contains(right_column_labels.get(right_key_name)))
                 && isLeftOrFull(kind())
                 && !isNullableOrLowCardinalityNullable(right_key.type) && JoinCommon::canBecomeNullable(right_key.type))
             {
@@ -434,18 +427,6 @@ void TableJoin::setStorageJoin(std::shared_ptr<const IKeyValueEntity> storage)
 void TableJoin::setStorageJoin(std::shared_ptr<StorageJoin> storage)
 {
     right_storage_join = storage;
-}
-
-String TableJoin::renamedRightColumnName(const String & name) const
-{
-    if (const auto it = renames.find(name); it != renames.end())
-        return it->second;
-    return name;
-}
-
-void TableJoin::setRename(const String & from, const String & to)
-{
-    renames[from] = to;
 }
 
 Names TableJoin::getAllNames(JoinTableSide side) const

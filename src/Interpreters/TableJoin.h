@@ -168,11 +168,6 @@ private:
     /// Filled by JoinStepLogical; empty means no key is promoted.
     NameSet using_promoted_right_keys;
 
-    /// Name -> original name. Names are the same as in columns_from_joined_table list.
-    std::unordered_map<String, String> original_names;
-    /// Original name -> name. Only renamed columns.
-    std::unordered_map<String, String> renames;
-
     VolumePtr tmp_volume;
 
     TemporaryDataOnDiskScopePtr tmp_data;
@@ -313,9 +308,8 @@ public:
 
     void addDisjunct();
 
-    String getOriginalName(const String & column_name) const;
-
-    NameSet requiredRightKeys() const;
+    /// The right keys that the join returns. `right_column_labels` gives the names of the keys in the result.
+    NameSet requiredRightKeys(const JoinRightColumnLabels & right_column_labels = {}) const;
 
     bool isJoinWithConstant() const
     {
@@ -345,12 +339,10 @@ public:
     void setRightKeys(const Names & keys) { getOnlyClause().key_names_right = keys; }
     void setLeftKeys(const Names & keys) { getOnlyClause().key_names_left = keys; }
 
-    Block getRequiredRightKeys(const Block & right_table_keys, std::vector<String> & keys_sources) const;
+    Block getRequiredRightKeys(
+        const Block & right_table_keys, const JoinRightColumnLabels & right_column_labels, std::vector<String> & keys_sources) const;
 
     void setUsingPromotedRightKeys(NameSet keys) { using_promoted_right_keys = std::move(keys); }
-
-    String renamedRightColumnName(const String & name) const;
-    void setRename(const String & from, const String & to);
 
     void setStorageJoin(std::shared_ptr<const IKeyValueEntity> storage);
     void setStorageJoin(std::shared_ptr<StorageJoin> storage);

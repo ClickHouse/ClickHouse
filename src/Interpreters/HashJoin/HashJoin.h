@@ -12,6 +12,7 @@
 
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/IJoin.h>
+#include <Interpreters/JoinRightColumnLabels.h>
 #include <Interpreters/RowDataStore.h>
 #include <Interpreters/RowRefs.h>
 
@@ -195,7 +196,8 @@ public:
         size_t reserve_num_,
         const String & instance_id_,
         HashJoinBuildLayout build_layout_,
-        const HashJoinStatsCollectingParams & stats_collecting_params_ = {});
+        const HashJoinStatsCollectingParams & stats_collecting_params_ = {},
+        JoinRightColumnLabels right_column_labels_ = {});
 
     /// A join without a reserve or an instance id.
     static std::shared_ptr<HashJoin> create(
@@ -203,7 +205,8 @@ public:
         SharedHeader right_sample_block,
         HashJoinBuildLayout build_layout_,
         bool any_take_last_row_ = false,
-        const HashJoinStatsCollectingParams & stats_collecting_params_ = {})
+        const HashJoinStatsCollectingParams & stats_collecting_params_ = {},
+        JoinRightColumnLabels right_column_labels_ = {})
     {
         return std::make_shared<HashJoin>(
             std::move(table_join_),
@@ -212,7 +215,8 @@ public:
             /*reserve_num_=*/0,
             /*instance_id_=*/"",
             build_layout_,
-            stats_collecting_params_);
+            stats_collecting_params_,
+            std::move(right_column_labels_));
     }
 
     ~HashJoin() override;
@@ -745,6 +749,8 @@ public:
 
     const Block & savedBlockSample() const { return data->sample_block; }
 
+    const JoinRightColumnLabels & rightColumnLabels() const { return right_column_labels; }
+
     bool isUsed(UInt32 block_no, size_t row_idx) const;
 
     void debugKeys() const;
@@ -777,8 +783,15 @@ private:
         SharedHeader right_sample_block_,
         HashJoinBuildLayout build_layout_) const
     {
-        auto cloned
-            = std::make_shared<HashJoin>(table_join_, right_sample_block_, any_take_last_row, reserve_num, instance_id, build_layout_);
+        auto cloned = std::make_shared<HashJoin>(
+            table_join_,
+            right_sample_block_,
+            any_take_last_row,
+            reserve_num,
+            instance_id,
+            build_layout_,
+            HashJoinStatsCollectingParams{},
+            right_column_labels);
         cloned->allow_reordering = allow_reordering;
         return cloned;
     }
@@ -789,6 +802,9 @@ private:
 
     /// This join was created from StorageJoin and it is already filled.
     bool from_storage_join = false;
+
+    /// Not empty only for a join that reads the data of a `Join` table.
+    const JoinRightColumnLabels right_column_labels;
 
     bool allow_reordering = false;
 

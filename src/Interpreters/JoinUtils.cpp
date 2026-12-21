@@ -941,7 +941,7 @@ ColumnPtr filterWithBlanks(ColumnPtr src_column, IColumn::FilterView filter, boo
 NotJoinedBlocks::NotJoinedBlocks(std::unique_ptr<RightColumnsFiller> filler_,
                      const Block & result_sample_block_,
                      size_t left_columns_count,
-                     const TableJoin & table_join)
+                     const JoinRightColumnLabels & right_column_labels)
     : filler(std::move(filler_))
     , saved_block_sample(filler->getEmptyBlock())
     , result_sample_block(materializeBlock(result_sample_block_))
@@ -953,12 +953,7 @@ NotJoinedBlocks::NotJoinedBlocks(std::unique_ptr<RightColumnsFiller> filler_,
     /// (e.g. in case of `... JOIN (SELECT a, a, b FROM table) as t2`)
     for (const auto & [right_name, right_pos] : saved_block_sample.getIndexByName())
     {
-        String column_name(right_name);
-        if (table_join.getStorageJoin())
-        {
-            /// StorageJoin operates with original non qualified column names, so apply renaming here
-            column_name = table_join.renamedRightColumnName(column_name);
-        }
+        const String column_name = right_column_labels.get(right_name);
 
         /// Start from left_columns_count to don't remap left keys twice. We need only qualified right keys here
         /// `result_sample_block` may contains non unique column names, need to set index for all of them

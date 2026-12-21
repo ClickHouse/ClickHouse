@@ -534,9 +534,8 @@ std::shared_ptr<IJoin> chooseJoinAlgorithm(
     /// JOIN with Join engine.
     if (auto storage = table_join->getStorageJoin())
     {
-        Names required_column_names;
-        NameSet required_column_names_set;
-
+        /// The storage column of each column of the right header, with the name of the column in the query.
+        NamesWithAliases storage_columns;
         for (const auto & result_column : *right_table_expression_header)
         {
             auto source_column_name_it = right_table_expression.column_mapping.find(result_column.name);
@@ -546,12 +545,10 @@ std::shared_ptr<IJoin> chooseJoinAlgorithm(
                     "JOIN with 'Join' table engine should be performed by storage keys [{}], but column '{}' was found",
                     fmt::join(storage->getKeyNames(), ", "), result_column.name);
 
-            table_join->setRename(source_column_name_it->second, result_column.name);
-            if (required_column_names_set.insert(source_column_name_it->second).second)
-                required_column_names.push_back(source_column_name_it->second);
+            storage_columns.emplace_back(source_column_name_it->second, result_column.name);
         }
 
-        return storage->getJoinLocked(table_join, params.initial_query_id, params.lock_acquire_timeout, required_column_names);
+        return storage->getJoinLocked(table_join, params.initial_query_id, params.lock_acquire_timeout, storage_columns);
     }
 
     /** We have only one way to execute a CROSS JOIN and joins with constant predicate - with `ConstantJoin`.

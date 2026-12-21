@@ -138,7 +138,7 @@ static void appendRightColumns(
     {
         ColumnWithTypeAndName col;
         col.column = std::move(columns[i]);
-        col.name = table_join.renamedRightColumnName(type_name[i].name);
+        col.name = properties.right_column_labels.get(type_name[i].name);
         col.type = type_name[i].type;
         block.insert(std::move(col));
     }
@@ -161,7 +161,7 @@ static void appendRightColumns(
         if (is_asof_join && right_key.name == table_join.getOnlyClause().key_names_right.back())
             continue;
 
-        const auto & right_col_name = table_join.renamedRightColumnName(right_key.name);
+        const auto right_col_name = properties.right_column_labels.get(right_key.name);
 
         ColumnWithTypeAndName right_col;
         if (is_left_anti_join)
