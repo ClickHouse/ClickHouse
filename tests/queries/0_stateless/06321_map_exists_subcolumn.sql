@@ -400,7 +400,8 @@ SETTINGS
     map_buckets_min_avg_size = 0,
     min_bytes_for_wide_part = 0,
     min_rows_for_wide_part = 0,
-    index_granularity = 1024;
+    index_granularity = 1024,
+    index_granularity_bytes = 10485760;
 
 INSERT INTO t_exists_io
 SELECT
@@ -525,6 +526,7 @@ SETTINGS
     map_serialization_version = 'with_buckets',
     map_serialization_version_for_zero_level_parts = 'with_buckets',
     index_granularity = 512,
+    index_granularity_bytes = 0,
     min_bytes_for_wide_part = 0,
     min_rows_for_wide_part = 0;
 
@@ -533,19 +535,19 @@ SELECT number, map(if(number = 1, 'needle', 'other'), number) FROM numbers(65536
 OPTIMIZE TABLE t_exists_indexed_keys FINAL;
 
 SELECT count() FROM t_exists_indexed_keys WHERE mapContains(m, 'needle')
-SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, force_data_skipping_indices = 'keys_idx';
+SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'keys_idx';
 
 SELECT count() FROM t_exists_indexed_keys WHERE has(m, 'needle')
-SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, force_data_skipping_indices = 'keys_idx';
+SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'keys_idx';
 
 SELECT id, m FROM t_exists_indexed_keys WHERE mapContains(m, 'needle')
-SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, force_data_skipping_indices = 'keys_idx';
+SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'keys_idx';
 
 SELECT countIf(explain LIKE '%Name: keys_idx%' OR explain LIKE '%Granules: 1/128%') >= 2
 FROM (
     EXPLAIN indexes = 1
     SELECT count() FROM t_exists_indexed_keys WHERE mapContains(m, 'needle')
-    SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0
+    SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, enable_parallel_replicas = 0
 );
 
 -- Wrapper engines (`Merge`, `Buffer`) over a bucketed table with an index on `m.keys` preserve child index use.
@@ -557,20 +559,20 @@ CREATE TABLE t_exists_indexed_buffer (id UInt64, m Map(String, UInt64))
 ENGINE = Buffer(currentDatabase(), t_exists_indexed_keys, 1, 10, 100, 10000, 1000000, 10000000, 100000000);
 
 SELECT count() FROM t_exists_indexed_merge WHERE mapContains(m, 'needle')
-SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, force_data_skipping_indices = 'keys_idx';
+SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'keys_idx';
 
 SELECT count() FROM t_exists_indexed_merge WHERE has(m, 'needle')
-SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, force_data_skipping_indices = 'keys_idx';
+SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'keys_idx';
 
 SELECT countIf(explain LIKE '%Name: keys_idx%' OR explain LIKE '%Granules: 1/128%') >= 2
 FROM (
     EXPLAIN indexes = 1
     SELECT count() FROM t_exists_indexed_merge WHERE mapContains(m, 'needle')
-    SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0
+    SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, enable_parallel_replicas = 0
 );
 
 SELECT count() FROM t_exists_indexed_buffer WHERE mapContains(m, 'needle')
-SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, force_data_skipping_indices = 'keys_idx';
+SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'keys_idx';
 
 DROP TABLE t_exists_indexed_buffer;
 DROP TABLE t_exists_indexed_merge;
