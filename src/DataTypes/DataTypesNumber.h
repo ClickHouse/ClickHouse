@@ -41,12 +41,6 @@ public:
         return SerializationNumber<T>::create();
     }
 
-    void updateShapeHash(SipHash & hash) const override
-    {
-        const WhichDataType which(TypeToTypeIndex<T>);
-        this->updateShapeHashWithName(which.isFloat() ? "Float" : (which.isInt() ? "Int" : "UInt"), hash);
-    }
-
     /// Special constructor for unsigned integers that can also fit into signed integer.
     /// It's used for better type inference from fields.
     /// See getLeastSupertype.cpp::convertUInt64toInt64IfPossible and FieldToDataType.cpp

@@ -532,7 +532,6 @@ public:
     bool isSpecialStorage() const { return right_storage_join || right_kv_storage; }
 
     std::shared_ptr<const IKeyValueEntity> getStorageKeyValue() { return right_kv_storage; }
-    std::shared_ptr<const IKeyValueEntity> getStorageKeyValue() const { return right_kv_storage; }
 
     NamesAndTypesList correctedColumnsAddedByJoin() const;
 };

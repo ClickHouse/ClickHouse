@@ -87,7 +87,6 @@ public:
     static bool hasValidElementNames(const Strings & names);
 
     void updateHashImpl(SipHash & hash) const override;
-    void updateShapeHash(SipHash & hash) const override;
 
     size_t getNumberOfChildren() const override { return elems.size(); }
     const DataTypePtr & getChild(size_t index) const override

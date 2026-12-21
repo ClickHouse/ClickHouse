@@ -23,6 +23,18 @@ struct PlanWalk;
 /// (`5_UInt8`) and that name propagates into every expression above it, so a column is identified
 /// by its position in the step's input header instead.
 ///
+/// A step of a type without its own hashing hashes as its name, and a source of such a type as its
+/// name and the names of the columns it produces. For those, two different choices can get the same
+/// hash, and a literal in a column name a different one: among them are remote reads, reads from
+/// parallel replicas, dictionaries, sealed views, `Log` tables, the data a source prepares without
+/// reading the table, such as a trivial count or a read from the query result cache, and the joins
+/// that evaluate their whole condition themselves. Likewise, the search of a text index read
+/// directly adds a column named after the searched terms, a direct join is hashed without the
+/// storage it looks the keys up in, and some flags are left out: whether `DISTINCT` runs in
+/// parallel, whether `DISTINCT` and `LIMIT BY` skip merging the streams, the columns of a `LIMIT BY`
+/// pushed into a sort, the totals mode of `WITH TOTALS`, and whether a set is built for a
+/// preliminary `DISTINCT`.
+///
 /// Not stable across releases: a release that changes what the optimizer does changes the plans,
 /// and their hashes with them.
 ///

@@ -59,7 +59,6 @@ public:
     size_t getMaximumSizeOfValueInMemory() const override;
 
     void updateHashImpl(SipHash & hash) const override;
-    void updateShapeHash(SipHash & hash) const override;
 
     const DataTypePtr & getVariant(size_t i) const { return variants[i]; }
     const DataTypes & getVariants() const { return variants; }

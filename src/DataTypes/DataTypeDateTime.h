@@ -39,7 +39,6 @@ public:
 
     const char * getFamilyName() const override { return family_name; }
     String doGetName() const override;
-    void updateShapeHash(SipHash & hash) const override { updateShapeHashWithName(this->getFamilyName(), hash); }
     TypeIndex getTypeId() const override { return TypeIndex::DateTime; }
     TypeIndex getColumnType() const override { return TypeIndex::UInt32; }
 
