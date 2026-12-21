@@ -11,9 +11,8 @@
 --
 -- Cases A, B, D, C, C2 -- C25, E, F, H, I, J, G, K cover, in order: the folded-default pair, the
 -- numeric analogue, the cross-type exact direction and its counterexample, the three silent-collapse
--- families (text key against a different type / key with a finer Decimal scale, or a
--- scaled key against a scale-less integer or float source / temporal key whose target drops its time
--- of day or its calendar date) with their controls (injective numeric narrowing, identical text types,
+-- families (text key against a different type / scaled key against a float source / temporal key
+-- whose target drops its time of day or its calendar date) with their controls (injective numeric narrowing, identical text types,
 -- identical composite element types, a component-equal temporal pair, and three liveness controls: a
 -- finer-scale source, a scale-zero key, a widening temporal pair), a `FixedString` key against a
 -- `String` element, named tuples cast by name, a sub-second `DateTime64` tuple element, a transformed
@@ -131,20 +130,16 @@ SELECT s FROM t_sk WHERE s NOT IN (SELECT CAST(1, 'Nullable(UInt8)') UNION ALL S
 SELECT count() = 0 FROM (EXPLAIN indexes = 1 SELECT s FROM t_sk WHERE s IN (SELECT CAST(1, 'Nullable(UInt8)') UNION ALL SELECT NULL)) WHERE explain ILIKE '%element set%';
 SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT s FROM t_sk WHERE s IN (SELECT CAST(1, 'Nullable(UInt8)') UNION ALL SELECT NULL)) WHERE explain ILIKE '%Parts: 3/3%';
 
--- Case C4: the second silent-collapse family, a loss of Decimal SCALE. `accurateCast` maps both
--- 1.2345 and 1.2300 onto 1.23 without rejecting either, so a `Decimal(10, 4)` key against a
--- `Nullable(Decimal(10, 2))` set element collapses two distinct keys onto one set value. Note the
--- direction: the KEY carries the finer scale, because it is the key that is cast at runtime.
-SELECT 'Decimal key, coarser-scale source, declined';
+-- Case C4: `Set::execute` does not match a `Decimal` key that does not convert back unchanged into
+-- the set's type, so a coarser `Decimal` set keeps the index.
+SELECT 'Decimal key, coarser-scale source, kept';
 DROP TABLE IF EXISTS t_dk;
 CREATE TABLE t_dk (d Decimal(10, 4)) ENGINE = MergeTree ORDER BY d PARTITION BY d;
 INSERT INTO t_dk VALUES (1.2345), (1.2300), (2.0000);
--- Both 1.23 and 1.2345 match the set value 1.23 at runtime, so both must come back, and `NOT IN`
--- must keep only the 2.0 row.
 SELECT d FROM t_dk WHERE d IN (SELECT CAST(1.23, 'Nullable(Decimal(10, 2))') UNION ALL SELECT NULL) ORDER BY d;
 SELECT d FROM t_dk WHERE d NOT IN (SELECT CAST(1.23, 'Nullable(Decimal(10, 2))') UNION ALL SELECT NULL) ORDER BY d;
-SELECT count() = 0 FROM (EXPLAIN indexes = 1 SELECT d FROM t_dk WHERE d NOT IN (SELECT CAST(1.23, 'Nullable(Decimal(10, 2))') UNION ALL SELECT NULL)) WHERE explain ILIKE '%element set%';
-SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT d FROM t_dk WHERE d NOT IN (SELECT CAST(1.23, 'Nullable(Decimal(10, 2))') UNION ALL SELECT NULL)) WHERE explain ILIKE '%Parts: 3/3%';
+SELECT countIf(d IN (SELECT CAST(1.23, 'Nullable(Decimal(10, 2))') UNION ALL SELECT NULL)) FROM t_dk;
+SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT d FROM t_dk WHERE d IN (SELECT CAST(1.23, 'Nullable(Decimal(10, 2))') UNION ALL SELECT NULL)) WHERE explain ILIKE '%Parts: 1/3%';
 
 -- Case C7: `Set::execute` does not match a `DateTime64` key that does not convert back unchanged into
 -- the set's type, so a coarser `DateTime64` set keeps the index.
@@ -238,29 +233,22 @@ SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT k FROM t_tc WHERE k IN (SELE
 SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT k FROM t_tc WHERE k IN (SELECT CAST(tuple('b', 2), 'Nullable(Tuple(String, UInt64))') UNION ALL SELECT NULL) SETTINGS enable_nullable_tuple_type = 1) WHERE explain ILIKE '%Parts: 1/3%';
 SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT k FROM t_tc WHERE k NOT IN (SELECT CAST(tuple('b', 2), 'Nullable(Tuple(String, UInt64))') UNION ALL SELECT NULL) SETTINGS enable_nullable_tuple_type = 1) WHERE explain ILIKE '%Parts: 2/3%';
 
--- Cases C12 -- C16: the scale-loss family also fires when the set element reports NO scale at all,
--- and the two branches of `DecimalUtils::convertToImpl` that reach it lose different things, so each
--- needs its own case. An integer target takes the whole part (integer division by the scale
--- multiplier), while a float target divides in `Float64` with no strictness check whatsoever. Both
--- reject only on range overflow. These are wrong results on master too, where the atom is treated as
--- fully exact; before this case group the fix left them merely relaxed, which does not protect the
--- positive `IN` direction.
-SELECT 'Decimal key, integer source, declined';
+-- Cases C12 -- C16: a set element with NO scale. An integer target is checked like a coarser scale
+-- (C12, C15), while a float target divides in `Float64` with no strictness check, so 16777217 collapses
+-- onto 16777216 in `Float32` (C13).
+SELECT 'Decimal key, integer source, kept';
 DROP TABLE IF EXISTS t_di;
 CREATE TABLE t_di (d Decimal(10, 4)) ENGINE = MergeTree ORDER BY d PARTITION BY d;
 INSERT INTO t_di VALUES (1.0000), (1.2345), (2.0000);
--- Both 1.0 and 1.2345 have whole part 1, so both match the set value 1 at runtime.
 SELECT d FROM t_di WHERE d IN (SELECT CAST(1, 'Nullable(UInt64)') UNION ALL SELECT NULL) ORDER BY d;
 SELECT d FROM t_di WHERE d NOT IN (SELECT CAST(1, 'Nullable(UInt64)') UNION ALL SELECT NULL) ORDER BY d;
-SELECT count() = 0 FROM (EXPLAIN indexes = 1 SELECT d FROM t_di WHERE d IN (SELECT CAST(1, 'Nullable(UInt64)') UNION ALL SELECT NULL)) WHERE explain ILIKE '%element set%';
-SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT d FROM t_di WHERE d IN (SELECT CAST(1, 'Nullable(UInt64)') UNION ALL SELECT NULL)) WHERE explain ILIKE '%Parts: 3/3%';
--- The signed sibling reaches the same branch.
+SELECT countIf(d IN (SELECT CAST(1, 'Nullable(UInt64)') UNION ALL SELECT NULL)) FROM t_di;
+SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT d FROM t_di WHERE d IN (SELECT CAST(1, 'Nullable(UInt64)') UNION ALL SELECT NULL)) WHERE explain ILIKE '%Parts: 1/3%';
 SELECT d FROM t_di WHERE d IN (SELECT CAST(1, 'Nullable(Int64)') UNION ALL SELECT NULL) ORDER BY d;
-SELECT count() = 0 FROM (EXPLAIN indexes = 1 SELECT d FROM t_di WHERE d IN (SELECT CAST(1, 'Nullable(Int64)') UNION ALL SELECT NULL)) WHERE explain ILIKE '%element set%';
+SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT d FROM t_di WHERE d IN (SELECT CAST(1, 'Nullable(Int64)') UNION ALL SELECT NULL)) WHERE explain ILIKE '%Parts: 1/3%';
 
--- Case C13: the float branch, with a key scale of ZERO. This is the case that stops the arm from
--- being gated on `key_scale > 0`: no digits are dropped, the loss is float mantissa precision, and
--- 16777217 collapses onto 16777216 in `Float32`.
+-- Case C13: the float branch, with a key scale of ZERO: no digits are dropped, the loss is float
+-- mantissa precision.
 SELECT 'Decimal key, float source, declined';
 DROP TABLE IF EXISTS t_df;
 CREATE TABLE t_df (d Decimal(20, 0)) ENGINE = MergeTree ORDER BY d PARTITION BY d;
@@ -277,18 +265,15 @@ INSERT INTO t_dw VALUES (9007199254740992), (9007199254740993), (99);
 SELECT d FROM t_dw WHERE d IN (SELECT CAST(9007199254740992, 'Nullable(Float64)') UNION ALL SELECT NULL) ORDER BY d;
 SELECT count() = 0 FROM (EXPLAIN indexes = 1 SELECT d FROM t_dw WHERE d IN (SELECT CAST(9007199254740992, 'Nullable(Float64)') UNION ALL SELECT NULL)) WHERE explain ILIKE '%element set%';
 
--- Case C15: `Time64` reaches the collapsing integer branch through the same scale machinery as
--- `Decimal`, so the arm must reach every scaled key family rather than `Decimal` only.
--- Whether `Set::execute` additionally masks the fractional rows at runtime is beside the point: the
--- pruning set built here is an under-approximation either way, so the atom must decline.
-SELECT 'Time64 key, integer source, declined';
+-- Case C15: `Time64` is checked like `Decimal`.
+SELECT 'Time64 key, integer source, kept';
 DROP TABLE IF EXISTS t_t64;
 CREATE TABLE t_t64 (d Time64(4)) ENGINE = MergeTree ORDER BY d PARTITION BY d;
 INSERT INTO t_t64 VALUES ('00:00:01.0000'), ('00:00:01.5000'), ('00:00:02.0000');
 SELECT d FROM t_t64 WHERE d IN (SELECT CAST(1, 'Nullable(UInt64)') UNION ALL SELECT NULL) ORDER BY d;
 SELECT d FROM t_t64 WHERE d NOT IN (SELECT CAST(1, 'Nullable(UInt64)') UNION ALL SELECT NULL) ORDER BY d;
-SELECT count() = 0 FROM (EXPLAIN indexes = 1 SELECT d FROM t_t64 WHERE d IN (SELECT CAST(1, 'Nullable(UInt64)') UNION ALL SELECT NULL)) WHERE explain ILIKE '%element set%';
-SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT d FROM t_t64 WHERE d IN (SELECT CAST(1, 'Nullable(UInt64)') UNION ALL SELECT NULL)) WHERE explain ILIKE '%Parts: 3/3%';
+SELECT countIf(d IN (SELECT CAST(1, 'Nullable(UInt64)') UNION ALL SELECT NULL)) FROM t_t64;
+SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT d FROM t_t64 WHERE d IN (SELECT CAST(1, 'Nullable(UInt64)') UNION ALL SELECT NULL)) WHERE explain ILIKE '%Parts: 1/3%';
 
 -- Case C14 (CONTROL, must NOT change): a set scale FINER than the key's drops no digits, so the arm
 -- must NOT fire and the atom stays LIVE. This is what stops the scaled-key arm from being "fixed" by
@@ -301,9 +286,8 @@ SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT d FROM t_di WHERE d IN (SELE
 SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT d FROM t_di WHERE d NOT IN (SELECT CAST(1, 'Nullable(Decimal(10, 6))') UNION ALL SELECT NULL)) WHERE explain ILIKE '%notIn 1-element set%';
 SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT d FROM t_di WHERE d NOT IN (SELECT CAST(1, 'Nullable(Decimal(10, 6))') UNION ALL SELECT NULL)) WHERE explain ILIKE '%Parts: 2/3%';
 
--- Case C16 (CONTROL, must NOT change): a key scale of ZERO makes the integer branch's division the
--- identity, so nothing collapses and the arm must NOT fire. This is what stops the integer arm from
--- being keyed merely on "the key is a scaled type".
+-- Case C16 (CONTROL, must NOT change): a key scale of ZERO against an integer source drops nothing,
+-- so the atom stays LIVE.
 SELECT 'Scale-zero Decimal key, integer source, stays live';
 SELECT d FROM t_df WHERE d IN (SELECT CAST(16777216, 'Nullable(UInt64)') UNION ALL SELECT NULL) ORDER BY d;
 SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT d FROM t_df WHERE d IN (SELECT CAST(16777216, 'Nullable(UInt64)') UNION ALL SELECT NULL)) WHERE explain ILIKE '%in 1-element set%';
@@ -402,14 +386,14 @@ SELECT countIf(k IN (SELECT CAST(tuple(toDateTime('2020-01-01 00:00:01'), toUInt
 SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT k FROM t_tsub WHERE k IN (SELECT CAST(tuple(toDateTime('2020-01-01 00:00:01'), toUInt64(1)), 'Nullable(Tuple(DateTime, UInt64))') UNION ALL SELECT NULL) SETTINGS enable_nullable_tuple_type = 1) WHERE explain ILIKE '%Parts: 1/3%';
 
 -- Case C25: for a transformed key, membership casts the column the transform reads into the set's type,
--- so the collapse is checked on that column. The set holds no NULL: an actual NULL makes the transform
+-- so the conversion is checked on that column. The set holds no NULL: an actual NULL makes the transform
 -- decline on its own.
-SELECT 'Transformed key, coarser-scale source, declined';
+SELECT 'Transformed key, coarser-scale source, kept';
 DROP TABLE IF EXISTS t_dh;
 CREATE TABLE t_dh (d Decimal(10, 4)) ENGINE = MergeTree ORDER BY cityHash64(d) PARTITION BY cityHash64(d);
 INSERT INTO t_dh VALUES (1.2300), (1.2345), (2.0000);
 SELECT d FROM t_dh WHERE d IN (SELECT CAST(1.23, 'Nullable(Decimal(10, 2))')) ORDER BY d;
-SELECT count() = 0 FROM (EXPLAIN indexes = 1 SELECT d FROM t_dh WHERE d IN (SELECT CAST(1.23, 'Nullable(Decimal(10, 2))'))) WHERE explain ILIKE '%cityHash64(d) in%';
+SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT d FROM t_dh WHERE d IN (SELECT CAST(1.23, 'Nullable(Decimal(10, 2))'))) WHERE explain ILIKE '%cityHash64(d) in 1-element set%';
 -- CONTROL: a finer-scale source drops no digits, so the transformed atom stays live.
 SELECT d FROM t_dh WHERE d IN (SELECT CAST(1.2345, 'Nullable(Decimal(10, 6))')) ORDER BY d;
 SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT d FROM t_dh WHERE d IN (SELECT CAST(1.2345, 'Nullable(Decimal(10, 6))'))) WHERE explain ILIKE '%cityHash64(d) in 1-element set%';

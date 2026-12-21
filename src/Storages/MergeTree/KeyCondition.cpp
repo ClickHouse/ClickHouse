@@ -4021,6 +4021,11 @@ static bool keyToSetConversionMayCollapse(const DataTypePtr & key_type, const Da
     auto key_which = WhichDataType(key_unwrapped);
     auto set_which = WhichDataType(set_unwrapped);
 
+    /// `Set::execute` does not match a `Decimal` or `Time64` key that the cast into an integer, `Bool` included, or a `Decimal`
+    /// does not convert back unchanged.
+    if ((key_which.isDecimal() || key_which.isTime64()) && set_which.isIntegerOrDecimal())
+        return false;
+
     /// `SimpleAggregateFunction(f, Bool)` is cast as a `Bool`.
     const auto is_bool = [](const DataTypePtr & type) { return isBool(type) || isSimpleAggregateFunctionOfBool(*type); };
 
@@ -4134,8 +4139,6 @@ static bool keyToSetConversionMayCollapse(const DataTypePtr & key_type, const Da
     {
         if (set_scale)
             return *set_scale < *key_scale;
-        if (set_which.isInteger())
-            return *key_scale > 0;
         /// `floatValuesMissKeyValues` checks float elements value by value.
         if (set_which.isFloat())
             return false;

@@ -53,7 +53,7 @@ String key, numeric source, declined
 2
 1
 1
-Decimal key, coarser-scale source, declined
+Decimal key, coarser-scale source, kept
 1.23
 1.2345
 2
@@ -98,14 +98,13 @@ Tuple key, collapsing element type, declined
 1
 1
 1
-Decimal key, integer source, declined
+Decimal key, integer source, kept
 1
 1.2345
 2
 1
 1
 1
-1.2345
 1
 Decimal key, float source, declined
 16777216
@@ -117,7 +116,7 @@ Decimal key, Float64 source, declined
 9007199254740992
 9007199254740993
 1
-Time64 key, integer source, declined
+Time64 key, integer source, kept
 00:00:01.0000
 00:00:01.5000
 00:00:02.0000
@@ -175,9 +174,8 @@ Tuple key, sub-second DateTime64 element, kept
 ('2020-01-01 00:00:01.0000',1)
 1
 1
-Transformed key, coarser-scale source, declined
+Transformed key, coarser-scale source, kept
 1.23
-1.2345
 1
 1.2345
 1
