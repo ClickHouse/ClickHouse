@@ -1382,7 +1382,6 @@ test_storage_iceberg_no_spark/test_iceberg_history_operation_summary.py	10808
 test_send_crash_reports/test.py	10777
 test_keeper_memory_soft_limit/test.py	10756
 test_docs_web_ui_links/test.py	10746
-test_play_chart_helpers/test.py	10715
 test_arrowflight_interface/test_prepared_statement_limit.py	10667
 test_storage_iceberg_no_spark/test_writes_parallel_replicas_no_catalog.py	10572
 test_ssh/test_options_propagation_enabled.py	10558
