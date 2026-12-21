@@ -14,6 +14,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/FieldFromAST.h>
 #include <Parsers/IAST.h>
 
 namespace DB
@@ -100,6 +101,13 @@ void HiddenSecretsCollector::addMembers(const Field & composite)
 
 void HiddenSecretsCollector::add(const Field & hidden)
 {
+    /// A setting value that is not a literal, like `{name:String}`.
+    CustomType custom;
+    if (hidden.tryGet<CustomType>(custom) && std::string_view(custom.getTypeName()) == FieldFromASTImpl::name)
+    {
+        add(*dynamic_cast<const FieldFromASTImpl &>(custom.getImpl()).ast);
+        return;
+    }
     addScalar(hidden);
     /// A message can show any member of a composite literal, like `['key']`, on its own.
     addMembers(hidden);
