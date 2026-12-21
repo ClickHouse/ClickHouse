@@ -49,7 +49,7 @@
 #include <Common/StringUtils.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 
 
 namespace DB
@@ -84,7 +84,7 @@ ColumnPtr getFilteredDatabases(const ActionsDAG::Node * predicate, ContextPtr co
     /// query says about `database` alone, `LIKE` included.
     const auto database_name_filter = extractNameFilter(predicate, "database", context);
 
-    for (const auto & database_name : databases | boost::adaptors::map_keys)
+    for (const auto & database_name : databases | std::views::keys)
     {
         if (database_name_filter && !database_name_filter(database_name))
             continue;

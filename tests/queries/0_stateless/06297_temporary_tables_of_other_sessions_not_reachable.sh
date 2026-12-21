@@ -24,6 +24,13 @@ function other()
         | sed -E 's/^Code: [0-9]+\..*\(([A-Z_]+)\) \(version .*\)$/\1/'
 }
 
+# Runs a query in another session with the internal database as the current one.
+function other_in_internal_database()
+{
+    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&database=_temporary_and_external_tables" --data-binary "$1" \
+        | sed -E 's/^Code: [0-9]+\..*\(([A-Z_]+)\) \(version .*\)$/\1/'
+}
+
 owner "CREATE TEMPORARY TABLE secret (card_number String, cvv UInt16) ENGINE = Memory"
 owner "INSERT INTO secret VALUES ('4111', 123)"
 
@@ -57,6 +64,13 @@ other "CREATE MATERIALIZED VIEW mv TO ${internal_name} UUID '${uuid}' (card_numb
 other "EXISTS TABLE mv"
 # A table function that takes a UUID. The error depends on where the table is refused.
 other "SELECT count() FROM mergeTreeAnalyzeIndexesUUID('${merge_tree_uuid}', k = 1)" | grep -c -E '^(DATABASE_ACCESS_DENIED|UNKNOWN_TABLE)$'
+
+echo "The internal database is not the current database"
+other "USE _temporary_and_external_tables"
+other "SHOW CREATE TABLE ${internal_table} SETTINGS database = '_temporary_and_external_tables'"
+other_in_internal_database "SHOW CREATE TABLE ${internal_table}"
+other_in_internal_database "CREATE MATERIALIZED VIEW ${CLICKHOUSE_DATABASE}.mv TO ${internal_table} UUID '${uuid}' AS SELECT * FROM ${CLICKHOUSE_DATABASE}.source"
+other "EXISTS TABLE mv"
 
 echo "The owner uses the table by its name"
 owner "SELECT * FROM secret"
