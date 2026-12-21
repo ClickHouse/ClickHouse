@@ -97,3 +97,28 @@ local_run --query "
 ls "$data_dir/metadata_dropped" | wc -l
 
 rm -rf "$data_dir" "$users_xml"
+
+# A table on an inline disk keeps the error: in a `lazy_load_tables` database its disk is unknown until the table loads.
+inline_dir="$(realpath "${CLICKHOUSE_TMP}")/inline_${CLICKHOUSE_DATABASE}"
+rm -rf "$inline_dir"
+mkdir -p "$inline_dir/disks"
+inline_run()
+{
+    ${CLICKHOUSE_LOCAL} --path "$inline_dir/data" --query "$1" -- --custom_local_disks_base_directory="$inline_dir/disks/"
+}
+inline_run "
+    CREATE DATABASE d SETTINGS lazy_load_tables = 1;
+    CREATE TABLE d.t (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS disk = disk(type = local, path = '$inline_dir/disks/t/');
+    INSERT INTO d.t VALUES (1);
+    -- The last \`disk\` setting wins.
+    CREATE TABLE d.t2 (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS disk = 'default', disk = disk(type = local, path = '$inline_dir/disks/t2/');
+    INSERT INTO d.t2 VALUES (1);
+"
+sed -i 's/`x` UInt64/`x` UInt640/' "$(find "$inline_dir/data/store" -name 't.sql')" "$(find "$inline_dir/data/store" -name 't2.sql')"
+inline_run "
+    SET max_table_size_to_drop = 0;
+    DROP TABLE d.t SYNC; -- { serverError ASYNC_LOAD_WAIT_FAILED }
+    DROP TABLE d.t2 SYNC; -- { serverError ASYNC_LOAD_WAIT_FAILED }
+    DETACH TABLE d.t;
+"
+rm -rf "$inline_dir"

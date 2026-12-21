@@ -120,6 +120,16 @@ static bool canBeDroppedWithoutLoading(const ASTCreateQuery & create, const Cont
         auto table_disk = create.storage->settings ? getTableDiskSetting(create.storage->settings->changes) : std::nullopt;
         if (table_disk.value_or(context->getMergeTreeSettings()[MergeTreeSetting::table_disk]))
             return false;
+
+        /// The disk of an inline `disk(...)` definition can be unregistered while the table is not loaded, and the cleanup would miss its data.
+        if (create.storage->settings)
+        {
+            for (const auto & change : create.storage->settings->changes)
+            {
+                if (change.name == "disk" && change.value.getType() != Field::Types::String)
+                    return false;
+            }
+        }
     }
 
     return true;
