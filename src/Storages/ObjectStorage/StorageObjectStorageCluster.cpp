@@ -45,6 +45,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
 }
@@ -100,6 +101,9 @@ String StorageObjectStorageCluster::getPathSample(ContextPtr context)
         else if (auto first = tryExpandSelectionGlobFirstMatchedByRegexp(path.path))
             return *first + archive_suffix;
     }
+
+    if (auto sample = tryGetHivePartitioningSamplePathOfFileNameGlobs(*configuration))
+        return *sample;
 
     auto query_settings = configuration->getQuerySettings(context);
     /// We don't want to throw an exception if there are no files with specified path.
@@ -463,6 +467,15 @@ std::optional<UInt64> StorageObjectStorageCluster::totalBytes(ContextPtr query_c
     return configuration->totalBytes(query_context);
 }
 
+bool StorageObjectStorageCluster::canSendToNodes(
+    const StorageObjectStorageConfiguration & configuration, const ContextPtr & context, const String & cluster_name)
+{
+    if (!configuration.isSourceAccessFiltered())
+        return true;
+    const auto cluster = cluster_name.empty() ? nullptr : context->tryGetCluster(cluster_name);
+    return cluster && !cluster->getSecret().empty();
+}
+
 void StorageObjectStorageCluster::updateQueryToSendIfNeeded(
     ASTPtr & query,
     const DB::StorageSnapshotPtr & storage_snapshot,
@@ -470,6 +483,12 @@ void StorageObjectStorageCluster::updateQueryToSendIfNeeded(
     const String & target_cluster_name,
     bool add_structure_and_format)
 {
+    if (!canSendToNodes(*configuration, context, target_cluster_name))
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Not enough privileges. To execute this query, it's necessary to have the grant on the source without a filter: "
+            "the nodes of the cluster without an interserver secret read the table as the cluster user");
+
     auto * table_function = extractTableFunctionFromSelectQuery(query);
     if (!table_function)
         return;
@@ -611,6 +630,7 @@ RemoteQueryExecutor::Extension StorageObjectStorageCluster::getTaskIteratorExten
     ClusterPtr cluster,
     StorageMetadataPtr storage_metadata_snapshot) const
 {
+    checkWriteAccessIfErrorsAreRecorded(local_context);
     auto iterator = StorageObjectStorageSource::createFileIterator(
         configuration,
         configuration->getQuerySettings(local_context),

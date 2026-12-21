@@ -1,6 +1,7 @@
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 #include <DataTypes/TypeTree.h>
 
+#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 
 #include <base/arithmeticOverflow.h>
@@ -246,7 +247,7 @@ bool MergeTreeIndexConditionMinMax::alwaysUnknownOrTrue() const
          KeyCondition::RPNElement::ALWAYS_FALSE});
 }
 
-bool MergeTreeIndexConditionMinMax::mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
+bool MergeTreeIndexConditionMinMax::mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
 {
     const MergeTreeIndexGranuleMinMax & granule = typeid_cast<const MergeTreeIndexGranuleMinMax &>(*idx_granule);
     return condition.checkInHyperrectangle(granule.hyperrectangle, index_data_types, {}, update_partial_disjunction_result_fn).can_be_true;
@@ -279,6 +280,21 @@ MergeTreeIndexConditionPtr MergeTreeIndexMinMax::createIndexConditionWithAlterna
 {
     ActionsDAGWithInversionPushDown filter_dag(predicate, context, /* boolean_context */ true);
     return std::make_shared<MergeTreeIndexConditionMinMax>(index, alternative_key, filter_dag, context);
+}
+
+bool MergeTreeIndexMinMax::mayBeUsefulForFilter(const NameSet & filter_leaf_names) const
+{
+    if (!index.expression)
+        return true;
+    /// `KeyCondition` matches a filter node to a key subexpression by name: a leaf is named by its result name,
+    /// any other node `f(...)`. Without a match the condition has no key atom and is never useful.
+    for (const auto & action : index.expression->getActions())
+    {
+        const auto & name = action.node->result_name;
+        if (name.ends_with(')') || filter_leaf_names.contains(name))
+            return true;
+    }
+    return false;
 }
 
 MergeTreeIndexFormat MergeTreeIndexMinMax::getPhysicalFormat(
@@ -512,6 +528,12 @@ MergeTreeIndexPtr minmaxIndexCreator(
     StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & /*settings*/)
 {
     return std::make_shared<MergeTreeIndexMinMax>(std::move(metadata_snapshot), index);
+}
+
+MergeTreeIndexSubstreams minmaxIndexPotentialSubstreams()
+{
+    /// Format changed `.idx` (v1) -> `.idx2` (v2); a part may hold either.
+    return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx2"}, {MergeTreeIndexSubstream::Type::Regular, "", ".idx"}};
 }
 
 void minmaxIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & /*settings*/)
