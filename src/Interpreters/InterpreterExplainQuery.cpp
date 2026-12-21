@@ -1063,6 +1063,7 @@ InterpreterExplainQuery::AnalyzedInnerQuery & InterpreterExplainQuery::getAnalyz
     inner_options.setExplain();
 
     auto planning_context = Context::createCopy(getContext());
+    planning_context->setIsExplain(true);
     inner_options.max_step_description_length = planning_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
     InterpreterSetQuery::applySettingsFromQuery(query, planning_context);
 
@@ -1139,6 +1140,8 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
     /// EXPLAIN is to get a good picture of how the query will execute after *static* planning.
     /// Hence disable any optimizations that stagger the planning or introduce variablility due to caches.
     auto explain_query_context = Context::createCopy(query_context);
+    /// The queries planned here are only described, which `StorageView::readImpl` needs to know.
+    explain_query_context->setIsExplain(true);
 
     if (ast.getKind() != ASTExplainQuery::Analyze)
     {
@@ -1360,6 +1363,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             else if (dynamic_cast<const ASTInsertQuery *>(ast.getExplainedQuery().get()))
             {
                 auto insert_context = Context::createCopy(getContext());
+                insert_context->setIsExplain(true);
                 InterpreterInsertQuery insert(
                     ast.getExplainedQuery(),
                     insert_context,

@@ -40,6 +40,11 @@ public:
 
     StoragePtr getUnderlyingMergeTreeStorageForParallelReplicas(const ContextPtr & context) const;
 
+    /// `EXPLAIN` shows the plan of the query. The plan of a `SQL SECURITY DEFINER` / `NONE` view runs with privileges
+    /// the user may not hold and names the tables behind the view, with their indexes and projections. So under `EXPLAIN`
+    /// the view is read through an opaque step if the user may not see its plan.
+    bool isSealedForExplain(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;
+
     /// If this is a trivial view over a Distributed table, returns the underlying StorageDistributed.
     /// Returns nullptr otherwise.
     StoragePtr tryGetUnderlyingDistributed(const StorageSnapshotPtr & snapshot, ContextPtr context) const;
