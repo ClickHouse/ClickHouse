@@ -1532,9 +1532,9 @@ def apply_run_time_limit(
     test_results: List[Result], runs: List[Optional[Dict[Tuple[str, str], float]]]
 ) -> None:
     """
-    Fails each passed or skipped test (not an infrastructure error) whose fastest completed run
-    took over `FLAKY_CHECK_MAX_TEST_RUN_TIME_S`, like the "Test runs too long" verdict of the
-    stateless flaky check. `runs` holds the `pytest_run_times` of each pytest session of the check.
+    Fails each test that has not already failed (passed, skipped, xfailed, or relabelled as an
+    infrastructure error) whose fastest completed run took over `FLAKY_CHECK_MAX_TEST_RUN_TIME_S`,
+    like the stateless "Test runs too long". `runs`: the `pytest_run_times` of each pytest session.
     """
     if any(run is None for run in runs):
         test_results.append(
@@ -1551,12 +1551,7 @@ def apply_run_time_limit(
             best, count = fastest.get(nodeid, (duration, 0))
             fastest[nodeid] = (min(best, duration), count + 1)
     for r in test_results:
-        if (
-            r.status not in (Result.Status.OK, Result.Status.SKIPPED)
-            or r.has_label(Result.Label.INFRA)
-            or "::" not in r.name
-            or r.name not in fastest
-        ):
+        if not r.is_ok() or "::" not in r.name or r.name not in fastest:
             continue
         best, count = fastest[r.name]
         if best <= FLAKY_CHECK_MAX_TEST_RUN_TIME_S:
@@ -1566,6 +1561,7 @@ def apply_run_time_limit(
             f"Its fastest run in this check took {best:.1f}s ({count} run{'s' if count != 1 else ''})."
         )
         r.status = Result.Status.FAIL
+        r.remove_label(Result.Label.INFRA)
         r.info = f"{too_long}\n{r.info}" if r.info else too_long
         print(f"Flaky check: {r.name}: {too_long}")
 
