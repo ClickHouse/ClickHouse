@@ -1594,7 +1594,7 @@ public:
 
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    bool isDeterministic() const override { return false; }
+    /// `isDeterministic` stays true: a table with this function in a sorting or partition key must still load.
     bool isDeterministicInScopeOfQuery() const override { return false; }
     bool isDeterministicInScopeOfExecution() const override { return true; }
 

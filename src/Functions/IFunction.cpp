@@ -586,7 +586,7 @@ bool IExecutableFunction::isCallDeterministicInScopeOfQuery(const ColumnsWithTyp
     /// A lambda argument is as deterministic as its body: `arrayMap(i -> rand64(i), ...)` must run per output row.
     return std::ranges::all_of(arguments, [](const auto & argument)
     {
-        return allColumnFunctions(*argument.column, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery(); });
+        return allColumnFunctions(*argument.column, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfExecution(); });
     });
 }
 

@@ -14,6 +14,13 @@ SELECT isConstant(arrayMap(i -> joinGet('j_06342', 'v', i), [toUInt64(1)])), isC
 -- A lambda that can return another value on each evaluation is not folded.
 SELECT isConstant(arrayMap(i -> rand(i), [toUInt64(1)]));
 
+-- Over a sparse column, such a lambda is executed once per distinct value, not once per row.
+CREATE TABLE sparse_06342 (c UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS ratio_of_defaults_for_sparse_serialization = 0.5;
+INSERT INTO sparse_06342 SELECT if(number = 0, 1, 0) FROM numbers(200000);
+SELECT sum(arrayFold((acc, x) -> acc + joinGet('j_06342', 'v', x), range(toUInt64(30)), c)) FROM sparse_06342
+SETTINGS max_threads = 1, max_block_size = 65409, max_memory_usage = 10000000;
+DROP TABLE sparse_06342;
+
 DROP DICTIONARY d_06342;
 DROP TABLE src_06342;
 DROP TABLE j_06342;

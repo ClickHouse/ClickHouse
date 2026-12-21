@@ -187,7 +187,7 @@ private:
     [[nodiscard]] ColumnPtr executeWithoutLowCardinalityColumns(
             const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const;
 
-    /// The function and every lambda passed to it are deterministic in the scope of the query.
+    /// The function and every lambda passed to it are deterministic in the scope of one execution.
     [[nodiscard]] bool isCallDeterministicInScopeOfQuery(const ColumnsWithTypeAndName & arguments) const;
 
     [[nodiscard]] ColumnPtr executeWithoutSparseColumns(
