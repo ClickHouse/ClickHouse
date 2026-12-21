@@ -25,6 +25,7 @@ node = cluster.add_instance(
         "multi_read",
         "list_with_stat_and_data",
         "check_stat",
+        "create_if_not_exists",
     ],
     # The tests operate on local part/metadata files directly; with the remote
     # database disk ("db disk" CI flavor) the table metadata .sql lives in S3
@@ -46,6 +47,7 @@ node_plain_rewritable_default = cluster.add_instance(
         "multi_read",
         "list_with_stat_and_data",
         "check_stat",
+        "create_if_not_exists",
     ],
 )
 
