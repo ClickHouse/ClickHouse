@@ -1,12 +1,19 @@
 #include <Processors/QueryPlan/BufferChunksTransform.h>
 
 #include <Columns/IColumn.h>
+#include <Common/Exception.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
 #include <Processors/Port.h>
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
 
 ReadInOrderReadAheadTracker::ReadInOrderReadAheadTracker(
     size_t num_inputs, const Block & header, const SortDescription & description_, size_t limit_, bool merge_has_limit_)
@@ -129,6 +136,7 @@ IProcessor::Status BufferChunksTransform::prepare()
     if (output.isFinished())
     {
         chunks = {};
+        num_buffered_virtual_rows = 0;
         input.close();
         return Status::Finished;
     }
@@ -139,6 +147,21 @@ IProcessor::Status BufferChunksTransform::prepare()
         return Status::Finished;
     }
 
+    /// Do not read ahead while the downstream merge may have deferred this source
+    /// after seeing its virtual row. Resume only when data is actually demanded —
+    /// either right away (the source is not deferred) or when the merge releases
+    /// the deferred source (see `IMergingTransformBase` and `topUpPrefetch`).
+    if (wait_for_demand_after_virtual_row)
+    {
+        if (!output.canPush())
+        {
+            input.setNotNeeded();
+            return Status::PortFull;
+        }
+
+        wait_for_demand_after_virtual_row = false;
+    }
+
     if (output.canPush())
     {
         if (output_has_our_chunk)
@@ -147,12 +170,25 @@ IProcessor::Status BufferChunksTransform::prepare()
             output_has_our_chunk = false;
         }
 
-        input.setNeeded();
+        if (num_buffered_virtual_rows == 0)
+            input.setNeeded();
 
         if (!chunks.empty())
         {
             auto chunk = std::move(chunks.front());
             chunks.pop();
+
+            if (isVirtualRow(chunk))
+            {
+                if (num_buffered_virtual_rows == 0)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "A buffered virtual row is not counted in BufferChunksTransform");
+                --num_buffered_virtual_rows;
+                output.push(std::move(chunk));
+                output_has_our_chunk = true;
+                wait_for_demand_after_virtual_row = true;
+                input.setNotNeeded();
+                return Status::PortFull;
+            }
 
             num_buffered_rows -= chunk.getNumRows();
             num_buffered_bytes -= chunk.bytes();
@@ -162,10 +198,25 @@ IProcessor::Status BufferChunksTransform::prepare()
         }
         else if (input.hasData())
         {
-            auto chunk = pullChunk();
+            bool virtual_row = false;
+            auto chunk = pullChunk(virtual_row);
             output.push(std::move(chunk));
             output_has_our_chunk = true;
+            if (virtual_row)
+            {
+                wait_for_demand_after_virtual_row = true;
+                input.setNotNeeded();
+                return Status::PortFull;
+            }
         }
+    }
+
+    /// Do not read past a buffered virtual row: the upstream may still push after `setNotNeeded`,
+    /// and a not needed port must not be pulled.
+    if (num_buffered_virtual_rows > 0)
+    {
+        input.setNotNeeded();
+        return Status::PortFull;
     }
 
     /// Pausing is safe only while the output port is not ready: the merge taking our chunk
@@ -186,7 +237,15 @@ IProcessor::Status BufferChunksTransform::prepare()
 
     if (input.hasData() && (num_buffered_rows < max_rows_to_buffer || num_buffered_bytes < max_bytes_to_buffer))
     {
-        auto chunk = pullChunk();
+        bool virtual_row = false;
+        auto chunk = pullChunk(virtual_row);
+        if (virtual_row)
+        {
+            chunks.push(std::move(chunk));
+            ++num_buffered_virtual_rows;
+            input.setNotNeeded();
+            return Status::PortFull;
+        }
         compactReplicatedColumns(chunk);
         num_buffered_rows += chunk.getNumRows();
         num_buffered_bytes += chunk.bytes();
@@ -203,14 +262,18 @@ IProcessor::Status BufferChunksTransform::prepare()
     return Status::NeedData;
 }
 
-Chunk BufferChunksTransform::pullChunk()
+Chunk BufferChunksTransform::pullChunk(bool & virtual_row)
 {
     auto chunk = input.pull();
-    num_processed_rows += chunk.getNumRows();
-    if (read_ahead_tracker && chunk.getNumRows() > 0)
+    virtual_row = isVirtualRow(chunk);
+    if (!virtual_row)
     {
-        read_ahead_tracker->addChunk(input_index, chunk, num_processed_rows);
-        first_row_published = true;
+        num_processed_rows += chunk.getNumRows();
+        if (read_ahead_tracker && chunk.getNumRows() > 0)
+        {
+            read_ahead_tracker->addChunk(input_index, chunk, num_processed_rows);
+            first_row_published = true;
+        }
     }
 
     if (limit && num_processed_rows >= limit)
