@@ -10,9 +10,7 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Rule.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Statistics.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/ImplementationStrategy.h>
-#include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
-#include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -140,6 +138,7 @@ static OptimizerContext buildContext(const ContextPtr & query_context, const Que
     context.distributed_plan_force_shuffle_aggregation = optimization_settings.distributed_plan_force_shuffle_aggregation;
     context.distributed_plan_partial_aggregation_before_shuffle = optimization_settings.distributed_plan_partial_aggregation_before_shuffle;
     context.cascades_aggregation_pushdown = optimization_settings.cascades_aggregation_pushdown;
+    context.cascades_distinct_aggregation_split = optimization_settings.cascades_distinct_aggregation_split;
     context.exact_rows_before_limit = optimization_settings.exact_rows_before_limit;
 
     return context;
@@ -166,6 +165,8 @@ CascadesOptimizer::CascadesOptimizer(QueryPlan & query_plan_, const QueryPlanOpt
     /// only the partial + merge split (variant A), which the rule skips itself.
     if (memo.getContext().cascades_aggregation_pushdown)
         addRule(createAggregationPushdown());
+    if (memo.getContext().cascades_distinct_aggregation_split)
+        addRule(createDistinctAggregationSplit());
     addRule(createAggregationImplementation());
     addRule(createDistinctImplementation());
     addRule(createMergingAggregationImplementation());
@@ -408,17 +409,6 @@ static QueryPlanStepPtr cloneStepForBestPlan(const GroupExpression & expression)
     return step;
 }
 
-/// The partial aggregation under a merge per bucket produces its result in bucket order only for the
-/// memory-efficient merge on one node, which shares its memo group: the shuffle between them does not
-/// keep any order, and with the order the partial aggregation would send its result from one stream.
-static void dropBucketOrderOfPartialAggregationBelow(QueryPlan::Node * node)
-{
-    while (node->children.size() == 1 && dynamic_cast<const LogicalExchangeStep *>(node->step.get()))
-        node = node->children.front();
-    if (auto * aggregating_step = typeid_cast<AggregatingStep *>(node->step.get()); aggregating_step && !aggregating_step->isFinal())
-        aggregating_step->setShouldProduceResultsInBucketOrder(false);
-}
-
 /// Puts a `LimitStep` above the per-node sort of a two-stage top-N when that sort is the root of the plan.
 /// The step makes the limit of each node explicit in the plan, so the part of the plan for a node has the same
 /// `Limit` over `Sorting` form as `ORDER BY ... LIMIT` on one node. It changes no rows and has the estimate of the sort.
@@ -521,8 +511,6 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, Exp
         else if (frame.expression->inputs.size() == 1)
         {
             result = std::move(frame.child_plans[0]);
-            if (frame.expression->strategy == strategySingleton<ShuffleMergeStrategy>())
-                dropBucketOrderOfPartialAggregationBelow(result->getRootNode());
             auto step = cloneStepForBestPlan(*frame.expression);
             addConvertingExpression(*result, step->getInputHeaders().at(0));
             result->addStep(std::move(step));
