@@ -1,4 +1,6 @@
 #include <Backups/BackupMetadataFinder.h>
+
+#include <Backups/BackupPathUtils.h>
 #include <Backups/BackupSettings.h>
 #include <Backups/BackupUtils.h>
 #include <Backups/IBackup.h>
@@ -7,10 +9,12 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ProcessList.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 #include <base/insertAtEnd.h>
 #include <Common/escapeForFileName.h>
+#include <Common/FailPoint.h>
 #include <Common/quoteString.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
@@ -18,10 +22,7 @@
 #include <boost/algorithm/string/join.hpp>
 #include <boost/range/adaptor/map.hpp>
 
-#include <filesystem>
 #include <IO/ReadHelpers.h>
-
-namespace fs = std::filesystem;
 
 
 namespace DB
@@ -32,6 +33,12 @@ namespace ErrorCodes
 extern const int BACKUP_ENTRY_NOT_FOUND;
 extern const int CANNOT_RESTORE_TABLE;
 extern const int CANNOT_RESTORE_DATABASE;
+extern const int FAULT_INJECTED;
+}
+
+namespace FailPoints
+{
+extern const char backup_metadata_finder_fail_to_track_task[];
 }
 
 BackupMetadataFinder::BackupMetadataFinder(
@@ -67,7 +74,7 @@ void BackupMetadataFinder::waitFutures(bool throw_if_error)
 
     for (;;)
     {
-        std::vector<std::future<void>> futures_to_wait;
+        ListWithMemoryTracking<std::future<void>> futures_to_wait;
         {
             std::lock_guard lock{mutex};
             std::swap(futures_to_wait, futures);
@@ -114,6 +121,13 @@ void BackupMetadataFinder::schedule(std::function<void()> && task_, ThreadName t
 
     checkIsQueryCancelled();
 
+    /// Allocate the place for the future before scheduling: a task the pool accepted has to be tracked, so that it is waited for.
+    ListWithMemoryTracking<std::future<void>> new_future(1);
+    fiu_do_on(FailPoints::backup_metadata_finder_fail_to_track_task,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint backup_metadata_finder_fail_to_track_task is triggered");
+    });
+
     auto future = scheduleFromThreadPoolUnsafe<void>(
         [this, task = std::move(task_)]() mutable
         {
@@ -126,8 +140,9 @@ void BackupMetadataFinder::schedule(std::function<void()> && task_, ThreadName t
         thread_pool,
         thread_name_);
 
+    new_future.front() = std::move(future);
     std::lock_guard lock{mutex};
-    futures.push_back(std::move(future));
+    futures.splice(futures.end(), new_future);
 }
 
 void BackupMetadataFinder::checkIsQueryCancelled() const
@@ -154,11 +169,11 @@ void BackupMetadataFinder::findRootPathsInBackup()
     root_paths_in_backup.clear();
 
     /// Start with "" as the root path and then we will add shard- and replica-related part to it.
-    fs::path root_path = "/";
+    String root_path = "/";
     root_paths_in_backup.push_back(root_path);
 
     /// Add shard-related part to the root path.
-    Strings shards_in_backup = backup->listFiles(root_path / "shards", /*recursive*/ false);
+    Strings shards_in_backup = backup->listFiles(joinBackupPath(root_path, "shards"), /*recursive*/ false);
     if (shards_in_backup.empty())
     {
         if (restore_settings.shard_num_in_backup > 1)
@@ -175,12 +190,12 @@ void BackupMetadataFinder::findRootPathsInBackup()
             shard_name = std::to_string(shard_num);
         if (std::find(shards_in_backup.begin(), shards_in_backup.end(), shard_name) == shards_in_backup.end())
             throw Exception(ErrorCodes::BACKUP_ENTRY_NOT_FOUND, "No shard #{} in backup", shard_name);
-        root_path = root_path / "shards" / shard_name;
+        root_path = joinBackupPath(root_path, "shards", shard_name);
         root_paths_in_backup.push_back(root_path);
     }
 
     /// Add replica-related part to the root path.
-    Strings replicas_in_backup = backup->listFiles(root_path / "replicas", /*recursive*/ false);
+    Strings replicas_in_backup = backup->listFiles(joinBackupPath(root_path, "replicas"), /*recursive*/ false);
     if (replicas_in_backup.empty())
     {
         if (restore_settings.replica_num_in_backup > 1)
@@ -201,7 +216,7 @@ void BackupMetadataFinder::findRootPathsInBackup()
             if (std::find(replicas_in_backup.begin(), replicas_in_backup.end(), replica_name) == replicas_in_backup.end())
                 replica_name = replicas_in_backup.front();
         }
-        root_path = root_path / "replicas" / replica_name;
+        root_path = joinBackupPath(root_path, "replicas", replica_name);
         root_paths_in_backup.push_back(root_path);
     }
 
@@ -216,8 +231,7 @@ void BackupMetadataFinder::findRootPathsInBackup()
         "Will use paths in backup: {}",
         boost::algorithm::join(
             root_paths_in_backup
-                | boost::adaptors::transformed(
-                    [](const std::filesystem::path & path) -> String { return doubleQuoteString(String{path}); }),
+                | boost::adaptors::transformed([](const String & path) -> String { return doubleQuoteString(path); }),
             ", "));
 }
 
@@ -235,20 +249,23 @@ void BackupMetadataFinder::findTableInBackupImpl(
 {
     bool is_temporary_table = (table_name_in_backup.database == DatabaseCatalog::TEMPORARY_DATABASE);
 
-    std::optional<fs::path> metadata_path;
-    std::optional<fs::path> root_path_in_use;
+    std::optional<String> metadata_path;
+    std::optional<String> root_path_in_use;
     for (const auto & root_path_in_backup : root_paths_in_backup)
     {
-        fs::path try_metadata_path;
+        String try_metadata_path;
         if (is_temporary_table)
         {
-            try_metadata_path
-                = root_path_in_backup / "temporary_tables" / "metadata" / (escapeForFileName(table_name_in_backup.table) + ".sql");
+            try_metadata_path = joinBackupPath(
+                root_path_in_backup, "temporary_tables", "metadata", escapeForFileName(table_name_in_backup.table) + ".sql");
         }
         else
         {
-            try_metadata_path = root_path_in_backup / "metadata" / escapeForFileName(table_name_in_backup.database)
-                / (escapeForFileName(table_name_in_backup.table) + ".sql");
+            try_metadata_path = joinBackupPath(
+                root_path_in_backup,
+                "metadata",
+                escapeForFileName(table_name_in_backup.database),
+                escapeForFileName(table_name_in_backup.table) + ".sql");
         }
 
         if (backup->fileExists(try_metadata_path))
@@ -265,15 +282,16 @@ void BackupMetadataFinder::findTableInBackupImpl(
             "{} not found in backup",
             tableNameWithTypeToString(table_name_in_backup.database, table_name_in_backup.table, true));
 
-    fs::path data_path_in_backup;
+    String data_path_in_backup;
     if (is_temporary_table)
     {
-        data_path_in_backup = *root_path_in_use / "temporary_tables" / "data" / escapeForFileName(table_name_in_backup.table);
+        data_path_in_backup
+            = joinBackupPath(*root_path_in_use, "temporary_tables", "data", escapeForFileName(table_name_in_backup.table));
     }
     else
     {
-        data_path_in_backup
-            = *root_path_in_use / "data" / escapeForFileName(table_name_in_backup.database) / escapeForFileName(table_name_in_backup.table);
+        data_path_in_backup = joinBackupPath(
+            *root_path_in_use, "data", escapeForFileName(table_name_in_backup.database), escapeForFileName(table_name_in_backup.table));
     }
 
     QualifiedTableName table_name = renaming_map.getNewTableName(table_name_in_backup);
@@ -296,6 +314,47 @@ void BackupMetadataFinder::findTableInBackupImpl(
             "The definition of {} in the backup uses AS {}, which BACKUP never writes",
             tableNameWithTypeToString(table_name_in_backup.database, table_name_in_backup.table, false),
             backQuoteIfNeed(create.as_table));
+
+    /// `BACKUP` never writes `ATTACH ... FROM` either. It would take a directory in `user_files` as the data of the table.
+    if (create_table_query->as<const ASTCreateQuery &>().has_attach_from_path)
+        throw Exception(
+            ErrorCodes::CANNOT_RESTORE_TABLE,
+            "The definition of {} in the backup uses ATTACH ... FROM, which BACKUP never writes",
+            tableNameWithTypeToString(table_name_in_backup.database, table_name_in_backup.table, false));
+
+    /// Nor `AS SELECT` for a table that is not a view. A restore takes the data from the backup, and the hosts of
+    /// `ON CLUSTER` would analyze the query without the rights of the user.
+    if (const auto & create = create_table_query->as<const ASTCreateQuery &>(); create.select && !create.isView())
+        throw Exception(
+            ErrorCodes::CANNOT_RESTORE_TABLE,
+            "The definition of {} in the backup uses AS SELECT, which BACKUP never writes for a table",
+            tableNameWithTypeToString(table_name_in_backup.database, table_name_in_backup.table, false));
+
+    /// The rights of a restore are checked for the table of the backup entry, so its definition must be of that table.
+    if (const auto & create = create_table_query->as<const ASTCreateQuery &>();
+        create.getTable() != table_name_in_backup.table || create.isTemporary() != is_temporary_table
+        || (!is_temporary_table && create.getDatabase() != table_name_in_backup.database))
+        throw Exception(
+            ErrorCodes::CANNOT_RESTORE_TABLE,
+            "The definition of {} in the backup is of another object: {}",
+            tableNameWithTypeToString(table_name_in_backup.database, table_name_in_backup.table, false),
+            create_table_query->formatForErrorMessage());
+
+    /// `BACKUP` writes `CREATE`. A restore creates the table, so an `ATTACH` definition is validated like `CREATE` too,
+    /// and `OR REPLACE` must not replace an existing table, which `create_table_mode` decides about.
+    {
+        auto & create = create_table_query->as<ASTCreateQuery &>();
+        create.attach = false;
+        create.replace_table = false;
+        create.create_or_replace = false;
+        create.replace_view = false;
+    }
+
+    /// Servers before 26.10 wrote the resolved columns of an `Alias` table into its definition. `BACKUP` drops them now
+    /// (see `DDLAdjustingForBackupVisitor`), and so does a restore of an older backup.
+    if (auto & create = create_table_query->as<ASTCreateQuery &>();
+        create.storage && create.storage->engine && create.storage->engine->name == "Alias")
+        create.reset(create.columns_list);
 
     applyCustomStoragePolicy(create_table_query);
     renameDatabaseAndTableNameInCreateQuery(create_table_query, renaming_map, context->getGlobalContext());
@@ -340,7 +399,7 @@ void BackupMetadataFinder::findTableInBackupImpl(
 }
 
 void BackupMetadataFinder::findDatabaseInBackup(
-    const String & database_name_in_backup, const std::set<DatabaseAndTableName> & except_table_names)
+    const String & database_name_in_backup, const SetWithMemoryTracking<DatabaseAndTableName> & except_table_names)
 {
     schedule(
         [this, database_name_in_backup, except_table_names]() { findDatabaseInBackupImpl(database_name_in_backup, except_table_names); },
@@ -348,22 +407,23 @@ void BackupMetadataFinder::findDatabaseInBackup(
 }
 
 void BackupMetadataFinder::findDatabaseInBackupImpl(
-    const String & database_name_in_backup, const std::set<DatabaseAndTableName> & except_table_names)
+    const String & database_name_in_backup, const SetWithMemoryTracking<DatabaseAndTableName> & except_table_names)
 {
-    std::optional<fs::path> metadata_path;
+    std::optional<String> metadata_path;
     std::unordered_set<String> table_names_in_backup;
     for (const auto & root_path_in_backup : root_paths_in_backup)
     {
-        fs::path try_metadata_path;
-        fs::path try_tables_metadata_path;
+        String try_metadata_path;
+        String try_tables_metadata_path;
         if (database_name_in_backup == DatabaseCatalog::TEMPORARY_DATABASE)
         {
-            try_tables_metadata_path = root_path_in_backup / "temporary_tables" / "metadata";
+            try_tables_metadata_path = joinBackupPath(root_path_in_backup, "temporary_tables", "metadata");
         }
         else
         {
-            try_metadata_path = root_path_in_backup / "metadata" / (escapeForFileName(database_name_in_backup) + ".sql");
-            try_tables_metadata_path = root_path_in_backup / "metadata" / escapeForFileName(database_name_in_backup);
+            try_metadata_path
+                = joinBackupPath(root_path_in_backup, "metadata", escapeForFileName(database_name_in_backup) + ".sql");
+            try_tables_metadata_path = joinBackupPath(root_path_in_backup, "metadata", escapeForFileName(database_name_in_backup));
         }
 
         if (!metadata_path && !try_metadata_path.empty() && backup->fileExists(try_metadata_path))
@@ -391,7 +451,28 @@ void BackupMetadataFinder::findDatabaseInBackupImpl(
         ParserCreateQuery create_parser;
         ASTPtr create_database_query
             = parseQuery(create_parser, create_query_str, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+        /// The same for the definition of a database.
+        if (const auto & create = create_database_query->as<const ASTCreateQuery &>();
+            create.table || create.getDatabase() != database_name_in_backup)
+            throw Exception(
+                ErrorCodes::CANNOT_RESTORE_DATABASE,
+                "The definition of database {} in the backup is of another object: {}",
+                backQuoteIfNeed(database_name_in_backup),
+                create_database_query->formatForErrorMessage());
+
+        create_database_query->as<ASTCreateQuery &>().attach = false;
+
+        ASTPtr create_database_query_with_disk = create_database_query->clone();
+        if (BackupUtils::removeDiskOfBigLakeCatalogWithGoogleCredentials(create_database_query->as<ASTCreateQuery &>()))
+            LOG_WARNING(log, "The `disk` setting of the BigLake catalog {} in the backup is combined with Google credentials. "
+                "It is restored without `disk`, so its data files are read with the credentials of the catalog",
+                backQuoteIfNeed(database_name_in_backup));
+        else
+            create_database_query_with_disk = nullptr;
+
         renameDatabaseAndTableNameInCreateQuery(create_database_query, renaming_map, context->getGlobalContext());
+        if (create_database_query_with_disk)
+            renameDatabaseAndTableNameInCreateQuery(create_database_query_with_disk, renaming_map, context->getGlobalContext());
         String create_database_query_str = create_database_query->formatWithSecretsOneLine();
 
         String database_name = renaming_map.getNewDatabaseName(database_name_in_backup);
@@ -413,6 +494,7 @@ void BackupMetadataFinder::findDatabaseInBackupImpl(
 
         database_info.create_database_query = create_database_query;
         database_info.create_database_query_str = create_database_query_str;
+        database_info.create_database_query_with_disk = create_database_query_with_disk;
         database_info.is_predefined_database = is_predefined_database;
         database_info.metadata_path_in_backup = *metadata_path;
     }
@@ -427,13 +509,13 @@ void BackupMetadataFinder::findDatabaseInBackupImpl(
 }
 
 void BackupMetadataFinder::findEverythingInBackup(
-    const std::set<String> & except_database_names, const std::set<DatabaseAndTableName> & except_table_names)
+    const SetWithMemoryTracking<String> & except_database_names, const SetWithMemoryTracking<DatabaseAndTableName> & except_table_names)
 {
     std::unordered_set<String> database_names_in_backup;
 
     for (const auto & root_path_in_backup : root_paths_in_backup)
     {
-        Strings file_names = backup->listFiles(root_path_in_backup / "metadata", /*recursive*/ false);
+        Strings file_names = backup->listFiles(joinBackupPath(root_path_in_backup, "metadata"), /*recursive*/ false);
         for (String & file_name : file_names)
         {
             if (file_name.ends_with(".sql"))
@@ -441,7 +523,7 @@ void BackupMetadataFinder::findEverythingInBackup(
             database_names_in_backup.emplace(unescapeForFileName(file_name));
         }
 
-        if (backup->hasFiles(root_path_in_backup / "temporary_tables" / "metadata"))
+        if (backup->hasFiles(joinBackupPath(root_path_in_backup, "temporary_tables", "metadata")))
             database_names_in_backup.emplace(DatabaseCatalog::TEMPORARY_DATABASE);
     }
 

@@ -1,7 +1,7 @@
 {
   "groups": [
     {
-      "group": "Fuentes de datos",
+      "group": "Data sources",
       "pages": [
         "es/integrations/connectors/data-sources/index",
         {
@@ -44,7 +44,7 @@
     },
     {
       "expanded": true,
-      "group": "Visualización de datos",
+      "group": "Data visualization",
       "pages": [
         "es/integrations/connectors/data-visualization/index",
         {
@@ -78,8 +78,9 @@
         "es/integrations/connectors/data-visualization/thoughtspot-and-clickhouse",
         {
           "expanded": false,
-          "group": "Integraciones de la comunidad",
+          "group": "Community integrations",
           "pages": [
+            "es/integrations/connectors/data-visualization/community-integrations/arcodash-and-clickhouse",
             "es/integrations/connectors/data-visualization/community-integrations/astrato-and-clickhouse",
             "es/integrations/connectors/data-visualization/community-integrations/chartbrew-and-clickhouse",
             "es/integrations/connectors/data-visualization/community-integrations/databrain-and-clickhouse",
@@ -90,6 +91,7 @@
             "es/integrations/connectors/data-visualization/community-integrations/explo-and-clickhouse",
             "es/integrations/connectors/data-visualization/community-integrations/fabi-and-clickhouse",
             "es/integrations/connectors/data-visualization/community-integrations/hashboard-and-clickhouse",
+            "es/integrations/connectors/data-visualization/community-integrations/hypequery-and-clickhouse",
             "es/integrations/connectors/data-visualization/community-integrations/luzmo-and-clickhouse",
             "es/integrations/connectors/data-visualization/community-integrations/mitzu-and-clickhouse",
             "es/integrations/connectors/data-visualization/community-integrations/rocketbi-and-clickhouse",
@@ -101,7 +103,7 @@
     },
     {
       "expanded": true,
-      "group": "Ingestión de datos",
+      "group": "Data ingestion",
       "pages": [
         "es/integrations/connectors/data-ingestion/etl-tools/airbyte-and-clickhouse",
         {
@@ -146,7 +148,7 @@
             "es/integrations/connectors/data-ingestion/GCP/google-dataflow/templates",
             {
               "expanded": false,
-              "group": "Plantillas de Dataflow",
+              "group": "Dataflow templates",
               "pages": [
                 "es/integrations/connectors/data-ingestion/GCP/google-dataflow/templates/bigquery-to-clickhouse",
                 "es/integrations/connectors/data-ingestion/GCP/google-dataflow/templates/pubsub-to-clickhouse"
@@ -158,7 +160,9 @@
         {
           "$ref": "data-ingestion/etl-tools/dbt/navigation.json"
         },
-        "es/integrations/connectors/data-ingestion/etl-tools/dlt-and-clickhouse",
+        {
+          "$ref": "data-ingestion/etl-tools/dlt/navigation.json"
+        },
         {
           "group": "Fivetran",
           "pages": [
@@ -178,11 +182,22 @@
           ]
         },
         {
+          "group": "Striim",
+          "pages": [
+            "es/integrations/connectors/data-ingestion/etl-tools/striim/index",
+            "es/integrations/connectors/data-ingestion/etl-tools/striim/get-started",
+            "es/integrations/connectors/data-ingestion/etl-tools/striim/sample-pipeline"
+          ]
+        },
+        "es/integrations/connectors/data-ingestion/etl-tools/workos",
+        {
           "expanded": false,
-          "group": "Integraciones de la comunidad",
+          "group": "Community integrations",
           "pages": [
             "es/integrations/connectors/data-ingestion/community-integrations/artie-and-clickhouse",
             "es/integrations/connectors/data-ingestion/community-integrations/erathos",
+            "es/integrations/connectors/data-ingestion/community-integrations/olake-and-clickhouse",
+            "es/integrations/connectors/data-ingestion/community-integrations/sqlflow",
             {
               "group": "Estuary",
               "pages": [
@@ -197,7 +212,7 @@
     },
     {
       "expanded": true,
-      "group": "Integraciones de datos",
+      "group": "Data integrations",
       "pages": [
         "es/integrations/connectors/tools/data-integration-index",
         "es/integrations/connectors/data-integrations/integrations/retool",
@@ -210,7 +225,7 @@
     },
     {
       "expanded": true,
-      "group": "Clientes SQL",
+      "group": "SQL-clients",
       "pages": [
         "es/integrations/connectors/sql-clients/index",
         "es/integrations/connectors/sql-clients/sql-console",
@@ -218,6 +233,7 @@
         "es/integrations/connectors/sql-clients/dbeaver",
         "es/integrations/connectors/sql-clients/dbvisualizer",
         "es/integrations/connectors/sql-clients/jupysql",
+        "es/integrations/connectors/sql-clients/libredb-studio",
         "es/integrations/connectors/sql-clients/probedeck",
         "es/integrations/connectors/sql-clients/qstudio",
         "es/integrations/connectors/sql-clients/tablum",
@@ -226,15 +242,16 @@
     },
     {
       "expanded": true,
-      "group": "Herramientas",
+      "group": "Tools",
       "pages": [
         "es/integrations/connectors/tools/index",
         "es/integrations/connectors/tools/misc-index",
         "es/integrations/connectors/tools/gui",
         "es/integrations/connectors/tools/proxy",
-        "es/integrations/connectors/tools/third-party-libraries"
+        "es/integrations/connectors/tools/third-party-libraries",
+        "es/integrations/connectors/tools/nightingale/index"
       ]
     }
   ],
-  "item": "Conectores"
+  "item": "Connectors"
 }

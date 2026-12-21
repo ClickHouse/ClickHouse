@@ -11,6 +11,7 @@
 #include <bit>
 #include <concepts>
 #include <cstring>
+#include <base/sanitizer_defs.h>
 
 
 namespace DB
@@ -38,7 +39,7 @@ protected:
 
     UInt32 doDecompressData(const char * source, UInt32 source_size, char * dest, UInt32 uncompressed_size) const override;
 
-    [[nodiscard]] UInt32 getMaxCompressedDataSize(UInt32 uncompressed_size) const override;
+    [[nodiscard]] UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW getMaxCompressedDataSize(UInt32 uncompressed_size) const override;
 
     [[nodiscard]] bool isCompression() const override { return true; }
     [[nodiscard]] bool isGenericCompression() const override { return false; }
@@ -85,7 +86,10 @@ ASTPtr CompressionCodecFPC::getCodecDescription() const
     return makeCodecDescription("FPC", {make_intrusive<ASTLiteral>(static_cast<UInt64>(compression_level))});
 }
 
-UInt32 CompressionCodecFPC::getMaxCompressedDataSize(UInt32 uncompressed_size) const
+/// The reserve size wraps `UInt32` for a long codec chain, and that wrap is load-bearing:
+/// `getCheckedReserveSize` in `CompressionCodecMultiple` rejects the chain precisely by noticing
+/// that a codec reserved less than its own input. `04812_codec_chain_reserve_overflow` pins it.
+UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW CompressionCodecFPC::getMaxCompressedDataSize(UInt32 uncompressed_size) const
 {
     auto float_count = (uncompressed_size + float_width - 1) / float_width;
     if (float_count % 2 != 0)
@@ -134,10 +138,11 @@ void registerCodecFPC(CompressionCodecFactory & factory)
             if (!literal || literal->value.getType() != Field::Types::Which::UInt64)
                 throw Exception(ErrorCodes::ILLEGAL_CODEC_PARAMETER, "1st argument of codec 'FPC' must be unsigned integer");
 
-            level = static_cast<UInt8>(literal->value.safeGet<UInt8>());
-            if (level < 1 || level > CompressionCodecFPC::MAX_COMPRESSION_LEVEL)
+            UInt64 user_level = literal->value.safeGet<UInt64>();
+            if (user_level < 1 || user_level > CompressionCodecFPC::MAX_COMPRESSION_LEVEL)
                 throw Exception(ErrorCodes::ILLEGAL_CODEC_PARAMETER, "Codec 'FPC' level must be between {} and {}",
                                 1, static_cast<int>(CompressionCodecFPC::MAX_COMPRESSION_LEVEL));
+            level = static_cast<UInt8>(user_level);
 
             if (arguments->children.size() == 2)
             {
@@ -171,11 +176,13 @@ public:
     }
 
     [[nodiscard]]
+    NO_SANITIZE_UNSIGNED_OVERFLOW
     TUInt predict() const noexcept
     {
         return table[hash] + prev_value;
     }
 
+    NO_SANITIZE_UNSIGNED_OVERFLOW
     void add(TUInt value) noexcept
     {
         table[hash] = value - prev_value;

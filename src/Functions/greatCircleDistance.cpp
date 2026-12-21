@@ -9,6 +9,7 @@
 #include <cmath>
 #include <memory>
 #include <numbers>
+#include <base/sanitizer_defs.h>
 
 
 namespace DB
@@ -121,7 +122,7 @@ struct Impl
         return cos_lut[i] + (cos_lut[i + 1] - cos_lut[i]) * y;
     }
 
-    [[nodiscard]] T fastSin(T x) const
+    [[nodiscard]] NO_SANITIZE_UNSIGNED_OVERFLOW T fastSin(T x) const
     {
         T y = std::abs(x) * (T(COS_LUT_SIZE) / T(PI) / T(2.0));
         size_t i = toIndex(y);
@@ -288,9 +289,9 @@ private:
         }
 
         if (has_float64 && !always_float32)
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
 
-        return std::make_shared<DataTypeFloat32>();
+        return make_intrusive<DataTypeFloat32>();
     }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -396,6 +397,14 @@ REGISTER_FUNCTION(GeoDistance)
         FunctionDocumentation::Description description = R"(
 Calculates the central angle between two points on the Earth's surface using the [great-circle formula](https://en.wikipedia.org/wiki/Great-circle_distance).
 This function returns the angle in degrees between two points on a sphere.
+
+<Note>
+Longitudes in `[-180°, 180°]` and latitudes in `[-90°, 90°]` are the valid input, but the arguments aren't range-checked:
+
+- A longitude difference above 180° is replaced by 360° minus the difference, so longitudes `179` and `-179` are 2° apart.
+- This replacement is done once and isn't a modulo, so don't rely on differences above 360°: 720° isn't reduced to 0°.
+- A latitude outside `[-90°, 90°]` isn't clamped, so latitudes `0` and `91` are 91° apart. A latitude difference above 180° is replaced the same way.
+</Note>
         )";
         FunctionDocumentation::Syntax syntax = "greatCircleAngle(lon1Deg, lat1Deg, lon2Deg, lat2Deg)";
         FunctionDocumentation::Arguments arguments = {
@@ -424,6 +433,14 @@ This function returns the angle in degrees between two points on a sphere.
     {
         FunctionDocumentation::Description description = R"(
 Calculates the distance between two points on the Earth's surface using [the great-circle formula](https://en.wikipedia.org/wiki/Great-circle_distance).
+
+<Note>
+Longitudes in `[-180°, 180°]` and latitudes in `[-90°, 90°]` are the valid input, but the arguments aren't range-checked:
+
+- A longitude difference above 180° is replaced by 360° minus the difference, so longitudes `179` and `-179` are 2° apart.
+- This replacement is done once and isn't a modulo, so don't rely on differences above 360°: 720° isn't reduced to 0°.
+- A latitude outside `[-90°, 90°]` isn't clamped, so latitudes `0` and `91` are 91° apart. A latitude difference above 180° is replaced the same way.
+</Note>
         )";
         FunctionDocumentation::Syntax syntax = "greatCircleDistance(lon1Deg, lat1Deg, lon2Deg, lat2Deg)";
         FunctionDocumentation::Arguments arguments = {
@@ -455,6 +472,14 @@ Similar to the `greatCircleDistance` function but it calculates the distance on 
 It offers the same performance as for `greatCircleDistance` and it is therefore recommended to use `geoDistance` to calculate distances on Earth.
 
 Technical note: for close enough points it calculates the distance using planar approximation with the metric on the tangent plane at the midpoint of the coordinates.
+
+<Note>
+Longitudes in `[-180°, 180°]` and latitudes in `[-90°, 90°]` are the valid input, but the arguments aren't range-checked:
+
+- A longitude difference above 180° is replaced by 360° minus the difference, so longitudes `179` and `-179` are 2° apart.
+- This replacement is done once and isn't a modulo, so don't rely on differences above 360°: 720° isn't reduced to 0°.
+- A latitude outside `[-90°, 90°]` isn't clamped, so latitudes `0` and `91` are 91° apart. A latitude difference above 180° is replaced the same way.
+</Note>
         )";
         FunctionDocumentation::Syntax syntax = "geoDistance(lon1Deg, lat1Deg, lon2Deg, lat2Deg)";
         FunctionDocumentation::Arguments arguments = {

@@ -18,6 +18,7 @@ node_no_flush = cluster.add_instance(
 
 FAILPOINT = "async_insert_flush_pause_in_executor"
 ADMISSION_FAILPOINT = "async_insert_pause_before_schedule"
+SCHEDULE_FAILPOINT = "async_insert_throw_before_schedule"
 SETTINGS = {
     "async_insert": 1,
     "wait_for_async_insert": 0,
@@ -134,6 +135,88 @@ def test_saturated_pool_does_not_lock_queue_shard(
             # Release the worker even when the regression times out, before joining
             # HTTP requests that need it to make progress.
             node.query(f"SYSTEM DISABLE FAILPOINT {FAILPOINT}")
+
+
+@pytest.mark.parametrize("flush", ["direct", "threshold", "background"])
+def test_buffer_flush_does_not_wait_for_queued_remote_insert(flush):
+    # The Buffer writes to this server over 127.0.0.2 (not a local address) as a
+    # user whose async inserts are queued for 10 seconds.
+    receiver = f"buffer_receiver_{uuid4().hex}"
+    buffer_args = {
+        "direct": "1, 3600, 3600, 1, 1, 1000000000, 1000000000",
+        "threshold": "1, 3600, 3600, 1, 3, 1000000000, 1000000000",
+        "background": "1, 1, 3600, 0, 1000000, 0, 1000000000",
+    }[flush]
+    expected = {
+        "direct": "[1,2]",
+        "threshold": "[1,2,3,4]",
+        "background": "[1,2,3]",
+    }[flush]
+    settings = {
+        "async_insert": 1,
+        "wait_for_async_insert": 1,
+        "wait_for_async_insert_timeout": 5,
+        "async_insert_use_adaptive_busy_timeout": 0,
+        "async_insert_busy_timeout_min_ms": 50,
+        "async_insert_busy_timeout_max_ms": 50,
+    }
+    flushes = "SELECT sum(value) FROM system.events WHERE event = 'StorageBufferFlush'"
+    try:
+        node.query(
+            f"CREATE USER {receiver} IDENTIFIED WITH no_password SETTINGS "
+            "async_insert_use_adaptive_busy_timeout = 0, "
+            "async_insert_busy_timeout_min_ms = 10000, "
+            "async_insert_busy_timeout_max_ms = 10000"
+        )
+        node.query("CREATE TABLE dst (x UInt64) ENGINE = MergeTree ORDER BY x")
+        node.query(f"GRANT INSERT ON default.dst TO {receiver}")
+        node.query(
+            "CREATE TABLE rmt AS remote('127.0.0.2', currentDatabase(), 'dst', "
+            f"'{receiver}', '')"
+        )
+        node.query(
+            f"CREATE TABLE buf AS dst ENGINE = Buffer(currentDatabase(), rmt, {buffer_args})"
+        )
+
+        if flush == "threshold":
+            # The insert below exceeds max_rows and flushes these rows first.
+            node.query("INSERT INTO buf SETTINGS async_insert = 0 VALUES (3), (4)")
+        elif flush == "background":
+            before = int(node.query(flushes))
+            node.query("INSERT INTO buf SETTINGS async_insert = 0 VALUES (3)")
+            # Counted under the buffer lock, before the write to `rmt`.
+            assert (
+                node.query_with_retry(
+                    f"SELECT ({flushes}) > {before}",
+                    retry_count=300,
+                    sleep_time=0.1,
+                    check_callback=lambda result: result == "1\n",
+                )
+                == "1\n"
+            )
+
+        # The only async insert worker flushes this insert into `buf`.
+        node.query("INSERT INTO buf VALUES (1), (2)", settings=settings, timeout=60)
+
+        node.query("OPTIMIZE TABLE buf")
+        assert (
+            node.query("SELECT groupArray(x) FROM (SELECT x FROM dst ORDER BY x)")
+            == f"{expected}\n"
+        )
+        node.query("SYSTEM FLUSH LOGS query_log")
+        assert (
+            node.query(
+                "SELECT groupUniqArray(ProfileEvents['AsyncInsertQuery']) "
+                f"FROM system.query_log WHERE user = '{receiver}' "
+                "AND query_kind = 'Insert' AND type = 'QueryFinish'"
+            )
+            == "[0]\n"
+        )
+    finally:
+        node.query("SYSTEM FLUSH ASYNC INSERT QUEUE", timeout=60)
+        for table in ("buf", "rmt", "dst"):
+            node.query(f"DROP TABLE IF EXISTS {table}")
+        node.query(f"DROP USER IF EXISTS {receiver}")
 
 
 @pytest.mark.parametrize("trigger", ["size", "deadline"])
@@ -258,3 +341,37 @@ def test_shutdown_handles_batch_before_pool_admission(flush_on_shutdown):
         assert shutdown_node.query(f"SELECT count() FROM {table}") == expected
     finally:
         shutdown_node.query(f"DROP TABLE {table}")
+
+
+def test_failed_schedule_finishes_batch_and_keeps_deadline_worker(tables):
+    # Only the deadline worker flushes: the size threshold is never reached.
+    settings = {
+        **SETTINGS,
+        "wait_for_async_insert": 1,
+        "wait_for_async_insert_timeout": 10,
+        "async_insert_max_data_size": 1024,
+        "async_insert_busy_timeout_min_ms": 500,
+        "async_insert_busy_timeout_max_ms": 500,
+    }
+    try:
+        node.query(f"SYSTEM ENABLE FAILPOINT {SCHEDULE_FAILPOINT}")
+        # The worker takes the batch out of the queue and fails to schedule it.
+        error = node.http_query_and_get_error(
+            "INSERT INTO saturated FORMAT TSV", data="1\n", params=settings, timeout=60
+        )
+        assert "MEMORY_LIMIT_EXCEEDED" in error, error
+
+        # The same worker still flushes the next batch of its shard by the deadline.
+        assert (
+            node.http_query(
+                "INSERT INTO saturated FORMAT TSV",
+                data="2\n",
+                params=settings,
+                timeout=60,
+            )
+            == ""
+        )
+        assert node.query("SELECT x FROM saturated") == "2\n"
+        assert metric("PendingAsyncInsert") == 0
+    finally:
+        node.query(f"SYSTEM DISABLE FAILPOINT {SCHEDULE_FAILPOINT}")

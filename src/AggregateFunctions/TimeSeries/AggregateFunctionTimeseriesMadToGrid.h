@@ -35,8 +35,9 @@ struct AggregateFunctionTimeseriesMadToGridTraits
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
 
-    /// The bucket stores raw samples: the timestamps are needed to collapse duplicate timestamps into one sample.
-    using Bucket = Samples;
+    /// The state keeps raw samples: the timestamps are needed to collapse duplicate timestamps into one sample.
+    using Bucket = typename Samples::Bucket;
+    using Sample = typename Samples::Sample;
 
     /// The sorted values of the window, so the median is read from them without sorting.
     using Summary = AggregateFunctionTimeseriesSortedValues<ValueType>;
@@ -53,6 +54,7 @@ struct AggregateFunctionTimeseriesMadToGridTraits
         /// grid point only: `add` computes the result from it unsorted, and only the result is kept.
         bool one_bucket_windows;
         std::optional<ResultType> one_bucket_result;
+        /// The end of the bucket of `one_bucket_result`, only to check that `removeBefore` drops a bucket out of the window.
         GridScaleTimestampType one_bucket_end{};
 
         explicit Aggregator(bool one_bucket_windows_)
@@ -60,12 +62,14 @@ struct AggregateFunctionTimeseriesMadToGridTraits
         {
         }
 
-        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
         {
             VectorWithMemoryTracking<ValueType> values;
-            samples.forEachSample([&values](TimestampType /*timestamp*/, ValueType value)
+            values.reserve(bucket.size());
+            bucket.forEachChunk([&values](std::span<const Sample> samples)
             {
-                values.push_back(value);
+                for (const auto & sample : samples)
+                    values.push_back(sample.second);
             });
 
             if (values.empty())
@@ -73,7 +77,6 @@ struct AggregateFunctionTimeseriesMadToGridTraits
 
             if (one_bucket_windows)
             {
-                /// Replaces the result of the previous grid point, which is out of this window.
                 one_bucket_result = calculateTimeseriesMad(std::move(values));
                 one_bucket_end = bucket_end_timestamp;
                 return;
@@ -88,8 +91,9 @@ struct AggregateFunctionTimeseriesMadToGridTraits
         {
             if (one_bucket_windows)
             {
-                if (one_bucket_end <= cut_off)
-                    one_bucket_result.reset();
+                /// The bucket of the previous grid point is out of the window, and the bucket of this one is added after.
+                chassert(!one_bucket_result || one_bucket_end <= cut_off);
+                one_bucket_result.reset();
                 return;
             }
             sliding_sum.removeBefore(cut_off);
@@ -107,7 +111,7 @@ struct AggregateFunctionTimeseriesMadToGridTraits
         }
     };
 
-    static constexpr UInt16 FORMAT_VERSION = 1;
+    static constexpr UInt16 FORMAT_VERSION = 2;
 };
 
 

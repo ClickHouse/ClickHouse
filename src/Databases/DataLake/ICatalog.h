@@ -12,6 +12,7 @@
 #include <Poco/JSON/Object.h>
 
 #include <functional>
+#include <memory>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -110,6 +111,7 @@ public:
     [[nodiscard]] bool requiresDataLakeSpecificProperties() const { return with_datalake_specific_metadata; }
 
     [[nodiscard]] StorageType getStorageType() const;
+    [[nodiscard]] std::optional<StorageType> tryGetStorageType() const;
     [[nodiscard]] bool isS3Location() const;
 
     /// Some catalogs (Unity or Glue) may store not only Iceberg/DeltaLake tables but other kinds of "tables"
@@ -218,7 +220,7 @@ struct CatalogSettings
 
 /// Base class for catalog implementation.
 /// Used for communication with the catalog.
-class ICatalog
+class ICatalog : public std::enable_shared_from_this<ICatalog>
 {
 public:
     using Namespaces = std::vector<std::string>;
@@ -271,6 +273,9 @@ public:
     /// E.g. one of S3, Azure, Local, HDFS.
     [[nodiscard]] virtual std::optional<StorageType> getStorageType() const = 0;
 
+    /// The S3 endpoint that the catalog sets for all its tables, empty if it sets none.
+    [[nodiscard]] virtual std::string getStorageEndpoint() const { return ""; }
+
     [[nodiscard]] virtual std::optional<std::string> getDefaultTableLocation(
         const std::string & namespace_name,
         const std::string & table_name) const;
@@ -294,7 +299,14 @@ public:
     /// True when the catalog writes the first metadata file itself on create. The client must not prewrite it.
     [[nodiscard]] virtual bool writesInitialMetadata() const { return false; }
 
+    /// Whether `updateMetadata` is implemented. Check before staging files for a catalog commit.
+    [[nodiscard]] virtual bool supportsMetadataUpdates() const { return false; }
+
     /// Updates metadata in catalog.
+    /// Returns `true` on success and `false` only on a confirmed conflict that permits cleanup and retry.
+    /// Throws `ICEBERG_COMMIT_REJECTED` on a definite rejection that permits cleanup, or `ICEBERG_COMMIT_STATE_UNKNOWN`
+    /// when the outcome cannot be established. Other exceptions must also conservatively preserve the written files.
+    /// Internal retries must not turn an applied commit with a lost response into a reported conflict.
     /// `base_catalog_metadata_location` is the metadata pointer the commit was built on, exactly as the catalog returned it.
     /// Catalogs that only store a pointer (e.g. Glue) reject the commit unless the pointer still names it.
     [[nodiscard]] virtual bool updateMetadata(
