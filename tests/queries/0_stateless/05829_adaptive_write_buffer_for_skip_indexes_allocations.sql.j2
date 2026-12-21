@@ -1,14 +1,15 @@
--- Tags: no-debug, no-distributed-cache, no-azure-blob-storage, no-s3-storage, no-fasttest
+-- Tags: no-debug, no-distributed-cache, no-azure-blob-storage, no-s3-storage, no-fasttest, no-random-settings
 -- - no-fasttest - part_log is not flushed in the fast test
 -- - no-debug, no-distributed-cache, no-azure-blob-storage - buffer sizes vary there (see 03770)
+-- - no-random-settings - random settings add buffers of their own: in a typical randomized run
+--   the ratio is about 3.7 instead of 5.4
 -- - no-s3-storage - the storage layer adds its own per-file IO buffers, the same with the setting
---   on and off, so the ratio is about 3.4 at best here (more than 8 on a local disk); in some
---   runs about two hundred more allocations of the storage layer get into the snapshot of the
---   part in both tables and lower it to 1.6
--- Random settings limits: max_compress_block_size=(1048576,1048576); adaptive_write_buffer_initial_size=(16384,16384); min_columns_to_activate_adaptive_write_buffer=(1,1); min_bytes_for_wide_part=(0,0)
+--   on and off, which brings the ratio down to 3.2-3.4; in some runs about two hundred more
+--   allocations of the storage layer get into the snapshot of the part in both tables and
+--   lower it to 1.6
 
 -- Text index streams are per-file: with the setting off four text indexes allocate
--- > 8 MiB of IO buffers for a tiny part; with the setting on (the default) - well under 1 MiB.
+-- about 30 MiB of IO buffers for a tiny part, with the setting on (the default) about 5.5 MiB.
 -- The parts themselves are checked in 05829_adaptive_write_buffer_for_skip_indexes.
 
 {% for v in [0, 1] %}

@@ -1,10 +1,10 @@
--- Tags: no-debug, no-distributed-cache, no-azure-blob-storage, no-s3-storage, no-fasttest
+-- Tags: no-debug, no-distributed-cache, no-azure-blob-storage, no-s3-storage, no-fasttest, no-random-settings
 -- - no-fasttest - part_log is not flushed in the fast test
 -- - no-debug, no-distributed-cache, no-azure-blob-storage - buffer sizes vary there (see 03770)
+-- - no-random-settings - the ratio is what is measured here (see 05829_adaptive_write_buffer_for_skip_indexes_allocations)
 -- - no-s3-storage - the storage layer adds its own per-file IO buffers, the same with the setting
 --   on and off, and in some runs its own allocations get into the snapshot of the part in both
---   tables, which makes the ratio unstable (9.4 in most CI runs, 3.7 in one of them)
--- Random settings limits: max_compress_block_size=(1048576,1048576); adaptive_write_buffer_initial_size=(16384,16384); min_columns_to_activate_adaptive_write_buffer=(1,1); min_bytes_for_wide_part=(0,0); packed_skip_index_max_bytes=(67108864,67108864)
+--   tables, which makes the ratio unstable (9 to 11 in most runs, 3.7 in one of them)
 
 -- Packed skip index substreams stage their bytes in a size-adaptive spool buffer before
 -- they are committed into skp_idx.packed or spilled to a standalone file. With the setting
