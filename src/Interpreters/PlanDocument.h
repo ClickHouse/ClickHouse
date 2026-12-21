@@ -43,9 +43,11 @@ struct PlanDocument
         Replicated,
     };
 
-    /// `Partial` makes aggregation states, `Final` merges them. A `Final` node has the `Partial` node below it,
-    /// with only exchanges between them.
-    enum class AggregatePhase : uint8_t
+    /// An aggregation or a sort with a limit in two phases. A `Partial` aggregate node makes aggregation states and its
+    /// `Final` node merges them. A `Partial` sort node keeps the first rows of each node of the cluster and its `Final`
+    /// node merges them in the sort order. A `Final` node has its `Partial` node below it, with only exchanges between
+    /// them.
+    enum class Phase : uint8_t
     {
         Single,
         Partial,
@@ -85,7 +87,8 @@ struct PlanDocument
         Names keys;
         /// `aggregate`: aggregate function calls with optional aliases.
         Names aggregates;
-        AggregatePhase phase = AggregatePhase::Single;
+        /// `aggregate` and `sort`
+        Phase phase = Phase::Single;
 
         /// `sort`: the elements of `ORDER BY`.
         Names sort_by;
@@ -104,6 +107,9 @@ struct PlanDocument
     /// Parses the document and checks its structure: known fields only, unique ids, existing inputs, and that the
     /// nodes form one tree. Expressions are checked later, when the plan is built.
     static PlanDocument parse(const String & json);
+
+    /// The text that `parse` reads: one node on each line.
+    [[nodiscard]] String toJSON() const;
 };
 
 }

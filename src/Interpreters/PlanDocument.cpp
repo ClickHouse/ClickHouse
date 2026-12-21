@@ -3,6 +3,9 @@
 #include <Common/Exception.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Formats/FormatSettings.h>
+#include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
 
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
@@ -126,6 +129,13 @@ Enum parseEnum(
         value, field, what, known);
 }
 
+PlanDocument::Phase parsePhase(FieldReader & reader, const String & what)
+{
+    return parseEnum<PlanDocument::Phase>(reader.getStringOr("phase", "single"),
+        {{"single", PlanDocument::Phase::Single}, {"partial", PlanDocument::Phase::Partial}, {"final", PlanDocument::Phase::Final}},
+        "phase", what);
+}
+
 /// The fields of a node that are not ids of other nodes. The inputs are resolved after all nodes are read.
 PlanDocument::Node parseNode(FieldReader & reader, const String & what, Names & input_ids)
 {
@@ -169,15 +179,13 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, Names & 
         case NodeKind::Aggregate:
             node.keys = reader.getStringsOrEmpty("keys");
             node.aggregates = reader.getStringsOrEmpty("aggregates");
-            node.phase = parseEnum<PlanDocument::AggregatePhase>(reader.getStringOr("phase", "single"),
-                {{"single", PlanDocument::AggregatePhase::Single}, {"partial", PlanDocument::AggregatePhase::Partial},
-                 {"final", PlanDocument::AggregatePhase::Final}},
-                "phase", what);
+            node.phase = parsePhase(reader, what);
             break;
         case NodeKind::Sort:
             node.sort_by = reader.getStrings("by");
             if (reader.has("limit"))
                 node.limit = reader.getUInt64("limit");
+            node.phase = parsePhase(reader, what);
             break;
         case NodeKind::Limit:
             node.limit = reader.getUInt64("limit");
@@ -210,6 +218,9 @@ void checkNodeFields(const PlanDocument::Node & node)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the aggregate node '{}' has no keys and no aggregates", node.id);
     if (node.kind == NodeKind::Sort && node.sort_by.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the sort node '{}' has no sort elements", node.id);
+    /// Without a limit, each node of the cluster would send all its rows, and the two phases would save nothing.
+    if (node.kind == NodeKind::Sort && node.phase != PlanDocument::Phase::Single && !node.limit)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the sort node '{}' has a phase, so it must have a limit", node.id);
 
     if (node.kind == NodeKind::Exchange)
     {
@@ -262,6 +273,179 @@ void checkTree(const PlanDocument & document)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the node '{}' is in a cycle", document.nodes[i].id);
 }
 
+}
+
+namespace
+{
+
+class NodeWriter
+{
+public:
+    explicit NodeWriter(WriteBuffer & out_)
+        : out(out_)
+    {
+        /// The texts of the expressions stay as they are written in SQL.
+        format_settings.json.escape_forward_slashes = false;
+    }
+
+    void field(const char * name, const String & value)
+    {
+        fieldName(name);
+        writeJSONString(value, out, format_settings);
+    }
+
+    void field(const char * name, UInt64 value)
+    {
+        fieldName(name);
+        writeIntText(value, out);
+    }
+
+    void field(const char * name, const Names & values)
+    {
+        fieldName(name);
+        writeChar('[', out);
+        for (size_t i = 0; i < values.size(); ++i)
+        {
+            if (i != 0)
+                writeString(", ", out);
+            writeJSONString(values[i], out, format_settings);
+        }
+        writeChar(']', out);
+    }
+
+private:
+    void fieldName(const char * name)
+    {
+        writeString(is_first_field ? "{" : ", ", out);
+        is_first_field = false;
+        writeJSONString(name, out, format_settings);
+        writeString(": ", out);
+    }
+
+    WriteBuffer & out;
+    FormatSettings format_settings;
+    bool is_first_field = true;
+};
+
+const char * nodeKindName(PlanDocument::NodeKind kind)
+{
+    switch (kind)
+    {
+        case PlanDocument::NodeKind::Read: return "read";
+        case PlanDocument::NodeKind::Filter: return "filter";
+        case PlanDocument::NodeKind::Project: return "project";
+        case PlanDocument::NodeKind::Join: return "join";
+        case PlanDocument::NodeKind::Aggregate: return "aggregate";
+        case PlanDocument::NodeKind::Sort: return "sort";
+        case PlanDocument::NodeKind::Limit: return "limit";
+        case PlanDocument::NodeKind::Exchange: return "exchange";
+    }
+    UNREACHABLE();
+}
+
+void writePhase(NodeWriter & writer, PlanDocument::Phase phase)
+{
+    if (phase == PlanDocument::Phase::Partial)
+        writer.field("phase", String("partial"));
+    else if (phase == PlanDocument::Phase::Final)
+        writer.field("phase", String("final"));
+}
+
+const char * exchangeKindName(PlanDocument::ExchangeKind kind)
+{
+    switch (kind)
+    {
+        case PlanDocument::ExchangeKind::Gather: return "gather";
+        case PlanDocument::ExchangeKind::Shuffle: return "shuffle";
+        case PlanDocument::ExchangeKind::Broadcast: return "broadcast";
+        case PlanDocument::ExchangeKind::Scatter: return "scatter";
+    }
+    UNREACHABLE();
+}
+
+void writeNode(const PlanDocument & document, const PlanDocument::Node & node, WriteBuffer & out)
+{
+    using NodeKind = PlanDocument::NodeKind;
+
+    NodeWriter writer(out);
+    writer.field("id", node.id);
+    writer.field("op", String(nodeKindName(node.kind)));
+
+    if (node.kind == NodeKind::Join)
+        writer.field("inputs", Names{document.nodes[node.inputs.at(0)].id, document.nodes[node.inputs.at(1)].id});
+    else if (node.kind != NodeKind::Read)
+        writer.field("input", document.nodes[node.inputs.at(0)].id);
+
+    switch (node.kind)
+    {
+        case NodeKind::Read:
+            writer.field("table", node.table);
+            writer.field("columns", node.columns);
+            if (!node.condition.empty())
+                writer.field("filter", node.condition);
+            if (node.read_mode == PlanDocument::ReadMode::Parallel)
+                writer.field("mode", String("parallel"));
+            else if (node.read_mode == PlanDocument::ReadMode::Replicated)
+                writer.field("mode", String("replicated"));
+            break;
+        case NodeKind::Filter:
+            writer.field("condition", node.condition);
+            break;
+        case NodeKind::Project:
+            writer.field("columns", node.columns);
+            break;
+        case NodeKind::Join:
+            writer.field("kind", node.join_kind);
+            if (node.join_strictness != "all")
+                writer.field("strictness", node.join_strictness);
+            if (!node.join_algorithm.empty())
+                writer.field("algorithm", node.join_algorithm);
+            writer.field("on", node.condition);
+            break;
+        case NodeKind::Aggregate:
+            writer.field("keys", node.keys);
+            writer.field("aggregates", node.aggregates);
+            writePhase(writer, node.phase);
+            break;
+        case NodeKind::Sort:
+            writer.field("by", node.sort_by);
+            if (node.limit)
+                writer.field("limit", *node.limit);
+            writePhase(writer, node.phase);
+            break;
+        case NodeKind::Limit:
+            writer.field("limit", node.limit.value_or(0));
+            if (node.offset != 0)
+                writer.field("offset", node.offset);
+            break;
+        case NodeKind::Exchange:
+            writer.field("kind", String(exchangeKindName(node.exchange_kind)));
+            if (!node.keys.empty())
+                writer.field("keys", node.keys);
+            break;
+    }
+    writeChar('}', out);
+}
+
+}
+
+String PlanDocument::toJSON() const
+{
+    WriteBufferFromOwnString out;
+    FormatSettings format_settings;
+
+    writeString("{\"version\": ", out);
+    writeIntText(plan_document_version, out);
+    writeString(", \"result\": ", out);
+    writeJSONString(nodes.at(result).id, out, format_settings);
+    writeString(", \"nodes\": [", out);
+    for (size_t i = 0; i < nodes.size(); ++i)
+    {
+        writeString(i == 0 ? "\n  " : ",\n  ", out);
+        writeNode(*this, nodes[i], out);
+    }
+    writeString("]}", out);
+    return out.str();
 }
 
 bool PlanDocument::hasExchange() const

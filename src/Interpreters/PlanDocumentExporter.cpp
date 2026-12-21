@@ -1,0 +1,933 @@
+#include <Interpreters/PlanDocumentExporter.h>
+
+#include <AggregateFunctions/IAggregateFunction.h>
+#include <Analyzer/ConstantNode.h>
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnSet.h>
+#include <Common/Exception.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/StringUtils.h>
+#include <Common/checkStackSize.h>
+#include <Common/quoteString.h>
+#include <Common/typeid_cast.h>
+#include <Core/Block.h>
+#include <DataTypes/IDataType.h>
+#include <Functions/IFunction.h>
+#include <Interpreters/ActionsDAG.h>
+#include <Interpreters/JoinOperator.h>
+#include <Interpreters/PreparedSets.h>
+#include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
+#include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/BroadcastExchangeStep.h>
+#include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/GatherExchangeStep.h>
+#include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/LimitStep.h>
+#include <Processors/QueryPlan/MergingAggregatedStep.h>
+#include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Processors/QueryPlan/ScatterExchangeStep.h>
+#include <Processors/QueryPlan/ShuffleExchangeStep.h>
+#include <Processors/QueryPlan/SortingStep.h>
+#include <Storages/SelectQueryInfo.h>
+
+#include <fmt/ranges.h>
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
+}
+
+namespace
+{
+
+using Node = PlanDocument::Node;
+using NodeKind = PlanDocument::NodeKind;
+
+/// The rows that a node of the document returns: the position of the node and the names of its columns.
+struct Relation
+{
+    size_t node = 0;
+    Names columns;
+};
+
+/// Gives each column of the plan a name for the document. A column that the planner names `__table3.l_orderkey`
+/// gets the name `l_orderkey`, so the steps of the plan that only change `l_orderkey` to `__table3.l_orderkey`
+/// change nothing in the document. The same column of a second use of the table gets `l_orderkey_2`. A column that
+/// is an expression, such as `sum(__table3.l_quantity)`, gets the name of its function and a number: `sum_1`.
+class DocumentNames
+{
+public:
+    const String & get(const String & plan_name)
+    {
+        auto it = name_of_plan_column.find(plan_name);
+        if (it == name_of_plan_column.end())
+            it = name_of_plan_column.emplace(plan_name, make(plan_name)).first;
+        return it->second;
+    }
+
+private:
+    String make(const String & plan_name)
+    {
+        static constexpr std::string_view table_prefix = "__table";
+
+        String base = plan_name;
+        const auto dot = plan_name.find('.');
+        const bool has_table_prefix = plan_name.starts_with(table_prefix) && dot != String::npos;
+        if (has_table_prefix)
+            base = plan_name.substr(dot + 1);
+
+        if (isValidIdentifier(base))
+        {
+            /// A column as its table names it, or a name from the query: the name stays.
+            if (!has_table_prefix)
+                return base;
+            return makeUnique(base, /*always_numbered=*/ false);
+        }
+
+        size_t word_length = 0;
+        while (word_length < base.size() && isWordCharASCII(base[word_length]))
+            ++word_length;
+        String word = base.substr(0, word_length);
+        if (!isValidIdentifier(word))
+            word = "expr";
+        return makeUnique(word, /*always_numbered=*/ true);
+    }
+
+    String makeUnique(const String & word, bool always_numbered)
+    {
+        if (!always_numbered && given_names.insert(word).second)
+            return word;
+
+        for (size_t number = always_numbered ? 1 : 2;; ++number)
+        {
+            String name = fmt::format("{}_{}", word, number);
+            if (given_names.insert(name).second)
+                return name;
+        }
+    }
+
+    MapWithMemoryTracking<String, String> name_of_plan_column;
+    /// The names given to the columns that are not table columns as the table names them.
+    NameSet given_names;
+};
+
+String formatExpression(const ASTPtr & ast)
+{
+    return ast->formatWithSecretsOneLine();
+}
+
+String identifierText(const String & name)
+{
+    return backQuoteIfNeed(name);
+}
+
+const ColumnSet * tryGetSet(const ActionsDAG::Node & node)
+{
+    if (!node.column)
+        return nullptr;
+
+    const IColumn * column = node.column.get();
+    if (const auto * constant = typeid_cast<const ColumnConst *>(column))
+        column = &constant->getDataColumn();
+    return typeid_cast<const ColumnSet *>(column);
+}
+
+/// True for a function that the formatter can write as an operator with this number of arguments. Other functions
+/// are written as calls.
+bool isOperator(std::string_view function, size_t arguments)
+{
+    static constexpr std::string_view binary[]{
+        "plus", "minus", "multiply", "divide", "modulo", "equals", "notEquals", "less", "greater", "lessOrEquals",
+        "greaterOrEquals", "like", "notLike", "in", "notIn"};
+
+    if (function == "and" || function == "or")
+        return arguments >= 2;
+    if (function == "not")
+        return arguments == 1;
+    return arguments == 2 && std::ranges::find(binary, function) != std::end(binary);
+}
+
+ASTPtr makeConjunction(ASTs conditions)
+{
+    if (conditions.size() == 1)
+        return conditions.front();
+
+    auto conjunction = makeASTOperator("and");
+    conjunction->arguments->children = std::move(conditions);
+    return conjunction;
+}
+
+/// Writes the expressions of an `ActionsDAG` as SQL expressions over the columns of the inputs.
+class ExpressionWriter
+{
+public:
+    /// `columns_` are the columns of the node below, which the expressions can use.
+    ExpressionWriter(DocumentNames & names_, const Names & columns_)
+        : names(names_)
+        , columns(columns_.begin(), columns_.end())
+    {
+    }
+
+    ASTPtr write(const ActionsDAG::Node & node)
+    {
+        checkStackSize();
+
+        switch (node.type)
+        {
+            case ActionsDAG::ActionType::INPUT:
+                return writeInput(node);
+            case ActionsDAG::ActionType::ALIAS:
+                return write(*node.children.at(0));
+            case ActionsDAG::ActionType::COLUMN:
+                return writeConstant(node);
+            case ActionsDAG::ActionType::FUNCTION:
+                /// The planner has the value of a function of constants already.
+                if (node.column && isColumnConst(*node.column) && !tryGetSet(node))
+                    return writeConstant(node);
+                return writeFunction(node);
+            case ActionsDAG::ActionType::ARRAY_JOIN:
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: `ARRAY JOIN` has no form in a plan document");
+            case ActionsDAG::ActionType::PLACEHOLDER:
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Plan document: a column of an outer query ({}) has no form in a plan document", node.result_name);
+        }
+        UNREACHABLE();
+    }
+
+    /// The input of `node`, when `node` only gives the column of that input, maybe with another name.
+    static const ActionsDAG::Node * tryGetInput(const ActionsDAG::Node & node)
+    {
+        const auto * current = &node;
+        while (current->type == ActionsDAG::ActionType::ALIAS)
+            current = current->children.at(0);
+        return current->type == ActionsDAG::ActionType::INPUT ? current : nullptr;
+    }
+
+private:
+    ASTPtr writeInput(const ActionsDAG::Node & node)
+    {
+        const auto & name = names.get(node.result_name);
+        if (!columns.contains(name))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: an expression uses the column '{}' ({} in the plan), which the node below it in the document "
+                "does not return", name, node.result_name);
+        return make_intrusive<ASTIdentifier>(name);
+    }
+
+    static ASTPtr writeConstant(const ActionsDAG::Node & node)
+    {
+        if (!node.column || !isColumnConst(*node.column))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: the column '{}' of the plan is not a constant and not a result of an expression", node.result_name);
+        if (tryGetSet(node))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: the set '{}' is not the right argument of an `IN`", node.result_name);
+
+        /// The text of the constant has a cast when a literal alone would get another type.
+        return std::make_shared<ConstantNode>((*node.column)[0], node.result_type)->toAST();
+    }
+
+    static ASTPtr writeSet(const ColumnSet & set)
+    {
+        const auto future_set = set.getData();
+        const auto * set_of_constants = typeid_cast<const FutureSetFromTuple *>(future_set.get());
+        if (!set_of_constants)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: an `IN` with the rows of a subquery or of a table has no form in a plan document");
+
+        const auto source = set_of_constants->getSourceAST();
+        if (!source)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: the constants of the set of an `IN` are not known");
+        return source->clone();
+    }
+
+    ASTPtr writeFunction(const ActionsDAG::Node & node)
+    {
+        ASTs arguments;
+        for (const auto * child : node.children)
+        {
+            if (WhichDataType(child->result_type).isFunction())
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Plan document: the lambda argument of the function `{}` has no form in a plan document",
+                    node.function_base->getName());
+
+            const auto * set = tryGetSet(*child);
+            arguments.push_back(set ? writeSet(*set) : write(*child));
+        }
+
+        const auto name = node.function_base->getName();
+        auto function = makeASTFunction(name);
+        function->setIsOperator(isOperator(name, arguments.size()));
+        function->arguments->children = std::move(arguments);
+        return function;
+    }
+
+    DocumentNames & names;
+    NameSet columns;
+};
+
+class PlanDocumentExporter
+{
+public:
+    PlanDocument run(const QueryPlan & plan)
+    {
+        checkAllStepsHaveForm(*plan.getRootNode());
+
+        auto result = exportStep(*plan.getRootNode());
+        if (partial_sorts_without_final != 0)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: the plan has a sort with a limit on each node without a step above it that merges the sorted "
+                "rows of the nodes and takes the first of them; such a plan has no form in a plan document");
+
+        result = withNamesOfResult(std::move(result), *plan.getRootNode()->step->getOutputHeader());
+        document.result = result.node;
+        return std::move(document);
+    }
+
+private:
+    static bool hasForm(const IQueryPlanStep & step)
+    {
+        return typeid_cast<const ReadFromMergeTree *>(&step) || typeid_cast<const ExpressionStep *>(&step)
+            || typeid_cast<const FilterStep *>(&step) || typeid_cast<const JoinStepLogical *>(&step)
+            || typeid_cast<const AggregatingStep *>(&step) || typeid_cast<const MergingAggregatedStep *>(&step)
+            || typeid_cast<const SortingStep *>(&step) || typeid_cast<const LimitStep *>(&step)
+            || dynamic_cast<const LogicalExchangeStep *>(&step);
+    }
+
+    static void collectStepsWithoutForm(const QueryPlan::Node & plan_node, MapWithMemoryTracking<String, size_t> & steps)
+    {
+        checkStackSize();
+        if (!hasForm(*plan_node.step))
+            ++steps[plan_node.step->getName()];
+        for (const auto * child : plan_node.children)
+            collectStepsWithoutForm(*child, steps);
+    }
+
+    /// Names all kinds of such steps at once: a reader then sees everything that the plan needs.
+    static void checkAllStepsHaveForm(const QueryPlan::Node & root)
+    {
+        MapWithMemoryTracking<String, size_t> steps;
+        collectStepsWithoutForm(root, steps);
+        if (steps.empty())
+            return;
+
+        Names descriptions;
+        for (const auto & [name, count] : steps)
+            descriptions.push_back(fmt::format("{} ({})", name, count));
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Plan document: the plan has steps that have no form in a plan document: {}", fmt::join(descriptions, ", "));
+    }
+
+    Relation exportStep(const QueryPlan::Node & plan_node)
+    {
+        checkStackSize();
+
+        VectorWithMemoryTracking<Relation> inputs;
+        for (const auto * child : plan_node.children)
+            inputs.push_back(exportStep(*child));
+
+        const auto & step = *plan_node.step;
+        auto relation = exportStepOverInputs(step, std::move(inputs));
+        return withColumnsOf(std::move(relation), *step.getOutputHeader());
+    }
+
+    Relation exportStepOverInputs(const IQueryPlanStep & step, VectorWithMemoryTracking<Relation> inputs)
+    {
+        if (const auto * read = typeid_cast<const ReadFromMergeTree *>(&step))
+            return exportRead(*read);
+        if (const auto * expression = typeid_cast<const ExpressionStep *>(&step))
+            return exportColumns(expression->getExpression(), *step.getOutputHeader(), std::move(inputs.at(0)));
+        if (const auto * filter = typeid_cast<const FilterStep *>(&step))
+            return exportFilter(filter->getExpression(), filter->getFilterColumnName(), *step.getOutputHeader(), std::move(inputs.at(0)));
+        if (const auto * join = typeid_cast<const JoinStepLogical *>(&step))
+            return exportJoin(*join, std::move(inputs.at(0)), std::move(inputs.at(1)));
+        if (const auto * aggregating = typeid_cast<const AggregatingStep *>(&step))
+            return exportAggregating(*aggregating, std::move(inputs.at(0)));
+        if (const auto * merging = typeid_cast<const MergingAggregatedStep *>(&step))
+            return exportMergingAggregated(*merging, std::move(inputs.at(0)));
+        if (const auto * sorting = typeid_cast<const SortingStep *>(&step))
+            return exportSorting(*sorting, std::move(inputs.at(0)));
+        if (const auto * limit = typeid_cast<const LimitStep *>(&step))
+            return exportLimit(*limit, std::move(inputs.at(0)));
+        if (const auto * exchange = dynamic_cast<const LogicalExchangeStep *>(&step))
+            return exportExchange(*exchange, std::move(inputs.at(0)));
+
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The step {} has no form in a plan document", step.getName());
+    }
+
+    Node & addNode(NodeKind kind, const char * name, VectorWithMemoryTracking<size_t> inputs)
+    {
+        auto & node = document.nodes.emplace_back();
+        node.kind = kind;
+        node.id = fmt::format("{}_{}", name, document.nodes.size());
+        node.inputs = std::move(inputs);
+        return node;
+    }
+
+    /// Two columns of a header can be one column of the document, see `exportColumns`. The result has it one time.
+    Names namesOf(const Block & header)
+    {
+        Names result;
+        NameSet seen;
+        for (const auto & column : header)
+        {
+            const auto & name = names.get(column.name);
+            if (seen.insert(name).second)
+                result.push_back(name);
+        }
+        return result;
+    }
+
+    static void checkNoSameNames(const Names & columns, const char * what)
+    {
+        NameSet seen;
+        for (const auto & column : columns)
+            if (!seen.insert(column).second)
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Plan document: two columns of {} get the same name '{}' in the document", what, column);
+    }
+
+    static bool haveSameColumns(const Names & left, const Names & right)
+    {
+        return left.size() == right.size() && NameSet(left.begin(), left.end()) == NameSet(right.begin(), right.end());
+    }
+
+    Relation addProject(const Relation & input, Names expressions, Names result_columns)
+    {
+        checkNoSameNames(result_columns, "a step of the plan");
+        auto & node = addNode(NodeKind::Project, "project", {input.node});
+        node.columns = std::move(expressions);
+        return Relation{.node = document.nodes.size() - 1, .columns = std::move(result_columns)};
+    }
+
+    /// A step of the plan returns the columns of its header only. A node of the document can return more: a `filter`
+    /// node returns the columns of its condition too, a `join` node returns all columns of its inputs. A `project`
+    /// node then removes them, so that the rows are not wider than in the plan.
+    Relation withColumnsOf(Relation relation, const Block & header)
+    {
+        auto expected = namesOf(header);
+        if (haveSameColumns(relation.columns, expected))
+            return relation;
+
+        const NameSet available(relation.columns.begin(), relation.columns.end());
+        Names expressions;
+        for (const auto & column : expected)
+        {
+            if (!available.contains(column))
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "The node '{}' of the plan document does not return the column '{}', which the step of the plan returns",
+                    document.nodes[relation.node].id, column);
+            expressions.push_back(identifierText(column));
+        }
+        return addProject(relation, std::move(expressions), std::move(expected));
+    }
+
+    /// The result of the document has the names and the order of the columns that the query returns.
+    Relation withNamesOfResult(Relation relation, const Block & header)
+    {
+        const auto result_names = header.getNames();
+        if (relation.columns == result_names)
+            return relation;
+
+        Names expressions;
+        for (const auto & result_name : result_names)
+        {
+            const auto & name = names.get(result_name);
+            expressions.push_back(name == result_name
+                ? identifierText(name)
+                : fmt::format("{} AS {}", identifierText(name), identifierText(result_name)));
+        }
+        return addProject(relation, std::move(expressions), result_names);
+    }
+
+    /// The columns of `header`, each computed by the output of `dag` with its name, over the columns of `input`.
+    Relation exportColumns(const ActionsDAG & dag, const Block & header, Relation input)
+    {
+        ExpressionWriter writer(names, input.columns);
+
+        Names expressions;
+        Names result_columns;
+        /// The result columns that are the columns of the input with the same name.
+        NameSet unchanged_columns;
+        bool changes_nothing = true;
+        for (const auto & column : header)
+        {
+            const auto & name = names.get(column.name);
+            const auto * output = dag.tryFindInOutputs(column.name);
+
+            bool is_same_column = false;
+            String expression;
+            if (output)
+            {
+                const auto * input_node = ExpressionWriter::tryGetInput(*output);
+                is_same_column = input_node && names.get(input_node->result_name) == name;
+                expression = formatExpression(writer.write(*output));
+            }
+            else
+            {
+                /// The expression does not name this column of the input, so the step returns it as it is.
+                if (std::ranges::find(input.columns, name) == input.columns.end())
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "The column '{}' of a plan step is not an output of its expression and not a column of its input", column.name);
+                is_same_column = true;
+                expression = identifierText(name);
+            }
+
+            /// A step can return a column of its input two times: with the name that the input has, and with the name
+            /// that the planner gives it. Both have one name in the document, so the document has the column one time.
+            if (is_same_column && !unchanged_columns.insert(name).second)
+                continue;
+
+            changes_nothing &= is_same_column;
+            expressions.push_back(is_same_column ? expression : fmt::format("{} AS {}", expression, identifierText(name)));
+            result_columns.push_back(name);
+        }
+
+        if (changes_nothing && haveSameColumns(result_columns, input.columns))
+            return input;
+        return addProject(input, std::move(expressions), std::move(result_columns));
+    }
+
+    Relation exportRead(const ReadFromMergeTree & read)
+    {
+        if (read.isQueryWithFinal())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a read with `FINAL` has no form in a plan document");
+        if (read.isQueryWithSampling())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a read with `SAMPLE` has no form in a plan document");
+        if (&read.getStorageSnapshot()->storage != &read.getMergeTreeData())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a read from a projection has no form in a plan document");
+
+        const auto & header = *read.getOutputHeader();
+        const auto prewhere = read.getPrewhereInfo();
+
+        /// The columns that the read takes from the table: the columns of its header that `PREWHERE` does not compute,
+        /// and the columns that `PREWHERE` uses.
+        Names table_columns;
+        NameSet seen_columns;
+        for (const auto & column : header)
+            if ((!prewhere || !prewhere->prewhere_actions.tryFindInOutputs(column.name)) && seen_columns.insert(column.name).second)
+                table_columns.push_back(column.name);
+        if (prewhere)
+            for (const auto * input : prewhere->prewhere_actions.getInputs())
+                if (seen_columns.insert(input->result_name).second)
+                    table_columns.push_back(input->result_name);
+
+        auto & node = addNode(NodeKind::Read, "read", {});
+        node.table = read.getStorageID().getFullTableName();
+        node.columns = table_columns;
+
+        /// The optimizer makes one part of the rows for each node of the cluster, or one part with all rows that
+        /// every node reads.
+        const size_t parts_of_rows = read.getDistributedReadBucketCount();
+        node.read_mode = parts_of_rows == 0 ? PlanDocument::ReadMode::Single
+            : (parts_of_rows == 1 ? PlanDocument::ReadMode::Replicated : PlanDocument::ReadMode::Parallel);
+
+        Relation relation{.node = document.nodes.size() - 1, .columns = table_columns};
+
+        /// A `read` node returns the columns with the names that the table has.
+        Names expressions;
+        Names result_columns;
+        bool has_other_names = false;
+        for (const auto & column : table_columns)
+        {
+            const auto & name = names.get(column);
+            has_other_names |= name != column;
+            expressions.push_back(name == column ? identifierText(column) : fmt::format("{} AS {}", identifierText(column), name));
+            result_columns.push_back(name);
+        }
+        if (has_other_names)
+            relation = addProject(relation, std::move(expressions), std::move(result_columns));
+
+        if (!prewhere)
+            return relation;
+        return exportFilter(prewhere->prewhere_actions, prewhere->prewhere_column_name, header, std::move(relation));
+    }
+
+    /// A filter by the output `filter_column` of `dag`, which returns the columns of `header`.
+    Relation exportFilter(const ActionsDAG & dag, const String & filter_column, const Block & header, Relation input)
+    {
+        const auto * condition_node = dag.tryFindInOutputs(filter_column);
+        if (!condition_node)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The filter column '{}' is not an output of its expression", filter_column);
+
+        const auto condition = formatExpression(ExpressionWriter(names, input.columns).write(*condition_node));
+
+        Relation filtered = input;
+        if (document.nodes[input.node].kind == NodeKind::Read)
+        {
+            /// The condition goes to the `read` node, so that the read can use it for the indexes of the table.
+            auto & read = document.nodes[input.node];
+            read.condition = read.condition.empty() ? condition : fmt::format("({}) AND ({})", read.condition, condition);
+        }
+        else
+        {
+            auto & node = addNode(NodeKind::Filter, "filter", {input.node});
+            node.condition = condition;
+            filtered.node = document.nodes.size() - 1;
+        }
+
+        return exportColumns(dag, header, std::move(filtered));
+    }
+
+    static String joinKindName(JoinKind kind)
+    {
+        switch (kind)
+        {
+            case JoinKind::Inner: return "inner";
+            case JoinKind::Left: return "left";
+            case JoinKind::Right: return "right";
+            case JoinKind::Full: return "full";
+            case JoinKind::Cross:
+            case JoinKind::Comma:
+            case JoinKind::Paste:
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a {} join has no form in a plan document", toString(kind));
+        }
+        UNREACHABLE();
+    }
+
+    static String joinStrictnessName(JoinStrictness strictness)
+    {
+        switch (strictness)
+        {
+            case JoinStrictness::Unspecified:
+            case JoinStrictness::All: return "all";
+            case JoinStrictness::Any: return "any";
+            case JoinStrictness::Semi: return "semi";
+            case JoinStrictness::Anti: return "anti";
+            case JoinStrictness::RightAny:
+            case JoinStrictness::Asof:
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a join with the strictness {} has no form in a plan document",
+                    toString(strictness));
+        }
+        UNREACHABLE();
+    }
+
+    static ASTs writeConditions(ExpressionWriter & writer, const VectorWithMemoryTracking<JoinActionRef> & conditions)
+    {
+        ASTs result;
+        for (const auto & condition : conditions)
+            result.push_back(writer.write(*condition.getNode()));
+        return result;
+    }
+
+    Relation exportJoin(const JoinStepLogical & join, Relation left, Relation right)
+    {
+        const auto & join_operator = join.getJoinOperator();
+        if (join_operator.locality == JoinLocality::Global)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a `GLOBAL` join has no form in a plan document");
+        if (join_operator.set_operation != JoinSetOperation::None)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: a join for `INTERSECT` or `EXCEPT` has no form in a plan document");
+        if (join.hasRuntimeFilters() || !join_operator.shared_runtime_filter_descriptors.empty())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a join with runtime filters has no form in a plan document");
+        if (join_operator.expression.empty())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a join without a condition has no form in a plan document");
+
+        const auto kind = joinKindName(join_operator.kind);
+        const auto strictness = joinStrictnessName(join_operator.strictness);
+
+        Names all_columns = left.columns;
+        all_columns.insert(all_columns.end(), right.columns.begin(), right.columns.end());
+        checkNoSameNames(all_columns, "the inputs of a join");
+        ExpressionWriter condition_writer(names, all_columns);
+
+        /// A condition after an inner join removes the same rows as the same condition in `ON`. After another join
+        /// it also removes the rows that the join made for the rows without a match, so it stays a filter.
+        auto conditions = writeConditions(condition_writer, join_operator.expression);
+        ASTs conditions_after_join = writeConditions(condition_writer, join_operator.residual_filter);
+        if (kind == "inner" && strictness == "all")
+        {
+            conditions.insert(conditions.end(), conditions_after_join.begin(), conditions_after_join.end());
+            conditions_after_join.clear();
+        }
+
+        auto & node = addNode(NodeKind::Join, "join", {left.node, right.node});
+        node.join_kind = kind;
+        node.join_strictness = strictness;
+        node.condition = formatExpression(makeConjunction(std::move(conditions)));
+
+        /// A semi or anti join returns the rows of one side only.
+        const bool only_one_side = strictness == "semi" || strictness == "anti";
+        Relation joined{.node = document.nodes.size() - 1, .columns = {}};
+        if (!only_one_side || kind == "left")
+            joined.columns.insert(joined.columns.end(), left.columns.begin(), left.columns.end());
+        if (!only_one_side || kind == "right")
+            joined.columns.insert(joined.columns.end(), right.columns.begin(), right.columns.end());
+
+        if (!conditions_after_join.empty())
+        {
+            if (only_one_side)
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Plan document: a {} join with a condition after the join has no form in a plan document", strictness);
+            auto & filter = addNode(NodeKind::Filter, "filter", {joined.node});
+            filter.condition = formatExpression(makeConjunction(std::move(conditions_after_join)));
+            joined.node = document.nodes.size() - 1;
+        }
+
+        return exportColumns(join.getActionsDAG(), *join.getOutputHeader(), std::move(joined));
+    }
+
+    /// The call of an aggregate function over the columns of the input, with the name of its result.
+    String aggregateText(const AggregateDescription & aggregate, const Relation & input)
+    {
+        const NameSet available(input.columns.begin(), input.columns.end());
+
+        auto function = makeASTFunction(aggregate.function->getName());
+        for (const auto & argument : aggregate.argument_names)
+        {
+            const auto & name = names.get(argument);
+            if (!available.contains(name))
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "The argument '{}' of an aggregate function is not a column of its input", argument);
+            function->arguments->children.push_back(make_intrusive<ASTIdentifier>(name));
+        }
+
+        if (!aggregate.parameters.empty())
+        {
+            function->parameters = make_intrusive<ASTExpressionList>();
+            for (const auto & parameter : aggregate.parameters)
+                function->parameters->children.push_back(make_intrusive<ASTLiteral>(parameter));
+            function->children.push_back(function->parameters);
+        }
+
+        return fmt::format("{} AS {}", formatExpression(function), identifierText(names.get(aggregate.column_name)));
+    }
+
+    Relation exportAggregating(const AggregatingStep & aggregating, Relation input)
+    {
+        const auto & params = aggregating.getParams();
+        if (aggregating.isGroupingSets())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: `GROUPING SETS` have no form in a plan document");
+        if (params.overflow_row)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: an aggregation `WITH TOTALS` has no form in a plan document");
+        if (params.only_merge)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: an aggregation that only merges states has no form in a plan document");
+
+        Names keys;
+        Names result_columns;
+        for (const auto & key : params.keys)
+        {
+            const auto & name = names.get(key);
+            keys.push_back(identifierText(name));
+            result_columns.push_back(name);
+        }
+
+        Names aggregates;
+        for (const auto & aggregate : params.aggregates)
+        {
+            aggregates.push_back(aggregateText(aggregate, input));
+            result_columns.push_back(names.get(aggregate.column_name));
+        }
+
+        auto & node = addNode(NodeKind::Aggregate, "aggregate", {input.node});
+        node.keys = std::move(keys);
+        node.aggregates = std::move(aggregates);
+        node.phase = aggregating.isFinal() ? PlanDocument::Phase::Single : PlanDocument::Phase::Partial;
+        return Relation{.node = document.nodes.size() - 1, .columns = std::move(result_columns)};
+    }
+
+    static bool isPartial(const Node & node, NodeKind kind)
+    {
+        return node.kind == kind && node.phase == PlanDocument::Phase::Partial;
+    }
+
+    /// The node of `relation`, or the node below the exchanges when it is an exchange.
+    const Node & operatorBelowExchanges(const Relation & relation) const
+    {
+        size_t index = relation.node;
+        while (document.nodes[index].kind == NodeKind::Exchange)
+            index = document.nodes[index].inputs.front();
+        return document.nodes[index];
+    }
+
+    /// The `partial` aggregate node below `input`, with only exchanges between them.
+    const Node & findPartialAggregate(const Relation & input) const
+    {
+        const auto & node = operatorBelowExchanges(input);
+        if (!isPartial(node, NodeKind::Aggregate))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: a merge of aggregation states must have the aggregation that makes the states below it, with only "
+                "exchanges between them, but the plan has other steps there (document node '{}')", node.id);
+        return node;
+    }
+
+    Relation exportMergingAggregated(const MergingAggregatedStep & merging, Relation input)
+    {
+        if (merging.isGroupingSets())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: `GROUPING SETS` have no form in a plan document");
+        if (!merging.isFinal())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: a merge of aggregation states that returns states has no form in a plan document");
+
+        /// Both nodes describe one aggregation, so the final node repeats the keys and the aggregates.
+        const auto & partial = findPartialAggregate(input);
+        auto keys = partial.keys;
+        auto aggregates = partial.aggregates;
+
+        auto & node = addNode(NodeKind::Aggregate, "aggregate", {input.node});
+        node.keys = std::move(keys);
+        node.aggregates = std::move(aggregates);
+        node.phase = PlanDocument::Phase::Final;
+        return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
+    }
+
+    String sortElementText(const SortColumnDescription & element, const Relation & input)
+    {
+        if (element.collator)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a sort with a collation has no form in a plan document");
+        if (element.with_fill)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a sort `WITH FILL` has no form in a plan document");
+
+        const auto & name = names.get(element.column_name);
+        if (std::ranges::find(input.columns, name) == input.columns.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "The sort column '{}' is not a column of the input of the sort", element.column_name);
+
+        /// `NULL` values are last when nothing is written, in both directions.
+        String text = identifierText(name) + (element.direction > 0 ? " ASC" : " DESC");
+        if (element.nulls_direction != element.direction)
+            text += " NULLS FIRST";
+        return text;
+    }
+
+    Relation exportSorting(const SortingStep & sorting, Relation input)
+    {
+        if (sorting.getType() == SortingStep::Type::PartitionedFinishSorting)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: a sort of each partition on its own has no form in a plan document");
+
+        Names sort_by;
+        for (const auto & element : sorting.getSortDescription())
+            sort_by.push_back(sortElementText(element, input));
+
+        auto & node = addNode(NodeKind::Sort, "sort", {input.node});
+        node.sort_by = std::move(sort_by);
+        if (sorting.getLimit() > 0)
+            node.limit = sorting.getLimit();
+
+        /// The sort of each node for a sort with a limit in two phases. The limit above the exchange that merges the
+        /// sorted rows of the nodes becomes the final node.
+        if (sorting.isPartialTopN())
+        {
+            node.phase = PlanDocument::Phase::Partial;
+            ++partial_sorts_without_final;
+        }
+        return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
+    }
+
+    Relation exportLimit(const LimitStep & limit, Relation input)
+    {
+        if (limit.withTies())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a limit `WITH TIES` has no form in a plan document");
+
+        /// A `sort` node with a limit returns the first rows only, so the same limit above it changes nothing.
+        const auto & input_node = document.nodes[input.node];
+        if (input_node.kind == NodeKind::Sort && limit.getOffset() == 0 && input_node.limit == limit.getLimit())
+            return input;
+
+        /// The limit above the exchange that merges the sorted rows of the nodes is the final phase of the sort. Both
+        /// nodes describe one sort, so the final node repeats the sort elements and the limit.
+        const auto & partial_sort = operatorBelowExchanges(input);
+        const bool is_final_phase_of_sort = input_node.kind == NodeKind::Exchange && isPartial(partial_sort, NodeKind::Sort)
+            && limit.getOffset() == 0 && partial_sort.limit == limit.getLimit();
+        if (is_final_phase_of_sort)
+        {
+            auto sort_by = partial_sort.sort_by;
+            auto & node = addNode(NodeKind::Sort, "sort", {input.node});
+            node.sort_by = std::move(sort_by);
+            node.limit = limit.getLimit();
+            node.phase = PlanDocument::Phase::Final;
+            --partial_sorts_without_final;
+            return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
+        }
+
+        auto & node = addNode(NodeKind::Limit, "limit", {input.node});
+        node.limit = limit.getLimit();
+        node.offset = limit.getOffset();
+        return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
+    }
+
+    Names keyNames(const Names & plan_keys, const Relation & input)
+    {
+        Names keys;
+        for (const auto & plan_key : plan_keys)
+        {
+            const auto & name = names.get(plan_key);
+            if (std::ranges::find(input.columns, name) == input.columns.end())
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "The key '{}' of an exchange is not a column of its input", plan_key);
+            keys.push_back(name);
+        }
+        return keys;
+    }
+
+    Relation exportExchange(const LogicalExchangeStep & exchange, Relation input)
+    {
+        /// An exchange merges sorted rows only for a sort with a limit in two phases: there the order of the rows is
+        /// the order of the partial `sort` node below the exchange, so the document does not repeat it.
+        const bool merges_sorted_rows = exchange.getMaintainSortDescription().has_value();
+        const bool is_above_partial_sort = isPartial(document.nodes[input.node], NodeKind::Sort);
+        if (merges_sorted_rows && !is_above_partial_sort)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: an exchange that merges sorted rows ({}) has a form in a plan document only above the sort of "
+                "each node for a sort with a limit", exchange.getName());
+        if (!merges_sorted_rows && is_above_partial_sort)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: an exchange above the sort of each node for a sort with a limit ({}) has a form in a plan document "
+                "only when it merges the sorted rows", exchange.getName());
+
+        PlanDocument::ExchangeKind kind = PlanDocument::ExchangeKind::Gather;
+        Names keys;
+        if (typeid_cast<const GatherExchangeStep *>(&exchange))
+        {
+            kind = PlanDocument::ExchangeKind::Gather;
+        }
+        else if (typeid_cast<const BroadcastExchangeStep *>(&exchange))
+        {
+            kind = PlanDocument::ExchangeKind::Broadcast;
+        }
+        else if (const auto * shuffle = typeid_cast<const ShuffleExchangeStep *>(&exchange))
+        {
+            kind = PlanDocument::ExchangeKind::Shuffle;
+            keys = keyNames(shuffle->getKeys(), input);
+        }
+        else if (const auto * scatter = typeid_cast<const ScatterExchangeStep *>(&exchange))
+        {
+            kind = PlanDocument::ExchangeKind::Scatter;
+            keys = keyNames(scatter->getKeys(), input);
+        }
+        else
+        {
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: the exchange {} has no form in a plan document", exchange.getName());
+        }
+
+        auto & node = addNode(NodeKind::Exchange, "exchange", {input.node});
+        node.exchange_kind = kind;
+        node.keys = std::move(keys);
+        return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
+    }
+
+    PlanDocument document;
+    DocumentNames names;
+    /// The number of partial `sort` nodes for which the document has no final `sort` node yet.
+    size_t partial_sorts_without_final = 0;
+};
+
+}
+
+PlanDocument exportPlanDocument(const QueryPlan & plan)
+{
+    return PlanDocumentExporter().run(plan);
+}
+
+}

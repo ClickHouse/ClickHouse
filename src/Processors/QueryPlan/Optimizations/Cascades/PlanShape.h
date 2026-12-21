@@ -28,6 +28,10 @@ struct PlanShape
         /// gets, the two nodes are one aggregation.
         PartialAggregate,
         FinalAggregate,
+        /// A node that sorts the rows of each node of the cluster and keeps the first of them, and the node that
+        /// merges these rows. In the plan that the optimizer gets, the two nodes are one sort with a limit.
+        PartialSort,
+        FinalSort,
         /// Every other operator: filter, join, one-phase aggregation, sort, limit.
         Operator,
         Exchange,

@@ -1,0 +1,51 @@
+-- the plan of a query for one node
+{"version": 1, "result": "project_7", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_cust", "o_total"], "filter": "o_total > 10"},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_customers", "columns": ["c_region", "c_id"]},
+  {"id": "join_3", "op": "join", "inputs": ["read_1", "read_2"], "kind": "inner", "on": "o_cust = c_id"},
+  {"id": "project_4", "op": "project", "input": "join_3", "columns": ["o_total", "c_region"]},
+  {"id": "aggregate_5", "op": "aggregate", "input": "project_4", "keys": ["c_region"], "aggregates": ["sum(o_total) AS sum_1"]},
+  {"id": "sort_6", "op": "sort", "input": "aggregate_5", "by": ["sum_1 DESC"], "limit": 3},
+  {"id": "project_7", "op": "project", "input": "sort_6", "columns": ["c_region", "sum_1 AS total"]}]}
+-- the document gives the rows of the query
+r4	40005987
+r3	40001989
+r2	39997991
+-- steps and options that have no form in a document
+-- a sort with a limit in two phases: each node returns its first rows, one node merges them
+19999	19999
+19998	19998
+19997	19997
+Output: o_id, o_total
+
+Expression (Project names)
+└──Limit (preliminary LIMIT)
+   └──Limit (TopN merge Sorting for ORDER BY)
+      └──GatherExchange
+         └──Limit (local top-N)
+            └──Sorting
+               └──Expression (Before ORDER BY)
+                  └──Expression (Projection)
+                     └──Expression (Change column names to column identifiers)
+                        └──Expression (Project names)
+                           └──Expression (Projection)
+                              └──Filter (WHERE)
+                                 └──Expression (Change column names to column identifiers)
+                                    └──ReadFromMergeTree (ParallelRead default.t_doc_orders)
+-- the document of a plan from a document has the same operators and exchanges
+{"version": 1, "result": "sort_14", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_cust", "o_total"], "filter": "o_total > 10", "mode": "parallel"},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_customers", "columns": ["c_id", "c_region"]},
+  {"id": "exchange_3", "op": "exchange", "input": "read_2", "kind": "broadcast"},
+  {"id": "project_4", "op": "project", "input": "exchange_3", "columns": ["c_id AS c_id_2", "c_region AS c_region_2"]},
+  {"id": "join_5", "op": "join", "inputs": ["read_1", "project_4"], "kind": "inner", "on": "o_cust = c_id_2"},
+  {"id": "project_6", "op": "project", "input": "join_5", "columns": ["o_cust", "o_total", "c_id_2 AS c_id", "c_region_2 AS c_region"]},
+  {"id": "project_7", "op": "project", "input": "project_6", "columns": ["c_region", "o_total"]},
+  {"id": "aggregate_8", "op": "aggregate", "input": "project_7", "keys": ["c_region"], "aggregates": ["sum(o_total) AS sum_1"], "phase": "partial"},
+  {"id": "exchange_9", "op": "exchange", "input": "aggregate_8", "kind": "shuffle", "keys": ["c_region"]},
+  {"id": "aggregate_10", "op": "aggregate", "input": "exchange_9", "keys": ["c_region"], "aggregates": ["sum(o_total) AS sum_1"], "phase": "final"},
+  {"id": "project_11", "op": "project", "input": "aggregate_10", "columns": ["c_region", "sum_1 AS total"]},
+  {"id": "sort_12", "op": "sort", "input": "project_11", "by": ["total DESC"], "limit": 3, "phase": "partial"},
+  {"id": "exchange_13", "op": "exchange", "input": "sort_12", "kind": "gather"},
+  {"id": "sort_14", "op": "sort", "input": "exchange_13", "by": ["total DESC"], "limit": 3, "phase": "final"}]}
+-- sort phases that are not correct

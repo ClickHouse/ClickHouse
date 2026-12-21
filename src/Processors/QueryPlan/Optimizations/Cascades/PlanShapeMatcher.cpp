@@ -3,6 +3,7 @@
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/BroadcastExchangeStep.h>
 #include <Processors/QueryPlan/GatherExchangeStep.h>
+#include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/ImplementationStrategy.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
@@ -192,7 +193,7 @@ private:
         UNREACHABLE();
     }
 
-    static bool isExchangeOfNode(const GroupExpression & alternative, const PlanShape::Node & node)
+    [[nodiscard]] bool isExchangeOfNode(const GroupExpression & alternative, const PlanShape::Node & node) const
     {
         if (!alternative.isEnforcer())
             return false;
@@ -202,9 +203,11 @@ private:
         {
             case PlanShape::ExchangeKind::Gather:
             {
-                /// A gather that merges sorted streams needs a sort on each node, which the document cannot say.
+                /// A gather merges sorted rows only above the partial node of a sort in two phases, which sorts the rows
+                /// on each node. There a gather that does not keep the order is not the plan of the document.
                 const auto * gather = typeid_cast<const GatherExchangeStep *>(step);
-                return gather && !gather->getMaintainSortDescription();
+                const bool is_above_partial_sort = shape.nodes[node.inputs.front()].kind == PlanShape::NodeKind::PartialSort;
+                return gather && gather->getMaintainSortDescription().has_value() == is_above_partial_sort;
             }
             case PlanShape::ExchangeKind::Broadcast:
                 return typeid_cast<const BroadcastExchangeStep *>(step) != nullptr;
@@ -395,18 +398,22 @@ private:
     {
         const auto * step = alternative.getQueryPlanStep();
 
+        const auto node_kind = shape.nodes[node].kind;
+
         if (alternative.isEnforcer())
         {
             /// The sort of a `sort` node: the optimizer keeps a sort without a limit as a required order and adds the
-            /// step again. An exchange is taken only at an exchange node.
-            if (typeid_cast<const SortingStep *>(step) == nullptr)
+            /// step again. An exchange is taken only at an exchange node. A node of a sort in two phases has a limit,
+            /// so its sort is a step of the plan and not a required order.
+            const bool is_sort_in_two_phases = node_kind == PlanShape::NodeKind::PartialSort || node_kind == PlanShape::NodeKind::FinalSort;
+            if (typeid_cast<const SortingStep *>(step) == nullptr || is_sort_in_two_phases)
                 return {};
             return Nodes{node};
         }
 
         const auto plan_group_it = plan_groups.find(group_id);
         if (plan_group_it == plan_groups.end())
-            return nodesOfPartialAggregationInput(group_id, alternative, node);
+            return nodesOfPartialOperatorInput(group_id, alternative, node);
 
         const auto & plan_group = plan_group_it->second;
         if (plan_group.owner != node)
@@ -414,16 +421,23 @@ private:
                 "The walk of a plan document is at the node '{}' in a group of the node '{}'",
                 shape.nodes[node].id, shape.nodes[plan_group.owner].id);
 
-        if (shape.nodes[node].kind == PlanShape::NodeKind::FinalAggregate && typeid_cast<const AggregatingStep *>(plan_group.step))
+        /// The final phase of an operator in two phases: the merge of the aggregation states, or the limit over the
+        /// merged sorted rows. The rule that splits the operator puts the partial operator into a new group, which the
+        /// `partial` node of the document must match.
+        const bool is_final_aggregation = node_kind == PlanShape::NodeKind::FinalAggregate
+            && typeid_cast<const AggregatingStep *>(plan_group.step);
+        const bool is_final_sort = node_kind == PlanShape::NodeKind::FinalSort && typeid_cast<const SortingStep *>(plan_group.step);
+        if (is_final_aggregation || is_final_sort)
         {
-            /// The merge of the aggregation states. The rule that splits the aggregation puts the partial aggregation into
-            /// a new group, which the `partial` node of the document must match.
-            if (typeid_cast<const MergingAggregatedStep *>(step) == nullptr || alternative.inputs.size() != 1)
+            const bool is_final_step = is_final_aggregation
+                ? typeid_cast<const MergingAggregatedStep *>(step) != nullptr
+                : typeid_cast<const LimitStep *>(step) != nullptr;
+            if (!is_final_step || alternative.inputs.size() != 1)
                 return {};
             const GroupId partial_group_id = alternative.inputs.front().group_id;
             if (plan_groups.contains(partial_group_id))
                 return {};
-            input_of_partial_aggregation[partial_group_id] = plan_group.inputs.front();
+            input_of_partial_operator[partial_group_id] = plan_group.inputs.front();
             return Nodes{shape.nodes[node].inputs.front()};
         }
 
@@ -448,18 +462,37 @@ private:
         return nodes;
     }
 
-    std::optional<Nodes> nodesOfPartialAggregationInput(GroupId group_id, const GroupExpression & alternative, size_t node) const
+    /// Whether the alternative is the first phase of the operator that the document has at `node`.
+    [[nodiscard]] bool isPartialOperatorOfNode(const GroupExpression & alternative, size_t node) const
     {
-        const auto aggregation_input = input_of_partial_aggregation.find(group_id);
-        if (aggregation_input == input_of_partial_aggregation.end() || shape.nodes[node].kind != PlanShape::NodeKind::PartialAggregate)
+        const auto * step = alternative.getQueryPlanStep();
+        const auto node_kind = shape.nodes[node].kind;
+
+        if (node_kind == PlanShape::NodeKind::PartialAggregate)
+            return typeid_cast<const AggregatingStep *>(step) != nullptr
+                && dynamic_cast<const PartialAggregationStrategy *>(alternative.strategy.get()) != nullptr;
+
+        if (node_kind == PlanShape::NodeKind::PartialSort)
+        {
+            const auto * sorting = typeid_cast<const SortingStep *>(step);
+            return sorting && sorting->isPartialTopN();
+        }
+
+        return false;
+    }
+
+    /// For a group that the split of an operator in two phases added.
+    std::optional<Nodes> nodesOfPartialOperatorInput(GroupId group_id, const GroupExpression & alternative, size_t node) const
+    {
+        const auto operator_input = input_of_partial_operator.find(group_id);
+        if (operator_input == input_of_partial_operator.end())
             return {};
 
-        /// Only the partial aggregation over the input of the aggregation of the document. The group can also have
-        /// the result of other rules, for example a partial aggregation below a join.
-        if (typeid_cast<const AggregatingStep *>(alternative.getQueryPlanStep()) == nullptr
-            || dynamic_cast<const PartialAggregationStrategy *>(alternative.strategy.get()) == nullptr
+        /// Only the partial operator over the input of the operator of the document. The group can also have the
+        /// result of other rules, for example a partial aggregation below a join.
+        if (!isPartialOperatorOfNode(alternative, node)
             || alternative.inputs.size() != 1
-            || alternative.inputs.front().group_id != aggregation_input->second)
+            || alternative.inputs.front().group_id != operator_input->second)
             return {};
 
         const auto input_node = nodeOfInput(alternative.inputs.front(), node);
@@ -488,8 +521,8 @@ private:
     const PlanShape & shape;
 
     UnorderedMapWithMemoryTracking<GroupId, PlanGroup> plan_groups;
-    /// For the group that the split of an aggregation in two phases added: the input group of the aggregation.
-    UnorderedMapWithMemoryTracking<GroupId, GroupId> input_of_partial_aggregation;
+    /// For the group that the split of an aggregation or of a sort in two phases added: the input group of the operator.
+    UnorderedMapWithMemoryTracking<GroupId, GroupId> input_of_partial_operator;
 
     /// The choices of the walk so far, in the order of the walk.
     VectorWithMemoryTracking<Choice> choices;

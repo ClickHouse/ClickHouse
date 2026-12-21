@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <Interpreters/InDepthNodeVisitor.h>
 #include <Interpreters/InterpreterRunPlanQuery.h>
+#include <Interpreters/PlanDocumentExporter.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -109,6 +110,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_experimental_query_plan_document;
     extern const SettingsBool enable_substrait;
     extern const SettingsBool explain_syntax_single_record;
     extern const SettingsBool use_skip_indexes_on_data_read;
@@ -666,6 +668,8 @@ struct QueryPlanSettings
     bool json = false;
     /// The level of the report of the Cascades choices (`cascades_choices = 1`); 0 prints the plan as usual.
     Int64 cascades_choices = 0;
+    /// Prints the optimized plan as a plan document, which `RUN PLAN` takes.
+    bool plan_document = false;
 
     constexpr static char name[] = "PLAN";
 
@@ -684,6 +688,7 @@ struct QueryPlanSettings
             {"fragments", query_plan_options.fragments},
             {"tree", query_plan_options.tree},
             {"keep_logical_steps", keep_logical_steps},
+            {"plan_document", plan_document},
             {"input_headers", query_plan_options.input_headers},
             {"column_structure", query_plan_options.column_structure},
             {"compact", query_plan_options.compact},
@@ -1267,6 +1272,20 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Option 'fragments' requires option 'optimize'");
             }
 
+            if (settings.plan_document)
+            {
+                if (!query_context->getSettingsRef()[Setting::allow_experimental_query_plan_document])
+                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                        "Option 'plan_document' is experimental. Set `allow_experimental_query_plan_document` to enable it");
+                if (!settings.optimize)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Option 'plan_document' requires option 'optimize'");
+                if (settings.json || settings.query_plan_options.fragments || settings.query_plan_options.tree
+                    || settings.query_plan_options.distributed || settings.cascades_choices > 0)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "Option 'plan_document' is not supported with the options 'json', 'fragments', 'tree', 'distributed' "
+                        "and 'cascades_choices'");
+            }
+
             /// The `json = 1` document: a one-element array holding `element`, written as one record. `fragments = 1`
             /// writes its keys in camelCase, the keys of the steps too, so a reader of it sees one style.
             const auto write_json = [&](std::unique_ptr<JSONBuilder::JSONMap> element, bool camel_case_keys)
@@ -1321,7 +1340,8 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 auto optimization_settings = plan_document_optimization_settings
                     ? std::move(*plan_document_optimization_settings)
                     : QueryPlanOptimizationSettings(context);
-                optimization_settings.keep_logical_steps = settings.keep_logical_steps;
+                /// A plan document has the join as the optimizer chose it, before it becomes the steps of one algorithm.
+                optimization_settings.keep_logical_steps = settings.keep_logical_steps || settings.plan_document;
                 optimization_settings.is_explain = true;
                 optimization_settings.use_skip_indexes_on_data_read_at_execution = getContext()->getSettingsRef()[Setting::use_skip_indexes_on_data_read];
                 optimization_settings.max_step_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
@@ -1339,6 +1359,12 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                             "Option 'cascades_choices' needs a plan of the Cascades optimizer "
                             "(make_distributed_plan = 1, enable_cascades_optimizer = 1)");
                     buf << optimization_settings.cascades_choices_report->text;
+                    break;
+                }
+
+                if (settings.plan_document)
+                {
+                    buf << exportPlanDocument(plan).toJSON();
                     break;
                 }
 

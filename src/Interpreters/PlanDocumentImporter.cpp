@@ -22,6 +22,7 @@
 #include <Parsers/parseQuery.h>
 #include <Planner/Planner.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/SortingStep.h>
 #include <Storages/StorageDummy.h>
 
 #include <Poco/String.h>
@@ -172,10 +173,16 @@ private:
                     shape_node.kind = PlanShape::NodeKind::Project;
                     break;
                 case NodeKind::Aggregate:
-                    if (node.phase == PlanDocument::AggregatePhase::Partial)
+                    if (node.phase == PlanDocument::Phase::Partial)
                         shape_node.kind = PlanShape::NodeKind::PartialAggregate;
-                    else if (node.phase == PlanDocument::AggregatePhase::Final)
+                    else if (node.phase == PlanDocument::Phase::Final)
                         shape_node.kind = PlanShape::NodeKind::FinalAggregate;
+                    break;
+                case NodeKind::Sort:
+                    if (node.phase == PlanDocument::Phase::Partial)
+                        shape_node.kind = PlanShape::NodeKind::PartialSort;
+                    else if (node.phase == PlanDocument::Phase::Final)
+                        shape_node.kind = PlanShape::NodeKind::FinalSort;
                     break;
                 case NodeKind::Exchange:
                     shape_node.kind = PlanShape::NodeKind::Exchange;
@@ -356,8 +363,8 @@ private:
         return planSelect(index, select, makeInputs(std::move(left), std::move(right)), node_context);
     }
 
-    /// The `partial` node below a `final` node, with only exchanges between them.
-    size_t findPartialAggregate(size_t final_index) const
+    /// The `partial` node below a `final` node of the same operator, with only exchanges between them.
+    size_t findPartialNode(size_t final_index, const char * operator_name) const
     {
         const auto & final_node = document.nodes[final_index];
         size_t index = final_node.inputs.front();
@@ -365,17 +372,17 @@ private:
             index = document.nodes[index].inputs.front();
 
         const auto & partial_node = document.nodes[index];
-        if (partial_node.kind != NodeKind::Aggregate || partial_node.phase != PlanDocument::AggregatePhase::Partial)
+        if (partial_node.kind != final_node.kind || partial_node.phase != PlanDocument::Phase::Partial)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Plan document: the final aggregate node '{}' must have a partial aggregate node below it, with only exchange "
-                "nodes between them, but the node '{}' is there", final_node.id, partial_node.id);
+                "Plan document: the final {0} node '{1}' must have a partial {0} node below it, with only exchange "
+                "nodes between them, but the node '{2}' is there", operator_name, final_node.id, partial_node.id);
         return index;
     }
 
     QueryPlan importAggregate(size_t index)
     {
         const auto & node = document.nodes[index];
-        if (node.phase == PlanDocument::AggregatePhase::Partial)
+        if (node.phase == PlanDocument::Phase::Partial)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Plan document: the partial aggregate node '{}' must be below a final aggregate node, with only exchange "
                 "nodes between them", node.id);
@@ -384,7 +391,7 @@ private:
         const auto aggregates = checkedExpressionsWithAliases(node.aggregates, node, "an aggregate");
 
         size_t input_owner_index = index;
-        if (node.phase == PlanDocument::AggregatePhase::Final)
+        if (node.phase == PlanDocument::Phase::Final)
         {
             if (!is_distributed)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -392,7 +399,7 @@ private:
                     "for one node, where an aggregation has one phase", node.id);
 
             /// Both nodes describe one aggregation, so they must name the same keys and aggregates.
-            input_owner_index = findPartialAggregate(index);
+            input_owner_index = findPartialNode(index, "aggregate");
             const auto & partial_node = document.nodes[input_owner_index];
             if (checkedExpressions(partial_node.keys, partial_node, "a key") != keys
                 || checkedExpressionsWithAliases(partial_node.aggregates, partial_node, "an aggregate") != aggregates)
@@ -410,7 +417,7 @@ private:
             select += fmt::format(" GROUP BY {}", commaSeparated(keys));
 
         auto plan = planSelect(index, select, makeInputs(std::move(input)), Context::createCopy(context), input_owner_index);
-        if (node.phase == PlanDocument::AggregatePhase::Final)
+        if (node.phase == PlanDocument::Phase::Final)
             nameKeysOfExchangesAbovePartial(index, keys, plan);
         return plan;
     }
@@ -456,24 +463,64 @@ private:
         }
     }
 
-    QueryPlan importSort(size_t index)
+    Names checkedSortElements(const Node & node) const
     {
-        const auto & node = document.nodes[index];
-        auto input = importNode(node.inputs.front());
-
         Names sort_elements;
         for (const auto & text : node.sort_by)
         {
             ParserOrderByElement parser;
             sort_elements.push_back(checkedText(parser, text, node, "a sort element"));
         }
+        return sort_elements;
+    }
+
+    /// The partial node of the final sort node at `index`. Checks that the two nodes describe one sort and that the
+    /// exchanges between them keep the order of the rows.
+    size_t findPartialSort(size_t index) const
+    {
+        const auto & node = document.nodes[index];
+        if (!is_distributed)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: the sort node '{}' has a phase, but the document has no exchange nodes, so it is a plan "
+                "for one node, where a sort has one phase", node.id);
+
+        const size_t partial_index = findPartialNode(index, "sort");
+        const auto & partial_node = document.nodes[partial_index];
+        if (checkedSortElements(partial_node) != checkedSortElements(node) || partial_node.limit != node.limit)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: the final sort node '{}' and its partial sort node '{}' must have the same sort elements "
+                "and the same limit", node.id, partial_node.id);
+
+        for (size_t exchange_index = node.inputs.front(); document.nodes[exchange_index].kind == NodeKind::Exchange;
+             exchange_index = document.nodes[exchange_index].inputs.front())
+        {
+            const auto & exchange = document.nodes[exchange_index];
+            if (exchange.exchange_kind != PlanDocument::ExchangeKind::Gather)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: the exchange node '{}' between the final sort node '{}' and its partial sort node must be "
+                    "a gather: only a gather keeps the sort order of the rows", exchange.id, node.id);
+        }
+        return partial_index;
+    }
+
+    QueryPlan importSort(size_t index)
+    {
+        const auto & node = document.nodes[index];
+        if (node.phase == PlanDocument::Phase::Partial)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: the partial sort node '{}' must be below a final sort node, with only exchange "
+                "nodes between them", node.id);
+
+        /// A sort in two phases is one sort over the input of its partial node. The optimizer has the two phases of it.
+        const size_t input_owner_index = node.phase == PlanDocument::Phase::Final ? findPartialSort(index) : index;
+        auto input = importNode(document.nodes[input_owner_index].inputs.front());
 
         String select = fmt::format("SELECT {} FROM {} ORDER BY {}",
-            backQuotedColumns(input.getCurrentHeader()->getNames()), inputTableName(0), commaSeparated(sort_elements));
+            backQuotedColumns(input.getCurrentHeader()->getNames()), inputTableName(0), commaSeparated(checkedSortElements(node)));
         if (node.limit)
             select += fmt::format(" LIMIT {}", *node.limit);
 
-        return planSelect(index, select, makeInputs(std::move(input)), Context::createCopy(context));
+        return planSelect(index, select, makeInputs(std::move(input)), Context::createCopy(context), input_owner_index);
     }
 
     QueryPlan importLimit(size_t index)
@@ -494,17 +541,22 @@ private:
     }
 
     /// Plans the `SELECT` of the node at `index`, puts the plans of the inputs in the places of the reads from the
-    /// input tables, and records which node each new step belongs to. The steps below the aggregation belong to the
-    /// node `owner_below_aggregation`: for an aggregation in two phases this is the partial node.
+    /// input tables, and records which node each new step belongs to. The steps below the aggregation or the sort of
+    /// the node belong to the node `owner_of_partial_steps`: for an operator in two phases this is the partial node.
     QueryPlan planSelect(
         size_t index,
         const String & select,
         VectorWithMemoryTracking<QueryPlan> inputs,
         const ContextMutablePtr & node_context,
-        std::optional<size_t> owner_below_aggregation = {})
+        std::optional<size_t> owner_of_partial_steps = {})
     {
         const auto & node = document.nodes[index];
         const auto & settings = context->getSettingsRef();
+
+        /// An input gives whole columns. With this setting the analyzer would read a part of a column, such as an
+        /// element of a tuple, from the input table as its own column, which the plan of the input does not have.
+        if (!inputs.empty())
+            node_context->setSetting("optimize_functions_to_subcolumns", false);
 
         ParserSelectWithUnionQuery parser;
         const ASTPtr ast = parseQuery(
@@ -550,7 +602,7 @@ private:
         }
 
         putInputPlans(plan, node, input_storages, std::move(inputs));
-        setStepOwners(plan.getRootNode(), index, owner_below_aggregation.value_or(index));
+        setStepOwners(plan.getRootNode(), node.kind, index, owner_of_partial_steps.value_or(index));
         return plan;
     }
 
@@ -593,17 +645,21 @@ private:
         }
     }
 
-    /// The steps of the inputs have their owners already, so the walk stops at them.
-    void setStepOwners(QueryPlan::Node * plan_node, size_t owner, size_t owner_below_aggregation)
+    /// The steps of the inputs have their owners already, so the walk stops at them. The steps below the aggregation
+    /// of an `aggregate` node, or below the sort of a `sort` node, belong to `owner_of_partial_steps`.
+    void setStepOwners(QueryPlan::Node * plan_node, NodeKind kind, size_t owner, size_t owner_of_partial_steps)
     {
         if (!shape->owner_of_step.emplace(plan_node->step.get(), owner).second)
             return;
 
-        if (typeid_cast<const AggregatingStep *>(plan_node->step.get()))
-            owner = owner_below_aggregation;
+        const auto * step = plan_node->step.get();
+        const bool is_operator_of_node = (kind == NodeKind::Aggregate && typeid_cast<const AggregatingStep *>(step))
+            || (kind == NodeKind::Sort && typeid_cast<const SortingStep *>(step));
+        if (is_operator_of_node)
+            owner = owner_of_partial_steps;
 
         for (auto * child : plan_node->children)
-            setStepOwners(child, owner, owner_below_aggregation);
+            setStepOwners(child, kind, owner, owner_of_partial_steps);
     }
 
     const PlanDocument & document;
