@@ -3003,23 +3003,50 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     /// compare numbers accurately, while a `CAST` of the RHS to the LHS type would
                     /// truncate the value (`CAST(-0.6 AS Int64)` is `0`) and break the `Set` contract
                     /// of the constant path.
+                    QueryTreeNodePtr left_argument = fn_args[0];
                     QueryTreeNodePtr right_argument = fn_args[1];
                     const auto & left_type = in_first_argument->getResultType();
-                    if (!left_type->onlyNull() && !isTuple(removeNullable(left_type)))
+                    const auto & right_type = non_const_set_candidate->getResultType();
+                    if (!left_type->onlyNull())
                     {
-                        const auto & right_type = non_const_set_candidate->getResultType();
-                        const bool is_number_comparison = isNumber(removeNullable(removeLowCardinality(left_type)))
-                            && isNumber(removeNullable(removeLowCardinality(right_type)));
-                        if (!is_number_comparison && !tryGetLeastSupertype(DataTypes{left_type, right_type}))
+                        if (isTuple(removeNullable(left_type)))
                         {
-                            DataTypePtr cast_elements_to = left_type;
-                            if (isNullableOrLowCardinalityNullable(right_type) || !compare_nulls)
-                                cast_elements_to = makeNullableOrLowCardinalityNullableSafe(cast_elements_to);
-                            right_argument = castNodeToType(right_argument, cast_elements_to, scope);
+                            /// Match `IN (SELECT <String>)`: `Set::castToKeyType` casts the whole tuple
+                            /// LHS to its single `String` key using an internal cast with default
+                            /// `FormatSettings`, so output presentation settings cannot alter membership
+                            /// and non-tuple / `NULL` strings do not throw.
+                            if (isString(removeNullable(removeLowCardinality(right_type)))
+                                && !tryGetLeastSupertype(DataTypes{left_type, right_type}))
+                            {
+                                DataTypePtr left_text_type = make_intrusive<DataTypeString>();
+                                if (isNullableOrLowCardinalityNullable(left_type))
+                                    left_text_type = makeNullable(left_text_type);
+
+                                auto cast_node = std::make_shared<FunctionNode>("_CAST");
+                                auto cast_args = std::make_shared<ListNode>();
+                                cast_args->getNodes().push_back(left_argument);
+                                cast_args->getNodes().push_back(
+                                    std::make_shared<ConstantNode>(left_text_type->getName(), make_intrusive<DataTypeString>()));
+                                cast_node->getArgumentsNode() = std::move(cast_args);
+                                left_argument = std::move(cast_node);
+                                resolveFunction(left_argument, scope);
+                            }
+                        }
+                        else
+                        {
+                            const bool is_number_comparison = isNumber(removeNullable(removeLowCardinality(left_type)))
+                                && isNumber(removeNullable(removeLowCardinality(right_type)));
+                            if (!is_number_comparison && !tryGetLeastSupertype(DataTypes{left_type, right_type}))
+                            {
+                                DataTypePtr cast_elements_to = left_type;
+                                if (isNullableOrLowCardinalityNullable(right_type) || !compare_nulls)
+                                    cast_elements_to = makeNullableOrLowCardinalityNullableSafe(cast_elements_to);
+                                right_argument = castNodeToType(right_argument, cast_elements_to, scope);
+                            }
                         }
                     }
 
-                    node = buildScalarInComparison(fn_args[0], right_argument, is_not_in, compare_nulls);
+                    node = buildScalarInComparison(left_argument, right_argument, is_not_in, compare_nulls);
                     resolveFunction(node, scope);
                     return ProjectionNames{proj};
                 }

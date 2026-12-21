@@ -5575,9 +5575,11 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
 FunctionConvertSettingsPtr createFunctionConvertSettings(
     const ContextPtr & context,
     FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior,
-    const InternalCastSettings & internal_settings)
+    const InternalCastSettings & internal_settings,
+    bool use_default_format_settings)
 {
-    return std::make_shared<const FunctionConvertSettings>(context, date_time_overflow_behavior, internal_settings);
+    return std::make_shared<const FunctionConvertSettings>(
+        context, date_time_overflow_behavior, internal_settings, use_default_format_settings);
 }
 
 FunctionBasePtr createFunctionBaseCast(
