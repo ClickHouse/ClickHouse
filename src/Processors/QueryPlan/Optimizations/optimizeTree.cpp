@@ -479,8 +479,10 @@ void optimizeTreeSecondPass(
     if (join_runtime_filters_were_added || predicates_were_propagated)
     {
         rerun_filter_push_down(/*rewrite_regardless_of_settings=*/join_runtime_filters_were_added);
+        if (join_runtime_filters_were_added)
+            traverseQueryPlan(stack, root, [](auto & frame_node) { markRuntimeFiltersCheckingProbedRows(frame_node); });
 
-        /// After the __applyFilter conjuncts settled, register them on the reading steps
+        /// After the `__applyFilter` conjuncts settled, register them on the reading steps
         /// (both the read-time index analysis and seal-gated reading consume them).
         if (join_runtime_filters_were_added
             && (optimization_settings.enable_join_runtime_filters_index_analysis
