@@ -127,3 +127,19 @@
 3	42	0
 1	42	0
 2	42	0
+=== 11. Flattened Nested Map ALTER MODIFY (Wide & Compact, plus renamed leaf) ===
+1	['10','']	['','']
+1	['10','']	['','']
+1	['10','']	['','']
+1	['10','']	['','']
+1	[10,0]	[0,0]
+1	[10,0]	[0,0]
+=== 12. Unchanged Map inside Tuple/Nested with unconvertible altered sibling ===
+10	0
+1	10	0
+1	[10,0]	[0,0]
+=== 13. On-fly ALTER UPDATE -> lightweight UPDATE -> ALTER MODIFY COLUMN ===
+1	99		10
+2	20		20
+1	99		10
+2	20		20

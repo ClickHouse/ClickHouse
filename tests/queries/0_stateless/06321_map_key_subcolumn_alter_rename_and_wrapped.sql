@@ -513,3 +513,124 @@ SELECT x, m.key_a, m.key_missing
 FROM (SELECT map('a', toInt64(42)) AS m, arrayJoin([1, 2]) AS x)
 ORDER BY x
 SETTINGS enable_lazy_columns_replication = 1;
+
+SELECT '=== 11. Flattened Nested Map ALTER MODIFY (Wide & Compact, plus renamed leaf) ===';
+
+DROP TABLE IF EXISTS t_nested_wide;
+CREATE TABLE t_nested_wide (id UInt64, n Nested(m Map(String, Int32), bad String))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0;
+
+SYSTEM STOP MERGES t_nested_wide;
+INSERT INTO t_nested_wide VALUES (1, [{'a': 10}, {}], ['bad1', 'bad2']);
+ALTER TABLE t_nested_wide MODIFY COLUMN `n.m` Array(Map(String, String)) SETTINGS alter_sync = 0;
+
+SELECT id, n.m.key_a, n.m.key_absent FROM t_nested_wide ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT id, arrayMap(x -> x['a'], `n.m`), arrayMap(x -> x['absent'], `n.m`) FROM t_nested_wide ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+DROP TABLE t_nested_wide;
+
+DROP TABLE IF EXISTS t_nested_compact;
+CREATE TABLE t_nested_compact (id UInt64, n Nested(m Map(String, Int32), bad String))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 100000000,
+    min_rows_for_wide_part = 100000000;
+
+SYSTEM STOP MERGES t_nested_compact;
+INSERT INTO t_nested_compact VALUES (1, [{'a': 10}, {}], ['bad1', 'bad2']);
+ALTER TABLE t_nested_compact MODIFY COLUMN `n.m` Array(Map(String, String)) SETTINGS alter_sync = 0;
+
+SELECT id, n.m.key_a, n.m.key_absent FROM t_nested_compact ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT id, arrayMap(x -> x['a'], `n.m`), arrayMap(x -> x['absent'], `n.m`) FROM t_nested_compact ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+DROP TABLE t_nested_compact;
+
+DROP TABLE IF EXISTS t_nested_rename_wide;
+CREATE TABLE t_nested_rename_wide (id UInt64, n Nested(m Map(String, Int32)))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0;
+
+SYSTEM STOP MERGES t_nested_rename_wide;
+INSERT INTO t_nested_rename_wide VALUES (1, [{'a': 10}, {}]);
+ALTER TABLE t_nested_rename_wide RENAME COLUMN `n.m` TO `n.m2` SETTINGS alter_sync = 0;
+
+SELECT id, n.m2.key_a, n.m2.key_absent FROM t_nested_rename_wide ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT id, arrayMap(x -> x['a'], `n.m2`), arrayMap(x -> x['absent'], `n.m2`) FROM t_nested_rename_wide ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+DROP TABLE t_nested_rename_wide;
+
+SELECT '=== 12. Unchanged Map inside Tuple/Nested with unconvertible altered sibling ===';
+
+DROP TABLE IF EXISTS t_tuple_sibling_mem;
+CREATE TABLE t_tuple_sibling_mem (t Tuple(m Map(String, Int32), bad String)) ENGINE = Memory;
+INSERT INTO t_tuple_sibling_mem VALUES (({'a': 10}, 'bad'));
+ALTER TABLE t_tuple_sibling_mem MODIFY COLUMN t Tuple(m Map(String, Int32), bad UInt64);
+SELECT t.m.key_a, t.m.key_absent FROM t_tuple_sibling_mem;
+DROP TABLE t_tuple_sibling_mem;
+
+DROP TABLE IF EXISTS t_tuple_sibling_mt;
+CREATE TABLE t_tuple_sibling_mt (id UInt64, t Tuple(m Map(String, Int32), bad String))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0;
+
+SYSTEM STOP MERGES t_tuple_sibling_mt;
+INSERT INTO t_tuple_sibling_mt VALUES (1, ({'a': 10}, 'bad'));
+ALTER TABLE t_tuple_sibling_mt MODIFY COLUMN t Tuple(m Map(String, Int32), bad UInt64) SETTINGS alter_sync = 0;
+SELECT id, t.m.key_a, t.m.key_absent FROM t_tuple_sibling_mt ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+DROP TABLE t_tuple_sibling_mt;
+
+DROP TABLE IF EXISTS t_nested_sibling_mt;
+CREATE TABLE t_nested_sibling_mt (id UInt64, n Nested(m Map(String, Int32), bad String))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0;
+
+SYSTEM STOP MERGES t_nested_sibling_mt;
+INSERT INTO t_nested_sibling_mt VALUES (1, [{'a': 10}, {}], ['bad1', 'bad2']);
+ALTER TABLE t_nested_sibling_mt MODIFY COLUMN `n.bad` Array(UInt64) SETTINGS alter_sync = 0;
+SELECT id, n.m.key_a, n.m.key_absent FROM t_nested_sibling_mt ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+DROP TABLE t_nested_sibling_mt;
+
+SELECT '=== 13. On-fly ALTER UPDATE -> lightweight UPDATE -> ALTER MODIFY COLUMN ===';
+
+DROP TABLE IF EXISTS t_interleaved_mut_lwu;
+CREATE TABLE t_interleaved_mut_lwu (id UInt64, m Map(String, Int32), x UInt64)
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0,
+    enable_block_number_column = 1,
+    enable_block_offset_column = 1;
+
+SYSTEM STOP MERGES t_interleaved_mut_lwu;
+INSERT INTO t_interleaved_mut_lwu VALUES (1, {'a': 10}, 0), (2, {'a': 20}, 0);
+ALTER TABLE t_interleaved_mut_lwu UPDATE x = m['a'] WHERE 1 SETTINGS mutations_sync = 0;
+UPDATE t_interleaved_mut_lwu SET m = map('a', 99) WHERE id = 1;
+ALTER TABLE t_interleaved_mut_lwu MODIFY COLUMN m Map(String, String) SETTINGS alter_sync = 0;
+
+SELECT id, m.key_a, m.key_absent, x FROM t_interleaved_mut_lwu ORDER BY id SETTINGS apply_mutations_on_fly = 1, optimize_functions_to_subcolumns = 1;
+SELECT id, m['a'], m['absent'], x FROM t_interleaved_mut_lwu ORDER BY id SETTINGS apply_mutations_on_fly = 1, optimize_functions_to_subcolumns = 0;
+DROP TABLE t_interleaved_mut_lwu;

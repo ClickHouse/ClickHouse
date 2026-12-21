@@ -41,9 +41,20 @@ std::optional<std::pair<String, String>> tryParseMapSubcolumnName(
 /// of `type_in_storage` (at top level or nested inside containers such as `Tuple` / `Array`).
 bool isMapKeyValueSubcolumn(const IDataType & type_in_storage, std::string_view subcolumn_name);
 
-/// Returns true if `type_in_part` differs from `type_in_storage` and `subcolumn_name`
-/// is a dynamic `Map` key-value subcolumn (`key_<k>`) of `type_in_storage`.
+/// Returns true if `subcolumn_name_in_storage` is a dynamic `Map` key-value subcolumn (`key_<k>`)
+/// of `type_in_storage` whose specific enclosing `Map` (or its resolved subcolumn type along the path)
+/// differs from `type_in_part` at `subcolumn_name_in_part`. Unrelated sibling changes in an enclosing
+/// `Tuple` or `Nested` do not mark the `Map` key subcolumn as altered.
 bool isAlteredMapKeyValueSubcolumn(
-    const IDataType & type_in_part, const IDataType & type_in_storage, std::string_view subcolumn_name);
+    const IDataType & type_in_part,
+    const IDataType & type_in_storage,
+    std::string_view subcolumn_name_in_part,
+    std::string_view subcolumn_name_in_storage);
+
+inline bool isAlteredMapKeyValueSubcolumn(
+    const IDataType & type_in_part, const IDataType & type_in_storage, std::string_view subcolumn_name)
+{
+    return isAlteredMapKeyValueSubcolumn(type_in_part, type_in_storage, subcolumn_name, subcolumn_name);
+}
 
 }

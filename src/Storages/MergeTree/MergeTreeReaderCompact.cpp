@@ -5,7 +5,6 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <DataTypes/Serializations/getSubcolumnsDeserializationOrder.h>
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>
-#include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationArray.h>
 #include <Interpreters/Context.h>
@@ -95,8 +94,10 @@ void MergeTreeReaderCompact::fillColumnPositions()
         auto & column_to_read = columns_to_read[i];
         auto position = data_part_info_for_read->getColumnPosition(column_to_read.getNameInStorage());
 
-        /// Column was dropped by a pending mutation or invalidated. Don't read stale data;
-        if (position.has_value() && (isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i)))
+        /// Column was dropped by a pending mutation, invalidated, or is an altered `Map` key subcolumn
+        /// deferred to `evaluateMissingDefaults` over the injected parent column. Don't read stale data;
+        if (position.has_value()
+            && (isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i) || isAlteredMapKeySubcolumn(i)))
             position.reset();
 
         if (position.has_value() && column_to_read.isSubcolumn())
@@ -114,14 +115,9 @@ void MergeTreeReaderCompact::fillColumnPositions()
             const bool is_quantize = custom && typeidEquals(typeid(*custom), typeid(SerializationQuantizedVector));
             /// For a Quantize column the part's serialization is the re-wrapped one that lost the companion
             /// subcolumns, so the presence is decided from the storage type and its own custom serialization.
-            /// An altered `Map` key subcolumn whose physical parent has a different type in the part is left
-            /// to `evaluateMissingDefaults` (reading the injected parent column), so mark it absent here.
-            const bool is_altered_map_key = isAlteredMapKeyValueSubcolumn(
-                *storage_column_from_part.type, *column_to_read.getTypeInStorage(), subcolumn_name);
-            const bool has_subcolumn = !is_altered_map_key
-                && (is_quantize
-                    ? column_to_read.getTypeInStorage()->hasSubcolumn(subcolumn_name)
-                    : hasSubcolumnInPart(name_in_storage, *storage_column_from_part.type, subcolumn_name));
+            const bool has_subcolumn = is_quantize
+                ? column_to_read.getTypeInStorage()->hasSubcolumn(subcolumn_name)
+                : hasSubcolumnInPart(name_in_storage, *storage_column_from_part.type, subcolumn_name);
             if (!has_subcolumn)
                 position.reset();
         }
@@ -135,7 +131,8 @@ void MergeTreeReaderCompact::fillColumnPositions()
 
         /// If array of Nested column is missing in part,
         /// we have to read its offsets if they exist.
-        if (!column_positions[i])
+        /// An altered `Map` key subcolumn is extracted from its injected parent column instead.
+        if (!column_positions[i] && !isAlteredMapKeySubcolumn(i))
             findPositionForMissedNested(i);
 
         if (column_positions[i] && !column_cacheable[i])

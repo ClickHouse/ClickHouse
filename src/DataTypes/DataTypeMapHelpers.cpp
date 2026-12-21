@@ -590,6 +590,28 @@ std::optional<std::pair<String, String>> tryParseMapSubcolumnName(
     return std::pair{std::move(map_column_name), std::move(serialized_key)};
 }
 
+namespace
+{
+
+DataTypePtr tryGetMapOwnerTypeAlongSubcolumn(
+    const IDataType & root_type, std::string_view subcolumn_name, std::string_view key_subcolumn_name)
+{
+    if (subcolumn_name == key_subcolumn_name)
+        return root_type.getPtr();
+
+    if (subcolumn_name.size() > key_subcolumn_name.size() + 1
+        && subcolumn_name.ends_with(key_subcolumn_name)
+        && subcolumn_name[subcolumn_name.size() - key_subcolumn_name.size() - 1] == '.')
+    {
+        auto owner_subcolumn = subcolumn_name.substr(0, subcolumn_name.size() - key_subcolumn_name.size() - 1);
+        return root_type.tryGetSubcolumnType(owner_subcolumn);
+    }
+
+    return nullptr;
+}
+
+}
+
 bool isMapKeyValueSubcolumn(const IDataType & type_in_storage, std::string_view subcolumn_name)
 {
     if (!subcolumn_name.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX) && !subcolumn_name.contains(map_key_marker))
@@ -600,9 +622,30 @@ bool isMapKeyValueSubcolumn(const IDataType & type_in_storage, std::string_view 
 }
 
 bool isAlteredMapKeyValueSubcolumn(
-    const IDataType & type_in_part, const IDataType & type_in_storage, std::string_view subcolumn_name)
+    const IDataType & type_in_part,
+    const IDataType & type_in_storage,
+    std::string_view subcolumn_name_in_part,
+    std::string_view subcolumn_name_in_storage)
 {
-    return !type_in_part.equals(type_in_storage) && isMapKeyValueSubcolumn(type_in_storage, subcolumn_name);
+    if (subcolumn_name_in_part == subcolumn_name_in_storage && type_in_part.equals(type_in_storage))
+        return false;
+
+    if (!subcolumn_name_in_storage.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX)
+        && !subcolumn_name_in_storage.contains(map_key_marker))
+        return false;
+
+    auto storage_info = type_in_storage.tryGetSubcolumnInfo(subcolumn_name_in_storage);
+    if (!storage_info || !SerializationMap::isKeyValueSubcolumn(storage_info->substreams_path))
+        return false;
+
+    const auto & key_subcolumn_name = storage_info->substreams_path.back().name_of_substream;
+    auto storage_map_owner_type = tryGetMapOwnerTypeAlongSubcolumn(type_in_storage, subcolumn_name_in_storage, key_subcolumn_name);
+    auto part_map_owner_type = tryGetMapOwnerTypeAlongSubcolumn(type_in_part, subcolumn_name_in_part, key_subcolumn_name);
+    if (!storage_map_owner_type || !part_map_owner_type || !part_map_owner_type->equals(*storage_map_owner_type))
+        return true;
+
+    auto part_subcolumn_type = type_in_part.tryGetSubcolumnType(subcolumn_name_in_part);
+    return !part_subcolumn_type || !part_subcolumn_type->equals(*storage_info->data.type);
 }
 
 }

@@ -1076,7 +1076,10 @@ void MergeTreeReadersChain::applyPatchesAfterReader(ReadResult & result, size_t 
     auto columns_for_patches = getColumnsForPatches(result_header, result.columns);
 
     using enum ColumnForPatch::Order;
-    std::set<ColumnForPatch::Order> suitable_orders = {AfterConversions, AfterEvaluatingDefaults};
+    /// Include `BeforeConversions` so patches written between an on-fly mutation step and a pending
+    /// `ALTER MODIFY COLUMN` (which have `perform_alter_conversions = false`) are still applied;
+    /// `applyPatches` casts mismatched patch columns to the already-converted result column type.
+    std::set<ColumnForPatch::Order> suitable_orders = {BeforeConversions, AfterConversions, AfterEvaluatingDefaults};
 
     applyPatches(
         result_header,
@@ -1087,6 +1090,23 @@ void MergeTreeReadersChain::applyPatchesAfterReader(ReadResult & result, size_t 
         columns_for_patches,
         suitable_orders,
         result.columns_for_patches);
+
+    if (!result.additional_columns.empty())
+    {
+        auto additional_header = result.additional_columns.cloneEmpty();
+        auto additional_cols = result.additional_columns.getColumns();
+        auto additional_columns_for_patches = getColumnsForPatches(additional_header, additional_cols);
+        applyPatches(
+            additional_header,
+            additional_cols,
+            result.patch_versions_block,
+            min_version,
+            max_version,
+            additional_columns_for_patches,
+            suitable_orders,
+            result.columns_for_patches);
+        result.additional_columns = additional_header.cloneWithColumns(additional_cols);
+    }
 }
 
 void MergeTreeReadersChain::applyPatches(

@@ -260,6 +260,14 @@ protected:
     /// Returns true if the column at position @pos in columns_to_read is a system column that was invalidated.
     [[nodiscard]] bool isSystemColumnInvalidated(size_t pos) const;
 
+    /// Returns true if the column at position @pos in `columns_to_read` is an altered `Map`
+    /// dynamic key subcolumn whose enclosing `Map` has an older type in this part and must be
+    /// extracted from the injected parent column in `evaluateMissingDefaults`.
+    [[nodiscard]] bool isAlteredMapKeySubcolumn(size_t pos) const
+    {
+        return pos < altered_map_key_columns.size() && altered_map_key_columns[pos] != 0;
+    }
+
     /// Same as `IDataType::hasSubcolumn` for the column @name_in_part of the part, but without
     /// building a serialization of it when the part already holds one.
     [[nodiscard]] bool hasSubcolumnInPart(const String & name_in_part, const IDataType & type_in_part, const String & subcolumn_name) const;
@@ -357,6 +365,7 @@ private:
         NameAndTypePair column;
         SerializationPtr serialization;
         bool frozen = false; /// absent from the part, with a marker of the type whose default the values are
+        bool is_altered_map_key = false; /// altered `Map` key subcolumn deferred to `evaluateMissingDefaults`
     };
 
     /// Resolves both at once: they share the lookup of the column in the part and, for a subcolumn, the
@@ -406,6 +415,10 @@ private:
     /// Resolved once per reader, from the lookup of the columns in the part: `fillMissingColumns` only replicates the
     /// one-row defaults on every read step.
     VectorWithMemoryTracking<FrozenColumn> frozen_columns;
+
+    /// Per-column flags parallel to `columns_to_read` for altered `Map` dynamic key subcolumns
+    /// skipped from direct part reads and extracted from their injected parent column instead.
+    std::vector<UInt8> altered_map_key_columns;
 
     mutable std::optional<bool> may_evaluate_missing_defaults;
 
