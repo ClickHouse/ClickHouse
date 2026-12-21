@@ -520,6 +520,18 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
                     /// block the drop of the tables it depended on. The same for the named collections:
                     /// a dependency that is not keyed by UUID would be inherited by the next table with this name.
                     on_table_gone();
+                    /// The hidden objects of the table can not be reached by retrying the drop of the table anymore.
+                    if (has_ivf_organization)
+                    {
+                        try
+                        {
+                            dropIvfInnerObjects(table_id, context_, /*sync=*/ false);
+                        }
+                        catch (...)
+                        {
+                            tryLogCurrentException(getLogger("InterpreterDropQuery"), "Failed to drop the hidden objects of a dropped table");
+                        }
+                    }
                 }
                 throw;
             }
