@@ -178,23 +178,28 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 22 also adds the `max_external_merge_fan_in` plan setting to the steps that merge temporary files: `Sorting`,
 /// `Window`, `Distinct`, `LimitBy` and `Join`. A peer below it receives no such setting and merges all its temporary
 /// files at once, as before.
-/// Version 23 adds the `enable_amac_in_hash_join` plan setting. Older plans use ordinary hash join lookups.
-/// Version 23 also writes the plan format (`QueryPlanSerializationFormat`) right after the version at the start of the
+/// Version 23 writes the plan format (`QueryPlanSerializationFormat`) right after the version at the start of the
 /// plan, and the version of every top-level `ActionsDAG` (`DBMS_ACTIONS_DAG_SERIALIZATION_VERSION`) at its start. A peer
-/// below it reads neither.
-/// Version 23 is also the version of release 26.12, with the backport of the plan format and the `ActionsDAG` version
-/// (https://github.com/ClickHouse/ClickHouse/pull/141455), but without `enable_amac_in_hash_join`. So the bytes of
-/// version 23 do not change anymore.
-/// Version 24 is the version of release 27.1. It renames the `adaptive_aggregator_combine_arg_min_max` plan setting to
-/// `adaptive_aggregator_combine_rows`, written only towards a peer at this version or above. The old name is an alias
-/// of the new one, so a worker at this version takes the value that an initiator of release 26.12 sends.
+/// below it reads neither. It is the version of release 26.12, with the backport of these two changes
+/// (https://github.com/ClickHouse/ClickHouse/pull/141455).
+/// Version 24 is the version of the release after 26.12. It renames the `adaptive_aggregator_combine_arg_min_max` plan
+/// setting to `adaptive_aggregator_combine_rows`, written only towards a peer at this version or above. The old name is
+/// an alias of the new one, so a worker at this version takes the value that an initiator of release 26.12 sends.
+/// Version 24 also adds the `enable_amac_in_hash_join` and `min_bytes_before_external_sort` plan settings, and version 1
+/// of `Filter`, which may carry the query condition cache key. Release 26.12 has none of them, so they moved from
+/// version 23 to version 24 after the backport.
 ///
 /// Rules for this version:
-/// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 24, the next release 25.
-///   Every change of the release cycle uses that value. Whoever bumps it also updates the "Last bumped for release" line
-///   below. A release branch never changes it, so the formats of a released version never change. The only exception
-///   is a backport that brings a release branch to a version which master already has, with the same bytes (26.12 at
-///   version 23). Then master bumps the version at once, so the version of the release branch does not change on master.
+/// - A release without changes keeps the version of the previous release. A new change uses a gate equal to
+///   `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION`, never a number, and sets `DBMS_QUERY_PLAN_SERIALIZATION_VERSION` to
+///   `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION` if it is not already set. The style check makes sure of both.
+/// - At the cut of a release, the release script makes the gates of `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION` literal
+///   numbers and raises `DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION` on master. A PR that is open during the cut
+///   gets the version of the next release when it merges. A release branch never changes the version, so the formats of
+///   a released version never change.
+/// - A backport of a change to a release branch gives the branch the version of master only if the branch then writes
+///   the same bytes as master at that version. The gates on master that the backport does not take then move to the
+///   next version.
 /// - It is the version of everything an initiator and its stateless workers exchange: the plan, the task and the data of
 ///   the tasks. The initiator writes at this constant. A worker reads every version from
 ///   `DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION` up to its own, and writes the data that others read in the
@@ -202,8 +207,8 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// - Workers are never older than their initiator: the deployment upgrades them first, and nothing checks it. An older
 ///   worker refuses the plan.
 /// - A change of any of them (a step name, a plan setting name written by `serializeSettings`, a field of the task or of
-///   the exchanged data) is written only at the value of the release that ships it or above. A change to the bytes a step
-///   writes in `IQueryPlanStep::serialize` is a new version of the step, with that value as `since_plan_version`
+///   the exchanged data) is written only at its gate or above. A change to the bytes a step writes in
+///   `IQueryPlanStep::serialize` is a new version of the step, with its gate as `since_plan_version`
 ///   (see `QueryPlanStepRegistry::StepVersions`).
 /// - A format of the exchanged data pinned to a constant (`DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION`,
 ///   `DBMS_DISTRIBUTED_PLAN_READ_BUCKET_MARKS_VERSION`) is written and read at that constant on both sides. Before raising
@@ -216,8 +221,14 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// - The task carries `compatibility` set to the initiator's release, so a newer worker resets the setting defaults changed
 ///   after it. A change of behaviour needs a setting whose history record keeps the old value.
 ///
-/// Last bumped for release 27.1.
-static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = 24;
+/// The version of the newest release branch. Only the release script changes it.
+static constexpr auto DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION = 23;
+/// The version of the next release. Only the gates and `DBMS_QUERY_PLAN_SERIALIZATION_VERSION` use it.
+static constexpr auto DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION = DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION + 1;
+/// `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION` if a gate uses it, else `DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION`.
+static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+static_assert(DBMS_QUERY_PLAN_SERIALIZATION_VERSION == DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION
+    || DBMS_QUERY_PLAN_SERIALIZATION_VERSION == DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION);
 /// The oldest query-plan serialization version that can be written or read. Below it, the step settings were
 /// encoded in a binary form that is not supported anymore. A plan is not serialized for such a peer, and a plan
 /// from such a peer is not deserialized. Raise it only when the releases that write a lower version are end of life,
@@ -259,7 +270,7 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_SI
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FIXED_AND_PACKED_STRING_KEYS_SETTING = 21;
 /// First query-plan serialization version that knows the `adaptive_aggregator_combine_rows` plan setting
 /// name. Gates writing it in `AggregatingStep::serializeSettings`.
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ROWS = 24;
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ROWS = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First global query-plan version that writes version 2 of `Distinct` and `PreDistinct`, adding the limit hint.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_LIMIT_HINT = 21;
 /// First query-plan serialization version that knows `max_external_merge_fan_in`. Below it, the name is not written,
@@ -289,8 +300,13 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATI
 /// First query-plan serialization version that writes version 2 of `Join`, which carries the side of every input of its
 /// actions DAG. Below it, a join whose two inputs share a column name is not sent.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES = 22;
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_AMAC = 23;
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_SORT = 24;
+/// First query-plan serialization version that carries the `enable_amac_in_hash_join` plan setting. Older plans use
+/// ordinary hash join lookups.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_AMAC = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_SORT = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version that writes version 1 of `Filter`, which may carry the query condition cache
+/// key. Release 26.12 is at version 23 and knows only version 0 of `Filter`.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILTER_QUERY_CONDITION_CACHE = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// Version 1 added the initiator's settings changes to the task.
 /// Version 2 added per-stream streaming-exchange ports to exchange_stream_sources.
 /// Version 3 added the error code of a failed task to its status reply.
