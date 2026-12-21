@@ -4,7 +4,6 @@
 #include <Core/Field.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/Utils.h>
-#include <Common/SipHash.h>
 
 #include <limits>
 
@@ -33,21 +32,11 @@ Value makeValue(const String & type_name, const Field & field, size_t rows_befor
     return {type, std::move(column), rows_before};
 }
 
-UInt128 getHash(const Value & value)
-{
-    SipHash hash;
-    updateHashWithSameValue(*value.column, *value.type, value.row, hash);
-    return hash.get128();
-}
-
 bool isSame(const Value & lhs, const Value & rhs)
 {
     const bool result = isSameValue(*lhs.column, *lhs.type, lhs.row, *rhs.column, *rhs.type, rhs.row);
     /// The relation is symmetric.
     EXPECT_EQ(result, isSameValue(*rhs.column, *rhs.type, rhs.row, *lhs.column, *lhs.type, lhs.row));
-    /// The same values have the same hash.
-    if (result)
-        EXPECT_EQ(getHash(lhs), getHash(rhs));
     return result;
 }
 

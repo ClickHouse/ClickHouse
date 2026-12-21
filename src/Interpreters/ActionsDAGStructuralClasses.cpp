@@ -79,7 +79,7 @@ ActionsDAGStructuralClasses::ActionsDAGStructuralClasses(Options options_)
 
 void ActionsDAGStructuralClasses::addNodes(const ActionsDAG & dag)
 {
-    Scope scope{.node_classes = node_classes};
+    Scope scope{.node_classes = node_classes, .keep = true};
     for (const auto & node : dag.getNodes())
         addSubtree(&node, scope);
 }
@@ -171,7 +171,7 @@ ActionsDAGStructuralClasses::NodeClasses ActionsDAGStructuralClasses::classify(c
                 const IColumn & captured_data = captured_const ? captured_const->getDataColumn() : *captured.column;
                 if (captured_data.size() != 1)
                     return {.main = createClass(), .substitute = {}};
-                captured_classes.push_back(getConstantClass(captured.type, captured_data));
+                captured_classes.push_back(getConstantClass(captured.type, captured_data, scope.keep));
             }
 
             return {
@@ -180,7 +180,7 @@ ActionsDAGStructuralClasses::NodeClasses ActionsDAGStructuralClasses::classify(c
                 .substitute = {}};
         }
 
-        return {.main = getConstantClass(node.result_type, *data), .substitute = {}};
+        return {.main = getConstantClass(node.result_type, *data, scope.keep), .substitute = {}};
     }
 
     /// A set (`IN`) has no value to compare. A function that reads a set is in a class of its own too, because the class of
@@ -225,16 +225,20 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getInputClass(
     /// The inputs with one name read one column, and its values do not depend on the wrappers, the time zone or the custom name of
     /// the type: e.g. a data lake makes the partition key without `Nullable`. A function of the inputs still needs the same types.
     const auto remove_wrappers = [](const DataTypePtr & type) { return removeNullable(removeLowCardinality(type)); };
-    auto & inputs = inputs_by_name[node.result_name];
-    for (const auto & input : inputs)
-        if (remove_wrappers(input.type)->equals(*remove_wrappers(node.result_type)))
-            return input.class_id;
+    if (auto it = inputs_by_name.find(node.result_name); it != inputs_by_name.end())
+        for (const auto & input : it->second)
+            if (remove_wrappers(input.type)->equals(*remove_wrappers(node.result_type)))
+                return input.class_id;
 
+    if (!scope.keep)
+        return createClass();
+
+    auto & inputs = inputs_by_name[node.result_name];
     inputs.push_back({.type = node.result_type, .class_id = createClass()});
     return inputs.back().class_id;
 }
 
-ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getConstantClass(const DataTypePtr & type, const IColumn & data)
+ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getConstantClass(const DataTypePtr & type, const IColumn & data, bool keep)
 {
     /// A value does not depend on `Nullable` and `LowCardinality`. A NULL keeps its type.
     DataTypePtr value_type = type;
@@ -250,12 +254,19 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getConstantCla
     if (!value_type->isComparable())
         return createClass();
 
-    /// Not `compareAt`: it finds NaNs with different payloads and the two zeros of a floating point type equal.
-    auto & constants = constants_by_hash[hashConstant(*value_type, *value)];
-    for (const auto & constant : constants)
-        if (isSameType(*constant.type, *value_type) && isSameValue(*constant.column, *constant.type, 0, *value, *value_type, 0))
-            return constant.class_id;
+    /// Only a constant of the same type can be in the class. If the hash of the same value is different, the constant only gets a
+    /// class of its own, and a predicate does not match the key. The calls compare their constant arguments without the classes
+    /// (see `getFunctionClass`).
+    const UInt64 hash = hashConstant(*value_type, *value);
+    if (auto it = constants_by_hash.find(hash); it != constants_by_hash.end())
+        for (const auto & constant : it->second)
+            if (isSameType(*constant.type, *value_type) && isSameValue(*constant.column, *constant.type, 0, *value, *value_type, 0))
+                return constant.class_id;
 
+    if (!keep)
+        return createClass();
+
+    auto & constants = constants_by_hash[hash];
     constants.push_back({.type = value_type, .column = value, .class_id = createClass()});
     return constants.back().class_id;
 }
@@ -309,13 +320,16 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getFunctionCla
             if (is_constant != (other.arguments[i].column != nullptr))
                 return false;
 
-            /// The constants are compared by the functions if their classes differ, e.g. `1` as `UInt8` and as `Int32`.
-            if (other.argument_classes[i] != call.argument_classes[i])
+            /// The constants are compared without their classes. If they differ, e.g. `1` as `UInt8` and as `Int32`, the functions
+            /// compare them in `hasSameResultFor`.
+            if (is_constant)
             {
-                if (!is_constant)
-                    return false;
-                same_types = false;
+                if (!isSameType(*other.arguments[i].type, *call.arguments[i].type)
+                    || !isSameValue(*other.arguments[i].column, *other.arguments[i].type, 0, *call.arguments[i].column, *call.arguments[i].type, 0))
+                    same_types = false;
             }
+            else if (other.argument_classes[i] != call.argument_classes[i])
+                return false;
 
             if (!isSameType(*other.arguments[i].type, *call.arguments[i].type))
                 same_types = false;
@@ -328,7 +342,8 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getFunctionCla
             && other.function->hasSameResultFor(other.arguments, call.arguments, call.result_type);
     };
 
-    /// The calls of one class have the same hash: the constants of other classes must be the same values for `hasSameResultFor`.
+    /// The calls of one class have the same hash. It does not depend on the values of the constants, but only the calls of the key
+    /// are stored, so there are few calls with one hash.
     SipHash call_hash;
     call_hash.update(function_name);
     call_hash.update(call.state_hash);
@@ -339,19 +354,22 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getFunctionCla
         const auto & argument = call.arguments[i];
         const bool is_constant = argument.column != nullptr;
         call_hash.update(is_constant);
-        if (is_constant)
-            updateHashWithSameValue(*argument.column, *argument.type, 0, call_hash);
-        else
+        if (!is_constant)
             call_hash.update(call.argument_classes[i]);
     }
     for (const auto & name : call.argument_names)
         call_hash.update(name);
 
-    auto & calls = calls_by_hash[call_hash.get128()];
-    for (const auto & other : calls)
-        if (matches(other))
-            return other.class_id;
+    const UInt128 hash = call_hash.get128();
+    if (auto it = calls_by_hash.find(hash); it != calls_by_hash.end())
+        for (const auto & other : it->second)
+            if (matches(other))
+                return other.class_id;
 
+    if (!scope.keep)
+        return createClass();
+
+    auto & calls = calls_by_hash[hash];
     call.class_id = createClass();
     calls.push_back(std::move(call));
     return calls.back().class_id;
@@ -376,29 +394,37 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getLambdaClass
 
     size_t position = 0;
     for (const auto & argument : capture.lambda_arguments)
-        input_classes.insert_or_assign(argument.name, getLambdaArgumentClass(scope.lambda_depth, position++, argument.type));
+        input_classes.insert_or_assign(argument.name, getLambdaArgumentClass(scope.lambda_depth, position++, argument.type, scope.keep));
 
     /// The nodes of the body have classes only in this lambda, because the same body can capture other columns elsewhere.
     NodeClassMap body_classes;
-    Scope body_scope{.node_classes = body_classes, .input_classes = &input_classes, .lambda_depth = scope.lambda_depth + 1};
+    Scope body_scope{.node_classes = body_classes, .input_classes = &input_classes, .lambda_depth = scope.lambda_depth + 1, .keep = scope.keep};
     const ClassId body_class = addSubtree(body, body_scope);
 
-    auto & lambdas = lambdas_by_body_class[body_class];
-    for (const auto & lambda : lambdas)
-        if (lambda.captured_classes == captured_classes && isSameType(*lambda.type, *type))
-            return lambda.class_id;
+    if (auto it = lambdas_by_body_class.find(body_class); it != lambdas_by_body_class.end())
+        for (const auto & lambda : it->second)
+            if (lambda.captured_classes == captured_classes && isSameType(*lambda.type, *type))
+                return lambda.class_id;
 
+    if (!scope.keep)
+        return createClass();
+
+    auto & lambdas = lambdas_by_body_class[body_class];
     lambdas.push_back({.type = type, .captured_classes = std::move(captured_classes), .class_id = createClass()});
     return lambdas.back().class_id;
 }
 
-ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getLambdaArgumentClass(size_t depth, size_t position, const DataTypePtr & type)
+ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getLambdaArgumentClass(size_t depth, size_t position, const DataTypePtr & type, bool keep)
 {
-    auto & arguments = lambda_arguments[{depth, position}];
-    for (const auto & argument : arguments)
-        if (isSameType(*argument.type, *type))
-            return argument.class_id;
+    if (auto it = lambda_arguments.find({depth, position}); it != lambda_arguments.end())
+        for (const auto & argument : it->second)
+            if (isSameType(*argument.type, *type))
+                return argument.class_id;
 
+    if (!keep)
+        return createClass();
+
+    auto & arguments = lambda_arguments[{depth, position}];
     arguments.push_back({.type = type, .class_id = createClass()});
     return arguments.back().class_id;
 }

@@ -39,7 +39,11 @@ struct LambdaCapture;
   *
   * A node can also have a substitute class: the class that it has if the function names are replaced as given in
   * `Options::function_substitutions`. It is used for a partition key with `moduloLegacy` and a predicate with `modulo`.
-  * The order in which the nodes are added does not matter.
+  *
+  * Only the nodes of `addNodes` (the key) make the classes. A node of `addSubtree` (the predicate) gets the class of a key node
+  * that computes the same values, or a class of its own: the index analysis only needs to know which key node a predicate node
+  * matches. So the classifier stores nothing for the predicate except the classes of its nodes until `clearTemporaryNodes`,
+  * and a large predicate is compared only with the few calls of the key.
   *
   * Except for the inputs, the types are compared by their names (`isSameType`), because `IDataType::equals` ignores the time
   * zone of `DateTime` and the custom names, e.g. `Bool`, and a function can give other values for them, e.g. `toString`. The
@@ -65,13 +69,13 @@ public:
     /// Gives a class to every node of `dag` and keeps it. The nodes must live as long as this object.
     void addNodes(const ActionsDAG & dag);
 
-    /// Gives a class to `root` and to the nodes it reads, and returns the class of `root`. The classes of the nodes that
-    /// `addNodes` did not add are kept only until `clearTemporaryNodes`, because the nodes can be in a temporary DAG, and
-    /// another node can later have the same address.
+    /// Gives a class to `root` and to the nodes it reads, and returns the class of `root`: the class of a node of `addNodes` that
+    /// computes the same values, or a new class. The classes of the nodes are kept only until `clearTemporaryNodes`, because
+    /// the nodes can be in a temporary DAG, and another node can later have the same address.
     ClassId addSubtree(const Node * root);
 
-    /// Forgets the nodes that `addSubtree` added. Call it before the nodes can be destroyed. The classes stay the same: a node
-    /// of the same structure gets the same class again.
+    /// Forgets the nodes that `addSubtree` added. Call it before the nodes can be destroyed. A node that computes the same
+    /// values as a node of `addNodes` gets the same class again.
     void clearTemporaryNodes() { temporary_node_classes.clear(); }
 
     /// The class of a node that was added.
@@ -99,6 +103,8 @@ private:
         const UnorderedMapWithMemoryTracking<String, ClassId> * input_classes = nullptr;
         /// The number of lambdas around the nodes: the arguments of an inner lambda are other values than of an outer one.
         size_t lambda_depth = 0;
+        /// The nodes of `addNodes`: the new classes are stored, so that the nodes of `addSubtree` can get them.
+        bool keep = false;
 
         const NodeClasses * tryGet(const Node * node) const
         {
@@ -148,7 +154,7 @@ private:
     ClassId addSubtree(const Node * root, Scope & scope);
     NodeClasses classify(const Node & node, Scope & scope);
     ClassId getInputClass(const Node & node, const Scope & scope);
-    ClassId getConstantClass(const DataTypePtr & type, const IColumn & data);
+    ClassId getConstantClass(const DataTypePtr & type, const IColumn & data, bool keep);
     /// The class of a function call. `substitute` replaces the function name and uses the substitute classes of the arguments.
     ClassId getFunctionClass(const Node & node, const Scope & scope, bool substitute);
     ClassId getLambdaClass(
@@ -157,7 +163,7 @@ private:
         std::vector<ClassId> captured_classes,
         const DataTypePtr & type,
         const Scope & scope);
-    ClassId getLambdaArgumentClass(size_t depth, size_t position, const DataTypePtr & type);
+    ClassId getLambdaArgumentClass(size_t depth, size_t position, const DataTypePtr & type, bool keep);
     ClassId createClass();
 
     Options options;
@@ -165,12 +171,12 @@ private:
     NodeClassMap node_classes;
     /// The other nodes of `addSubtree`.
     NodeClassMap temporary_node_classes;
+    /// The classes of the nodes of `addNodes`, by what a node of the same class must have.
     UnorderedMapWithMemoryTracking<String, std::vector<Input>> inputs_by_name;
-    /// The constants by the hash of their type and value.
+    /// The constants by the hash of their type and value. Only a constant of the same type can be in the class of a constant.
     UnorderedMapWithMemoryTracking<UInt64, std::vector<Constant>> constants_by_hash;
-    /// The calls by the hash of what must be the same in the calls of one class: the function name and state, the classes of the
-    /// arguments that are not constant, and the values of the constants (`updateHashWithSameValue`). So a large predicate does not
-    /// compare each call with all calls of the same function.
+    /// The calls by the hash of the function name and state, the result type without wrappers, the positions of the constants
+    /// and the classes of the other arguments. The constants are compared in `getFunctionClass`.
     UnorderedMapWithMemoryTracking<UInt128, std::vector<FunctionCall>, UInt128TrivialHash> calls_by_hash;
     UnorderedMapWithMemoryTracking<ClassId, std::vector<Lambda>> lambdas_by_body_class;
     /// The arguments of the lambdas by their depth and position.

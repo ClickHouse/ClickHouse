@@ -2,8 +2,6 @@
 
 #include <DataTypes/IDataType.h>
 
-class SipHash;
-
 namespace DB
 {
 
@@ -57,12 +55,10 @@ bool conversionPreservesOrder(const IDataType & from, const IDataType & to);
   *
   * The type is not a part of the value: e.g. `DateTime` with other time zones or `Bool` and `UInt8` can have the same value,
   * and the caller checks the types if a function depends on them.
+  *
+  * A false result for the same value is allowed, mostly for values of other types, and must not give wrong results: the caller
+  * only loses a match, e.g. the index analysis does not use the key. A true result for other values gives wrong results.
   */
 bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m);
-
-/** Adds row `n` of `column` (of type `type`) to `hash`, so that the same values (see `isSameValue`) give the same hash.
-  * The values of other types can give the same hash too, e.g. `toUInt8(1)` and `toInt32(1)`.
-  */
-void updateHashWithSameValue(const IColumn & column, const IDataType & type, size_t n, SipHash & hash);
 
 }
