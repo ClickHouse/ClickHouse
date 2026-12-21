@@ -112,7 +112,7 @@ ColumnsDescription TableFunctionInput::getActualTableStructure(ContextPtr contex
             "provide structure manually",
             getName());
     }
-    return parseColumnsListFromString(structure, context);
+    return parseColumnsListFromString(structure, context, shouldValidateColumnUUIDClauses());
 }
 
 StoragePtr TableFunctionInput::executeImpl(const ASTPtr & /*ast_function*/, ContextPtr context, const std::string & table_name, ColumnsDescription /*cached_columns*/, bool is_insert_query) const

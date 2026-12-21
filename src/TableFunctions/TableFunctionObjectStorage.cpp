@@ -350,7 +350,7 @@ ColumnsDescription TableFunctionObjectStorage<
 
         return columns;
     }
-    return parseColumnsListFromString(configuration->structure, context);
+    return parseColumnsListFromString(configuration->structure, context, shouldValidateColumnUUIDClauses());
 }
 
 template <typename Definition, typename Configuration, bool is_data_lake>
@@ -367,7 +367,7 @@ StoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::
     ColumnsDescription columns;
 
     if (configuration->structure != "auto")
-        columns = parseColumnsListFromString(configuration->structure, context);
+        columns = parseColumnsListFromString(configuration->structure, context, shouldValidateColumnUUIDClauses());
     else if (!structure_hint.empty())
         columns = structure_hint;
     else if (!cached_columns.empty())

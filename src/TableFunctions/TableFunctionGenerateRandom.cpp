@@ -190,7 +190,7 @@ ColumnsDescription TableFunctionGenerateRandom::getActualTableStructure(ContextP
         return structure_hint;
     }
 
-    return parseColumnsListFromString(structure, context);
+    return parseColumnsListFromString(structure, context, shouldValidateColumnUUIDClauses());
 }
 
 StoragePtr TableFunctionGenerateRandom::executeImpl(const ASTPtr & /*ast_function*/, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const

@@ -44,7 +44,7 @@ StoragePtr TableFunctionObjectStorageCluster<Definition, Configuration, is_data_
 
     ColumnsDescription columns;
     if (configuration->structure != "auto")
-        columns = parseColumnsListFromString(configuration->structure, context);
+        columns = parseColumnsListFromString(configuration->structure, context, this->shouldValidateColumnUUIDClauses());
     else if (!Base::structure_hint.empty())
         columns = Base::structure_hint;
     else if (!cached_columns.empty())

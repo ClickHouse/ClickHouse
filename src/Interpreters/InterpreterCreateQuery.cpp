@@ -1865,7 +1865,11 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         /// Table function without columns list.
         auto table_function_ast = create.as_table_function->ptr();
         auto table_function = TableFunctionFactory::instance().get(
-            table_function_ast, getContext(), isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
+            table_function_ast,
+            getContext(),
+            isReplayedTableDefinition(mode, create, getContext()) || is_restore_from_backup || internal
+                || getContext()->isDDLOrOnClusterInternal(),
+            /* creates_table = */ true);
         throwIfTableFunctionCannotBeUsedToCreateTable(table_function_ast, *table_function, getContext());
 
         /// Classify the table function before inferring the structure from it: the inference opens and
@@ -1878,23 +1882,12 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
         properties.columns = table_function->getActualTableStructureWithAccess(getContext(), /*is_insert_query*/ true);
 
-        /// A table function's structure string is a user-written declaration list as well; with the feature
-        /// disabled it must not introduce identities the server does not admit to support. Checked before
-        /// normalization clears the columns for a database without UUIDs (e.g. `Memory`). Replays of stored
-        /// definitions (metadata loading, DDL, backups) and internal recreations keep their identities.
-        if (!create.isTemporary() && isFreshDefinition(mode) && !is_restore_from_backup
-            && !getContext()->isDDLOrOnClusterInternal() && !internal && !isColumnUUIDsEnabled())
-        {
-            for (const auto & column : properties.columns)
-            {
-                if (properties.columns.getUUID(column.name) != UUIDHelpers::Nil)
-                    throw Exception(
-                        ErrorCodes::BAD_ARGUMENTS,
-                        "Column UUIDs are disabled on this server by the `enable_uuids_for_columns` setting, "
-                        "cannot specify `COLUMN_UUID` for column {}",
-                        backQuote(column.name));
-            }
-        }
+        /// A table function can infer a schema from an existing table (`remote`, `cluster`), which carries
+        /// the source identities. When this table cannot keep UUIDs, they must not be copied into it. Explicit
+        /// clauses of a structure string were validated while it was parsed.
+        if (!generate_column_uuids && is_fresh_definition && !is_restore_from_backup
+            && !getContext()->isDDLOrOnClusterInternal() && !internal)
+            properties.columns.resetColumnUUIDs();
     }
     else if (create.is_dictionary)
     {
@@ -4045,7 +4038,11 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         auto table_function_ast = create.as_table_function->ptr();
         auto table_function_context = getAttachContext(create, getContext());
         auto table_function = TableFunctionFactory::instance().get(
-            table_function_ast, table_function_context, isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
+            table_function_ast,
+            table_function_context,
+            isReplayedTableDefinition(mode, create, getContext()) || is_restore_from_backup || internal
+                || getContext()->isDDLOrOnClusterInternal(),
+            /* creates_table = */ true);
 
         /// Already checked in `getTablePropertiesAndNormalizeCreateQuery` when the structure was inferred
         /// from the function; a definition with an explicit column list skips that inference and is

@@ -41,10 +41,15 @@ void markContextForStoredDefinition(const ContextMutablePtr & context);
 /// A copy of `context` with `markContextForStoredDefinition` applied.
 ContextMutablePtr createContextForStoredDefinition(const ContextPtr & context);
 
-/// Parses a common argument for table functions such as table structure given in string
-[[nodiscard]] ColumnsDescription parseColumnsListFromString(const std::string & structure, const ContextPtr & context);
+/// Parses a common argument for table functions such as table structure given in string.
+/// `validate_column_uuid_clauses` is set when this is a fresh table definition, so its user-written
+/// `COLUMN_UUID` clauses are validated like outer column declarations; stored definitions skip it.
+[[nodiscard]] ColumnsDescription parseColumnsListFromString(
+    const std::string & structure, const ContextPtr & context, bool validate_column_uuid_clauses = false);
 
-bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescription & columns, const ContextPtr & context, String & error);
+bool tryParseColumnsListFromString(
+    const std::string & structure, ColumnsDescription & columns, const ContextPtr & context, String & error,
+    bool validate_column_uuid_clauses = false);
 
 /// Storage columns of `columns` read by the `DEFAULT` of `column`; a subcolumn read is a read of its storage column. The first
 /// argument of `dictGet`/`joinGet` and the right operand of `IN` name a dictionary, table or set unless they are a column.

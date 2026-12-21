@@ -160,7 +160,7 @@ void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(
         const auto & literal = args[0]->as<const ASTLiteral>();
         String value;
         String error;
-        if (args.size() > 1 && literal && literal->value.tryGet(value) && tryParseColumnsListFromString(value, structure, types_context, error))
+        if (args.size() > 1 && literal && literal->value.tryGet(value) && tryParseColumnsListFromString(value, structure, types_context, error, shouldValidateColumnUUIDClauses()))
         {
             data = evaluateRows(structure, args, 1, getContextToEvaluateArguments(types_context));
             return;

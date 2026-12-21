@@ -65,7 +65,7 @@ void TableFunctionNull::parseArguments(const ASTPtr & ast_function, ContextPtr c
 ColumnsDescription TableFunctionNull::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const
 {
     if (structure != "auto")
-        return parseColumnsListFromString(structure, context);
+        return parseColumnsListFromString(structure, context, shouldValidateColumnUUIDClauses());
     return default_structure;
 }
 
@@ -73,7 +73,7 @@ StoragePtr TableFunctionNull::executeImpl(const ASTPtr & /*ast_function*/, Conte
 {
     ColumnsDescription columns;
     if (structure != "auto")
-        columns = parseColumnsListFromString(structure, context);
+        columns = parseColumnsListFromString(structure, context, shouldValidateColumnUUIDClauses());
     else if (!structure_hint.empty())
         columns = structure_hint;
     /// A table created from this function gets its stored columns as `cached_columns`: without a structure argument they are

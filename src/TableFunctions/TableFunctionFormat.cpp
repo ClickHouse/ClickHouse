@@ -101,7 +101,7 @@ ColumnsDescription TableFunctionFormat::getActualTableStructure(ContextPtr conte
             return detectFormatAndReadSchema(std::nullopt, read_buffer_iterator, context).first;
         return readSchemaFromFormat(format, std::nullopt, read_buffer_iterator, context);
     }
-    return parseColumnsListFromString(structure, context);
+    return parseColumnsListFromString(structure, context, shouldValidateColumnUUIDClauses());
 }
 
 Block TableFunctionFormat::parseData(const ColumnsDescription & columns, const String & format_name, const ContextPtr & context) const
@@ -156,7 +156,7 @@ StoragePtr TableFunctionFormat::executeImpl(const ASTPtr & /*ast_function*/, Con
     }
     else
     {
-        columns = parseColumnsListFromString(structure, context);
+        columns = parseColumnsListFromString(structure, context, shouldValidateColumnUUIDClauses());
     }
 
     Block res_block = parseData(columns, format_name, context);

@@ -255,7 +255,7 @@ void TableFunctionURL::buildDelegate(URLSchemeTarget target, const ContextPtr & 
     delegate_ast->arguments = args_list;
     delegate_ast->children.push_back(args_list);
 
-    delegate = TableFunctionFactory::instance().get(delegate_ast, context);
+    delegate = TableFunctionFactory::instance().get(delegate_ast, context, arguments_from_stored_definition, creates_table);
 
     /// Use the delegate's own access URI for source-access filtering instead of approximating it
     /// from `filename`. This keeps filtered source grants consistent with calling the delegate
@@ -511,7 +511,7 @@ ColumnsDescription TableFunctionURL::getActualTableStructure(ContextPtr context,
         return columns;
     }
 
-    return parseColumnsListFromString(structure, context);
+    return parseColumnsListFromString(structure, context, shouldValidateColumnUUIDClauses());
 }
 
 std::optional<String> TableFunctionURL::tryGetFormatFromFirstArgument()

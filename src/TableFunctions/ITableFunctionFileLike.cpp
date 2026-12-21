@@ -89,7 +89,7 @@ StoragePtr ITableFunctionFileLike::executeImpl(const ASTPtr & /*ast_function*/, 
 {
     ColumnsDescription columns;
     if (structure != "auto")
-        columns = parseColumnsListFromString(structure, context);
+        columns = parseColumnsListFromString(structure, context, shouldValidateColumnUUIDClauses());
     else if (!structure_hint.empty())
         columns = structure_hint;
 

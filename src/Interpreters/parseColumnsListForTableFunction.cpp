@@ -1,5 +1,8 @@
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Common/quoteString.h>
+#include <Core/ServerSettings.h>
 #include <Core/Settings.h>
+#include <Core/UUID.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFixedString.h>
@@ -16,6 +19,7 @@
 #include <Interpreters/misc.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
+#include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Parsers/ASTExpressionList.h>
@@ -27,6 +31,11 @@
 
 namespace DB
 {
+namespace ServerSetting
+{
+    extern const ServerSettingsBool enable_uuids_for_columns;
+}
+
 namespace Setting
 {
     extern const SettingsBool enable_time_time64_type;
@@ -102,6 +111,32 @@ ContextPtr getStructureContext(const ContextPtr & context)
     auto structure_context = Context::createCopy(context);
     structure_context->setSetting("allow_suspicious_aggregate_function_version_0", 1);
     return structure_context;
+}
+
+/// A structure string of a fresh table definition is user-written declarations, so its `COLUMN_UUID`
+/// clauses follow the same rules as an outer column list: reject them when the feature is disabled and
+/// reject an explicit nil UUID.
+void validateColumnUUIDClauses(const ASTExpressionList & declarations, const ContextPtr & context, bool validate)
+{
+    if (!validate)
+        return;
+
+    const bool enable_column_uuids = context->getServerSettings()[ServerSetting::enable_uuids_for_columns];
+    for (const auto & child : declarations.children)
+    {
+        const auto & column = child->as<const ASTColumnDeclaration &>();
+        if (!enable_column_uuids && column.hasUUID())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Column UUIDs are disabled on this server by the `enable_uuids_for_columns` setting, "
+                "cannot specify `COLUMN_UUID` for column {}",
+                backQuote(column.name));
+        if (column.hasUUID() && column.getUUID() == UUIDHelpers::Nil)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "COLUMN_UUID cannot be the nil UUID for column {}",
+                backQuote(column.name));
+    }
 }
 
 }
@@ -245,7 +280,7 @@ ContextMutablePtr createContextForStoredDefinition(const ContextPtr & context)
     return stored_context;
 }
 
-ColumnsDescription parseColumnsListFromString(const std::string & structure, const ContextPtr & context)
+ColumnsDescription parseColumnsListFromString(const std::string & structure, const ContextPtr & context, bool validate_column_uuid_clauses)
 {
     ParserColumnDeclarationList parser(true, true);
     const Settings & settings = context->getSettingsRef();
@@ -258,8 +293,11 @@ ColumnsDescription parseColumnsListFromString(const std::string & structure, con
         settings[Setting::max_parser_depth],
         settings[Setting::max_parser_backtracks]);
 
-    if (!dynamic_cast<ASTExpressionList *>(columns_list_raw.get()))
+    const auto * declarations = dynamic_cast<ASTExpressionList *>(columns_list_raw.get());
+    if (!declarations)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Could not cast AST to ASTExpressionList");
+
+    validateColumnUUIDClauses(*declarations, context, validate_column_uuid_clauses);
 
     auto columns_list = make_intrusive<ASTColumns>();
     columns_list->set(columns_list->columns, columns_list_raw);
@@ -276,7 +314,9 @@ ColumnsDescription parseColumnsListFromString(const std::string & structure, con
     return columns;
 }
 
-bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescription & columns, const ContextPtr & context, String & error)
+bool tryParseColumnsListFromString(
+    const std::string & structure, ColumnsDescription & columns, const ContextPtr & context, String & error,
+    bool validate_column_uuid_clauses)
 {
     ParserColumnDeclarationList parser(true, true);
     const Settings & settings = context->getSettingsRef();
@@ -306,6 +346,8 @@ bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescrip
 
     try
     {
+        validateColumnUUIDClauses(
+            columns_list_raw->as<const ASTExpressionList &>(), context, validate_column_uuid_clauses);
         auto columns_list = make_intrusive<ASTColumns>();
         columns_list->set(columns_list->columns, columns_list_raw);
         auto structure_context = getStructureContext(context);

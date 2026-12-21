@@ -79,7 +79,7 @@ StoragePtr TableFunctionYTsaurus::executeImpl(
 
 ColumnsDescription TableFunctionYTsaurus::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const
 {
-    return parseColumnsListFromString(structure, context);
+    return parseColumnsListFromString(structure, context, shouldValidateColumnUUIDClauses());
 }
 
 void TableFunctionYTsaurus::parseArguments(const ASTPtr & ast_function, ContextPtr context)

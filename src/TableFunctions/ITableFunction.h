@@ -214,6 +214,14 @@ protected:
     /// them only for such a table definition, including its replay, and never for a call in a query.
     static bool isTableDefinition(const ColumnsDescription & cached_columns) { return !cached_columns.empty(); }
 
+    /// A structure argument contains user-written column declarations only for a fresh table definition.
+    /// Stored definitions loaded back (metadata loading, DDL replays, backups, internal recreations) keep
+    /// their clauses without re-validating them.
+    [[nodiscard]] bool shouldValidateColumnUUIDClauses() const
+    {
+        return creates_table && !arguments_from_stored_definition;
+    }
+
     /// The context for the arguments in `parseArguments`: for a call that builds a table, a copy of `context` (same user) with the
     /// server settings, marked as a stored definition, so that creating, attaching and loading the table compute the same values.
     ContextPtr getContextToEvaluateArguments(const ContextPtr & context) const;
