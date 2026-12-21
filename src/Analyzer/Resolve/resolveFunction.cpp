@@ -1618,6 +1618,24 @@ ProjectionName QueryAnalyzer::calculateInlinedCallProjectionName(
     return calculateFunctionProjectionName(call_node, {}, arguments_projection_names);
 }
 
+/// The function is still unresolved when we look up its cached base, so the node retains
+/// the spelling from the query. Hash aliases and case variants such as `CURRENT_TIMESTAMP`
+/// and `NOW` as `now`, without changing the name used for the projection.
+static IQueryTreeNode::Hash getFunctionCacheHash(const FunctionNode & node)
+{
+    const auto & factory = FunctionFactory::instance();
+    const auto name = factory.getAliasToOrName(node.getFunctionName());
+    const auto & canonical_name = factory.getCanonicalNameIfAny(name);
+    if (canonical_name == node.getFunctionName())
+        return node.getTreeHash({ .compare_aliases = false });
+
+    FunctionNode canonical_node(canonical_name);
+    canonical_node.getChildren() = node.getChildren();
+    canonical_node.setNullsAction(node.getNullsAction());
+    canonical_node.markAsOperator(node.isOperator());
+    return canonical_node.getTreeHash({ .compare_aliases = false });
+}
+
 /** Resolve function node in scope.
   * During function node resolve, function node can be replaced with another expression (if it match lambda or sql user defined function),
   * with constant (if it allow constant folding), or with expression list. It is caller responsibility to handle such cases appropriately.
@@ -3426,7 +3444,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             && function->isDeterministicInScopeOfQuery())
         {
             bool distributed = function->isServerConstant() && scope.context->isDistributed();
-            function_cache_key.emplace(function_node_ptr->getTreeHash({ .compare_aliases = false }), distributed);
+            function_cache_key.emplace(getFunctionCacheHash(function_node), distributed);
             function_base_cache = &functions_cache[*function_cache_key];
         }
     }
