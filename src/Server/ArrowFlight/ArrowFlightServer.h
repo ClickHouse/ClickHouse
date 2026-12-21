@@ -19,7 +19,7 @@
 namespace DB
 {
 
-namespace ArrowFlight { class CallsData; }
+namespace ArrowFlight { class CallsData; struct HandleOwner; }
 class AuthMiddleware;
 class AuthMiddlewareFactory;
 
@@ -71,7 +71,7 @@ private:
         grpc::ServerContext & context, std::string_view method_name, const std::function<Status(AuthMiddleware &)> & func);
 
     Status tryRunAndLogIfError(std::string_view method_name, const std::function<Status()> & func) const;
-    Status evaluatePollDescriptor(const String & poll_descriptor, const UUID & user_id);
+    Status evaluatePollDescriptor(const String & poll_descriptor, const ArrowFlight::HandleOwner & owner);
 
     IServer & server;
     LoggerPtr log;

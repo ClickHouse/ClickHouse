@@ -1076,6 +1076,59 @@ def test_ticket_of_dropped_user_not_usable_by_recreated_user():
         node.query("DROP USER IF EXISTS flight_dropped")
 
 
+def test_ticket_and_poll_descriptor_not_usable_with_narrower_grants():
+    node.query("CREATE TABLE mytable (id Int64) ORDER BY id")
+    node.query("INSERT INTO mytable VALUES (10), (20)")
+    node.query("CREATE TABLE other_table (id Int64) ORDER BY id")
+    node.query(
+        "CREATE USER OR REPLACE flight_limited IDENTIFIED WITH plaintext_password BY 'full', "
+        "plaintext_password BY 'limited' GRANTS (SELECT ON default.other_table)"
+    )
+    node.query("GRANT SELECT ON default.mytable TO flight_limited")
+    node.query("GRANT SELECT ON default.other_table TO flight_limited")
+    try:
+        query = "SELECT id FROM mytable ORDER BY id"
+        full, full_options = get_client("flight_limited", "full")
+        limited, limited_options = get_client("flight_limited", "limited")
+
+        # The password limited by GRANTS cannot read the table itself.
+        with pytest.raises(flight.FlightServerError, match="ACCESS_DENIED"):
+            limited.do_get(flight.Ticket(query.encode()), limited_options).read_all()
+
+        ticket = full.get_flight_info(
+            flight.FlightDescriptor.for_command(query), full_options
+        ).endpoints[0].ticket
+        with pytest.raises(pa.lib.ArrowKeyError, match="Ticket .* not found"):
+            limited.do_get(ticket, limited_options).read_all()
+        assert full.do_get(ticket, full_options).read_all().column(
+            "id"
+        ).to_pylist() == [10, 20]
+
+        full_sql = get_sql_client("flight_limited", "full")
+        poll = full_sql.poll_flight_info(flight.FlightDescriptor.for_command(query))
+        descriptor = poll.flight_descriptor
+        with pytest.raises(grpc.RpcError) as error:
+            get_sql_client("flight_limited", "limited").poll_flight_info(descriptor)
+        assert error.value.code() == grpc.StatusCode.NOT_FOUND
+        with pytest.raises(pa.lib.ArrowKeyError, match="Poll descriptor .* not found"):
+            limited.get_schema(descriptor, limited_options)
+        assert full.get_schema(descriptor, full_options).schema.names == ["id"]
+        while poll.flight_descriptor is not None:
+            poll = full_sql.poll_flight_info(poll.flight_descriptor)
+
+        # The limited password can use its own ticket.
+        own = limited.get_flight_info(
+            flight.FlightDescriptor.for_command("SELECT count() AS c FROM other_table"),
+            limited_options,
+        ).endpoints[0].ticket
+        assert limited.do_get(own, limited_options).read_all().column(
+            "c"
+        ).to_pylist() == [0]
+    finally:
+        node.query("DROP USER IF EXISTS flight_limited")
+        node.query("DROP TABLE IF EXISTS other_table SYNC")
+
+
 def test_table_function_enum_check():
     node.query("CREATE TABLE mytable (x Int8) ENGINE = MergeTree ORDER BY x")
     node.query("INSERT INTO mytable VALUES (5), (7)")
