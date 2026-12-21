@@ -35,7 +35,8 @@ namespace HivePartitioningUtils
 
 static const KeyValuePairExtractor & getExtractor()
 {
-    static const KeyValuePairExtractor extractor({.key_value_delimiter = '=', .pair_delimiters = "/"});
+    // Quotes are literal in Hive partition names. NUL cannot occur in a filesystem path.
+    static const KeyValuePairExtractor extractor({.key_value_delimiter = '=', .pair_delimiters = "/", .quoting_character = '\0'});
     return extractor;
 }
 
