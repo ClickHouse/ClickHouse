@@ -30,10 +30,6 @@ Transactionally inconsistent caching is traditionally provided by client tools o
 configuration is often duplicated. With ClickHouse's query cache, the caching logic moves to the server side. This reduces maintenance
 effort and avoids redundancy.
 
-The query cache of ClickHouse is transactionally inconsistent. A cached query result is not invalidated when the data of the underlying
-tables changes, and it is not invalidated when access rights change either: a user can be served a result from the query cache after
-they lost access to a table or a column of the query (see [Changes of access rights](#changes-of-access-rights)).
-
 ## Configuration settings and usage {#configuration-settings-and-usage}
 
 <Note>
@@ -92,7 +88,7 @@ read from the query cache. Metrics `QueryCacheEntries` and `QueryCacheBytes` in 
 not account for the entries of the [query cache on disk](#query-cache-on-disk), which currently has no occupancy metrics.
 
 The query cache exists once per ClickHouse server process. However, cache results are by default not shared between users. This can be
-changed (see [Shared entries](#shared-entries)) but doing so is not recommended for security reasons.
+changed (see below) but doing so is not recommended for security reasons.
 
 Query results are referenced in the query cache by the [Abstract Syntax Tree (AST)](https://en.wikipedia.org/wiki/Abstract_syntax_tree) of
 their query. This means that caching is agnostic to upper/lowercase, for example `SELECT 1` and `select 1` are treated as the same query. To
@@ -157,19 +153,7 @@ Entries in the query cache become stale after a certain time period (time-to-liv
 value can be specified at session, profile or query level using setting [query_cache_ttl](/reference/settings/session-settings/query-cache#query_cache_ttl). The query
 cache evicts entries "lazily", i.e. when an entry becomes stale, it is not immediately removed from the cache. Instead, when a new entry
 is to be inserted into the query cache, the database checks whether the cache has enough free space for the new entry. If this is not the
-case, the database removes all stale entries. If the cache still has not enough free space, the database evicts entries which are not
-stale yet, starting with the least recently used one (the entry which was neither written nor read for the longest time), until the new
-entry fits. In other words, the time-to-live defines when an entry becomes invalid, and the recency of use defines which valid entries
-are dropped when the cache is full. As a result, a cache with a long time-to-live keeps the results of the queries which are actually
-repeated, whereas the results of queries which are not run again are evicted eventually.
-
-The per-user limits [query_cache_max_size_in_bytes](/reference/settings/session-settings/query-cache#query_cache_max_size_in_bytes) and
-[query_cache_max_entries](/reference/settings/session-settings/query-cache#query_cache_max_entries) work the same way: if a new entry
-would exceed the limit of the user, the database removes all stale entries and then evicts the least recently used entries of this user.
-Entries of other users are only evicted when the query cache as a whole is full.
-
-A query result which can never fit, i.e. which is bigger than the query cache (`max_size_in_bytes`) or bigger than the limit of the user
-(`query_cache_max_size_in_bytes`), is not cached, and no other entries are evicted for it.
+case, the database tries to remove all stale entries. If the cache still has not enough free space, the new entry is not inserted.
 
 If the query is run via HTTP, then ClickHouse sets the `Age` and `Expires` headers with the age (in seconds) and expiration timestamp of the
 cached entry.
@@ -259,107 +243,10 @@ Results of queries that involve system tables (e.g. [system.processes](/referenc
 [information_schema.tables](/reference/system-tables/information_schema)) are not cached by default. To force caching of results of queries with
 system tables regardless, use setting [query_cache_system_table_handling](/reference/settings/session-settings/query-cache#query_cache_system_table_handling).
 
-## Access control {#access-control}
-
-Entries in the query cache are not shared between users due to security reasons. For example, user A must not be able to bypass a
+Finally, entries in the query cache are not shared between users due to security reasons. For example, user A must not be able to bypass a
 row policy on a table by running the same query as another user B for whom no such policy exists. However, if necessary, cache entries can
 be marked accessible by other users (i.e. shared) by supplying setting
 [query_cache_share_between_users](/reference/settings/session-settings/query-cache#query_cache_share_between_users).
-
-A non-shared entry belongs to the user who ran the query and to the set of roles which were active for that user at that time (the
-current roles). It is only served to the same user with the same set of current roles.
-
-### Changes of access rights {#changes-of-access-rights}
-
-Access rights are checked when a query is executed. A query which is served from the query cache is not executed, so the access rights
-of the user to the tables and columns of the query are not checked again. Like changes of the data, changes of access rights do not
-invalidate entries in the query cache. As a result, a user who ran a query while they were allowed to do so keeps receiving its result
-from the query cache after they lost access, until the entry expires (see setting
-[query_cache_ttl](/reference/settings/session-settings/query-cache#query_cache_ttl)) or is removed from the query cache. For example:
-
-```sql
-GRANT SELECT ON db.table TO user1;
-
--- Run by user1: the query is executed and its result is stored in the query cache.
-SELECT count() FROM db.table SETTINGS use_query_cache = true;
-
-REVOKE SELECT ON db.table FROM user1;
-
--- Run by user1: the result is served from the query cache.
-SELECT count() FROM db.table SETTINGS use_query_cache = true;
-
--- Run by user1: the query is executed and fails with error ACCESS_DENIED.
-SELECT count() FROM db.table;
-```
-
-In particular, the following changes do not affect existing entries in the query cache:
-
-- A privilege on a database, a table or a column is revoked from the user, or from one of the roles of the user.
-- A [row policy](/concepts/features/security/access-rights#row-policy-management) is created or changed. The cached result still
-  contains the rows which the new policy hides.
-- A table of the query is dropped, renamed or replaced.
-
-This behavior is by design and is not considered a vulnerability. An entry which is not shared between users contains only the data
-which its user was allowed to read when the query was executed. It is the result which the user has already received, and it does not
-include any data written afterwards. Only the same query is served from the query cache: every other query, and the same query without
-the query cache, is checked against the current access rights.
-
-The following changes take effect immediately, including in the sessions which are already open:
-
-- The set of current roles of the user changes, e.g. a role is revoked from the user or the user runs
-  [SET ROLE](/reference/statements/set-role). Entries written with a different set of current roles are not served (they are served
-  again if the user later runs the query with the original set of current roles).
-- The user is dropped. Entries are bound to the internal identifier of the user, so a new user with the same name cannot read them.
-
-In contrast, restrictions of authentication (e.g. a changed password or a changed list of allowed hosts) and
-[constraints on settings](/concepts/features/configuration/settings/constraints-on-settings) (e.g. a constraint which forbids the user
-to enable setting `use_query_cache`) only apply to the sessions which start after the change. An established connection of the native
-protocol is not authenticated again, and a session which is already open keeps the settings and the constraints it started with, so
-they can still receive cached results.
-
-If only a subquery of a query is served from the query cache (see [Subquery caching](#subquery-caching)), the rest of the query is
-analyzed and executed with the current access rights. Such a query fails if the user has lost all access to a table of the cached
-subquery, but column-level privileges and row policies are not applied again to the cached result of the subquery.
-
-To remove the cached results after changing access rights, run `SYSTEM CLEAR QUERY CACHE` (this requires privilege
-`SYSTEM DROP QUERY CACHE`). Note the following:
-
-- The statement removes the entries which exist at that moment. A query which was already running when the access rights changed
-  passed the access check when it started, and it can still store its result in the query cache after the statement. Therefore run
-  the statement when the queries of the user which started before the change have finished, or stop these queries with
-  [KILL QUERY](/reference/statements/kill#kill-query) with modifier `SYNC` first (the result of a cancelled query is not stored in the
-  query cache).
-- The statement removes the entries of the [query cache on disk](#query-cache-on-disk) only from the filesystem cache selected by
-  setting `query_cache_on_disk_cache_name` of the session which runs the statement.
-- Every server has its own query cache. In a cluster, run the statement on every server, e.g. with clause `ON CLUSTER`.
-
-The time during which a user can receive cached results after a change of access rights can also be limited in advance, with
-constraints on settings. Such a constraint has to be in place before the access rights change, because it only applies to the sessions
-which start after it was assigned (see above).
-
-- Limit the lifetime of cache entries. The default lifetime is 60 seconds, but a user can specify any other value of setting
-  `query_cache_ttl` with a query, unless a constraint limits it:
-
-  ```sql
-  CREATE SETTINGS PROFILE query_cache_short_ttl SETTINGS query_cache_ttl = 60 MAX 300 TO user1;
-  ```
-
-- Forbid the query cache for the users whose access rights must be enforced at every query:
-
-  ```sql
-  CREATE SETTINGS PROFILE no_query_cache SETTINGS use_query_cache = false CONST TO user1;
-  ```
-
-All of the above also holds for the [query cache on disk](#query-cache-on-disk). Unlike the entries of the in-memory query cache, its
-entries are not removed by a restart of the server.
-
-### Shared entries {#shared-entries}
-
-An entry written with setting `query_cache_share_between_users = true` is served to every user who runs the same query with the query
-cache enabled. The access rights of these users are not checked at all: the entry is also served to users who never had access to the
-tables of the query. Enable this setting only for queries whose results every user of the server is allowed to see. To prevent a user
-from sharing query results, forbid changing the setting with a constraint, e.g. `query_cache_share_between_users = false CONST` in a
-settings profile. Like every constraint, it applies to the sessions which start after it was assigned.
 
 ## Query cache on disk {#query-cache-on-disk}
 

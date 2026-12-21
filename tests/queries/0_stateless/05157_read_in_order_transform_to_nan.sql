@@ -2,9 +2,6 @@
 -- forward read of the key does not produce the requested order: the read-in-order optimization must
 -- not treat such a transform as monotonic. No `NaN` is in the data or in the query.
 
--- Disable force_primary_key_reverse_order: the reference pins the read-in-order plan, which depends on the sorting key direction
-SET force_primary_key_reverse_order = 0;
-
 SET optimize_read_in_order = 1;
 
 DROP TABLE IF EXISTS t_read_in_order_nan;
@@ -108,8 +105,7 @@ DROP TABLE t_read_in_order_nan_ranges_bf16;
 -- The same for a `Decimal` key, whose mark range endpoints are `DecimalField`: a range away from zero
 -- keeps the monotonicity of `0. / x`, and the granules are still pruned.
 DROP TABLE IF EXISTS t_read_in_order_nan_ranges_decimal;
--- The implicit minmax index on `x` would add its own `Granules` line to the plan below.
-CREATE TABLE t_read_in_order_nan_ranges_decimal (x Decimal(10, 2)) ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = 2, index_granularity_bytes = '10Mi', add_minmax_index_for_numeric_columns = 0;
+CREATE TABLE t_read_in_order_nan_ranges_decimal (x Decimal(10, 2)) ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = 2, index_granularity_bytes = '10Mi';
 INSERT INTO t_read_in_order_nan_ranges_decimal SELECT number + 1 FROM numbers(8);
 
 SELECT 'finite ranges Decimal';

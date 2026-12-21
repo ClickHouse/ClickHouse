@@ -35,7 +35,7 @@ ${CLICKHOUSE_CLIENT} --query "CREATE TABLE alias_06139 ENGINE = Alias(${pg_db}, 
 # The PostgreSQL database engine does not connect at CREATE time, and MySQL tolerates the failure on ATTACH.
 ${CLICKHOUSE_CLIENT_QUIET} --query "CREATE DATABASE ${pg_db} ENGINE = PostgreSQL('127.0.0.1:1', 'fake_db', 'user', 'password')"
 ${CLICKHOUSE_CLIENT_QUIET} --query "ATTACH DATABASE ${mysql_db} ENGINE = MySQL('127.0.0.1:1', 'fake_db', 'user', 'password') SETTINGS connect_timeout = 1, connection_max_tries = 1"
-${CLICKHOUSE_CLIENT} --query "CREATE DATABASE ${overlay_db} ENGINE = Overlay(${mysql_db}, ${pg_db})"
+${CLICKHOUSE_CLIENT} --enable_database_overlay=1 --query "CREATE DATABASE ${overlay_db} ENGINE = Overlay(${mysql_db}, ${pg_db})"
 ${CLICKHOUSE_CLIENT} --query "CREATE USER ${user} IDENTIFIED WITH no_password"
 
 # Prints the error code, whether the output mentions the remote server or the `PostgreSQL` database,
