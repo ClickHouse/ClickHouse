@@ -130,12 +130,15 @@ void NativeReader::resetParser()
 }
 
 /// A `Variant` element is named by its type, so the stream name of a path in a nested type can be as long as the type.
-/// A path whose names exceed 1 KiB in total is read without a size hint.
-static bool hasLongNames(const ISerialization::SubstreamPath & path)
+/// A stream whose column name and path names exceed 1 KiB in total is read without a size hint.
+static bool hasLongStreamName(const NameAndTypePair & column, const ISerialization::SubstreamPath & path)
 {
     static constexpr size_t max_names_size = 1024;
 
-    size_t names_size = 0;
+    size_t names_size = column.name.size();
+    if (names_size > max_names_size)
+        return true;
+
     for (const auto & substream : path)
     {
         names_size += substream.name_of_substream.size() + substream.variant_element_name.size() + substream.object_path_name.size();
@@ -164,7 +167,7 @@ void NativeReader::readData(
     {
         settings.get_avg_value_size_hint_callback = [&](const ISerialization::SubstreamPath & substream_path) -> double
         {
-            if (hasLongNames(substream_path))
+            if (hasLongStreamName(*name_and_type, substream_path))
                 return 0.0;
             auto stream_name = ISerialization::getFileNameForStream(*name_and_type, substream_path, {});
             return (*avg_value_size_hints_)[stream_name];
@@ -172,7 +175,7 @@ void NativeReader::readData(
 
         settings.update_avg_value_size_hint_callback = [&](const ISerialization::SubstreamPath & substream_path, const IColumn & column_)
         {
-            if (hasLongNames(substream_path))
+            if (hasLongStreamName(*name_and_type, substream_path))
                 return;
             auto stream_name = ISerialization::getFileNameForStream(*name_and_type, substream_path, {});
             IDataType::updateAvgValueSizeHint(column_, (*avg_value_size_hints_)[stream_name]);
