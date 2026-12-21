@@ -62,6 +62,7 @@ $CLICKHOUSE_CLIENT --query "
     CREATE ROW POLICY ${victim_policy} ON ${CLICKHOUSE_DATABASE}.target USING id = 1 TO ${actor};
     GRANT CREATE USER, CREATE ROLE, CREATE QUOTA, CREATE SETTINGS PROFILE ON *.* TO ${actor};
     GRANT CREATE ROW POLICY ON ${CLICKHOUSE_DATABASE}.* TO ${actor};
+    GRANT SELECT(id) ON ${CLICKHOUSE_DATABASE}.target TO ${actor};
 "
 
 echo "-- only CREATE granted"
