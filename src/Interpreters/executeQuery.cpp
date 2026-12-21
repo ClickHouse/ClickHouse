@@ -4292,9 +4292,10 @@ static bool isReadOnlyQuery(const ASTPtr & ast)
 
 /// Nothing else drops the databases and tables the fuzzer creates, so each one gets a UUID chosen here, to be found and dropped
 /// right after its statement. The statements of `PARALLEL WITH` and `EXECUTE AS` run as internal queries, which are not fuzzed
-/// on their own. A temporary table goes with the fuzzed query's session. A table `ATTACH` gets no UUID: without a definition it
-/// brings back an existing table with its own UUID, and with one a database that has a UUID (`Atomic`, `Replicated`) rejects it.
-static VectorWithMemoryTracking<UUID> assignUUIDsToFuzzedCreates(const ASTPtr & ast)
+/// on their own. A temporary table goes with the fuzzed query's session, and an `ATTACH` without a definition brings back an
+/// existing object with its own UUID. Returns nothing for a statement with a table `ATTACH` that has a definition and no `FROM`,
+/// which is not run: with a new UUID the replicas of a `Replicated` database fail to replay it, and without one nothing drops it.
+static std::optional<VectorWithMemoryTracking<UUID>> assignUUIDsToFuzzedCreates(const ASTPtr & ast)
 {
     VectorWithMemoryTracking<UUID> uuids;
     VectorWithMemoryTracking<ASTPtr> statements{ast};
@@ -4312,9 +4313,9 @@ static VectorWithMemoryTracking<UUID> assignUUIDsToFuzzedCreates(const ASTPtr & 
             /// For a database, a `SETTINGS` clause without `ENGINE` defines an `Atomic` one.
             const bool has_definition = create->columns_list
                 || (create->storage && (create->storage->engine || (!create->table && create->storage->settings)));
-            if (create->attach && create->table && !create->has_attach_from_path)
-                create->uuid = UUIDHelpers::Nil;
-            else if (!create->attach || has_definition)
+            if (create->attach && create->table && !create->has_attach_from_path && has_definition)
+                return std::nullopt;
+            if (!create->attach || has_definition)
             {
                 /// A generated name can already belong to the seed or another table or view.
                 create->replace_table = false;
@@ -4495,6 +4496,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         removeOnClusterFromFuzzedQuery(fuzzed_ast);
 
         const auto created_uuids = assignUUIDsToFuzzedCreates(fuzzed_ast);
+        if (!created_uuids)
+            continue;
 
         /// The fuzzer can produce structurally invalid ASTs (e.g. mismatched children counts)
         /// that cause crashes during formatting. Catch and skip those.
@@ -4535,7 +4538,7 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             if (fuzz_session_context)
                 fuzz_session_context->setCurrentTransaction(NO_TRANSACTION_PTR);
 
-            for (const auto & uuid : created_uuids)
+            for (const auto & uuid : *created_uuids)
                 dropFuzzedCopy(uuid, context);
         };
 
