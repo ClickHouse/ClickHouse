@@ -50,3 +50,11 @@ buckets_alter_opt1	0	0	42
 buckets_alter_opt0	0	0	42
 buckets_upd_opt1	0	99
 buckets_upd_opt0	0	99
+=== 5. Pending mutation reading key subcolumn as input (#138130) ===
+in_compact_opt0	47	42
+in_compact_opt1	47	42
+in_compact_pw1	47
+in_wide_opt0	1	47	42
+in_wide_opt1	1	47	42
+in_wide_both_opt0	1	47	99
+in_wide_both_opt1	1	47	99

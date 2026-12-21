@@ -500,7 +500,9 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)
         {
-            if (additional_columns.has(it->name))
+            /// Do not reuse a projected-out pre-mutation or pre-conversion copy of a skipped subcolumn
+            /// from `result.additional_columns`; extract it from the updated/converted parent below.
+            if (!isSubcolumnSkippedInPart(pos) && additional_columns.has(it->name))
             {
                 res_columns[pos] = additional_columns.getByName(it->name).column;
                 continue;

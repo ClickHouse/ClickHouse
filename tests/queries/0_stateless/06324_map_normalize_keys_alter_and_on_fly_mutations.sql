@@ -285,3 +285,49 @@ ALTER TABLE t_map_buckets_alter UPDATE m = map('2', toUInt64(99)) WHERE id = 1 S
 SELECT 'buckets_upd_opt1', m['02'], m['2'] FROM t_map_buckets_alter SETTINGS optimize_functions_to_subcolumns = 1, apply_mutations_on_fly = 1;
 SELECT 'buckets_upd_opt0', m['02'], m['2'] FROM t_map_buckets_alter SETTINGS optimize_functions_to_subcolumns = 0, apply_mutations_on_fly = 1;
 DROP TABLE t_map_buckets_alter;
+
+SELECT '=== 5. Pending mutation reading key subcolumn as input (#138130) ===';
+
+DROP TABLE IF EXISTS t_map_input_subcol_compact;
+CREATE TABLE t_map_input_subcol_compact (id UInt64, m Map(String, UInt64), x UInt64)
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_normalize_keys = 1,
+    map_serialization_version = 'basic',
+    map_serialization_version_for_zero_level_parts = 'basic',
+    min_bytes_for_wide_part = 1000000000,
+    min_rows_for_wide_part = 1000000000;
+
+SYSTEM STOP MERGES t_map_input_subcol_compact;
+INSERT INTO t_map_input_subcol_compact VALUES (1, {'a': 42}, 0);
+ALTER TABLE t_map_input_subcol_compact UPDATE x = m.key_a + 5 WHERE id = 1 SETTINGS mutations_sync = 0, alter_update_mode = 'heavy';
+
+SELECT 'in_compact_opt0', x, m['a'] FROM t_map_input_subcol_compact SETTINGS apply_mutations_on_fly = 1, optimize_functions_to_subcolumns = 0;
+SELECT 'in_compact_opt1', x, m['a'] FROM t_map_input_subcol_compact SETTINGS apply_mutations_on_fly = 1, optimize_functions_to_subcolumns = 1;
+SELECT 'in_compact_pw1', x FROM t_map_input_subcol_compact WHERE m['a'] = 42 SETTINGS apply_mutations_on_fly = 1, optimize_functions_to_subcolumns = 1, optimize_move_to_prewhere = 1;
+DROP TABLE t_map_input_subcol_compact;
+
+DROP TABLE IF EXISTS t_map_input_subcol_wide;
+CREATE TABLE t_map_input_subcol_wide (id UInt64, m Map(String, UInt64), x UInt64)
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_normalize_keys = 1,
+    map_serialization_version = 'basic',
+    map_serialization_version_for_zero_level_parts = 'basic',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0;
+
+SYSTEM STOP MERGES t_map_input_subcol_wide;
+INSERT INTO t_map_input_subcol_wide VALUES (1, {'a': 42}, 0), (2, {'a': 10}, 0);
+ALTER TABLE t_map_input_subcol_wide UPDATE x = m.key_a + 5 WHERE id = 1 SETTINGS mutations_sync = 0, alter_update_mode = 'heavy';
+ALTER TABLE t_map_input_subcol_wide DELETE WHERE m.key_a = 10 SETTINGS mutations_sync = 0;
+
+SELECT 'in_wide_opt0', id, x, m['a'] FROM t_map_input_subcol_wide ORDER BY id SETTINGS apply_mutations_on_fly = 1, optimize_functions_to_subcolumns = 0;
+SELECT 'in_wide_opt1', id, x, m['a'] FROM t_map_input_subcol_wide ORDER BY id SETTINGS apply_mutations_on_fly = 1, optimize_functions_to_subcolumns = 1;
+
+ALTER TABLE t_map_input_subcol_wide UPDATE m = map('a', toUInt64(99)) WHERE id = 1 SETTINGS mutations_sync = 0, alter_update_mode = 'heavy';
+SELECT 'in_wide_both_opt0', id, x, m['a'] FROM t_map_input_subcol_wide ORDER BY id SETTINGS apply_mutations_on_fly = 1, optimize_functions_to_subcolumns = 0;
+SELECT 'in_wide_both_opt1', id, x, m['a'] FROM t_map_input_subcol_wide ORDER BY id SETTINGS apply_mutations_on_fly = 1, optimize_functions_to_subcolumns = 1;
+DROP TABLE t_map_input_subcol_wide;

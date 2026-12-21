@@ -664,6 +664,23 @@ MergeTreeReadTaskColumns getReadTaskColumns(
         if (step.actions)
         {
             const auto & dag = step.actions->getActionsDAG();
+            if (is_mutation_step && step.type != PrewhereExprStep::None)
+            {
+                /// On-fly mutation steps may consume an input (such as a subcolumn read by a mutation
+                /// expression) or project inputs out, leaving only `dag.getNames()` in the block.
+                /// Drop columns that do not survive the step so later PREWHERE or main readers still
+                /// produce them instead of missing them from the output block.
+                if (step.actions->projectsInputs())
+                {
+                    columns_from_previous_steps.clear();
+                }
+                else
+                {
+                    for (const auto & name : required_source_columns)
+                        columns_from_previous_steps.erase(name);
+                }
+            }
+
             for (const auto & name : dag.getNames())
                 columns_from_previous_steps.insert(name);
 
@@ -679,6 +696,9 @@ MergeTreeReadTaskColumns getReadTaskColumns(
                     current_mutated_parents = std::make_shared<const NameSet>(mutated_columns_from_previous_steps);
             }
         }
+
+        if (is_mutation_step && step.type != PrewhereExprStep::None && step.remove_filter_column)
+            columns_from_previous_steps.erase(step.filter_column_name);
 
         result.pre_columns.push_back(storage_snapshot->getColumnsByNames(options, columns_to_read_in_step));
     };
