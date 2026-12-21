@@ -39,11 +39,11 @@ public:
 
     std::string getName() const override { return name; }
 
-    /// Every `key = value` argument is a named argument, see `getKeyValueMongoDBArgument`.
+    /// Every `key = value` argument is a named argument, at any position, see `getKeyValueMongoDBArgument`.
     VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr) const override
     {
         VectorWithMemoryTracking<size_t> result;
-        appendNamedArgumentIndexes(query_node_table_function, result);
+        appendAllNamedArgumentIndexes(query_node_table_function, result);
         return result;
     }
 

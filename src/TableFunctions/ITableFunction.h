@@ -230,6 +230,10 @@ protected:
     /// identifier): without one, such an argument may be a positional expression, e.g. the `random_seed` of `fuzzJSON`.
     static void appendNamedCollectionOverrideIndexes(const QueryTreeNodePtr & query_node_table_function, VectorWithMemoryTracking<size_t> & result);
 
+    /// Like `appendNamedArgumentIndexes`, for a parser that reads every `key = value` argument as a named one, wherever it stands.
+    static void appendAllNamedArgumentIndexes(
+        const QueryTreeNodePtr & query_node_table_function, VectorWithMemoryTracking<size_t> & result, const Strings & wrapper_names = {});
+
     /// Set only for `INSERT INTO FUNCTION ... PARTITION BY`. Each partition's destination then comes from the data,
     /// so it needs its own write access check.
     ASTPtr partition_by;

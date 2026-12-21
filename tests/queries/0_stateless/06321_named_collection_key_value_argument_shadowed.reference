@@ -25,6 +25,12 @@ elasticsearch, column: the key is read
 fuzzJSON, alias: the key is read
 fuzzJSON, column: the key is read
 elasticsearch, query after the key: the key is read
+bigquery between positional arguments, alias: the key is read
+bigquery between positional arguments, column: the key is read
+elasticsearch between positional arguments, alias: the key is read
+elasticsearch between positional arguments, column: the key is read
+mongodb between positional arguments, alias: the key is read
+mongodb between positional arguments, column: the key is read
 x
 2
 2

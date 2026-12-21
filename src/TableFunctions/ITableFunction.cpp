@@ -385,6 +385,17 @@ bool ITableFunction::isSourceAccessGranted(ContextPtr context, bool is_insert_qu
             context, is_insert_query ? AccessType::WRITE : AccessType::READ, *access_object, getFunctionURI());
 }
 
+namespace
+{
+
+bool isKeyValueArgument(const FunctionNode & function_node)
+{
+    const auto & function_arguments = function_node.getArguments().getNodes();
+    return function_node.getFunctionName() == "equals" && function_arguments.size() == 2 && function_arguments[0]->as<IdentifierNode>();
+}
+
+}
+
 void ITableFunction::appendNamedArgumentIndexes(
     const QueryTreeNodePtr & query_node_table_function, VectorWithMemoryTracking<size_t> & result, const Strings & wrapper_names)
 {
@@ -404,10 +415,22 @@ void ITableFunction::appendNamedArgumentIndexes(
             break;
         if (is_wrapper(function_node))
             continue;
-        const auto & function_arguments = function_node->getArguments().getNodes();
-        if (function_node->getFunctionName() != "equals" || function_arguments.size() != 2 || !function_arguments[0]->as<IdentifierNode>())
+        if (!isKeyValueArgument(*function_node))
             break;
         result.push_back(i);
+    }
+}
+
+void ITableFunction::appendAllNamedArgumentIndexes(
+    const QueryTreeNodePtr & query_node_table_function, VectorWithMemoryTracking<size_t> & result, const Strings & wrapper_names)
+{
+    const auto & arguments = query_node_table_function->as<TableFunctionNode &>().getArguments().getNodes();
+    for (size_t i = 0; i < arguments.size(); ++i)
+    {
+        const auto * function_node = arguments[i]->as<FunctionNode>();
+        if (function_node
+            && (std::ranges::find(wrapper_names, function_node->getFunctionName()) != wrapper_names.end() || isKeyValueArgument(*function_node)))
+            result.push_back(i);
     }
 }
 

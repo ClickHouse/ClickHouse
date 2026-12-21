@@ -90,10 +90,10 @@ ColumnsDescription TableFunctionElasticsearch::getActualTableStructure(ContextPt
 
 VectorWithMemoryTracking<size_t> TableFunctionElasticsearch::skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr) const
 {
-    /// Every `key = value` argument is a named argument, and `query(...)` can stand before or after them,
+    /// Every `key = value` argument is a named argument, at any position, as is `query(...)`,
     /// see `ElasticsearchConfiguration::fromArguments`.
     VectorWithMemoryTracking<size_t> result;
-    appendNamedArgumentIndexes(query_node_table_function, result, {"query"});
+    appendAllNamedArgumentIndexes(query_node_table_function, result, {"query"});
     return result;
 }
 
