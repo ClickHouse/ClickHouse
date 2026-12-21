@@ -11,9 +11,7 @@ integration:
 
 在将数据从 PostgreSQL 复制到 ClickHouse 时，了解 TOAST (超大属性存储技术) 列的局限性及其特殊处理要求非常重要。本指南将帮助您在复制过程中识别并妥善处理 TOAST 列。
 
-<div id="what-are-toast-columns-in-postgresql">
-  ## PostgreSQL 中的 TOAST 列是什么？
-</div>
+## PostgreSQL 中的 TOAST 列是什么？ {#what-are-toast-columns-in-postgresql}
 
 TOAST (The Oversized-Attribute Storage Technique) 是 PostgreSQL 处理大型字段值的机制。当某一行超过最大行大小时 (通常为 2KB，但具体取决于 PostgreSQL 版本和实际配置) ，PostgreSQL 会自动将较大的字段值移到单独的 TOAST 表中，在主表中只保留一个指针。
 
@@ -23,9 +21,7 @@ TOAST (The Oversized-Attribute Storage Technique) 是 PostgreSQL 处理大型字
 
 你可以在此处进一步了解 TOAST 及其在 PostgreSQL 中的实现方式：https://www.postgresql.org/docs/current/storage-toast.html
 
-<div id="identifying-toast-columns-in-a-table">
-  ## 识别表中的 TOAST 列
-</div>
+## 识别表中的 TOAST 列 {#identifying-toast-columns-in-a-table}
 
 要判断表中是否存在 TOAST 列，可以使用以下 SQL 查询：
 
@@ -41,9 +37,20 @@ WHERE c.relname = 'your_table_name'
 
 此查询将返回可能会被 TOAST 化的列名及其数据类型。不过，需要注意的是，该查询仅根据数据类型和存储属性识别出具备 TOAST 存储条件的列。要判断这些列是否确实包含 TOAST 化的数据，还需要看这些列中的值是否超过大小限制。数据是否会实际发生 TOAST 化，取决于这些列中存储的具体内容。
 
-<div id="ensuring-proper-handling-of-toast-columns">
-  ## 确保正确处理 TOAST 列
-</div>
+### 查找包含 TOAST 化值的行 (PostgreSQL 17+) {#finding-rows-with-toasted-values}
+
+在 PostgreSQL 17 及更高版本中，可以使用 `pg_column_toast_chunk_id` 判断某个特定值是否存储在 TOAST 表中。以下查询最多返回 10 行某列值已被 TOAST 化的数据：
+
+```sql
+SELECT id, pg_column_size(your_column_name) AS stored_bytes
+FROM your_table_name
+WHERE pg_column_toast_chunk_id(your_column_name) IS NOT NULL
+LIMIT 10;
+```
+
+将 `id` 替换为该表的主键，并针对上一个查询返回的每一列分别运行一次该查询。如果该列中没有任何值经过 TOAST 化，查询将扫描整张表，因此在大表上可能执行较慢。
+
+## 确保正确处理 TOAST 列 {#ensuring-proper-handling-of-toast-columns}
 
 为确保在复制过程中正确处理 TOAST 列，应将该表的 `REPLICA IDENTITY` 设置为 `FULL`。这会告知 PostgreSQL 在执行 UPDATE 和 DELETE 操作时，将完整的旧行写入 WAL，从而确保所有列值 (包括 TOAST 列) 都可用于复制。
 
@@ -55,9 +62,36 @@ ALTER TABLE your_table_name REPLICA IDENTITY FULL;
 
 有关设置 `REPLICA IDENTITY FULL` 时的性能考量，请参阅[这篇博文](https://xata.io/blog/replica-identity-full-performance)。
 
-<div id="replication-behavior-when-replica-identity-full-is-not-set">
-  ## 未设置 `REPLICA IDENTITY FULL` 时的复制行为
-</div>
+### 分区表 {#partitioned-tables}
+
+`REPLICA IDENTITY FULL` 不会从分区表级联到其分区，因此需要在该表及其每个分区上分别进行设置。以下代码块会为该表、其所有分区 (包括嵌套分区) 以及所有继承的子表完成此设置：
+
+```sql
+DO $$
+DECLARE r regclass;
+BEGIN
+  FOR r IN
+    WITH RECURSIVE tree AS (
+      SELECT 'your_schema_name.your_table_name'::regclass AS rel
+      UNION
+      SELECT i.inhrelid::regclass
+      FROM tree t
+      JOIN pg_inherits i ON i.inhparent = t.rel
+    )
+    SELECT rel FROM tree
+  LOOP
+    EXECUTE format('ALTER TABLE %s REPLICA IDENTITY FULL', r);
+  END LOOP;
+END $$;
+```
+
+<Note>
+  运行此代码块之后再创建或附加的分区不会继承 `REPLICA IDENTITY FULL`。请在负责创建分区的作业中设置该属性，或在添加新分区后重新运行此代码块。
+
+  TimescaleDB hypertable 是个例外：只需对 hypertable 执行一次 `ALTER TABLE ... REPLICA IDENTITY FULL`，该设置即可同时作用于所有现有块和新建的块。
+</Note>
+
+## 未设置 `REPLICA IDENTITY FULL` 时的复制行为 {#replication-behavior-when-replica-identity-full-is-not-set}
 
 如果某个包含 TOAST 列的表没有设置 `REPLICA IDENTITY FULL`，在复制到 ClickHouse 时，可能会出现以下问题：
 
@@ -71,8 +105,6 @@ ALTER TABLE your_table_name REPLICA IDENTITY FULL;
 
 这些情况可能会导致 PostgreSQL 源端与 ClickHouse 目标端之间的数据不一致。因此，对于包含 TOAST 列的表，务必设置 `REPLICA IDENTITY FULL`，以确保数据复制准确完整。
 
-<div id="conclusion">
-  ## 结论
-</div>
+## 结论 {#conclusion}
 
 在从 PostgreSQL 复制到 ClickHouse 的过程中，正确处理 TOAST 列对于维护数据完整性至关重要。通过识别 TOAST 列并设置适当的 `REPLICA IDENTITY`，可以确保数据得到准确、完整的复制。

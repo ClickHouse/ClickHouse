@@ -38753,51 +38753,50 @@
     },
     {
       "fileId": "fc67ec97ccc54c8191ddb121bc8eee20cf15c0d7d25e19fa015a8c76c5280f6a",
-      "versionId": "32475b2c717371bca680060c3e975f316b7246966d6567e178d8a995d6bb6e56",
+      "versionId": "ab633ca03301de6e1a7a9a048c653b5db146c9b20adfabf29ec3761417293d97",
       "translations": {
-        "es": {
-          "updatedAt": "2026-08-14T10:41:06.573Z",
-          "fileName": "es/integrations/clickpipes/postgres/toast.mdx",
-          "postProcessHash": "87123a6c101cee0a55d062ceff49e92f2442afd4ca7763bd01df4fd03e8731da"
-        },
-        "ja": {
-          "updatedAt": "2026-08-14T10:41:06.573Z",
-          "fileName": "ja/integrations/clickpipes/postgres/toast.mdx",
-          "postProcessHash": "a4e381bd18074a3bd2fbb47d1fa5a6526942b2ab54cbc1f7e7ad82381230a8bf"
-        },
-        "ko": {
-          "updatedAt": "2026-08-14T10:41:06.573Z",
-          "fileName": "ko/integrations/clickpipes/postgres/toast.mdx",
-          "postProcessHash": "e61072722fc5f7fcd61e4cd29f587801b53daa08c12c41880963ae2e0bdbf45f"
+        "fr": {
+          "updatedAt": "2026-12-21T19:31:40.592Z",
+          "fileName": "fr/integrations/clickpipes/postgres/toast.mdx",
+          "postProcessHash": "483e3bb2430b1c9c44607df99c51ce2b6153daacfdffd533c72242832a7d3672"
         },
         "pt-BR": {
-          "updatedAt": "2026-08-14T10:41:06.573Z",
+          "updatedAt": "2026-12-21T19:31:40.592Z",
           "fileName": "pt-BR/integrations/clickpipes/postgres/toast.mdx",
-          "postProcessHash": "cde2fc48701b8d014e820c174a4ce62f163ff4f17d4fd80f79e440f27448823c"
+          "postProcessHash": "c6bc11b8b53970e5197e833802c4d7e4a2abe716ea3d4f91df36dd69403076f0"
         },
         "ru": {
-          "updatedAt": "2026-08-14T10:41:06.573Z",
+          "updatedAt": "2026-12-21T19:31:40.592Z",
           "fileName": "ru/integrations/clickpipes/postgres/toast.mdx",
-          "postProcessHash": "aa9697e80027a05c19734b5840b33d049933c8a5c3b1a12a104f221338c81a02"
+          "postProcessHash": "1ed0b39660a78d69e1bdd7e13964d3748d6856ca12167f2a614fba67ff359327"
+        },
+        "es": {
+          "updatedAt": "2026-12-21T19:31:40.592Z",
+          "fileName": "es/integrations/clickpipes/postgres/toast.mdx",
+          "postProcessHash": "7c9f3a76b3ad8a60e352cc6d50d4ab1570cb1d2f5d854cc927d9bd1794d06b81"
+        },
+        "ko": {
+          "updatedAt": "2026-12-21T19:31:40.593Z",
+          "fileName": "ko/integrations/clickpipes/postgres/toast.mdx",
+          "postProcessHash": "a294edce35b5e4ab0ee1b835d2b5d97066f04fc0b497c0eb5b209bb167420c65"
         },
         "zh": {
-          "updatedAt": "2026-08-14T10:41:06.573Z",
+          "updatedAt": "2026-12-21T19:31:40.593Z",
           "fileName": "zh/integrations/clickpipes/postgres/toast.mdx",
-          "postProcessHash": "c8cc12124abce8387f9e1feebe58ea88db5e80fca67449fe5cc11b5be2234309"
+          "postProcessHash": "9ba61b034dd52133843f8935d05871ba0aedb647281817a9de073584c933926e"
+        },
+        "ja": {
+          "updatedAt": "2026-12-21T19:31:40.593Z",
+          "fileName": "ja/integrations/clickpipes/postgres/toast.mdx",
+          "postProcessHash": "a792f3bc23df819af837caf96704f996c7bb0c81426ce834d4ce0a265d06b7ce"
         },
         "ar": {
-          "updatedAt": "2026-08-14T10:41:06.574Z",
+          "updatedAt": "2026-12-21T19:31:40.593Z",
           "fileName": "ar/integrations/clickpipes/postgres/toast.mdx",
-          "postProcessHash": "c99466ce974d0305030d1985d15ec9d7f3bfa61d654ba35bc57e8abbe8720747"
-        },
-        "fr": {
-          "updatedAt": "2026-08-14T10:41:06.574Z",
-          "fileName": "fr/integrations/clickpipes/postgres/toast.mdx",
-          "postProcessHash": "870e19b06f320102a1f31fea7734f7c4e50deaa2708cf7da7722b9e4eb85a3f4"
+          "postProcessHash": "0ec2afbb5b7fee9d414584cf57ee09548cc8c07fbe371aeed6d110e30914f72f"
         }
       },
-      "fileName": "integrations/clickpipes/postgres/toast.mdx",
-      "staged": false
+      "fileName": "integrations/clickpipes/postgres/toast.mdx"
     },
     {
       "fileId": "5a80e986845a279f824633be8492f93124a4f971585ffc7e922e9bb0586fbb89",

@@ -11,9 +11,7 @@ integration:
 
 PostgreSQL から ClickHouse へデータをレプリケーションする際は、TOAST (The Oversized-Attribute Storage Technique) カラムに関する制限事項や特有の考慮点を理解しておくことが重要です。このガイドでは、レプリケーションプロセスにおいて TOASTカラムを特定し、適切に扱う方法を説明します。
 
-<div id="what-are-toast-columns-in-postgresql">
-  ## PostgreSQL の TOASTカラムとは？
-</div>
+## PostgreSQL の TOASTカラムとは？ {#what-are-toast-columns-in-postgresql}
 
 TOAST (The Oversized-Attribute Storage Technique) は、大きなフィールド値を扱うための PostgreSQL の仕組みです。行が最大行サイズ (通常は 2KB ですが、PostgreSQL のバージョンや具体的な設定によって異なる場合があります) を超えると、PostgreSQL は大きなフィールド値を自動的に別の TOAST テーブルに移し、メインテーブルにはポインタだけを格納します。
 
@@ -23,9 +21,7 @@ TOAST (The Oversized-Attribute Storage Technique) は、大きなフィールド
 
 TOAST と PostgreSQL におけるその実装について詳しくは、こちらを参照してください: https://www.postgresql.org/docs/current/storage-toast.html
 
-<div id="identifying-toast-columns-in-a-table">
-  ## テーブル内のTOASTカラムを特定する
-</div>
+## テーブル内のTOASTカラムを特定する {#identifying-toast-columns-in-a-table}
 
 テーブルにTOASTカラムがあるかどうかを確認するには、次のSQLクエリを使用できます。
 
@@ -41,9 +37,20 @@ WHERE c.relname = 'your_table_name'
 
 このクエリは、TOAST 化される可能性のあるカラムの名前とデータ型を返します。ただし、このクエリで特定できるのは、データ型とストレージ属性に基づいて TOAST ストレージの対象になり得るカラムだけである点に注意してください。これらのカラムに実際に TOAST 化されたデータが含まれているかどうかを判断するには、カラム内の値がサイズ制限を超えているかどうかを確認する必要があります。実際にデータが TOAST 化されるかどうかは、これらのカラムに格納される具体的な内容によって決まります。
 
-<div id="ensuring-proper-handling-of-toast-columns">
-  ## TOASTカラムが適切に処理されるようにする
-</div>
+### TOAST 化された値を持つ行の検索 (PostgreSQL 17+) {#finding-rows-with-toasted-values}
+
+PostgreSQL 17 以降では、`pg_column_toast_chunk_id` を使用すると、特定の値が TOAST テーブルに保存されているかどうかを確認できます。次のクエリは、カラムの値が TOAST 化されている行を最大 10 件返します。
+
+```sql
+SELECT id, pg_column_size(your_column_name) AS stored_bytes
+FROM your_table_name
+WHERE pg_column_toast_chunk_id(your_column_name) IS NOT NULL
+LIMIT 10;
+```
+
+`id` をテーブルの主キーに置き換え、前のクエリで返された各カラムに対してクエリを 1 回ずつ実行してください。カラム内に TOAST 化された値が 1 つもない場合、クエリはテーブル全体をスキャンするため、大きなテーブルでは処理に時間がかかることがあります。
+
+## TOASTカラムが適切に処理されるようにする {#ensuring-proper-handling-of-toast-columns}
 
 レプリケーション中に TOASTカラムが正しく処理されるようにするには、テーブルの `REPLICA IDENTITY` を `FULL` に設定する必要があります。これにより、PostgreSQL は UPDATE および DELETE 操作時に古い行全体を WAL に含めるようになり、すべてのカラムの値 (TOASTカラムを含む) をレプリケーションで利用できるようになります。
 
@@ -55,9 +62,36 @@ ALTER TABLE your_table_name REPLICA IDENTITY FULL;
 
 `REPLICA IDENTITY FULL` を設定する際のパフォーマンスに関する考慮事項については、[こちらのブログ記事](https://xata.io/blog/replica-identity-full-performance)を参照してください。
 
-<div id="replication-behavior-when-replica-identity-full-is-not-set">
-  ## `REPLICA IDENTITY FULL` が設定されていない場合のレプリケーション時の挙動
-</div>
+### パーティション化されたテーブル {#partitioned-tables}
+
+`REPLICA IDENTITY FULL` はパーティション化されたテーブルからそのパーティションへは伝播しないため、テーブル本体と各パーティションの両方に設定する必要があります。以下のブロックは、テーブル本体、そのすべてのパーティション (ネストされたものを含む) 、および継承関係にある子テーブルに対してこの設定を行います。
+
+```sql
+DO $$
+DECLARE r regclass;
+BEGIN
+  FOR r IN
+    WITH RECURSIVE tree AS (
+      SELECT 'your_schema_name.your_table_name'::regclass AS rel
+      UNION
+      SELECT i.inhrelid::regclass
+      FROM tree t
+      JOIN pg_inherits i ON i.inhparent = t.rel
+    )
+    SELECT rel FROM tree
+  LOOP
+    EXECUTE format('ALTER TABLE %s REPLICA IDENTITY FULL', r);
+  END LOOP;
+END $$;
+```
+
+<Note>
+  このブロックを実行した後に作成またはアタッチされたパーティションには、`REPLICA IDENTITY FULL` は継承されません。パーティションを作成するジョブ内でこの設定を行うか、新しいパーティションを追加した後にこのブロックを再実行してください。
+
+  ただし、TimescaleDB のハイパーテーブルは例外です。ハイパーテーブルに対して `ALTER TABLE ... REPLICA IDENTITY FULL` を 1 回実行するだけで、既存のすべての chunk と今後作成される chunk の両方に適用されます。
+</Note>
+
+## `REPLICA IDENTITY FULL` が設定されていない場合のレプリケーション時の挙動 {#replication-behavior-when-replica-identity-full-is-not-set}
 
 TOAST カラムを持つテーブルで `REPLICA IDENTITY FULL` が設定されていない場合、ClickHouse へのレプリケーション時に次のような問題が発生することがあります。
 
@@ -71,8 +105,6 @@ TOAST カラムを持つテーブルで `REPLICA IDENTITY FULL` が設定され�
 
 こうした挙動により、PostgreSQL のソースと ClickHouse の宛先の間でデータの不整合が生じる可能性があります。そのため、正確で完全なデータレプリケーションを確実に行うには、TOAST カラムを持つテーブルに `REPLICA IDENTITY FULL` を設定することが重要です。
 
-<div id="conclusion">
-  ## 結論
-</div>
+## 結論 {#conclusion}
 
 PostgreSQL から ClickHouse へのレプリケーションでデータ整合性を維持するには、TOASTカラムを適切に扱うことが不可欠です。TOASTカラムを特定し、適切な `REPLICA IDENTITY` を設定することで、データを正確かつ完全にレプリケーションできます。
