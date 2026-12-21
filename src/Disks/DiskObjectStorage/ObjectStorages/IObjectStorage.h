@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <functional>
 #include <base/pathToString.h>
 #include <map>
 #include <mutex>
@@ -344,6 +345,19 @@ public:
         bool with_tags,
         const std::optional<std::string> & start_after) const;
 
+    /// Whether `iterateWithDirectoryFilter` is implemented for this storage. It is for the storages that have
+    /// real directories, where a recursive listing is a walk of the directory tree and every directory costs a request.
+    [[nodiscard]] virtual bool supportsIterationWithDirectoryFilter() const { return false; }
+
+    /// The same as `iterate`, but the directories for which `should_descend` returns false are not listed
+    /// (the argument is the path of a directory with a trailing slash).
+    /// The listing of a glob uses it to skip the directories where nothing can match the glob.
+    /// `should_descend` must refuse every directory below some depth, as the filter of a glob without `**` does:
+    /// unlike `iterate`, this listing goes through the symbolic links to directories, which can form a loop.
+    [[nodiscard]] virtual ObjectStorageIteratorPtr iterateWithDirectoryFilter(
+        const std::string & path_prefix,
+        std::function<bool(const std::string & directory)> should_descend) const;
+
     /// Whether `listObjectsSingleLevel` is implemented for this storage.
     /// When true, the listing of a glob can be parallelized by walking the "directory" tree
     /// (common prefixes) concurrently instead of listing the whole prefix in a single serial stream.
@@ -554,6 +568,10 @@ public:
         /// server-internal table whose client was built restricted at metadata load) without detaching the table,
         /// and by the config reload of server disks, which rebuilds the client unconditionally.
         bool force_client_rebuild = false;
+
+        /// The config reload of a server disk: the authentication settings are built from the current config only, and the
+        /// merged request settings are validated, keeping the current ones if they are invalid (no query settings are applied on top).
+        bool server_disk_reload = false;
 
         /// Request settings given as explicit arguments of the storage definition, by name. They take priority over the
         /// server config and the endpoint settings, which are re-applied on every call.

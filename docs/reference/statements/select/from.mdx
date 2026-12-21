@@ -60,6 +60,8 @@ It is applicable when selecting data from tables using the following table engin
 - `CollapsingMergeTree`
 - `VersionedCollapsingMergeTree`
 
+Since version 27.1, `FINAL` written on a view applies to the tables that the view's query reads, as the [final](/reference/settings/session-settings/other#final) setting does. Earlier versions ignored it, unless the view was a plain `SELECT` from one `Distributed` table.
+
 `SELECT` queries with `FINAL` are executed in parallel. The [max_final_threads](/reference/settings/session-settings/max#max_final_threads) setting limits the number of threads used.
 
 ### Drawbacks {#drawbacks}
