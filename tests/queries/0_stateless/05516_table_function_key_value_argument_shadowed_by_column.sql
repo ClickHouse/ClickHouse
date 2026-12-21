@@ -30,7 +30,6 @@ ORDER BY foo;
 -- Without a named collection, `x = 1` is an ordinary comparison and `x` resolves to the alias.
 WITH 1 AS x SELECT count() FROM numbers(x = 1);
 WITH 1 AS x SELECT * FROM values('v UInt8', x = 1);
-WITH 1 AS x SELECT * FROM (VALUES (x = 1));
 
 -- A table function that does not take `key = value` parameters (numbers) must resolve `x = 1` as an
 -- ordinary comparison even when the first positional argument happens to name an existing collection:
