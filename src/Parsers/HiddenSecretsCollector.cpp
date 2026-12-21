@@ -72,7 +72,7 @@ void HiddenSecretsCollector::addJSONString(std::string_view value)
     FormatSettings settings;
     for (const bool escape_forward_slashes : {true, false})
     {
-        if (!escape_forward_slashes && value.find('/') == std::string_view::npos)
+        if (!escape_forward_slashes && !value.contains('/'))
             break;
         settings.json.escape_forward_slashes = escape_forward_slashes;
         WriteBufferFromOwnString json;
