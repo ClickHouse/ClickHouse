@@ -99,4 +99,10 @@ StoragePtr ITableFunctionFileLike::executeImpl(const ASTPtr & /*ast_function*/, 
     return storage;
 }
 
+void ITableFunctionFileLike::validateUserColumnUUIDClauses(const ContextPtr & context) const
+{
+    if (structure != "auto")
+        validateColumnUUIDClausesInStructure(structure, context);
+}
+
 }

@@ -1518,6 +1518,19 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         if (create.as_table_function && (create.columns_list->indices || create.columns_list->constraints))
             throw Exception(ErrorCodes::INCORRECT_QUERY, "Indexes and constraints are not supported for table functions");
 
+        /// An explicit column list skips schema inference, so the structure argument of the table
+        /// function is not parsed until the table is constructed. Validate its declarations on the
+        /// initiator, before a Replicated/ON CLUSTER query is sent to a DDL worker where the definition
+        /// is treated as already validated.
+        if (create.as_table_function && !create.isTemporary() && isFreshDefinition(mode) && !is_restore_from_backup
+            && !getContext()->isDDLOrOnClusterInternal() && !internal)
+        {
+            const ASTPtr validation_ast = create.as_table_function->clone();
+            auto table_function = TableFunctionFactory::instance().get(
+                validation_ast, getContext(), /*is_replayed_definition=*/false, /*creates_table=*/true);
+            table_function->validateUserColumnUUIDClauses(getContext());
+        }
+
         /// Dictionaries have dictionary_attributes_list instead of columns_list
         chassert(!create.is_dictionary);
 

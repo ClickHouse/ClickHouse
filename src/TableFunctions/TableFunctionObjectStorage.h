@@ -2,6 +2,7 @@
 
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
 #include <Formats/FormatFactory.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeConfiguration.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSettings.h>
@@ -54,6 +55,12 @@ public:
     NameSet getVirtualsToCheckBeforeUsingStructureHint() const override
     {
         return VirtualColumnUtils::getVirtualNamesForFileLikeStorage();
+    }
+
+    void validateUserColumnUUIDClauses(const ContextPtr & context) const override
+    {
+        if (configuration && configuration->structure != "auto")
+            validateColumnUUIDClausesInStructure(configuration->structure, context);
     }
 
     virtual void parseArgumentsImpl(ASTs & args, const ContextPtr & context)

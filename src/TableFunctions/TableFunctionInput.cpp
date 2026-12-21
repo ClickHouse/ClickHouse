@@ -36,6 +36,11 @@ public:
     bool hasStaticStructure() const override { return true; }
     bool needStructureHint() const override { return true; }
     void setStructureHint(const ColumnsDescription & structure_hint_) override { structure_hint = structure_hint_; }
+    void validateUserColumnUUIDClauses(const ContextPtr & context) const override
+    {
+        if (!structure.empty() && structure != "auto")
+            validateColumnUUIDClausesInStructure(structure, context);
+    }
 
 private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
