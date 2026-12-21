@@ -3301,12 +3301,12 @@ void MergeTreeData::MergingParams::check(const MergeTreeSettings & settings, con
 
 Block MergeTreeData::getHeaderWithVirtualsForFilter(const StorageMetadataPtr & metadata) const
 {
-    const auto columns = metadata->getColumns().getAllPhysical();
+    const auto & columns = metadata->getColumns();
     Block header;
     const auto & virtuals_desc = metadata->virtuals;
     for (const auto & name : virtuals_useful_for_filter)
     {
-        if (columns.contains(name))
+        if (columns.hasPhysical(name))
             continue;
         if (auto column = virtuals_desc.tryGet(name, VirtualsKind::All, VirtualsMaterializationPlace::Reader))
             header.insert({column->type->createColumn(), column->type, name});
@@ -6455,15 +6455,25 @@ size_t MergeTreeData::clearUnusedPatchParts()
         return 0;
 
     auto regular_parts = getDataPartsVectorForInternalUsage();
+    auto queued_parts = getQueuedPartInfos();
     std::unordered_map<std::string_view, UInt64> min_data_version_by_partition;
 
-    for (const auto & part : regular_parts)
+    auto update_min_data_version = [&](const MergeTreePartInfo & info)
     {
-        UInt64 data_version = part->info.getDataVersion();
-        auto [it, inserted] = min_data_version_by_partition.emplace(part->info.getPartitionId(), data_version);
+        UInt64 data_version = info.getDataVersion();
+        auto [it, inserted] = min_data_version_by_partition.emplace(info.getPartitionId(), data_version);
 
         if (!inserted)
             it->second = std::min(it->second, data_version);
+    };
+
+    for (const auto & part : regular_parts)
+        update_min_data_version(part->info);
+
+    for (const auto & info : queued_parts)
+    {
+        if (!info.isPatch() && !info.isFakeDropRangePart())
+            update_min_data_version(info);
     }
 
     Names patch_names_to_drop;
@@ -15695,6 +15705,24 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
     if (!check_definitions(my_snapshot->getProjections(), src_snapshot->getProjections()))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different projections");
 
+    /// Equal text can still expand differently: a column matcher follows the order in which the table declares its columns.
+    for (const auto & src_projection : src_snapshot->getProjections())
+    {
+        const auto & my_projection = my_snapshot->getProjections().get(src_projection.name);
+        const auto & my_key = my_projection.metadata->sorting_key.column_names;
+        const auto & src_key = src_projection.metadata->sorting_key.column_names;
+        if (my_key != src_key)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Tables have different projections: projection {} is sorted by ({}) in the source table and by ({}) in the "
+                "destination table. Declare the columns in the same order in both tables, or drop the projection",
+                src_projection.name, fmt::join(src_key, ", "), fmt::join(my_key, ", "));
+        if (query_to_string(my_projection.where_clause_ast) != query_to_string(src_projection.where_clause_ast))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Tables have different projections: projection {} filters rows by ({}) in the source table and by ({}) in the "
+                "destination table. Declare the columns in the same order in both tables, or drop the projection",
+                src_projection.name, query_to_string(src_projection.where_clause_ast), query_to_string(my_projection.where_clause_ast));
+    }
+
     return *src_data;
 }
 
@@ -16163,8 +16191,8 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
 
     for (const auto & part : data_parts)
     {
-        if (local_context->isCurrentQueryKilled())
-            return result;
+        if (auto query_status = local_context->getProcessListElementSafe())
+            query_status->throwIfKilled();
         if (!matcher(part->info.getPartitionId()))
             continue;
 

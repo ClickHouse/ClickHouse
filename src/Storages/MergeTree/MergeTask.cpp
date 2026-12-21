@@ -1286,9 +1286,9 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         for (const auto & [column_name, _] : global_ctx->gathered_data.statistics)
             statistics_to_load.insert(column_name);
 
-        for (size_t part_idx = 0; part_idx < global_ctx->future_part->parts.size(); ++part_idx)
+        for (size_t part_num = 0; part_num < global_ctx->future_part->parts.size(); ++part_num)
         {
-            const auto & part = global_ctx->future_part->parts[part_idx];
+            const auto & part = global_ctx->future_part->parts[part_num];
             /// Skip empty parts,
             /// (that can be created in StorageReplicatedMergeTree::createEmptyPartInsteadOfLost())
             /// since they can incorrectly set min,
@@ -1318,8 +1318,12 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
                 continue;
 
             auto part_statistics = part->loadStatistics(statistics_to_load);
+            /// A pending DROP or RENAME COLUMN can give a name of the part to another column.
+            const auto & part_alter_conversions = global_ctx->alter_conversions[part_num];
+            const auto columns_with_replaced_data = part_alter_conversions->getColumnsInvalidatingIndexes();
+            const bool share_nested = (*merge_tree_settings)[MergeTreeSetting::share_nested_offsets];
             const bool part_needs_map_norm = needsMapKeyNormalization(
-                *merge_tree_settings, *part, global_ctx->alter_conversions[part_idx].get(), global_ctx->storage_columns);
+                *merge_tree_settings, *part, part_alter_conversions.get(), global_ctx->storage_columns);
 
             for (const auto & [column_name, column_stats] : result_statistics)
             {
@@ -1327,6 +1331,8 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
 
                 if (it == part_statistics.end() || !column_stats->structureEquals(*it->second)
                     || (column_stats->hasSum() && !it->second->hasSum())
+                    || columns_with_replaced_data.contains(column_name)
+                    || part_alter_conversions->isColumnDropped(column_name, share_nested)
                     || (part_needs_map_norm && DataTypeMap::isNormalizableMapType(*column_stats->getDataType())))
                     global_ctx->statistics_to_build_by_part[part->name].emplace(column_name, column_stats->cloneEmpty());
                 else
