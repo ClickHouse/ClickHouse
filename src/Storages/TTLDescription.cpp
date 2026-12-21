@@ -1919,7 +1919,7 @@ AccessRightsElements getTTLToTableAccess(const IAST & ttl_list, const String & d
     AccessRightsElements access;
     forEachTTLToTable(ttl_list, [&](const ASTTTLElement & element)
     {
-        access.emplace_back(AccessType::ALTER_MOVE_PARTITION, database, table);
+        access.emplace_back(AccessType::ALTER_MOVE_PARTITION | AccessType::SELECT, database, table);
         access.emplace_back(AccessType::INSERT, element.destination_database, element.destination_name);
     });
     return access;

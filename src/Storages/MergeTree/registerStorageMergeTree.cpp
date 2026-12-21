@@ -2364,7 +2364,7 @@ Other things to know:
 
 - A table can have one `TO TABLE` rule. Chain tables with a rule of the destination. Do not create cycles.
 - An unqualified table name is bound to the current database when the rule is defined.
-- Defining the rule, also by `RESTORE`, needs the grants of `MOVE PARTITION ... TO TABLE`: `ALTER MOVE PARTITION` on the table and `INSERT` on the destination. It is refused for a table that a `SELECT` row policy applies to.
+- Defining the rule, also by `RESTORE`, needs the grants of `MOVE PARTITION ... TO TABLE`: `ALTER MOVE PARTITION` and `SELECT` on the table and `INSERT` on the destination. It is refused for a table that a `SELECT` row policy applies to.
 - The rule does not wait for the other TTL rules of the table. A part whose expired rows are not deleted or aggregated yet is moved as it is. Give such rules time before the `TO TABLE` rule, or define them on the destination.
 - As with `ttl_only_drop_parts` and `TO DISK`, a part whose TTL values for the rule are all before 1970 is not treated as expired, so its partition is not moved. As with `TO DISK`, a part that also has a later expired value is moved with all its rows.
 - The moved parts keep the TTL information computed in the source. The TTL rules of the destination apply to them after a merge in the destination, or after `ALTER TABLE ... MATERIALIZE TTL`.
