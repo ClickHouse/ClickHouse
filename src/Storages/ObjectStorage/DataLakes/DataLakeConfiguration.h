@@ -100,6 +100,15 @@ public:
 #endif
     }
 
+    bool isDeltaLakeConfiguration() const override
+    {
+#if USE_PARQUET && USE_DELTA_KERNEL_RS
+        return std::is_same_v<DataLakeMetadata, DeltaLakeMetadataDeltaKernel>;
+#else
+        return false;
+#endif
+    }
+
     /// Only DeltaLake can onboard an existing table from a columnless CREATE (schema read from the
     /// `_delta_log`); Iceberg's create path still requires an explicit schema, so it keeps the default.
     bool supportsCreateFromExistingTableInCatalog() const override
@@ -330,6 +339,12 @@ public:
     std::optional<size_t> totalBytes(ContextPtr local_context) override
     {
         return getMetadata()->totalBytes(local_context);
+    }
+
+    std::optional<MinMaxCountStatistics> getMinMaxCountStatistics(
+        const MinMaxCountColumns & columns, ContextPtr local_context, const std::optional<DataLakeTableStateSnapshot> & state) override
+    {
+        return getMetadata()->getMinMaxCountStatistics(columns, local_context, state);
     }
 
     bool isDataSortedBySortingKey(StorageMetadataPtr metadata_snapshot, ContextPtr local_context) const override

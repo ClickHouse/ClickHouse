@@ -13,7 +13,8 @@
 -- `single_join_prefer_left_table` (default 1, docs/reference/settings/session-settings/other.mdx:1733)
 -- is turned off, because it resolves such an ambiguity by preferring the left table before it is
 -- reported. Each pair of modifier sets below stops the comparison at a different field: subscription,
--- ordering, cursor presence, cursor content, watermark presence, watermark expression.
+-- ordering, cursor presence, cursor content, watermark presence, watermark expression, window presence,
+-- window intervals.
 
 SET enable_streaming_queries = 1;
 SET single_join_prefer_left_table = 0;
@@ -79,5 +80,15 @@ FROM t_stream_settings_eq AS a STREAM BOUNDED,
 SELECT 'watermark expression', count(k)
 FROM t_stream_settings_eq AS a STREAM BOUNDED WATERMARK FOR ts AS ts,
      t_stream_settings_eq AS b STREAM BOUNDED WATERMARK FOR ts AS ts - INTERVAL 1 SECOND; -- { serverError AMBIGUOUS_IDENTIFIER }
+
+-- A window on one side only.
+SELECT 'window presence', count(k)
+FROM t_stream_settings_eq AS a STREAM WATERMARK FOR ts AS ts,
+     t_stream_settings_eq AS b STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE; -- { serverError AMBIGUOUS_IDENTIFIER }
+
+-- Two windows of different lengths.
+SELECT 'window intervals', count(k)
+FROM t_stream_settings_eq AS a STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE,
+     t_stream_settings_eq AS b STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 2 MINUTE; -- { serverError AMBIGUOUS_IDENTIFIER }
 
 DROP TABLE t_stream_settings_eq;

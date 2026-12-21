@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <limits>
-#include <numeric>
+#include <Common/iota.h>
 
 namespace DB
 {
@@ -20,7 +20,7 @@ AdaptiveTopKPruning::ProducerBins AdaptiveTopKPruning::finalizeProducerCounts(Ad
 
 void AdaptiveTopKPruning::orderBuckets()
 {
-    std::iota(bucket_order.begin(), bucket_order.end(), 0);
+    iota(bucket_order.data(), bucket_order.size(), UInt8{0});
     std::ranges::stable_sort(bucket_order, [&](UInt8 lhs, UInt8 rhs) { return count_bound_per_bucket[lhs] > count_bound_per_bucket[rhs]; });
 }
 

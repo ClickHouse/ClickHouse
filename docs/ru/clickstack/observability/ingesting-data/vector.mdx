@@ -106,13 +106,7 @@ import VectorSampleData from '/snippets/ru/_vector_sample_data.mdx';
       </Step>
 
       <Step title="Перейдите в интерфейс обсервабилити" id="navigate-to-clickstack-ui-self-configured">
-        Перейдите в свой сервис «Самостоятельно управляемый ClickHouse Observability» и выберите &quot;ClickStack&quot; в меню слева. Если вы уже прошли первоначальную настройку, интерфейс обсервабилити откроется в новой вкладке, и вы будете аутентифицированы автоматически. Если нет, пройдите первоначальную настройку, выберите Vector в качестве источника входных данных и нажмите «Launch ClickStack».
-
-        <div className="ch-image-lg">
-          <Frame>
-            ![Запуск ClickStack для Vector](/images/clickstack/launch-clickstack-vector.webp)
-          </Frame>
-        </div>
+        Перейдите к своему сервису «Самостоятельно управляемый ClickHouse Observability», нажмите значок сетки рядом с логотипом ClickHouse и выберите &quot;Observability&quot;. Если вместо этого в левом меню консоли отображается пункт &quot;ClickStack&quot;, выберите его. Откроется интерфейс обсервабилити для этого сервиса, и вы будете аутентифицированы автоматически.
       </Step>
 
       <Step title="Создать источник данных" id="create-a-datasource-managed-self-configured">
@@ -148,7 +142,7 @@ import VectorSampleData from '/snippets/ru/_vector_sample_data.mdx';
 
     Ниже для более полного примера используется **файл журнала Nginx**.
 
-    В этом руководстве предполагается, что вы уже создали сервис «Самостоятельно управляемый ClickHouse Observability» и сохранили его учётные данные. Если это ещё не сделано, выполните шаги руководства [Начало работы](/ru/clickstack/self-configured/getting-started/managed) для Самостоятельно управляемого ClickHouse Observability вплоть до этапа, на котором будет предложено настроить Vector.
+    В этом руководстве предполагается, что вы уже создали сервис «Самостоятельно управляемый ClickHouse Observability» и сохранили его учётные данные. Если это ещё не сделано, выполните шаги руководства [Начало работы](/ru/clickstack/self-configured/getting-started/managed) для Самостоятельно управляемого ClickHouse Observability до момента, когда будет предложено настроить Vector.
 
     <Steps>
       <Step title="Установка Vector" id="installing-vector-self-configured">
@@ -159,7 +153,7 @@ import VectorSampleData from '/snippets/ru/_vector_sample_data.mdx';
         <VectorSampleData />
       </Step>
 
-      <Step title="Создайте базу данных и таблицу" id="create-database-table-nginx-managed-self-configured">
+      <Step title="Создание базы данных и таблицы" id="create-database-table-nginx-managed-self-configured">
         Перед ингестией данных Vector требует заранее определить таблицу и схему.
 
         Сначала создайте базу данных. Это можно сделать в [консоли ClickHouse Cloud](/ru/products/cloud/features/sql-console-features/sql-console).
@@ -253,13 +247,7 @@ import VectorSampleData from '/snippets/ru/_vector_sample_data.mdx';
       </Step>
 
       <Step title="Перейдите в интерфейс обсервабилити" id="navigate-to-clickstack-ui-nginx-managed-self-configured">
-        Перейдите в свой сервис «Самостоятельно управляемый ClickHouse Observability» и выберите &quot;ClickStack&quot; в меню слева. Если вы уже завершили первоначальную настройку, интерфейс обсервабилити откроется в новой вкладке, а аутентификация будет выполнена автоматически. В противном случае пройдите первоначальную настройку и, выбрав Vector в качестве источника входных данных, нажмите «Launch ClickStack».
-
-        <div className="ch-image-lg">
-          <Frame>
-            ![Запуск ClickStack для Vector](/images/clickstack/launch-clickstack-vector.webp)
-          </Frame>
-        </div>
+        Перейдите к своему сервису «Самостоятельно управляемый ClickHouse Observability», нажмите на значок сетки рядом с логотипом ClickHouse и выберите &quot;Observability&quot;. Если вместо этого в левом меню консоли отображается пункт &quot;ClickStack&quot;, выберите его. Откроется интерфейс обсервабилити для этого сервиса, и вы будете автоматически аутентифицированы.
       </Step>
 
       <Step title="Создать источник данных" id="create-a-datasource-nginx-managed-self-configured">
@@ -299,7 +287,7 @@ import VectorSampleData from '/snippets/ru/_vector_sample_data.mdx';
         Другие доступные параметры описаны в [справочнике по конфигурации](/ru/clickstack/self-configured/managing/config).
       </Step>
 
-      <Step title="Исследуйте данные" id="explore-the-data-nginx-managed-self-configured">
+      <Step title="Анализ данных" id="explore-the-data-nginx-managed-self-configured">
         Перейдите в представление поиска и выберите дату `October 20th, 2025`, чтобы изучить данные и начать работу с сервисом.
 
         <div className="ch-image-lg">

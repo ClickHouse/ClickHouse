@@ -1,6 +1,7 @@
 #include <Interpreters/Context.h>
 #include <Access/AccessControl.h>
 #include <Access/SettingsProfile.h>
+#include <Common/Config/ConfigHelper.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
@@ -10,7 +11,6 @@
 #include <thread>
 #include <atomic>
 #include <vector>
-#include <sstream>
 #include <Poco/AutoPtr.h>
 #include <Poco/Util/XMLConfiguration.h>
 
@@ -363,8 +363,8 @@ TEST(Context, SetDefaultProfilesRace)
 
     /// No <background_profile>: that takes the branch of makeBackgroundContext which reuses the
     /// system profile and needs no second profile to exist.
-    std::istringstream config_stream{"<clickhouse><default_profile>default</default_profile></clickhouse>"};
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(config_stream);
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config
+        = ConfigHelper::createFromXMLString("<clickhouse><default_profile>default</default_profile></clickhouse>");
 
     constexpr size_t num_writer_threads = 4;
     std::atomic<bool> stop{false};
@@ -404,7 +404,7 @@ TEST(Context, SetDefaultProfilesRace)
 ///
 /// DNSCacheUpdater::run() can call Context::reloadClusterConfig() before the first
 /// ConfigReloader pass stores a ConfigurationPtr into shared->clusters_config.
-/// reloadClusterConfig() falls back to getConfigRef() and sets shared->clusters (non-null)
+/// reloadClusterConfig() falls back to getConfigRefSlow() and sets shared->clusters (non-null)
 /// but leaves shared->clusters_config null. When setClustersConfig() subsequently runs
 /// it used to dereference shared->clusters_config unconditionally whenever shared->clusters
 /// was non-null, throwing Poco::NullPointerException.
@@ -417,14 +417,13 @@ TEST(Context, SetClustersConfigAfterReloadClusterConfig)
     auto context = Context::createCopy(getContext().context);
 
     /// Simulate DNSCacheUpdater firing before ConfigReloader: this populates
-    /// shared->clusters via the getConfigRef() fallback, leaving clusters_config null.
+    /// shared->clusters via the getConfigRefSlow() fallback, leaving clusters_config null.
     ASSERT_NO_THROW(context->reloadClusterConfig());
 
     /// Now simulate the first ConfigReloader pass calling setClustersConfig().
     /// Without the fix this throws Poco::NullPointerException because shared->clusters
     /// is non-null but shared->clusters_config is still null.
-    std::istringstream config_stream{"<clickhouse><remote_servers/></clickhouse>"};
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(config_stream);
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = ConfigHelper::createFromXMLString("<clickhouse><remote_servers/></clickhouse>");
     ASSERT_NO_THROW(context->setClustersConfig(config, /*enable_discovery=*/false));
 
     /// Verify the recovered state is sane: getClusters() must not throw and must

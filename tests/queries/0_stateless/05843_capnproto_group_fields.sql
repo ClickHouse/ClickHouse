@@ -1,6 +1,3 @@
--- Tags: no-fasttest
--- Tag no-fasttest: the Cap'n Proto format is not built in the Fast test build.
-
 -- A group (or a named union) is stored inline in its parent struct, not behind a pointer.
 
 SET output_format_parallel_formatting = 0;
