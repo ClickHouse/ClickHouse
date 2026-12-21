@@ -55,6 +55,22 @@ void UndoFence::addSharedPath(std::string path)
         shared_paths.push_back(std::move(path));
 }
 
+UndoFence * UndoFence::getOfCurrentTransactionForSharedDirectory(std::string_view normalized_directory)
+{
+    if (!current_undo_fence)
+        return nullptr;
+
+    for (const auto & prefix : current_undo_fence->shared_paths)
+    {
+        if (prefix.empty()
+            || (normalized_directory.starts_with(prefix)
+                && (normalized_directory.size() == prefix.size() || normalized_directory[prefix.size()] == '/')))
+            return current_undo_fence;
+    }
+
+    return nullptr;
+}
+
 /// Both checks are on the paths, not on the writers: a path can be declared without a writer, and then this server is
 /// taken as the writer at any time, but another server may still have written there. Otherwise a stage of an `undo`
 /// that throws `ABORTED` because the stored state differs would be repeated for as long as it differs.

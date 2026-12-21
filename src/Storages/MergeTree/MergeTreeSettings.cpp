@@ -3296,8 +3296,12 @@ accepted — so that after a failover the new leader sees the parts written by t
 The storage policy must have exactly one disk: a policy with several disks is rejected at creation.
 The disks must also have the metadata snapshot disabled (`metadata_snapshot_enabled = false`, which is not the default),
 because every node that writes to the disk publishes the snapshot of the whole disk without coordination.
-The disks must also have hard links disabled (`enable_hard_links = false`, which is not the default),
-because the link counts of blobs shared between directories are not coordinated between nodes.
+The disks need no other settings. The number of links to a blob, which such a disk keeps only in the memory of one
+server, is handled for the directory of the table, because the lease does not coordinate it between the nodes.
+With `enable_hard_links` (the default), a hard link between two files of the table is a hard link.
+The links are stored on the object storage, and only the leader changes them.
+A hard link that crosses the directory of the table (for example, to a part of another table) is made as a copy of
+the file on the object storage, because the other file is not written under the lease of the table.
 Tables on disks with any other metadata layout, including the default per-replica
 `metadata_type = local`, are rejected at creation.
 (`Azure` object storage is implemented but not yet test-covered, so it is rejected for now.)

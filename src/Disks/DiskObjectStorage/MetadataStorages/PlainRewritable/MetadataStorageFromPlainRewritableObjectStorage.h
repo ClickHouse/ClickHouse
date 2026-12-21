@@ -84,9 +84,17 @@ namespace DB
   * `leader_election` does). What a server keeps only in its memory is not coordinated by that, so such a table declares its
   * directory with `registerPathSharedWithOtherServers`, and then:
   *
-  * - The number of links to a blob that several files share is not coordinated between these servers: each of them counts
-  *   the links from its own listing of the storage, which may be older than a link that another server has made. So a
-  *   storage that makes hard links (see `supportsHardLinks`) is not for such a table.
+  * - A hard link between two files under that directory is a hard link. The links are stored in the `prefix.path` objects,
+  *   and only the server that writes under the directory (the one with the lease) adds and removes them, so that server
+  *   knows the number of links to every blob under the directory: it has loaded the storage in full when it took over the
+  *   writes, and every change since then is its own. The other servers count the links from their own listings, which
+  *   may be older, but they remove nothing under the directory.
+  *
+  * - A hard link that crosses the border of that directory (from or to a file outside of it, also inside another declared
+  *   directory) is made as a copy, as with `enable_hard_links` disabled. The file on the other side is not written under
+  *   the same lease: the server that writes it finds a link made by this server only when it loads the storage again,
+  *   and until then it would remove the blob with what it believes is its last link. So no blob is linked from both
+  *   sides of the border, and a server needs the exact number of links only for the directories it writes itself.
   *
   * - What an operation under that directory leaves when it is not finished (see `PlainRewritableLayout::REMOVED_NAME_PREFIX`)
   *   is rolled back or deleted only by the server that writes under the directory, when it loads the storage in full
@@ -96,6 +104,11 @@ namespace DB
   *   operation, or copy the previous content of a file over the new one. So every other load only skips what is under
   *   the name of the marker, as a load that runs next to the operation in the same process does. What a writer that
   *   died has left stays until the next server takes over, which is when it has to be resolved anyway.
+  *
+  * - A recursive removal under that directory moves the directories under the reserved name without the files whose blobs
+  *   stay (the blobs that are linked from outside of the removed subtree), so what is left of the removal lists only the
+  *   blobs that the removal deletes (see `MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation`), and the
+  *   server that deletes them later does not have to know the links.
   *
   * - The snapshot file is not coordinated between these servers: each of them would publish its own state over the
   *   state of the others. So a storage that writes it (see `writesMetadataSnapshot`) is not for such a table.
@@ -236,6 +249,9 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
     /// The owners of the markers under the paths that this server writes now: the declared paths whose writer says so
     /// (see `ISharedPathWriter`), and the ones declared without a writer.
     OwnersOfThisWriter getOwnersOfThisWriter() const;
+    /// Whether one of the two paths is under a path declared with `registerPathSharedWithOtherServers` and the other
+    /// one is not under the same declared path.
+    bool crossesPathSharedWithOtherServers(const NormalizedPath & path_from, const NormalizedPath & path_to) const;
     /// Adds to `fence` the writers of the paths declared with `registerPathSharedWithOtherServers` that contain the
     /// given normalized paths, each of them once.
     void addWritersOfSharedPaths(const std::vector<std::string> & paths, UndoFence & fence) const;
@@ -260,6 +276,8 @@ public:
     /// Blobs are removed right in the transaction, and there is nothing to replicate.
     bool hasDeadBlobsQueue() const override { return false; }
     bool hasMissingBlobsQueue() const override { return false; }
+    /// For the storage as a whole: a hard link that crosses the border of a path declared with
+    /// `registerPathSharedWithOtherServers` is a copy even when this is true.
     bool supportsHardLinks() const override { return hard_links_enabled; }
     bool writesMetadataSnapshot() const override { return isSnapshotWriter(); }
     void registerPathSharedWithOtherServers(const std::string & path, SharedPathWriterPtr writer) override;

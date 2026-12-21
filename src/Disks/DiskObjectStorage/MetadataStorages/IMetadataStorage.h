@@ -381,6 +381,10 @@ public:
     /// `path` whenever the storage has to know.
     /// The state that a storage keeps only in the memory of one server is not coordinated by that, so from this call
     /// and for the lifetime of the storage object:
+    /// - a hard link between a file under `path` and a file outside of it is made as a copy (see `createHardLink`):
+    ///   the two files are written by different servers, each of them knows only the links that it made itself or
+    ///   found when it loaded the storage, and would remove a blob that is still linked from the other side. A hard
+    ///   link between two files under `path` stays a hard link: only one server at a time writes under `path`;
     /// - what an operation under `path` leaves behind when it is not finished is rolled back or deleted only by the
     ///   server that writes under `path`, when it reads the storage in full (`dropCache`), and never by a server that
     ///   starts: the operation may be running on the writer. Until then no server changes what is left, and a

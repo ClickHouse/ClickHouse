@@ -8,6 +8,7 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/PlainRewritableMetrics.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Transactions/Preconditions.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/UndoWithRetries.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <filesystem>
@@ -106,6 +107,8 @@ private:
     const std::shared_ptr<PlainRewritableMetrics> metrics;
 
     std::unordered_map<std::string, std::optional<DirectoryRemoteInfo>> from_tree_info;
+    /// See `setFileListsToWrite`.
+    UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> file_lists_to_write;
     /// See `setUndoFence` and `setUndoFenceOfRemoval`.
     UndoFence * undo_fence = nullptr;
     /// See `setUndoFenceOfRemoval`.
@@ -118,15 +121,20 @@ private:
     VectorWithMemoryTracking<std::string> attempted_subdirs;
 
     std::unique_ptr<WriteBufferFromFileBase> createWriteBuf(const DirectoryRemoteInfo & remote_info, std::optional<std::string> expected_logical_path);
-    void rewriteSingleDirectory(const std::filesystem::path & from, const std::filesystem::path & to, const DirectoryRemoteInfo & remote_info, WriteBuffer & buffer);
+    /// `kept_files`: see `serializePrefixPath`.
+    void rewriteSingleDirectory(
+        const std::filesystem::path & from, const std::filesystem::path & to, const DirectoryRemoteInfo & remote_info, WriteBuffer & buffer,
+        const std::unordered_map<std::string, FileRemoteInfo> & kept_files = {});
     /// Under a path that this server shares with other servers (see `setConditionalOnStoredState`), for a request
-    /// that may have been sent before: gives a directory of the subtree the path `target_path`, if its object has it
-    /// under `current_path`. The write replaces only the object that was read, as the rename does. Does nothing if
-    /// the object has the directory as it has to be, and refuses if it has anything else.
+    /// that may have been sent before: gives a directory of the subtree the path `target_path` with the files of
+    /// `target_info`, if its object has it under `current_path` with the files of `current_info`. The write replaces
+    /// only the object that was read, as the rename does. Does nothing if the object has the directory as it has to
+    /// be, and refuses if it has anything else.
     /// `undo` gives the directories that `execute` has reached their old paths back with it, and `execute` finishes
     /// with it a rename whose last request has failed.
     void moveSingleDirectoryIfStoredAs(
-        const std::filesystem::path & current_path, const std::filesystem::path & target_path, const DirectoryRemoteInfo & remote_info);
+        const std::filesystem::path & current_path, const DirectoryRemoteInfo & current_info,
+        const std::filesystem::path & target_path, const DirectoryRemoteInfo & target_info);
 
 public:
     MetadataStorageFromPlainObjectStorageMoveDirectoryOperation(
@@ -136,6 +144,14 @@ public:
         std::shared_ptr<IObjectStorage> object_storage_,
         std::shared_ptr<PlainRewritableLayout> layout_,
         std::shared_ptr<PlainRewritableMetrics> metrics_);
+
+    /// The metadata objects of these directories of the subtree (by the keys of `FsSnapshot::getSubtreeRemoteInfo`) are
+    /// written under the new path with the given file lists instead of the ones the directories have. The files that
+    /// a given list leaves out are written after it as the kept ones (see `PrefixPath.h`), so that the directory can
+    /// get all its files back. The state in memory is not affected, and `undo` writes the file lists that
+    /// the directories have.
+    /// Used by a removal, see `MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation`.
+    void setFileListsToWrite(UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> file_lists_to_write_);
 
     /// The fence of the transaction is told before the request that gives the directory itself its new name, which
     /// `execute` sends after the ones for its subdirectories (see `UndoFence::onDirectoryRename`). If that request
@@ -233,6 +249,8 @@ private:
     StoredObjects & removed_objects;
 
     std::optional<DirectoryRemoteInfo> previous_directory_info;
+    /// What `execute` has put into `prefix.path` instead: `undo` takes back only this.
+    std::optional<DirectoryRemoteInfo> written_directory_info;
     bool prefix_path_written = false;
     std::optional<StoredObject> replaced_blob;
 
@@ -279,6 +297,8 @@ private:
     /// Otherwise the file is removed from the explicit file list of the directory (switching the directory to that form
     /// if needed), and the blob is removed after the commit if this was its last link.
     std::optional<DirectoryRemoteInfo> previous_directory_info;
+    /// What `execute` has put into `prefix.path` instead: `undo` takes back only this.
+    std::optional<DirectoryRemoteInfo> written_directory_info;
     bool prefix_path_written = false;
     std::optional<StoredObject> blob_to_remove;
 
@@ -319,6 +339,8 @@ private:
     /// Set right before the copy; see `source_copy_attempted` of the move operation.
     bool copy_attempted = false;
     std::optional<DirectoryRemoteInfo> previous_directory_info;
+    /// What `execute` has put into `prefix.path` instead: `undo` takes back only this.
+    std::optional<DirectoryRemoteInfo> written_directory_info;
     bool prefix_path_written = false;
     bool superseded = false;
 
@@ -355,6 +377,8 @@ private:
     const std::shared_ptr<PlainRewritableMetrics> metrics;
 
     std::optional<DirectoryRemoteInfo> previous_directory_info;
+    /// What `execute` has put into `prefix.path` instead: `undo` takes back only this.
+    std::optional<DirectoryRemoteInfo> written_directory_info;
     bool prefix_path_written = false;
 
 public:
@@ -398,6 +422,9 @@ private:
     bool metadata_only_move{false};
     std::optional<DirectoryRemoteInfo> previous_directory_info_from;
     std::optional<DirectoryRemoteInfo> previous_directory_info_to;
+    /// What `execute` has put into the `prefix.path` objects instead: `undo` takes back only this.
+    std::optional<DirectoryRemoteInfo> written_directory_info_from;
+    std::optional<DirectoryRemoteInfo> written_directory_info_to;
     bool prefix_path_written_from{false};
     bool prefix_path_written_to{false};
     std::optional<StoredObject> replaced_blob;
@@ -466,6 +493,8 @@ private:
     /// The owner of the marker of the removal, see `PlainRewritableLayout::makeTombstoneOwner`. It is not empty if
     /// the subtree is under a path shared with other servers.
     const std::string tombstone_owner;
+    /// See the constructor.
+    const bool leave_only_removed_blobs_in_leftovers;
     StoredObjects & removed_objects;
 
     const LoggerPtr log;
@@ -480,6 +509,9 @@ private:
     bool move_tried = false;
     bool marker_written = false;
 
+    /// The file lists of the directories of the subtree without the files whose blobs stay, see the constructor.
+    [[nodiscard]] UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> getFileListsWithoutKeptBlobs() const;
+
 public:
     /// The removal keeps the blobs that are linked from the files outside of the subtree. What it leaves on the object
     /// storage if the process dies before `finalize` is deleted by the initial load of the next server that starts,
@@ -487,7 +519,17 @@ public:
     ///
     /// If the subtree is under a path that other servers write to (see
     /// `IMetadataStorage::registerPathSharedWithOtherServers`; `tombstone_owner_` is not empty then), the leftovers
-    /// are deleted by the server that takes over the writes under that path, and not by a server that starts.
+    /// are deleted by the server that takes over the writes under that path, and not by a server that starts. Its
+    /// listing may still be not a state of the storage at one moment: a request of the previous writer can reach the
+    /// storage late, and this server finishes its own removals while it lists. So the directories are moved under the
+    /// reserved name without the files whose blobs stay, in the explicit form: the leftovers list only the blobs that
+    /// this removal deletes, as decided by the server that removes (the only one that knows the links to these blobs),
+    /// and nothing links to them anymore.
+    ///
+    /// The price is that a removal that is rolled back (the process died before the removal was committed) returns the
+    /// directories without these files. So it is for the paths where a directory that is being removed is not used
+    /// again, which is the case for a `MergeTree` table: it renames a part before removing it, and removes it again
+    /// when it finds it.
     ///
     /// Under such a path the removal must also be told that it is conditional, see `setConditionalOnStoredState`.
     MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation(

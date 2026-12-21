@@ -452,22 +452,6 @@ StorageMergeTree::StorageMergeTree(
                     disk->getName());
             }
 
-            /// Hard links on `plain_rewritable` (`enable_hard_links`, on by default) let a blob be shared by several
-            /// directories, with the number of links kept only in the memory of each node. Nothing of the
-            /// election protocol accounts for that: a node that loads the disk metadata recomputes the links from
-            /// its own, possibly stale, listing, and its startup recovery deletes the blobs of unfinished removals
-            /// that it believes are no longer linked - which may be a blob the live leader has just linked into a
-            /// new part. Without hard links every blob belongs to exactly one directory, so the layout that the
-            /// protocol is built and tested for is the one where hard links are disabled.
-            if (disk->supportsHardLinks())
-            {
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "The `leader_election` setting requires every disk in the storage policy to have hard links"
-                    " disabled, because the link counts of blobs shared between directories are not coordinated"
-                    " between nodes. Disk '{}' supports hard links. Set `enable_hard_links = false` for this disk.",
-                    disk->getName());
-            }
-
             /// Every writable `plain_rewritable` disk with `metadata_snapshot_enabled` (the default) publishes the snapshot
             /// of the whole disk on its own schedule, and a demoted leader keeps doing so: the snapshot writer belongs to the
             /// disk, not to the table, so the lease of a table cannot fence it. A delayed publication by a former leader can
@@ -497,13 +481,21 @@ StorageMergeTree::StorageMergeTree(
             }
         }
 
-        /// The lease coordinates what the nodes do with the table, but not what a disk does on its own. So the directory
-        /// of the table is declared to the disk as written by other servers, before anything is written to it.
+        /// The lease coordinates what the nodes do with the table, but not what a disk keeps only in the memory of one
+        /// node. On `plain_rewritable` that is the number of links to a blob shared by several files
+        /// (`enable_hard_links`, on by default): a node counts the links from its own listing
+        /// of the disk, which may be older than a link that another node has just made. So the directory of the table
+        /// is declared to the disk as written by other servers, before anything is written to it.
         ///
-        /// What an operation in the directory of the table leaves on
+        /// The links between the files of the table stay hard links:
+        /// they are stored on the disk, and only the leader adds and removes them and the blobs, with the counts of the
+        /// listing that it made when it took over (see `loadNewlyAppearedParts`) and of its own changes since then.
+        /// A hard link that crosses the directory of the table is made as a copy, because the file on the other side
+        /// is written under another lease or under none. What an operation in the directory of the table leaves on
         /// the disk when it is not finished is rolled back or deleted only by the node that takes over the table (in
         /// `dropCache`, see `loadNewlyAppearedParts`), and not by a node that starts while the leader may be in the
-        /// middle of that operation.
+        /// middle of that operation. An unfinished removal leaves only the blobs that the removal deletes in the lists
+        /// of its directories, so the node that deletes them does not depend on the links that its listing has.
         ///
         /// What a disk does on its own after a failure is not coordinated by the lease either: it reverses a
         /// transaction that failed in the middle by more writes, and repeats them until the object storage accepts

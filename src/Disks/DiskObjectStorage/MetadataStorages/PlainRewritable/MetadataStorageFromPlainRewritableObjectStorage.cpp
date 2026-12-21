@@ -789,6 +789,9 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
                 /// Assuming that local and the object storage clocks are synchronized.
                 Poco::Timestamp last_modified = metadata->last_modified;
                 std::unordered_map<std::string, FileRemoteInfo> files;
+                /// The files that a removal of the directory keeps (see `PrefixPath.h`). The directory has them
+                /// only if the removal was not committed, and it gets its path back.
+                std::unordered_map<std::string, FileRemoteInfo> files_kept_by_removal;
                 bool is_orphaned = false;
 
                 try
@@ -806,17 +809,23 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
                         has_explicit_file_list = prefix_path.has_explicit_file_list;
 
                         /// In the explicit form, the list of files comes from the metadata object and the blobs are not listed.
-                        for (auto & listed_file : prefix_path.files)
+                        auto add_listed_files = [&](std::vector<PrefixPathContents::File> & listed_files, std::unordered_map<std::string, FileRemoteInfo> & to)
                         {
-                            if (listed_file.blob_key == getDefaultBlobKey(remote_path, listed_file.name))
-                                listed_file.blob_key.clear();
+                            for (auto & listed_file : listed_files)
+                            {
+                                if (listed_file.blob_key == getDefaultBlobKey(remote_path, listed_file.name))
+                                    listed_file.blob_key.clear();
 
-                            files.emplace(std::move(listed_file.name), FileRemoteInfo{
-                                .bytes_size = listed_file.bytes_size,
-                                .last_modified = last_modified.epochTime(),
-                                .blob_key = std::move(listed_file.blob_key),
-                            });
-                        }
+                                to.emplace(std::move(listed_file.name), FileRemoteInfo{
+                                    .bytes_size = listed_file.bytes_size,
+                                    .last_modified = last_modified.epochTime(),
+                                    .blob_key = std::move(listed_file.blob_key),
+                                });
+                            }
+                        };
+
+                        add_listed_files(prefix_path.files, files);
+                        add_listed_files(prefix_path.kept_files, files_kept_by_removal);
                     }
 
                     /// The root directory has a metadata object only in the explicit form, and it is stored under the reserved remote path.
@@ -851,6 +860,10 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
                         auto original_local_path = PlainRewritableLayout::restoreLocalPathOfPendingRemoval(local_path, tombstone->second.value());
                         LOG_TRACE(log, "The directory '{}' with the key '{}' was moved by a removal that was not committed, moving it back to '{}'",
                             local_path, object_path, original_local_path);
+
+                        /// The removal has left out of the list the files whose blobs it was going to keep. They are
+                        /// files of the directory as well, as long as the directory is not removed.
+                        files.merge(files_kept_by_removal);
 
                         if (resolves_marker)
                         {
@@ -1592,6 +1605,12 @@ void MetadataStorageFromPlainRewritableObjectStorage::addWritersOfSharedPaths(co
         fence.add(std::move(writer));
 }
 
+bool MetadataStorageFromPlainRewritableObjectStorage::crossesPathSharedWithOtherServers(
+    const NormalizedPath & path_from, const NormalizedPath & path_to) const
+{
+    return getPathSharedWithOtherServers(path_from) != getPathSharedWithOtherServers(path_to);
+}
+
 bool MetadataStorageFromPlainRewritableObjectStorage::existsFile(const std::string & path) const
 {
     return fs.takeReadOnlySnapshot()->existsFile(path);
@@ -2039,7 +2058,11 @@ void MetadataStorageFromPlainRewritableObjectStorageTransaction::createHardLink(
     materializeVirtualDirectory(normalized_path_to.parent_path());
 
     /// A real hard link would make the metadata of the target directory unreadable by older servers, so it is opt-in.
-    if (!metadata_storage.hard_links_enabled)
+    /// And a blob must not be linked from both sides of the border of a directory that other servers write to: the two
+    /// files are not written under the same lease, so the server that writes one of them would not know the link of
+    /// the other one in time (see `registerPathSharedWithOtherServers`). Inside one such directory the link is real.
+    if (!metadata_storage.hard_links_enabled
+        || metadata_storage.crossesPathSharedWithOtherServers(normalized_path_from, normalized_path_to))
     {
         /// The copy is a new file with its own blob. In an implicit target directory the blob goes to the default location.
         /// A directory in the explicit form (written while hard links were enabled) may still have a blob at the default
@@ -2107,7 +2130,24 @@ void MetadataStorageFromPlainRewritableObjectStorageTransaction::planFileMove(co
     if (!directory_from || !directory_to || !blob_key_from)
         return;
 
-    const bool metadata_only = isMetadataOnlyMove(snapshot, *directory_from, *directory_to, *blob_key_from, getBlobKeyIfExists(snapshot, path_to));
+    const auto blob_key_of_existing_target = getBlobKeyIfExists(snapshot, path_to);
+    const bool metadata_only = isMetadataOnlyMove(snapshot, *directory_from, *directory_to, *blob_key_from, blob_key_of_existing_target);
+
+    /// A metadata-only move keeps the blob and changes only the file lists, so across the border of a directory that other
+    /// servers write to it would do what a hard link never does there (see `createHardLink`): a source blob with another
+    /// link would become linked from both sides of the border, and a replaced target would lose a link on the other side,
+    /// decided by the number of links this server counted, which may be stale. Either way the server that writes one side
+    /// could later remove a blob that the other side still references. Such a move is refused, before anything is written,
+    /// and the move that only transfers the single link of its blob is still allowed.
+    if (metadata_only
+        && (snapshot.getBlobLinkCount(*blob_key_from) > 1 || blob_key_of_existing_target)
+        && metadata_storage.crossesPathSharedWithOtherServers(path_from, path_to))
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot move file '{}' to '{}': the move crosses the border of a path that is written by other servers, "
+            "and it would link a blob from both sides of it or remove a link on the other side",
+            pathToGenericString(path_from), pathToGenericString(path_to));
+
     if (metadata_only)
     {
         /// A metadata-only move rewrites the `prefix.path` of both directories, even when only one of them is in the
