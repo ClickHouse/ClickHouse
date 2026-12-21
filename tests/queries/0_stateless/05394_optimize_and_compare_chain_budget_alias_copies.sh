@@ -9,7 +9,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Runs the statement once per budget and `enable_identifier_resolve_cache` value; SETTINGS_PLACEHOLDER marks where the settings go.
 function sweep()
 {
-    for budget in $(seq 0 10 600); do
+    for budget in $(seq 0 50 300); do
         for cache in 0 1; do
             echo "${1/SETTINGS_PLACEHOLDER/SETTINGS optimize_and_compare_chain = 1, optimize_and_compare_chain_max_hash_work = $budget, enable_identifier_resolve_cache = $cache} FORMAT TSV;"
         done

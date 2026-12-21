@@ -379,7 +379,7 @@ def setup_build_caches_env(info):
 THINLTO_CACHE_S3_PATH = f"{Settings.S3_ARTIFACT_BUCKET}/ccache/thinlto_cache"
 THINLTO_CACHE_DIR = f"{temp_dir}/thinlto_cache"
 THINLTO_CACHE_MARKER = f"{temp_dir}/thinlto_cache.restored"
-# How many commits of the build's master history a restore tries before the newest archive.
+# How many commits of the build's history a restore tries before the newest archive.
 THINLTO_CACHE_ANCESTORS = 10
 
 
@@ -429,7 +429,7 @@ def records_access_time(directory):
 
 
 def download_thinlto_cache(info, release_type, official):
-    """Downloads the archive of the nearest cache of this build's master history. Returns its path, or None."""
+    """Downloads the archive of the cache of this build's commit or its nearest ancestor. Returns its path, or None."""
     cache_name = thinlto_cache_name(release_type, official)
     os.makedirs(THINLTO_CACHE_DIR, exist_ok=True)
     publishes = info.pr_number == 0
@@ -444,8 +444,11 @@ def download_thinlto_cache(info, release_type, official):
         return None
     archive = f"{temp_dir}/thinlto_cache_{release_type}.tar.zst"
     # lld keys a module's entry on the modules it imports, so the archive of the
-    # nearest commit of this build's master history misses the fewest entries.
-    commits = (info.get_kv_data("master_track_commits_sha") or [])[:THINLTO_CACHE_ANCESTORS]
+    # nearest commit of this build's history misses the fewest entries.
+    history_key = "thinlto_cache_commits_sha" if info.is_merge_queue_event else "master_track_commits_sha"
+    history = (info.get_kv_data(history_key) or [])[:THINLTO_CACHE_ANCESTORS]
+    # A master commit's merge queue build has published the cache of the same tree.
+    commits = ([info.sha] if publishes else []) + history
     for name in [f"{cache_name}/{sha}" for sha in commits] + [cache_name]:
         if S3.copy_file_from_s3(
             s3_path=f"{THINLTO_CACHE_S3_PATH}/{name}.tar.zst",
