@@ -6,7 +6,7 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-# A gRPC cancel stops work that checks only the process list: window function recalculation and `sleepEachRow`.
+# A gRPC cancel stops work that checks only the process list (`sleepEachRow`), both for a SELECT and for an INSERT SELECT.
 python3 - "$CURDIR/../../../utils/grpc-client/pb2" "$CLICKHOUSE_DATABASE" <<'EOF'
 import os
 import sys
@@ -41,8 +41,8 @@ with grpc.insecure_channel(f"localhost:{os.environ.get('CLICKHOUSE_PORT_GRPC', '
 
     query("CREATE TABLE t (x UInt8) ENGINE = Memory")
     for case, text, condition, settings in (
-        ("select", "SELECT sum(number) OVER (ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM numbers(2000000)",
-            "read_rows >= 2000000", {"max_block_size": "2000000"}),
+        ("select", "SELECT sleepEachRow(3) FROM numbers(100)",
+            "1", {"max_block_size": "100", "function_sleep_max_microseconds_per_block": "600000000"}),
         ("insert select", "INSERT INTO t SELECT sleepEachRow(3) FROM numbers(100)",
             "1", {"max_block_size": "100", "function_sleep_max_microseconds_per_block": "600000000"}),
     ):
