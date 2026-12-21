@@ -37,7 +37,7 @@ SELECT k, v FROM restored ORDER BY k;
 ${CLICKHOUSE_CLIENT} -q "ALTER TABLE \`$inner\` ADD COLUMN extra UInt8"
 if error=$(${CLICKHOUSE_CLIENT} -q "BACKUP TABLE mv TO ${changed} FORMAT Null" 2>&1); then
     echo "Unexpected success with a different inner schema"
-elif grep -q 'INCONSISTENT_METADATA_FOR_BACKUP' <<< "$error" && grep -q 'differs from its materialized view' <<< "$error"; then
+elif grep -q 'INCONSISTENT_METADATA_FOR_BACKUP' <<< "$error" && grep -q 'differ from the definition of' <<< "$error"; then
     echo INCONSISTENT_METADATA_FOR_BACKUP
 else
     echo "$error" >&2

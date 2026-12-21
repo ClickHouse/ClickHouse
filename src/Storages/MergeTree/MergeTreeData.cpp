@@ -11958,7 +11958,7 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
                     "Backup of pending patches requires a local non-replicated MergeTree without TTL, projections or a transaction");
 
             /// Recheck the archived schema before I/O, then check the pinned metadata again below.
-            rewrite_lock = collector.getLockForUnchangedTable(*this, data_path_in_backup);
+            rewrite_lock = collector.getLockForUnchangedTable(*this);
         }
 
         /// A sequential merge may never read the original primary index. Check the original
