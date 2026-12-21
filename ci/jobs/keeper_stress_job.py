@@ -24,6 +24,7 @@ from praktika.result import Result
 from praktika.utils import Shell, Utils
 
 from praktika._environment import _Environment
+from ci.jobs.scripts.keeper_disk_campaign import PRIMARY, RETRY, DiskCampaign
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Constants
@@ -493,12 +494,19 @@ def main():
     stop_watch = Utils.Stopwatch()
     results = []
     files_to_attach = []
+    info = Info()
+    campaign = None
+    if info.workflow_name == "NightlyKeeperFaults" or job_name in (PRIMARY, RETRY):
+        campaign = DiskCampaign(info, Path(TEMP_DIR))
+    marker = campaign.marker if campaign else QUARANTINE_FILE
 
     def halt_if_unsafe():
-        if not QUARANTINE_FILE.exists():
+        if not marker.exists():
             return False
+        if campaign:
+            QUARANTINE_FILE.write_bytes(marker.read_bytes())
         files = [str(QUARANTINE_FILE)]
-        for name in ("keeper_metrics.jsonl", "keeper_pytest_faults.log", "keeper_pytest_no_faults.log"):
+        for name in ("keeper_metrics.jsonl", "keeper_pytest_faults.log", "keeper_pytest_no_faults.log", "keeper_campaign.json", "keeper_disk_trace.jsonl"):
             path = Path(TEMP_DIR) / name
             if path.exists():
                 files.append(str(path))
@@ -551,6 +559,11 @@ def main():
 
     _, timeout_val = build_pytest_command()  # get timeout for env
     env = build_pytest_env(ch_path, timeout_val)
+    if campaign:
+        env["KEEPER_QUARANTINE_FILE"] = str(marker)
+        env["KEEPER_DISK_TRACE"] = str(campaign.trace)
+        env["KEEPER_SEED"] = str(int(campaign.info.run_id) % (2**32))
+        env["COMMIT_SHA"] = campaign.info.sha
     sidecar = env["KEEPER_METRICS_FILE"]
     Path(sidecar).parent.mkdir(parents=True, exist_ok=True)
     Path(sidecar).touch()
@@ -625,12 +638,32 @@ def main():
             files_to_attach.append(str(p))
 
     files_to_attach.extend(collect_failure_artifacts(pytest_ok))
+    if campaign:
+        files_to_attach.extend(str(path) for path in (campaign.record, campaign.trace) if path.exists())
 
     dind = Path("./ci/tmp/docker-in-docker.log")
     if dind.exists():
         files_to_attach.append(str(dind))
 
-    Shell.run("docker system prune -af --volumes || true; docker network prune -f || true")
+    if campaign:
+        try:
+            if not metrics_ok or RUN_NO_FAULT_TESTS or not RUN_FAULT_TESTS:
+                raise ValueError("invalid nightly Keeper fault profile or metrics")
+            capacity_failure = campaign.finish(
+                _load_all_scenario_ids(True, False),
+                pytest_ok,
+                cleanup=lambda: Shell.check("docker system prune -af --volumes && docker network prune -f"),
+            )
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            _abort(job_name, results, stop_watch, status=Result.Status.ERROR,
+                   info=f"Unverified Keeper campaign. Preserve worker for inspection. {exc}", files=files_to_attach)
+            return
+        if capacity_failure:
+            _abort(job_name, results, stop_watch, status=Result.Status.ERROR,
+                   info="Keeper disk infrastructure invalid. No unused loop device.", files=files_to_attach)
+            return
+    else:
+        Shell.run("docker system prune -af --volumes || true; docker network prune -f || true")
 
     result = Result.create_from(
         name=job_name,

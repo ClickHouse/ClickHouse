@@ -50,7 +50,7 @@ class FakeNode:
             raise RuntimeError("cannot restore linear mapping")
         if cmd.startswith("losetup --find"):
             if self.loss == "capacity":
-                raise RuntimeError("cannot find an unused loop device")
+                raise RuntimeError("Command [losetup] return non-zero code 1: losetup: cannot find an unused loop device\n")
             return "/dev/loop25"
         if cmd.startswith("blockdev"):
             return "8388608"
@@ -96,6 +96,7 @@ def case(monkeypatch):
     from keeper.faults import disk
 
     monkeypatch.delenv("KEEPER_QUARANTINE_FILE", raising=False)
+    monkeypatch.delenv("KEEPER_DISK_TRACE", raising=False)
     node = FakeNode()
     summary = {"ops": 1000, "write_p99_ms": 8, "writes": 1000}
     ctx = {"run_id": "mock-run", "revision": "mock-sha", "bench_summary": summary}

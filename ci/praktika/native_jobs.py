@@ -1336,6 +1336,13 @@ def _finish_workflow(workflow, job_name):
             normalized_name = Utils.normalize_string(result.name)
             gh_job = workflow_job_data.get(normalized_name, {})
             gh_job_result = (gh_job.get("result") or "").lower()
+            if gh_job_result == "skipped" and workflow.get_job(result.name).gh_retry_of:
+                # A conditional retry normally never starts. Its upstream
+                # job retains its own verdict in the workflow report.
+                result.status = Result.Status.SKIPPED
+                workflow_result.dump()
+                update_final_report = True
+                continue
             # `abandoned` is GitHub's undocumented verdict for a job it queued and never assigned a runner.
             if gh_job_result in ("cancelled", "canceled", "abandoned"):
                 print(

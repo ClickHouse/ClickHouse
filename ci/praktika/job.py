@@ -138,6 +138,10 @@ class Job:
         # List of commands to call after job completes
         post_hooks: List[str] = field(default_factory=list)
 
+        # GitHub Actions only. An uncached diagnostic retry requires an
+        # explicit retry_requested output from the failed upstream job.
+        gh_retry_of: str = ""
+
         def __post_init__(self):
             # `enable_gh_auth` pre-authenticates `gh` before the job command
             # starts, which recreates exactly the credential exposure that

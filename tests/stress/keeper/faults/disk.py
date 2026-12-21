@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 import re
 import statistics
 import time
@@ -36,6 +37,10 @@ with tempfile.TemporaryDirectory(dir='/var/lib/clickhouse/coordination') as path
         os.close(fd)
     print(json.dumps(samples))
 """
+
+
+class NoLoopDevice(RuntimeError):
+    """The allocator explicitly reported exhaustion before activation."""
 
 
 class DiskVolume:
@@ -88,7 +93,14 @@ class DiskVolume:
             f"mkdir {self.mount}\nfallocate -l 4G {self.image}\nmkfs.ext4 -q -F -E nodiscard {self.image}",
             timeout=120,
         )
-        loop = self.command(f"losetup --find --show {self.image}")
+        try:
+            loop = self.command(f"losetup --find --show {self.image}")
+        except Exception as exc:
+            # Only a definitive negative result from the allocator is
+            # retryable. Never retry a timeout or ambiguous attachment.
+            if re.search(r"return non-zero code 1: losetup: cannot find an unused loop device$", str(exc).strip()):
+                raise NoLoopDevice("cannot find an unused loop device") from exc
+            raise
         if not re.fullmatch(r"/dev/loop[0-9]+", loop):
             raise AssertionError(f"invalid loop device {loop!r}")
         self.loop = loop
@@ -242,6 +254,9 @@ class DiskAttempt:
         }
         self.events.append(event)
         self.ctx.setdefault("fault_events", []).append(event)
+        if trace := os.getenv("KEEPER_DISK_TRACE"):
+            with open(trace, "a", encoding="utf-8") as file:
+                file.write(json.dumps(event) + "\n")
 
     @contextmanager
     def preflight(self):
@@ -251,7 +266,8 @@ class DiskAttempt:
             try:
                 self.volume.reserve(self.ms)
             except Exception as exc:
-                self.emit("infrastructure_invalid", error=str(exc))
+                reason = "no_loop_device" if isinstance(exc, NoLoopDevice) else "reservation_failed"
+                self.emit("infrastructure_invalid", error=str(exc), reason=reason)
                 raise AssertionError(f"dm_delay infrastructure invalid: {exc}") from exc
             self.emit("reserved", device=self.volume.device, loop=self.volume.loop)
             try:
