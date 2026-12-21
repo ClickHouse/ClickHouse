@@ -608,7 +608,7 @@ void addPatchPartsColumns(
             if (alter_conversions && alter_conversions->isColumnRenamed(column_name_in_patch))
                 column_name_in_patch = alter_conversions->getColumnOldName(column_name_in_patch);
 
-            if (!patch_part_columns.hasPhysical(column_name_in_patch))
+            if (isPatchPartSystemColumn(column_name_in_patch) || !patch_part_columns.hasPhysical(column_name_in_patch))
                 continue;
 
             /// If the patch part holds an older physical type for an altered `Map` key subcolumn,
@@ -652,6 +652,11 @@ void addPatchPartsColumns(
         });
 
         result.patch_columns[i] = storage_snapshot->getColumnsByNames(options, patch_columns_to_read_names);
+
+        /// A table column may hide a system column of the patch part.
+        for (auto & column : result.patch_columns[i])
+            if (auto system_column = getAllPatchPartSystemColumns().tryGetByName(column.name))
+                column = *system_column;
     }
 
     auto & first_step_columns = result.pre_columns.empty() ? result.columns : result.pre_columns.front();

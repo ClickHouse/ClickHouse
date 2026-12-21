@@ -43,6 +43,7 @@ LoggerPtr getMergeTreeReadersChainLogger()
 }
 
 static NameSet collectColumnsConsumedByChainActions(const RangeReaders & range_readers);
+static NameSet collectColumnsComputedByMutationSteps(const RangeReaders & range_readers);
 
 namespace
 {
@@ -94,6 +95,7 @@ MergeTreeReadersChain::MergeTreeReadersChain(
     , patches_results(patch_readers.size())
     , columns_consumed_by_chain_actions(collectColumnsConsumedByChainActions(range_readers))
     , injected_only_map_key_owners(std::move(injected_only_map_key_owners_))
+    , columns_computed_by_mutation_steps(collectColumnsComputedByMutationSteps(range_readers))
     , is_initialized(true)
 {
     for (const auto & range_reader : range_readers)
@@ -381,6 +383,25 @@ static NameSet collectColumnsConsumedByChainActions(const RangeReaders & range_r
     return must_convert;
 }
 
+static NameSet collectColumnsComputedByMutationSteps(const RangeReaders & range_readers)
+{
+    NameSet computed;
+    for (const auto & reader : range_readers)
+    {
+        const auto * prewhere_info = reader.getPrewhereInfo();
+        if (!prewhere_info || !prewhere_info->actions || !prewhere_info->is_mutation_step)
+            continue;
+
+        for (const auto * output : prewhere_info->actions->getActionsDAG().getOutputs())
+        {
+            if (output->type == ActionsDAG::ActionType::INPUT)
+                continue;
+            computed.insert(output->result_name);
+        }
+    }
+    return computed;
+}
+
 MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
     size_t max_rows,
     MarkRanges & ranges,
@@ -647,13 +668,51 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
 
     merge_tree_reader->fillVirtualColumns(read_columns, num_read_rows);
 
+    /// A subcolumn's own stream in the part is stale when an on-fly mutation step recomputed its parent.
+    NameSet derived_from_mutation_result;
+    std::optional<NameSet> previous_step_columns_with_derived_parents;
+    if (!columns_computed_by_mutation_steps.empty() && !(previous_header.empty() && result.additional_columns.empty()))
+    {
+        const auto options = GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns();
+        const auto & storage_snapshot = merge_tree_reader->getStorageSnapshot();
+        size_t pos = 0;
+        for (const auto & name_and_type : merge_tree_reader->getColumns())
+        {
+            auto column_in_storage = storage_snapshot->tryGetColumn(options, name_and_type.name);
+            if (column_in_storage && column_in_storage->isSubcolumn())
+            {
+                const auto & name_in_storage = column_in_storage->getNameInStorage();
+                const bool parent_available
+                    = previous_header.has(name_in_storage) || result.additional_columns.has(name_in_storage);
+
+                if (parent_available && columns_computed_by_mutation_steps.contains(name_in_storage))
+                {
+                    read_columns[pos] = nullptr;
+                    derived_from_mutation_result.insert(name_and_type.name);
+                    /// A parent projected out by a PREWHERE step is only in `result.additional_columns`, not in `previous_step_columns`.
+                    if (!previous_step_columns.contains(name_in_storage))
+                    {
+                        if (!previous_step_columns_with_derived_parents)
+                            previous_step_columns_with_derived_parents.emplace(previous_step_columns);
+                        previous_step_columns_with_derived_parents->insert(name_in_storage);
+                    }
+                }
+            }
+            ++pos;
+        }
+    }
+
     /// fillMissingColumns() must be called after reading but before any filterings because
     /// some columns (e.g. arrays) might be only partially filled and thus not be valid and
     /// fillMissingColumns() fixes this.
     /// Names of columns produced by earlier chain steps (advertised in `previous_header`), so a
     /// subcolumn whose parent is among them is deferred to evaluateMissingDefaults, not default-filled.
     bool should_evaluate_missing_defaults = false;
-    merge_tree_reader->fillMissingColumns(read_columns, should_evaluate_missing_defaults, num_read_rows, previous_step_columns);
+    merge_tree_reader->fillMissingColumns(
+        read_columns,
+        should_evaluate_missing_defaults,
+        num_read_rows,
+        previous_step_columns_with_derived_parents ? *previous_step_columns_with_derived_parents : previous_step_columns);
 
     if (result.total_rows_per_granule != num_read_rows)
     {
@@ -681,6 +740,11 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
     auto patch_max_version = getMaxPatchVersionForStep(range_reader);
     const auto & result_header = range_reader.getReadSampleBlock();
     auto columns_for_patches = getColumnsForPatches(result_header, read_columns);
+
+    /// A derived slot inherits the parent's patches, already applied in version order around the mutation step.
+    if (!derived_from_mutation_result.empty())
+        for (auto & columns_for_patch : columns_for_patches)
+            std::erase_if(columns_for_patch, [&](const ColumnForPatch & column) { return derived_from_mutation_result.contains(column.column_name); });
 
     /// Track which owner columns each patch actually applied in `BeforeConversions`, so
     /// `applyAlteredMapKeyOwnerPatches` skips only those already baked into the base owner
@@ -791,7 +855,8 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
             auto orig_it = original_columns.begin();
             for (size_t idx = 0; idx < read_columns.size() && orig_it != original_columns.end(); ++idx, ++orig_it)
             {
-                if (read_columns[idx] || !orig_it->isSubcolumn() || !merge_tree_reader->isAlteredMapKeySubcolumn(idx))
+                if (read_columns[idx] || !orig_it->isSubcolumn() || !merge_tree_reader->isAlteredMapKeySubcolumn(idx)
+                    || derived_from_mutation_result.contains(orig_it->name))
                     continue;
 
                 auto split = trySplitMapKeyValueSubcolumn(*orig_it->getTypeInStorage(), orig_it->getSubcolumnName());
@@ -953,6 +1018,7 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
             [&](size_t col_idx, size_t patch_idx, const String & owner_name, const PatchPartInfoForReader &)
             {
                 return read_columns[col_idx] != nullptr
+                    && !derived_from_mutation_result.contains(result_header.getByPosition(col_idx).name)
                     && !applied_before_conv_owners[patch_idx].contains(owner_name);
             });
     }
@@ -1006,7 +1072,8 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
             result.columns_for_patches,
             [&](size_t col_idx, size_t, const String &, const PatchPartInfoForReader &)
             {
-                return col_idx < was_null_before_defaults.size() && was_null_before_defaults[col_idx];
+                return col_idx < was_null_before_defaults.size() && was_null_before_defaults[col_idx]
+                    && !derived_from_mutation_result.contains(result_header.getByPosition(col_idx).name);
             });
     }
 

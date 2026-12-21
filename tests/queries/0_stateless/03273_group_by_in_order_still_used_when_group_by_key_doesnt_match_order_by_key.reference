@@ -1,2 +1,6 @@
 Order: a ASC, b ASC
 ReadType: InOrder
+-- parallel replicas
+Order: a ASC, b ASC
+Order: a ASC, b ASC
+ReadType: InOrder
