@@ -40,6 +40,17 @@ public:
         UInt128 row_hash;
     };
 
+    enum class LookupMode
+    {
+        Eager,    /// Small block. Look up all rows and remember misses immediately.
+        OnReuse,  /// Look up all rows, but only remember series seen more than once.
+        Bypass,   /// Build the usual IDs and learn recurring series from the tags deduplication filter.
+    };
+
+    /// Test a small sample before paying for keys for an entire block. A negative sample only disables the
+    /// optimization for this block. Callers use the standard ID expression and can learn recurring keys.
+    LookupMode getLookupMode(const Input & input, size_t num_rows) const;
+
     /// Returns a value or a miss for each of the first `num_rows` rows, excluding trailing metadata.
     VectorWithMemoryTracking<std::optional<Value>> getMany(const Input & input, size_t num_rows);
 

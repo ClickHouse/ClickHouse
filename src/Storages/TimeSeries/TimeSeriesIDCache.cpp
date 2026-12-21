@@ -4,6 +4,7 @@
 #include <IO/VarInt.h>
 
 #include <algorithm>
+#include <array>
 #include <ranges>
 #include <xxhash.h>
 
@@ -111,6 +112,30 @@ size_t TimeSeriesIDCache::Weight::operator()(const Entry & entry) const
     /// Approximate the hash map cell, recency list node and shared value as in `TimeSeriesDeduplicationCache`,
     /// plus the allocated capacity of the stored key.
     return 2 * sizeof(UInt128) + 11 * sizeof(void *) + sizeof(Entry) + entry.raw_key.capacity() + 1;
+}
+
+TimeSeriesIDCache::LookupMode TimeSeriesIDCache::getLookupMode(const Input & input, size_t num_rows) const
+{
+    /// Sampling a small block costs almost as much as looking it up. For larger blocks check a few
+    /// rows across the block. Vary the offset within each interval to avoid sampling a periodic label pattern.
+    constexpr size_t sample_size = 16;
+    chassert(num_rows <= input.metric_names.size());
+    if (num_rows < 8 * sample_size)
+        return LookupMode::Eager;
+    if (!cache.count())
+        return LookupMode::Bypass;
+
+    std::array<size_t, sample_size> sample;
+    for (size_t i = 0; i < sample_size; ++i)
+        sample[i] = i * num_rows / sample_size + intHash64(i) % (num_rows / sample_size);
+
+    /// Only decide whether to look up the block. Even a positive hint still needs exact key verification.
+    bool found = false;
+    forEachBatch(input, sample, max_key_bytes, [&](std::string_view, const auto &, const auto & hashes)
+    {
+        found = found || std::ranges::contains(cache.containsMany(hashes), true);
+    });
+    return found ? LookupMode::OnReuse : LookupMode::Bypass;
 }
 
 VectorWithMemoryTracking<std::optional<TimeSeriesIDCache::Value>> TimeSeriesIDCache::getMany(const Input & input, size_t num_rows)

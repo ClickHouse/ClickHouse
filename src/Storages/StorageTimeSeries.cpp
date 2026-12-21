@@ -1712,8 +1712,15 @@ samples per series or interleaved metadata use the usual insert path. The cache 
 The tags deduplication cache still checks each time bucket, so a series in a new bucket gets a tags row even
 when its identifier is known. The stored identifiers and table layout stay the same.
 
-Check `TimeSeriesIDCacheHits` and `TimeSeriesIDCacheMisses` in `system.events` to see how often a lookup saves
-building a tags row. `TimeSeriesIDCacheBytes` and `TimeSeriesIDCacheEntries` in `system.metrics` report usage
+To avoid filling the cache with one-off series, the engine samples large blocks before looking up all their
+identifiers. If the sample finds no candidates, it builds the tags as usual. The tags deduplication check
+still identifies recurring series for admission, so the cache can warm up even when it starts empty.
+For a new working set this usually means that the second insert learns the identifiers and the third can
+reuse them. Small blocks skip sampling and populate the cache immediately.
+
+In `system.events`, `TimeSeriesIDCacheHits` counts rows for which lookup saved building a tags row,
+`TimeSeriesIDCacheMisses` counts rows rebuilt after lookup, and `TimeSeriesIDCacheBypassedRows` counts
+eligible rows that skipped full lookup. `TimeSeriesIDCacheBytes` and `TimeSeriesIDCacheEntries` in `system.metrics` report usage
 across all tables on the server. `TRUNCATE TABLE` and `SYSTEM DROP TIME SERIES CACHES` also clear this cache.
 
 ## Altering settings {#altering-settings}

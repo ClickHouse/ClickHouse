@@ -127,3 +127,25 @@ TEST(TimeSeriesIDCache, MultipleBatchesPreserveOriginalRowPositions)
             EXPECT_EQ(results[i]->metric_hash, i);
     }
 }
+
+TEST(TimeSeriesIDCache, SamplesDoNotPromoteOneOffSeriesOrUseTrailingRows)
+{
+    using Mode = TimeSeriesIDCache::LookupMode;
+    TimeSeriesIDCache cache(1 << 20);
+    Series data;
+    for (size_t i = 0; i < 256; ++i)
+        data.add("cold", {{"host", std::to_string(i)}});
+    for (size_t i = 0; i < 256; ++i)
+        data.add("warm", {{"job", "web"}});
+
+    EXPECT_EQ(cache.getLookupMode(data.input(), 1), Mode::Eager);
+    EXPECT_EQ(cache.getLookupMode(data.input(), 512), Mode::Bypass);
+    cache.setMany(data.input(), std::array<size_t, 1>{256}, std::array{makeValue(7)});
+    EXPECT_EQ(cache.getLookupMode(data.input(), 256), Mode::Bypass);
+    EXPECT_EQ(cache.getLookupMode(data.input(), 512), Mode::OnReuse);
+    EXPECT_EQ(cache.getLookupMode(data.input(), 256), Mode::Bypass);
+    const auto results = cache.getMany(data.input(), 512);
+    EXPECT_FALSE(results[0]);
+    ASSERT_TRUE(results[511]);
+    EXPECT_EQ(results[511]->metric_hash, 7u);
+}

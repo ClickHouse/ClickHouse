@@ -56,6 +56,7 @@
 
 namespace ProfileEvents
 {
+    extern const Event TimeSeriesIDCacheBypassedRows;
     extern const Event TimeSeriesIDCacheHits;
     extern const Event TimeSeriesIDCacheMisses;
 }
@@ -1567,7 +1568,9 @@ ColumnPtr TimeSeriesSink::makeTagsBlockWithCachedIDs(
     const size_t rows = times.size();
     const auto min_time = timeSeriesMinRepresentableTime(timestamp_type);
     const auto max_time = timeSeriesMaxRepresentableTime(timestamp_type);
-    const auto cached = series_id_cache->getMany(series_input, rows);
+    const auto mode = series_id_cache->getLookupMode(series_input, rows);
+    const bool lookup = mode != TimeSeriesIDCache::LookupMode::Bypass;
+    const auto cached = series_id_cache->getMany(series_input, lookup ? rows : 0);
 
     auto bucket_column = timestamp_type->createColumn();
     auto & buckets = assert_cast<ColumnDecimal<DateTime64> &>(*bucket_column).getData();
@@ -1578,7 +1581,7 @@ ColumnPtr TimeSeriesSink::makeTagsBlockWithCachedIDs(
     {
         const auto bucket = getTimeSeriesBucket(times[i], tags_bucket_step, end_inclusive_buckets, min_time, max_time);
         buckets.push_back(bucket);
-        if (!cached[i] || cached[i]->bucket != bucket.value)
+        if (!lookup || !cached[i] || cached[i]->bucket != bucket.value)
         {
             missing[i] = 1;
             ++num_missing;
@@ -1595,55 +1598,90 @@ ColumnPtr TimeSeriesSink::makeTagsBlockWithCachedIDs(
         return block;
     };
 
-    auto metric_hashes = ColumnUInt64::create(rows);
-    auto tags_hashes = ColumnUUID::create(rows);
-    auto & metric_data = metric_hashes->getData();
-    auto & tags_data = tags_hashes->getData();
     TimeSeriesDeduplicationCache::HashedRows hashes(rows);
-    for (size_t i = 0; i < rows; ++i)
-    {
-        if (missing[i])
-            continue;
-        const auto & value = *cached[i];
-        metric_data[i] = value.metric_hash;
-        tags_data[i] = value.tags_hash;
-        hashes[i] = {value.key_hash, value.row_hash, i};
-    }
-
     Block new_tags;
+    ColumnPtr ids;
     if (num_missing)
     {
-        /// Use the existing validation, sorting and ID expression for every new input. In particular, the raw
-        /// label order is only a lookup key and never determines the persisted ID.
         new_tags = materialize(missing, num_missing);
         const size_t key_columns[] = {
             new_tags.getPositionByName(TimeSeriesColumnNames::ID), new_tags.getPositionByName(TimeSeriesColumnNames::Bucket)};
-        const auto & ids = assert_cast<const ColumnTuple &>(*new_tags.getByPosition(key_columns[0]).column);
-        const auto names = assert_cast<const ColumnUInt64 &>(ids.getColumn(0)).getData();
-        const auto tags = assert_cast<const ColumnUUID &>(ids.getColumn(1)).getData();
-        VectorWithMemoryTracking<size_t> indices;
-        VectorWithMemoryTracking<TimeSeriesIDCache::Value> values;
-        indices.reserve(num_missing);
-        values.reserve(num_missing);
+        ids = new_tags.getByPosition(key_columns[0]).column;
+        size_t j = 0;
         for (size_t i = 0; i < rows; ++i)
         {
             if (!missing[i])
                 continue;
-            const size_t j = indices.size();
-            metric_data[i] = names[j];
-            tags_data[i] = tags[j];
-            hashes[i] = TimeSeriesDeduplicationCache::hashRow(new_tags, key_columns, j);
+            hashes[i] = TimeSeriesDeduplicationCache::hashRow(new_tags, key_columns, j++);
             hashes[i].row_in_filter = i;
-            indices.push_back(i);
-            values.push_back({names[j], tags[j], buckets[i].value, hashes[i].key_hash, hashes[i].row_hash});
         }
-        series_id_cache->setMany(series_input, indices, values);
+    }
+
+    /// All-cold blocks already contain a complete ID column. Only scatter IDs if at least one was reused.
+    if (num_missing != rows)
+    {
+        auto metric_hashes = ColumnUInt64::create(rows);
+        auto tags_hashes = ColumnUUID::create(rows);
+        auto & metric_data = metric_hashes->getData();
+        auto & tags_data = tags_hashes->getData();
+        if (num_missing)
+        {
+            const auto & tuple = assert_cast<const ColumnTuple &>(*ids);
+            const auto names = assert_cast<const ColumnUInt64 &>(tuple.getColumn(0)).getData();
+            const auto tags = assert_cast<const ColumnUUID &>(tuple.getColumn(1)).getData();
+            size_t j = 0;
+            for (size_t i = 0; i < rows; ++i)
+            {
+                if (!missing[i])
+                    continue;
+                metric_data[i] = names[j];
+                tags_data[i] = tags[j];
+                ++j;
+            }
+        }
+        for (size_t i = 0; i < rows; ++i)
+        {
+            if (missing[i])
+                continue;
+            const auto & value = *cached[i];
+            metric_data[i] = value.metric_hash;
+            tags_data[i] = value.tags_hash;
+            hashes[i] = {value.key_hash, value.row_hash, i};
+        }
+        ids = ColumnTuple::create(Columns{std::move(metric_hashes), std::move(tags_hashes)});
     }
 
     /// A cached ID does not prove that its tags were written. Check every row against pending and committed
     /// tags, even after an earlier write failed, or the tag cache evicted or expired an entry.
     IColumn::Filter to_write(rows, 1);
     const size_t num_to_write = tags_deduplication_cache->excludeWrittenRowsFromFilter(hashes, to_write, pending_tags);
+
+    /// For large blocks the tags check doubles as an admission filter. Learn repeated series even when
+    /// the sample missed, and refresh a known series crossing a bucket boundary. Don't evict hot entries
+    /// for one-off writes, even when they share a block with recurring series.
+    if (num_missing && (lookup || num_to_write < rows))
+    {
+        const auto & tuple = assert_cast<const ColumnTuple &>(*ids);
+        const auto names = assert_cast<const ColumnUInt64 &>(tuple.getColumn(0)).getData();
+        const auto tags = assert_cast<const ColumnUUID &>(tuple.getColumn(1)).getData();
+        VectorWithMemoryTracking<size_t> indices;
+        VectorWithMemoryTracking<TimeSeriesIDCache::Value> values;
+        const size_t capacity = lookup ? num_missing : rows - num_to_write;
+        indices.reserve(capacity);
+        values.reserve(capacity);
+        for (size_t i = 0; i < rows; ++i)
+        {
+            if (!missing[i])
+                continue;
+            if (mode != TimeSeriesIDCache::LookupMode::Eager && to_write[i] && (!lookup || !cached[i]))
+                continue;
+            indices.push_back(i);
+            values.push_back({names[i], tags[i], buckets[i].value, hashes[i].key_hash, hashes[i].row_hash});
+        }
+        if (!indices.empty())
+            series_id_cache->setMany(series_input, indices, values);
+    }
+
     size_t num_materialized = num_missing;
     if (num_to_write)
     {
@@ -1670,9 +1708,14 @@ ColumnPtr TimeSeriesSink::makeTagsBlockWithCachedIDs(
                 tags_block = materialize(to_write, num_to_write);
         }
     }
-    ProfileEvents::increment(ProfileEvents::TimeSeriesIDCacheHits, rows - num_materialized);
-    ProfileEvents::increment(ProfileEvents::TimeSeriesIDCacheMisses, num_materialized);
-    return ColumnTuple::create(Columns{std::move(metric_hashes), std::move(tags_hashes)});
+    if (lookup)
+    {
+        ProfileEvents::increment(ProfileEvents::TimeSeriesIDCacheHits, rows - num_materialized);
+        ProfileEvents::increment(ProfileEvents::TimeSeriesIDCacheMisses, num_materialized);
+    }
+    else
+        ProfileEvents::increment(ProfileEvents::TimeSeriesIDCacheBypassedRows, rows);
+    return ids;
 }
 
 
