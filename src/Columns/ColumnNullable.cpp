@@ -70,6 +70,15 @@ ColumnNullable::ColumnNullable(MutableColumnPtr && nested_column_, MutableColumn
 
     if (null_map && isColumnConst(*std::as_const(null_map)))
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "ColumnNullable cannot have constant null map");
+
+    /// `Nothing` has no values, so every row of `Nullable(Nothing)` is NULL.
+    if (std::as_const(nested_column)->getDataType() == TypeIndex::Nothing)
+    {
+        const size_t rows = std::as_const(nested_column)->size();
+        const auto * map = null_map ? &assert_cast<const ColumnUInt8 &>(*std::as_const(null_map)) : nullptr;
+        if (!map || map->size() != rows || !memoryIsByte(map->getData().data(), 0, rows, 1))
+            null_map = ColumnUInt8::create(rows, static_cast<UInt8>(1));
+    }
 }
 
 ColumnNullable::ColumnNullable(MutableColumnPtr && nested_column_)
@@ -97,7 +106,8 @@ void updateHashWithZeros(SipHash & hash, size_t size)
 void ColumnNullable::materializeNullMapSlow()
 {
     /// The nested column may be shared, read its size through the const view.
-    null_map = ColumnUInt8::create(std::as_const(nested_column)->size(), static_cast<UInt8>(0));
+    const bool is_nothing = std::as_const(nested_column)->getDataType() == TypeIndex::Nothing;
+    null_map = ColumnUInt8::create(std::as_const(nested_column)->size(), static_cast<UInt8>(is_nothing));
     ProfileEvents::increment(ProfileEvents::NullableNullMapMaterializations);
 }
 

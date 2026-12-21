@@ -1,4 +1,4 @@
--- A `Nullable` index into `Array(Nothing)` returns NULL, the only value of `Nullable(Nothing)`.
+-- Every row of `Nullable(Nothing)` is NULL, because `Nothing` has no values.
 -- https://github.com/ClickHouse/ClickHouse/issues/141489
 SELECT [][toNullable(1)], [][toNullable(0)], [][CAST(NULL, 'Nullable(UInt8)')], toTypeName([][toNullable(1)]);
 SELECT arraySort(x -> x, [])[toNullable(1)], arrayFilter(x -> 1, [])[toNullable(-1)];
@@ -11,6 +11,15 @@ SELECT a[i] FROM (SELECT materialize([]) AS a, toNullable(materialize(1)) AS i) 
 SELECT CAST(map(), 'Map(String, Nothing)')[toNullable('a')];
 SELECT arrayElementOrNull([], 1), [][[toNullable(1), 2]], arrayElementOrNull([], [1]);
 SELECT arrayResize(materialize([]), number + 1)[toNullable(1)], arrayResize(materialize([]), number + 1)[[toNullable(1), toNullable(3)]] FROM numbers(2);
+SELECT toNullable(materialize([])[1]);
+SELECT toNullable([][1]);
+SELECT CAST(materialize([])[1], 'Nullable(Nothing)');
+SELECT if(number = 0, materialize([])[1], NULL) FROM numbers(1);
+SELECT multiIf(number = 0, materialize([])[1], NULL) FROM numbers(1);
+SELECT [NULL, materialize([])[1]];
+SELECT tuple(toNullable(materialize([])[1]));
+SELECT arrayMap(x -> toNullable(x), arrayResize(materialize([]), 1));
+SELECT CAST(arrayResize(materialize([]), 1), 'Array(Nullable(Nothing))');
 -- Repro 2 of the issue: the distributed plan ships the constant, to in-process tasks and to the workers.
 SELECT if(arraySort(x -> x, [])[toNullable(1)], throwIf(1), 2)
 SETTINGS short_circuit_function_evaluation = 'enable', make_distributed_plan = 1, distributed_plan_fallback_to_local_execution = 0, distributed_plan_execute_locally = 1;
