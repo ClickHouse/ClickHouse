@@ -1,7 +1,7 @@
 # Frozen backlog of server settings whose config-reload behaviour has not been adjudicated yet.
 # This list may only SHRINK: do NOT add new settings here - a newly added setting must go into
-# server_settings_reloadable.txt or server_settings_restart_required.txt. Entries are removed from
-# here as they are adjudicated into one of those two lists.
+# server_settings_without_restart.txt or server_settings_restart_required.txt. Entries are removed
+# from here as they are adjudicated into one of those two lists.
 #
 # NOTE: "only shrinks" is enforced by code review (any addition shows up as a diff to this file);
 # it is not yet machine-enforced. Machine-enforcing it (rejecting additions vs the base revision)

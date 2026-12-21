@@ -12,14 +12,15 @@ nobody deciding whether it could reload and with no reason recorded for why it c
 This check turns that implicit default into an explicit, enforced classification. Every
 non-obsolete server setting must appear in exactly one of three lists next to this script:
 
-  server_settings_reloadable.txt           - can be changed without a restart (one name per line)
-  server_settings_restart_required.txt      - needs a restart; "name<TAB>reason" per line
-  server_settings_reload_grandfathered.txt  - FROZEN pre-existing debt, to be adjudicated into
-                                              one of the two lists above over time; do NOT add to it
+  server_settings_without_restart.txt   - can be changed without a restart (one name per line)
+  server_settings_restart_required.txt  - needs a restart; "name<TAB>reason" per line
+  server_settings_unclassified.txt      - FROZEN pre-existing backlog, to be adjudicated into one
+                                          of the two lists above over time; do NOT add to it
 
 A setting present in `ServerSettings.cpp` but in none of the three lists fails the check - this is
-the gate for newly added settings. The author must either make it reloadable (wire it into the
-reload path and add it to the reloadable list) or add it to the restart-required list with a reason.
+the gate for newly added settings. The author must either make it changeable without a restart
+(wire it into the reload path and add it to the without-restart list) or add it to the
+restart-required list with a reason.
 
 This is a source-only, build-free check so it runs in the earliest (Style) CI stage.
 """
@@ -33,9 +34,9 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "..", "..", ".."))
 SERVER_SETTINGS_CPP = os.path.join(REPO_ROOT, "src", "Core", "ServerSettings.cpp")
 
-RELOADABLE_FILE = os.path.join(SCRIPT_DIR, "server_settings_reloadable.txt")
+WITHOUT_RESTART_FILE = os.path.join(SCRIPT_DIR, "server_settings_without_restart.txt")
 RESTART_REQUIRED_FILE = os.path.join(SCRIPT_DIR, "server_settings_restart_required.txt")
-GRANDFATHERED_FILE = os.path.join(SCRIPT_DIR, "server_settings_reload_grandfathered.txt")
+UNCLASSIFIED_FILE = os.path.join(SCRIPT_DIR, "server_settings_unclassified.txt")
 
 LIST_MACRO_START_RE = re.compile(r"^\s*#define\s+LIST_OF_SERVER_SETTINGS")
 # End of the settings macros: the traits instantiation that follows the last list.
@@ -274,19 +275,19 @@ def main():
         )
         return 1
 
-    reloadable = load_name_list(RELOADABLE_FILE)
-    grandfathered = load_name_list(GRANDFATHERED_FILE)
+    without_restart = load_name_list(WITHOUT_RESTART_FILE)
+    unclassified = load_name_list(UNCLASSIFIED_FILE)
     restart_entries = load_restart_required(RESTART_REQUIRED_FILE)
 
-    reloadable_set = set(reloadable)
-    grandfathered_set = set(grandfathered)
+    without_restart_set = set(without_restart)
+    unclassified_set = set(unclassified)
     restart_names = [name for (name, _reason, _ln, _sep) in restart_entries]
     restart_set = set(restart_names)
 
     # Duplicate keys inside a single list (a sequence is kept, so duplicates are detectable).
     for label, seq in (
-        ("reloadable", reloadable),
-        ("grandfathered", grandfathered),
+        ("without_restart", without_restart),
+        ("unclassified", unclassified),
         ("restart_required", restart_names),
     ):
         dups = sorted({n for n in seq if seq.count(n) > 1})
@@ -305,20 +306,20 @@ def main():
             )
 
     # A name must not be classified in more than one place.
-    for name in sorted(reloadable_set | restart_set | grandfathered_set):
+    for name in sorted(without_restart_set | restart_set | unclassified_set):
         places = [
             label
             for label, s in (
-                ("reloadable", reloadable_set),
+                ("without_restart", without_restart_set),
                 ("restart_required", restart_set),
-                ("grandfathered", grandfathered_set),
+                ("unclassified", unclassified_set),
             )
             if name in s
         ]
         if len(places) > 1:
             errors.append(f"'{name}' is classified in several lists: {', '.join(places)}")
 
-    classified = reloadable_set | restart_set | grandfathered_set
+    classified = without_restart_set | restart_set | unclassified_set
 
     # Stale entries: a classified name that is no longer a (non-obsolete) declared setting.
     for name in sorted(classified):
@@ -328,24 +329,24 @@ def main():
             )
         elif name not in non_obsolete:
             errors.append(
-                f"'{name}' is in a reloadability list but is not a declared server setting "
+                f"'{name}' is in a classification list but is not a declared server setting "
                 "(renamed or removed?); update the list"
             )
 
     # The gate: every non-obsolete declared setting must be classified.
-    unclassified = sorted(non_obsolete - classified)
-    if unclassified:
-        joined = "\n  ".join(unclassified)
+    missing = sorted(non_obsolete - classified)
+    if missing:
+        joined = "\n  ".join(missing)
         errors.append(
             "The following server setting(s) are not classified for config reload:\n  "
             + joined
             + "\n\nFor each one, decide and record its reload behaviour:\n"
             "  - If it can be changed without a restart: wire it into the config-reload path\n"
             "    (register it in `collectChangeableServerSettings` in src/Core/ServerSettings.cpp)\n"
-            f"    and add its name to {os.path.relpath(RELOADABLE_FILE, REPO_ROOT)}.\n"
+            f"    and add its name to {os.path.relpath(WITHOUT_RESTART_FILE, REPO_ROOT)}.\n"
             "  - If it needs a restart: add a 'name<TAB>reason' line to\n"
             f"    {os.path.relpath(RESTART_REQUIRED_FILE, REPO_ROOT)} explaining why.\n"
-            "  Do NOT add new settings to the grandfathered list; it is a frozen backlog."
+            "  Do NOT add new settings to the unclassified list; it is a frozen backlog."
         )
 
     if errors:
