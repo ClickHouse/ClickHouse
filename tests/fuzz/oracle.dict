@@ -1,0 +1,93 @@
+# The packets and the messages of the Oracle Net protocol (TNS and TTC), for `oracle_session_fuzzer` and `oracle_values_fuzzer`.
+
+# Packet types.
+"\x01"
+"\x02"
+"\x04"
+"\x05"
+"\x06"
+"\x0b"
+"\x0c"
+"\x0e"
+# The flags of a packet: a redirect, a TLS renegotiation.
+"\x04"
+"\x08"
+# The flags of a `DATA` packet: none, the end of the session.
+"\x00\x00"
+"\x00\x40"
+# Markers: break, reset, interrupt.
+"\x01\x00\x01"
+"\x01\x00\x02"
+"\x01\x00\x03"
+# A control packet with an in-band notification.
+"\x00\x08"
+# The versions of the transport protocol.
+"\x01\x3f"
+"\x01\x3b"
+"\x01\x3a"
+
+# TTC message types.
+"\x01"
+"\x02"
+"\x04"
+"\x06"
+"\x07"
+"\x08"
+"\x09"
+"\x0f"
+"\x10"
+"\x15"
+"\x17"
+"\x1d"
+"\x21"
+
+# Lengths: a long value in chunks, a NULL value.
+"\xfe"
+"\xff"
+# A negative universal integer.
+"\x81"
+
+# Type numbers.
+"\x0c"
+"\x17"
+"\x18"
+"\x60"
+"\x64"
+"\x65"
+"\x70"
+"\x71"
+"\x77"
+"\x7f"
+"\xb4"
+"\xb5"
+"\xb6"
+"\xb7"
+"\xd0"
+"\xe7"
+"\xfc"
+
+# Values: the NUMBER zero, a negative NUMBER terminator, infinities.
+"\x80"
+"\x66"
+"\xff\x65"
+"\x00"
+# The middle of the range of the intervals.
+"\x80\x00\x00\x00"
+"\x3c"
+
+# The national character sets AL16UTF16 and UTF8.
+"\x07\xd0"
+"\x03\x67"
+
+# Errors: no data found, user requested cancel.
+"\x02\x05\x7b"
+"\x02\x03\xf5"
+
+# Connect descriptors of redirects and refusals.
+"(ADDRESS=(PROTOCOL=tcp)(HOST="
+"(ADDRESS=(PROTOCOL=tcps)(HOST="
+"(PORT="
+"(DESCRIPTION="
+"(CONNECT_DATA="
+"(ERR="
+"\x00"

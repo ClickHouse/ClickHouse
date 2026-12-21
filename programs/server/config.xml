@@ -691,6 +691,7 @@
 
     <!-- Policy from the <storage_configuration> for the temporary files.
          If not set <tmp_path> is used, otherwise <tmp_path> is ignored.
+         With <temporary_data_in_cache>, the policy takes the temporary data that the cache has no space for.
 
          Notes:
          - move_factor              is ignored
@@ -907,9 +908,24 @@
              however you can change this behaviour by setting this to true -->
         <table_engines_require_grant>false</table_engines_require_grant>
 
+        <!-- "CREATE TABLE ... AS source_table" gives the new table the secrets from the definition of the source table
+             (for example, a password of its engine), which "SHOW CREATE TABLE" does not show.
+             By default, for backward compatibility it requires SELECT on the source table and no row policies on it.
+             If this setting is true it requires the INHERIT TABLE SECRETS privilege on the source table instead.
+             A user who can see the secrets (has the displaySecretsInShowAndSelect privilege, and both
+             display_secrets_in_show_and_select and the format setting format_display_secrets_in_show_and_select
+             are true) does not need it. -->
+        <inherit_table_secrets_requires_grant>false</inherit_table_secrets_requires_grant>
+
         <!-- Whether `SET ROLE` and `SET DEFAULT ROLE` are refused when the session or the query is readonly.
-             By default this setting is false. -->
-        <readonly_restricts_set_role>false</readonly_restricts_set_role>
+             By default this setting is true. -->
+        <readonly_restricts_set_role>true</readonly_restricts_set_role>
+
+        <!-- Whether a name in a list that accepts both users and roles (GRANT ... TO, REVOKE ... FROM,
+             CREATE ROW POLICY / QUOTA / SETTINGS PROFILE ... TO, GRANTEES, SHOW GRANTS FOR) throws an exception
+             when both a user and a role with this name exist. If false, such a name refers to the user.
+             By default this setting is true. -->
+        <throw_on_ambiguous_user_or_role_names>true</throw_on_ambiguous_user_or_role_names>
 
         <!-- Number of seconds since last access a role is stored in the Role Cache -->
         <role_cache_expiration_time_seconds>600</role_cache_expiration_time_seconds>
@@ -1078,6 +1094,13 @@
 
                  And also (and which is more important), the initial_user will
                  be used as current user for the query.
+
+                 Plan-based parallel replicas (parallel_replicas_plan_based) need it for the cluster
+                 in cluster_for_parallel_replicas, or for the cluster of a Distributed table or of the
+                 cluster table function that they read: the replicas accept the plan fragments of the
+                 initiator only over a connection authenticated with the secret (or with the server
+                 setting process_query_plan_packet). Use a value of your own: whoever knows it can
+                 run queries as any user.
 
                  Right now the protocol is pretty simple, and it only takes into account:
                  - cluster name
@@ -1309,17 +1332,19 @@
     </create_union_system_log_tables>
 
     <!-- Embedded Iceberg REST catalog server (experimental). Not recommended for production use.
-         The catalog state is stored in Keeper under <zookeeper_path>/<warehouse>.
-         New tables are placed under <base_location> and their metadata files are written using <storage_named_collection>.
-         Disabled unless <port> or <secure_port> is set. -->
+         Disabled unless <port> or <secure_port> is set.
+         Warehouses are created with the management API. Their state is stored in Keeper under <zookeeper_path>.
+         A warehouse has one of two credential types: `aws_role` or `server`.
+         <server_credentials_allowed_locations> is needed only for type `server`.
+         It lists the locations where a warehouse can use the identity of the server. -->
     <!--
     <iceberg_rest_catalog>
         <port>8182</port>
         <secure_port>8183</secure_port>
-        <warehouse>my_warehouse</warehouse>
-        <base_location>s3://my-bucket/warehouse</base_location>
-        <storage_named_collection>iceberg_warehouse_storage</storage_named_collection>
         <zookeeper_path>/clickhouse/iceberg_rest_catalog</zookeeper_path>
+        <server_credentials_allowed_locations>
+            <location>s3://my-bucket/iceberg/</location>
+        </server_credentials_allowed_locations>
     </iceberg_rest_catalog>
     -->
 
@@ -1889,11 +1914,10 @@
     <!-- Workload scheduling: throw or provide unlimited access to resource given unknown `workload` query setting -->
     <!-- <throw_on_unknown_workload>true</throw_on_unknown_workload> -->
 
-    <!-- Workload scheduling: if enabled during CPU overloaded periods, long-running queries will downscale to lower number of threads dynamically.
-         Ensures more fair CPU resource distribution. (Enabled by default)
+    <!-- Workload scheduling: during CPU overloaded periods, long-running queries downscale to lower number of threads dynamically.
+         Ensures more fair CPU resource distribution.
     -->
     <!--
-    <cpu_slot_preemption>true</cpu_slot_preemption>
     <cpu_slot_quantum_ns>10000000</cpu_slot_quantum_ns>
     <cpu_slot_preemption_timeout_ms>1000</cpu_slot_preemption_timeout_ms>
     <cpu_slot_parking>true</cpu_slot_parking>
