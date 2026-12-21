@@ -62,7 +62,7 @@ public:
     virtual ~SerializationInfo() = default;
 
     [[nodiscard]] virtual bool hasCustomSerialization() const { return kind_stack.size() > 1; }
-    [[nodiscard]] virtual bool structureEquals(const SerializationInfo & rhs) const { return typeid(*this) == typeid(rhs); }
+    [[nodiscard]] virtual bool structureEquals(const SerializationInfo & rhs) const { return typeidEquals(typeid(*this), typeid(rhs)); }
 
     virtual void add(const IColumn & column);
     virtual void add(const SerializationInfo & other);
