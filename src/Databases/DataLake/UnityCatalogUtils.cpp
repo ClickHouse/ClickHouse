@@ -34,7 +34,6 @@ void checkUnityTableDrop(const Poco::JSON::Object::Ptr & unity_table, const Stri
 
 #if USE_PARQUET
 
-#include <sstream>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaSchemaJSON.h>
 #include <Poco/String.h>
@@ -115,9 +114,7 @@ Poco::JSON::Array::Ptr buildUnityColumnsFromDeltaSchema(const Poco::JSON::Array:
             /// Wrap so the read path's `getFieldType(parsed, "type")` sees the descriptor under `type`.
             Poco::JSON::Object::Ptr wrapper = new Poco::JSON::Object;
             wrapper->set("type", descriptor);
-            std::ostringstream oss;  // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            wrapper->stringify(oss);
-            type_json = oss.str();
+            type_json = wrapper->stringify();
         }
 
         column->set("type_name", type_name);

@@ -1,5 +1,6 @@
 #include <Common/OpenTelemetryTracingContext.h>
 #include <Common/OpenTelemetryTraceContext.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/KeeperFeatureFlags.h>
 #include <Common/ZooKeeper/ZooKeeperImpl.h>
@@ -36,8 +37,6 @@
 
 #include <fmt/ranges.h>
 
-
-namespace fs = std::filesystem;
 
 namespace DB
 {
@@ -1088,7 +1087,7 @@ void ZooKeeper::removeChildren(const std::string & path)
         Coordination::Requests ops;
         for (size_t i = 0; i < MULTI_BATCH_SIZE && !children.empty(); ++i)
         {
-            ops.emplace_back(makeRemoveRequest(fs::path(path) / children.back(), -1));
+            ops.emplace_back(makeRemoveRequest(joinZooKeeperPath(path, children.back()), -1));
             children.pop_back();
         }
         multi(ops);
@@ -1106,12 +1105,12 @@ void ZooKeeper::removeChildrenRecursive(const std::string & path, RemoveExceptio
         {
             if (keep_child.path.empty() || keep_child.path != children.back()) [[likely]]
             {
-                removeChildrenRecursive(fs::path(path) / children.back());
-                ops.emplace_back(makeRemoveRequest(fs::path(path) / children.back(), -1));
+                removeChildrenRecursive(joinZooKeeperPath(path, children.back()));
+                ops.emplace_back(makeRemoveRequest(joinZooKeeperPath(path, children.back()), -1));
             }
             else if (keep_child.remove_subtree)
             {
-                removeChildrenRecursive(fs::path(path) / children.back());
+                removeChildrenRecursive(joinZooKeeperPath(path, children.back()));
             }
 
             children.pop_back();
@@ -1120,7 +1119,8 @@ void ZooKeeper::removeChildrenRecursive(const std::string & path, RemoveExceptio
     }
 }
 
-bool ZooKeeper::tryRemoveChildrenRecursive(const std::string & path, bool probably_flat, RemoveException keep_child)
+bool ZooKeeper::tryRemoveChildrenRecursive(
+    const std::string & path, bool probably_flat, RemoveException keep_child, const std::function<void()> & throw_if_cancelled)
 {
     Strings children;
     if (tryGetChildren(path, children) != Coordination::Error::ZOK)
@@ -1129,27 +1129,30 @@ bool ZooKeeper::tryRemoveChildrenRecursive(const std::string & path, bool probab
     bool removed_as_expected = true;
     while (!children.empty())
     {
+        if (throw_if_cancelled)
+            throw_if_cancelled();
+
         Coordination::Requests ops;
         Strings batch;
         ops.reserve(MULTI_BATCH_SIZE);
         batch.reserve(MULTI_BATCH_SIZE);
         for (size_t i = 0; i < MULTI_BATCH_SIZE && !children.empty(); ++i)
         {
-            String child_path = fs::path(path) / children.back();
+            String child_path = joinZooKeeperPath(path, children.back());
 
             if (keep_child.path.empty() || keep_child.path != children.back()) [[likely]]
             {
                 /// Will try to avoid recursive getChildren calls if child_path probably has no children.
                 /// It may be extremely slow when path contain a lot of leaf children.
                 if (!probably_flat)
-                    tryRemoveChildrenRecursive(child_path);
+                    tryRemoveChildrenRecursive(child_path, /*probably_flat=*/ false, RemoveException{}, throw_if_cancelled);
 
                 batch.push_back(child_path);
                 ops.emplace_back(zkutil::makeRemoveRequest(child_path, -1));
             }
             else if (keep_child.remove_subtree && !probably_flat)
             {
-                tryRemoveChildrenRecursive(child_path);
+                tryRemoveChildrenRecursive(child_path, /*probably_flat=*/ false, RemoveException{}, throw_if_cancelled);
             }
 
             children.pop_back();
@@ -1182,7 +1185,7 @@ bool ZooKeeper::tryRemoveChildrenRecursive(const std::string & path, bool probab
                 if (probably_flat)
                 {
                     /// It actually has children, let's remove them
-                    tryRemoveChildrenRecursive(batch[i]);
+                    tryRemoveChildrenRecursive(batch[i], /*probably_flat=*/ false, RemoveException{}, throw_if_cancelled);
                     tryRemove(batch[i]);
                 }
                 continue;
@@ -1554,7 +1557,7 @@ ZooKeeperPtr ZooKeeper::startNewSession() const
 
 void ZooKeeper::initSession()
 {
-    String session_path = fs::path(args.sessions_path) / args.zookeeper_name / toString(DB::ServerUUID::get());
+    String session_path = joinZooKeeperPath(joinZooKeeperPath(args.sessions_path, args.zookeeper_name), toString(DB::ServerUUID::get()));
     Coordination::Stat stat;
     if (trySet(session_path, "", -1, &stat) == Coordination::Error::ZOK)
     {
@@ -1569,7 +1572,7 @@ void ZooKeeper::initSession()
 
 void ZooKeeper::addCheckSessionOp(Coordination::Requests & requests) const
 {
-    String session_path = fs::path(args.sessions_path) / args.zookeeper_name / toString(DB::ServerUUID::get());
+    String session_path = joinZooKeeperPath(joinZooKeeperPath(args.sessions_path, args.zookeeper_name), toString(DB::ServerUUID::get()));
     requests.push_back(zkutil::makeCheckRequest(session_path, session_node_version));
 }
 
