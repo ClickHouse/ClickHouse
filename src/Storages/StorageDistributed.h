@@ -90,6 +90,7 @@ public:
     /// subcolumn no longer matches an index defined on the original expression). Same as IStorageCluster.
     bool supportsOptimizationToSubcolumns() const override { return false; }
     bool supportsColumnsWithDynamicStructure() const override { return true; }
+    bool supportsQuantizedCodec() const override { return true; }
     StoragePolicyPtr getStoragePolicy() const override;
 
     /// Do not apply moving to PREWHERE optimization for distributed tables,
@@ -155,7 +156,7 @@ public:
     ClusterPtr tryGetCluster() const;
     const DistributedSettings & getDistributedSettingsRef() const { return *distributed_settings; }
 
-    /// Used by InterpreterSystemQuery
+    /// Used by `SYSTEM FLUSH DISTRIBUTED`
     void flushClusterNodesAllData(ContextPtr context, const SettingsChanges & settings_changes);
 
     size_t getShardCount() const;

@@ -19,20 +19,24 @@ ClickPipes supports Postgres version 12 and later.
 
 ## Enable logical replication {#enable-logical-replication}
 
-1. To enable replication on your Postgres instance, we need to make sure that the following settings are set:
+1. Logical replication must be available on your Postgres instance. The required `wal_level` depends on the Postgres version:
 
-    ```sql
-    wal_level = logical
-    ```
-   To check the same, you can run the following SQL command:
+   - **Postgres 19 and later**: the default `wal_level = replica` is enough. Postgres enables logical decoding by itself when ClickPipes creates its replication slot, so you don't need to change the setting or restart. `wal_level = logical` also works. `wal_level = minimal` isn't supported.
+   - **Postgres 18 and earlier**: `wal_level` must be `logical`.
+
+   To check the current value, run the following SQL command:
     ```sql
     SHOW wal_level;
     ```
 
-   The output should be `logical`. If not, run:
+   If you need to change it, run:
     ```sql
     ALTER SYSTEM SET wal_level = logical;
     ```
+
+<Note>
+   If your source is a read replica (standby) on Postgres 19 or later, logical decoding must be active on the primary: `SHOW effective_wal_level;` on the replica must return `logical`. We recommend setting `wal_level = logical` on the primary in this case. With `wal_level = replica`, the primary only keeps logical decoding active while it has a logical replication slot of its own.
+</Note>
 
 2. Additionally, the following settings are recommended to be set on the Postgres instance:
     ```sql

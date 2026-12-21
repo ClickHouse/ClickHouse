@@ -46,14 +46,14 @@ DataTypePtr getComplexTypeFromObject(const Poco::JSON::Object::Ptr & type)
             element_types.push_back(getDeltaLakeFieldType(field, "type", is_nullable));
         }
 
-        return std::make_shared<DataTypeTuple>(element_types, element_names);
+        return make_intrusive<DataTypeTuple>(element_types, element_names);
     }
 
     if (type_name == "array")
     {
         bool element_nullable = type->getValue<bool>("containsNull");
         auto element_type = getDeltaLakeFieldType(type, "elementType", element_nullable);
-        return std::make_shared<DataTypeArray>(element_type);
+        return make_intrusive<DataTypeArray>(element_type);
     }
 
     if (type_name == "map")
@@ -61,7 +61,7 @@ DataTypePtr getComplexTypeFromObject(const Poco::JSON::Object::Ptr & type)
         auto key_type = getDeltaLakeFieldType(type, "keyType", /* is_nullable */false);
         bool value_nullable = type->getValue<bool>("valueContainsNull");
         auto value_type = getDeltaLakeFieldType(type, "valueType", value_nullable);
-        return std::make_shared<DataTypeMap>(key_type, value_type);
+        return make_intrusive<DataTypeMap>(key_type, value_type);
     }
 
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported DeltaLake type: {}", type_name);
@@ -90,25 +90,25 @@ DataTypePtr getDeltaLakeSimpleTypeByName(const String & type_name)
     /// https://github.com/delta-io/delta/blob/master/PROTOCOL.md#primitive-types
 
     if (type_name == "string" || type_name == "binary")
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     if (type_name == "long")
-        return std::make_shared<DataTypeInt64>();
+        return make_intrusive<DataTypeInt64>();
     if (type_name == "integer")
-        return std::make_shared<DataTypeInt32>();
+        return make_intrusive<DataTypeInt32>();
     if (type_name == "short")
-        return std::make_shared<DataTypeInt16>();
+        return make_intrusive<DataTypeInt16>();
     if (type_name == "byte")
-        return std::make_shared<DataTypeInt8>();
+        return make_intrusive<DataTypeInt8>();
     if (type_name == "float")
-        return std::make_shared<DataTypeFloat32>();
+        return make_intrusive<DataTypeFloat32>();
     if (type_name == "double")
-        return std::make_shared<DataTypeFloat64>();
+        return make_intrusive<DataTypeFloat64>();
     if (type_name == "boolean")
         return DataTypeFactory::instance().get("Bool");
     if (type_name == "date")
-        return std::make_shared<DataTypeDate32>();
+        return make_intrusive<DataTypeDate32>();
     if (type_name == "timestamp" || type_name == "timestamp_ntz")
-        return std::make_shared<DataTypeDateTime64>(6);
+        return make_intrusive<DataTypeDateTime64>(6);
     if (type_name.starts_with("decimal(") && type_name.ends_with(')'))
     {
         ReadBufferFromString buf(std::string_view(type_name.begin() + 8, type_name.end() - 1));
@@ -124,7 +124,7 @@ DataTypePtr getDeltaLakeSimpleTypeByName(const String & type_name)
     /// varchar(n) and char(n) are valid Delta Lake types that map to string in Parquet.
     /// The length constraint is a SQL-level annotation only; we ignore it and use String.
     if ((type_name.starts_with("varchar(") || type_name.starts_with("char(")) && type_name.ends_with(')'))
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
 
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported DeltaLake type: {}", type_name);
 }
