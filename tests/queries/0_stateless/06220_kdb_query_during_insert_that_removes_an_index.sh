@@ -115,4 +115,12 @@ do
     $CLICKHOUSE_CLIENT --enable_kdb 1 -q "SELECT '$table, after', count(), groupArray(k), groupArray(v) FROM (SELECT k, v FROM $table ORDER BY v)"
 done
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE counted;
+    DROP TABLE parted;
+    DROP TABLE read;
+    DROP TABLE unique;
+"
+
 rm -rf "$DIR"

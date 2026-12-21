@@ -114,4 +114,12 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "$queries"
 echo "--- The number of the blocks of the file that is read"
 tail -c 8 "$DIR/many/x" | od -An -t u8 | tr -d ' '
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE block_x;
+    DROP TABLE description_x;
+    DROP TABLE entries_x;
+    DROP TABLE nothing_x;
+"
+
 rm -rf "$DIR"

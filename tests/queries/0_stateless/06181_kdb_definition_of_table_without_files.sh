@@ -88,4 +88,13 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT date, x FROM by_date ORDER BY date;
 "
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE by_date;
+    DROP TABLE for_reading;
+    DROP TABLE in_empty;
+    DROP TABLE named_sym;
+    DROP TABLE with_alias;
+"
+
 rm -rf "$DIR"

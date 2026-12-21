@@ -73,4 +73,10 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT count(), sum(x) FROM t WHERE date < '2024-01-04';
 "
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE t;
+    DROP TABLE template;
+"
+
 rm -rf "$DIR"

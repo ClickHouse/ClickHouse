@@ -152,4 +152,13 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT count(), sum(v) FROM absent PREWHERE id < 10;
 "
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE absent;
+    DROP TABLE flat;
+    DROP TABLE garbage;
+    DROP TABLE short;
+    DROP TABLE wide;
+"
+
 rm -rf "$DIR"

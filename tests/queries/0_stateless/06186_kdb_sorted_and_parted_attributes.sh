@@ -345,4 +345,14 @@ attribute_of sorted/k 3
 attribute_of sorted/f 3
 attribute_of sorted/d 3
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE longs;
+    DROP TABLE mixed;
+    DROP TABLE sorted_as_other;
+    DROP TABLE sorted_table;
+    DROP TABLE trades;
+    DROP TABLE trades_nullable;
+"
+
 rm -rf "$DIR"

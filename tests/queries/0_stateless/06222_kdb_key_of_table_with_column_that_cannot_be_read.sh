@@ -42,4 +42,11 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     CREATE TABLE inferred ENGINE = KDB('$DIR/t'); -- { serverError NOT_IMPLEMENTED }
 "
 
+# A test drops the tables that it creates.
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE with_all;
+    DROP TABLE with_key;
+    DROP TABLE without_key;
+"
+
 rm -rf "$DIR"
