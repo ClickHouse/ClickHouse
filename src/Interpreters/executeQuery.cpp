@@ -4292,11 +4292,13 @@ static bool isReadOnlyQuery(const ASTPtr & ast)
         || kind == IAST::QueryKind::Exists;
 }
 
-/// A database engine without UUIDs ignores `uuid`, so a database copy also keeps its name if it was free before the statement.
+/// A database engine without UUIDs ignores `uuid`, so a database copy also keeps its name if it was free before the statement,
+/// and the database under that name once the statement succeeded.
 struct FuzzedCopy
 {
     UUID uuid;
     String database_name;
+    DatabasePtr database;
 };
 
 /// No database of this name, attached or detached.
@@ -4339,15 +4341,28 @@ static VectorWithMemoryTracking<FuzzedCopy> assignUUIDsToFuzzedCreates(const AST
                 create->uuid = UUIDHelpers::generateV4();
                 String database_name;
                 if (!create->table && isDatabaseNameFree(create->getDatabase(), context))
+                {
+                    /// So that the statement succeeds only if it creates the database.
+                    create->if_not_exists = false;
                     database_name = create->getDatabase();
-                copies.push_back({.uuid = create->uuid, .database_name = std::move(database_name)});
+                }
+                copies.push_back({.uuid = create->uuid, .database_name = std::move(database_name), .database = nullptr});
             }
         }
     }
     return copies;
 }
 
-/// Drops the database or table the fuzzer created with this UUID, or a database copy without a UUID by its name,
+static void recordDatabaseCopyWithoutUUID(FuzzedCopy & copy)
+{
+    if (copy.database_name.empty())
+        return;
+    auto database = DatabaseCatalog::instance().tryGetDatabase(copy.database_name);
+    if (database && database->getUUID() == UUIDHelpers::Nil)
+        copy.database = std::move(database);
+}
+
+/// Drops the database or table the fuzzer created with this UUID, or the recorded database copy without a UUID,
 /// if it still exists, under its current name.
 static void dropFuzzedCopy(const FuzzedCopy & copy, const ContextPtr & context)
 {
@@ -4359,14 +4374,14 @@ static void dropFuzzedCopy(const FuzzedCopy & copy, const ContextPtr & context)
         drop->sync = true;
         /// Checked under the DDL guard of the drop, so a later object with the same name is not dropped.
         drop->uuid = copy.uuid;
+        DatabasePtr expected_database;
         {
             /// Released before the drop, which waits until nothing uses the table.
             auto [database, table] = DatabaseCatalog::instance().tryGetByUUID(copy.uuid);
-            if (!database && !copy.database_name.empty())
+            if (!database && copy.database)
             {
-                database = DatabaseCatalog::instance().tryGetDatabase(copy.database_name);
-                if (database && database->getUUID() != UUIDHelpers::Nil)
-                    return;
+                database = copy.database;
+                expected_database = copy.database;
                 drop->uuid = UUIDHelpers::Nil;
             }
             if (!database)
@@ -4387,7 +4402,9 @@ static void dropFuzzedCopy(const FuzzedCopy & copy, const ContextPtr & context)
         drop_context->makeQueryContext();
         drop_context->setCurrentQueryId("");
         drop_context->setSetting("ignore_drop_queries_probability", Field(0.0));
-        InterpreterDropQuery(drop, drop_context).execute();
+        InterpreterDropQuery interpreter(drop, drop_context);
+        interpreter.setExpectedDatabase(std::move(expected_database));
+        interpreter.execute();
     }
     catch (...)
     {
@@ -4521,7 +4538,7 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         /// The DDL worker can run an ON CLUSTER query after the client's next query, so run it on this server only.
         removeOnClusterFromFuzzedQuery(fuzzed_ast);
 
-        const auto created_copies = assignUUIDsToFuzzedCreates(fuzzed_ast, context);
+        auto created_copies = assignUUIDsToFuzzedCreates(fuzzed_ast, context);
 
         /// The fuzzer can produce structurally invalid ASTs (e.g. mismatched children counts)
         /// that cause crashes during formatting. Catch and skip those.
@@ -4655,6 +4672,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
                 /// by `executeASTFuzzerQueries` itself, so destroying them earlier loses
                 /// nothing.
                 auto result = executeQuery(fuzzed_query, fuzz_context, QueryFlags{.internal = true});
+                for (auto & copy : created_copies)
+                    recordDatabaseCopyWithoutUUID(copy);
 
                 if (result.second.pipeline.initialized())
                 {
