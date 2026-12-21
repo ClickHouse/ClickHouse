@@ -18,13 +18,13 @@ This week brings horizontal autoscaling to general availability, table-level res
 
 ### Horizontal autoscaling is generally available {#horizontal-autoscaling-is-generally-available}
 
-ClickHouse Cloud can now add or remove replicas automatically based on load. Set a fixed replica size and minimum and maximum replica counts through the console, API, or Terraform. Available on Scale and Enterprise tiers; vertical and horizontal autoscaling cannot run on the same service at the same time. See [horizontal autoscaling](/products/cloud/features/autoscaling/horizontal-autoscaling).
+ClickHouse Cloud can now add or remove replicas automatically based on load. Set a fixed replica size and minimum and maximum replica counts through the console, API, or Terraform. Available on Scale and Enterprise tiers; vertical and horizontal autoscaling cannot run on the same service at the same time. [Gen 2 compute](/products/cloud/features/compute-generations) does not yet support autoscaling. See [horizontal autoscaling](/products/cloud/features/autoscaling/horizontal-autoscaling).
 
 ### ClickHouse Observability Apps enters Beta {#clickhouse-observability-apps-enters-beta}
 
 Describe a workflow in natural language to build an interactive app over your observability data, then refine it through conversation and share it with your team. Since private preview, Apps has added code export and import, Terraform management, and plan mode. Apps run in a sandboxed browser iframe with read-only queries using the viewing user's permissions. Available in `us-east-2` for fully managed deployments and all regions for self-managed deployments. See [Observability Apps](/clickstack/observability/features/apps/overview).
 
-### Managed disks for Managed Postgres enters private preview {#managed-postgres-managed-disks-private-preview}
+### Managed disks for Managed Postgres enter private preview {#managed-postgres-managed-disks-private-preview}
 
 Managed Postgres can now use EBS- or Hyperdisk-backed storage with local NVMe as a writeback cache, powered by Jolt. Storage scales independently of compute, up to 256 TiB during private preview, and can be resized without pausing Postgres or triggering a failover. Available in private preview on AWS and GCP. See the [Jolt announcement](https://clickhouse.com/blog/introducing-jolt-for-postgres-managed-disks).
 
