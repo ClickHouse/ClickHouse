@@ -117,6 +117,7 @@
 #include <Planner/CollectSets.h>
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Planner.h>
+#include <Planner/PlannerActionsVisitor.h>
 #include <Planner/PlannerContext.h>
 #include <Planner/PlannerProjectionAnalysis.h>
 #include <Planner/Utils.h>
@@ -1178,7 +1179,8 @@ MergeTreeData::MergeTreeData(
     , background_moves_assignee(*this, table_id_, BackgroundJobsAssignee::Type::Moving, getContext())
     , background_streaming_assignee(*this, table_id_, BackgroundJobsAssignee::Type::Streaming, getContext())
 {
-    metadata_.setVirtuals(createVirtuals(metadata_.hasPartitionKey() ? &metadata_.partition_key : nullptr));
+    metadata_.setVirtuals(createVirtuals(
+        metadata_.hasPartitionKey() ? &metadata_.partition_key : nullptr, metadata_.columns, getContext()));
     context_->getGlobalContext()->initializeBackgroundExecutorsIfNeeded();
 
     const auto settings = getSettings();
@@ -1283,7 +1285,8 @@ MergeTreeData::MergeTreeData(
     };
 }
 
-VirtualColumnsDescription MergeTreeData::createVirtuals(const KeyDescription * partition_key)
+VirtualColumnsDescription MergeTreeData::createVirtuals(
+    const KeyDescription * partition_key, const KeyDescription * produced_partition_key)
 {
     VirtualColumnsDescription desc;
 
@@ -1302,13 +1305,28 @@ VirtualColumnsDescription MergeTreeData::createVirtuals(const KeyDescription * p
     desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader, /*deterministic=*/ false);
 
     if (partition_key && partition_key->sample_block.columns() > 0)
-        desc.addEphemeral(PartitionValueColumn::name, PartitionValueColumn::type(partition_key), "Value (a tuple) of a PARTITION BY expression", VirtualsMaterializationPlace::Reader);
+        desc.addEphemeral(
+            PartitionValueColumn::name,
+            PartitionValueColumn::type(*partition_key, produced_partition_key ? *produced_partition_key : *partition_key),
+            "Value (a tuple) of a PARTITION BY expression",
+            VirtualsMaterializationPlace::Reader);
 
     desc.addPersistent(RowExistsColumn::name, RowExistsColumn::type, nullptr, "Persisted mask created by lightweight delete that show whether row exists or is deleted");
     desc.addPersistent(BlockNumberColumn::name, BlockNumberColumn::type, BlockNumberColumn::codec, "Persisted original number of block that was assigned at insert");
     desc.addPersistent(BlockOffsetColumn::name, BlockOffsetColumn::type, BlockOffsetColumn::codec, "Persisted original number of row in block that was assigned at insert");
 
     return desc;
+}
+
+VirtualColumnsDescription MergeTreeData::createVirtuals(
+    const KeyDescription * partition_key, const ColumnsDescription & columns, const ContextPtr & local_context)
+{
+    if (!partition_key)
+        return createVirtuals(nullptr);
+
+    const auto produced_partition_key
+        = MergeTreePartition::adjustPartitionKey(*partition_key, columns, createVirtuals(nullptr), local_context);
+    return createVirtuals(partition_key, &produced_partition_key);
 }
 
 StoragePolicyPtr MergeTreeData::getStoragePolicy() const
@@ -3035,12 +3053,12 @@ void MergeTreeData::MergingParams::check(const MergeTreeSettings & settings, con
 
 Block MergeTreeData::getHeaderWithVirtualsForFilter(const StorageMetadataPtr & metadata) const
 {
-    const auto columns = metadata->getColumns().getAllPhysical();
+    const auto & columns = metadata->getColumns();
     Block header;
     const auto & virtuals_desc = metadata->virtuals;
     for (const auto & name : virtuals_useful_for_filter)
     {
-        if (columns.contains(name))
+        if (columns.hasPhysical(name))
             continue;
         if (auto column = virtuals_desc.tryGet(name, VirtualsKind::All, VirtualsMaterializationPlace::Reader))
             header.insert({column->type->createColumn(), column->type, name});
@@ -3616,9 +3634,12 @@ MergeTreeData::LoadPartResult MergeTreeData::loadDataPart(
     };
 
     /// A persistent I/O error cannot be told from a damaged disk, so only the last attempt marks the part broken on it.
+    /// Same for a not-found, which cannot be told from a deleted object, but only for an Active part: the other states'
+    /// callers handle a throw their own way (`loadOutdatedDataParts` terminates the server).
     auto should_rethrow = [&](std::exception_ptr exception_ptr)
     {
-        return isRetryableException(exception_ptr) || (!is_last_attempt && isIOErrorException(exception_ptr));
+        return isRetryableException(exception_ptr) || (!is_last_attempt && isIOErrorException(exception_ptr))
+            || (!is_last_attempt && to_state == DataPartState::Active && isObjectStorageNotFoundException(exception_ptr));
     };
 
     try
@@ -3766,7 +3787,8 @@ MergeTreeData::LoadPartResult MergeTreeData::loadDataPartWithRetries(
         }
         catch (...)
         {
-            if (isRetryableException(std::current_exception()) || isIOErrorException(std::current_exception()))
+            if (isRetryableException(std::current_exception()) || isIOErrorException(std::current_exception())
+                || (to_state == DataPartState::Active && isObjectStorageNotFoundException(std::current_exception())))
                 handle_exception(std::current_exception(),try_no);
             else
                 throw;
@@ -13090,6 +13112,15 @@ std::optional<std::set<String>> MergeTreeData::getPartitionIdsPrunedByPredicate(
         collectSourceColumns(expression, planner_context, /*keep_alias_columns=*/ false);
         collectSets(expression, *planner_context);
 
+        /// The DAG below uses plain column names, so a stored column named like a predicate function (e.g. `toYYYYMM(d)`)
+        /// would be merged into that function node: `KeyCondition` cannot tell them apart, and the build fails if types differ.
+        QueryTreeNodeToName node_to_name;
+        calculateActionNodeName(expression, *planner_context, node_to_name, /*use_column_identifier_as_action_node_name=*/ false);
+        const auto & columns = metadata_snapshot->getColumns();
+        for (const auto & [node, name] : node_to_name)
+            if (node->getNodeType() == QueryTreeNodeType::FUNCTION && columns.has(name))
+                return std::nullopt;
+
         ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
         /// Use plain column names for the DAG inputs (instead of planner column identifiers
         /// like `__table1.x`), so that `PartitionPruner` can match them against the partition
@@ -15875,6 +15906,10 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
     PartitionCommandsResultInfo result;
     std::mutex result_mutex;
 
+    /// Resolve once from the entry settings snapshot so every part of this FREEZE makes the same
+    /// durability decision even if a concurrent ALTER ... MODIFY SETTING swaps the table settings.
+    const bool fsync_freeze_snapshot = (*settings)[MergeTreeSetting::fsync_part_directory];
+
     ThreadPoolCallbackRunnerLocal<void> runner(pool, ThreadName::MERGETREE_FREEZE_PART);
 
     for (const auto & part : data_parts)
@@ -15886,7 +15921,7 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
 
         /// Passing by reference here is fine. All variables outlive the runner.
         runner.enqueueAndKeepTrack(
-            [this, &part, &backup_path, &backup_name, &local_context, &result, &result_mutex]()
+            [this, &part, &backup_path, &backup_name, &local_context, &result, &result_mutex, fsync_freeze_snapshot]()
             {
                 auto component_guard = Coordination::setCurrentComponent("MergeTreeData::freezePartitionsByMatcher");
                 LOG_DEBUG(log, "Freezing part {} snapshot will be placed at {}", part->name, backup_path);
@@ -15907,6 +15942,7 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
                 IDataPartStorage::ClonePartParams params
                 {
                     .make_source_readonly = true,
+                    .fsync_part_directory = fsync_freeze_snapshot,
                     .temporary_data = local_context->getTempDataOnDisk(),
                     .max_bytes_to_buffer_for_packed_part = (*getSettings())[MergeTreeSetting::max_bytes_to_buffer_for_packed_part],
                 };
@@ -17100,13 +17136,39 @@ ReservationPtr MergeTreeData::balancedReservation(
 
             if (!candidates.empty())
             {
-                // Random pick one disk from best candidates
-                std::shuffle(candidates.begin(), candidates.end(), thread_local_rng);
-                String selected_disk_name = candidates.front();
+                /// Among equally occupied disks, prefer the one with the most unreserved space: in a new partition
+                /// every disk is a candidate, and a random pick lets disks of one volume drift far apart in usage.
+                /// Disks with unknown unreserved space compare below every known value, as in `VolumeJBOD`.
+                /// Shuffle first: `max_element` returns the first maximum, so disks with equal unreserved space
+                /// are still picked at random.
+                struct Candidate
+                {
+                    DiskPtr disk;
+                    std::optional<UInt64> unreserved_space;
+                };
+                std::vector<Candidate> candidate_disks;
+                candidate_disks.reserve(candidates.size());
+                for (const auto & disk : disks)
+                {
+                    if (std::find(candidates.begin(), candidates.end(), disk->getName()) != candidates.end())
+                        candidate_disks.push_back({disk, disk->getUnreservedSpace()});
+                }
+                std::shuffle(candidate_disks.begin(), candidate_disks.end(), thread_local_rng);
+                DiskPtr selected_disk = std::ranges::max_element(candidate_disks, {}, &Candidate::unreserved_space)->disk;
+
                 WriteBufferFromOwnString log_str;
                 writeCString("\nbalancer: \n", log_str);
                 for (const auto & [disk_name, per_disk_parts] : disk_parts_for_logging)
                     writeString(fmt::format("  {}: [{}]\n", disk_name, fmt::join(per_disk_parts, ", ")), log_str);
+                writeCString("unreserved space of candidates:\n", log_str);
+                for (const auto & candidate : candidate_disks)
+                    writeString(
+                        fmt::format(
+                            "  {}: {}\n",
+                            candidate.disk->getName(),
+                            candidate.unreserved_space ? fmt::format("{}", ReadableSize(*candidate.unreserved_space)) : "unknown"),
+                        log_str);
+                writeString(fmt::format("selected: {}\n", selected_disk->getName()), log_str);
                 LOG_DEBUG(log, fmt::runtime(log_str.str()));
 
                 if (ttl_infos)
@@ -17117,9 +17179,9 @@ ReservationPtr MergeTreeData::balancedReservation(
                         time_of_move ? time_of_move : time(nullptr),
                         max_volume_index,
                         is_insert,
-                        getStoragePolicy()->getDiskByName(selected_disk_name));
+                        selected_disk);
                 else
-                    reserved_space = tryReserveSpace(part_size, getStoragePolicy()->getDiskByName(selected_disk_name));
+                    reserved_space = tryReserveSpace(part_size, selected_disk);
 
                 if (reserved_space)
                 {
