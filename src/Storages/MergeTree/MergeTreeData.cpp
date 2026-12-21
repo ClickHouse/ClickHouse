@@ -117,6 +117,7 @@
 #include <Planner/CollectSets.h>
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Planner.h>
+#include <Planner/PlannerActionsVisitor.h>
 #include <Planner/PlannerContext.h>
 #include <Planner/PlannerProjectionAnalysis.h>
 #include <Planner/Utils.h>
@@ -3052,12 +3053,12 @@ void MergeTreeData::MergingParams::check(const MergeTreeSettings & settings, con
 
 Block MergeTreeData::getHeaderWithVirtualsForFilter(const StorageMetadataPtr & metadata) const
 {
-    const auto columns = metadata->getColumns().getAllPhysical();
+    const auto & columns = metadata->getColumns();
     Block header;
     const auto & virtuals_desc = metadata->virtuals;
     for (const auto & name : virtuals_useful_for_filter)
     {
-        if (columns.contains(name))
+        if (columns.hasPhysical(name))
             continue;
         if (auto column = virtuals_desc.tryGet(name, VirtualsKind::All, VirtualsMaterializationPlace::Reader))
             header.insert({column->type->createColumn(), column->type, name});
@@ -6206,15 +6207,25 @@ size_t MergeTreeData::clearUnusedPatchParts()
         return 0;
 
     auto regular_parts = getDataPartsVectorForInternalUsage();
+    auto queued_parts = getQueuedPartInfos();
     std::unordered_map<std::string_view, UInt64> min_data_version_by_partition;
 
-    for (const auto & part : regular_parts)
+    auto update_min_data_version = [&](const MergeTreePartInfo & info)
     {
-        UInt64 data_version = part->info.getDataVersion();
-        auto [it, inserted] = min_data_version_by_partition.emplace(part->info.getPartitionId(), data_version);
+        UInt64 data_version = info.getDataVersion();
+        auto [it, inserted] = min_data_version_by_partition.emplace(info.getPartitionId(), data_version);
 
         if (!inserted)
             it->second = std::min(it->second, data_version);
+    };
+
+    for (const auto & part : regular_parts)
+        update_min_data_version(part->info);
+
+    for (const auto & info : queued_parts)
+    {
+        if (!info.isPatch() && !info.isFakeDropRangePart())
+            update_min_data_version(info);
     }
 
     Names patch_names_to_drop;
@@ -13112,6 +13123,15 @@ std::optional<std::set<String>> MergeTreeData::getPartitionIdsPrunedByPredicate(
         collectSourceColumns(expression, planner_context, /*keep_alias_columns=*/ false);
         collectSets(expression, *planner_context);
 
+        /// The DAG below uses plain column names, so a stored column named like a predicate function (e.g. `toYYYYMM(d)`)
+        /// would be merged into that function node: `KeyCondition` cannot tell them apart, and the build fails if types differ.
+        QueryTreeNodeToName node_to_name;
+        calculateActionNodeName(expression, *planner_context, node_to_name, /*use_column_identifier_as_action_node_name=*/ false);
+        const auto & columns = metadata_snapshot->getColumns();
+        for (const auto & [node, name] : node_to_name)
+            if (node->getNodeType() == QueryTreeNodeType::FUNCTION && columns.has(name))
+                return std::nullopt;
+
         ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
         /// Use plain column names for the DAG inputs (instead of planner column identifiers
         /// like `__table1.x`), so that `PartitionPruner` can match them against the partition
@@ -15437,6 +15457,24 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
     if (!check_definitions(my_snapshot->getProjections(), src_snapshot->getProjections()))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different projections");
 
+    /// Equal text can still expand differently: a column matcher follows the order in which the table declares its columns.
+    for (const auto & src_projection : src_snapshot->getProjections())
+    {
+        const auto & my_projection = my_snapshot->getProjections().get(src_projection.name);
+        const auto & my_key = my_projection.metadata->sorting_key.column_names;
+        const auto & src_key = src_projection.metadata->sorting_key.column_names;
+        if (my_key != src_key)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Tables have different projections: projection {} is sorted by ({}) in the source table and by ({}) in the "
+                "destination table. Declare the columns in the same order in both tables, or drop the projection",
+                src_projection.name, fmt::join(src_key, ", "), fmt::join(my_key, ", "));
+        if (query_to_string(my_projection.where_clause_ast) != query_to_string(src_projection.where_clause_ast))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Tables have different projections: projection {} filters rows by ({}) in the source table and by ({}) in the "
+                "destination table. Declare the columns in the same order in both tables, or drop the projection",
+                src_projection.name, query_to_string(src_projection.where_clause_ast), query_to_string(my_projection.where_clause_ast));
+    }
+
     return *src_data;
 }
 
@@ -15905,8 +15943,8 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
 
     for (const auto & part : data_parts)
     {
-        if (local_context->isCurrentQueryKilled())
-            return result;
+        if (auto query_status = local_context->getProcessListElementSafe())
+            query_status->throwIfKilled();
         if (!matcher(part->info.getPartitionId()))
             continue;
 
@@ -17127,13 +17165,39 @@ ReservationPtr MergeTreeData::balancedReservation(
 
             if (!candidates.empty())
             {
-                // Random pick one disk from best candidates
-                std::shuffle(candidates.begin(), candidates.end(), thread_local_rng);
-                String selected_disk_name = candidates.front();
+                /// Among equally occupied disks, prefer the one with the most unreserved space: in a new partition
+                /// every disk is a candidate, and a random pick lets disks of one volume drift far apart in usage.
+                /// Disks with unknown unreserved space compare below every known value, as in `VolumeJBOD`.
+                /// Shuffle first: `max_element` returns the first maximum, so disks with equal unreserved space
+                /// are still picked at random.
+                struct Candidate
+                {
+                    DiskPtr disk;
+                    std::optional<UInt64> unreserved_space;
+                };
+                std::vector<Candidate> candidate_disks;
+                candidate_disks.reserve(candidates.size());
+                for (const auto & disk : disks)
+                {
+                    if (std::find(candidates.begin(), candidates.end(), disk->getName()) != candidates.end())
+                        candidate_disks.push_back({disk, disk->getUnreservedSpace()});
+                }
+                std::shuffle(candidate_disks.begin(), candidate_disks.end(), thread_local_rng);
+                DiskPtr selected_disk = std::ranges::max_element(candidate_disks, {}, &Candidate::unreserved_space)->disk;
+
                 WriteBufferFromOwnString log_str;
                 writeCString("\nbalancer: \n", log_str);
                 for (const auto & [disk_name, per_disk_parts] : disk_parts_for_logging)
                     writeString(fmt::format("  {}: [{}]\n", disk_name, fmt::join(per_disk_parts, ", ")), log_str);
+                writeCString("unreserved space of candidates:\n", log_str);
+                for (const auto & candidate : candidate_disks)
+                    writeString(
+                        fmt::format(
+                            "  {}: {}\n",
+                            candidate.disk->getName(),
+                            candidate.unreserved_space ? fmt::format("{}", ReadableSize(*candidate.unreserved_space)) : "unknown"),
+                        log_str);
+                writeString(fmt::format("selected: {}\n", selected_disk->getName()), log_str);
                 LOG_DEBUG(log, fmt::runtime(log_str.str()));
 
                 if (ttl_infos)
@@ -17144,9 +17208,9 @@ ReservationPtr MergeTreeData::balancedReservation(
                         time_of_move ? time_of_move : time(nullptr),
                         max_volume_index,
                         is_insert,
-                        getStoragePolicy()->getDiskByName(selected_disk_name));
+                        selected_disk);
                 else
-                    reserved_space = tryReserveSpace(part_size, getStoragePolicy()->getDiskByName(selected_disk_name));
+                    reserved_space = tryReserveSpace(part_size, selected_disk);
 
                 if (reserved_space)
                 {
