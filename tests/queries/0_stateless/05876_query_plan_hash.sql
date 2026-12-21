@@ -37,14 +37,6 @@ INSERT INTO t_plan_hash_names SELECT number, number, number, number, number FROM
 
 CREATE TEMPORARY TABLE t_plan_hash_temporary (a UInt64);
 INSERT INTO t_plan_hash_temporary SELECT number FROM numbers(10);
-CREATE TEMPORARY TABLE t_plan_hash_temporary_other (a UInt64);
-INSERT INTO t_plan_hash_temporary_other SELECT number * 2 FROM numbers(10);
-
--- Temporary tables of the session named like the tables of materialized CTEs.
-CREATE TEMPORARY TABLE _materialized_cte_input_1 (a UInt64);
-INSERT INTO _materialized_cte_input_1 VALUES (10);
-CREATE TEMPORARY TABLE _materialized_cte_input_2 (a UInt64);
-INSERT INTO _materialized_cte_input_2 VALUES (20);
 
 CREATE TABLE t_plan_hash_projection_index (n UInt64, x UInt64, PROJECTION x_index INDEX x TYPE basic)
 ENGINE = MergeTree ORDER BY n SETTINGS index_granularity = 64;
@@ -60,11 +52,6 @@ INSERT INTO t_plan_hash_sets VALUES (1, 2, 3), (2, 3, 4);
 
 CREATE TABLE t_plan_hash_join_payload (id UInt64, x UInt64, y UInt64) ENGINE = Join(ANY, LEFT, id);
 INSERT INTO t_plan_hash_join_payload VALUES (0, 10, 20), (1, 15, 25);
-
-CREATE TEMPORARY TABLE t_plan_hash_temporary_join (id UInt64, v UInt64) ENGINE = Join(ANY, LEFT, id);
-INSERT INTO t_plan_hash_temporary_join VALUES (0, 10);
-CREATE TEMPORARY TABLE t_plan_hash_temporary_join_other (id UInt64, v UInt64) ENGINE = Join(ANY, LEFT, id);
-INSERT INTO t_plan_hash_temporary_join_other VALUES (0, 20);
 
 SET log_query_plans = 1;
 
@@ -215,12 +202,6 @@ SELECT sum(x) FROM t_plan_hash_memory_other SETTINGS log_comment = 'different_me
 SELECT sum(ab) + sum(c) FROM t_plan_hash_names SETTINGS log_comment = 'different_concatenated_names_1' FORMAT Null;
 SELECT sum(a) + sum(bc) FROM t_plan_hash_names SETTINGS log_comment = 'different_concatenated_names_2' FORMAT Null;
 
--- Two temporary tables of the session, which are named `_tmp_<UUID>` underneath.
-SELECT sum(a) FROM t_plan_hash_temporary SETTINGS log_comment = 'different_temporary_table_1' FORMAT Null;
-SELECT sum(a) FROM t_plan_hash_temporary_other SETTINGS log_comment = 'different_temporary_table_2' FORMAT Null;
-SELECT sum(a) FROM _materialized_cte_input_1 SETTINGS log_comment = 'different_temporary_table_like_cte_1' FORMAT Null;
-SELECT sum(a) FROM _materialized_cte_input_2 SETTINGS log_comment = 'different_temporary_table_like_cte_2' FORMAT Null;
-
 -- The read of the table filtered by a projection index, or not.
 SELECT max(n) FROM t_plan_hash_projection_index WHERE x = 1
 SETTINGS optimize_use_projections = 1, min_table_rows_to_use_projection_index = 0, use_query_condition_cache = 0,
@@ -234,12 +215,6 @@ SELECT sum(v) FROM numbers(2) AS l ANY LEFT JOIN t_plan_hash_join AS r ON l.numb
 SETTINGS log_comment = 'different_join_table_1' FORMAT Null;
 SELECT sum(v) FROM numbers(2) AS l ANY LEFT JOIN t_plan_hash_join_other AS r ON l.number = r.id
 SETTINGS log_comment = 'different_join_table_2' FORMAT Null;
-
--- Temporary `Join` tables of the session.
-SELECT sum(v) FROM numbers(1) AS l ANY LEFT JOIN t_plan_hash_temporary_join AS r ON l.number = r.id
-SETTINGS log_comment = 'different_temporary_join_table_1' FORMAT Null;
-SELECT sum(v) FROM numbers(1) AS l ANY LEFT JOIN t_plan_hash_temporary_join_other AS r ON l.number = r.id
-SETTINGS log_comment = 'different_temporary_join_table_2' FORMAT Null;
 
 -- Two columns of one `Join` table.
 SELECT sum(x) FROM numbers(2) AS l ANY LEFT JOIN t_plan_hash_join_payload AS r ON l.number = r.id

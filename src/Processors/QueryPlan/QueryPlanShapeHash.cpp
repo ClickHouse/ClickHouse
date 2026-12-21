@@ -23,7 +23,6 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/MaterializedCTE.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/WindowDescription.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
@@ -38,7 +37,6 @@
 #include <Processors/QueryPlan/LimitByStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
-#include <Interpreters/Context.h>
 #include <Processors/QueryPlan/Profiling/Capture/PlanWalk.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
@@ -196,49 +194,15 @@ const T & checkedRef(const std::shared_ptr<T> & pointer, std::string_view what)
     return checkedRef(pointer.get(), what);
 }
 
-/// A table by its database and name, a temporary table by the name it was given in `context`, the
-/// context of the query.
-void hashStorageID(const StorageID & storage_id, const Context & context, SipHash & hash)
+/// A table by its database and name. A temporary table is named `_tmp_<UUID>` afresh each time it is
+/// created, so all of them hash alike.
+void hashStorageID(const StorageID & storage_id, SipHash & hash)
 {
     hashString(storage_id.database_name, hash);
-
-    if (storage_id.database_name != DatabaseCatalog::TEMPORARY_DATABASE || !isTemporaryTableName(storage_id.table_name))
-    {
+    if (storage_id.database_name == DatabaseCatalog::TEMPORARY_DATABASE && isTemporaryTableName(storage_id.table_name))
+        hashString("_tmp_", hash);
+    else
         hashString(storage_id.table_name, hash);
-        return;
-    }
-
-    /// A temporary table is named `_tmp_<UUID>` afresh each time it is created. One the session
-    /// created is known by the name it was given; one the query creates for itself, such as the
-    /// one a materialized CTE is written to, is hashed with the plan that fills it.
-    if (context.hasSessionContext())
-    {
-        for (const auto & [name, table] : context.getSessionContext()->getExternalTables())
-        {
-            if (table && table->getStorageID() == storage_id)
-            {
-                hashString(name, hash);
-                return;
-            }
-        }
-    }
-
-    for (const auto & [name, table] : context.getExternalTables())
-    {
-        if (table && table->getStorageID() == storage_id)
-        {
-            /// The table of a materialized CTE has a name made unique by a random number.
-            if (const auto cte_name = MaterializedCTE::tryGetCTEName(name))
-            {
-                hashString("materialized CTE", hash);
-                hashString(*cte_name, hash);
-            }
-            else
-                hashString(name, hash);
-            return;
-        }
-    }
-    hashString("_tmp_", hash);
 }
 
 /// A column a step refers to by name. Within a plan the name is the result name of the expression
@@ -599,10 +563,10 @@ void hashJoin(const IJoin & join, const Block * left_header, const Block * right
 
 /// What a source step reads and filters on while reading. The filters run over storage columns, so
 /// their inputs are hashed by name.
-void hashStep(const SourceStepWithFilter & source, const Context & context, SipHash & hash)
+void hashStep(const SourceStepWithFilter & source, SipHash & hash)
 {
     if (const auto & snapshot = source.getStorageSnapshot())
-        hashStorageID(snapshot->storage.getStorageID(), context, hash);
+        hashStorageID(snapshot->storage.getStorageID(), hash);
 
     /// The storage columns it reads. Above the source a column is known by its position only, so
     /// this is what tells `sum(a)` from `sum(b)` over two columns of the same type.
@@ -621,9 +585,9 @@ void hashStep(const SourceStepWithFilter & source, const Context & context, SipH
         hash.update(0);
 }
 
-void hashStep(const ReadFromMergeTree & read, const Context & context, SipHash & hash)
+void hashStep(const ReadFromMergeTree & read, SipHash & hash)
 {
-    hashStep(static_cast<const SourceStepWithFilter &>(read), context, hash);
+    hashStep(static_cast<const SourceStepWithFilter &>(read), hash);
 
     hashColumns(read.getAllColumnNames(), nullptr, hash);
     hash.update(read.isQueryWithSampling());
@@ -862,7 +826,7 @@ void hashStep(const JoinStep & join, SipHash & hash)
     hash.update(join.swap_streams);
 }
 
-void hashStep(const FilledJoinStep & filled_join, const Context & context, SipHash & hash)
+void hashStep(const FilledJoinStep & filled_join, SipHash & hash)
 {
     /// The right side is a table that is already filled, such as a `Join` engine table, and
     /// its keys are names of its columns.
@@ -873,13 +837,13 @@ void hashStep(const FilledJoinStep & filled_join, const Context & context, SipHa
     const auto storage_join = join.getTableJoin().getStorageJoin();
     hash.update(storage_join != nullptr);
     if (storage_join)
-        hashStorageID(storage_join->getStorageID(), context, hash);
+        hashStorageID(storage_join->getStorageID(), hash);
 }
 
-void hashStep(const ReadFromStorageStep & read_from_storage, const Context & context, SipHash & hash)
+void hashStep(const ReadFromStorageStep & read_from_storage, SipHash & hash)
 {
     /// The columns it produces are columns of the table, which no literal names.
-    hashStorageID(checkedRef(read_from_storage.getStorage(), "storage").getStorageID(), context, hash);
+    hashStorageID(checkedRef(read_from_storage.getStorage(), "storage").getStorageID(), hash);
     hashOutputNames(read_from_storage, hash);
 }
 
@@ -891,7 +855,7 @@ void hashOtherSource(const IQueryPlanStep & source, SipHash & hash)
 
 /// The choices made for one step, apart from its children: its name, and what `hashStep` of its
 /// type hashes. A step of a type without a `hashStep` hashes as its name only.
-void hashAnyStep(const IQueryPlanStep & step, const Context & context, SipHash & hash)
+void hashAnyStep(const IQueryPlanStep & step, SipHash & hash)
 {
     hashString(step.getName(), hash);
 
@@ -924,20 +888,20 @@ void hashAnyStep(const IQueryPlanStep & step, const Context & context, SipHash &
     else if (const auto * join = typeid_cast<const JoinStep *>(&step))
         hashStep(*join, hash);
     else if (const auto * filled_join = typeid_cast<const FilledJoinStep *>(&step))
-        hashStep(*filled_join, context, hash);
+        hashStep(*filled_join, hash);
     else if (const auto * read_from_merge_tree = typeid_cast<const ReadFromMergeTree *>(&step))
-        hashStep(*read_from_merge_tree, context, hash);
+        hashStep(*read_from_merge_tree, hash);
     else if (const auto * source = dynamic_cast<const SourceStepWithFilter *>(&step))
-        hashStep(*source, context, hash);
+        hashStep(*source, hash);
     else if (const auto * read_from_storage = typeid_cast<const ReadFromStorageStep *>(&step))
-        hashStep(*read_from_storage, context, hash);
+        hashStep(*read_from_storage, hash);
     else if (step.getInputHeaders().empty())
         hashOtherSource(step, hash);
 }
 
 }
 
-UInt64 hashQueryPlanShape(const PlanWalk & walk, const Context & context)
+UInt64 hashQueryPlanShape(const PlanWalk & walk)
 {
     if (walk.steps.empty())
         return 0;
@@ -982,7 +946,7 @@ UInt64 hashQueryPlanShape(const PlanWalk & walk, const Context & context)
             std::sort(child_hashes.begin() + 1, child_hashes.end());
 
         SipHash hash;
-        hashAnyStep(*frame.step->step, context, hash);
+        hashAnyStep(*frame.step->step, hash);
         hash.update(child_hashes.size());
         for (UInt64 child_hash : child_hashes)
             hash.update(child_hash);

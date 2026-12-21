@@ -39,11 +39,6 @@ extern const SettingsFloat log_query_plans_probability;
 extern const SettingsBool make_distributed_plan;
 }
 
-namespace ErrorCodes
-{
-extern const int LOGICAL_ERROR;
-}
-
 namespace
 {
 
@@ -206,10 +201,7 @@ void QueryPlanLogCapture::captureShapeHash(const QueryPlan & plan)
     if (walk.steps.empty())
         return;
 
-    const auto context = query_context.lock();
-    if (!context)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "The plan of a query is captured after its context is destroyed");
-    shape_hash = hashQueryPlanShape(walk, *context);
+    shape_hash = hashQueryPlanShape(walk);
 }
 
 void QueryPlanLogCapture::capturePlanStructure(const PlanWalk & walk, const PrettyNamesPerPlan & pretty_names, size_t max_description_length)

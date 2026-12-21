@@ -15,9 +15,6 @@ different_mixed_join	2	2	0
 different_projection_index	2	2	0
 different_read_in_order	2	2	0
 different_skip_index	2	2	0
-different_temporary_join_table	2	2	0
-different_temporary_table	2	2	0
-different_temporary_table_like_cte	2	2	0
 different_window	2	2	0
 same_arithmetic	2	1	0
 same_compilation	2	1	0
