@@ -18,6 +18,8 @@
 
 #include <IO/WriteHelpers.h>
 
+#include <Parsers/ASTLiteral.h>
+
 #include <Storages/MergeTree/MergeTreeIndexBloomFilter.h>
 #include <Storages/MergeTree/MergeTreeIndexBloomFilterText.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
@@ -138,7 +140,11 @@ void appendColumnNameWithoutAlias(const ActionsDAG::Node & node, WriteBuffer & o
             if (tryAppendConstantFunctionColumnName(node, out, context, legacy, mark_columns))
                 break;
 
-            writeString(node.result_name, out);
+            /// the key and the filter name a constant in different ways, e.g. 'x'_String and 'x', see `cloneDAGWithInversionPushDown`
+            if (mark_columns && node.column && node.column->getDataType() != TypeIndex::Function)
+                writeString(ASTLiteral(node.column->getField()).getColumnName(), out);
+            else
+                writeString(node.result_name, out);
             break;
         }
         case ActionsDAG::ActionType::ALIAS:

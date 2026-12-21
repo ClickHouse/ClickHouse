@@ -122,6 +122,15 @@ INSERT INTO t_named_lambda_key_computes VALUES ([1], 99);
 SELECT 'lambda, the key computes the expression', count() FROM t_named_lambda_key_computes WHERE arraySum(arrayMap(x -> `plus(x, 1)` + `plus(x, 1)`, arr)) = 198;
 DROP TABLE t_named_lambda_key_computes;
 
+-- an index expression with a constant, which the index and the filter name in different ways
+DROP TABLE IF EXISTS t_named_constant;
+CREATE TABLE t_named_constant (`s()` String, INDEX i_text concat(`s()`, 'x') TYPE text(tokenizer = 'array'), INDEX i_set concat(`s()`, 'y') TYPE set(10) GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
+INSERT INTO t_named_constant VALUES ('Hello World');
+SELECT 'constant, text', count() FROM t_named_constant WHERE hasAnyTokens(concat(`s()`, 'x'), ['Hello']);
+SELECT 'constant, set', count() FROM t_named_constant WHERE concat(`s()`, 'y') = 'Hello Worldy' SETTINGS force_data_skipping_indices = 'i_set';
+DROP TABLE t_named_constant;
+
 -- a name that the condition of a token or text index makes from a node of the filter
 DROP TABLE IF EXISTS t_named_map_keys;
 CREATE TABLE t_named_map_keys
