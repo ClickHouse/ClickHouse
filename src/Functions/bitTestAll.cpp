@@ -27,7 +27,7 @@ The logical AND between two bits is true if and only if both input bits are true
     )";
     FunctionDocumentation::Syntax syntax = "bitTestAll(a, index1[, index2, ... , indexN])";
     FunctionDocumentation::Arguments arguments = {
-        {"a", "An integer value.", {"(U)Int8/16/32/64/128/256"}},
+        {"a", "An integer value.", {"(U)Int8/16/32/64/128/256/512"}},
         {"index1, ...", "One or multiple positions of bits.", {"UInt8/16/32/64"}},
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns the result of the logical conjunction", {"UInt8"}};

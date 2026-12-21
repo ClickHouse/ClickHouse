@@ -88,3 +88,11 @@ SETTINGS short_circuit_function_evaluation = 'force_enable';
 SELECT sum(if(p < 512, bitTest(toUInt512(1), p), 0))
 FROM (SELECT number * 512 AS p FROM numbers(2))
 SETTINGS optimize_rewrite_aggregate_function_with_if = 1, optimize_rewrite_sum_if_to_count_if = 0;
+
+-- Wide values with a non-constant bit position should short-circuit at the 512-bit boundary.
+SELECT if(p < 512, bitTestAll(toUInt512(1), p), 0)
+FROM (SELECT number * 512 AS p FROM numbers(2)) ORDER BY p;
+
+SELECT if(p < 512, bitTestAny(toInt512(-1), p), 0)
+FROM (SELECT number * 512 AS p FROM numbers(2)) ORDER BY p
+SETTINGS short_circuit_function_evaluation = 'force_enable';

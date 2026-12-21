@@ -40,6 +40,26 @@ SELECT
     countIf(bitTestAny(bitShiftLeft(toInt256(1), number), number) = 1) = 256
 FROM numbers(256);
 
+
+-- 512-bit value support, including the highest bit and signed values.
+SELECT
+    bitTest(bitShiftLeft(toUInt512(1), 511), 511) = 1,
+    bitTest(toInt512(-1), 511) = 1,
+    bitTestAll(bitShiftLeft(toUInt512(3), 510), 510, 511) = 1,
+    bitTestAll(toInt512(-1), 0, 511) = 1,
+    bitTestAny(bitShiftLeft(toUInt512(1), 511), 0, 511) = 1,
+    bitTestAny(toInt512(-1), 511) = 1;
+
+-- Exercise non-constant bit positions across the full 512-bit range.
+SELECT
+    countIf(bitTest(bitShiftLeft(toUInt512(1), number), number) = 1) = 512,
+    countIf(bitTest(bitShiftLeft(toInt512(1), number), number) = 1) = 512,
+    countIf(bitTestAll(bitShiftLeft(toUInt512(1), number), number) = 1) = 512,
+    countIf(bitTestAll(bitShiftLeft(toInt512(1), number), number) = 1) = 512,
+    countIf(bitTestAny(bitShiftLeft(toUInt512(1), number), number) = 1) = 512,
+    countIf(bitTestAny(bitShiftLeft(toInt512(1), number), number) = 1) = 512
+FROM numbers(512);
+
 SELECT bitTest(bitShiftLeft(toUInt128(1), 127), 128); -- { serverError PARAMETER_OUT_OF_BOUND }
 SELECT bitTestAll(bitShiftLeft(toUInt256(1), 255), 256); -- { serverError PARAMETER_OUT_OF_BOUND }
 SELECT bitTestAny(toInt256(-1), 256); -- { serverError PARAMETER_OUT_OF_BOUND }
@@ -62,3 +82,10 @@ SELECT bitTestAll(bitShiftLeft(toUInt128(1), 127), toUInt128(127)); -- { serverE
 SELECT bitTestAny(bitShiftLeft(toUInt128(1), 127), toUInt128(127)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT bitTestAll(bitShiftLeft(toUInt256(1), 255), toUInt256(255)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT bitTestAny(bitShiftLeft(toUInt256(1), 255), toUInt256(255)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+
+-- Position 512 is out of range, and 512-bit position argument types are unsupported.
+SELECT bitTest(toUInt512(1), 512); -- { serverError PARAMETER_OUT_OF_BOUND }
+SELECT bitTestAll(toUInt512(1), 512); -- { serverError PARAMETER_OUT_OF_BOUND }
+SELECT bitTestAny(toInt512(-1), 512); -- { serverError PARAMETER_OUT_OF_BOUND }
+SELECT bitTestAll(toUInt512(1), toUInt512(0)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT bitTestAny(toUInt512(1), toUInt512(0)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
