@@ -20,7 +20,12 @@ struct MergeTreePartInfo;
   * and removes the local parts that are covered by the parts of the common set.
   *
   * The entry tells how the part appeared, so that a replica can produce the part by itself
-  * (if it has the source parts) instead of fetching it, and which replicas already have the part.
+  * (if it has the source parts) instead of fetching it.
+  *
+  * The replicas that already have the part are not written to the value: a replica registers itself for a part
+  * by creating the node `{table_path}/part_replicas/{partition_id}/{part_name}/{replica}`, so the registrations
+  * of different replicas do not conflict with each other, and their cost does not depend on the number of replicas.
+  * See `replicas`.
   */
 struct SimpleReplicatedPartEntry
 {
@@ -85,6 +90,9 @@ struct SimpleReplicatedPartEntry
 
     /// The replicas that have the part.
     /// For `Drop`: the replicas that have removed the parts covered by the entry.
+    /// It is not a part of the value of the node (`toString` does not write it and `parse` does not fill it):
+    /// these are the names of the nodes under `{table_path}/part_replicas/{partition_id}/{part_name}`,
+    /// and the code that reads the entry from Keeper fills the field, see `StorageSimpleReplicatedMergeTree::tryReadPartEntry`.
     Strings replicas;
 
     /// The replicas that had the data of all source parts at the moment when the entry was created (for `Merge` and `Mutate`):

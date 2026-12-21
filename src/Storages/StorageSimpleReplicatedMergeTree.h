@@ -73,6 +73,16 @@ namespace DB
   *                                    It is shown in the `system.replicas` table.
   *  {table_path}/parts/{partition_id}/{part_name}
   *                                  - the common set of parts, see `SimpleReplicatedPartEntry`.
+  *  {table_path}/part_replicas/{partition_id}/{part_name}/{replica}
+  *                                  - the replicas that have the part (for a marker of a removed range: the replicas that have processed it).
+  *                                    A replica registers itself for a part by creating its node, so the registrations of different replicas
+  *                                    do not conflict with each other, and the node of the part is not rewritten for every replica.
+  *                                    The node `part_replicas/{partition_id}/{part_name}` is created by the transaction that adds the part
+  *                                    to the common set, and its version is changed by every registration and by every removal of a registration:
+  *                                    a transaction that needs to know exactly which replicas are registered for a part checks this version
+  *                                    (a merge inherits the registrations of its source parts, see `prepareReplacementOfSourceParts`).
+  *                                    The transactions that remove a part from the common set do not remove these nodes:
+  *                                    they are removed in background after that, see `clearRegistrationsOfRemovedParts`.
   *  {table_path}/blocks/{block_id}  - the identifiers of the recently inserted blocks for deduplication. The value is the name of the part.
   *  {table_path}/mutations/{version}
   *                                  - the mutations. The version of a mutation is a block number: the mutation has to be applied
@@ -533,6 +543,9 @@ private:
     /// or it is not known if it is registered: the request to Keeper is in progress, or it has failed.
     /// In the latter case it is repeated by `syncWithKeeper`, see `registerReplicaForObtainedParts`.
     SetWithMemoryTracking<String> parts_to_register;
+    /// The parts that were removed from the common set by the transactions of this replica: partition_id -> part names.
+    /// The nodes of their registrations are removed by `cleanupTask`, see `clearRegistrationsOfRemovedParts`.
+    std::map<String, Strings> removed_parts_with_registrations;
 
     std::map<Int64, MutationEntry> mutations;
     /// The mutations that were done on all replicas and removed from Keeper, while the replica still has the parts
@@ -602,6 +615,9 @@ private:
     String getPartPath(const String & partition_id, const String & part_name) const;
     String getPartPath(const MergeTreePartInfo & info, const String & part_name) const;
     String getPartitionPath(const String & partition_id) const;
+    /// The node whose children are the replicas that are registered for the part, see `PartEntry::replicas`.
+    String getPartReplicasPath(const String & partition_id, const String & part_name) const;
+    String getPartReplicasPath(const MergeTreePartInfo & info, const String & part_name) const;
     String getEndpointName() const;
     Strings getActiveReplicas(const zkutil::ZooKeeperPtr & zookeeper) const;
 
@@ -696,6 +712,43 @@ private:
 
     /// --- Entries of parts in Keeper ---
 
+    /// The entry of a part of the common set as it is in Keeper.
+    struct PartEntryInKeeper
+    {
+        /// With the replicas that are registered for the part, see `PartEntry::replicas`.
+        PartEntry entry;
+        /// The version of the node of the part: it is changed when the value is changed.
+        Int32 version = -1;
+        /// The version of the node of the registrations: it is changed by every registration and by every removal of a registration,
+        /// so a transaction that checks it knows exactly which replicas are registered for the part.
+        Int32 replicas_version = -1;
+    };
+
+    /// Reads the entry of a part with the replicas that are registered for it. Returns false if the part is not in the common set.
+    bool tryReadPartEntry(
+        const zkutil::ZooKeeperPtr & zookeeper, const String & partition_id, const String & part_name, PartEntryInKeeper & res) const;
+    /// The same for many parts of a partition. An element is empty if the part is not in the common set.
+    std::vector<std::optional<PartEntryInKeeper>> tryReadPartEntries(
+        const zkutil::ZooKeeperPtr & zookeeper, const String & partition_id, const Strings & part_names) const;
+    /// The same for parts of several partitions: the pairs of a partition and a part name.
+    std::vector<std::optional<PartEntryInKeeper>> tryReadPartEntries(
+        const zkutil::ZooKeeperPtr & zookeeper, const std::vector<std::pair<String, String>> & parts) const;
+
+    /// Adds the requests that create the node of a part in the common set along with the node of its registrations.
+    /// With `register_this_replica`, this replica is registered for the part by the same transaction.
+    void addCreatePartRequests(
+        Coordination::Requests & ops, const String & partition_id, const String & part_name, const PartEntry & entry, bool register_this_replica) const;
+    /// The number of the requests that `addCreatePartRequests` adds.
+    static size_t getNumberOfCreatePartRequests(bool register_this_replica) { return register_this_replica ? 3 : 2; }
+
+    /// The parts were removed from the common set by a transaction of this replica: the nodes of their registrations
+    /// are not needed anymore, and they are removed in background. If the replica does not do it (it was stopped),
+    /// another replica finds these nodes later, see `clearRegistrationsOfRemovedParts`.
+    void removeRegistrationsOfRemovedPartsLater(const String & partition_id, const Strings & part_names);
+    /// Removes the nodes of the registrations of the parts that are not in the common set anymore:
+    /// the ones that this replica has removed, and (if `find_all` is set) all nodes of that kind that are found in Keeper.
+    void clearRegistrationsOfRemovedParts(const zkutil::ZooKeeperPtr & zookeeper, bool find_all);
+
     /// The value for `PartEntry::part_header`.
     static String getPartHeader(const DataPartPtr & part);
     /// Whether the parts with these headers have the same data: the same columns and the same checksums of the uncompressed data.
@@ -705,11 +758,16 @@ private:
     static void checkPartHeadersAreEqual(const String & expected, const String & actual, const String & part_name);
 
     /// Compares the header of a part of this replica with the entry of the part: throws if a replica has the part with another header;
-    /// if nobody has the part, sets the header in the entry. Returns true if the entry was changed.
-    bool checkPartHeaderInEntry(const zkutil::ZooKeeperPtr & zookeeper, PartEntry & entry, const String & header, const String & part_name) const;
+    /// if nobody has the part, sets the header in the entry. Returns true if the header in the entry was changed.
+    /// The replicas that are registered for the part but do not exist anymore are removed from `entry.replicas`
+    /// and added to `removed_replicas`, if the header of the entry is different (nobody can provide the part with that header).
+    bool checkPartHeaderInEntry(
+        const zkutil::ZooKeeperPtr & zookeeper, PartEntry & entry, const String & header, const String & part_name, Strings & removed_replicas) const;
 
-    /// Add this replica to the list of the replicas that have the part. Returns false if there is no such part in the common set.
+    /// Register this replica as having the part: create its node in `part_replicas`. Returns false if there is no such part in the common set.
     /// If `header_to_check` is not empty: if nobody has produced the part yet, set its header; otherwise check that the header is the same (throws if not).
+    /// The registration does not change the node of the part, so the registrations of different replicas do not conflict with each other,
+    /// and the request does not depend on the number of replicas. Only the first replica that has produced a part writes to its node (the header).
     ///
     /// A replica that is registered for a part has the part: the registration is counted by the queries that wait for the replicas,
     /// and the entry of the result of a merge inherits it, see `prepareReplacementOfSourceParts`. So a caller that registers
@@ -734,8 +792,8 @@ private:
     /// It is written to the entry of the part of the common set that contains the part, see `PartEntry::replicas_with_some_sources`.
     void registerReplicaForSourcePart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name);
     /// Prepares the replacement of the source parts of `entry` in the common set with the result of their merge or mutation:
-    /// adds the requests that remove the entries of the source parts if they are not changed,
-    /// and writes to `entry` the replicas that have the data of the source parts,
+    /// adds the requests that remove the entries of the source parts if they are not changed and no replica has registered itself
+    /// for them in the meantime (two requests for every source part), and writes to `entry` the replicas that have the data of the source parts,
     /// see `PartEntry::replicas_with_sources` and `PartEntry::replicas_with_some_sources`.
     /// Returns false if some of the source parts is not in the common set anymore.
     bool prepareReplacementOfSourceParts(
@@ -746,8 +804,10 @@ private:
     /// with a marker of its range, as `DROP PART` does it: a replica that has fetched the part and has not registered itself yet
     /// removes the part from its working set and keeps a copy of it in the `detached` directory, see `processDropMarkers`.
     /// The blocks of the part for deduplication are removed after that, as `DROP PART` does it, see `removeBlocksOfRemovedParts`.
-    /// Returns false if the node of the part was changed in the meantime (`version` is its version).
-    bool removeLostInsertedPart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, Int32 version);
+    /// Returns false if the node of the part was changed or a replica has registered itself for the part in the meantime
+    /// (`version` and `replicas_version` are what `tryReadPartEntry` has returned).
+    bool removeLostInsertedPart(
+        const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, Int32 version, Int32 replicas_version);
 
     /// --- Block numbers ---
 

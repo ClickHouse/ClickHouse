@@ -132,6 +132,7 @@ namespace FailPoints
     extern const char simple_replicated_merge_tree_pause_before_checking_commit[];
     extern const char simple_replicated_merge_tree_pause_before_removing_old_blocks[];
     extern const char simple_replicated_merge_tree_pause_after_dropping_replica[];
+    extern const char simple_replicated_merge_tree_pause_before_removing_replica_from_parts[];
     extern const char simple_replicated_merge_tree_pause_before_removing_table_nodes[];
 }
 
@@ -408,6 +409,101 @@ String StorageSimpleReplicatedMergeTree::getPartPath(const MergeTreePartInfo & i
     return getPartPath(info.getPartitionId(), part_name);
 }
 
+String StorageSimpleReplicatedMergeTree::getPartReplicasPath(const String & partition_id, const String & part_name) const
+{
+    return zkutil::joinZooKeeperPath(zookeeper_path, "part_replicas", partition_id, part_name);
+}
+
+String StorageSimpleReplicatedMergeTree::getPartReplicasPath(const MergeTreePartInfo & info, const String & part_name) const
+{
+    return getPartReplicasPath(info.getPartitionId(), part_name);
+}
+
+std::vector<std::optional<StorageSimpleReplicatedMergeTree::PartEntryInKeeper>> StorageSimpleReplicatedMergeTree::tryReadPartEntries(
+    const zkutil::ZooKeeperPtr & zookeeper, const String & partition_id, const Strings & part_names) const
+{
+    std::vector<std::pair<String, String>> parts;
+    parts.reserve(part_names.size());
+    for (const auto & part_name : part_names)
+        parts.emplace_back(partition_id, part_name);
+
+    return tryReadPartEntries(zookeeper, parts);
+}
+
+std::vector<std::optional<StorageSimpleReplicatedMergeTree::PartEntryInKeeper>> StorageSimpleReplicatedMergeTree::tryReadPartEntries(
+    const zkutil::ZooKeeperPtr & zookeeper, const std::vector<std::pair<String, String>> & parts) const
+{
+    std::vector<std::optional<PartEntryInKeeper>> res(parts.size());
+
+    for (size_t batch_begin = 0; batch_begin < parts.size(); batch_begin += KEEPER_BATCH_SIZE)
+    {
+        const size_t batch_end = std::min(parts.size(), batch_begin + KEEPER_BATCH_SIZE);
+
+        std::vector<String> paths;
+        std::vector<String> replicas_paths;
+        paths.reserve(batch_end - batch_begin);
+        replicas_paths.reserve(batch_end - batch_begin);
+        for (size_t i = batch_begin; i < batch_end; ++i)
+        {
+            paths.push_back(getPartPath(parts[i].first, parts[i].second));
+            replicas_paths.push_back(getPartReplicasPath(parts[i].first, parts[i].second));
+        }
+
+        /// The values are read before the registrations. A transaction that depends on what is read here checks both versions,
+        /// so it is committed only if the value and the registrations were the same at one moment: when it is committed.
+        auto entries = zookeeper->tryGet(paths);
+        auto registrations = zookeeper->tryGetChildren(replicas_paths);
+
+        for (size_t i = batch_begin; i < batch_end; ++i)
+        {
+            const auto & entry_response = entries[i - batch_begin];
+            const auto & replicas_response = registrations[i - batch_begin];
+
+            if (entry_response.error == Coordination::Error::ZNONODE)
+                continue;
+            if (entry_response.error != Coordination::Error::ZOK)
+                throw Coordination::Exception::fromPath(entry_response.error, paths[i - batch_begin]);
+
+            /// The node of the registrations is created by the transaction that creates the node of the part, and it is removed
+            /// only when the node of the part does not exist. So the part was removed from the common set between the two requests.
+            if (replicas_response.error == Coordination::Error::ZNONODE)
+                continue;
+            if (replicas_response.error != Coordination::Error::ZOK)
+                throw Coordination::Exception::fromPath(replicas_response.error, replicas_paths[i - batch_begin]);
+
+            auto & part = res[i].emplace();
+            part.entry = PartEntry::parse(entry_response.data);
+            part.entry.replicas = replicas_response.names;
+            part.version = entry_response.stat.version;
+            part.replicas_version = replicas_response.stat.version;
+        }
+    }
+
+    return res;
+}
+
+bool StorageSimpleReplicatedMergeTree::tryReadPartEntry(
+    const zkutil::ZooKeeperPtr & zookeeper, const String & partition_id, const String & part_name, PartEntryInKeeper & res) const
+{
+    auto parts = tryReadPartEntries(zookeeper, partition_id, {part_name});
+    if (!parts.front())
+        return false;
+
+    res = std::move(*parts.front());
+    return true;
+}
+
+void StorageSimpleReplicatedMergeTree::addCreatePartRequests(
+    Coordination::Requests & ops, const String & partition_id, const String & part_name, const PartEntry & entry, bool register_this_replica) const
+{
+    const String replicas_path = getPartReplicasPath(partition_id, part_name);
+
+    ops.emplace_back(zkutil::makeCreateRequest(getPartPath(partition_id, part_name), entry.toString(), zkutil::CreateMode::Persistent));
+    ops.emplace_back(zkutil::makeCreateRequest(replicas_path, "", zkutil::CreateMode::Persistent));
+    if (register_this_replica)
+        ops.emplace_back(zkutil::makeCreateRequest(zkutil::joinZooKeeperPath(replicas_path, replica_name), "", zkutil::CreateMode::Persistent));
+}
+
 String StorageSimpleReplicatedMergeTree::getEndpointName() const
 {
     if ((*getSettings())[MergeTreeSetting::enable_the_endpoint_id_with_zookeeper_name_prefix])
@@ -494,6 +590,7 @@ void StorageSimpleReplicatedMergeTree::createTableAndReplicaInKeeper(
         ops.emplace_back(zkutil::makeCreateRequest(zkutil::joinZooKeeperPath(zookeeper_path, "block_number"), "-1", zkutil::CreateMode::Persistent));
         ops.emplace_back(zkutil::makeCreateRequest(zkutil::joinZooKeeperPath(zookeeper_path, "lost_part_count"), "0", zkutil::CreateMode::Persistent));
         ops.emplace_back(zkutil::makeCreateRequest(zkutil::joinZooKeeperPath(zookeeper_path, "parts"), "", zkutil::CreateMode::Persistent));
+        ops.emplace_back(zkutil::makeCreateRequest(zkutil::joinZooKeeperPath(zookeeper_path, "part_replicas"), "", zkutil::CreateMode::Persistent));
         ops.emplace_back(zkutil::makeCreateRequest(zkutil::joinZooKeeperPath(zookeeper_path, "blocks"), "", zkutil::CreateMode::Persistent));
         ops.emplace_back(zkutil::makeCreateRequest(zkutil::joinZooKeeperPath(zookeeper_path, "mutations"), "", zkutil::CreateMode::Persistent));
         ops.emplace_back(zkutil::makeCreateRequest(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"), "", zkutil::CreateMode::Persistent));
@@ -648,7 +745,10 @@ bool StorageSimpleReplicatedMergeTree::removeReplicaFromPartEntries(const zkutil
         /// The entries that do not have the name of the replica. Such an entry cannot get the name while the replica does not exist:
         /// only a replica adds itself to an existing entry. But a new entry inherits the names from the entries of its source parts,
         /// see `prepareReplacementOfSourceParts`, so the partition is listed again if an entry was replaced before the name was removed from it.
-        /// The transaction that replaces the entries checks their versions, so it cannot use what it has read before the name was removed.
+        /// The transaction that replaces the entries checks their versions and the versions of their registrations,
+        /// so it cannot use what it has read before the name was removed. And the transaction that removes the name checks
+        /// that the entry is still in the common set: the nodes of the registrations of a replaced part remain for a while,
+        /// so the removal of a registration alone would succeed after the name was inherited by the new entry.
         UnorderedSetWithMemoryTracking<String> checked_parts;
 
         while (true)
@@ -668,12 +768,9 @@ bool StorageSimpleReplicatedMergeTree::removeReplicaFromPartEntries(const zkutil
             {
                 size_t batch_end = std::min(part_names.size(), batch_begin + KEEPER_BATCH_SIZE);
 
-                std::vector<String> paths;
-                paths.reserve(batch_end - batch_begin);
-                for (size_t i = batch_begin; i < batch_end; ++i)
-                    paths.push_back(zkutil::joinZooKeeperPath(partition_path, part_names[i]));
-
-                auto responses = zookeeper->tryGet(paths);
+                const Strings batch(
+                    part_names.begin() + static_cast<ptrdiff_t>(batch_begin), part_names.begin() + static_cast<ptrdiff_t>(batch_end));
+                auto entries = tryReadPartEntries(zookeeper, partition_id, batch);
 
                 /// The name is removed only while the replica does not exist: if another server creates the replica with the same name
                 /// at the same time, the parts that it has already registered must remain.
@@ -683,16 +780,14 @@ bool StorageSimpleReplicatedMergeTree::removeReplicaFromPartEntries(const zkutil
                 Strings changed_parts;
                 for (size_t i = batch_begin; i < batch_end; ++i)
                 {
-                    const auto & response = responses[i - batch_begin];
-                    if (response.error == Coordination::Error::ZNONODE)
+                    auto & part = entries[i - batch_begin];
+                    if (!part)
                     {
                         changed_concurrently = true;
                         continue;
                     }
-                    if (response.error != Coordination::Error::ZOK)
-                        throw Coordination::Exception::fromPath(response.error, paths[i - batch_begin]);
 
-                    auto entry = PartEntry::parse(response.data);
+                    auto & entry = part->entry;
 
                     const Strings replicas_of_entry = entry.getReplicasWithSomeData();
                     if (std::ranges::find(replicas_of_entry, replica_name) == replicas_of_entry.end())
@@ -701,13 +796,34 @@ bool StorageSimpleReplicatedMergeTree::removeReplicaFromPartEntries(const zkutil
                         continue;
                     }
 
+                    /// The registration of the replica for the part is a node, and the lists of the replicas
+                    /// that have the source parts are in the value of the entry.
+                    const bool is_registered = entry.hasReplica(replica_name);
+                    const String old_value = entry.toString();
                     entry.removeReplica(replica_name);
-                    ops.emplace_back(zkutil::makeSetRequest(paths[i - batch_begin], entry.toString(), response.stat.version));
+                    const String new_value = entry.toString();
+
+                    if (new_value != old_value)
+                        ops.emplace_back(zkutil::makeSetRequest(getPartPath(partition_id, part_names[i]), new_value, part->version));
+                    else
+                        ops.emplace_back(zkutil::makeCheckRequest(getPartPath(partition_id, part_names[i]), part->version));
+
+                    if (is_registered)
+                    {
+                        const String replicas_path = getPartReplicasPath(partition_id, part_names[i]);
+                        ops.emplace_back(zkutil::makeRemoveRequest(zkutil::joinZooKeeperPath(replicas_path, replica_name), -1));
+                        /// Every change of the registrations changes the version of their node, see `PartEntryInKeeper::replicas_version`.
+                        ops.emplace_back(zkutil::makeSetRequest(replicas_path, "", -1));
+                    }
+
                     changed_parts.push_back(part_names[i]);
                 }
 
                 if (changed_parts.empty())
                     continue;
+
+                /// The parts can be replaced with the result of a merge at this moment.
+                FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_pause_before_removing_replica_from_parts);
 
                 Coordination::Responses multi_responses;
                 code = zookeeper->tryMulti(ops, multi_responses);
@@ -1870,25 +1986,24 @@ void StorageSimpleReplicatedMergeTree::checkPartsOnStart(const zkutil::ZooKeeper
     {
         size_t batch_end = std::min(parts_to_check.size(), batch_begin + KEEPER_BATCH_SIZE);
 
+        /// The nodes of the registrations of this replica for these parts.
         std::vector<String> paths;
         for (size_t i = batch_begin; i < batch_end; ++i)
-            paths.push_back(getPartPath(parts_to_check[i]->info, parts_to_check[i]->name));
+            paths.push_back(zkutil::joinZooKeeperPath(getPartReplicasPath(parts_to_check[i]->info, parts_to_check[i]->name), replica_name));
 
-        auto responses = zookeeper->tryGet(paths);
+        auto responses = zookeeper->exists(paths);
 
         for (size_t i = batch_begin; i < batch_end; ++i)
         {
             const auto & part = parts_to_check[i];
-            const auto & response = responses[i - batch_begin];
-            if (response.error != Coordination::Error::ZOK)
-                continue;
 
-            auto entry = PartEntry::parse(response.data);
-            if (entry.hasReplica(replica_name))
+            /// The replica is already registered as having the part.
+            if (responses[i - batch_begin].error == Coordination::Error::ZOK)
                 continue;
 
             try
             {
+                /// It does nothing if the part is not in the common set anymore.
                 registerReplicaForPart(zookeeper, part->info, part->name, getPartHeader(part));
             }
             catch (const Exception & e)
@@ -1964,41 +2079,25 @@ bool StorageSimpleReplicatedMergeTree::updateMissingPartFromEntry(const String &
 
 void StorageSimpleReplicatedMergeTree::loadEntriesOfNewMissingParts(const zkutil::ZooKeeperPtr & zookeeper)
 {
-    /// The names and the paths of the parts.
+    /// The partitions and the names of the parts.
     std::vector<std::pair<String, String>> parts;
     {
         std::lock_guard lock(state_mutex);
         for (const auto & [part_name, missing_part] : missing_parts)
             if (!missing_part.type)
-                parts.emplace_back(part_name, getPartPath(missing_part.info, part_name));
+                parts.emplace_back(missing_part.info.getPartitionId(), part_name);
     }
 
-    for (size_t batch_begin = 0; batch_begin < parts.size(); batch_begin += KEEPER_BATCH_SIZE)
+    auto entries = tryReadPartEntries(zookeeper, parts);
+
+    for (size_t i = 0; i < parts.size(); ++i)
     {
-        const size_t batch_end = std::min(parts.size(), batch_begin + KEEPER_BATCH_SIZE);
+        /// The part was replaced or removed in the meantime. The partition will be listed again: its watch has been triggered.
+        if (!entries[i])
+            continue;
 
-        std::vector<String> paths;
-        paths.reserve(batch_end - batch_begin);
-        for (size_t i = batch_begin; i < batch_end; ++i)
-            paths.push_back(parts[i].second);
-
-        auto responses = zookeeper->tryGet(paths);
-
-        for (size_t i = batch_begin; i < batch_end; ++i)
-        {
-            const auto & response = responses[i - batch_begin];
-
-            /// The part was replaced or removed in the meantime. The partition will be listed again: its watch has been triggered.
-            if (response.error == Coordination::Error::ZNONODE)
-                continue;
-
-            if (response.error != Coordination::Error::ZOK)
-                throw Coordination::Exception::fromPath(response.error, paths[i - batch_begin]);
-
-            const auto entry = PartEntry::parse(response.data);
-            if (entry.type != PartEntry::Type::Drop)
-                updateMissingPartFromEntry(parts[i].first, entry);
-        }
+        if (entries[i]->entry.type != PartEntry::Type::Drop)
+            updateMissingPartFromEntry(parts[i].second, entries[i]->entry);
     }
 }
 
@@ -2174,66 +2273,135 @@ void StorageSimpleReplicatedMergeTree::checkPartHeadersAreEqual(const String & e
 }
 
 bool StorageSimpleReplicatedMergeTree::checkPartHeaderInEntry(
-    const zkutil::ZooKeeperPtr & zookeeper, PartEntry & entry, const String & header, const String & part_name) const
+    const zkutil::ZooKeeperPtr & zookeeper, PartEntry & entry, const String & header, const String & part_name, Strings & removed_replicas) const
 {
-    bool changed = false;
-
     if (entry.isProduced() && entry.part_header != header)
     {
-        /// The replicas that were removed can remain in the entry. If no existing replica has the part,
+        /// The replicas that were removed can remain registered for the part. If no existing replica has the part,
         /// nobody can provide the part with the checksums of the entry, so this replica becomes the first one that has produced it.
         const Strings existing_replicas = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
-        size_t removed = std::erase_if(entry.replicas, [&](const String & replica)
+        std::erase_if(entry.replicas, [&](const String & replica)
         {
-            return std::ranges::find(existing_replicas, replica) == existing_replicas.end();
+            if (std::ranges::find(existing_replicas, replica) != existing_replicas.end())
+                return false;
+            removed_replicas.push_back(replica);
+            return true;
         });
-        changed |= removed > 0;
     }
 
     if (entry.isProduced())
     {
         checkPartHeadersAreEqual(entry.part_header, header, part_name);
+        return false;
     }
-    else if (entry.part_header != header)
+
+    if (entry.part_header != header)
     {
         /// Nobody has the part: this replica is the first one that has produced it.
         entry.part_header = header;
-        changed = true;
+        return true;
     }
 
-    return changed;
+    return false;
+}
+
+namespace
+{
+
+/// A pause between the attempts of a request that is done with a check of a version and fails because another replica
+/// has changed the same node. Without it all replicas that have failed repeat their requests at once, and all of them but one fail again:
+/// with many replicas most of the requests to Keeper are the failed ones. The pause is random, so the replicas do not repeat together,
+/// and it grows with the number of failures in a row, so it adapts to the number of the replicas that modify the node.
+class ConflictBackoff
+{
+public:
+    void sleep()
+    {
+        const UInt64 max_ms = std::min<UInt64>(MAX_PAUSE_MS, 1ULL << std::min<size_t>(num_conflicts, 16));
+        ++num_conflicts;
+        sleepForMilliseconds(std::uniform_int_distribution<UInt64>(0, max_ms)(thread_local_rng));
+    }
+
+private:
+    static constexpr UInt64 MAX_PAUSE_MS = 200;
+    size_t num_conflicts = 0;
+};
+
 }
 
 bool StorageSimpleReplicatedMergeTree::registerReplicaForPart(
     const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, const String & header_to_check,
     bool * may_be_registered)
 {
+    const String & partition_id = info.getPartitionId();
     const String path = getPartPath(info, part_name);
+    const String replicas_path = getPartReplicasPath(info, part_name);
+
+    if (header_to_check.empty())
+    {
+        /// Nothing in the entry is checked or changed, so it is not read: the replica only creates the node of its registration,
+        /// if the part is in the common set. It is one request that does not depend on the number of replicas and on what
+        /// the other replicas do with the part at the same time.
+        if (may_be_registered)
+        {
+            *may_be_registered = true;
+
+            /// The fault is injected only for the callers that make the part visible after the request.
+            fiu_do_on(FailPoints::simple_replicated_merge_tree_keeper_error_on_registering_replica,
+            {
+                throw Coordination::Exception::fromMessage(Coordination::Error::ZCONNECTIONLOSS,
+                    "Injected fault: the connection with Keeper is lost while the replica registers itself for a part");
+            });
+        }
+
+        Coordination::Requests ops;
+        ops.emplace_back(zkutil::makeCheckRequest(path, -1));
+        ops.emplace_back(zkutil::makeCreateRequest(zkutil::joinZooKeeperPath(replicas_path, replica_name), "", zkutil::CreateMode::Persistent));
+        /// Every change of the registrations changes the version of their node, see `PartEntryInKeeper::replicas_version`.
+        ops.emplace_back(zkutil::makeSetRequest(replicas_path, "", -1));
+
+        Coordination::Responses responses;
+        auto code = zookeeper->tryMulti(ops, responses);
+
+        /// The replica is already registered: for example, by a request whose result was not known.
+        if (code == Coordination::Error::ZOK || code == Coordination::Error::ZNODEEXISTS)
+            return true;
+
+        /// The request is not done for sure.
+        if (may_be_registered)
+            *may_be_registered = false;
+
+        /// The part was removed from the common set.
+        if (code == Coordination::Error::ZNONODE)
+            return false;
+
+        zkutil::KeeperMultiException::check(code, ops, responses);
+    }
+
+    ConflictBackoff backoff;
 
     while (true)
     {
-        String data;
-        Coordination::Stat stat;
-        if (!zookeeper->tryGet(path, data, &stat))
+        PartEntryInKeeper part;
+        if (!tryReadPartEntry(zookeeper, partition_id, part_name, part))
             return false;
 
-        auto entry = PartEntry::parse(data);
-        bool changed = false;
+        auto & entry = part.entry;
+
+        /// The registrations of the replicas that do not exist anymore: they are removed if this replica sets another header.
+        Strings removed_replicas;
+        bool header_changed = false;
 
         if (!header_to_check.empty() && entry.type != PartEntry::Type::Drop)
-            changed = checkPartHeaderInEntry(zookeeper, entry, header_to_check, part_name);
+            header_changed = checkPartHeaderInEntry(zookeeper, entry, header_to_check, part_name, removed_replicas);
 
-        if (!entry.hasReplica(replica_name))
-        {
-            entry.addReplica(replica_name);
-            changed = true;
-        }
+        const bool is_registered = entry.hasReplica(replica_name);
 
         /// The header is checked by this moment. If the request fails after that, it is not known if the replica is registered.
         if (may_be_registered)
             *may_be_registered = true;
 
-        if (!changed)
+        if (is_registered && !header_changed)
             return true;
 
         /// The fault is injected only for the callers that make the part visible after the request.
@@ -2246,7 +2414,33 @@ bool StorageSimpleReplicatedMergeTree::registerReplicaForPart(
             });
         }
 
-        auto code = zookeeper->trySet(path, entry.toString(), stat.version);
+        Coordination::Requests ops;
+
+        if (header_changed)
+        {
+            /// This replica is the first one that has produced the part, and it writes the header to the entry. It must be the first for sure:
+            /// the transaction checks that the entry is the same and that no replica has registered itself for the part in the meantime.
+            ops.emplace_back(zkutil::makeCheckRequest(replicas_path, part.replicas_version));
+            for (const auto & replica : removed_replicas)
+                ops.emplace_back(zkutil::makeRemoveRequest(zkutil::joinZooKeeperPath(replicas_path, replica), -1));
+            ops.emplace_back(zkutil::makeSetRequest(path, entry.toString(), part.version));
+        }
+        else
+        {
+            /// The node of the part is not changed, so the registrations of different replicas do not conflict with each other.
+            /// The version is checked nevertheless: the header of the part of this replica was compared with this version of the entry,
+            /// and the part can be replaced or removed in the meantime.
+            ops.emplace_back(zkutil::makeCheckRequest(path, part.version));
+        }
+
+        if (!is_registered)
+            ops.emplace_back(zkutil::makeCreateRequest(zkutil::joinZooKeeperPath(replicas_path, replica_name), "", zkutil::CreateMode::Persistent));
+
+        /// Every change of the registrations changes the version of their node, see `PartEntryInKeeper::replicas_version`.
+        ops.emplace_back(zkutil::makeSetRequest(replicas_path, "", -1));
+
+        Coordination::Responses responses;
+        auto code = zookeeper->tryMulti(ops, responses);
         if (code == Coordination::Error::ZOK)
             return true;
 
@@ -2254,10 +2448,14 @@ bool StorageSimpleReplicatedMergeTree::registerReplicaForPart(
         if (may_be_registered)
             *may_be_registered = false;
 
-        if (code == Coordination::Error::ZNONODE)
-            return false;
-        if (code != Coordination::Error::ZBADVERSION)
-            throw Coordination::Exception::fromPath(code, path);
+        /// - ZBADVERSION: the entry was changed, or (for the first replica that has produced the part) another replica has registered itself;
+        /// - ZNONODE: the part was removed from the common set;
+        /// - ZNODEEXISTS: the replica is already registered, by a request whose result was not known.
+        /// In all these cases the entry is read again.
+        if (code != Coordination::Error::ZBADVERSION && code != Coordination::Error::ZNONODE && code != Coordination::Error::ZNODEEXISTS)
+            zkutil::KeeperMultiException::check(code, ops, responses);
+
+        backoff.sleep();
     }
 }
 
@@ -2284,7 +2482,10 @@ void StorageSimpleReplicatedMergeTree::removeUnexpectedPart(const DataPartPtr & 
 void StorageSimpleReplicatedMergeTree::registerReplicaForSourcePart(
     const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name)
 {
-    const String partition_path = getPartitionPath(info.getPartitionId());
+    const String & partition_id = info.getPartitionId();
+    const String partition_path = getPartitionPath(partition_id);
+
+    ConflictBackoff backoff;
 
     while (true)
     {
@@ -2309,21 +2510,23 @@ void StorageSimpleReplicatedMergeTree::registerReplicaForSourcePart(
 
         const String path = zkutil::joinZooKeeperPath(partition_path, containing_part);
 
-        String data;
-        Coordination::Stat stat;
+        PartEntryInKeeper containing;
         /// The part that contains it was replaced in turn: look for the new one.
-        if (!zookeeper->tryGet(path, data, &stat))
+        if (!tryReadPartEntry(zookeeper, partition_id, containing_part, containing))
             continue;
 
-        auto entry = PartEntry::parse(data);
+        auto & entry = containing.entry;
         if (entry.type == PartEntry::Type::Drop || !entry.addReplicaWithSourcePart(replica_name, part_name, format_version))
             return;
 
-        auto code = zookeeper->trySet(path, entry.toString(), stat.version);
+        /// This list is a part of the value of the entry: it is written with a check of the version.
+        auto code = zookeeper->trySet(path, entry.toString(), containing.version);
         if (code == Coordination::Error::ZOK)
             return;
         if (code != Coordination::Error::ZBADVERSION && code != Coordination::Error::ZNONODE)
             throw Coordination::Exception::fromPath(code, path);
+
+        backoff.sleep();
     }
 }
 
@@ -2394,28 +2597,24 @@ void StorageSimpleReplicatedMergeTree::registerReplicaForObtainedParts(const zku
 bool StorageSimpleReplicatedMergeTree::prepareReplacementOfSourceParts(
     const zkutil::ZooKeeperPtr & zookeeper, const String & partition_id, PartEntry & entry, Coordination::Requests & ops) const
 {
-    std::vector<String> paths;
-    paths.reserve(entry.source_parts.size());
-    for (const auto & source_part_name : entry.source_parts)
-        paths.push_back(getPartPath(partition_id, source_part_name));
-
-    auto responses = zookeeper->tryGet(paths);
+    auto sources = tryReadPartEntries(zookeeper, partition_id, entry.source_parts);
 
     std::vector<PartEntry> source_entries;
-    source_entries.reserve(paths.size());
+    source_entries.reserve(sources.size());
 
-    for (size_t i = 0; i < paths.size(); ++i)
+    for (size_t i = 0; i < sources.size(); ++i)
     {
-        if (responses[i].error == Coordination::Error::ZNONODE)
+        if (!sources[i])
             return false;
-        if (responses[i].error != Coordination::Error::ZOK)
-            throw Coordination::Exception::fromPath(responses[i].error, paths[i]);
 
-        /// The entry is removed only if it is not changed: a replica that registers itself as an owner of the source part
-        /// after the entry is read would not be counted, and an insert with a quorum would wait for it in vain.
-        ops.emplace_back(zkutil::makeRemoveRequest(paths[i], responses[i].stat.version));
+        /// The entry is removed only if it is not changed and nobody has registered itself for the part in the meantime:
+        /// a replica that registers itself as an owner of the source part after the entry is read would not be counted,
+        /// and an insert with a quorum would wait for it in vain. The nodes of the registrations are not removed
+        /// by the transaction, see `removeRegistrationsOfRemovedPartsLater`.
+        ops.emplace_back(zkutil::makeCheckRequest(getPartReplicasPath(partition_id, entry.source_parts[i]), sources[i]->replicas_version));
+        ops.emplace_back(zkutil::makeRemoveRequest(getPartPath(partition_id, entry.source_parts[i]), sources[i]->version));
 
-        source_entries.push_back(PartEntry::parse(responses[i].data));
+        source_entries.push_back(std::move(sources[i]->entry));
     }
 
     entry.setReplicasWithSources(source_entries);
@@ -2435,7 +2634,7 @@ bool StorageSimpleReplicatedMergeTree::prepareReplacementOfSourceParts(
 }
 
 bool StorageSimpleReplicatedMergeTree::removeLostInsertedPart(
-    const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, Int32 version)
+    const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, Int32 version, Int32 replicas_version)
 {
     const String lost_part_count_path = zkutil::joinZooKeeperPath(zookeeper_path, "lost_part_count");
 
@@ -2474,8 +2673,10 @@ bool StorageSimpleReplicatedMergeTree::removeLostInsertedPart(
         /// of the same data in the meantime, and the new node cannot be told from the old one by its version.
         Coordination::Requests ops;
         ops.emplace_back(zkutil::makeSetRequest(lost_part_count_path, toString(parse<UInt64>(lost_part_count_str) + 1), lost_part_count_stat.version));
+        /// Nobody has registered itself for the part since the replica has decided that the part is lost.
+        ops.emplace_back(zkutil::makeCheckRequest(getPartReplicasPath(info, part_name), replicas_version));
         ops.emplace_back(zkutil::makeRemoveRequest(getPartPath(info, part_name), version));
-        ops.emplace_back(zkutil::makeCreateRequest(getPartPath(marker_info, marker), marker_entry.toString(), zkutil::CreateMode::Persistent));
+        addCreatePartRequests(ops, marker_info.getPartitionId(), marker, marker_entry, /*register_this_replica=*/ false);
 
         Coordination::Responses responses;
         auto code = zookeeper->tryMulti(ops, responses);
@@ -2489,6 +2690,8 @@ bool StorageSimpleReplicatedMergeTree::removeLostInsertedPart(
             return false;
 
         zkutil::KeeperMultiException::check(code, ops, responses);
+
+        removeRegistrationsOfRemovedPartsLater(info.getPartitionId(), {part_name});
 
         {
             /// The marker takes the place of the part at once: the parts around it must not look adjacent, see `areAdjacentInCommonSet`.
@@ -2521,28 +2724,53 @@ bool StorageSimpleReplicatedMergeTree::removeLostInsertedPart(
 
 void StorageSimpleReplicatedMergeTree::unregisterReplicaForPart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name)
 {
-    const String partition_path = getPartitionPath(info.getPartitionId());
+    const String & partition_id = info.getPartitionId();
+    const String partition_path = getPartitionPath(partition_id);
     const String path = zkutil::joinZooKeeperPath(partition_path, part_name);
+    const String replicas_path = getPartReplicasPath(partition_id, part_name);
+
+    ConflictBackoff backoff;
 
     while (true)
     {
-        String data;
-        Coordination::Stat stat;
-        if (zookeeper->tryGet(path, data, &stat))
+        PartEntryInKeeper part;
+        if (tryReadPartEntry(zookeeper, partition_id, part_name, part))
         {
-            auto entry = PartEntry::parse(data);
-            if (!entry.hasReplica(replica_name))
+            auto & entry = part.entry;
+            const bool is_registered = entry.hasReplica(replica_name);
+
+            /// The replica is also removed from the lists of the replicas that have the source parts: they are in the value of the entry.
+            const String old_value = entry.toString();
+            entry.removeReplica(replica_name);
+            const String new_value = entry.toString();
+
+            if (!is_registered && new_value == old_value)
                 return;
 
-            entry.removeReplica(replica_name);
+            /// The node of the part is checked in every case: if the part is replaced with the result of a merge or of a mutation
+            /// in the meantime, the entry of the result has inherited the registration, and it has to be removed from there.
+            Coordination::Requests ops;
+            if (new_value != old_value)
+                ops.emplace_back(zkutil::makeSetRequest(path, new_value, part.version));
+            else
+                ops.emplace_back(zkutil::makeCheckRequest(path, part.version));
 
-            auto code = zookeeper->trySet(path, entry.toString(), stat.version);
+            if (is_registered)
+            {
+                ops.emplace_back(zkutil::makeRemoveRequest(zkutil::joinZooKeeperPath(replicas_path, replica_name), -1));
+                /// Every change of the registrations changes the version of their node, see `PartEntryInKeeper::replicas_version`.
+                ops.emplace_back(zkutil::makeSetRequest(replicas_path, "", -1));
+            }
+
+            Coordination::Responses responses;
+            auto code = zookeeper->tryMulti(ops, responses);
             if (code == Coordination::Error::ZOK)
                 return;
             if (code != Coordination::Error::ZBADVERSION && code != Coordination::Error::ZNONODE)
-                throw Coordination::Exception::fromPath(code, path);
+                zkutil::KeeperMultiException::check(code, ops, responses);
 
             /// The entry was changed, or the part was replaced in the meantime.
+            backoff.sleep();
             continue;
         }
 
@@ -2572,19 +2800,24 @@ void StorageSimpleReplicatedMergeTree::unregisterReplicaForPart(const zkutil::Zo
 
         const String containing_path = zkutil::joinZooKeeperPath(partition_path, containing_part);
 
+        PartEntryInKeeper containing;
         /// The part that contains it was replaced in turn: look for the new one.
-        if (!zookeeper->tryGet(containing_path, data, &stat))
+        if (!tryReadPartEntry(zookeeper, partition_id, containing_part, containing))
             continue;
 
-        auto entry = PartEntry::parse(data);
+        /// Only the lists of the replicas that have the source parts are changed here: they are in the value of the entry.
+        /// A replica that is registered for the containing part has all its rows, and it stays in these lists.
+        auto & entry = containing.entry;
         if (entry.type == PartEntry::Type::Drop || !entry.removeReplicaWithSourcePart(replica_name, part_name, format_version))
             return;
 
-        auto code = zookeeper->trySet(containing_path, entry.toString(), stat.version);
+        auto code = zookeeper->trySet(containing_path, entry.toString(), containing.version);
         if (code == Coordination::Error::ZOK)
             return;
         if (code != Coordination::Error::ZBADVERSION && code != Coordination::Error::ZNONODE)
             throw Coordination::Exception::fromPath(code, containing_path);
+
+        backoff.sleep();
     }
 }
 
@@ -2988,9 +3221,8 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
     {
         const auto & info = missing_part.info;
 
-        String data;
-        Coordination::Stat stat;
-        if (!zookeeper->tryGet(getPartPath(info, part_name), data, &stat))
+        PartEntryInKeeper part_in_keeper;
+        if (!tryReadPartEntry(zookeeper, info.getPartitionId(), part_name, part_in_keeper))
         {
             /// The part was removed from the common set, and the state in memory is not updated yet. The part is not forgotten here:
             /// if it was replaced by the result of a merge or of a mutation, that part is not known yet, and it has to take over
@@ -3010,7 +3242,7 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
             continue;
         }
 
-        auto entry = PartEntry::parse(data);
+        auto & entry = part_in_keeper.entry;
         if (entry.type == PartEntry::Type::Drop)
             continue;
 
@@ -3043,7 +3275,7 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
                 LOG_WARNING(log, "The part {} was inserted by this replica, but the replica does not have it and nobody else has it. "
                     "Removing it from the common set of parts", part_name);
 
-                removeLostInsertedPart(zookeeper, info, part_name, stat.version);
+                removeLostInsertedPart(zookeeper, info, part_name, part_in_keeper.version, part_in_keeper.replicas_version);
                 continue;
             }
 
@@ -3134,7 +3366,7 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
             /// (the replicas that had the part have lost it or they were removed), the part is lost.
             /// If the node was changed in the meantime, it will be checked again.
             LOG_ERROR(log, "The part {} is lost: no replica has it. Removing it from the common set of parts", part_name);
-            removeLostInsertedPart(zookeeper, info, part_name, stat.version);
+            removeLostInsertedPart(zookeeper, info, part_name, part_in_keeper.version, part_in_keeper.replicas_version);
             continue;
         }
 
@@ -3682,17 +3914,18 @@ bool StorageSimpleReplicatedMergeTree::tryUseExistingLocalPart(
     /// The queries that wait for the replicas (an `INSERT` with a quorum, a query with `alter_sync`) read the registration,
     /// and when such a query returns, the queries on the replica must see the part.
     {
-        String data;
-        if (!zookeeper->tryGet(getPartPath(part_info, part_name), data))
+        PartEntryInKeeper part_in_keeper;
+        if (!tryReadPartEntry(zookeeper, part_info.getPartitionId(), part_name, part_in_keeper))
             return false;
 
-        auto entry = PartEntry::parse(data);
+        auto & entry = part_in_keeper.entry;
         if (entry.type == PartEntry::Type::Drop)
             return false;
 
         try
         {
-            checkPartHeaderInEntry(zookeeper, entry, getPartHeader(part), part_name);
+            Strings removed_replicas;
+            checkPartHeaderInEntry(zookeeper, entry, getPartHeader(part), part_name, removed_replicas);
         }
         catch (const Exception & e)
         {
@@ -3780,14 +4013,16 @@ bool StorageSimpleReplicatedMergeTree::commitMergedOrMutatedPart(MutableDataPart
     /// If another replica has already produced the part, the results are compared while the part of this replica is temporary:
     /// if they differ, an exception is thrown, the temporary part is removed, and the part is fetched from that replica.
     {
-        String data;
-        if (!zookeeper->tryGet(getPartPath(part->info, part_name), data))
+        PartEntryInKeeper part_in_keeper;
+        if (!tryReadPartEntry(zookeeper, part->info.getPartitionId(), part_name, part_in_keeper))
             return false;
 
         /// The changes of the entry are not written here: it is done by the registration below.
-        auto entry = PartEntry::parse(data);
-        if (entry.type != PartEntry::Type::Drop)
-            checkPartHeaderInEntry(zookeeper, entry, header, part_name);
+        if (part_in_keeper.entry.type != PartEntry::Type::Drop)
+        {
+            Strings removed_replicas;
+            checkPartHeaderInEntry(zookeeper, part_in_keeper.entry, header, part_name, removed_replicas);
+        }
     }
 
     /// The part is moved to its place on the disk before the replica is registered as having it, and after that only the state
@@ -3946,13 +4181,14 @@ bool StorageSimpleReplicatedMergeTree::waitForReplicaToSync(
     /// Wait for the data of the parts that are in the common set right now.
     /// The parts can be replaced by other parts while we are waiting, so we wait for all parts that intersect them.
     std::vector<MergeTreePartInfo> parts_to_wait;
-    Strings paths_of_parts_to_wait;
+    /// The partitions and the names of these parts.
+    std::vector<std::pair<String, String>> names_of_parts_to_wait;
     {
         std::lock_guard lock(state_mutex);
         for (const auto & [part_name, missing_part] : missing_parts)
         {
             parts_to_wait.push_back(missing_part.info);
-            paths_of_parts_to_wait.push_back(getPartPath(missing_part.info, part_name));
+            names_of_parts_to_wait.emplace_back(missing_part.info.getPartitionId(), part_name);
         }
     }
 
@@ -3966,31 +4202,29 @@ bool StorageSimpleReplicatedMergeTree::waitForReplicaToSync(
         /// of its source parts, so the parts that the specified replicas have never had are not waited for.
         std::vector<MergeTreePartInfo> parts_of_source_replicas;
         std::vector<MergeTreePartInfo> parts_to_check = std::move(parts_to_wait);
-        Strings paths_of_parts_to_check = std::move(paths_of_parts_to_wait);
+        std::vector<std::pair<String, String>> names_of_parts_to_check = std::move(names_of_parts_to_wait);
 
         while (!parts_to_check.empty())
         {
-            auto entries = zookeeper->tryGet(paths_of_parts_to_check);
+            auto entries = tryReadPartEntries(zookeeper, names_of_parts_to_check);
 
             std::vector<MergeTreePartInfo> replaced_parts;
             for (size_t i = 0; i < parts_to_check.size(); ++i)
             {
-                if (entries[i].error == Coordination::Error::ZNONODE)
+                if (!entries[i])
                 {
                     replaced_parts.push_back(parts_to_check[i]);
                     continue;
                 }
-                if (entries[i].error != Coordination::Error::ZOK)
-                    throw Coordination::Exception::fromPath(entries[i].error, paths_of_parts_to_check[i]);
 
                 /// A replica that has only some rows of the part counts: these rows may be on no other replica.
-                const Strings replicas_with_data = PartEntry::parse(entries[i].data).getReplicasWithSomeData();
+                const Strings replicas_with_data = entries[i]->entry.getReplicasWithSomeData();
                 if (std::ranges::any_of(replicas_with_data, [&](const String & replica) { return source_replicas.contains(replica); }))
                     parts_of_source_replicas.push_back(parts_to_check[i]);
             }
 
             parts_to_check.clear();
-            paths_of_parts_to_check.clear();
+            names_of_parts_to_check.clear();
 
             if (replaced_parts.empty())
                 break;
@@ -4014,7 +4248,7 @@ bool StorageSimpleReplicatedMergeTree::waitForReplicaToSync(
                 if (intersects)
                 {
                     parts_to_check.push_back(missing_part.info);
-                    paths_of_parts_to_check.push_back(getPartPath(missing_part.info, part_name));
+                    names_of_parts_to_check.emplace_back(missing_part.info.getPartitionId(), part_name);
                 }
             }
         }
@@ -4577,6 +4811,18 @@ void StorageSimpleReplicatedMergeTree::cleanupTask()
 
             auto zookeeper = getZooKeeper();
             clearProcessedDropMarkers(zookeeper);
+            /// The nodes that remain from the parts that were removed by a replica that was stopped right after that
+            /// are looked for from time to time. It is a listing of every partition, and every replica can do it,
+            /// so a replica does it the less frequently the more replicas the table has: the number of these listings
+            /// does not depend on the number of replicas.
+            bool find_all_registrations_of_removed_parts = false;
+            if (thread_local_rng() % 16 == 0)
+            {
+                Coordination::Stat replicas_stat;
+                zookeeper->get(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"), &replicas_stat);
+                find_all_registrations_of_removed_parts = thread_local_rng() % std::max<UInt64>(1, replicas_stat.numChildren) == 0;
+            }
+            clearRegistrationsOfRemovedParts(zookeeper, find_all_registrations_of_removed_parts);
             clearOldBlocksInKeeper(zookeeper);
             clearOldMutationsInKeeper(zookeeper);
         }
@@ -4634,6 +4880,7 @@ void StorageSimpleReplicatedMergeTree::clearProcessedDropMarkers(const zkutil::Z
 
     struct ProcessedMarker
     {
+        String partition_id;
         String part_name;
         String path;
         Int32 version;
@@ -4644,20 +4891,18 @@ void StorageSimpleReplicatedMergeTree::clearProcessedDropMarkers(const zkutil::Z
 
     for (const auto & [info, part_name] : markers)
     {
-        String path = getPartPath(info, part_name);
-
-        String data;
-        Coordination::Stat stat;
-        if (!zookeeper->tryGet(path, data, &stat))
+        PartEntryInKeeper marker;
+        if (!tryReadPartEntry(zookeeper, info.getPartitionId(), part_name, marker))
             continue;
 
-        auto entry = PartEntry::parse(data);
+        const auto & entry = marker.entry;
 
         bool processed_by_all_replicas = std::ranges::all_of(replicas, [&](const String & replica) { return entry.hasReplica(replica); });
         if (!processed_by_all_replicas)
             continue;
 
-        processed_markers.push_back(ProcessedMarker{.part_name = part_name, .path = std::move(path), .version = stat.version});
+        processed_markers.push_back(ProcessedMarker{
+            .partition_id = info.getPartitionId(), .part_name = part_name, .path = getPartPath(info, part_name), .version = marker.version});
         processed_marker_infos.push_back(info);
     }
 
@@ -4680,8 +4925,127 @@ void StorageSimpleReplicatedMergeTree::clearProcessedDropMarkers(const zkutil::Z
     {
         auto code = zookeeper->tryRemove(marker.path, marker.version);
         if (code == Coordination::Error::ZOK)
+        {
             LOG_DEBUG(log, "Removed the marker of the removed range {}, because it is processed by all replicas", marker.part_name);
+            removeRegistrationsOfRemovedPartsLater(marker.partition_id, {marker.part_name});
+        }
     }
+}
+
+void StorageSimpleReplicatedMergeTree::removeRegistrationsOfRemovedPartsLater(const String & partition_id, const Strings & part_names)
+{
+    /// A replica on read-only disks does not clean up the shared state in Keeper, see `cleanupTask`:
+    /// these nodes are found by another replica.
+    if (isStaticStorage())
+        return;
+
+    std::lock_guard lock(state_mutex);
+    auto & names = removed_parts_with_registrations[partition_id];
+    names.insert(names.end(), part_names.begin(), part_names.end());
+}
+
+void StorageSimpleReplicatedMergeTree::clearRegistrationsOfRemovedParts(const zkutil::ZooKeeperPtr & zookeeper, bool find_all)
+{
+    /// The partitions and the names of the parts.
+    std::vector<std::pair<String, String>> parts;
+    {
+        std::lock_guard lock(state_mutex);
+        for (const auto & [partition_id, names] : removed_parts_with_registrations)
+            for (const auto & name : names)
+                parts.emplace_back(partition_id, name);
+        removed_parts_with_registrations.clear();
+    }
+
+    if (find_all)
+    {
+        const String root_path = zkutil::joinZooKeeperPath(zookeeper_path, "part_replicas");
+
+        Strings partitions;
+        if (zookeeper->tryGetChildren(root_path, partitions) == Coordination::Error::ZOK)
+        {
+            for (const auto & partition_id : partitions)
+            {
+                /// The nodes of the registrations are listed first: the node of a part that is added to the common set
+                /// in between is created along with the node of its registrations, so it is not in the first list.
+                Strings parts_with_registrations;
+                Strings parts_in_common_set;
+                if (zookeeper->tryGetChildren(zkutil::joinZooKeeperPath(root_path, partition_id), parts_with_registrations) != Coordination::Error::ZOK
+                    || zookeeper->tryGetChildren(getPartitionPath(partition_id), parts_in_common_set) != Coordination::Error::ZOK)
+                    continue;
+
+                const NameSet common_set(parts_in_common_set.begin(), parts_in_common_set.end());
+                for (const auto & name : parts_with_registrations)
+                    if (!common_set.contains(name))
+                        parts.emplace_back(partition_id, name);
+            }
+        }
+
+        std::sort(parts.begin(), parts.end());
+        parts.erase(std::unique(parts.begin(), parts.end()), parts.end());
+    }
+
+    if (parts.empty())
+        return;
+
+    size_t num_processed = 0;
+    size_t num_removed = 0;
+
+    try
+    {
+        for (const auto & [partition_id, part_name] : parts)
+        {
+            const String replicas_path = getPartReplicasPath(partition_id, part_name);
+
+            Strings replicas;
+            auto code = zookeeper->tryGetChildren(replicas_path, replicas);
+            if (code != Coordination::Error::ZOK && code != Coordination::Error::ZNONODE)
+                throw Coordination::Exception::fromPath(code, replicas_path);
+
+            /// The nodes are removed only if the part is not in the common set. A replica registers itself for a part
+            /// by a transaction that checks the node of the part, and the name of a part is never used again,
+            /// so no node is added here after that. If there are many replicas, their nodes are removed by several transactions,
+            /// and the node of the registrations is removed by the last one.
+            /// (If the coordination service does not support the check that a node does not exist, it is done by a creation
+            /// and a removal of the node, and the replicas list the partition once more because of that.)
+            size_t pos = 0;
+            bool is_removed = false;
+            while (code == Coordination::Error::ZOK)
+            {
+                Coordination::Requests ops;
+                zkutil::addCheckNotExistsRequest(ops, *zookeeper, getPartPath(partition_id, part_name));
+
+                const size_t end = std::min(replicas.size(), pos + KEEPER_BATCH_SIZE);
+                for (; pos < end; ++pos)
+                    ops.emplace_back(zkutil::makeRemoveRequest(zkutil::joinZooKeeperPath(replicas_path, replicas[pos]), -1));
+
+                const bool is_last = pos == replicas.size();
+                if (is_last)
+                    ops.emplace_back(zkutil::makeRemoveRequest(replicas_path, -1));
+
+                /// It fails if another replica removes the same nodes at the same time: then that replica finishes it.
+                Coordination::Responses responses;
+                code = zookeeper->tryMulti(ops, responses);
+                is_removed = is_last && code == Coordination::Error::ZOK;
+                if (is_last)
+                    break;
+            }
+
+            ++num_processed;
+            if (is_removed)
+                ++num_removed;
+        }
+    }
+    catch (...)
+    {
+        /// The rest is tried again by the next cleanup.
+        std::lock_guard lock(state_mutex);
+        for (size_t i = num_processed; i < parts.size(); ++i)
+            removed_parts_with_registrations[parts[i].first].push_back(parts[i].second);
+        throw;
+    }
+
+    if (num_removed)
+        LOG_DEBUG(log, "Removed the registrations of the replicas for {} parts that are not in the common set of parts anymore", num_removed);
 }
 
 void StorageSimpleReplicatedMergeTree::clearOldBlocksInKeeper(const zkutil::ZooKeeperPtr & zookeeper)

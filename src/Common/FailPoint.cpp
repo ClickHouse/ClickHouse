@@ -50,6 +50,7 @@ namespace DB
     PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_removing_old_blocks) \
     PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_removing_lost_part) \
     PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_after_dropping_replica) \
+    PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_removing_replica_from_parts) \
     PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_removing_table_nodes) \
     REGULAR(simple_replicated_merge_tree_session_expired) \
     REGULAR(simple_replicated_merge_tree_postpone_applying_metadata) \

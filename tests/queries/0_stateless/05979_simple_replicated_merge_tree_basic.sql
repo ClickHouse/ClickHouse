@@ -58,17 +58,18 @@ SELECT 'The structure in Keeper';
 SELECT name FROM system.zookeeper WHERE path = '/clickhouse/tables/' || currentDatabase() || '/t' ORDER BY name;
 SELECT 'block_number', value FROM system.zookeeper WHERE path = '/clickhouse/tables/' || currentDatabase() || '/t' AND name = 'block_number';
 SELECT name FROM system.zookeeper WHERE path = '/clickhouse/tables/' || currentDatabase() || '/t/parts' ORDER BY name;
--- There is one node for a part, regardless of the number of replicas.
+-- There is one node for a part in the common set of parts, regardless of the number of replicas.
 SELECT name FROM system.zookeeper WHERE path = '/clickhouse/tables/' || currentDatabase() || '/t/parts/0' ORDER BY name;
 SELECT name FROM system.zookeeper WHERE path = '/clickhouse/tables/' || currentDatabase() || '/t/replicas' ORDER BY name;
 SELECT name FROM system.zookeeper WHERE path = '/clickhouse/tables/' || currentDatabase() || '/t/replicas/r1' ORDER BY name;
 
--- The node of a part tells how the part appeared and which replicas have it.
+-- The node of a part tells how the part appeared.
 SELECT
     extract(value, 'type: (\\w+)') AS type,
-    extract(value, 'creator: (\\w+)') AS creator,
-    arraySort(arrayFilter(x -> x IN ('r1', 'r2'), splitByChar('\n', substring(value, position(value, 'replicas: '))))) AS replicas
+    extract(value, 'creator: (\\w+)') AS creator
 FROM system.zookeeper WHERE path = '/clickhouse/tables/' || currentDatabase() || '/t/parts/0' AND name = '0_1_1_0';
+-- The replicas that have the part are registered by their own nodes, so they do not rewrite the node of the part.
+SELECT name FROM system.zookeeper WHERE path = '/clickhouse/tables/' || currentDatabase() || '/t/part_replicas/0/0_1_1_0' ORDER BY name;
 
 DROP TABLE r1 SYNC;
 DROP TABLE r2 SYNC;

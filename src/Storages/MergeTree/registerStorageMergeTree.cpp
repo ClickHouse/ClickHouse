@@ -5086,7 +5086,10 @@ There are no nodes for block numbers that are allocated but not committed.
 The transaction also records its block number in the node of the replica. If the connection with ClickHouse Keeper is lost during the transaction,
 the replica finds out from the record whether the transaction was committed, so the query is neither lost nor done twice.
 
-A table uses one node in ClickHouse Keeper for every data part, regardless of the number of replicas.
+The common set has one node in ClickHouse Keeper for every data part, regardless of the number of replicas.
+A replica that has a part tells about it with one more small node, `part_replicas/{partition_id}/{part_name}/{replica}`:
+it is created without rewriting the node of the part, so the replicas that obtain the same part do not conflict with each other,
+and the amount of data that is written to ClickHouse Keeper for a part grows linearly with the number of replicas.
 
 ## Structure in ClickHouse Keeper {#structure-in-clickhouse-keeper}
 
@@ -5096,7 +5099,8 @@ A table uses one node in ClickHouse Keeper for every data part, regardless of th
 | `incompatible_alter` | The version of the metadata of the last `ALTER` that has dropped or renamed a column, an index or a projection. An `INSERT` fails if such `ALTER` was done while the data was being written. Other `ALTER` queries do not affect running inserts. |
 | `block_number` | The last allocated block number, -1 if there were none. |
 | `lost_part_count` | The number of the data parts that were removed from the common set because no replica had them. It is shown in the `lost_part_count` column of the `system.replicas` table. |
-| `parts/{partition_id}/{part_name}` | The common set of data parts. The value tells how the part appeared, its checksums and the replicas that have it. |
+| `parts/{partition_id}/{part_name}` | The common set of data parts. The value tells how the part appeared and its checksums. |
+| `part_replicas/{partition_id}/{part_name}/{replica}` | The replicas that have the part (for a marker of a removed range: the replicas that have processed it). The nodes of a part that is removed from the common set are removed in background. |
 | `blocks/{block_id}` | The identifiers of the recently inserted blocks for deduplication. |
 | `mutations/{version}` | The mutations. The mutation of an `ALTER` of the structure also has the metadata that the `ALTER` has replaced. |
 | `replicas/{replica}` | The address of the replica, the flag that it is active, the version of the metadata and the last mutation that it has applied, the record of its last transaction that has allocated block numbers, and the time since which the replica is behind (if it has reported a delay). |

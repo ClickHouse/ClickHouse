@@ -1,0 +1,6 @@
+registrations	part_replicas/all/all_0_0_0	['replica_one','replica_two']
+registrations	part_replicas/all/all_1_1_0	['replica_one','replica_two']
+number of replicas with sources of the merged part, the name is not removed yet	2
+number of replicas with sources of the merged part, the replica is created	1
+rows of the new replica	2	3
+registrations of the merged part	['replica_one','replica_two']

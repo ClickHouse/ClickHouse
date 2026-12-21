@@ -350,7 +350,7 @@ std::expected<String, SelectMergeFailure> StorageSimpleReplicatedMergeTree::sele
     auto code = Coordination::Error::ZNONODE;
     if (prepareReplacementOfSourceParts(zookeeper, new_partition_id, entry, ops))
     {
-        ops.emplace_back(zkutil::makeCreateRequest(getPartPath(new_partition_id, new_part_name), entry.toString(), zkutil::CreateMode::Persistent));
+        addCreatePartRequests(ops, new_partition_id, new_part_name, entry, /*register_this_replica=*/ false);
         /// All mutations with versions less than the data versions of the parts must be known,
         /// otherwise the parts with different sets of applied mutations could be merged.
         ops.emplace_back(zkutil::makeCheckRequest(zkutil::joinZooKeeperPath(zookeeper_path, "mutations"), mutations_version));
@@ -379,6 +379,9 @@ std::expected<String, SelectMergeFailure> StorageSimpleReplicatedMergeTree::sele
 
     LOG_DEBUG(log, "Assigned the merge of {} parts from {} to {} into {}",
         entry.source_parts.size(), entry.source_parts.front(), entry.source_parts.back(), new_part_name);
+
+    /// The nodes of the registrations of the replicas for the source parts are removed in background.
+    removeRegistrationsOfRemovedPartsLater(new_partition_id, entry.source_parts);
 
     {
         std::lock_guard lock(state_mutex);
@@ -510,7 +513,7 @@ std::optional<String> StorageSimpleReplicatedMergeTree::selectAndAssignMutation(
     auto code = Coordination::Error::ZNONODE;
     if (prepareReplacementOfSourceParts(zookeeper, partition_id, entry, ops))
     {
-        ops.emplace_back(zkutil::makeCreateRequest(getPartPath(partition_id, new_part_name), entry.toString(), zkutil::CreateMode::Persistent));
+        addCreatePartRequests(ops, partition_id, new_part_name, entry, /*register_this_replica=*/ false);
         /// The mutations that this replica knows must be exactly the mutations that exist: the result part gets the version
         /// of the last of them, so no mutation with a lesser version can be applied to it later. In particular, the replica could
         /// have created a mutation without knowing about a mutation that was created by another replica just before it.
@@ -536,6 +539,9 @@ std::optional<String> StorageSimpleReplicatedMergeTree::selectAndAssignMutation(
     }
 
     LOG_DEBUG(log, "Assigned the mutation of part {} to {}", source_part->name, new_part_name);
+
+    /// The nodes of the registrations of the replicas for the source part are removed in background.
+    removeRegistrationsOfRemovedPartsLater(partition_id, entry.source_parts);
 
     {
         std::lock_guard lock(state_mutex);
@@ -670,8 +676,8 @@ void StorageSimpleReplicatedMergeTree::waitForPartsOnReplicas(const Strings & pa
             if (containing_part.empty())
                 continue;
 
-            String data;
-            if (!zookeeper->tryGet(zkutil::joinZooKeeperPath(partition_path, containing_part), data))
+            PartEntryInKeeper containing;
+            if (!tryReadPartEntry(zookeeper, info.getPartitionId(), containing_part, containing))
             {
                 /// It was replaced just now, look again.
                 unfinished_replicas.insert(replicas.begin(), replicas.end());
@@ -679,9 +685,8 @@ void StorageSimpleReplicatedMergeTree::waitForPartsOnReplicas(const Strings & pa
             }
 
             /// For a marker of a removed range: the replicas that have removed the parts.
-            auto entry = PartEntry::parse(data);
             for (const auto & replica : replicas)
-                if (!entry.hasReplica(replica))
+                if (!containing.entry.hasReplica(replica))
                     unfinished_replicas.insert(replica);
         }
 

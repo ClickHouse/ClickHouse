@@ -67,7 +67,7 @@ String SimpleReplicatedPartEntry::toString() const
 {
     WriteBufferFromOwnString out;
 
-    out << "format version: 1\n"
+    out << "format version: 2\n"
         << "type: " << typeToString(type) << "\n"
         << "create time: " << static_cast<UInt64>(create_time) << "\n"
         << "oldest rows time: " << static_cast<UInt64>(oldest_rows_time) << "\n"
@@ -91,8 +91,7 @@ String SimpleReplicatedPartEntry::toString() const
 
     out << "part header: " << part_header << "\n";
 
-    out << "replicas: ";
-    writeStrings(out, replicas);
+    /// `replicas` is not a part of the value, see the comment of the field.
 
     out << "replicas with sources: ";
     writeStrings(out, replicas_with_sources);
@@ -116,7 +115,7 @@ SimpleReplicatedPartEntry SimpleReplicatedPartEntry::parse(const String & str)
 
     UInt64 format_version = 0;
     in >> "format version: " >> format_version >> "\n";
-    if (format_version != 1)
+    if (format_version != 2)
         throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unknown format version {} of an entry of a part of a SimpleReplicatedMergeTree table", format_version);
 
     String type_str;
@@ -162,9 +161,6 @@ SimpleReplicatedPartEntry SimpleReplicatedPartEntry::parse(const String & str)
     res.block_ids = readStrings(in);
 
     in >> "part header: " >> res.part_header >> "\n";
-
-    in >> "replicas: ";
-    res.replicas = readStrings(in);
 
     in >> "replicas with sources: ";
     res.replicas_with_sources = readStrings(in);

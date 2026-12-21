@@ -1,0 +1,28 @@
+r1	5	15
+r2	5	15
+r3	5	15
+r4	5	15
+r5	5	15
+parts of the common set	['all_0_0_0','all_1_1_0','all_2_2_0','all_3_3_0','all_4_4_0']
+registrations	part_replicas/all/all_0_0_0	['r1','r2','r3','r4','r5']
+registrations	part_replicas/all/all_1_1_0	['r1','r2','r3','r4','r5']
+registrations	part_replicas/all/all_2_2_0	['r1','r2','r3','r4','r5']
+registrations	part_replicas/all/all_3_3_0	['r1','r2','r3','r4','r5']
+registrations	part_replicas/all/all_4_4_0	['r1','r2','r3','r4','r5']
+versions of the nodes of the parts	[0]
+r1 after the merge	5	15	['all_0_4_1']
+r2 after the merge	5	15	['all_0_4_1']
+r3 after the merge	5	15	['all_0_4_1']
+r4 after the merge	5	15	['all_0_4_1']
+r5 after the merge	5	15	['all_0_4_1']
+parts of the common set	['all_0_4_1']
+nodes of registrations	['all_0_4_1']
+registrations	['r1','r2','r3','r4','r5']
+version of the node of the part	1
+parts of the common set	0
+nodes of registrations	0
+r1 after the removal	0
+r2 after the removal	0
+r3 after the removal	0
+r4 after the removal	0
+r5 after the removal	0

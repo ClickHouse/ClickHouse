@@ -39,8 +39,8 @@ function run_case()
     local error=$3
 
     # The number of the replicas that are registered for the part.
-    local replicas_of_part="SELECT extract(value, 'replicas: ([^\\n]*)') FROM system.zookeeper
-        WHERE path = '/clickhouse/tables/$CLICKHOUSE_DATABASE/$name/parts/all' AND name = 'all_0_0_0'"
+    local replicas_of_part="SELECT count() FROM system.zookeeper
+        WHERE path = '/clickhouse/tables/$CLICKHOUSE_DATABASE/$name/part_replicas/all/all_0_0_0'"
 
     $CLICKHOUSE_CLIENT --enable_simple_replicated_merge_tree 1 -q "
         DROP TABLE IF EXISTS ${name}1 SYNC;
