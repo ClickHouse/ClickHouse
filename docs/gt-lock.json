@@ -160206,6 +160206,53 @@
         }
       },
       "fileName": "reference/functions/table-functions/sftp.mdx"
+    },
+    {
+      "fileId": "7b1970608aac4cf09b3690c189025058d0e22d7f79bbaeae27a74b93569cad06",
+      "versionId": "bb469bcda43bc9d974ec7bb9a2507b907ef992805c83df33afb96ce400a658be",
+      "translations": {
+        "es": {
+          "updatedAt": "2026-12-21T19:11:17.746Z",
+          "fileName": "es/reference/functions/aggregate-functions/timeSeriesAvg.mdx",
+          "postProcessHash": "630fd778ed2314f98fc64b36ac1c97580f0061e1f4d103b0eaaea8b738a59e1e"
+        },
+        "ja": {
+          "updatedAt": "2026-12-21T19:11:17.746Z",
+          "fileName": "ja/reference/functions/aggregate-functions/timeSeriesAvg.mdx",
+          "postProcessHash": "a42b212a63220e9150296613d4433b720c015ca65045e46a7b4d716967ec61b4"
+        },
+        "zh": {
+          "updatedAt": "2026-12-21T19:11:17.746Z",
+          "fileName": "zh/reference/functions/aggregate-functions/timeSeriesAvg.mdx",
+          "postProcessHash": "5aa7914e3ebc82274974e59abb6ab62077a34d1582d3a558178f76be2bbfd846"
+        },
+        "ru": {
+          "updatedAt": "2026-12-21T19:11:17.746Z",
+          "fileName": "ru/reference/functions/aggregate-functions/timeSeriesAvg.mdx",
+          "postProcessHash": "0348d9f27969c07e27c1f5ab1879b3a6754eb67e184ddb9ec644f1c5c32ca1ad"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-21T19:11:17.747Z",
+          "fileName": "pt-BR/reference/functions/aggregate-functions/timeSeriesAvg.mdx",
+          "postProcessHash": "46a8754db6b8fadbe0b6bf5fa6a92626d4970df739af4e6243fae87e73010621"
+        },
+        "ar": {
+          "updatedAt": "2026-12-21T19:11:17.747Z",
+          "fileName": "ar/reference/functions/aggregate-functions/timeSeriesAvg.mdx",
+          "postProcessHash": "30bdc9eb9009fed5bdb502c9e2bc5794195f3c4cafe387a38c3b152cd1a95b4c"
+        },
+        "ko": {
+          "updatedAt": "2026-12-21T19:11:17.747Z",
+          "fileName": "ko/reference/functions/aggregate-functions/timeSeriesAvg.mdx",
+          "postProcessHash": "5485c916fc00c370ec1000fc23832f26b69f70d509d861778cb9e25f089c7bdb"
+        },
+        "fr": {
+          "updatedAt": "2026-12-21T19:11:17.747Z",
+          "fileName": "fr/reference/functions/aggregate-functions/timeSeriesAvg.mdx",
+          "postProcessHash": "f2977c088d3b82fae8d3af49618b4220d716c1be7f3f226ec50787dbb0bebf5c"
+        }
+      },
+      "fileName": "reference/functions/aggregate-functions/timeSeriesAvg.mdx"
     }
   ]
 }
