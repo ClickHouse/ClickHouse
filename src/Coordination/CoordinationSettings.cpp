@@ -137,6 +137,7 @@ namespace ErrorCodes
     DECLARE(UInt64, slow_member_backpressure_max_uncommitted_log_entries, 0, "The value `nuraft_max_uncommitted_log_entries` takes while the slow member backpressure is switched on with the `bpon` four letter command. Holding the commit index back does not stop the leader appending, so without a tighter limit the log runs further ahead and the replica falls further behind instead of catching up. Tightening it makes the leader refuse new requests with a retriable error until the replica closes the gap. 0 leaves the limit unchanged.", 0) \
     DECLARE(UInt64, nuraft_append_entries_backward_probe_throttle_threshold, 5, "Number of consecutive backward log-match probes after which NuRaft limits append entries payloads to one log entry. 0 disables the throttle.", 0) \
     DECLARE(Milliseconds, nuraft_snapshot_sync_ctx_timeout_ms, 0, "Timeout for a single snapshot-install round trip to a follower. 0 means derive it from raft_limits_response_limit * heart_beat_interval_ms (~10 s), which is a request-responsiveness budget and is usually far below the time a large snapshot needs to apply, so a follower that installed the snapshot successfully can have its acknowledgement discarded. Also applies to the add-server snapshot path. Size it against the slowest single-object install round trip - read, queue, transfer, save, apply and response delivery - not against apply time alone. Requires a restart.", 0) \
+    DECLARE(UInt64, nuraft_thread_pool_size, 0, "Number of NuRaft asio worker threads, which do the Raft network communication between Keeper servers and run the handlers of the Raft messages. 0 means max(16, number of CPU cores), as in older versions. At most 256. Requires a restart. The best value depends on the number of servers: on a 3-server cluster fewer threads (for example 2) lowered the CPU usage and raised the write throughput, but a 5-server cluster needed about 8 threads to match 16.", 0) \
     DECLARE(Bool, log_readahead_enabled, true, "Enable per-peer decoded read-ahead for changelog catch-up reads.", 0) \
     DECLARE(NonZeroUInt64, log_readahead_window_bytes, 64_MiB, "Maximum bytes of decoded entries buffered per peer reader. Should be at least as large as a typical append-entries batch.", 0) \
     DECLARE(NonZeroUInt64, log_readahead_max_peer_readers, 8, "Maximum number of concurrent per-peer read-ahead readers.", 0) \
@@ -199,6 +200,11 @@ void CoordinationSettingsImpl::loadFromConfig(const String & config_elem, const 
         throw Exception(
             ErrorCodes::INVALID_CONFIG_PARAMETER,
             "The Keeper setting `snapshot_transfer_remote_disk_streaming` requires a nonzero `snapshot_transfer_chunk_size`");
+
+    /// Each worker is a thread, and NuRaft keeps the pool size in an `unsigned int`: a huge value would exhaust the
+    /// thread limit at startup or wrap to 0, which NuRaft turns into `std::thread::hardware_concurrency()`.
+    if (const UInt64 pool_size = (*this)[CoordinationSetting::nuraft_thread_pool_size]; pool_size > 256)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The Keeper setting `nuraft_thread_pool_size` must be at most 256, got {}", pool_size);
 
     /// One frame per handful of nodes would cost compression ratio and time for no gain.
     if (const UInt64 nodes_per_chunk = (*this)[CoordinationSetting::snapshot_nodes_per_chunk]; nodes_per_chunk != 0 && nodes_per_chunk < 1000)
