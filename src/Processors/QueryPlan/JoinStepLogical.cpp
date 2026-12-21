@@ -1926,12 +1926,10 @@ static void constructPhysicalStep(
         join_settings.min_joined_block_size_rows,
         join_settings.min_joined_block_size_bytes,
         optimization_settings.max_threads,
-        NameSet(required_output_from_join.begin(), required_output_from_join.end()),
-        true /*use_new_analyzer*/);
+        NameSet(required_output_from_join.begin(), required_output_from_join.end()));
     join_step->setLogicalJoinInfo(std::move(logical_join_info));
     join_step->setDisjunctionsOptimizationApplied(disjunctions_optimization_applied);
     join_step->setStepDescription(fmt::format("JOIN {}", join_ptr->pipelineType()), optimization_settings.max_step_description_length);
-    join_step->setOptimized();
     node.step = std::move(join_step);
 
     node.children = {join_left_node, join_right_node};

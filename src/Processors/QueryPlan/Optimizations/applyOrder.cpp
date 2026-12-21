@@ -72,9 +72,7 @@ static SortingProperty applyOrderToJoin(const JoinStep & join_step, const Sortin
     if (!isInner(kind) && !isLeft(kind) && !isRight(kind))
         return {};
 
-    /// With `swap_streams` the plan's right child feeds the algorithm's left input and vice versa.
-    const size_t algorithm_left_child = join_step.swap_streams ? 1 : 0;
-    const size_t ordered_child = isRight(kind) ? 1 - algorithm_left_child : algorithm_left_child;
+    const size_t ordered_child = isRight(kind) ? 1 : 0;
     const auto & clause = table_join.getOnlyClause();
     const Names & key_names = isRight(kind) ? clause.key_names_right : clause.key_names_left;
 
@@ -88,7 +86,7 @@ static SortingProperty applyOrderToJoin(const JoinStep & join_step, const Sortin
     /// both inputs denotes the column of the left side in the output. That is the ordered column itself when
     /// the left side is the ordered one, and a different column when the right side is: there the ordered key
     /// reaches the output under its renamed name, which is not the name we are sorted by.
-    const bool ordered_side_is_left = ordered_child == algorithm_left_child;
+    const bool ordered_side_is_left = ordered_child == 0;
     const auto & output_header = *join_step.getOutputHeader();
     const auto & other_input_header = *join_step.getInputHeaders()[1 - ordered_child];
 

@@ -1800,7 +1800,7 @@ bool canStopReadingEarly(const Stack & stack)
             return false;
         const auto * join = typeid_cast<const JoinStep *>(step);
         if (join && join->getJoin()->pipelineType() == JoinPipelineType::FillRightFirst
-            && stack[i + 1].node != node.children[join->swap_streams ? 1 : 0])
+            && stack[i + 1].node != node.children[0])
             return false;
     }
     return false;
@@ -2300,7 +2300,7 @@ void disableSpreadingSmallReadUnderFullSorting(QueryPlan::Node & node)
             /// A parallel join resizes its probe side to `max_streams`.
             const auto & join = join_step->getJoin();
             if (child->children.size() == 2 && join->pipelineType() == JoinPipelineType::FillRightFirst && !join->supportParallelJoin())
-                stack.push_back(child->children[join_step->swap_streams ? 1 : 0]);
+                stack.push_back(child->children[0]);
         }
         else if (!child->children.empty()
                  && (typeid_cast<ExpressionStep *>(step) || typeid_cast<FilterStep *>(step) || typeid_cast<ArrayJoinStep *>(step)

@@ -66,8 +66,7 @@ std::unique_ptr<JoinStep> makeJoinStep(JoinPtr join)
         /*min_block_size_rows_=*/0,
         /*min_block_size_bytes_=*/0,
         /*max_streams_=*/1,
-        NameSet{"lk", "rk"},
-        /*use_new_analyzer_=*/true);
+        NameSet{"lk", "rk"});
 }
 
 /// `INNER ALL JOIN ON lk = rk` with a `HashJoin`, the shape `convertLogicalJoinToPhysical` produces.
@@ -87,16 +86,6 @@ void expectCloneNotImplemented(const JoinStep & step)
     {
         EXPECT_EQ(e.code(), ErrorCodes::NOT_IMPLEMENTED) << e.message();
     }
-}
-
-/// What `optimizeJoinLegacy` does to swap the build side: a join over swapped sides, built with the
-/// sample headers in reverse order, and `swap_streams` so that `updatePipeline` swaps the inputs.
-void swapSides(JoinStep & step)
-{
-    const auto & join = step.getJoin();
-    auto swapped_table_join = std::make_shared<TableJoin>(join->getTableJoin());
-    swapped_table_join->swapSides();
-    step.setJoin(join->clone(swapped_table_join, right_header, left_header), /*swap_streams_=*/true);
 }
 
 std::unique_ptr<QueryPipelineBuilder> keyPipeline(const SharedHeader & header, const std::vector<UInt64> & values)
@@ -157,24 +146,6 @@ TEST(JoinStepClone, ClonedJoinHasIndependentState)
 
     /// The speculative build runs the clone; the original join stays empty, so the deferred build
     /// runs the original on its own and gets the same rows instead of a second copy of the right side.
-    EXPECT_EQ(execute(cloned_step), expected_rows);
-    EXPECT_EQ(typeid_cast<const HashJoin &>(*step->getJoin()).getTotalRowCount(), 0u);
-    EXPECT_EQ(execute(*step), expected_rows);
-}
-
-TEST(JoinStepClone, CloneKeepsSwappedBuildSide)
-{
-    auto step = makeJoinStep();
-    swapSides(*step);
-
-    auto cloned = step->clone();
-    auto & cloned_step = typeid_cast<JoinStep &>(*cloned);
-
-    /// After the swap the left input is the build side, so the cloned join must be built with the left
-    /// header as its right sample, not with `input_headers` in their original order.
-    ASSERT_NE(cloned_step.getJoin().get(), step->getJoin().get());
-    EXPECT_EQ(cloned_step.getOutputHeader()->getNames(), step->getOutputHeader()->getNames());
-
     EXPECT_EQ(execute(cloned_step), expected_rows);
     EXPECT_EQ(typeid_cast<const HashJoin &>(*step->getJoin()).getTotalRowCount(), 0u);
     EXPECT_EQ(execute(*step), expected_rows);

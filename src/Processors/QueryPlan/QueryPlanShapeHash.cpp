@@ -772,7 +772,6 @@ void hashStep(const JoinStep & join, SipHash & hash)
     const auto & input_headers = join.getInputHeaders();
     const Block * right_header = input_headers.size() > 1 ? input_headers[1].get() : nullptr;
     hashJoin(checkedRef(join.getJoin(), "join"), firstInputHeader(join), right_header, hash);
-    hash.update(join.swap_streams);
 }
 
 void hashStep(const FilledJoinStep & filled_join, SipHash & hash)

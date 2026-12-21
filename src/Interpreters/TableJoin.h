@@ -318,8 +318,6 @@ public:
         return isEnabledAlgorithm(join_algorithms, val);
     }
 
-    void swapSides();
-
     bool joinUseNulls() const { return join_use_nulls; }
 
     UInt64 crossJoinMinRowsToCompress() const { return cross_join_min_rows_to_compress; }

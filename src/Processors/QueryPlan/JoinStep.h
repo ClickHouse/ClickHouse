@@ -44,7 +44,6 @@ public:
         size_t min_block_size_bytes_,
         size_t max_streams_,
         NameSet required_output_,
-        bool use_new_analyzer_,
         bool use_join_disjunctions_push_down_ = false);
 
     [[nodiscard]] String getName() const override { return "Join"; }
@@ -54,10 +53,8 @@ public:
     /// A JoinStep never reads, so it has no meaningful input-byte stats of its own;
     /// also it is not clear whether a Join is ever the top of a replicas plan,
     /// i.e. not followed by an ExpressionStep.
-    /// Output-byte collection is nevertheless supported here for completeness, but only on the
-    /// analyzer path: `updatePipeline` appends the collector only there, so claiming support
-    /// otherwise would silently report zero output bytes.
-    [[nodiscard]] bool supportsDataflowStatisticsCollection() const override { return use_new_analyzer; }
+    /// Output-byte collection is nevertheless supported here for completeness.
+    [[nodiscard]] bool supportsDataflowStatisticsCollection() const override { return true; }
 
     void describePipeline(FormatSettings & settings) const override;
 
@@ -67,12 +64,9 @@ public:
     [[nodiscard]] QueryPlanStepPtr clone() const override;
 
     [[nodiscard]] const JoinPtr & getJoin() const { return join; }
-    void setJoin(JoinPtr join_, bool swap_streams_ = false);
+    void setJoin(JoinPtr join_);
     void setLogicalJoinInfo(LogicalJoinInfo && logical_join_info);
     [[nodiscard]] bool allowPushDownToRight() const;
-
-    /// Swap automatically if not set, otherwise always or never, depending on the value
-    std::optional<bool> swap_join_tables = false;
 
     struct PrimaryKeyNamesPair
     {
@@ -92,8 +86,6 @@ public:
     /// Names are required for EXPLAIN only.
     void enableJoinByLayers(PrimaryKeySharding sharding) { primary_key_sharding = std::move(sharding); }
     [[nodiscard]] bool isJoinByLayersEnabled() const { return !primary_key_sharding.empty(); }
-    /// Whether the left side of `getJoin()->getTableJoin()` is the second input of this step.
-    [[nodiscard]] bool areInputsSwapped() const { return swap_streams; }
 
     /// Gate the probe-side reads on the build completion seal carrying the given runtime
     /// filter. Set by markSealGatedReading; not serialized (the key is per-plan-build).
@@ -117,9 +109,6 @@ public:
     /// on the join itself. Does not downgrade an already required order.
     void keepLeftPipelineLayout();
 
-    [[nodiscard]] bool isOptimized() const { return optimized; }
-    void setOptimized() { optimized = true; }
-
     [[nodiscard]] VectorWithMemoryTracking<size_t> getStepGroups() const override;
     [[nodiscard]] String getStepGroupName(size_t group) const override;
 
@@ -131,7 +120,6 @@ public:
     [[nodiscard]] size_t getMaxStreams() const { return max_streams; }
 
 private:
-    bool optimized = false;
     void updateOutputHeader() override;
 
     /// Header that expected to be returned from IJoin
@@ -150,7 +138,6 @@ private:
     SetWithMemoryTracking<size_t> columns_to_remove;
     JoinLocality locality = JoinLocality::Unspecified;
     LeftPipelineOrder left_pipeline_order = LeftPipelineOrder::None;
-    bool use_new_analyzer = false;
     bool use_join_disjunctions_push_down;
     bool disjunctions_optimization_applied = false;    /// Flag that indicates that disjunction optimization was already applied
     /// to prevent infinite optimization loop
@@ -168,7 +155,6 @@ public:
     /// Mark that disjunction optimization has been applied to this JoinStep
     void setDisjunctionsOptimizationApplied(bool value) { disjunctions_optimization_applied = value; }
 
-    bool swap_streams = false;
     [[nodiscard]] bool useJoinDisjunctionsPushDown() const { return use_join_disjunctions_push_down; }
     PrimaryKeySharding primary_key_sharding;
 };
