@@ -1,7 +1,7 @@
--- With `enable_case_insensitive_identifiers` a query behaves as if every name in it and in the schema were lower-cased:
+-- With `enable_case_insensitive_syntax` a query behaves as if every name in it and in the schema were lower-cased:
 -- columns whose names differ only in case are ambiguous, and a mixed-case schema gives the results of its lower-case twin.
 
-SET enable_case_insensitive_identifiers = 1;
+SET enable_case_insensitive_syntax = 1;
 
 SELECT '-- columns that differ only in case are ambiguous in every spelling';
 CREATE TABLE t_both (id UInt32, Id UInt32) ENGINE = Memory;
@@ -27,8 +27,8 @@ SELECT 7 AS Id, ID FROM t_both;
 SELECT 7 AS id, id FROM t_both SETTINGS prefer_column_name_to_alias = 1;
 
 SELECT '-- the same for the columns of a subquery';
-SELECT a FROM (SELECT 1 AS a, 2 AS `A` SETTINGS enable_case_insensitive_identifiers = 0); -- { serverError AMBIGUOUS_IDENTIFIER }
-SELECT * FROM (SELECT 1 AS a, 2 AS `A` SETTINGS enable_case_insensitive_identifiers = 0);
+SELECT a FROM (SELECT 1 AS a, 2 AS `A` SETTINGS enable_case_insensitive_syntax = 0); -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT * FROM (SELECT 1 AS a, 2 AS `A` SETTINGS enable_case_insensitive_syntax = 0);
 
 SELECT '-- and for a subcolumn of such a column';
 CREATE TABLE t_both_tuple (tup Tuple(a UInt32), Tup Tuple(a UInt32)) ENGINE = Memory;
@@ -50,7 +50,7 @@ SELECT tup.x FROM t_both_sub_merge_tree; -- { serverError AMBIGUOUS_IDENTIFIER }
 SELECT tup.y FROM (SELECT CAST((5, 6), 'Tuple(Y UInt8, z UInt8)') AS Tup);
 SELECT other.y, OTHER.Z FROM t_both_sub_memory;
 SELECT other.y, OTHER.Z FROM t_both_sub_merge_tree;
-SELECT x.a FROM (SELECT CAST(tuple(1), 'Tuple(a UInt8)') AS x, 2 AS `X` SETTINGS enable_case_insensitive_identifiers = 0); -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT x.a FROM (SELECT CAST(tuple(1), 'Tuple(a UInt8)') AS x, 2 AS `X` SETTINGS enable_case_insensitive_syntax = 0); -- { serverError AMBIGUOUS_IDENTIFIER }
 
 SELECT '-- a static subcolumn of a compound expression is ambiguous too, with no exact-first';
 SELECT CAST((5, 6), 'Tuple(X UInt8, x UInt8)') AS t, t.X, t.x; -- { serverError AMBIGUOUS_IDENTIFIER }
@@ -73,9 +73,9 @@ CREATE TABLE t_inner (id UInt32, k UInt32) ENGINE = Memory;
 INSERT INTO t_outer VALUES (1, 10);
 INSERT INTO t_outer_both VALUES (1, 1, 10);
 INSERT INTO t_inner VALUES (1, 20), (1, 30), (2, 40);
-SELECT (SELECT max(k) FROM t_inner WHERE t_inner.id = t_outer.Id SETTINGS enable_case_insensitive_identifiers = 0) FROM t_outer;
-SELECT (SELECT max(k) FROM t_inner WHERE t_inner.id = T_Outer.ID SETTINGS enable_case_insensitive_identifiers = 0) FROM t_outer;
-SELECT (SELECT max(k) FROM t_inner WHERE t_inner.id = t_outer_both.Id SETTINGS enable_case_insensitive_identifiers = 0) FROM t_outer_both; -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT (SELECT max(k) FROM t_inner WHERE t_inner.id = t_outer.Id SETTINGS enable_case_insensitive_syntax = 0) FROM t_outer;
+SELECT (SELECT max(k) FROM t_inner WHERE t_inner.id = T_Outer.ID SETTINGS enable_case_insensitive_syntax = 0) FROM t_outer;
+SELECT (SELECT max(k) FROM t_inner WHERE t_inner.id = t_outer_both.Id SETTINGS enable_case_insensitive_syntax = 0) FROM t_outer_both; -- { serverError AMBIGUOUS_IDENTIFIER }
 
 SELECT '-- a qualified identifier is named as in the lower-case twin';
 SELECT x.Id FROM t_outer AS x FORMAT TSVWithNames;
@@ -89,7 +89,7 @@ INSERT INTO t_both_other VALUES (1, 2, 3);
 SELECT val, VAL, t_both_other.Val FROM t_both_other;
 
 SELECT '-- a qualified matcher over JOIN USING skips them and returns all';
-SELECT t_both_other.*, w FROM t_both_other JOIN (SELECT 3 AS `Val`, 9 AS w SETTINGS enable_case_insensitive_identifiers = 0) AS s USING (val) FORMAT TSVWithNames;
+SELECT t_both_other.*, w FROM t_both_other JOIN (SELECT 3 AS `Val`, 9 AS w SETTINGS enable_case_insensitive_syntax = 0) AS s USING (val) FORMAT TSVWithNames;
 
 CREATE TABLE o (id UInt32, k UInt32) ENGINE = Memory;
 CREATE TABLE i (Id UInt32, k UInt32) ENGINE = Memory;
@@ -135,8 +135,8 @@ SELECT i.COLUMNS(ID) FROM i ORDER BY ALL;
 SELECT * REPLACE (0 AS ID) FROM i ORDER BY k;
 
 SELECT '-- an INTERPOLATE target is one name too';
-SELECT * FROM (SELECT 1 AS a, 2 AS `A`, number AS k FROM numbers(2) SETTINGS enable_case_insensitive_identifiers = 0) ORDER BY k WITH FILL FROM 0 TO 4 INTERPOLATE (a AS 99); -- { serverError AMBIGUOUS_IDENTIFIER }
-SELECT * FROM (SELECT number % 3 AS `A`, number AS k FROM numbers(3) SETTINGS enable_case_insensitive_identifiers = 0) ORDER BY k WITH FILL FROM 0 TO 5 INTERPOLATE (a AS 99);
+SELECT * FROM (SELECT 1 AS a, 2 AS `A`, number AS k FROM numbers(2) SETTINGS enable_case_insensitive_syntax = 0) ORDER BY k WITH FILL FROM 0 TO 4 INTERPOLATE (a AS 99); -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT * FROM (SELECT number % 3 AS `A`, number AS k FROM numbers(3) SETTINGS enable_case_insensitive_syntax = 0) ORDER BY k WITH FILL FROM 0 TO 5 INTERPOLATE (a AS 99);
 
 SELECT '-- a recursive CTE USING KEY key is one name too';
 SET enable_keyed_recursive_cte = 1;
@@ -148,7 +148,7 @@ WITH RECURSIVE t USING KEY (k) AS (SELECT * FROM rc_both UNION ALL SELECT 1, 2, 
 WITH RECURSIVE t USING KEY (k) AS (SELECT * FROM rc_one UNION ALL SELECT K, v + 1 FROM t WHERE v < 2) SELECT * FROM t ORDER BY v;
 SET enable_keyed_recursive_cte = 0;
 
-SET enable_case_insensitive_identifiers = 0;
+SET enable_case_insensitive_syntax = 0;
 
 SELECT '-- its lower-case twin, with the setting off';
 SELECT id FROM ol JOIN il ON ol.k = il.k ORDER BY 1;

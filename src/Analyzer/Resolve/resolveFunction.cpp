@@ -667,7 +667,7 @@ bool isUnsafeCountScalarSource(const QueryTreeNodePtr & join_tree, const Identif
     {
         auto resolve_result = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
             identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification,
-            scope.isCaseInsensitiveIdentifiersEnabled());
+            scope.isCaseInsensitiveSyntaxEnabled());
         resolved_table = std::move(resolve_result.resolved_identifier);
     }
 
@@ -704,7 +704,7 @@ bool hasLateAttachedTableFilter(
     {
         auto resolve_result = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
             identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification,
-            scope.isCaseInsensitiveIdentifiersEnabled());
+            scope.isCaseInsensitiveSyntaxEnabled());
         resolved_table = std::move(resolve_result.resolved_identifier);
     }
 
@@ -1651,10 +1651,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         lambda_expression_untyped = function_lookup_result.resolved_identifier;
     }
 
-    /// `enable_case_insensitive_identifiers`: a call name that is not registered as written and does not
+    /// `enable_case_insensitive_syntax`: a call name that is not registered as written and does not
     /// name a scoped lambda is replaced by the registered spelling matched ignoring case, so that the rest
     /// of resolution and the result name use it.
-    if (!lambda_expression_untyped && scope.isCaseInsensitiveIdentifiersEnabled())
+    if (!lambda_expression_untyped && scope.isCaseInsensitiveSyntaxEnabled())
     {
         auto registered_name = getRegisteredFunctionName(function_name, function_node_ptr->isWindowCall(), scope);
         if (registered_name != function_name)
@@ -1930,7 +1930,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             {
                 auto table_node = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
                     identifier, scope.context, scope.allow_compound_table_identifier_qualification,
-                    scope.isCaseInsensitiveIdentifiersEnabled(), replaced_storage).resolved_identifier;
+                    scope.isCaseInsensitiveSyntaxEnabled(), replaced_storage).resolved_identifier;
                 if (!table_node)
                     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                         "Function {} first argument expected table identifier '{}'. In scope {}",
@@ -1947,7 +1947,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         scope.scope_node->formatASTForErrorMessage());
 
                 /// `joinGet` finds the table by this name again: pass the real one, for a temporary table the session name.
-                if (scope.isCaseInsensitiveIdentifiersEnabled())
+                if (scope.isCaseInsensitiveSyntaxEnabled())
                     first_argument_name = table_node_typed.isTemporaryTable()
                         ? table_node_typed.getTemporaryTableName()
                         : table_node_typed.getStorageID().getFullTableName();
@@ -2303,7 +2303,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
                         /// A name registered as written, or a UDF of exactly that name, is never changed;
                         /// otherwise the arity is read for the registered spelling found ignoring case.
-                        auto registered_name = scope.isCaseInsensitiveIdentifiersEnabled()
+                        auto registered_name = scope.isCaseInsensitiveSyntaxEnabled()
                             ? getRegisteredFunctionName(identifier_name, false, scope) : identifier_name;
 
                         if (auto inner_arity = tryGetRegisteredFunctionArity(registered_name, scope.context))
@@ -2383,7 +2383,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
         IsHigherOrderFunction is_higher_order_function = [&](const String & name)
         {
-            auto registered_name = scope.isCaseInsensitiveIdentifiersEnabled()
+            auto registered_name = scope.isCaseInsensitiveSyntaxEnabled()
                 ? getRegisteredFunctionName(name, false, scope) : name;
             auto resolver = FunctionFactory::instance().tryGet(registered_name, scope.context);
             return resolver && resolver->isHigherOrderFunction();
@@ -2415,7 +2415,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     scope.scope_node->formatASTForErrorMessage());
 
             const auto & operand_name = operand_identifier.getFullName();
-            auto registered_name = scope.isCaseInsensitiveIdentifiersEnabled()
+            auto registered_name = scope.isCaseInsensitiveSyntaxEnabled()
                 ? getRegisteredFunctionName(operand_name, false, scope) : operand_name;
             auto operand_arity = tryGetRegisteredFunctionArity(registered_name, scope.context);
             if (!operand_arity)

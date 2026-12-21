@@ -4,7 +4,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# SQL UDF bodies are text expanded into a running query: under `enable_case_insensitive_identifiers` they are lower-cased
+# SQL UDF bodies are text expanded into a running query: under `enable_case_insensitive_syntax` they are lower-cased
 # and resolve ignoring case, including a subquery inside the body over a mixed-case table.
 # SQL UDFs are global objects, so a `.sh` test scopes their names to its database.
 
@@ -19,7 +19,7 @@ DROP FUNCTION IF EXISTS ${F_VIEW};
 DROP TABLE IF EXISTS MixedT;
 DROP VIEW IF EXISTS v_mixed;
 
-SET enable_case_insensitive_identifiers = 1;
+SET enable_case_insensitive_syntax = 1;
 
 SELECT '-- a SQL UDF body with a subquery over a mixed-case table resolves ignoring case';
 CREATE TABLE MixedT (Id UInt32) ENGINE = Memory;
@@ -35,7 +35,7 @@ SELECT ${F_VIEW}(3), ${F_VIEW}(4);
 
 $CLICKHOUSE_CLIENT -q "SELECT '-- a UDF whose parameters differ only in case fails when called with the setting on'"
 $CLICKHOUSE_CLIENT -n -q "
-SET enable_case_insensitive_identifiers = 1;
+SET enable_case_insensitive_syntax = 1;
 CREATE FUNCTION ${F_G} AS (X, x) -> X * 10 + x;
 SELECT ${F_G}(1, 2);
 " 2>&1 | grep -o -m1 "BAD_ARGUMENTS" || true

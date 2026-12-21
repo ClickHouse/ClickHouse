@@ -1256,9 +1256,9 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
 
     auto const & storage_id = storage->getStorageID();
 
-    /// With `enable_case_insensitive_identifiers` the alias and the table name of the query are lower-cased, so the key of the
+    /// With `enable_case_insensitive_syntax` the alias and the table name of the query are lower-cased, so the key of the
     /// setting is matched ignoring case too; otherwise the filter would silently not apply to a mixed-case table or alias.
-    const bool ignore_case = isCaseInsensitiveIdentifiersSettingActive(query_context);
+    const bool ignore_case = isCaseInsensitiveSyntaxSettingActive(query_context);
     auto names_equal = [ignore_case](std::string_view a, std::string_view b)
     {
         return ignore_case ? equalsCaseInsensitive(a, b) : a == b;

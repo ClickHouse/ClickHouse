@@ -106,7 +106,7 @@ public:
     /// The part of the build state that depends on the position in the query.
     struct BuildState
     {
-        /// Identifiers and aliases are lower-cased, see `enable_case_insensitive_identifiers`.
+        /// Identifiers and aliases are lower-cased, see `enable_case_insensitive_syntax`.
         bool lower_case_identifiers = false;
     };
 
@@ -185,7 +185,7 @@ private:
 
 QueryTreeBuilder::BuildState QueryTreeBuilder::getQueryBuildState(const ContextPtr & context) const
 {
-    return {.lower_case_identifiers = isCaseInsensitiveIdentifiersSettingActive(context)};
+    return {.lower_case_identifiers = isCaseInsensitiveSyntaxSettingActive(context)};
 }
 
 Identifier QueryTreeBuilder::lowerIdentifier(Identifier identifier, BuildState state)

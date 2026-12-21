@@ -1,4 +1,4 @@
--- Remote / distributed execution under `enable_case_insensitive_identifiers`.
+-- Remote / distributed execution under `enable_case_insensitive_syntax`.
 -- A shard or parallel-replica query is read as written: the initiator resolves and lower-cases the names, the
 -- real names reach the shard, and the shard does not lower-case again. `prefer_localhost_replica = 0` forces
 -- real remote execution so these exercise the shard path, not a local shortcut.
@@ -9,7 +9,7 @@ DROP TABLE IF EXISTS t_dist;
 DROP TABLE IF EXISTS t_dist2;
 DROP VIEW IF EXISTS v_base;
 
-SET enable_case_insensitive_identifiers = 1;
+SET enable_case_insensitive_syntax = 1;
 SET prefer_localhost_replica = 0;
 
 CREATE TABLE t_base (Id UInt64, UserName String) ENGINE = MergeTree ORDER BY Id;

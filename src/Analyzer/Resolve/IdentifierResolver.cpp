@@ -774,7 +774,7 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromCompoundExpression(
     auto expression_type = compound_expression->getResultType();
     String nested_path_name(nested_path.getFullName());
 
-    if (scope.isCaseInsensitiveIdentifiersEnabled())
+    if (scope.isCaseInsensitiveSyntaxEnabled())
     {
         if (auto dynamic_path = CaseInsensitiveResolution::respellDynamicSubcolumnPath(identifier_lookup, identifier_bind_size, expression_type))
         {
@@ -3078,7 +3078,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromArrayJoin(co
     const auto & from_array_join_node = table_expression_node->as<const ArrayJoinNode &>();
 
     /// The alias of an ARRAY JOIN expression takes the name of columns that differ only in case, as it takes the name of a column.
-    if (scope.isCaseInsensitiveIdentifiersEnabled() && identifier_lookup.isExpressionLookup()
+    if (scope.isCaseInsensitiveSyntaxEnabled() && identifier_lookup.isExpressionLookup()
         && !scope.table_expressions_in_resolve_process.contains(table_expression_node.get()))
     {
         for (const auto & [_, table_expression_data] : scope.table_expression_node_to_data)

@@ -1,4 +1,4 @@
--- With `enable_case_insensitive_identifiers` a name is looked up in each step of the usual order as written,
+-- With `enable_case_insensitive_syntax` a name is looked up in each step of the usual order as written,
 -- then ignoring case, and only then the next step is tried. Most queries here run with the setting off and on
 -- and must return the same.
 
@@ -40,7 +40,7 @@ INSERT INTO t_ord_left VALUES (1, 'left');
 INSERT INTO t_ord_right VALUES (1, 'right');
 
 SELECT '-- a column of the nearest table wins over a lower-case column of an outer query';
-SET enable_case_insensitive_identifiers = 0;
+SET enable_case_insensitive_syntax = 0;
 SELECT count() FROM (SELECT Name FROM t_ord) AS s WHERE NOT EXISTS (SELECT 1 FROM t_ord WHERE Name = 'a');
 SELECT Id, (SELECT count() FROM t_ord WHERE Id = 1) FROM (SELECT Id FROM t_ord) ORDER BY 1;
 SELECT count() FROM t_ord_outer WHERE EXISTS (SELECT 1 FROM t_ord_inner WHERE Id = 100);
@@ -48,7 +48,7 @@ SELECT k, (SELECT max(Id) FROM t_ord_inner AS i WHERE i.k = o.k) FROM t_ord_oute
 SELECT k, (SELECT count() FROM t_ord_inner AS i WHERE Id > 50 AND i.k = o.k) FROM t_ord_outer AS o ORDER BY k;
 SELECT k FROM t_ord_outer WHERE k IN (SELECT k FROM t_ord_inner WHERE Id = 100) ORDER BY k;
 SELECT * FROM (SELECT Id AS K, Name FROM t_ord) AS S1 FULL JOIN (SELECT Id AS K, Name AS n2 FROM t_ord WHERE Id = 1) AS S2 USING (K) ORDER BY ALL;
-SET enable_case_insensitive_identifiers = 1;
+SET enable_case_insensitive_syntax = 1;
 SELECT count() FROM (SELECT Name FROM t_ord) AS s WHERE NOT EXISTS (SELECT 1 FROM t_ord WHERE Name = 'a');
 SELECT Id, (SELECT count() FROM t_ord WHERE Id = 1) FROM (SELECT Id FROM t_ord) ORDER BY 1;
 SELECT count() FROM t_ord_outer WHERE EXISTS (SELECT 1 FROM t_ord_inner WHERE Id = 100);
@@ -66,31 +66,31 @@ SELECT Id, (SELECT count() FROM t_ord_outer WHERE NAME = 'a') FROM t_ord ORDER B
 SELECT Id, (SELECT count() FROM t_ord_outer WHERE k < T_ORD.ID) FROM t_ord ORDER BY Id;
 
 SELECT '-- an alias wins over a column, as an alias with the name of a column does';
-SET enable_case_insensitive_identifiers = 0;
+SET enable_case_insensitive_syntax = 0;
 SELECT k + 1000 AS Id, Id FROM t_ord_inner ORDER BY k LIMIT 1;
-SET enable_case_insensitive_identifiers = 1;
+SET enable_case_insensitive_syntax = 1;
 SELECT k + 1000 AS Id, Id FROM t_ord_inner ORDER BY k LIMIT 1;
 SELECT k + 1000 AS ID, id FROM t_ord_inner ORDER BY k LIMIT 1;
 
 SELECT '-- prefer_column_name_to_alias: the column wins';
-SET enable_case_insensitive_identifiers = 0;
+SET enable_case_insensitive_syntax = 0;
 SELECT k AS Id, Id FROM t_ord_inner ORDER BY k LIMIT 1 SETTINGS prefer_column_name_to_alias = 1;
-SET enable_case_insensitive_identifiers = 1;
+SET enable_case_insensitive_syntax = 1;
 SELECT k AS Id, Id FROM t_ord_inner ORDER BY k LIMIT 1 SETTINGS prefer_column_name_to_alias = 1;
 SELECT k AS ID, id FROM t_ord_inner ORDER BY k LIMIT 1 SETTINGS prefer_column_name_to_alias = 1;
 
 SELECT '-- arguments of a lambda win over a column';
-SET enable_case_insensitive_identifiers = 0;
+SET enable_case_insensitive_syntax = 0;
 SELECT arrayMap(Id -> Id + 1, [10]), arrayMap(x -> x + Id, [10]) FROM t_ord ORDER BY Id;
-SET enable_case_insensitive_identifiers = 1;
+SET enable_case_insensitive_syntax = 1;
 SELECT arrayMap(Id -> Id + 1, [10]), arrayMap(x -> x + Id, [10]) FROM t_ord ORDER BY Id;
 SELECT arrayMap(ID -> id + 1, [10]), arrayMap(X -> x + iD, [10]) FROM t_ord ORDER BY Id;
 
 SELECT '-- an alias written outside of a lambda does not see its arguments';
-SET enable_case_insensitive_identifiers = 0;
+SET enable_case_insensitive_syntax = 0;
 SELECT Id + 1 AS n, arrayMap(Id -> Id + n, [1, 2]) FROM t_ord ORDER BY Id;
 WITH length(currentDatabase) AS n SELECT arrayMap(currentDatabase -> n, ['']) = [length(currentDatabase())];
-SET enable_case_insensitive_identifiers = 1;
+SET enable_case_insensitive_syntax = 1;
 SELECT Id + 1 AS n, arrayMap(Id -> Id + n, [1, 2]) FROM t_ord ORDER BY Id;
 SELECT ID + 1 AS N, arrayMap(iD -> id + n, [1, 2]) FROM t_ord ORDER BY Id;
 WITH length(currentDatabase) AS n SELECT arrayMap(currentDatabase -> n, ['']) = [length(currentDatabase())];
@@ -103,12 +103,12 @@ SELECT (SELECT max(id) FROM t_ord_left AS l, t_ord_right AS r SETTINGS single_jo
 SELECT l.id + r.id AS id, id FROM t_ord_left AS l, t_ord_right AS r;
 
 SELECT '-- identifiers that name functions';
-SET enable_case_insensitive_identifiers = 0;
+SET enable_case_insensitive_syntax = 0;
 SELECT arrayMap(toString, [1, 2]), arrayFilter(isNotNull, [1, NULL]), arrayMap(lengthUTF8 | isNotNull, ['ab']);
 SELECT currentDatabase = currentDatabase();
 WITH currentDatabase AS n SELECT n = currentDatabase(), (SELECT n) = currentDatabase();
 WITH x -> x + 1 AS Lam SELECT Lam(1), arrayMap(Lam, [1]);
-SET enable_case_insensitive_identifiers = 1;
+SET enable_case_insensitive_syntax = 1;
 SELECT arrayMap(toString, [1, 2]), arrayFilter(isNotNull, [1, NULL]), arrayMap(lengthUTF8 | isNotNull, ['ab']);
 SELECT currentDatabase = currentDatabase();
 WITH currentDatabase AS n SELECT n = currentDatabase(), (SELECT n) = currentDatabase();
@@ -118,13 +118,13 @@ SELECT currentdatabase = currentDatabase();
 SELECT arrayMap(tostring, [1]);
 
 SELECT '-- Nested prefix and matchers of a Tuple column';
-SET enable_case_insensitive_identifiers = 0;
+SET enable_case_insensitive_syntax = 0;
 SELECT N FROM t_ord_types;
 SELECT N.Fld FROM t_ord_types ARRAY JOIN N;
 SELECT NN.Fld, NN.g FROM t_ord_types ARRAY JOIN N AS NN;
 SELECT T.* FROM t_ord_types;
 SELECT T.Sub.* FROM t_ord_types;
-SET enable_case_insensitive_identifiers = 1;
+SET enable_case_insensitive_syntax = 1;
 SELECT N FROM t_ord_types;
 SELECT N.Fld FROM t_ord_types ARRAY JOIN N;
 SELECT NN.Fld, NN.g FROM t_ord_types ARRAY JOIN N AS NN;
@@ -134,10 +134,10 @@ SELECT n, n.fld, nn.FLD, Nn.G FROM t_ord_types ARRAY JOIN n AS nn;
 SELECT t.*, t.sub.*, T_ORD_TYPES.t.SUB.* FROM t_ord_types;
 
 SELECT '-- dynamic paths are read as written';
-SET enable_case_insensitive_identifiers = 0;
+SET enable_case_insensitive_syntax = 0;
 SELECT J.Abc, J.abc, J.ABC, J.Typed, J.typed, toTypeName(J.Typed) FROM t_ord_types;
 SELECT J.^Up, J.Abc.:Int64, J.Up.Lo, Dy.String, Dy.Int64 FROM t_ord_types;
-SET enable_case_insensitive_identifiers = 1;
+SET enable_case_insensitive_syntax = 1;
 SELECT J.Abc, J.abc, J.ABC, J.Typed, J.typed, toTypeName(J.Typed) FROM t_ord_types;
 SELECT J.^Up, J.Abc.:Int64, J.Up.Lo, Dy.String, Dy.Int64 FROM t_ord_types;
 SELECT j.Abc, T_ord_types.j.abc, j.^Up, j.^up, DY.String FROM t_ord_types FORMAT TSVWithNames;
@@ -151,10 +151,10 @@ SELECT L FROM t_ord_left JOIN t_ord_right USING (l); -- { serverError UNKNOWN_ID
 SELECT L FROM t_ord_left JOIN t_ord_right USING (id); -- { serverError NOT_IMPLEMENTED }
 
 SELECT '-- INTERPOLATE';
-SET enable_case_insensitive_identifiers = 0;
+SET enable_case_insensitive_syntax = 0;
 SELECT Id, k FROM t_ord_inner WHERE k != 2 ORDER BY k WITH FILL INTERPOLATE (Id AS Id + 1);
 SELECT * FROM t_ord_inner WHERE k != 2 ORDER BY k WITH FILL INTERPOLATE (Id AS Id + 1);
-SET enable_case_insensitive_identifiers = 1;
+SET enable_case_insensitive_syntax = 1;
 SELECT Id, k FROM t_ord_inner WHERE k != 2 ORDER BY k WITH FILL INTERPOLATE (Id AS Id + 1);
 SELECT * FROM t_ord_inner WHERE k != 2 ORDER BY k WITH FILL INTERPOLATE (ID AS id + 1);
 
@@ -162,7 +162,7 @@ SELECT '-- a parameterized view is found by name, its parameters are named as wr
 SELECT * FROM T_ORD_PV(Pid = 2);
 SELECT * FROM t_ord_pv(Pid = 1);
 SELECT * FROM t_ord_pv(pid = 1); -- { serverError UNKNOWN_QUERY_PARAMETER }
-SET enable_case_insensitive_identifiers = 0;
+SET enable_case_insensitive_syntax = 0;
 SELECT * FROM t_ord_pv(Pid = 1); -- { serverError UNKNOWN_FUNCTION }
 
 DROP VIEW T_Ord_PV;

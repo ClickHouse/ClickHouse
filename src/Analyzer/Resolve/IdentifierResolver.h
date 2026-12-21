@@ -140,7 +140,7 @@ public:
     /// `replaced_storage` is the view source that the caller swaps into the query tree after the analysis.
     /// Checks access to the table metadata.
     /// `allow_compound_table_identifier_qualification` is the scope's value; the context can forbid it as well.
-    /// `allow_case_insensitive_fallback`: a table not found as written is looked up ignoring case (`enable_case_insensitive_identifiers`).
+    /// `allow_case_insensitive_fallback`: a table not found as written is looked up ignoring case (`enable_case_insensitive_syntax`).
     static std::shared_ptr<TableNode> tryResolveTableIdentifier(
         const Identifier & table_identifier,
         const ContextPtr & context,

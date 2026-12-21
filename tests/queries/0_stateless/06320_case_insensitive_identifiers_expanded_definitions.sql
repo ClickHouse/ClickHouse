@@ -1,4 +1,4 @@
--- Text expanded into a running query under `enable_case_insensitive_identifiers` (ALIAS columns, row policy filters,
+-- Text expanded into a running query under `enable_case_insensitive_syntax` (ALIAS columns, row policy filters,
 -- CHECK constraints used by the optimizer) is lower-cased and resolves ignoring case, including
 -- a subquery inside the expanded text. DDL, mutations and view output names stay as written.
 -- SQL UDF bodies are covered in the `.sh` companion test because UDF names are global objects.
@@ -12,7 +12,7 @@ DROP TABLE IF EXISTS d;
 DROP TABLE IF EXISTS m;
 DROP VIEW IF EXISTS v;
 
-SET enable_case_insensitive_identifiers = 1;
+SET enable_case_insensitive_syntax = 1;
 
 SELECT '-- a CHECK constraint used by the optimizer is lower-cased';
 CREATE TABLE u (Mixed UInt32, CONSTRAINT c CHECK Mixed > 10) ENGINE = MergeTree ORDER BY tuple();

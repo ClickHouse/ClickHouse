@@ -1,4 +1,4 @@
--- Limitations and case-sensitive corners of `enable_case_insensitive_identifiers` that need evidence.
+-- Limitations and case-sensitive corners of `enable_case_insensitive_syntax` that need evidence.
 
 DROP TABLE IF EXISTS t_lim;
 DROP TABLE IF EXISTS t_map;
@@ -10,7 +10,7 @@ DROP TABLE IF EXISTS Foo;
 CREATE TABLE t_lim (Id UInt64) ENGINE = MergeTree ORDER BY Id;
 INSERT INTO t_lim VALUES (1), (2);
 
-SET enable_case_insensitive_identifiers = 1;
+SET enable_case_insensitive_syntax = 1;
 
 -- DDL object names stay case-sensitive (the uppercase spelling of a lower-case table misses).
 -- The database-level USE check needs a mixed-case database, which a stateless `.sql` cannot name
@@ -29,7 +29,7 @@ SELECT '-- an unaliased expression is named from the lower-cased identifiers';
 SELECT Id + 1 FROM t_lim ORDER BY 1 FORMAT TSVWithNames;
 
 SELECT '-- lambda parameters are case-folded, so a nested parameter can shadow an outer one';
-SELECT arrayMap(X -> arrayMap(x -> X + 1, [10]), [100]) SETTINGS enable_case_insensitive_identifiers = 0;
+SELECT arrayMap(X -> arrayMap(x -> X + 1, [10]), [100]) SETTINGS enable_case_insensitive_syntax = 0;
 SELECT arrayMap(X -> arrayMap(x -> X + 1, [10]), [100]);
 
 SELECT '-- Map: a string key is read as written, static subcolumns are matched ignoring case';
@@ -86,12 +86,12 @@ SELECT a.B FROM t_dot; -- { serverError AMBIGUOUS_IDENTIFIER }
 SELECT * FROM t_dot;
 
 SELECT '-- a subquery folds only its own identifiers; the spelling across the boundary must match the inner result';
-SELECT Id FROM (SELECT Id FROM t_lim SETTINGS enable_case_insensitive_identifiers = 0) ORDER BY Id; -- inner off keeps Id; folding outer reaches it
-SELECT id FROM (SELECT Id FROM t_lim SETTINGS enable_case_insensitive_identifiers = 1) ORDER BY id SETTINGS enable_case_insensitive_identifiers = 0; -- inner on lower-cases to id; non-folding outer reaches id
-SELECT Id FROM (SELECT Id FROM t_lim SETTINGS enable_case_insensitive_identifiers = 1) SETTINGS enable_case_insensitive_identifiers = 0; -- { serverError UNKNOWN_IDENTIFIER }
+SELECT Id FROM (SELECT Id FROM t_lim SETTINGS enable_case_insensitive_syntax = 0) ORDER BY Id; -- inner off keeps Id; folding outer reaches it
+SELECT id FROM (SELECT Id FROM t_lim SETTINGS enable_case_insensitive_syntax = 1) ORDER BY id SETTINGS enable_case_insensitive_syntax = 0; -- inner on lower-cases to id; non-folding outer reaches id
+SELECT Id FROM (SELECT Id FROM t_lim SETTINGS enable_case_insensitive_syntax = 1) SETTINGS enable_case_insensitive_syntax = 0; -- { serverError UNKNOWN_IDENTIFIER }
 
 SELECT '-- a subquery that lower-cases its identifiers does not reach a column of an outer query that does not';
-SELECT (SELECT count() FROM numbers(3) WHERE number = t_lim.Id SETTINGS enable_case_insensitive_identifiers = 1) FROM t_lim SETTINGS enable_case_insensitive_identifiers = 0; -- { serverError UNKNOWN_IDENTIFIER }
+SELECT (SELECT count() FROM numbers(3) WHERE number = t_lim.Id SETTINGS enable_case_insensitive_syntax = 1) FROM t_lim SETTINGS enable_case_insensitive_syntax = 0; -- { serverError UNKNOWN_IDENTIFIER }
 
 DROP TABLE t_lim;
 DROP TABLE t_map;

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Mixed-case database, access control and real-name logging with enable_case_insensitive_identifiers.
+# Mixed-case database, access control and real-name logging with enable_case_insensitive_syntax.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -11,7 +11,7 @@ mixed_db_lower="${db}_mydb"
 user_granted="user_granted_${db}"
 user_denied="user_denied_${db}"
 
-set_ci="SET enable_case_insensitive_identifiers = 1;"
+set_ci="SET enable_case_insensitive_syntax = 1;"
 
 ${CLICKHOUSE_CLIENT} -q "DROP DATABASE IF EXISTS ${mixed_db}"
 ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS ${user_granted}, ${user_denied}"
@@ -55,7 +55,7 @@ ${CLICKHOUSE_CLIENT} --user "${user_granted}" -q "${set_ci} SELECT count() FROM 
 
 # The real, stored name reaches system.query_log, not the lower-cased identifier.
 query_id="ci_tables_${db}_$RANDOM"
-${CLICKHOUSE_CLIENT} --query_id "${query_id}" -q "SELECT count() FROM ${mixed_db_lower}.mixedtab SETTINGS enable_case_insensitive_identifiers = 1 FORMAT Null"
+${CLICKHOUSE_CLIENT} --query_id "${query_id}" -q "SELECT count() FROM ${mixed_db_lower}.mixedtab SETTINGS enable_case_insensitive_syntax = 1 FORMAT Null"
 ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS query_log"
 echo "-- real name in query_log.tables"
 ${CLICKHOUSE_CLIENT} -q "SELECT hasAll(tables, ['${mixed_db}.MixedTab']) FROM system.query_log WHERE current_database = currentDatabase() AND query_id = '${query_id}' AND type = 'QueryFinish'"

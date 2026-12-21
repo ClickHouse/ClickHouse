@@ -1,10 +1,10 @@
--- `enable_case_insensitive_identifiers`: names of ordinary, aggregate (with combinators) and window
+-- `enable_case_insensitive_syntax`: names of ordinary, aggregate (with combinators) and window
 -- functions are matched ignoring case, in calls and where an identifier names a function. A name
 -- registered as written keeps its meaning and result name. A lambda alias and a column named like a
 -- function win ignoring case; the `untuple` construct stays exact.
 
 SELECT '-- registered spellings, setting off: the twins of the case-insensitive lines below';
-SET enable_case_insensitive_identifiers = 0;
+SET enable_case_insensitive_syntax = 0;
 SELECT toString(1), toString(1), toString(1) FORMAT TSVWithNames;
 SELECT abs(-1), if(1, 2, 3) FORMAT TSVWithNames;
 SELECT uniqExact(number), uniqExactIf(number, number > 1), sumIf(number, number > 1), sumIf(number, number > 1) FROM numbers(4);
@@ -35,7 +35,7 @@ SELECT LAGINFRAME(1) OVER (); -- { serverError UNKNOWN_FUNCTION }
 SELECT MEDIAN(1); -- { serverError UNKNOWN_FUNCTION }
 
 SELECT '-- the names are matched ignoring case with the setting on';
-SET enable_case_insensitive_identifiers = 1;
+SET enable_case_insensitive_syntax = 1;
 SELECT TOSTRING(1), ToString(1), tostring(1) FORMAT TSVWithNames;
 SELECT ABS(-1), IF(1, 2, 3) FORMAT TSVWithNames;
 SELECT UNIQEXACT(number), uniqexactif(number, number > 1), SUMIF(number, number > 1), sumif(number, number > 1) FROM numbers(4);

@@ -79,10 +79,10 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
         join_use_nulls = parent_scope->join_use_nulls;
 }
 
-bool IdentifierResolveScope::isCaseInsensitiveIdentifiersEnabled() const
+bool IdentifierResolveScope::isCaseInsensitiveSyntaxEnabled() const
 {
     /// One predicate over the context, the same the builder used to lower-case the tree.
-    return isCaseInsensitiveIdentifiersSettingActive(context);
+    return isCaseInsensitiveSyntaxSettingActive(context);
 }
 
 [[maybe_unused]] const IdentifierResolveScope * IdentifierResolveScope::getNearestQueryScope() const
@@ -219,7 +219,7 @@ bool IdentifierResolveScope::canCacheIdentifier(
         return false;
 
     /// A dynamic path is read as the query spells it, and the key of the cache is lower-cased.
-    if (lookup.identifier.isCompound() && isCaseInsensitiveIdentifiersEnabled() && CaseInsensitiveResolution::isSpelledDifferently(lookup))
+    if (lookup.identifier.isCompound() && isCaseInsensitiveSyntaxEnabled() && CaseInsensitiveResolution::isSpelledDifferently(lookup))
         return false;
 
     /// Cannot use cache when the resolve context differs from the default — a cached
@@ -295,7 +295,7 @@ void IdentifierResolveScope::tryCacheIdentifier(
 
     /// The name of a niladic function is taken as the query spells it, and the key of the cache is lower-cased.
     if (result.resolve_place == IdentifierResolvePlace::NILADIC_FUNCTION
-        && isCaseInsensitiveIdentifiersEnabled() && CaseInsensitiveResolution::isSpelledDifferently(lookup))
+        && isCaseInsensitiveSyntaxEnabled() && CaseInsensitiveResolution::isSpelledDifferently(lookup))
         return;
 
     /// Don't cache a result whose subtree contains a `nullable_group_by_keys` node.

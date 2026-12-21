@@ -18,16 +18,16 @@ namespace DB
 
 struct IdentifierResolveScope;
 
-/// `enable_case_insensitive_identifiers` applies: it is on, the query is not a secondary one whose names the initiator has
+/// `enable_case_insensitive_syntax` applies: it is on, the query is not a secondary one whose names the initiator has
 /// resolved, and the context does not read identifiers as written (a stored definition, or names compared outside the analyzer).
 /// The only gate: used by `QueryTreeBuilder` to lower-case a tree and by the resolver to compare names ignoring case.
-bool isCaseInsensitiveIdentifiersSettingActive(const ContextPtr & context);
+bool isCaseInsensitiveSyntaxSettingActive(const ContextPtr & context);
 
 /// A context that reads identifiers as written, for text compared with real names (a stored definition, a DDL expression, a
 /// table function argument). Returns `context` unchanged when the setting is inactive, so nothing is copied with it off.
 ContextPtr copyContextReadingIdentifiersAsWritten(const ContextPtr & context);
 
-/// With `enable_case_insensitive_identifiers` identifiers are lower-cased: helpers for the names that are compared with them.
+/// With `enable_case_insensitive_syntax` identifiers are lower-cased: helpers for the names that are compared with them.
 struct CaseInsensitiveResolution
 {
     /// The only name of `names` equal to `name` ignoring ASCII case; throws `AMBIGUOUS_IDENTIFIER` for several distinct ones.

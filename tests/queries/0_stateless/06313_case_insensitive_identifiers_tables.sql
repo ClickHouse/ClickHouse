@@ -1,7 +1,7 @@
--- Database and table name resolution with enable_case_insensitive_identifiers.
+-- Database and table name resolution with enable_case_insensitive_syntax.
 -- Columns here are lower-case only.
 
-SET enable_case_insensitive_identifiers = 1;
+SET enable_case_insensitive_syntax = 1;
 
 DROP TABLE IF EXISTS MixedCase;
 DROP TABLE IF EXISTS lower;
@@ -89,7 +89,7 @@ SELECT count() FROM no_such_table_06313; -- { serverError UNKNOWN_TABLE }
 SELECT count() FROM {CLICKHOUSE_DATABASE:Identifier}.no_such_table; -- { serverError UNKNOWN_TABLE }
 
 -- With the setting off every case mismatch is unknown; only the exact name resolves, with the same codes.
-SET enable_case_insensitive_identifiers = 0;
+SET enable_case_insensitive_syntax = 0;
 SELECT count() FROM mixedcase; -- { serverError UNKNOWN_TABLE }
 SELECT id FROM LOWER; -- { serverError UNKNOWN_TABLE }
 SELECT joinGet(mixedjoin, 'v', toUInt64(1)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }

@@ -1,4 +1,4 @@
--- Column, subcolumn and qualifier resolution for `enable_case_insensitive_identifiers`.
+-- Column, subcolumn and qualifier resolution for `enable_case_insensitive_syntax`.
 -- Every identifier is lower-cased first, then matched against the real, stored names ignoring case.
 
 DROP TABLE IF EXISTS t_ci;
@@ -72,7 +72,7 @@ SELECT t_ci.ID FROM t_ci; -- { serverError UNKNOWN_IDENTIFIER }
 SELECT point.x FROM t_ci; -- { serverError UNKNOWN_IDENTIFIER }
 SELECT Number FROM numbers(3); -- { serverError UNKNOWN_IDENTIFIER }
 
-SET enable_case_insensitive_identifiers = 1;
+SET enable_case_insensitive_syntax = 1;
 
 SELECT '-- plain column';
 SELECT id, username FROM t_ci;

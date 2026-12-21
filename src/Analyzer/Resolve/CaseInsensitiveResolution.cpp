@@ -24,7 +24,7 @@ namespace DB
 
 namespace Setting
 {
-    extern const SettingsBool enable_case_insensitive_identifiers;
+    extern const SettingsBool enable_case_insensitive_syntax;
 }
 
 namespace ErrorCodes
@@ -32,16 +32,16 @@ namespace ErrorCodes
     extern const int AMBIGUOUS_IDENTIFIER;
 }
 
-bool isCaseInsensitiveIdentifiersSettingActive(const ContextPtr & context)
+bool isCaseInsensitiveSyntaxSettingActive(const ContextPtr & context)
 {
-    return context->getSettingsRef()[Setting::enable_case_insensitive_identifiers]
+    return context->getSettingsRef()[Setting::enable_case_insensitive_syntax]
         && context->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY
         && !context->areIdentifiersReadAsWritten();
 }
 
 ContextPtr copyContextReadingIdentifiersAsWritten(const ContextPtr & context)
 {
-    if (!isCaseInsensitiveIdentifiersSettingActive(context))
+    if (!isCaseInsensitiveSyntaxSettingActive(context))
         return context;
     auto copy = Context::createCopy(context);
     copy->setIdentifiersReadAsWritten(true);

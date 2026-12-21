@@ -1,4 +1,4 @@
--- Stored definitions under `enable_case_insensitive_identifiers`.
+-- Stored definitions under `enable_case_insensitive_syntax`.
 -- Stored SQL (view bodies, ALIAS/DEFAULT expressions, Distributed definitions) is read exactly as written;
 -- only the identifiers of the running query are matched ignoring case.
 
@@ -19,7 +19,7 @@ DROP TABLE IF EXISTS t_chk_mixed;
 DROP TABLE IF EXISTS t_drop;
 DROP ROW POLICY IF EXISTS t_rp_pol ON t_rp;
 
-SET enable_case_insensitive_identifiers = 1;
+SET enable_case_insensitive_syntax = 1;
 
 SELECT '-- CREATE TABLE AS SELECT lower-cases result column names';
 CREATE TABLE t_as ENGINE = MergeTree ORDER BY tuple() AS SELECT 1 AS Mixed, 2 AS UPPER;
@@ -37,9 +37,9 @@ SELECT * FROM v_ci FORMAT TSVWithNames;
 -- Querying the view with identifiers in another case matches ignoring case; the header reflects the written names.
 SELECT id, myname FROM v_ci FORMAT TSVWithNames;
 -- The view definition does not depend on the setting state at query time.
-SET enable_case_insensitive_identifiers = 0;
+SET enable_case_insensitive_syntax = 0;
 SELECT * FROM v_ci FORMAT TSVWithNames;
-SET enable_case_insensitive_identifiers = 1;
+SET enable_case_insensitive_syntax = 1;
 
 SELECT '-- CREATE MATERIALIZED VIEW keeps the body as written';
 CREATE TABLE mv_src (Id UInt64, Val UInt64) ENGINE = MergeTree ORDER BY Id;
@@ -95,8 +95,8 @@ SELECT Id FROM TbMixed AS E ORDER BY Id SETTINGS additional_table_filters = {'E'
 -- twin: the all-lower-case schema with the setting off keeps the filter.
 CREATE TABLE tbmixed_l (id UInt64) ENGINE = MergeTree ORDER BY id;
 INSERT INTO tbmixed_l VALUES (1), (2), (3);
-SELECT id FROM tbmixed_l ORDER BY id SETTINGS additional_table_filters = {'tbmixed_l' : 'id = 1'}, enable_case_insensitive_identifiers = 0;
-SELECT id FROM tbmixed_l AS e ORDER BY id SETTINGS additional_table_filters = {'e' : 'id = 1'}, enable_case_insensitive_identifiers = 0;
+SELECT id FROM tbmixed_l ORDER BY id SETTINGS additional_table_filters = {'tbmixed_l' : 'id = 1'}, enable_case_insensitive_syntax = 0;
+SELECT id FROM tbmixed_l AS e ORDER BY id SETTINGS additional_table_filters = {'e' : 'id = 1'}, enable_case_insensitive_syntax = 0;
 
 SELECT '-- Distributed / remote over a mixed-case table';
 -- A shard / replica query is read as written: the initiator resolves the names and the real ones reach the
@@ -114,7 +114,7 @@ INSERT INTO t_chk VALUES (5, 100, 1);
 -- The constraint `Id > 10` is lower-cased to `id > 10`, which is ambiguous between `id` and `Id`, as it is in the query.
 SELECT count() FROM t_chk WHERE id > 10 SETTINGS convert_query_to_cnf = 1, optimize_using_constraints = 1; -- { serverError AMBIGUOUS_IDENTIFIER }
 SELECT count() FROM t_chk WHERE v > 10 SETTINGS convert_query_to_cnf = 1, optimize_using_constraints = 1; -- { serverError AMBIGUOUS_IDENTIFIER }
-SELECT count() FROM t_chk WHERE id > 10 SETTINGS convert_query_to_cnf = 1, optimize_using_constraints = 1, enable_case_insensitive_identifiers = 0;
+SELECT count() FROM t_chk WHERE id > 10 SETTINGS convert_query_to_cnf = 1, optimize_using_constraints = 1, enable_case_insensitive_syntax = 0;
 CREATE TABLE t_chk_mixed (Mixed UInt32, CONSTRAINT c CHECK Mixed > 10) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_chk_mixed VALUES (100);
 SELECT count() FROM t_chk_mixed WHERE Mixed > 10 SETTINGS convert_query_to_cnf = 1, optimize_using_constraints = 1;
