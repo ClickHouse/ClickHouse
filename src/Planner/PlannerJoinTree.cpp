@@ -1473,37 +1473,38 @@ std::unique_ptr<ExpressionStep> createComputeAliasColumnsStep(
     AliasColumnExpressions & alias_column_expressions, const SharedHeader & current_header)
 {
     ActionsDAG merged_alias_columns_actions_dag(current_header->getColumnsWithTypeAndName());
-    ActionsDAG::NodeRawConstPtrs action_dag_outputs = merged_alias_columns_actions_dag.getInputs();
-
-    ActionsDAG::NodeNameToNode node_name_to_node;
-    for (auto & alias_column_expression : alias_column_expressions)
-    {
-        auto & alias_column_actions_dag = alias_column_expression.second;
-        const auto & current_outputs = alias_column_actions_dag.getOutputs();
-        action_dag_outputs.insert(action_dag_outputs.end(), current_outputs.begin(), current_outputs.end());
-        merged_alias_columns_actions_dag.mergeNodes(std::move(alias_column_actions_dag), node_name_to_node);
-    }
-
-    /// Same result as `addOrReplaceInOutputs` for each of `action_dag_outputs`, without rescanning the outputs.
-    std::unordered_map<std::string_view, const ActionsDAG::Node *> name_to_last_node;
-    for (const auto * node : action_dag_outputs)
-        name_to_last_node.insert_or_assign(node->result_name, node);
-
     auto & outputs = merged_alias_columns_actions_dag.getOutputs();
-    for (auto & output : outputs)
-        if (auto it = name_to_last_node.find(output->result_name); it != name_to_last_node.end())
-            output = it->second;
-    for (const auto * output : outputs)
-        name_to_last_node.erase(output->result_name);
-    for (const auto * node : action_dag_outputs)
+    auto columns = merged_alias_columns_actions_dag.getInputs();
+
+    /// Only inputs of an ALIAS expression refer to columns by name. An intermediate
+    /// result such as toString(c) can have the same name as an unrelated stored column.
+    std::unordered_map<std::string_view, size_t> column_positions;
+    for (size_t i = 0; i < columns.size(); ++i)
+        column_positions.emplace(columns[i]->result_name, i);
+
+    for (auto & [name, actions] : alias_column_expressions)
     {
-        if (auto it = name_to_last_node.find(node->result_name); it != name_to_last_node.end())
-        {
-            outputs.push_back(it->second);
-            name_to_last_node.erase(it);
-        }
+        /// Expose just the required columns to mergeInplace, so each merge is linear
+        /// in the size of the expression even for tables with many ALIAS columns.
+        outputs.clear();
+        for (const auto * input : actions.getInputs())
+            if (auto it = column_positions.find(input->result_name); it != column_positions.end())
+                outputs.push_back(columns[it->second]);
+
+        merged_alias_columns_actions_dag.mergeInplace(std::move(actions));
+        /// Each ALIAS expression has exactly one output. Later aliases can read it.
+        auto [it, inserted] = column_positions.emplace(name, columns.size());
+        if (inserted)
+            columns.push_back(outputs.front());
+        else
+            columns[it->second] = outputs.front();
     }
-    merged_alias_columns_actions_dag.removeUnusedActions(false);
+
+    outputs = std::move(columns);
+    if (alias_column_expressions.size() > 1)
+        merged_alias_columns_actions_dag.deduplicateSubtrees();
+    else
+        merged_alias_columns_actions_dag.removeUnusedActions(false);
 
     auto alias_column_step = std::make_unique<ExpressionStep>(current_header, std::move(merged_alias_columns_actions_dag));
     alias_column_step->setStepDescription("Compute alias columns");
