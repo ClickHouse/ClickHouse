@@ -17,4 +17,6 @@ for _ in {1..3}; do
     $CLICKHOUSE_CLIENT -q "TRUNCATE TABLE j"
 done
 
+$CLICKHOUSE_CLIENT -q "DROP TABLE j"
+
 echo OK
