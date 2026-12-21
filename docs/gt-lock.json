@@ -79629,47 +79629,47 @@
     },
     {
       "fileId": "35a3b630543ce51d6066acc94065d40910c4e93a41ab3d6dfd7223efb7cfe651",
-      "versionId": "d58ae118897ced4f9a592ad6ebbba572aa40faec2891ac67048898c4c7d3e7f4",
+      "versionId": "6b3fad35c28bd40701365c03a1ca36af2059943b88feb192a280876bb33a5262",
       "translations": {
         "pt-BR": {
-          "updatedAt": "2026-12-08T12:00:34.740Z",
+          "updatedAt": "2026-12-21T14:04:33.232Z",
           "fileName": "pt-BR/integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx",
-          "postProcessHash": "706147e7e71496cc5e757f91dd2447dde6286135c74024d0c9c8d1caf961c65f"
+          "postProcessHash": "9bc45fcc39de5b928885baefd713c917e2346f4aae074e513258c4d5d47d05d1"
         },
         "ru": {
-          "updatedAt": "2026-12-08T12:00:34.740Z",
+          "updatedAt": "2026-12-21T14:04:33.231Z",
           "fileName": "ru/integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx",
-          "postProcessHash": "e4c9ecd4ab6cf94dca5ebeaf52a29e7b112e3729c25e2be13ec178a9d4038707"
+          "postProcessHash": "579ef9169a419ab47b7a898b023066d2760d07d8ed71f15b7a0bce447f47e685"
         },
         "ja": {
-          "updatedAt": "2026-12-08T12:00:34.741Z",
+          "updatedAt": "2026-12-21T14:04:33.231Z",
           "fileName": "ja/integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx",
-          "postProcessHash": "787efe5a21d0c555d105a6f2949595a851b1b83b94b8a8c373efd20140b8baac"
+          "postProcessHash": "e8edaaf4709f032f42c1f8eb253ba5d36ff48266e81984d8bcb8cfbf69ccc17d"
         },
         "es": {
-          "updatedAt": "2026-12-08T12:00:34.741Z",
+          "updatedAt": "2026-12-21T14:04:33.231Z",
           "fileName": "es/integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx",
-          "postProcessHash": "008e74de0c14d6d4e1eccbd3c22e2698254896b2ae0ddf79add67745761e657d"
+          "postProcessHash": "d6afc707dd4919893775f37a6dd26e08a198acda70b9fb7c21e48bff9264ab28"
         },
         "fr": {
-          "updatedAt": "2026-12-08T12:00:34.742Z",
+          "updatedAt": "2026-12-21T14:04:33.232Z",
           "fileName": "fr/integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx",
-          "postProcessHash": "e95cec43047f088d4d1b1e5a3b830b4fb24a7887eea1b0622dcb93b1a9b9edc9"
+          "postProcessHash": "44c2dca8f912ebc7d19c31c2b7658acbba57bf138990dfd44baf42b24fb3c814"
         },
         "zh": {
-          "updatedAt": "2026-12-08T12:00:34.742Z",
+          "updatedAt": "2026-12-21T14:04:33.232Z",
           "fileName": "zh/integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx",
-          "postProcessHash": "e112e67a7365f3bedbfdfd477f850be3681cf846a8f40386d9f1ade4e5c76d76"
+          "postProcessHash": "6efc0b22fb2ddbf9694d2109960e59a77b3570df204f99980ac1bb6ae2b25790"
         },
         "ko": {
-          "updatedAt": "2026-12-08T12:00:34.743Z",
+          "updatedAt": "2026-12-21T14:04:33.232Z",
           "fileName": "ko/integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx",
-          "postProcessHash": "b5acd84c788d2748e43f345078efc6c09dea825857d4f6cb765d43280530408d"
+          "postProcessHash": "2d32c0e3acd8327bad165722a18f78089205b02b11f81d812a2741aa054184d0"
         },
         "ar": {
-          "updatedAt": "2026-12-08T12:00:34.744Z",
+          "updatedAt": "2026-12-21T14:04:33.233Z",
           "fileName": "ar/integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx",
-          "postProcessHash": "c4f2544ef634ecf0432c3a5be53da84b36f63285f00d3ac8dd823ca989ce4676"
+          "postProcessHash": "b78964ccaad90440445439eadb5956a53e52a4f8195924989d4465f30bdb9514"
         }
       },
       "fileName": "integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx"
