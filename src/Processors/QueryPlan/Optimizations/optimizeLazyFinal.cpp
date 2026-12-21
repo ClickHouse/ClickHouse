@@ -103,8 +103,16 @@ static std::optional<LazyFinalPreFinalFilters> collectPreFinalFilters(
     if (!data.merging_params.is_deleted_column.empty())
         required_columns.insert(data.merging_params.is_deleted_column);
 
-    /// A nondeterministic or stateful predicate must not run on the extra rows of the winner-selection read.
-    auto is_safe_to_push = [](const ActionsDAG & dag) { return !dag.hasNonDeterministic() && !dag.hasStatefulFunctions(); };
+    /// A predicate that can change when it is evaluated again in the same query must not run on the winner-selection read.
+    auto is_safe_to_push = [](const ActionsDAG & dag) { return !dag.hasNonDeterministicOrStatefulFunctions(); };
+
+    /// The winner selection adds columns of its own after the read, so no other filter input may leave the read.
+    auto keep_outputs = [](ActionsDAG & dag, const String & filter_column_name, const NameSet & names)
+    {
+        std::erase_if(
+            dag.getOutputs(),
+            [&](const auto * output) { return output->result_name != filter_column_name && !names.contains(output->result_name); });
+    };
 
     NameSet extra_columns_seen;
     const auto & columns_description = storage_snapshot->metadata->getColumns();
@@ -127,13 +135,10 @@ static std::optional<LazyFinalPreFinalFilters> collectPreFinalFilters(
         auto cloned = std::make_shared<FilterDAGInfo>();
         cloned->actions = cloneFilterSubDAG(query_info.row_level_filter->actions, query_info.row_level_filter->column_name);
         cloned->column_name = query_info.row_level_filter->column_name;
-        cloned->do_remove_column
-            = query_info.row_level_filter->do_remove_column && !required_columns.contains(cloned->column_name);
 
         if (!is_safe_to_push(cloned->actions))
             return std::nullopt;
 
-        collect_storage_inputs(cloned->actions);
         result.row_level_filter = std::move(cloned);
     }
 
@@ -142,16 +147,31 @@ static std::optional<LazyFinalPreFinalFilters> collectPreFinalFilters(
         auto cloned = std::make_shared<PrewhereInfo>(query_info.prewhere_info->clone());
         cloned->prewhere_actions
             = cloneFilterSubDAG(query_info.prewhere_info->prewhere_actions, query_info.prewhere_info->prewhere_column_name);
-        cloned->remove_prewhere_column
-            = query_info.prewhere_info->remove_prewhere_column && !required_columns.contains(cloned->prewhere_column_name);
+        cloned->remove_prewhere_column = !required_columns.contains(cloned->prewhere_column_name);
         /// Nothing above this read consumes the predicate column, so the read itself drops the rows.
         cloned->need_filter = true;
 
         if (!is_safe_to_push(cloned->prewhere_actions))
             return std::nullopt;
 
+        keep_outputs(cloned->prewhere_actions, cloned->prewhere_column_name, required_columns);
         collect_storage_inputs(cloned->prewhere_actions);
         result.prewhere_info = std::move(cloned);
+    }
+
+    if (result.row_level_filter)
+    {
+        /// The PREWHERE runs after the row-level filter, on the columns it passes through.
+        NameSet row_level_filter_outputs = required_columns;
+        if (result.prewhere_info)
+        {
+            for (const auto * input : result.prewhere_info->prewhere_actions.getInputs())
+                row_level_filter_outputs.insert(input->result_name);
+        }
+
+        result.row_level_filter->do_remove_column = !row_level_filter_outputs.contains(result.row_level_filter->column_name);
+        keep_outputs(result.row_level_filter->actions, result.row_level_filter->column_name, row_level_filter_outputs);
+        collect_storage_inputs(result.row_level_filter->actions);
     }
 
     return result;
@@ -785,7 +805,12 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
             fixed->column_name = set_query_info.row_level_filter->column_name;
             /// Same reasoning as `remove_prewhere_column` above: keep the row-level-filter column
             /// when the copied WHERE still consumes it, checking all of the WHERE's inputs.
-            fixed->do_remove_column = !filter_all_inputs.contains(fixed->column_name);
+            /// The PREWHERE runs after the row-level filter and may read that column as well.
+            const bool prewhere_reads_column = set_query_info.prewhere_info
+                && std::ranges::any_of(
+                    set_query_info.prewhere_info->prewhere_actions.getInputs(),
+                    [&](const auto * input) { return input->result_name == fixed->column_name; });
+            fixed->do_remove_column = !filter_all_inputs.contains(fixed->column_name) && !prewhere_reads_column;
             set_query_info.row_level_filter = std::move(fixed);
         }
 

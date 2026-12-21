@@ -17,12 +17,21 @@ is_deleted_policy	[1,2]	[1,2]	same
 is_deleted_policy_optimized	1
 is_deleted_prewhere	[1,2,3]	[1,2,3]	same
 is_deleted_prewhere_optimized	1
+-- a filter column must not reach the winner selection, which computes columns of the same names
+internal_names_prewhere	[1,2]	[1,2]	same
+internal_names_prewhere_optimized	1
+internal_names_policy_and_prewhere	[1,2]	[1,2]	same
+internal_names_policy_and_prewhere_optimized	1
+internal_names_bare_policy_and_prewhere	[1,2]	[1,2]	same
+internal_names_bare_policy_and_prewhere_optimized	1
 -- an unsafe pre-FINAL filter must not be pushed into the winner-selection read
 nondeterministic_policy_not_optimized	0
 nondeterministic_policy_not_runs	0
 nondeterministic_policy	[1,2]	[1,2]	same
 stateful_policy_not_optimized	0
 stateful_policy	[1,2]	[1,2]	same
+query_constant_prewhere	[1,2]	[1,2]	same
+query_constant_prewhere_optimized	1
 nondeterministic_prewhere_not_optimized	0
 nondeterministic_prewhere	[1,2]	[1,2]	same
 -- a throwing pre-FINAL filter behaves the same with and without the optimization

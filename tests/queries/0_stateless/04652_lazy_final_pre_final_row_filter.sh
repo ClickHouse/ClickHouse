@@ -39,6 +39,7 @@ cleanup() {
     ch "DROP ROW POLICY IF EXISTS ${POLICY}_fp_safe ON t_fp" 2>/dev/null
     ch "DROP ROW POLICY IF EXISTS ${POLICY}_mix ON t_mix" 2>/dev/null
     ch "DROP ROW POLICY IF EXISTS ${POLICY}_mix_rand ON t_mix" 2>/dev/null
+    ch "DROP ROW POLICY IF EXISTS ${POLICY}_col ON t_col" 2>/dev/null
 }
 cleanup
 
@@ -60,6 +61,7 @@ DROP TABLE IF EXISTS t_rev;
 DROP TABLE IF EXISTS t_txt;
 DROP TABLE IF EXISTS t_fp;
 DROP TABLE IF EXISTS t_mix;
+DROP TABLE IF EXISTS t_col;
 
 -- Key 1's overall winner is flag = 1, so a filter applied BEFORE the merge must surface its
 -- flag = 0 row, while a filter applied after the merge must not. Key 2's winner is flag = 0, so
@@ -165,6 +167,16 @@ INSERT INTO t_mix VALUES (1, 0, 1);
 INSERT INTO t_mix VALUES (1, 1, 2);
 INSERT INTO t_mix VALUES (2, 0, 1);
 INSERT INTO t_mix VALUES (10, 0, 1);
+
+-- Filter columns named like the columns the winner selection computes after its read. Key 1's overall
+-- winner fails both filters and key 2's passes them, as in t.
+CREATE TABLE t_col (k UInt64, __lazy_final_tiebreaker UInt8, __global_row_index UInt8, version UInt64)
+ENGINE = ReplacingMergeTree(version) ORDER BY k SETTINGS index_granularity = 1;
+SYSTEM STOP MERGES t_col;
+INSERT INTO t_col VALUES (1, 1, 1, 1);
+INSERT INTO t_col VALUES (1, 0, 0, 2);
+INSERT INTO t_col VALUES (2, 0, 0, 1);
+INSERT INTO t_col VALUES (2, 1, 1, 2);
 "
 
 # ORDER BY on the FINAL query disables the optimization (readsInOrder), so the results are
@@ -265,8 +277,22 @@ ch "DROP ROW POLICY ${POLICY}_del ON t_del"
 run_pair   "is_deleted_prewhere"           "SELECT arraySort(groupArray(k)) FROM t_del FINAL PREWHERE is_deleted = 0" ""
 lazy_fires "is_deleted_prewhere_optimized" "SELECT arraySort(groupArray(k)) FROM t_del FINAL PREWHERE is_deleted = 0" ""
 
+echo "-- a filter column must not reach the winner selection, which computes columns of the same names"
+run_pair   "internal_names_prewhere"           "SELECT arraySort(groupArray(k)) FROM t_col FINAL PREWHERE __lazy_final_tiebreaker = 1 AND __global_row_index = 1" ""
+lazy_fires "internal_names_prewhere_optimized" "SELECT arraySort(groupArray(k)) FROM t_col FINAL PREWHERE __lazy_final_tiebreaker = 1 AND __global_row_index = 1" ""
+# The row-level filter runs first and must still pass the PREWHERE's column through.
+ch "CREATE ROW POLICY ${POLICY}_col ON t_col AS RESTRICTIVE FOR SELECT USING __lazy_final_tiebreaker = 1 TO ALL"
+run_pair   "internal_names_policy_and_prewhere"           "SELECT arraySort(groupArray(k)) FROM t_col FINAL PREWHERE __global_row_index = 1" "apply_row_policy_after_final = 0, "
+lazy_fires "internal_names_policy_and_prewhere_optimized" "SELECT arraySort(groupArray(k)) FROM t_col FINAL PREWHERE __global_row_index = 1" "apply_row_policy_after_final = 0, "
+ch "DROP ROW POLICY ${POLICY}_col ON t_col"
+# A bare column as the policy's predicate is that pass-through column too.
+ch "CREATE ROW POLICY ${POLICY}_col ON t_col AS RESTRICTIVE FOR SELECT USING __lazy_final_tiebreaker TO ALL"
+run_pair   "internal_names_bare_policy_and_prewhere"           "SELECT arraySort(groupArray(k)) FROM t_col FINAL PREWHERE __lazy_final_tiebreaker = 1" "apply_row_policy_after_final = 0, "
+lazy_fires "internal_names_bare_policy_and_prewhere_optimized" "SELECT arraySort(groupArray(k)) FROM t_col FINAL PREWHERE __lazy_final_tiebreaker = 1" "apply_row_policy_after_final = 0, "
+ch "DROP ROW POLICY ${POLICY}_col ON t_col"
+
 echo "-- an unsafe pre-FINAL filter must not be pushed into the winner-selection read"
-# Nondeterministic: rand() is caught by the hasNonDeterministic half of the safety check.
+# Nondeterministic within the query: rand() is rejected by the safety check.
 ch "CREATE ROW POLICY ${POLICY}_rand ON t AS RESTRICTIVE FOR SELECT USING (flag = 0 AND rand() % 1 = 0) TO ALL"
 lazy_fires "nondeterministic_policy_not_optimized" "SELECT arraySort(groupArray(k)) FROM t FINAL" "apply_row_policy_after_final = 0, "
 # Negative control for the three `_runs` arms: a helper that always reported "enabled" would pass them all.
@@ -275,11 +301,14 @@ run_pair   "nondeterministic_policy"               "SELECT arraySort(groupArray(
 ch "DROP ROW POLICY ${POLICY}_rand ON t"
 # Stateful but deterministic: timeSeriesStoreTags writes to the per-query tags collector, so
 # evaluating it on the winner-selection read's extra rows would record tags for rows the query never
-# returns. It is declared deterministic, so only the hasStatefulFunctions half rejects it.
+# returns. It is declared deterministic, so only its statefulness rejects it.
 ch "CREATE ROW POLICY ${POLICY}_state ON t AS RESTRICTIVE FOR SELECT USING (flag = 0 AND timeSeriesStoreTags(toUInt64(k), [('t', 'x')]) = k) TO ALL"
 lazy_fires "stateful_policy_not_optimized" "SELECT arraySort(groupArray(k)) FROM t FINAL" "apply_row_policy_after_final = 0, "
 run_pair   "stateful_policy"               "SELECT arraySort(groupArray(k)) FROM t FINAL" "apply_row_policy_after_final = 0, "
 ch "DROP ROW POLICY ${POLICY}_state ON t"
+# Positive control: now() is not deterministic, but it is within one query, so it is pushed.
+run_pair   "query_constant_prewhere"           "SELECT arraySort(groupArray(k)) FROM t FINAL PREWHERE flag = 0 AND now() > toDateTime('2000-01-01 00:00:00', 'UTC')" ""
+lazy_fires "query_constant_prewhere_optimized" "SELECT arraySort(groupArray(k)) FROM t FINAL PREWHERE flag = 0 AND now() > toDateTime('2000-01-01 00:00:00', 'UTC')" ""
 # The safety check runs once per filter kind, on the cloned row-level filter and on the cloned
 # prewhere independently. With no row policy in place only the prewhere-branch call can reject this
 # predicate, so this arm is what keeps that call load-bearing.
@@ -455,5 +484,6 @@ DROP TABLE t_rev;
 DROP TABLE t_txt;
 DROP TABLE t_fp;
 DROP TABLE t_mix;
+DROP TABLE t_col;
 "
 cleanup
