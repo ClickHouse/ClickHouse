@@ -209,7 +209,7 @@ SYSTEM DROP DISK METADATA CACHE <disk_name>
 
 Introduced in: v21.6.0
 
-Reloads the metadata of the disk `disk_name`. For a `MergeTree` table whose disks are all read-only, it also scans the table's data directory again and loads the data parts that appeared there since the last scan, so that the parts written to the same storage by another writer become visible without re-attaching the table. Parts removed from the storage are not detected. The MergeTree setting [`refresh_parts_interval`](/reference/settings/merge-tree-settings/refresh#refresh_parts_interval) does the same periodically.
+Reloads the metadata of the disk `disk_name`. For a `MergeTree` table whose disks are all read-only, it also scans the table's data directory again and loads the data parts that appeared there since the last scan, so that the parts written to the same storage by another writer become visible without re-attaching the table. The parts removed from the storage are removed from the table. The MergeTree setting [`refresh_parts_interval`](/reference/settings/merge-tree-settings/refresh#refresh_parts_interval) does the same periodically.
 
 ```sql
 SYSTEM RESTART DISK [ON CLUSTER cluster_name] disk_name
@@ -298,9 +298,14 @@ The compiled expression cache is enabled/disabled with the query/user/profile-le
 
 Clears the query condition cache.
 
+## SYSTEM CLEAR|DROP AI CALL RESULT CACHE {#drop-ai-call-result-cache}
+
+Clears the [AI call result cache](/reference/functions/regular-functions/ai-functions#ai-call-result-cache), the cache of the responses of AI providers.
+Its size is configured by the server setting `ai_call_result_cache_size`.
+
 ## SYSTEM CLEAR|DROP ENCRYPTION HEADERS CACHE {#drop-encryption-headers-cache}
 
-Clears the encryption headers cache. This cache holds the encryption headers read from the front of encrypted files and is used by the experimental `use_reader_executor` read path to avoid re-reading them; its size is configured by the `encryption_header_cache_size` server setting.
+Clears the encryption headers cache. This cache holds the encryption headers read from the front of encrypted files to avoid re-reading them; its size is configured by the `encryption_header_cache_size` server setting.
 
 ## SYSTEM CLEAR|DROP QUERY CACHE {#drop-query-cache}
 
@@ -1051,10 +1056,9 @@ The cleared caches include:
 - [page](#drop-page-cache)
 - [columns](#drop-columns-cache)
 - [query condition](#drop-query-condition-cache)
-- [encryption headers](#drop-encryption-headers-cache)
 - `UNIQUE KEY` delete bitmap caches
 
-The [query cache](#drop-query-cache) and the [filesystem cache](#drop-filesystem-cache) are kept.
+The [query cache](#drop-query-cache), the [filesystem cache](#drop-filesystem-cache) and the [encryption headers cache](#drop-encryption-headers-cache) are kept.
 
 ### SYSTEM RESTORE DATABASE REPLICA {#restore-database-replica}
 

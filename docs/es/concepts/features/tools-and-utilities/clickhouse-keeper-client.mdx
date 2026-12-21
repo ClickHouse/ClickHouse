@@ -10,7 +10,7 @@ Una aplicación cliente para interactuar con ClickHouse Keeper mediante su proto
 
 ## Opciones {#clickhouse-keeper-client}
 
-* `-q QUERY`, `--query=QUERY` — Consulta que se ejecutará. Si no se pasa este parámetro, `clickhouse-keeper-client` se iniciará en modo interactivo.
+* `-q QUERY`, `--query=QUERY` — Consulta que se ejecutará. La consulta también puede pasarse como argumento posicional. Si no se pasa este parámetro, `clickhouse-keeper-client` se iniciará en modo interactivo.
 * `-h HOST`, `--host=HOST` — Host del servidor. Valor predeterminado: `localhost`.
 * `-p N`, `--port=N` — Puerto del servidor. Valor predeterminado: 9181
 * `-c FILE_PATH`, `--config-file=FILE_PATH` — Establece la ruta del archivo de configuración para obtener la cadena de conexión. De forma predeterminada, se utiliza el primero de `config.xml`, `config.yaml` y `config.yml` que exista en el directorio actual.
@@ -77,6 +77,16 @@ keeper foo bar
 2
 ```
 
+## Mantener activo un nodo efímero {#clickhouse-keeper-client-ephemeral-node}
+
+Un nodo efímero solo existe mientras la sesión que lo creó sigue activa. Para mantenerlo activo desde un script de shell, termine la consulta con `watch`, que queda bloqueado hasta que el watch se activa. El nodo se elimina cuando el proceso finaliza y la sesión expira:
+
+```bash
+clickhouse-keeper-client -h localhost -p 9181 --query "create /my_lock 'owner' EPHEMERAL; exists /my_lock w; watch w"
+```
+
+El watch se activa si otro Client modifica o elimina el nodo, lo que también finaliza el comando.
+
 ## Comandos {#clickhouse-keeper-client-commands}
 
 * `ls '[path]' [watch_id]` -- Enumera los nodos de la ruta indicada (por defecto: cwd). Opcionalmente, establece un watch de hijos identificado por `watch_id`
@@ -94,7 +104,7 @@ keeper foo bar
 * `rm '<path>' [version]` -- Elimina el nodo solo si la versión coincide (por defecto: -1)
 * `rmr '<path>' [limit]` -- Elimina recursivamente la ruta si el tamaño del subárbol es menor que el límite. Requiere confirmación (límite por defecto = 100)
 * `flwc <command>` -- Ejecuta un comando de cuatro letras
-* `help` -- Imprime este mensaje
+* `help [command]` -- Imprime este mensaje o la ayuda del comando indicado
 * `get_direct_children_number '[path]'` -- Obtiene el número de nodos hijos directos bajo una ruta específica
 * `get_all_children_number '[path]'` -- Obtiene el número total de nodos hijos bajo una ruta específica
 * `get_stat '[path]'` -- Devuelve el stat del nodo (por defecto `.`)

@@ -260,7 +260,7 @@ void findXDBCSecretArguments(FunctionSecretArgumentsFinder & finder)
 SecretArgumentsSpec xdbcSecretArguments()
 {
     /// The DSN (connection string) may contain credentials.
-    return {.custom = findXDBCSecretArguments};
+    return {.custom = findXDBCSecretArguments, .destination_keys = {"datasource", "connection_settings"}};
 }
 
 namespace
@@ -516,7 +516,7 @@ SELECT * FROM odbc_t
             String database_or_schema;
             String table;
 
-            if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.getLocalContext(), true, nullptr, &args.table_id))
+            if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.getLocalContext(), xdbcSecretArguments(), true, nullptr, &args.table_id))
             {
                 if (Poco::toLower(name) == "jdbc")
                 {
@@ -587,6 +587,7 @@ SELECT * FROM odbc_t
         xdbcSecretArguments(),
         {
             .source_access_type = BridgeHelperMixin::getSourceAccessObject(),
+            .named_collection_argument = true,
         },
         documentation);
     }

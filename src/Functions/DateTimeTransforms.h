@@ -101,19 +101,6 @@ inline Int64 minTicksForDateTime64(Int64 scale_multiplier)
     return std::numeric_limits<Int64>::min();
 }
 
-/// `Time64` holds a signed clock reading within `[-999:59:59.9..., 999:59:59.9...]`, so both ends carry the
-/// sub-second tail of the last representable second and never come close to the `Int64` tick limit.
-/// `Time64` caps the scale at 9, so this cannot overflow `Int64`.
-inline Int64 maxTicksForTime64(Int64 scale_multiplier)
-{
-    return MAX_TIME_TIMESTAMP * scale_multiplier + scale_multiplier - 1;
-}
-
-inline Int64 minTicksForTime64(Int64 scale_multiplier)
-{
-    return -maxTicksForTime64(scale_multiplier);
-}
-
 /// The largest value of the floating-point type `T` that does not exceed `bound`, and the smallest one that is not
 /// below it. A conversion of an `Int64` bound to a floating-point type rounds to either side, and a bound that
 /// crossed the real one would let `convertToDecimal` overflow the `Int64` ticks (or make the cast of the product
@@ -955,6 +942,12 @@ struct ToWeekImpl
     static constexpr auto name = "toWeek";
     static constexpr bool value_may_be_string = true;
 
+    static UInt8 execute(UInt64 t, UInt8 week_mode, const DateLUTImpl & time_zone)
+    {
+        /// Retain the extended date range: UInt64 timestamps can exceed the 16-bit DayNum limit.
+        YearWeek yw = time_zone.toYearWeek(static_cast<Int64>(t), week_mode);
+        return yw.second;
+    }
     static UInt8 execute(Int64 t, UInt8 week_mode, const DateLUTImpl & time_zone)
     {
         // TODO: ditch conversion to DayNum, since it doesn't support extended range.
@@ -963,7 +956,8 @@ struct ToWeekImpl
     }
     static UInt8 execute(UInt32 t, UInt8 week_mode, const DateLUTImpl & time_zone)
     {
-        YearWeek yw = time_zone.toYearWeek(time_zone.toDayNum(t), week_mode);
+        /// Time zone conversion may put timestamp zero in 1969, which DayNum cannot represent.
+        YearWeek yw = time_zone.toYearWeek(static_cast<Int64>(t), week_mode);
         return yw.second;
     }
     static UInt8 execute(Int32 d, UInt8 week_mode, const DateLUTImpl & time_zone)
@@ -1207,11 +1201,22 @@ struct ToStartOfInterval<IntervalKind::Kind::Hour>
     }
     static UInt32 execute(UInt32 t, Int64 hours, const DateLUTImpl & time_zone, Int64)
     {
-        return time_zone.toStartOfHourInterval(t, hours);
+        /// Inlined into the per-row loop of the caller, so that the checks of `hours` and of the properties of
+        /// the time zone are done once before the loop. Without it, the compiler makes a call for every row,
+        /// which is a quarter slower for a one hour interval in zones such as `Asia/Kolkata`.
+        [[clang::always_inline]] return time_zone.toStartOfHourInterval(t, hours);
     }
-    static Int64 execute(Int64 t, Int64 hours, const DateLUTImpl & time_zone, Int64 scale_multiplier, std::optional<Int64> /*origin*/ = std::nullopt)
+    static Int64 execute(Int64 t, Int64 hours, const DateLUTImpl & time_zone, Int64 scale_multiplier, std::optional<Int64> origin = std::nullopt)
     {
-        return time_zone.toStartOfHourInterval(wholeSecondsRoundedDown(t, scale_multiplier), hours);
+        const Int64 whole_seconds = wholeSecondsRoundedDown(t, scale_multiplier);
+        if (!origin.has_value())
+            return time_zone.toStartOfHourInterval(whole_seconds, hours);
+
+        /// With an origin, `t` is the non-negative offset from it: a duration and not a point in time. It keeps
+        /// the grid counted from the local midnight, as the other units of this overload do, and does not follow
+        /// the clock on a day when the offset changes by a fraction of an hour: that would move the result off
+        /// the grid of whole hours whenever the duration, read as a time, happens to be on such a day.
+        return time_zone.toStartOfHourWindow(whole_seconds, hours);
     }
 };
 
@@ -1879,10 +1884,11 @@ struct TimeSlotImpl
 {
     static constexpr auto name = "timeSlot";
 
-    static UInt32 execute(const DecimalUtils::DecimalComponents<DateTime64> & t, const DateLUTImpl &)
+    static UInt32 execute(const DateTime64 & t, Int64 scale_multiplier, const DateLUTImpl & time_zone)
     {
         /// Clamped: see ToStartOfDayImpl.
-        return static_cast<UInt32>(std::clamp<Int64>(t.whole / 1800 * 1800, 0, std::numeric_limits<UInt32>::max()));
+        const Int64 seconds = executeExtendedResult(t, scale_multiplier, time_zone).value / scale_multiplier;
+        return static_cast<UInt32>(std::clamp<Int64>(seconds, 0, std::numeric_limits<UInt32>::max()));
     }
 
     static UInt32 execute(const DecimalUtils::DecimalComponents<Time64> & t, const DateLUTImpl &)
@@ -1910,18 +1916,15 @@ struct TimeSlotImpl
         throwTimeIsNotSupported(name);
     }
 
-    static DecimalUtils::DecimalComponents<DateTime64>  executeExtendedResult(const DecimalUtils::DecimalComponents<DateTime64> & t, const DateLUTImpl &)
+    /// Rounds in ticks: whole seconds rounded down and scaled back can go below the `Int64` minimum.
+    static DateTime64 executeExtendedResult(const DateTime64 & t, Int64 scale_multiplier, const DateLUTImpl &)
     {
-        if (likely(t.whole >= 0))
-            return {t.whole / 1800 * 1800, 0};
-        return {(t.whole + 1 - 1800) / 1800 * 1800, 0};
+        return DateTime64(DateLUTImpl::roundDownToMultiple(t.value, 1800 * scale_multiplier));
     }
 
     static DecimalUtils::DecimalComponents<Time64> executeExtendedResult(const DecimalUtils::DecimalComponents<Time64> & t, const DateLUTImpl &)
     {
-        if (likely(t.whole >= 0))
-            return {t.whole / 1800 * 1800, 0};
-        return {(t.whole + 1 - 1800) / 1800 * 1800, 0};
+        return {DateLUTImpl::roundDownToMultiple(t.whole, 1800), 0};
     }
 
     static Int64 executeExtendedResult(Int32, const DateLUTImpl &)
@@ -3239,7 +3242,8 @@ struct ToYYYYMMDDhhmmssImpl
     }
     static UInt64 execute(UInt32 t, const DateLUTImpl & time_zone)
     {
-        return time_zone.toNumYYYYMMDDhhmmss(t);
+        /// A `DateTime` is a `UInt32`, so it is never outside the lookup table.
+        return time_zone.toNumYYYYMMDDhhmmss<false>(t);
     }
     static UInt64 execute(Int32 d, const DateLUTImpl & time_zone)
     {
@@ -3247,7 +3251,8 @@ struct ToYYYYMMDDhhmmssImpl
     }
     static UInt64 execute(UInt16 d, const DateLUTImpl & time_zone)
     {
-        return time_zone.toNumYYYYMMDDhhmmss(time_zone.toDate(DayNum(d)));
+        /// `toDate` of a `DayNum` is a start-of-day timestamp read out of the lookup table.
+        return time_zone.toNumYYYYMMDDhhmmss<false>(time_zone.toDate(DayNum(d)));
     }
     static constexpr bool hasPreimage() { return false; }
 
@@ -3313,12 +3318,23 @@ struct AccurateOrNullConvertStrategyAdditions
     UInt32 scale { 0 };
 };
 
+/// Which values under the NULLs of the source of a conversion its transform must not see.
+enum class SourceNullsCheck : uint8_t
+{
+    None,
+    /// Every value: the transform of any value may throw, even of zero in a time zone west of UTC.
+    All,
+    /// A non-finite float: outside the `throw` overflow mode, it is the only value a transform rejects.
+    NonFinite,
+};
+
 template <typename FromType, typename ToType, typename Transform, bool is_extended_result = false, typename Additions = void *>
 struct Transformer
 {
-    template <typename FromTypeVector, typename ToTypeVector>
+    /// `source_nulls_check`: which values under the NULLs of `source_null_map` the transform does not see.
+    template <SourceNullsCheck source_nulls_check = SourceNullsCheck::None, typename FromTypeVector, typename ToTypeVector>
     static void vector(const FromTypeVector & vec_from, ToTypeVector & vec_to, const DateLUTImpl & time_zone, const Transform & transform,
-        [[maybe_unused]] ColumnUInt8::Container * vec_null_map_to, size_t input_rows_count)
+        [[maybe_unused]] ColumnUInt8::Container * vec_null_map_to, size_t input_rows_count, [[maybe_unused]] const UInt8 * source_null_map = nullptr)
     {
         using ValueType = typename ToTypeVector::value_type;
         vec_to.resize(input_rows_count);
@@ -3387,6 +3403,27 @@ struct Transformer
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
+            if constexpr (source_nulls_check == SourceNullsCheck::All)
+            {
+                if (source_null_map[i])
+                {
+                    vec_to[i] = ValueType{};
+                    continue;
+                }
+            }
+            else if constexpr (source_nulls_check == SourceNullsCheck::NonFinite && is_floating_point<FromValueType>)
+            {
+                /// Not reading the null map for the other values saves memory bandwidth.
+                if (!isFinite(vec_from[i])) [[unlikely]]
+                {
+                    if (source_null_map[i])
+                    {
+                        vec_to[i] = ValueType{};
+                        continue;
+                    }
+                }
+            }
+
             if constexpr (is_any_of<ToType, DataTypeDateTime64, DataTypeTime64>)
             {
                 if constexpr (is_any_of<Additions, AccurateConvertStrategyAdditions, AccurateOrNullConvertStrategyAdditions>)
@@ -3461,6 +3498,31 @@ struct Transformer
                                     && seconds <= MAX_DATE32_TIMESTAMP && seconds % DATE_SECONDS_PER_DAY == 0;
                             else
                                 is_valid_input = seconds >= 0 && seconds <= static_cast<Int64>(0xFFFFFFFFL);
+                        }
+                    }
+                    else if constexpr ((std::is_same_v<ToType, DataTypeDateTime> && is_any_of<FromType, DataTypeDate, DataTypeDate32, DataTypeDateTime64>)
+                        || (std::is_same_v<ToType, DataTypeDate> && is_any_of<FromType, DataTypeDate32, DataTypeDateTime, DataTypeDateTime64>))
+                    {
+                        /// The start of the day, or the day of the whole seconds, in `time_zone` must lie in the target's range.
+                        if constexpr (std::is_same_v<ToType, DataTypeDateTime>)
+                        {
+                            Int64 seconds = 0;
+                            if constexpr (std::is_same_v<FromType, DataTypeDateTime64>)
+                                seconds = wholeSecondsRoundedDown(vec_from[i].value, transform.getScaleMultiplier());
+                            else
+                                seconds = time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(vec_from[i])));
+                            is_valid_input = seconds >= 0 && seconds <= static_cast<Int64>(MAX_DATETIME_TIMESTAMP);
+                        }
+                        else
+                        {
+                            Int64 day = 0;
+                            if constexpr (std::is_same_v<FromType, DataTypeDate32>)
+                                day = vec_from[i];
+                            else if constexpr (std::is_same_v<FromType, DataTypeDateTime>)
+                                day = time_zone.toDayNum(static_cast<Int64>(vec_from[i]));
+                            else
+                                day = time_zone.toDayNum(wholeSecondsRoundedDown(vec_from[i].value, transform.getScaleMultiplier()));
+                            is_valid_input = day >= 0 && day <= DATE_LUT_MAX_DAY_NUM;
                         }
                     }
                     else if constexpr (std::is_same_v<ToType, DataTypeTime>)
@@ -3552,11 +3614,14 @@ struct Transformer
 template <typename FromDataType, typename ToDataType, typename Transform, bool is_extended_result = false>
 struct DateTimeTransformImpl
 {
-    template <typename Additions = void *>
+    template <typename Additions = void *, SourceNullsCheck source_nulls_check = SourceNullsCheck::None>
     static ColumnPtr execute(
-        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, const Transform & transform = {})
+        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, const Transform & transform = {},
+        const UInt8 * source_null_map = nullptr)
     {
+        /// With `source_nulls_check`, a conversion can pass the null map of its source, and the transform does not see those values under the NULLs.
         using Op = Transformer<FromDataType, ToDataType, Transform, is_extended_result, Additions>;
+
 
         const ColumnPtr source_col = arguments[0].column;
         if (const auto * sources = checkAndGetColumn<typename FromDataType::ColumnType>(source_col.get()))
@@ -3576,7 +3641,10 @@ struct DateTimeTransformImpl
             if (result_data_type.isDateTime() || result_data_type.isDateTime64())
             {
                 const auto & time_zone = dynamic_cast<const TimezoneMixin &>(*result_type).getTimeZone();
-                Op::vector(sources->getData(), col_to->getData(), time_zone, transform, vec_null_map_to, input_rows_count);
+                if (source_nulls_check != SourceNullsCheck::None && source_null_map)
+                    Op::template vector<source_nulls_check>(sources->getData(), col_to->getData(), time_zone, transform, vec_null_map_to, input_rows_count, source_null_map);
+                else
+                    Op::vector(sources->getData(), col_to->getData(), time_zone, transform, vec_null_map_to, input_rows_count);
             }
             else if (result_data_type.isTime() || result_data_type.isTime64())
             {
@@ -3590,7 +3658,10 @@ struct DateTimeTransformImpl
                         tz_ptr = &tz_mixin.getTimeZone();
                 }
                 const DateLUTImpl & tz = *tz_ptr;
-                Op::vector(sources->getData(), col_to->getData(), tz, transform, vec_null_map_to, input_rows_count);
+                if (source_nulls_check != SourceNullsCheck::None && source_null_map)
+                    Op::template vector<source_nulls_check>(sources->getData(), col_to->getData(), tz, transform, vec_null_map_to, input_rows_count, source_null_map);
+                else
+                    Op::vector(sources->getData(), col_to->getData(), tz, transform, vec_null_map_to, input_rows_count);
             }
             else
             {
@@ -3599,7 +3670,10 @@ struct DateTimeTransformImpl
                     time_zone_argument_position = 2;
 
                 const DateLUTImpl & time_zone = extractTimeZoneFromFunctionArguments(arguments, time_zone_argument_position, 0);
-                Op::vector(sources->getData(), col_to->getData(), time_zone, transform, vec_null_map_to, input_rows_count);
+                if (source_nulls_check != SourceNullsCheck::None && source_null_map)
+                    Op::template vector<source_nulls_check>(sources->getData(), col_to->getData(), time_zone, transform, vec_null_map_to, input_rows_count, source_null_map);
+                else
+                    Op::vector(sources->getData(), col_to->getData(), time_zone, transform, vec_null_map_to, input_rows_count);
             }
 
             if constexpr (is_any_of<Additions, DateTimeAccurateOrNullConvertStrategyAdditions, AccurateOrNullConvertStrategyAdditions>)

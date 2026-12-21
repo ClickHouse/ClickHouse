@@ -1,0 +1,9 @@
+=== the default user holds the global privilege: every queue entry of the two databases ===
+db_full	a2	GET_PART
+db_part	hidden	GET_PART
+db_part	visible	GET_PART
+=== the external database holds no replicated table ===
+0
+=== granted on one whole database and on one table of the other ===
+db_full	a2	GET_PART
+db_part	visible	GET_PART

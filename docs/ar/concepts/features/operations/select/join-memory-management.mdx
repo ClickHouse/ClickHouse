@@ -1,0 +1,80 @@
+---
+title: 'إدارة ذاكرة JOIN والكتابة إلى القرص'
+sidebarTitle: 'الذاكرة والكتابة إلى القرص'
+description: 'الحدود وعتبات الكتابة والتخزين المؤقت المستخدمة في عمليات JOIN في ClickHouse.'
+keywords: ['ذاكرة JOIN', 'كتابة JOIN إلى القرص', 'max_bytes_in_join', 'الربط بالتجزئة بأسلوب Grace', 'التخزين المؤقت', 'التجزئة بأسلوب Robin Hood']
+doc_type: 'guide'
+---
+
+تتحكم مجموعتان من الإعدادات في ذاكرة JOIN. ففي معظم الخوارزميات، تُوقف الحدود الصارمة الاستعلام عندما يتجاوز حجم حالة JOIN الحد المسموح به. أما عتبات الكتابة فتدفع JOIN إلى كتابة جزء من حالته على القرص، بما يتيح للاستعلام مواصلة التنفيذ.
+
+## الحدود الصارمة {#hard-limits}
+
+* يحدّ [`max_rows_in_join`](/ar/reference/settings/session-settings/max-rows#max_rows_in_join) من عدد الصفوف في بنية البيانات الخاصة بالجانب الأيمن من JOIN، وهي عادةً جدول تجزئة.
+* يحدّ [`max_bytes_in_join`](/ar/reference/settings/session-settings/max-bytes#max_bytes_in_join) من حجم بنية البيانات نفسها بالبايتات.
+* يحدد [`join_overflow_mode`](/ar/reference/settings/session-settings/join#join_overflow_mode) الإجراء المتخذ عند بلوغ أيٍّ من الحدّين.
+
+ينطبق كلا الحدّين أيضًا على [محرك الجدول `Join`](/ar/reference/engines/table-engines/special/join). وإذا احتوى الاستعلام على عدة عمليات JOIN، يتحقق ClickHouse من الحدود في كل JOIN منها.
+
+في الخوارزميات القائمة على التجزئة، بما فيها الخوارزميات التي تكتب البيانات إلى القرص، يؤدي بلوغ أحد الحدود إلى إيقاف الاستعلام، ولا يؤدي أبدًا إلى كتابة JOIN إلى القرص. ولذلك فإن الحد الذي يساوي عتبة الكتابة أو يقل عنها يوقف الاستعلام عادةً قبل أن يتمكن JOIN من الكتابة إلى القرص.
+
+يستعيد الإعداد [`legacy_join_size_limits_trigger_spilling`](/ar/reference/settings/session-settings/other#legacy_join_size_limits_trigger_spilling) سلوك الإصدارات السابقة للإصدار 26.10، إذ كانت الحدود الصارمة فيها تجعل الجزء الذي يعمل أصلًا على القرص من JOIN يواصل الكتابة إلى القرص بدلًا من إيقاف الاستعلام. ومع تفعيل هذا الإعداد، يكتب `grace_hash` إلى القرص استنادًا إلى الحدود الصارمة وحدها متجاهلًا عتبات الكتابة. أما `hash` و`parallel_hash` فيظلان يبدآن الكتابة إلى القرص عند عتبة الكتابة، ويواصلان معاملة الحدود الصارمة بوصفها سقوفًا خلال مرحلتهما in-memory.
+
+يختلف سلوك الحدود مع الخوارزميات الأخرى:
+
+* في [`inequality`](/ar/concepts/features/operations/select/join-algorithms#inequality)، تنطبق الحدود على المدخلات المتراكمة من الجانبين معًا.
+* في [الآلية الاحتياطية block nested loop](/ar/concepts/features/operations/select/join-algorithms#block-nested-loop-fallback)، تنطبق الحدود على الجانب الأيمن المُجسَّد، بما في ذلك الكتل المُرحَّلة إلى القرص.
+* في [`partial_merge`](/ar/concepts/features/operations/select/join-algorithms#partial-merge)، يؤدي بلوغ أحد الحدود إلى تغيير استراتيجية التنفيذ بدلًا من إيقاف الاستعلام: إذ يبدأ JOIN بكتابة كتل الجانب الأيمن المرتّبة إلى القرص.
+
+## عتبات الكتابة {#spill-thresholds}
+
+* يحدد [`max_bytes_before_external_join`](/ar/reference/settings/session-settings/max-bytes#max_bytes_before_external_join) عتبة كتابة مطلقة بالبايتات للجانب الأيمن من عملية JOIN القائمة على التجزئة.
+* يحدد [`max_bytes_ratio_before_external_join`](/ar/reference/settings/session-settings/max-bytes#max_bytes_ratio_before_external_join) عتبة الكتابة على هيئة نسبة من الذاكرة المتبقية ضمن حد `max_memory_usage` الخاص بالاستعلام والحد الأقصى للذاكرة على مستوى المستخدم والخادم. وإذا لم يُهيَّأ أي حد أقصى للذاكرة، فلا يكون للنسبة أي تأثير.
+
+عند ضبط كلا الإعدادين، تُطبَّق العتبة الأصغر الناتجة عنهما. وتنطبق العتبات على `hash` و`parallel_hash` و`grace_hash` والقيمة `auto` والآلية الاحتياطية block nested loop، ويتطلب ذلك تهيئة مسار للبيانات المؤقتة.
+
+## آلية الكتابة إلى القرص {#how-spilling-works}
+
+تكتب كل خوارزمية تدعم الكتابة إلى القرص جزءًا مختلفًا من حالتها إلى الملفات المؤقتة:
+
+* **`hash` و`parallel_hash`.** تبني عملية JOIN جداول التجزئة الخاصة بها في الذاكرة. وإذا كان جدول التجزئة مقسّمًا إلى أجزاء، تحاول عملية JOIN أولًا البقاء في الذاكرة باستخدام [وضع Robin Hood](#robin-hood-mode-under-memory-pressure). وعندما يتجاوز الجانب الأيمن عتبة الكتابة، تتحول عملية JOIN إلى `grace_hash`، فتقسّم صفوف الجانب الأيمن إلى حاويات وفقًا لتجزئة مفتاح الربط، وتُبقي حاوية واحدة في الذاكرة، وتكتب بقية الحاويات إلى الملفات المؤقتة. وتُقسَّم صفوف الجانب الأيسر باستخدام دالة التجزئة نفسها، فتُربط صفوف الحاوية in-memory فورًا، وتُكتب بقية الصفوف إلى الملفات المؤقتة. وبعد الانتهاء من قراءة الجانب الأيسر، يحمّل ClickHouse أزواج الحاويات المتبقية ويربطها زوجًا تلو الآخر.
+* **`grace_hash`.** تتبع عملية JOIN الإجراء نفسه بدءًا من الكتلة الأولى. وإذا تجاوز جدول التجزئة الخاص بإحدى الحاويات العتبة، يتضاعف عدد الحاويات بحد أقصى قدره `grace_hash_join_max_buckets`. وعند تجاوز هذا الحد الأقصى، يفشل الاستعلام ويُعرض خطأ.
+* **`full_sorting_merge`.** تكتب عملية فرز كل مُدخل كتلًا مرتّبة إلى الملفات المؤقتة عندما تتجاوز `max_bytes_before_external_sort` أو `max_bytes_ratio_before_external_sort`، ثم تُدمج الملفات المرتّبة.
+* **`partial_merge`.** تُكتب كتل الجانب الأيمن المرتّبة وفهارس الحدين الأدنى والأقصى الخاصة بها إلى الملفات المؤقتة بعد أن يبلغ الجانب الأيمن حدًا صارمًا.
+* **الآلية الاحتياطية block nested loop.** تُضغط كتل الجانب الأيمن في الذاكرة، ثم تُكتب إلى الملفات المؤقتة بعد بلوغ عتبة الكتابة.
+
+لا تكتب الخوارزميتان [`direct`](/ar/concepts/features/operations/select/join-algorithms#direct) و[`inequality`](/ar/concepts/features/operations/select/join-algorithms#inequality) إلى القرص.
+
+تُكتب الملفات المؤقتة إلى وحدة التخزين التي يحددها إعداد الخادم [`tmp_path`](/ar/reference/settings/server-settings/settings/tmp#tmp_path) أو [`tmp_policy`](/ar/reference/settings/server-settings/settings/tmp#tmp_policy) أو [`temporary_data_in_cache`](/ar/reference/settings/server-settings/settings/temporary-data#temporary_data_in_cache). ونظرًا لأن قراءة الملفات المؤقتة وكتابتها تزيد من عمليات I/O على القرص، تكون عملية JOIN التي تكتب إلى القرص أبطأ من نظيرتها المنفّذة بالكامل في الذاكرة.
+
+تُظهر أحداث تحليل الأداء `ExternalJoinWritePart` و`ExternalJoinCompressedBytes` و`ExternalJoinUncompressedBytes` عدد الملفات المؤقتة التي كتبتها عملية JOIN وحجم البيانات التي احتوتها، وهي متاحة في العمود `ProfileEvents` من الجدول [`system.query_log`](/ar/reference/system-tables/query_log).
+
+## وضع Robin Hood تحت ضغط الذاكرة {#robin-hood-mode-under-memory-pressure}
+
+منذ الإصدار 26.12، يمكن لعملية hash JOIN التي تستخدم جدول تجزئة مقسَّمًا أن تبقى في الذاكرة في الحالات التي كانت ستُكتب فيها البيانات إلى القرص أو تفشل بالخطأ `MEMORY_LIMIT_EXCEEDED`. ولتحقيق ذلك، تملأ أجزاء جدول التجزئة الخاص بها بكثافة أكبر في وضع Robin Hood، مع بقاء نتيجة JOIN كما هي. يتحكم الإعداد [`enable_robin_hood_hash_under_memory_pressure`](/ar/reference/settings/session-settings/enable#enable_robin_hood_hash_under_memory_pressure) في هذا السلوك، وهو مفعّل افتراضيًا.
+
+لا ينطبق ذلك إلا عندما يكون جدول التجزئة مقسَّمًا إلى أجزاء، كما هو موضح في خوارزمية [`hash`](/ar/concepts/features/operations/select/join-algorithms#hash). في العادة، يتوسع الجزء عندما يمتلئ نصفه. أما في وضع Robin Hood، فيمتلئ الجزء حتى 90% قبل أن يتوسع، فتتسع الذاكرة نفسها لعدد مفاتيح أكبر بنحو 1.8 مرة. ولأن عمليات البحث في هذا الوضع قد تكون أبطأ، لا ينتقل الجزء إليه إلا تحت ضغط الذاكرة.
+
+تستخدم عملية JOIN وضع Robin Hood بطريقتين:
+
+1. قبل أن يتوسع الجزء، تتحقق عملية JOIN مما إذا كان التوسع سيؤدي إلى كتابة البيانات إلى القرص أو تجاوز الحد الأقصى للذاكرة. والحد الأقصى للذاكرة هو الأكثر صرامة بين `max_memory_usage` وحدود الذاكرة الخاصة بالمستخدم والخادم. فإذا كان الأمر كذلك، ينتقل الجزء إلى وضع Robin Hood في مكانه دون تخصيص ذاكرة إضافية. وبعد ذلك، تنتقل الأجزاء الأخرى أيضًا إلى هذا الوضع بدلًا من التوسع.
+2. إذا كانت عملية JOIN على وشك كتابة البيانات إلى القرص في كل الأحوال، فإنها تعيد أولًا بناء أجزائها في وضع Robin Hood بنصف الذاكرة التي تشغلها. ولا تفعل ذلك إلا إذا كانت إعادة البناء ستُغني عن الكتابة إلى القرص وكانت المخازن المؤقتة الجديدة تتسع في الذاكرة. ولا يمكن إعادة بناء جزء ممتلئ بأكثر من 45%، لذا ينتقل إلى هذا الوضع في مكانه عند توسعه التالي. وعندما يطلب مُجدول أحمال العمل من عملية JOIN [كتابة الذاكرة القابلة للاسترداد إلى القرص](/ar/concepts/features/configuration/server-config/workload-scheduling#spilling-reclaimable-memory)، تكتب عملية JOIN البيانات إلى القرص دون إعادة البناء هذه.
+
+إذا لم يكن ذلك كافيًا، تكتب عملية JOIN البيانات إلى القرص كما هو موضح في [كيف تعمل الكتابة إلى القرص](#how-spilling-works)، أو تفشل بالخطأ `MEMORY_LIMIT_EXCEEDED` عند بلوغ الحد الأقصى للذاكرة.
+
+يرصد حدثان من أحداث تحليل الأداء في العمود `ProfileEvents` من [`system.query_log`](/ar/reference/system-tables/query_log) هذا السلوك:
+
+* يحصي `JoinRobinHoodSwitchesOnMemoryPressure` عدد المرات التي انتقل فيها جزء إلى وضع Robin Hood بدلًا من التوسع. ويحصي أيضًا الأجزاء التي حصلت على حجمها الأول في هذا الوضع عندما حجزت عملية JOIN جدول التجزئة الخاص بها مسبقًا.
+* يحصي `JoinRobinHoodHalvedBuckets` الأجزاء التي أُعيد بناؤها بنصف ذاكرتها لتجنب الكتابة إلى القرص.
+
+ينقل الإعداد [`enable_robin_hood_hash_for_joins`](/ar/reference/settings/session-settings/enable#enable_robin_hood_hash_for_joins) كل جزء إلى وضع Robin Hood بمجرد أن يكبر حجمه، بصرف النظر عن ضغط الذاكرة. وعندها يشغل جدول التجزئة الخاص بجدول أيمن يحتوي على أكثر من 8 ملايين مفتاح تقريبًا ذاكرةً أقل بما يصل إلى النصف، وإن كانت عمليات البحث قد تصبح أبطأ. هذا الإعداد متاح منذ الإصدارين 26.10.15 و26.11، وهو معطّل افتراضيًا.
+
+عندما يكون `enable_robin_hood_hash_for_joins` مفعّلًا، لا يكون لـ `enable_robin_hood_hash_under_memory_pressure` أي تأثير. وفي هذه الحالة، تكتب عملية JOIN ذات الجدول الأيمن الأصغر البيانات إلى القرص أو تفشل تحت ضغط الذاكرة، كما لو لم يكن وضع Robin Hood موجودًا. وعندما يكون كلا الإعدادين معطّلين، لا تستخدم الأجزاء وضع Robin Hood أبدًا.
+
+## صفحات ذات صلة {#related-pages}
+
+* [استخدام عمليات JOIN في ClickHouse](/ar/concepts/features/operations/select/joining-tables)
+* [كيف ينفّذ ClickHouse عمليات JOIN](/ar/concepts/features/operations/select/join-execution)
+* [خوارزميات JOIN](/ar/concepts/features/operations/select/join-algorithms)
+* [إعدادات JOIN](/ar/concepts/features/operations/select/join-settings)
+* [تقليل عمليات JOIN وتحسينها](/ar/concepts/best-practices/minimize-optimize-joins)

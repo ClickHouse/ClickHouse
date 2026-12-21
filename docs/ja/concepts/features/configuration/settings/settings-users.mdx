@@ -82,7 +82,7 @@ doc_type: 'reference'
 
 ### user_name/password {#user-namepassword}
 
-パスワードは、平文または SHA256 (16進形式) で指定できます。
+パスワードは、平文、または SHA256、SCRAM-SHA-256、ダブル SHA1、bcrypt のいずれかのハッシュで指定できます。
 
 * 平文でパスワードを設定するには (**非推奨**) 、`password` 要素に記述します。
 
@@ -116,12 +116,26 @@ doc_type: 'reference'
 
   結果の 1 行目がパスワードで、2 行目が対応するダブル SHA1 ハッシュです。
 
+<a id="password_bcrypt_hash" />
+
+* bcrypt ハッシュを使ってパスワードを設定するには、`password_bcrypt_hash` 要素に記述します。
+
+  たとえば、`<password_bcrypt_hash>$2a$12$rz5iy2LhuwBezsM88ZzWiemOVUeJ94xHTzwAlLMDhTzwUxOHaY64q</password_bcrypt_hash>` です。
+
+  シェルからパスワードを生成する例 (Python の `bcrypt` パッケージが必要です):
+
+  ```bash
+  PASSWORD=$(base64 < /dev/urandom | head -c8); echo "$PASSWORD"; python3 -c 'import bcrypt, sys; print(bcrypt.hashpw(sys.argv[1].encode(), bcrypt.gensalt()).decode())' "$PASSWORD"
+  ```
+
+  結果の 1 行目がパスワードで、2 行目が対応する bcrypt ハッシュです。
+
 ### TOTP 認証の設定 {#totp-authentication-configuration}
 
 Time-Based One-Time Password (TOTP) は、一定時間だけ有効な一時的なアクセスコードを生成することで、ClickHouse ユーザーの認証に使用できます。
 この TOTP 認証方式は [RFC 6238](https://datatracker.ietf.org/doc/html/rfc6238) に準拠しており、Google Authenticator や 1Password などの一般的な TOTP アプリと互換性があります。
 パスワードベースの認証に加えて、`users.xml` 設定ファイルで設定できます。
-なお、SQL ベースのアクセス制御ではまだサポートされていません。
+なお、SQL-driven のアクセス制御ではまだサポートされていません。
 
 TOTP を使用して認証するには、ユーザーはプライマリパスワードに加えて、TOTP アプリで生成されたワンタイムパスワードを指定する必要があります。指定方法は、`--one-time-password` コマンドラインオプションを使うか、メインパスワードの末尾に &#39;+&#39; 文字を付けて連結します。
 たとえば、プライマリパスワードが `some_password` で、生成された TOTP コードが `345123` の場合、ClickHouse への接続時に `--password some_password+345123` または `--password some_password --one-time-password 345123` を指定できます。パスワードを指定しない場合、`clickhouse-client` は対話形式で入力を求めます。
@@ -129,6 +143,9 @@ TOTP が設定されたアカウントでコードを指定しなかった場合
 
 [RFC 6238](https://datatracker.ietf.org/doc/html/rfc6238#section-5.2) の要件に従い、各コードは最大 1 回しか受け付けられないため、ユーザーは `period` ごとに最大 1 回しか認証に成功できません。
 リクエストや接続のたびに認証を行うクライアント (たとえば HTTP インターフェイスを使用するスクリプト) では、この点に注意してください。認証のたびに新しいコードが必要になります。
+
+デフォルトでは、受け付けたコードは各サーバーが個別に追跡します。そのため、クラスターでは、あるサーバーで受け付けられたコードであっても、他のサーバーではそれぞれ 1 回ずつ受け付けられます。
+代わりに ZooKeeper または ClickHouse Keeper で受け付けたコードを追跡するには、サーバー設定 `totp_track_used_codes_in_keeper` を有効にします。これにより、同じ Keeper を共有するすべてのサーバー全体で各コードは最大 1 回しか受け付けられなくなり、その記録はサーバーの再起動後も保持されます。
 
 ユーザーの TOTP 認証を有効にするには、`users.xml` で `time_based_one_time_password` セクションを設定します。このセクションでは、secret、有効期間、桁数、ハッシュ アルゴリズムなどの TOTP 設定を定義します。
 
@@ -207,7 +224,7 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDNf0r6vRl24Ix3tv2IgPmNPO2ATa2krvt80DdcTatLj
 
 1 人のユーザーに対して、`<auth_methods>` 要素を使って複数の認証方式を設定できます。これにより、ユーザーは一覧にあるいずれか 1 つの方式で認証できます。たとえば、あるユーザーにパスワードと LDAP 認証情報の両方が設定されている場合、そのどちらでログインしても成功します。
 
-`<auth_methods>` の各子要素は、任意の名前を付けられるラッパー要素で、その中には認証タイプをちょうど 1 つだけ含めます。ラッパー名 (例: `<method1>`、`<primary>`、`<a1>`) は重要ではなく、実際に使われるのは内側の認証要素だけです。
+`<auth_methods>` の各子要素は、任意の名前を付けられるラッパー要素で、その中には認証方式をちょうど 1 つだけ含めます。ラッパー名 (例: `<method1>`、`<primary>`、`<a1>`) は重要ではなく、実際に使われるのは内側の認証要素だけです。
 
 **例: 複数のパスワード**
 
@@ -248,12 +265,13 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDNf0r6vRl24Ix3tv2IgPmNPO2ATa2krvt80DdcTatLj
 </users>
 ```
 
-`<auth_methods>` 内では、次の認証タイプがサポートされています。
+`<auth_methods>` 内では、次の認証方式がサポートされています。
 
 * **`password`** — 平文パスワード
 * **`password_sha256_hex`** — SHA256 パスワードハッシュ
 * **`password_scram_sha256_hex`** — SCRAM-SHA-256 パスワードハッシュ
 * **`password_double_sha1_hex`** — ダブル SHA1 パスワードハッシュ
+* **`password_bcrypt_hash`** - bcrypt パスワードハッシュ
 * **`ldap`** — LDAP サーバー認証
 * **`kerberos`** — Kerberos 認証
 * **`ssl_certificates`** — SSL 証明書認証
@@ -262,9 +280,9 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDNf0r6vRl24Ix3tv2IgPmNPO2ATa2krvt80DdcTatLj
 
 **ルールと制限:**
 
-* `<auth_methods>` は、ユーザーレベルで指定する認証方法と **併用できません**。どちらか一方の方式のみを使用し、両方を同時に使用しないでください。
-* `<auth_methods>` には、少なくとも 1 つの認証方法を含める必要があります。
-* `<auth_methods>` 内の各ラッパー要素には、認証タイプを必ず 1 つだけ含める必要があります (後方互換性のため、複数含められる `<ssh_keys>` は例外です) 。
+* `<auth_methods>` は、ユーザーレベルで指定する認証方式と **併用できません**。どちらか一方の方式のみを使用し、両方を同時に使用しないでください。
+* `<auth_methods>` には、少なくとも 1 つの認証方式を含める必要があります。
+* `<auth_methods>` 内の各ラッパー要素には、認証方式を必ず 1 つだけ含める必要があります (後方互換性のため、複数含められる `<ssh_keys>` は例外です) 。
 * TOTP (`<time_based_one_time_password>`) はユーザーレベル (`<auth_methods>` の外側) で指定し、リスト内のすべてのパスワードベースの方式に適用されます。TOTP を有効にする場合は、少なくとも 1 つのパスワードベースの方式が必要です。
 
 **例: TOTP を使用した `auth_methods`**
