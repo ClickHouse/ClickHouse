@@ -588,6 +588,8 @@ private:
 
         void reconnect(UInt64 * connect_time) override
         {
+            ServerOwnedMemoryScope server_owned;
+
             if (deadline && std::chrono::steady_clock::now() >= *deadline)
                 throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "The deadline passed before reconnecting to {}", Session::getHost());
 
@@ -636,9 +638,9 @@ private:
         {
             // Set data hooks for IO scheduling
             if (ResourceLink link = CurrentThread::getReadResourceLink())
-                Session::setReceiveDataHooks(std::make_shared<ResourceGuardSessionDataHooks>(link, ResourceGuard::Metrics::getIORead(), log, request.getMethod(), request.getURI()));
+                Session::setReceiveDataHooks(makeServerOwned<ResourceGuardSessionDataHooks>(link, ResourceGuard::Metrics::getIORead(), log, request.getMethod(), request.getURI()));
             if (ResourceLink link = CurrentThread::getWriteResourceLink())
-                Session::setSendDataHooks(std::make_shared<ResourceGuardSessionDataHooks>(link, ResourceGuard::Metrics::getIOWrite(), log, request.getMethod(), request.getURI()));
+                Session::setSendDataHooks(makeServerOwned<ResourceGuardSessionDataHooks>(link, ResourceGuard::Metrics::getIOWrite(), log, request.getMethod(), request.getURI()));
             if (auto throttler = CurrentThread::getReadThrottler())
                 Session::setReceiveThrottler(throttler);
             if (auto throttler = CurrentThread::getWriteThrottler())
@@ -664,6 +666,13 @@ private:
 
             installTransportHooks(request);
 
+            {
+                /// The base frees these too, outside the scope: it cannot take one, the request it fills is the caller's.
+                ServerOwnedMemoryScope server_owned;
+                Session::clearException();
+                Session::responseParser().reset();
+            }
+
             auto body_info = Session::sendRequestHeaders(request, connect_time, first_byte_time);
             if (capture_connection_info)
                 publishConnectionInfo();
@@ -679,8 +688,73 @@ private:
 
         void reset() override
         {
-            Session::reset();
+            {
+                ServerOwnedMemoryScope server_owned;
+                Session::reset();
+            }
             forgetSocketIdentity();
+        }
+
+        /// The connection is the server's, so every path that allocates into it, such as the TLS state and the read
+        /// buffer, which are created on the first I/O, or the parsed response header, runs under the scope.
+        int read(char * buffer, std::streamsize length) override
+        {
+            ServerOwnedMemoryScope server_owned;
+            return Session::read(buffer, length);
+        }
+
+        int write(const char * buffer, std::streamsize length) override
+        {
+            ServerOwnedMemoryScope server_owned;
+            return Session::write(buffer, length);
+        }
+
+        int fillBuffer() override
+        {
+            ServerOwnedMemoryScope server_owned;
+            return Session::fillBuffer();
+        }
+
+        int fillBufferNow() override
+        {
+            ServerOwnedMemoryScope server_owned;
+            return Session::fillBufferNow();
+        }
+
+        int getCharRaw() override
+        {
+            ServerOwnedMemoryScope server_owned;
+            return Session::getCharRaw();
+        }
+
+        int sendNow(const char * buffer, std::streamsize length) override
+        {
+            ServerOwnedMemoryScope server_owned;
+            return Session::sendNow(buffer, length);
+        }
+
+        int waitForSendOrReceive(Poco::Timespan & timeout, int mode) override
+        {
+            ServerOwnedMemoryScope server_owned;
+            return Session::waitForSendOrReceive(timeout, mode);
+        }
+
+        [[noreturn]] void throwHeldSendError() override
+        {
+            ServerOwnedMemoryScope server_owned;
+            Session::throwHeldSendError();
+        }
+
+        void feedResponseParser() override
+        {
+            ServerOwnedMemoryScope server_owned;
+            Session::feedResponseParser();
+        }
+
+        void feedResponseParserEof() override
+        {
+            ServerOwnedMemoryScope server_owned;
+            Session::feedResponseParserEof();
         }
 
         ~PooledConnection() override
@@ -724,14 +798,12 @@ private:
         template <class... Args>
         static Ptr create(Args &&... args)
         {
-            /// Pool is global, we shouldn't attribute this memory to query/user.
-            ServerOwnedMemoryScope server_owned;
-
             struct make_shared_enabler : public PooledConnection
             {
                 explicit make_shared_enabler(Args &&... args) : PooledConnection(std::forward<Args>(args)...) { }
             };
-            return std::make_shared<make_shared_enabler>(std::forward<Args>(args)...);
+            /// The pool is global: the connection is not the query's, wherever it is destroyed.
+            return makeServerOwned<make_shared_enabler>(std::forward<Args>(args)...);
         }
 
         /// Notify the connection group about the current socket inode, and give the socket an
@@ -910,7 +982,7 @@ public:
         {
             explicit make_shared_enabler(Args &&... args) : EndpointConnectionPool<Session>(std::forward<Args>(args)...) { }
         };
-        return std::make_shared<make_shared_enabler>(std::forward<Args>(args)...);
+        return makeServerOwned<make_shared_enabler>(std::forward<Args>(args)...);
     }
 
     ~EndpointConnectionPool() override
@@ -939,12 +1011,10 @@ public:
     ConnectionPtr getPooledConnection(
         const ConnectionTimeouts & timeouts, UInt64 * connect_time, std::optional<std::chrono::steady_clock::time_point> deadline)
     {
-        std::vector<IHTTPConnectionPoolForEndpoint::ConnectionPtr> expired_connections;
+        /// Connecting allocates into the connection, and checking a stored one for staleness can as well.
+        ServerOwnedMemoryScope server_owned;
 
-        SCOPE_EXIT({
-            ServerOwnedMemoryScope server_owned;
-            expired_connections.clear();
-        });
+        std::vector<IHTTPConnectionPoolForEndpoint::ConnectionPtr> expired_connections;
 
         ConnectionPtr reused_connection;
 
@@ -1419,7 +1489,6 @@ private:
             connection_to_store->markIdle();
 
             {
-                ServerOwnedMemoryScope server_owned;
                 std::lock_guard lock(mutex);
                 stored_connections.push(connection_to_store);
             }
@@ -1557,16 +1626,14 @@ public:
     IHTTPConnectionPoolForEndpoint::Ptr getPool(
         HTTPConnectionGroupType type, const Poco::URI & uri, const ProxyConfiguration & proxy_configuration, HTTPConnectionTransport transport)
     {
+        /// Checking stored connections for staleness allocates into them, and a new endpoint gets its pool here.
+        ServerOwnedMemoryScope server_owned;
+
         Poco::Timestamp now;
 
         /// Destroyed after `mutex` is released.
         std::vector<IHTTPConnectionPoolForEndpoint::ConnectionPtr> expired_connections;
         std::vector<IExtendedPool::Ptr> dropped_pools;
-        SCOPE_EXIT({
-            ServerOwnedMemoryScope server_owned;
-            dropped_pools.clear();
-            expired_connections.clear();
-        });
 
         std::lock_guard lock(mutex);
 

@@ -37,13 +37,17 @@
 
 #if USE_SSL
 #include <Common/tests/gtest_ephemeral_certificate.h>
+#include <Poco/Net/AcceptCertificateHandler.h>
 #include <Poco/Net/HTTPSClientSession.h>
+#include <Poco/Net/SSLManager.h>
+#include <Poco/Net/SecureServerSocket.h>
 #endif
 
 #include <atomic>
 #include <chrono>
 #include <thread>
 #include <limits>
+#include <optional>
 
 #include <gtest/gtest.h>
 
@@ -176,6 +180,9 @@ protected:
     void TearDown() override {
         // Code here will be called immediately after each test (right
         // before the destructor).
+        DB::HTTPConnectionPools::Limits def_limits{};
+        DB::HTTPConnectionPools::instance().setLimits(def_limits, def_limits, def_limits, def_limits);
+        DB::HTTPConnectionPools::instance().dropCache();
     }
 
     DB::IHTTPConnectionPoolForEndpoint::Ptr getPool()
@@ -2732,5 +2739,185 @@ TEST_F(ConnectionPoolTest, ProxyTunnelDialsTheCallerResolvedAddress)
     {
         ASSERT_TRUE(e.displayText().contains("127.0.0.99")) << "The tunnel did not dial the given address: " << e.displayText();
     }
+}
+#endif
+
+#if USE_SSL
+namespace
+{
+
+/// Serves the handler of the test over TLS. The client takes the self-signed certificate.
+class TLSTestServer
+{
+public:
+    explicit TLSTestServer(DB::HTTPRequestHandlerFactoryPtr factory)
+        : socket(Poco::Net::SocketAddress("127.0.0.1", 0), 64, cert.makeContext(Poco::Net::Context::SERVER_USE))
+        , server(std::move(factory), socket, makeParams())
+    {
+        /// The client uses the default context. Until the end of the test, this overrules the handler that comes with it.
+        Poco::Net::SSLManager::instance().defaultClientContext();
+        accept_certificate.emplace(/* handleErrorsOnServerSide = */ false);
+        server.start();
+    }
+
+    /// The server waits for its connections when it stops.
+    ~TLSTestServer() { DB::HTTPConnectionPools::instance().dropCache(); }
+
+    [[nodiscard]] Poco::URI uri() const { return Poco::URI("https://127.0.0.1:" + std::to_string(socket.address().port())); }
+
+private:
+    static Poco::Net::HTTPServerParams::Ptr makeParams()
+    {
+        Poco::Net::HTTPServerParams::Ptr params = new Poco::Net::HTTPServerParams;
+        params->setMaxKeepAliveRequests(2000);
+        return params;
+    }
+
+    EphemeralCert cert;
+    Poco::Net::SecureServerSocket socket;
+    std::optional<Poco::Net::AcceptCertificateHandler> accept_certificate;
+    DB::TestHTTPServer server;
+};
+
+/// A chunked request and a chunked response: the request body goes out with `sendNow`, and the chunk headers of the
+/// response are read with `getCharRaw`.
+void echoChunked(const String & data, HTTPSession & session)
+{
+    {
+        Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_POST, "/", "HTTP/1.1");
+        request.setChunkedTransferEncoding(true);
+        auto request_body = DB::sendHTTPRequest(session, request);
+        DB::writeString(data, *request_body);
+        request_body->finalize();
+    }
+
+    Poco::Net::HTTPResponse response;
+    auto response_body = DB::receiveHTTPResponse(session, response);
+    ASSERT_EQ(response.getStatus(), Poco::Net::HTTPResponse::HTTP_OK);
+    ASSERT_TRUE(response.getChunkedTransferEncoding());
+    String result;
+    DB::readStringUntilEOF(result, *response_body);
+    ASSERT_EQ(data, result);
+}
+
+/// Runs `work` in a thread of a query, and returns the memory the query is charged for after it. The query holds a
+/// buffer all along, so that it can also be credited for memory it was not charged for.
+Int64 queryMemoryAfter(const std::function<void()> & work)
+{
+    static constexpr Int64 held = 16 << 20;
+    Int64 charged = 0;
+    std::thread thread([&]
+    {
+        try
+        {
+            DB::ThreadStatus thread_status;
+            auto group = std::make_shared<DB::ThreadGroup>(getContext().context, 0);
+            DB::CurrentThread::attachToGroupIfDetached(group);
+            std::vector<char> buffer(held, 'x');
+            work();
+            /// Flushes the memory the thread has not reported yet.
+            DB::CurrentThread::detachFromGroupIfNotDetached();
+            charged = group->memory_tracker.get() - held;
+        }
+        catch (...)
+        {
+            ADD_FAILURE() << DB::getCurrentExceptionMessage(true);
+        }
+    });
+    thread.join();
+    return charged;
+}
+
+constexpr Int64 query_memory_tolerance = 1 << 20;
+
+}
+
+/// A pooled connection is the server's: a query is not charged for one it opens, also when the pool destroys it later.
+TEST_F(ConnectionPoolTest, MemoryOfExpiredTLSConnections)
+{
+    TLSTestServer server(std::make_shared<HTTPRequestHandlerFactory>(options));
+    Int64 created = 0;
+    Int64 reused = 0;
+
+    const Int64 charged = queryMemoryAfter([&]
+    {
+        auto metrics = DB::HTTPConnectionPools::instance().getPool(DB::HTTPConnectionGroupType::HTTP, server.uri(), DB::ProxyConfiguration{})->getMetrics();
+        const auto created_before = DB::CurrentThread::getProfileEvents()[metrics.created];
+        const auto reused_before = DB::CurrentThread::getProfileEvents()[metrics.reused];
+        for (size_t i = 0; i < 128; ++i)
+        {
+            {
+                auto pool = DB::HTTPConnectionPools::instance().getPool(DB::HTTPConnectionGroupType::HTTP, server.uri(), DB::ProxyConfiguration{});
+                auto connection = pool->getConnection(timeouts, nullptr);
+                echoChunked("Hello", *connection);
+            }
+            /// As the pool does with a connection that has expired.
+            DB::HTTPConnectionPools::instance().dropCache();
+        }
+        created = DB::CurrentThread::getProfileEvents()[metrics.created] - created_before;
+        reused = DB::CurrentThread::getProfileEvents()[metrics.reused] - reused_before;
+    });
+
+    ASSERT_EQ(128, created);
+    ASSERT_EQ(0, reused);
+    ASSERT_LT(std::abs(charged), query_memory_tolerance) << "the query is charged " << charged << " bytes";
+}
+
+/// A connection that is not stored is destroyed in the thread of the query.
+TEST_F(ConnectionPoolTest, MemoryOfDiscardedTLSConnections)
+{
+    TLSTestServer server(std::make_shared<HTTPRequestHandlerFactory>(options));
+    DB::HTTPConnectionPools::Limits def_limits{};
+    DB::HTTPConnectionPools::Limits no_store_limits{};
+    no_store_limits.store_limit = 0;
+    DB::HTTPConnectionPools::instance().setLimits(def_limits, def_limits, no_store_limits, def_limits);
+    Int64 created = 0;
+    Int64 preserved = 0;
+
+    const Int64 charged = queryMemoryAfter([&]
+    {
+        auto pool = DB::HTTPConnectionPools::instance().getPool(DB::HTTPConnectionGroupType::HTTP, server.uri(), DB::ProxyConfiguration{});
+        auto metrics = pool->getMetrics();
+        const auto created_before = DB::CurrentThread::getProfileEvents()[metrics.created];
+        const auto preserved_before = DB::CurrentThread::getProfileEvents()[metrics.preserved];
+        for (size_t i = 0; i < 128; ++i)
+        {
+            auto connection = pool->getConnection(timeouts, nullptr);
+            echoChunked("Hello", *connection);
+        }
+        created = DB::CurrentThread::getProfileEvents()[metrics.created] - created_before;
+        preserved = DB::CurrentThread::getProfileEvents()[metrics.preserved] - preserved_before;
+    });
+
+    ASSERT_EQ(128, created);
+    ASSERT_EQ(0, preserved);
+    ASSERT_LT(std::abs(charged), query_memory_tolerance) << "the query is charged " << charged << " bytes";
+}
+
+/// Every request over a reused connection allocates into it: a response header, a read buffer for the new object.
+TEST_F(ConnectionPoolTest, MemoryOfReusedTLSConnection)
+{
+    TLSTestServer server(std::make_shared<HTTPRequestHandlerFactory>(options));
+    Int64 created = 0;
+    Int64 reused = 0;
+
+    const Int64 charged = queryMemoryAfter([&]
+    {
+        auto pool = DB::HTTPConnectionPools::instance().getPool(DB::HTTPConnectionGroupType::HTTP, server.uri(), DB::ProxyConfiguration{});
+        auto metrics = pool->getMetrics();
+        const auto created_before = DB::CurrentThread::getProfileEvents()[metrics.created];
+        const auto reused_before = DB::CurrentThread::getProfileEvents()[metrics.reused];
+        for (size_t i = 0; i < 1000; ++i)
+        {
+            auto connection = pool->getConnection(timeouts, nullptr);
+            echoChunked("Hello", *connection);
+        }
+        created = DB::CurrentThread::getProfileEvents()[metrics.created] - created_before;
+        reused = DB::CurrentThread::getProfileEvents()[metrics.reused] - reused_before;
+    });
+
+    ASSERT_EQ(1, created);
+    ASSERT_EQ(999, reused);
+    ASSERT_LT(std::abs(charged), query_memory_tolerance) << "the query is charged " << charged << " bytes";
 }
 #endif

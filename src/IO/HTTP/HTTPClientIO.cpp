@@ -49,10 +49,9 @@ void feedHTTPResponseParser(Poco::Net::HTTPClientSession & session)
     /// Before the first read, the session has no buffer.
     if (session.buffered() == 0)
         return;
-    size_t taken = 0;
     try
     {
-        taken = session.responseParser().feed(session.bufferedData(), static_cast<size_t>(session.buffered()));
+        session.feedResponseParser();
     }
     catch (const Poco::Net::HTTPHeaderLimitException & e)
     {
@@ -67,7 +66,6 @@ void feedHTTPResponseParser(Poco::Net::HTTPClientSession & session)
             "for a field value, see the settings `http_max_fields`, `http_max_field_name_size` and `http_max_field_value_size`",
             e.message(), limits.fields, limits.name_length, limits.value_length);
     }
-    session.consumeBuffered(static_cast<int>(taken));
 }
 
 /// Continues the response parser of the session with blocking reads, until the header of the final
@@ -82,7 +80,7 @@ void readHTTPResponseHeader(Poco::Net::HTTPClientSession & session)
         /// The parser took all the buffered data, so the buffer has space.
         const int received = session.fillBuffer();
         if (received < 0)
-            parser.feedEof();
+            session.feedResponseParserEof();
         else if (received == 0)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "A blocking read of an HTTP response header returned no data");
         else
