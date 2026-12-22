@@ -77,6 +77,8 @@ namespace
 /// of the query do not take it for themselves), a line feed, and the parts: their names separated by commas, or `@` and a number
 /// of a list of parts that is kept in memory (for the plan that this replica makes for its own parts).
 constexpr char PARTS_SEPARATOR = ',';
+/// A part on a disk that is shared between the replicas is followed by the disk and the path of the part on it.
+constexpr char PART_PLACE_SEPARATOR = '\t';
 constexpr char LOCAL_PARTS_MARK = '@';
 
 /// The text of the query for another replica: with the secrets and with all identifiers quoted, as for the shards of a `Distributed` table.
@@ -217,20 +219,35 @@ MergeTreeData::DataPartsVector StorageDistributedMergeTree::getPartsToProcessFor
     DataPartsVector res;
     res.reserve(part_names.size());
 
-    const NameSet shared_disks_set = getSharedDisks();
-    const Strings shared_disks(shared_disks_set.begin(), shared_disks_set.end());
-
-    for (const auto & part_name : part_names)
+    for (const auto & part_name_and_place : part_names)
     {
+        /// A part on a disk that is shared between the replicas is processed by any replica: it reads the part from the disk.
+        if (part_name_and_place.find(PART_PLACE_SEPARATOR) != String::npos)
+        {
+            Strings fields;
+            boost::split(fields, part_name_and_place, [](char c) { return c == PART_PLACE_SEPARATOR; });
+            if (fields.size() != 3)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "A part on a shared disk in the `distributed_merge_tree_parts_to_read` setting must be a name, a disk and a path");
+
+            /// This replica can have the part too: it has written the part, or it has fetched it.
+            auto part = getPartIfExists(fields[0], {DataPartState::Active, DataPartState::Outdated});
+            if (!part)
+                part = tryGetSharedDiskPartByPlace(fields[0], fields[1], fields[2]);
+            if (!part)
+                throw Exception(ErrorCodes::NO_SUCH_DATA_PART,
+                    "The replica {} of the table {} cannot read the part {} that it is asked to process from the disk {}: "
+                    "the part was removed. The query has to be repeated", replica_name, getStorageID().getNameForLogs(), fields[0], fields[1]);
+
+            res.push_back(std::move(part));
+            continue;
+        }
+
+        const String & part_name = part_name_and_place;
+
         /// The replica that has sent the query has decided what to read by the common set of parts as it was at some moment.
         /// A part could be replaced after that: then it is outdated, and it is still on the disk for some time.
         auto part = getPartIfExists(part_name, {DataPartState::Active, DataPartState::Outdated});
-
-        /// A part on a disk that is shared between the replicas is processed by any replica: it reads the part from the disk.
-        if (!part && !shared_disks.empty())
-            part = tryGetSharedDiskPart(tryGetZooKeeper(), SharedDiskPartToRead{
-                .name = part_name, .info = MergeTreePartInfo::fromPartName(part_name, format_version), .disks = shared_disks, .replicas = {}});
-
         if (!part)
             throw Exception(ErrorCodes::NO_SUCH_DATA_PART,
                 "The replica {} of the table {} does not have the part {} that it is asked to process: the part was removed. "
@@ -428,8 +445,15 @@ StorageDistributedMergeTree::DividedParts StorageDistributedMergeTree::chooseRep
             }
             else
             {
+                /// The other replica is told where the part is: this replica has opened it, and the record of the part
+                /// in Keeper can be removed by the time that the other replica looks for it (the part was merged).
                 const String name = all_replicas_by_rows.begin()->second;
-                give_part(name, shared_part->name, part.rows);
+                const auto & storage_of_part = shared_part->getDataPartStorage();
+                give_part(
+                    name,
+                    fmt::format("{}{}{}{}{}", shared_part->name, PART_PLACE_SEPARATOR, storage_of_part.getDiskName(),
+                        PART_PLACE_SEPARATOR, storage_of_part.getRelativePath()),
+                    part.rows);
             }
             continue;
         }

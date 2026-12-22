@@ -203,6 +203,11 @@ MergeTreeData::DataPartPtr StorageDistributedMergeTree::tryGetSourcePartOfAnothe
     RemotePartToRead part_to_read;
     part_to_read.name = source_part_name;
     part_to_read.replicas = entry.getReplicasOfSourcePart(source_part_name);
+
+    /// A part on a disk that is shared between the replicas is read from the disk: also when its replica does not work.
+    if (auto part = tryGetSharedDiskPartOfReplicas(tryGetZooKeeper(), source_part_name, part_to_read.replicas))
+        return part;
+
     std::erase(part_to_read.replicas, replica_name);
 
     return getRemotePart(part_to_read);

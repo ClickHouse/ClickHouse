@@ -5474,7 +5474,9 @@ when the result is stored as the settings require.
 `distributed_shared_disks` names the disks that are shared between the replicas: the same bucket and path on every replica.
 A part that a replica has written to such a disk is recorded by the node `disk:{disk_name}` of the part, and every replica reads it
 from the disk directly, also when the replica that has written it does not work. A query that is processed by many replicas
-divides such parts between all working replicas. With `distributed_shared_disks_per_part` disks the part
+divides such parts between all working replicas. A replica records the directory of its table in ClickHouse Keeper
+(the node `data_path` of the replica): the other replicas find its parts on a shared disk by it, also the source parts of a merge
+that is not finished, which are not in the common set anymore. With `distributed_shared_disks_per_part` disks the part
 does not have to be stored by other replicas. Such a part belongs to the replica that has written it: it is deleted when that replica is dropped.
 
 ## Limitations {#limitations}

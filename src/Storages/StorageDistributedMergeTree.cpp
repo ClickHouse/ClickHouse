@@ -55,6 +55,7 @@ namespace MergeTreeSetting
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int INTERSERVER_SCHEME_DOESNT_MATCH;
     extern const int NOT_IMPLEMENTED;
     extern const int NO_REPLICA_HAS_PART;
@@ -81,6 +82,9 @@ constexpr UInt64 REMOTE_ENTRY_CACHE_TIME_MS = 30 * 1000;
 constexpr UInt64 REMOTE_PART_CACHE_TIME_MS = 600 * 1000;
 
 constexpr size_t KEEPER_BATCH_SIZE = 100;
+
+/// The node of a replica with the directory of its table, relative to its disks.
+constexpr auto DATA_PATH_NODE = "data_path";
 
 UInt64 nowMilliseconds()
 {
@@ -240,6 +244,7 @@ DistributedMergeTreeReplica StorageDistributedMergeTree::getThisReplica() const
     if (res.availability_zone.empty())
         res.availability_zone = PlacementInfo::PlacementInfo::instance().getAvailabilityZone();
     res.address = getAddressOfThisReplica();
+    res.data_path = getRelativeDataPath();
     return res;
 }
 
@@ -259,6 +264,10 @@ void StorageDistributedMergeTree::activateReplica(const zkutil::ZooKeeperPtr & z
     auto code = zookeeper->tryRemove(path);
     if (code != Coordination::Error::ZOK && code != Coordination::Error::ZNONODE)
         throw Coordination::Exception::fromPath(code, path);
+
+    /// The directory of the table of this replica on its disks: the other replicas find the parts of this replica
+    /// on a shared disk by it, also when this replica does not work.
+    zookeeper->createOrUpdate(zkutil::joinZooKeeperPath(replica_path, DATA_PATH_NODE), getRelativeDataPath(), zkutil::CreateMode::Persistent);
 
     active_replica_node = zkutil::EphemeralNodeHolder::create(path, *zookeeper, getThisReplica().toString());
 }
@@ -917,6 +926,7 @@ std::optional<StorageDistributedMergeTree::PartsToRead> StorageDistributedMergeT
     }
 
     const auto entries = getEntriesOfRemoteParts(zookeeper, remote_common);
+    const bool has_shared_disks = !getSharedDisks().empty();
 
     auto get_other_replicas = [&](Strings replicas_with_part)
     {
@@ -984,7 +994,7 @@ std::optional<StorageDistributedMergeTree::PartsToRead> StorageDistributedMergeT
         {
             if (!entry.shared_disks.empty())
                 res.shared.push_back(SharedDiskPartToRead{
-                    .name = name, .info = info, .disks = entry.shared_disks, .replicas = get_other_replicas(entry.replicas)});
+                    .name = name, .info = info, .disks = entry.shared_disks, .replicas = get_other_replicas(entry.replicas), .rows = entry.rows});
             else
                 res.remote.push_back(RemotePartToRead{.name = name, .replicas = get_other_replicas(entry.replicas), .rows = entry.rows});
             continue;
@@ -1004,6 +1014,13 @@ std::optional<StorageDistributedMergeTree::PartsToRead> StorageDistributedMergeT
             const auto source_info = MergeTreePartInfo::fromPartName(source_part_name, format_version);
             if (auto source_part = try_get_local_part(source_info, source_part_name))
                 res.local.push_back(std::move(source_part));
+            else if (has_shared_disks)
+                res.shared.push_back(SharedDiskPartToRead{
+                    .name = source_part_name,
+                    .info = source_info,
+                    .disks = {},
+                    .replicas = entry.getReplicasOfSourcePart(source_part_name),
+                    .rows = entry.rows / entry.source_parts.size()});
             else
                 res.remote.push_back(RemotePartToRead{
                     .name = source_part_name,
@@ -1033,7 +1050,11 @@ StorageDistributedMergeTree::PartsToRead StorageDistributedMergeTree::choosePart
             /// for example), it is read from a replica that has it.
             for (const auto & shared_part : res->shared)
             {
-                if (auto part = tryGetSharedDiskPart(zookeeper, shared_part))
+                auto part = shared_part.disks.empty()
+                    ? tryGetSharedDiskPartOfReplicas(zookeeper, shared_part.name, shared_part.replicas)
+                    : tryGetSharedDiskPart(zookeeper, shared_part);
+
+                if (part)
                 {
                     if (divide_local_parts)
                         res->local_of_other_replicas.push_back(
@@ -1042,7 +1063,11 @@ StorageDistributedMergeTree::PartsToRead StorageDistributedMergeTree::choosePart
                         res->local.push_back(std::move(part));
                 }
                 else
-                    res->remote.push_back(RemotePartToRead{.name = shared_part.name, .replicas = shared_part.replicas, .rows = 0});
+                {
+                    Strings other_replicas = shared_part.replicas;
+                    std::erase(other_replicas, replica_name);
+                    res->remote.push_back(RemotePartToRead{.name = shared_part.name, .replicas = std::move(other_replicas), .rows = shared_part.rows});
+                }
             }
             res->shared.clear();
 
@@ -1211,25 +1236,182 @@ MergeTreeData::DataPartPtr StorageDistributedMergeTree::tryGetSharedDiskPart(con
         if (!disk->existsDirectory(path_on_disk))
             continue;
 
-        auto volume = std::make_shared<SingleDiskVolume>("shared_" + part_to_read.name, disk);
-
-        MergeTreeDataPartBuilder builder(
-            *this, part_to_read.name, volume, path_on_disk.parent_path().string() + "/", path_on_disk.filename().string(),
-            getReadSettings(), PartDirIntent::OpenExisting);
-        auto part = builder.withPartFormatFromDisk().build();
-
-        part->version->loadAndUpdateMetadata();
-        part->modification_time = disk->getLastModified(path_on_disk).epochTime();
-        part->loadColumnsChecksumsIndexes(/*require_columns_checksums=*/ true, /*check_consistency=*/ false);
-        part->setState(DataPartState::Active);
-
-        std::lock_guard lock(remote_parts_mutex);
-        /// An empty name of the replica: the part is on a shared disk.
-        remote_parts.insert_or_assign(part_to_read.name, RemotePart{.part = part, .replica = {}, .disk = nullptr, .last_used_ms = now_ms});
-        return part;
+        return openSharedDiskPart(disk, path_on_disk, part_to_read.name);
     }
 
     return nullptr;
+}
+
+MergeTreeData::DataPartPtr StorageDistributedMergeTree::openSharedDiskPart(
+    const DiskPtr & disk, const std::filesystem::path & path_on_disk, const String & part_name)
+{
+    auto volume = std::make_shared<SingleDiskVolume>("shared_" + part_name, disk);
+
+    MergeTreeDataPartBuilder builder(
+        *this, part_name, volume, path_on_disk.parent_path().string() + "/", path_on_disk.filename().string(),
+        getReadSettings(), PartDirIntent::OpenExisting);
+    auto part = builder.withPartFormatFromDisk().build();
+
+    part->version->loadAndUpdateMetadata();
+    part->modification_time = disk->getLastModified(path_on_disk).epochTime();
+    part->loadColumnsChecksumsIndexes(/*require_columns_checksums=*/ true, /*check_consistency=*/ false);
+    part->setState(DataPartState::Active);
+
+    std::lock_guard lock(remote_parts_mutex);
+    /// An empty name of the replica: the part is on a shared disk.
+    remote_parts.insert_or_assign(part_name, RemotePart{.part = part, .replica = {}, .disk = nullptr, .last_used_ms = nowMilliseconds()});
+    return part;
+}
+
+MapWithMemoryTracking<String, String> StorageDistributedMergeTree::getDataPathsOfReplicas(
+    const zkutil::ZooKeeperPtr & zookeeper, const Strings & replica_names)
+{
+    MapWithMemoryTracking<String, String> res;
+    Strings names_to_read;
+
+    {
+        const auto replicas_snapshot = getReplicas();
+        std::lock_guard lock(data_paths_mutex);
+
+        for (const auto & name : replica_names)
+        {
+            auto snapshot_it = replicas_snapshot->replicas.find(name);
+            if (snapshot_it != replicas_snapshot->replicas.end() && !snapshot_it->second.replica.data_path.empty())
+            {
+                res.emplace(name, snapshot_it->second.replica.data_path);
+                continue;
+            }
+
+            auto it = data_paths_of_replicas.find(name);
+            if (it != data_paths_of_replicas.end())
+                res.emplace(name, it->second);
+            else
+                names_to_read.push_back(name);
+        }
+    }
+
+    if (names_to_read.empty() || !zookeeper)
+        return res;
+
+    Strings paths;
+    paths.reserve(names_to_read.size());
+    for (const auto & name : names_to_read)
+        paths.push_back(zkutil::joinZooKeeperPath(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"), zkutil::joinZooKeeperPath(name, DATA_PATH_NODE)));
+
+    auto responses = zookeeper->tryGet(paths);
+
+    std::lock_guard lock(data_paths_mutex);
+    for (size_t i = 0; i < names_to_read.size(); ++i)
+    {
+        if (responses[i].error != Coordination::Error::ZOK || responses[i].data.empty())
+            continue;
+
+        data_paths_of_replicas[names_to_read[i]] = responses[i].data;
+        res.emplace(names_to_read[i], responses[i].data);
+    }
+
+    return res;
+}
+
+MergeTreeData::DataPartPtr StorageDistributedMergeTree::tryGetSharedDiskPartOfReplicas(
+    const zkutil::ZooKeeperPtr & zookeeper, const String & part_name, const Strings & replicas_with_part)
+{
+    const NameSet shared_disks = getSharedDisks();
+    if (shared_disks.empty())
+        return nullptr;
+
+    {
+        std::lock_guard lock(remote_parts_mutex);
+        auto it = remote_parts.find(part_name);
+        if (it != remote_parts.end() && it->second.replica.empty())
+        {
+            it->second.last_used_ms = nowMilliseconds();
+            return it->second.part;
+        }
+    }
+
+    const auto data_paths = getDataPathsOfReplicas(zookeeper, replicas_with_part);
+    const auto disks_of_server = getContext()->getDisksMap();
+
+    for (const auto & disk_name : shared_disks)
+    {
+        const auto disk_it = disks_of_server.find(disk_name);
+        if (disk_it == disks_of_server.end())
+            continue;
+
+        for (const auto & [replica, data_path] : data_paths)
+        {
+            const fs::path path_on_disk = fs::path(data_path) / part_name;
+            if (disk_it->second->existsDirectory(path_on_disk))
+                return openSharedDiskPart(disk_it->second, path_on_disk, part_name);
+        }
+    }
+
+    return nullptr;
+}
+
+MergeTreeData::DataPartPtr StorageDistributedMergeTree::tryGetSharedDiskPartByPlace(
+    const String & part_name, const String & disk_name, const String & path)
+{
+    /// It throws if it is not a name of a part.
+    MergeTreePartInfo::fromPartName(part_name, format_version);
+
+    if (!getSharedDisks().contains(disk_name))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The disk {} is not a shared disk of the table {}: a part cannot be read from it", disk_name, getStorageID().getNameForLogs());
+
+    fs::path path_on_disk(path);
+    if (!path_on_disk.has_filename())
+        path_on_disk = path_on_disk.parent_path();
+    path_on_disk = path_on_disk.lexically_normal();
+
+    /// The place is told by a setting of a query. Only a part of this table can be read: a directory with the name of the part
+    /// in the directory of the table of one of the replicas.
+    auto is_in_directory_of = [&](const MapWithMemoryTracking<String, String> & data_paths)
+    {
+        return std::ranges::any_of(data_paths, [&](const auto & elem)
+        {
+            return (fs::path(elem.second) / "").lexically_normal() == (path_on_disk.parent_path() / "").lexically_normal();
+        });
+    };
+
+    bool is_in_directory_of_replica = false;
+    if (path_on_disk.filename() == part_name)
+    {
+        /// The replicas that this replica knows as working, and if it is not a directory of any of them, all replicas of the table.
+        Strings known_replicas;
+        for (const auto & [name, _] : getReplicas()->replicas)
+            known_replicas.push_back(name);
+
+        const auto zookeeper = tryGetZooKeeper();
+        is_in_directory_of_replica = is_in_directory_of(getDataPathsOfReplicas(zookeeper, known_replicas));
+        if (!is_in_directory_of_replica && zookeeper)
+            is_in_directory_of_replica = is_in_directory_of(
+                getDataPathsOfReplicas(zookeeper, zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"))));
+    }
+
+    if (!is_in_directory_of_replica)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The path {} on the disk {} is not a place of the part {} of a replica of the table {}",
+            path, disk_name, part_name, getStorageID().getNameForLogs());
+
+    /// The part is opened already.
+    {
+        std::lock_guard lock(remote_parts_mutex);
+        auto it = remote_parts.find(part_name);
+        if (it != remote_parts.end() && it->second.replica.empty())
+        {
+            it->second.last_used_ms = nowMilliseconds();
+            return it->second.part;
+        }
+    }
+
+    const auto disks_of_server = getContext()->getDisksMap();
+    const auto disk_it = disks_of_server.find(disk_name);
+    if (disk_it == disks_of_server.end() || !disk_it->second->existsDirectory(path_on_disk))
+        return nullptr;
+
+    return openSharedDiskPart(disk_it->second, path_on_disk, part_name);
 }
 
 void StorageDistributedMergeTree::drop()
