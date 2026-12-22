@@ -16,9 +16,9 @@ WHERE 1
 WHERE __table1.id = 7
 -- not a complement: a comparison of a NaN, a NULL, a non-deterministic function
 WHERE (__table1.f < __table1.y) OR (__table1.f >= __table1.y)
-WHERE (__table1.n > 5) AND (NOT (__table1.n > 5))
+WHERE __table1.n AND (NOT __table1.n)
 WHERE (__table1.n = __table1.y) OR (__table1.n != __table1.y)
-WHERE ((rand() % 2) = 0) AND (NOT ((rand() % 2) = 0))
+WHERE (rand() % 2) AND (NOT (rand() % 2))
 -- idempotence
 WHERE __table1.s LIKE \'%1%\'
 WHERE (__table1.x > __table1.y) OR (__table1.s LIKE \'%1%\')

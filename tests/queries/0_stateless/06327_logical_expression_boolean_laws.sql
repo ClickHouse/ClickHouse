@@ -29,9 +29,9 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 
 SELECT '-- not a complement: a comparison of a NaN, a NULL, a non-deterministic function';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE f < y OR f >= y) WHERE explain LIKE 'WHERE%';
-SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE n > 5 AND NOT (n > 5)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE n AND NOT n) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE n = y OR n != y) WHERE explain LIKE 'WHERE%';
-SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE rand() % 2 = 0 AND NOT (rand() % 2 = 0)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE rand() % 2 AND NOT (rand() % 2)) WHERE explain LIKE 'WHERE%';
 
 SELECT '-- idempotence';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE s LIKE '%1%' AND s LIKE '%1%') WHERE explain LIKE 'WHERE%';
