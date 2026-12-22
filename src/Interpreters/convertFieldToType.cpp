@@ -1294,33 +1294,9 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Value {} is out of bounds of type Date", day_num);
         return static_cast<UInt64>(day_num < 0 ? 0 : DATE_LUT_MAX_DAY_NUM);
     }
-    if (which_type.isTime() && which_from_type.isDate())
-    {
-        return static_cast<const DataTypeTime &>(type).getTimeZone().fromDayNum(DayNum(static_cast<DayNum::UnderlyingType>(src.safeGet<UInt64>())));
-    }
-    if (which_type.isTime() && which_from_type.isDate32())
-    {
-        /// Same as above: use `ExtendedDayNum` instead of narrowing the day number to `UInt16`.
-        return static_cast<const DataTypeTime &>(type).getTimeZone().fromDayNum(ExtendedDayNum(static_cast<Int32>(src.safeGet<Int32>())));
-    }
-    if (which_type.isTime64() && which_from_type.isDate())
-    {
-        const auto & time64_type = static_cast<const DataTypeTime64 &>(type);
-        const auto value = time64_type.getTimeZone().fromDayNum(DayNum(static_cast<DayNum::UnderlyingType>(src.safeGet<UInt16>())));
-        return DecimalField<Time64>(
-            DecimalUtils::decimalFromComponentsWithMultiplier<Time64>(value, 0, time64_type.getScaleMultiplier()),
-            time64_type.getScale());
-    }
-    if (which_type.isTime64() && which_from_type.isDate32())
-    {
-        const auto & time64_type = static_cast<const DataTypeTime64 &>(type);
-        const auto value = time64_type.getTimeZone().fromDayNum(ExtendedDayNum(static_cast<Int32>(src.safeGet<Int32>())));
-        /// Same as the `Date32` -> `DateTime64` branch above: an unrepresentable value cannot match anything.
-        Time64 result;
-        if (!DecimalUtils::tryGetDecimalFromComponentsWithMultiplier<Time64>(value, 0, time64_type.getScaleMultiplier(), result))
-            return {};
-        return DecimalField<Time64>(result, time64_type.getScale());
-    }
+    /// A date has no time of day. Use midnight at the destination scale, as CAST does.
+    if ((which_type.isTime() || which_type.isTime64()) && (which_from_type.isDate() || which_from_type.isDate32()))
+        return type.getDefault();
     if (type.isValueRepresentedByNumber() && src.getType() != Field::Types::String)
     {
         /// Bool is not represented in which_type, so we need to handle it separately.
