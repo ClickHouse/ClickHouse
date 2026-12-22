@@ -1,0 +1,53 @@
+v	Sparse
+max, table-held	1	1
+min, staged	1	1
+max, Int32 below the nested default of NULL	1	1
+min, fewer groups with a value than the limit	1	1
+max, staged on four threads, NULL fill	1	1
+max, UInt64 0 among NULL groups	1	1
+max, Int64 minimum among NULL groups	1	1
+min, UInt64 maximum among NULL groups	1	1
+classic, max, UInt64 0 among NULL groups	1	1
+classic, max, Int64 minimum among NULL groups	1	1
+classic, min, UInt64 maximum among NULL groups	1	1
+NULL key with a NULL result	1	1
+NULL key with a NULL result, NULL fill	1	1
+classic, NULL key with a NULL result	1	1
+LowCardinality(Nullable) argument	1	1
+classic, table-held	1	1
+classic, limit above the bucket groups	1	1
+all NULL	1	1
+repeated rows, staged	1	1
+sparse argument	1	1
+NULLS FIRST	1	1
+EXPLAIN max DESC	Bucket top-K: 10 descending
+EXPLAIN min ASC	Bucket top-K: 10 ascending
+EXPLAIN NULLS LAST	Bucket top-K: 10 descending
+EXPLAIN LowCardinality(Nullable)	Bucket top-K: 10 descending
+EXPLAIN Nullable(DateTime64)	Bucket top-K: 10 descending
+EXPLAIN NULLS FIRST	Bucket top-K by result: 10 descending
+EXPLAIN min ASC NULLS FIRST	Bucket top-K by result: 10 ascending
+EXPLAIN maxIf	Bucket top-K by result: 10 descending
+EXPLAIN Nullable(Float64)	Bucket top-K by result: 10 descending
+EXPLAIN aggregate_functions_null_for_empty	Bucket top-K by result: 10 descending
+max, table-held	1	1	1	0
+min, staged	1	1	1	0
+max, Int32 below the nested default of NULL	1	0	1	0
+min, fewer groups with a value than the limit	0	0	1	0
+max, staged on four threads, NULL fill	1	1	1	0
+max, UInt64 0 among NULL groups	0	0	1	0
+max, Int64 minimum among NULL groups	0	0	1	0
+min, UInt64 maximum among NULL groups	0	0	1	0
+classic, max, UInt64 0 among NULL groups	0	0	1	0
+classic, max, Int64 minimum among NULL groups	0	0	1	0
+classic, min, UInt64 maximum among NULL groups	0	0	1	0
+NULL key with a NULL result	0	0	1	0
+NULL key with a NULL result, NULL fill	0	0	1	0
+classic, NULL key with a NULL result	0	0	1	0
+LowCardinality(Nullable) argument	1	1	1	0
+classic, table-held	0	0	1	0
+classic, limit above the bucket groups	0	0	0	0
+all NULL	0	0	1	0
+repeated rows, staged	1	1	1	0
+sparse argument	1	1	1	0
+NULLS FIRST	0	0	1	0

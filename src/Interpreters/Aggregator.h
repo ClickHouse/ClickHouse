@@ -195,6 +195,7 @@ public:
         size_t bucket_top_k_rank_index = 0;
         /// The rank of `bucket_top_k` is a `max` descending or a `min` ascending, read as an order-preserving `UInt64` key of
         /// its value, inverted for `min` so that the top-K is descending either way (`bucket_top_k_ascending` is false).
+        /// The argument may be `Nullable`, ordered `NULLS LAST`: a NULL result has the key 0, the worst.
         /// Without the threshold of the adaptive merge, only the buckets where `valueSelectionPays` are selected.
         enum class BucketTopKExtremum : UInt8
         {
@@ -988,6 +989,7 @@ private:
 
     TypeIndex bucket_top_k_extremum_type = TypeIndex::Nothing;
     bool bucket_top_k_extremum_inverted = false;
+    bool bucket_top_k_extremum_nullable = false;
 
     /// The `Extremum` key of a value with the ordered image `image` (see `fillOrderedImages`): larger for a better group.
     ALWAYS_INLINE UInt64 extremumRankKey(Int64 image) const
@@ -995,6 +997,10 @@ private:
         const UInt64 key = static_cast<UInt64>(image) ^ (1ULL << 63);
         return bucket_top_k_extremum_inverted ? ~key : key;
     }
+
+    /// Fills `keys[i]` with the `Extremum` key of `column`, a column of the rank's argument or result, at `rows[i]`, or at
+    /// `i` when `rows` is null. A NULL has the key 0.
+    void fillExtremumRankKeys(const IColumn & column, const UInt32 * rows, size_t size, UInt64 * keys) const;
 
     MutableColumnPtr createBucketTopKRankScratch() const;
 

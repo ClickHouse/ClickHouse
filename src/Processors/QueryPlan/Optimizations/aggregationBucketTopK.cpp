@@ -181,12 +181,18 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
         if (!lone_count && !distinct_count)
         {
             /// Ranked by the order-preserving key of its value (see `Aggregator::Params::bucket_top_k_extremum`). Floating
-            /// point is excluded: the order of NaN depends on the direction.
+            /// point is excluded: the order of NaN depends on the direction. A `Nullable` argument comes wrapped in the
+            /// `Null` combinator, whose NULL result ranks last only with `NULLS LAST`.
             if ((name == "max" && !ascending) || (name == "min" && ascending))
             {
                 const auto & arguments = function.getArgumentTypes();
-                if (aggregate.parameters.empty() && arguments.size() == 1 && !canContainNull(*arguments.front())
-                    && !function.getNestedFunction() && isRowSelectionOrderingType(function.getResultType()->getTypeId())
+                const auto nested = function.getNestedFunction();
+                const bool plain = arguments.size() == 1 && !canContainNull(*arguments.front()) && !nested;
+                const bool nullable = arguments.size() == 1 && arguments.front()->isNullable() && nested
+                    && nested->getName() == name && !nested->getNestedFunction() && function.getResultType()->isNullable()
+                    && description.front().nulls_direction == description.front().direction;
+                if (aggregate.parameters.empty() && (plain || nullable)
+                    && isRowSelectionOrderingType(removeNullable(function.getResultType())->getTypeId())
                     && !description.front().collator && !settings.make_distributed_plan)
                 {
                     aggregating->enableBucketTopK(

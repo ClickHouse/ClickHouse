@@ -577,7 +577,7 @@ struct AdaptiveAggregationProducer
     /// The producer's count bins when the aggregation prunes by the top-K, allocated by the first freeze and handed
     /// over at the finish.
     AdaptiveTopKCountBins count_bins;
-    PaddedPODArray<Int64> extremum_images;
+    PaddedPODArray<UInt64> extremum_keys;
 };
 
 }
