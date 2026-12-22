@@ -1377,5 +1377,11 @@ std::shared_ptr<const ContextAccessWrapper> ContextAccessWrapper::fromContext(co
     return context->getAccess();
 }
 
+void ContextAccessWrapper::checkAnyAccessToTable(std::string_view database, std::string_view table) const
+{
+    if (!getAccessRightsWithImplicit()->isGranted(AccessType::SHOW_TABLES, database, table))
+        checkAccess(AccessType::SELECT, database, table);
+}
+
 
 }
