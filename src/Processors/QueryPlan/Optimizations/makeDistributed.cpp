@@ -290,6 +290,11 @@ std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFr
         return std::make_optional(
             PreformattedMessage::create("make_distributed_plan does not support a distributed read of a UNIQUE KEY table"));
 
+    /// A masking policy is applied by the reader for the user of the query, and the tasks run without that user.
+    if (read->getMergeTreeData().hasEnabledMaskingPolicies(read->getContext()))
+        return std::make_optional(
+            PreformattedMessage::create("make_distributed_plan does not support a distributed read of a table with a masking policy"));
+
     for (const auto & column : read->getAllColumnNames())
         if (column == "_part_index" || column == "_part_starting_offset")
             return std::make_optional(
