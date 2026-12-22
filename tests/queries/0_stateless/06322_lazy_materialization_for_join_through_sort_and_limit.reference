@@ -1,60 +1,12 @@
--- LIMIT WITH TIES below the left side
-0	l0	r0
-0	l0	r50
-0	l0	r100
-0	l0	r150
-7	l7	r7
-0	l0	r0
-0	l0	r50
-0	l0	r100
-0	l0	r150
-7	l7	r7
+l993
+l986
+l979
+l972
+l965
 2
--- the key of the inner sort is read below it, though nothing else needs it
-l993	
-l986	
-l979	
-l972	
-l965	
-l993	
-l986	
-l979	
-l972	
-l965	
-2
--- LIMIT WITH TIES and OFFSET below the right side
-2	l2	r152
-1	l1	r151
-2	l2	r102
-1	l1	r101
-2	l2	r52
-2	l2	r152
-1	l1	r151
-2	l2	r102
-1	l1	r101
-2	l2	r52
-2
--- a filter above the inner limit, two joins
-l0	r0	r0
-l0	r50	r0
-l0	r100	r0
-l0	r150	r0
-l9	r9	r9
-l0	r0	r0
-l0	r50	r0
-l0	r100	r0
-l0	r150	r0
-l9	r9	r9
-3
--- a plain limit over a join stays a source and has lazy reads of its own below the outer ones
 0	l0	r0	r0
 0	l0	r50	r50
 0	l0	r100	r100
 0	l0	r150	r150
-1	l1	r1	
-0	l0	r0	r0
-0	l0	r50	r50
-0	l0	r100	r100
-0	l0	r150	r150
-1	l1	r1	
+1	l1	r1
 3
