@@ -64,11 +64,11 @@ How many threads stopped probing their frozen local table in the adaptive aggreg
 
 ### AdaptiveAggregationPrunedRecords {#adaptiveaggregationprunedrecords}
 
-How many staged records the adaptive aggregation's merge skipped, because the top-K by `count`, `uniqExact` or `uniqExactIf` needed none of their groups.
+How many staged records the adaptive aggregation's merge skipped, because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max` or an ascending `min` needed none of their groups.
 
 ### AdaptiveAggregationPrunedUnits {#adaptiveaggregationprunedunits}
 
-How many merge units the adaptive aggregation skipped without draining them, because the top-K by `count`, `uniqExact` or `uniqExactIf` needed none of their groups: their count bins were bounded below the threshold of a descending top-K, or an ascending top-K had already found enough groups with the smallest possible rank.
+How many merge units the adaptive aggregation skipped without draining them, because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max` or an ascending `min` needed none of their groups: their bins were bounded below the threshold of a descending top-K, or an ascending top-K had already found enough groups with the smallest possible rank.
 
 ### AdaptiveAggregationSpilledBytes {#adaptiveaggregationspilledbytes}
 
@@ -3684,6 +3684,14 @@ Number of batches that hit max_read_batch_bytes_size limit
 
 Number of batches that hit max_requests_batch_bytes_size limit
 
+### KeeperChangelogCompactions {#keeperchangelogcompactions}
+
+Number of compactions of the Keeper changelog, done after a snapshot
+
+### KeeperChangelogCompactMicroseconds {#keeperchangelogcompactmicroseconds}
+
+Time spent compacting the Keeper changelog, including the wait until the queued appends are durable. NuRaft holds its global lock during the compaction
+
 ### KeeperChangelogFileSyncMicroseconds {#keeperchangelogfilesyncmicroseconds}
 
 Time spent in fsync for Keeper changelog (uncompressed logs only)
@@ -3748,10 +3756,6 @@ Number of successful commits
 
 Number of failed commits
 
-### KeeperCommitWaitElapsedMicroseconds {#keepercommitwaitelapsedmicroseconds}
-
-Time spent waiting for certain log to be committed
-
 ### KeeperCreateRequest {#keepercreaterequest}
 
 Number of create requests
@@ -3783,10 +3787,6 @@ Number of list requests
 ### KeeperListWithOptionsRequest {#keeperlistwithoptionsrequest}
 
 Number of list with options requests
-
-### KeeperLiveSessionsLockWaitMicroseconds {#keeperlivesessionslockwaitmicroseconds}
-
-Time spent waiting to acquire Keeper live sessions lock
 
 ### KeeperLogsEntryReadFromCommitReadAhead {#keeperlogsentryreadfromcommitreadahead}
 
@@ -4004,6 +4004,18 @@ Number of multi read requests
 
 Number of multi requests
 
+### KeeperNodesStorageCommitLockWaitMicroseconds {#keepernodesstoragecommitlockwaitmicroseconds}
+
+Time Keeper's commits spent waiting for the lock of the committed nodes (`storage_mutex`, exclusive). Available since version 27.1.
+
+### KeeperNodesStoragePreprocessLockWaitMicroseconds {#keepernodesstoragepreprocesslockwaitmicroseconds}
+
+Time Keeper's request preprocessing spent waiting for the lock of the committed nodes (`storage_mutex`, shared), which a commit holds or waits for. In-memory storage only. Available since version 27.1.
+
+### KeeperNodesStorageReadLockWaitMicroseconds {#keepernodesstoragereadlockwaitmicroseconds}
+
+Time Keeper's read requests spent waiting for the lock of the committed nodes (`storage_mutex`, shared), which a commit holds or waits for. Available since version 27.1.
+
 ### KeeperPacketsReceived {#keeperpacketsreceived}
 
 Packets received by keeper server
@@ -4015,6 +4027,14 @@ Packets sent by keeper server
 ### KeeperPreprocessElapsedMicroseconds {#keeperpreprocesselapsedmicroseconds}
 
 Keeper preprocessing latency for a single request
+
+### KeeperPreprocessPrefetchAbsent {#keeperpreprocessprefetchabsent}
+
+Number of paths that request preprocessing looked up ahead and did not find among the committed Keeper nodes. Available since version 27.1.
+
+### KeeperPreprocessPrefetchLookups {#keeperpreprocessprefetchlookups}
+
+Number of committed Keeper nodes that request preprocessing looked up ahead, in one go per write request. Available since version 27.1.
 
 ### KeeperProcessAndResponsesLockWaitMicroseconds {#keeperprocessandresponseslockwaitmicroseconds}
 
@@ -4031,10 +4051,6 @@ Number of read request batches processed by Keeper
 ### KeeperReadBatchTotalRequests {#keeperreadbatchtotalrequests}
 
 Total number of read requests processed in batches by Keeper
-
-### KeeperReadRequestQueueLockWaitMicroseconds {#keeperreadrequestqueuelockwaitmicroseconds}
-
-Time spent waiting for acquiring Keeper read request queue lock
 
 ### KeeperReadSnapshot {#keeperreadsnapshot}
 
@@ -4100,10 +4116,6 @@ Number of snapshot objects received from leader
 
 Time spent waiting for acquiring Keeper server write lock
 
-### KeeperSessionCallbackLockWaitMicroseconds {#keepersessioncallbacklockwaitmicroseconds}
-
-Time spent waiting for acquiring Keeper session callback lock
-
 ### KeeperSetRequest {#keepersetrequest}
 
 Number of set requests
@@ -4135,6 +4147,10 @@ Number of failed snapshot creations
 ### KeeperSnapshotFileSyncMicroseconds {#keepersnapshotfilesyncmicroseconds}
 
 Time spent in fsync for Keeper snapshot files
+
+### KeeperSnapshotLoadFromFileFailed {#keepersnapshotloadfromfilefailed}
+
+Number of times the load of the latest snapshot at startup from its file failed, after which the snapshot was loaded again from a buffer of the whole file
 
 ### KeeperSnapshotRemoteLoaderErrors {#keepersnapshotremoteloadererrors}
 
@@ -4667,6 +4683,38 @@ Time spent calculating statistics
 ### MergeTreeDataWriterUncompressedBytes {#mergetreedatawriteruncompressedbytes}
 
 Uncompressed bytes (for columns as they stored in memory) INSERTed to MergeTree tables.
+
+### MergeTreeLeaderElectionAcquired {#mergetreeleaderelectionacquired}
+
+Number of times this instance acquired the leader lease for a MergeTree table with `leader_election` enabled (transitioned from follower to leader).
+
+### MergeTreeLeaderElectionHeartbeatErrors {#mergetreeleaderelectionheartbeaterrors}
+
+Number of unexpected exceptions thrown in the leader-election heartbeat task (object-storage errors that are not lease conflicts).
+
+### MergeTreeLeaderElectionLeaseConflicts {#mergetreeleaderelectionleaseconflicts}
+
+Number of times a conditional write to the leader-lease file was rejected by object storage (PreconditionFailed) due to a concurrent writer winning the race for the lease.
+
+### MergeTreeLeaderElectionLeaseParseErrors {#mergetreeleaderelectionleaseparseerrors}
+
+Number of times the leader-lease file content failed to parse for a MergeTree table with `leader_election` enabled. The lease is then treated as expired and overwritten on a subsequent heartbeat.
+
+### MergeTreeLeaderElectionLeaseRenewals {#mergetreeleaderelectionleaserenewals}
+
+Number of successful leader-lease renewals (heartbeats) on a MergeTree table with `leader_election` enabled.
+
+### MergeTreeLeaderElectionLeaseTakeovers {#mergetreeleaderelectionleasetakeovers}
+
+Number of times this instance successfully claimed a missing or expired leader lease on a MergeTree table with `leader_election` enabled.
+
+### MergeTreeLeaderElectionLost {#mergetreeleaderelectionlost}
+
+Number of times this instance lost the leader lease for a MergeTree table with `leader_election` enabled (transitioned from leader back to follower).
+
+### MergeTreeLeaderElectionUnknownVersionRejections {#mergetreeleaderelectionunknownversionrejections}
+
+Number of times this instance refused to take over a leader lease that was written with an unknown payload version (rolling-upgrade safety: never silently downgrade a newer lease format).
 
 ### MergeTreePrefetchedReadPoolInit {#mergetreeprefetchedreadpoolinit}
 
@@ -5355,6 +5403,10 @@ The total number of reads with ReadMode::SeekAndRead by DB::Parquet::Prefetcher
 ### ParquetPrefetcherUsedBytes {#parquetprefetcherusedbytes}
 
 Total bytes of the ranges read by DB::Parquet::Prefetcher that were actually used by the parquet reader.
+
+### ParquetPrewhereConditionsReordered {#parquetprewhereconditionsreordered}
+
+Number of Parquet row subgroups that ran their PREWHERE conditions in an order other than the planned one, see setting `parquet_adaptive_prewhere_step_order`
 
 ### ParquetPrunedPages {#parquetprunedpages}
 
@@ -6952,6 +7004,14 @@ Number of times a MergeTree table got the storage snapshot that the query had al
 
 Number of blocks on which the `and` or `or` function evaluated its arguments in an order different from the order in the query: a cheap argument before a heavy one, or according to the statistics collected on the previous blocks (setting `short_circuit_function_evaluation_reorder_arguments`). The reordering of the AND chain atoms in `WHERE` / `HAVING`, which is decided once when `FilterStep` builds its pipeline, is not counted.
 
+### SkipIndexesOnDataReadEvaluatedMarks {#skipindexesondatareadevaluatedmarks}
+
+Number of marks that indexes were evaluated over at data read time (`use_skip_indexes_on_data_read`). A mark is counted each time it is evaluated, by every thread and replica that evaluates it.
+
+### SkipIndexesOnDataReadEvaluatedMarksPerTask {#skipindexesondatareadevaluatedmarkspertask}
+
+Number of marks of `SkipIndexesOnDataReadEvaluatedMarks` that a read task evaluated over its own ranges (`parallel_replicas_evaluate_skip_indexes_per_task`); the others were evaluated for a whole part.
+
 ### SleepFunctionCalls {#sleepfunctioncalls}
 
 Number of times a sleep function (sleep, sleepEachRow) has been called.
@@ -7383,6 +7443,10 @@ Number of table function calls.
 ### TextFormatRowsParsedInBatches {#textformatrowsparsedinbatches}
 
 Number of rows of the text formats (`CSV`, `TabSeparated`) parsed in batches of rows, column by column (see the setting `input_format_text_batch_parsing`), instead of row by row.
+
+### TextFormatRowsSkippedInBatches {#textformatrowsskippedinbatches}
+
+Number of rows of the text formats (`CSV`, `TabSeparated`) whose ends were found many at a time, without parsing the rows: to count the rows of a file, or to split `CSV` data into segments for parallel parsing.
 
 ### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
 
@@ -7852,6 +7916,10 @@ Total wall-clock time the per-partition UNIQUE KEY mutex was held across all acq
 
 Number of keys the UNIQUE KEY probe skipped in a part because they lie outside the key range of its SST.
 
+### UniqueKeyShadowedRowsInBlock {#uniquekeyshadowedrowsinblock}
+
+Number of rows removed from a UNIQUE KEY INSERT block because another row of the block has the same key.
+
 ### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
 
 Number of times an opened UNIQUE KEY SST reader was found in the reader cache, so the SST didn't have to be reopened.
@@ -7927,6 +7995,14 @@ Number of top-level WHERE conjuncts that could not be translated for a Vortex sc
 ### VortexFilterPushdownConjunctsPushed {#vortexfilterpushdownconjunctspushed}
 
 Number of top-level WHERE conjuncts translated and pushed into a Vortex scan
+
+### VortexPrewhereConjunctsPushed {#vortexprewhereconjunctspushed}
+
+Number of conjuncts of PREWHERE and row policies that a Vortex scan applies exactly, so that ClickHouse does not evaluate them
+
+### VortexPrewhereStepRows {#vortexprewheresteprows}
+
+Number of rows on which the Vortex reader evaluated the conditions of PREWHERE and row policies that the scan does not apply
 
 ### VortexReadBytes {#vortexreadbytes}
 
