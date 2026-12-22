@@ -808,6 +808,7 @@ target_link_libraries(
         clickhouse_common_zookeeper
         clickhouse_dictionaries_embedded
         clickhouse_parsers
+        clickhouse_parsers_dialects
         ch_contrib::lz4
         Poco::JSON
     PUBLIC
@@ -979,6 +980,10 @@ target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::fast_float)
 
 if (TARGET ch_contrib::rocksdb)
     target_link_libraries(dbms PUBLIC ch_contrib::rocksdb)
+    # The UNIQUE KEY SST writer uses RocksDB's internal filter headers; `-I` finds them before vectorscan's `util/hash.h`.
+    set_source_files_properties(Storages/MergeTree/UniqueKey/SSTIndexWriter.cpp PROPERTIES
+        COMPILE_OPTIONS "-I${ClickHouse_SOURCE_DIR}/contrib/rocksdb"
+        COMPILE_DEFINITIONS "ROCKSDB_PLATFORM_POSIX;$<$<BOOL:${OS_DARWIN}>:OS_MACOSX>")
 endif()
 
 if (TARGET ch_contrib::libpqxx)
@@ -1109,6 +1114,10 @@ if (ENABLE_TESTS)
         ch_contrib::lz4)
 
     target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::heks)
+
+    if (ENABLE_BUZZHOUSE)
+        target_link_libraries(unit_tests_dbms PRIVATE clickhouse_buzzhouse_proto)
+    endif()
 
     if (USE_PULSAR)
         target_link_libraries(unit_tests_dbms PRIVATE clickhouse_pulsar_proto)

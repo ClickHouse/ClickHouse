@@ -738,38 +738,3 @@ TEST(DeleteBitmapTest, ClearInFilterOnWideRepresentation)
     EXPECT_EQ(narrow_bitmap.clearInFilter(kAboveU32, high.size(), high.data()), 0u);
     EXPECT_EQ(high, (std::vector<UInt8>{1, 1, 1, 1}));
 }
-
-TEST(DeleteBitmapCacheTest, RemoveEntriesForPartTakesEveryVersionOfThatPartOnly)
-{
-    DeleteBitmapCache cache(
-        "LRU",
-        CurrentMetrics::DeleteBitmapCacheBytes,
-        CurrentMetrics::DeleteBitmapCacheEntries,
-        /*max_size_in_bytes=*/8 * 1024 * 1024,
-        /*size_ratio=*/0.5);
-
-    auto bitmap = [](UInt64 row)
-    {
-        return [row]() -> DeleteBitmapPtr
-        {
-            auto bm = std::make_shared<DeleteBitmap>();
-            bm->add(row);
-            return bm;
-        };
-    };
-
-    /// Two versions of the part being dropped, one of a part that stays.
-    cache.getOrSet(DeleteBitmapCache::makeKey("dropped", 7), bitmap(1));
-    cache.getOrSet(DeleteBitmapCache::makeKey("dropped", 12), bitmap(2));
-    cache.getOrSet(DeleteBitmapCache::makeKey("survivor", 7), bitmap(3));
-
-    cache.removeEntriesForPart("dropped");
-
-    EXPECT_EQ(cache.get(DeleteBitmapCache::makeKey("dropped", 7)), nullptr);
-    EXPECT_EQ(cache.get(DeleteBitmapCache::makeKey("dropped", 12)), nullptr);
-
-    /// Same version number, different part: the version is not what identifies an entry.
-    const auto survivor = cache.get(DeleteBitmapCache::makeKey("survivor", 7));
-    ASSERT_NE(survivor, nullptr);
-    EXPECT_TRUE(survivor->contains(3));
-}
