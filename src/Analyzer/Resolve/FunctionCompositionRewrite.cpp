@@ -202,6 +202,15 @@ void collectProjectionNames(const QueryTreeNodePtr & node, BoundNames & bound_na
 {
     if (const auto * query_node = node->as<QueryNode>())
     {
+        /// The column aliases of a table expression, e.g. `FROM (SELECT 5 AS z) AS s(y)`, replace
+        /// the projection names (`QueryNode::resolveProjectionColumns`).
+        const auto & projection_aliases_to_override = query_node->getProjectionAliasesToOverride();
+        if (!projection_aliases_to_override.empty())
+        {
+            bound_names.expressions.insert(projection_aliases_to_override.begin(), projection_aliases_to_override.end());
+            return;
+        }
+
         for (const auto & projection_node : query_node->getProjection().getNodes())
         {
             if (projection_node->hasAlias())
