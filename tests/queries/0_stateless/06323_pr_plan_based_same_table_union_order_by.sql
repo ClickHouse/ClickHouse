@@ -20,6 +20,11 @@ SELECT groupArray(k) FROM (SELECT k FROM (SELECT k FROM t_pr_stu_sort UNION ALL 
 SELECT groupArray((v, k)) FROM (SELECT v, k FROM (SELECT v, k FROM t_pr_stu_sort UNION ALL SELECT v, k FROM t_pr_stu_sort) ORDER BY v DESC, k LIMIT 4);
 SELECT count(), sum(k), groupArray(k)[1000] FROM (SELECT k FROM (SELECT k FROM t_pr_stu_sort UNION ALL SELECT k FROM t_pr_stu_sort) ORDER BY k);
 
+-- The union must keep the sorted stream of each branch.
+SELECT groupArray(k) FROM (SELECT k FROM (SELECT k FROM t_pr_stu_sort UNION ALL SELECT k FROM t_pr_stu_sort) ORDER BY k LIMIT 4) SETTINGS max_streams_for_union_step = 1;
+SELECT groupArray(k) = arraySort(groupArray(k)) FROM (SELECT k FROM (SELECT k FROM t_pr_stu_sort UNION ALL SELECT k FROM t_pr_stu_sort) ORDER BY k) SETTINGS max_streams_for_union_step = 1;
+SELECT groupArray(k) = arraySort(groupArray(k)) FROM (SELECT k FROM (SELECT k FROM t_pr_stu_sort UNION ALL SELECT k FROM t_pr_stu_sort) ORDER BY k) SETTINGS max_streams_for_union_step_to_max_threads_ratio = 0.01;
+
 SELECT countIf(explain LIKE '%ReadFromParallelReplicas%') AS remote_reads, countIf(explain LIKE '%local top-N%') > 0 AS shipped_top_n
 FROM (EXPLAIN SELECT k FROM (SELECT k FROM t_pr_stu_sort UNION ALL SELECT k FROM t_pr_stu_sort) ORDER BY k LIMIT 5);
 

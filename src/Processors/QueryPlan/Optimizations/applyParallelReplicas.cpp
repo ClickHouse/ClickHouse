@@ -577,6 +577,8 @@ public:
         for (auto *& child : union_node->children)
             child = shipSorting(child, sorting_step);
 
+        /// Narrowing would concatenate the sorted streams, and the merge above needs each of them.
+        typeid_cast<UnionStep &>(*union_node->step).disableNarrowing();
         sorting_node->step = makeMergingSortedStep(union_node->step->getOutputHeader(), sorting_step);
     }
 
@@ -616,7 +618,7 @@ public:
     }
 
     /// Each replica returns one sorted stream, so the initiator only has to merge them.
-    QueryPlanStepPtr makeMergingSortedStep(const SharedHeader & input_header, const SortingStep & sorting_step) const
+    [[nodiscard]] QueryPlanStepPtr makeMergingSortedStep(const SharedHeader & input_header, const SortingStep & sorting_step) const
     {
         auto merging_sorted_step = std::make_unique<SortingStep>(
             input_header, sorting_step.getSortDescription(), sorting_step.getSettings(), sorting_step.getLimit(), mustReadTillEnd());
