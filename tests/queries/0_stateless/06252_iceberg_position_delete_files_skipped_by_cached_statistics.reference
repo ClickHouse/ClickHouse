@@ -17,6 +17,9 @@
 27	399
 27	399
 27	399
+27	399
+27	399
+27	399
 bitmap0_nullable3_3	9	6
 bitmap0_nullable0_3	9	6
 bitmap0_nullable1_3	9	6
@@ -24,3 +27,4 @@ bitmap1_nullable3_3	9	6
 bitmap1_nullable0_3	9	6
 bitmap1_nullable1_3	9	6
 without_cache	9	0
+table_3	9	6

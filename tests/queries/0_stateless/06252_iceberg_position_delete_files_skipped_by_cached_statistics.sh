@@ -36,6 +36,15 @@ for bitmap in 0 1; do
 done
 ${CLICKHOUSE_CLIENT} --use_parquet_metadata_cache 0 --query_id "${Q}without_cache" --query "${READ}"
 
+# These table reads use a content id for each position delete file.
+${CLICKHOUSE_CLIENT} --query "
+    CREATE TABLE t ENGINE = IcebergS3(s3_conn, filename = 'iceberg_position_deletes_without_bounds');
+    SYSTEM DROP PARQUET METADATA CACHE;
+"
+for run in 1 2 3; do
+    ${CLICKHOUSE_CLIENT} --query_id "${Q}table_${run}" --query "SELECT count(), sum(id) FROM t"
+done
+
 ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
 
 # The position delete files that the read attaches to the data files, and those that it does not open.
@@ -46,6 +55,8 @@ ${CLICKHOUSE_CLIENT} --query "
         ProfileEvents['ParquetFilesSkippedByCachedStatistics']
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish'
-        AND startsWith(query_id, '${Q}') AND match(read, '^(bitmap[01]_nullable[031]_3|without_cache)$')
+        AND startsWith(query_id, '${Q}') AND match(read, '^(bitmap[01]_nullable[031]_3|without_cache|table_3)$')
     ORDER BY event_time_microseconds
 "
+
+${CLICKHOUSE_CLIENT} --query "DROP TABLE t"
