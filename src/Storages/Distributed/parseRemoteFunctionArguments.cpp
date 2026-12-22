@@ -11,14 +11,19 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/ExpressionListParsers.h>
+#include <Parsers/parseQuery.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
 #include <TableFunctions/TableFunctionFactory.h>
+#include <IO/ReadBufferFromString.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Common/typeid_cast.h>
 #include <Common/parseRemoteDescription.h>
 #include <Common/parseAddress.h>
+#include <Common/quoteString.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Defines.h>
@@ -37,6 +42,8 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
     extern const int UNKNOWN_FUNCTION;
+    extern const int SYNTAX_ERROR;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace
@@ -59,6 +66,32 @@ void throwIfUnknownTableFunction(const ASTPtr & ast, const ContextPtr & context)
     throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown table function {}{}", name, TableFunctionFactory::instance().getHintsMessage(name));
 }
 
+}
+
+std::optional<QualifiedTableName> tryParseRemoteDatabaseArgument(const String & argument, bool is_string_literal)
+{
+    /// Every string accepted before keeps its meaning, so stored definitions are read as they were written.
+    if (auto name = QualifiedTableName::tryParseFromString(argument); name || !is_string_literal)
+        return name;
+
+    /// A name with a dot has no other spelling. Such a string has two dots, so it was rejected before.
+    ReadBufferFromString buf(argument);
+    QualifiedTableName name;
+    if (!tryReadBackQuotedString(name.database, buf) || !checkChar('.', buf) || !tryReadBackQuotedString(name.table, buf)
+        || !buf.eof() || name.database.empty() || name.table.empty())
+        return {};
+    return name;
+}
+
+ASTs formatRemoteTableArguments(const String & database, const String & table)
+{
+    if (QualifiedTableName::tryParseFromString(database) == QualifiedTableName{.database = {}, .table = database})
+        return {make_intrusive<ASTLiteral>(database), make_intrusive<ASTLiteral>(table)};
+
+    String qualified_name = backQuote(database) + '.' + backQuote(table);
+    if (tryParseRemoteDatabaseArgument(qualified_name, /* is_string_literal= */ true) != QualifiedTableName{.database = database, .table = table})
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot write the remote table {}.{} as an argument", backQuote(database), backQuote(table));
+    return {make_intrusive<ASTLiteral>(qualified_name)};
 }
 
 ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
@@ -202,6 +235,19 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
             table = named_collection->get<String>("table");
         username = named_collection->getAnyOrDefault<String>({"username", "user"}, "default");
         password = named_collection->getOrDefault<String>("password", "");
+
+        /// A literal override such as `sharding_key = 0` is merged into the collection as text, a complex one is set above.
+        if (!sharding_key && named_collection->has("sharding_key"))
+        {
+            ParserExpression parser;
+            sharding_key = parseQuery(
+                parser,
+                named_collection->get<String>("sharding_key"),
+                "sharding key",
+                0,
+                DBMS_DEFAULT_MAX_PARSER_DEPTH,
+                DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+        }
     }
     else
     {
@@ -292,12 +338,19 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
             else
             {
                 throwIfUnknownTableFunction(args[arg_num], context);
+                /// `''` is a string literal too, but it is replaced with the name of the current database.
+                const auto * written_literal = args[arg_num]->as<ASTLiteral>();
+                const bool is_string_literal = written_literal && written_literal->value.getType() == Field::Types::String
+                    && !written_literal->value.safeGet<String>().empty();
                 args[arg_num] = evaluateConstantExpressionForDatabaseName(args[arg_num], context);
                 database = checkAndGetLiteralArgument<String>(args[arg_num], "database");
 
                 ++arg_num;
 
-                auto qualified_name = QualifiedTableName::parseFromString(database);
+                auto parsed_name = tryParseRemoteDatabaseArgument(database, is_string_literal);
+                if (!parsed_name)
+                    throw Exception(ErrorCodes::SYNTAX_ERROR, "Invalid qualified name: {}", database);
+                auto qualified_name = std::move(*parsed_name);
                 if (qualified_name.database.empty())
                 {
                     if (arg_num >= args.size())

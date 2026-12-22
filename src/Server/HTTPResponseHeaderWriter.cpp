@@ -2,6 +2,7 @@
 #include <unordered_map>
 #include <utility>
 #include <Poco/Net/HTTPMessage.h>
+#include <Poco/String.h>
 
 namespace DB
 {
@@ -53,17 +54,29 @@ std::unordered_map<String, String> parseHTTPResponseHeaders(const std::string & 
     return {{{Poco::Net::HTTPMessage::CONTENT_TYPE, default_content_type}}};
 }
 
+bool isHTTPFramingHeader(const String & name)
+{
+    return Poco::icompare(name, Poco::Net::HTTPMessage::CONTENT_LENGTH) == 0
+        || Poco::icompare(name, Poco::Net::HTTPMessage::TRANSFER_ENCODING) == 0;
+}
+
+void setConfiguredHTTPResponseHeader(Poco::Net::HTTPResponse & response, const String & name, const String & value)
+{
+    if (!isHTTPFramingHeader(name))
+        response.set(name, value);
+}
+
 void applyHTTPResponseHeaders(Poco::Net::HTTPResponse & response, const HTTPResponseHeaderSetup & setup)
 {
     if (setup)
         for (const auto & [header_name, header_value] : *setup)
-            response.set(header_name, header_value);
+            setConfiguredHTTPResponseHeader(response, header_name, header_value);
 }
 
 void applyHTTPResponseHeaders(Poco::Net::HTTPResponse & response, const std::unordered_map<String, String> & setup)
 {
     for (const auto & [header_name, header_value] : setup)
-        response.set(header_name, header_value);
+        setConfiguredHTTPResponseHeader(response, header_name, header_value);
 }
 
 std::unordered_map<String, String> parseHTTPResponseHeadersWithCommons(
