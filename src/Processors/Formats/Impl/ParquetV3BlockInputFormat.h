@@ -154,6 +154,8 @@ private:
     std::optional<ParquetMetadataCacheKey> footer_cache_key;
     ParquetMetadataCache::MappedPtr footer_cache_cell;
     bool footer_cache_hit = false;
+    /// Shared with the other readers of the file on the server; held while the reader exists.
+    Parquet::SharedFileFooterPtr shared_file_footer;
     bool reported_count = false; // if need_only_count
 
     /// The rows were replaced by min / max from column chunk statistics; no row groups were read.
@@ -173,6 +175,11 @@ private:
 
     /// nullopt if the metadata cache is not used.
     std::optional<ParquetMetadataCacheKey> getMetadataCacheKey() const;
+    /// Whether the reader takes `shared_file_footer`: a key that identifies the content, and no footer from the splitter
+    /// of the file, whose readers share its column chunks.
+    bool usesSharedFooter() const;
+    /// For count(): sets `shared_file_footer` if it is not set.
+    void acquireSharedFileFooter();
     std::shared_ptr<const Parquet::FileFooter> readFileFooter(Parquet::Prefetcher & prefetcher) const;
     /// For count(), which needs no column chunks.
     std::shared_ptr<const Parquet::FileFooter> getFileFooter(Parquet::Prefetcher & prefetcher) const;
@@ -239,6 +246,7 @@ private:
     Chunk read() override;
 
     Parquet::Reader reader;
+    Parquet::SharedFileFooterPtr shared_file_footer;
     size_t next_row_group = 0;
     size_t next_row_subgroup = 0;
     size_t approx_bytes_read_for_chunk = 0;
@@ -251,6 +259,7 @@ public:
 
     NamesAndTypesList readSchema() override;
     std::optional<size_t> readNumberOrRows() override;
+    void setColumnMapper(const ColumnMapperPtr & column_mapper_) override { column_mapper = column_mapper_; }
     [[nodiscard]] bool needSchemaInferenceHintsApplied() const override { return true; }
 
 private:
@@ -258,6 +267,7 @@ private:
 
     Parquet::ReadOptions read_options;
     std::shared_ptr<const Parquet::FileFooter> file_footer;
+    ColumnMapperPtr column_mapper;
     bool initialized = false;
 };
 
