@@ -772,8 +772,16 @@ namespace
 /// If possible, changes the method to some_hash64; otherwise leaves it as is. A better hash function is
 /// needed because during external aggregation, `mergeBlocks` may merge partitions of data with total
 /// number of keys far greater than 4 billion.
-AggregatedDataVariants::Type chooseMergeBlocksMethod(AggregatedDataVariants::Type method)
+AggregatedDataVariants::Type chooseMergeBlocksMethod(AggregatedDataVariants::Type method, bool has_nullable_keys)
 {
+    /// There is no packed hash64 method; `mergeBlocks` re-reads keys from block columns, so the
+    /// `std::string_view`-keyed hash64 methods work just as well: `key_string_hash64` for a `String` key, and
+    /// the serialized ones for fixed-width keys and one `String` key.
+    if (method == AggregatedDataVariants::Type::key_packed_string)
+        return AggregatedDataVariants::Type::key_string_hash64;
+    if (AggregatedDataVariants::isKeysAndPackedString(method))
+        method = AggregatedDataVariants::serializedMethodOfKeysAndPackedString(method, has_nullable_keys);
+
 #define APPLY_FOR_VARIANTS_THAT_MAY_USE_BETTER_HASH_FUNCTION(M) \
     M(key64)                          \
     M(key64_void)                     \
@@ -804,26 +812,6 @@ AggregatedDataVariants::Type chooseMergeBlocksMethod(AggregatedDataVariants::Typ
 
     APPLY_FOR_VARIANTS_THAT_MAY_USE_BETTER_HASH_FUNCTION(M)
 #undef M
-
-    /// There is no packed hash64 method; `mergeBlocks` re-reads keys from block columns, so the
-    /// `std::string_view`-keyed hash64 methods work just as well: `key_string_hash64` for a `String` key, and
-    /// `prealloc_serialized_hash64` or its key-only form for fixed-width keys and one `String` key.
-    switch (method)
-    {
-        case AggregatedDataVariants::Type::key_packed_string:
-            return AggregatedDataVariants::Type::key_string_hash64;
-        case AggregatedDataVariants::Type::keys32_packed_string:
-        case AggregatedDataVariants::Type::keys64_packed_string:
-        case AggregatedDataVariants::Type::keys128_packed_string:
-            return AggregatedDataVariants::Type::prealloc_serialized_hash64;
-        case AggregatedDataVariants::Type::keys32_packed_string_void:
-        case AggregatedDataVariants::Type::keys64_packed_string_void:
-        case AggregatedDataVariants::Type::keys128_packed_string_void:
-            return AggregatedDataVariants::Type::prealloc_serialized_void_hash64;
-        default:
-            break;
-    }
-
 #undef APPLY_FOR_VARIANTS_THAT_MAY_USE_BETTER_HASH_FUNCTION
 
     return method;
@@ -835,6 +823,7 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     : keys_positions(calculateKeysPositions(header_, params_))
     , aggregates_positions(calculateAggregatesPositions(header_, params_))
     , key_types(calculateKeyTypes(header_, params_))
+    , has_nullable_keys(std::ranges::any_of(key_types, isNullableOrLowCardinalityNullable))
     , aggregate_state_types(calculateAggregateStateTypes(header_, params_))
     , params(params_)
     , tmp_data(params.tmp_data_scope ? params.tmp_data_scope->childScope({
@@ -912,7 +901,13 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     if (params.bucket_top_k)
     {
         const auto & rank_function = *params.aggregates[params.bucket_top_k_rank_index].function;
-        if (is_simple_count)
+        if (params.bucket_top_k_extremum != Params::BucketTopKExtremum::None)
+        {
+            bucket_top_k_rank = BucketTopKRank::Extremum;
+            bucket_top_k_extremum_type = rank_function.getResultType()->getTypeId();
+            bucket_top_k_extremum_inverted = params.bucket_top_k_extremum == Params::BucketTopKExtremum::Min;
+        }
+        else if (is_simple_count)
             bucket_top_k_rank = BucketTopKRank::InlineCount;
         else if (typeid_cast<const AggregateFunctionCount *>(&rank_function))
             bucket_top_k_rank = BucketTopKRank::CountState;
@@ -936,8 +931,11 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     if (!params.enable_packed_string_keys && method_chosen == AggregatedDataVariants::Type::key_packed_string)
         method_chosen = AggregatedDataVariants::Type::key_string;
 
-    if (!params.enable_fixed_and_packed_string_keys && AggregatedDataVariants::isKeysAndPackedString(method_chosen))
-        method_chosen = AggregatedDataVariants::Type::prealloc_serialized;
+    /// See `Params::enable_fixed_and_packed_string_keys` and
+    /// `Params::enable_nullable_fixed_and_packed_string_keys`.
+    if (AggregatedDataVariants::isKeysAndPackedString(method_chosen)
+        && (!params.enable_fixed_and_packed_string_keys || (has_nullable_keys && !params.enable_nullable_fixed_and_packed_string_keys)))
+        method_chosen = AggregatedDataVariants::serializedMethodOfKeysAndPackedString(method_chosen, has_nullable_keys);
 
     /// Special case of `GROUP BY` with no aggregate functions (effectively `DISTINCT`): use a void-mapped
     /// hash table that stores only keys (no dead `AggregateDataPtr` slot, e.g. 16 -> 8 bytes per cell for
@@ -1026,7 +1024,7 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     cache_settings.min_bytes_for_prefetch = min_bytes_for_prefetch;
     cache_settings.simple_count = is_simple_count;
     aggregation_state_cache = AggregatedDataVariants::createCache(method_chosen, cache_settings);
-    merge_blocks_method = chooseMergeBlocksMethod(method_chosen);
+    merge_blocks_method = chooseMergeBlocksMethod(method_chosen, has_nullable_keys);
     merge_blocks_state_cache = AggregatedDataVariants::createCache(merge_blocks_method, cache_settings);
 
     if (params.enable_adaptive_aggregator)
@@ -1039,12 +1037,13 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
         /// its group, which must bound the group's rank. A rank of `count` makes the selection count rows. A
         /// rank of `uniqExact` or `uniqExactIf` is compared, so a record carries at most one of its distinct
         /// values. The other rank, `count` of a `Nullable` argument, depends on every row, so its aggregation
-        /// has no selection.
+        /// has no selection. An `Extremum` rank is the value of the row that its aggregate's slot keeps.
         if (params.adaptive_aggregator_combine_rows && !is_simple_count)
             adaptive_row_selection = adaptiveRowSelectionOf(params.aggregates);
         chassert(
             !adaptive_row_selection || !params.bucket_top_k || adaptive_row_selection->countsRows()
-            || adaptive_row_selection->compares(params.bucket_top_k_rank_index));
+            || adaptive_row_selection->compares(params.bucket_top_k_rank_index)
+            || bucket_top_k_rank == BucketTopKRank::Extremum);
         adaptive_aggregates_take_any_row = std::ranges::all_of(
             aggregate_functions,
             [](const IAggregateFunction * function)
@@ -2102,7 +2101,7 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
         {
             auto find_result = state.findKey(method.data, 0, *aggregates_pool);
             if (find_result.isFound())
-                getInlineCountState(find_result.getMapped()) = count;
+                getInlineCountState(find_result.getMapped()) += count;
             else if (overflow_row)
                 getCountState(overflow_row) += count;
         }
@@ -2648,7 +2647,9 @@ void NO_INLINE Aggregator::executeImplBatch(
 
     const bool has_only_one_value = top_k ? false : state.hasOnlyOneValueSinceLastReset();
     const bool use_jit = use_compiled_functions && !top_k;
-    const bool skip_aggregation = top_k && all_keys_are_const && places[key_start] == nullptr;
+    /// A constant key has no state when the top-K filter skips it, or when it is new after max_rows_to_group_by
+    /// with no overflow row: then the block is not aggregated.
+    const bool skip_aggregation = all_keys_are_const && places[key_start] == nullptr;
 
     if (!skip_aggregation)
         executeAggregateInstructions(
@@ -3381,17 +3382,18 @@ bool Aggregator::executeOnBlock(Columns columns,
         {
             /// Serialized methods read key columns through `IColumn` virtuals, so a non-nullable
             /// `LowCardinality` key can be serialized from its dictionary without being copied into a full
-            /// column first. The methods of fixed-width keys and one `String` take non-nullable
-            /// `LowCardinality` keys as they are too, as in the merge: they read the string through its
-            /// dictionary and materialize a fixed-width key themselves (see `HashMethodKeysAndPackedString`).
-            /// `LowCardinality(Nullable)` keys need the materialized representation, which carries their null
-            /// map, and so does an active top-K heap, whose ranked columns are built from the key columns.
-            const bool reads_low_cardinality_in_place
-                = result.isSerialized() || AggregatedDataVariants::isKeysAndPackedString(result.type);
+            /// column first. The methods of fixed-width keys and one `String` take every `LowCardinality` key
+            /// as it is, nullable or not, as in the merge: they read the string through its dictionary and
+            /// materialize a fixed-width key themselves (see `HashMethodKeysAndPackedString`). For the
+            /// serialized methods, `LowCardinality(Nullable)` keys need the materialized representation,
+            /// which carries their null map, and so does an active top-K heap, whose ranked columns are built
+            /// from the key columns.
+            const bool keys_and_packed_string = AggregatedDataVariants::isKeysAndPackedString(result.type);
+            const bool reads_low_cardinality_in_place = result.isSerialized() || keys_and_packed_string;
             if (reads_low_cardinality_in_place && !top_k_active)
             {
                 const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(key_columns[i]);
-                if (low_cardinality && !low_cardinality->getDictionary().nestedColumnIsNullable())
+                if (low_cardinality && (keys_and_packed_string || !low_cardinality->getDictionary().nestedColumnIsNullable()))
                     continue;
             }
 
@@ -3925,8 +3927,12 @@ Aggregator::AggregatedChunks Aggregator::convertOneBucketToChunks(
         pools_for_output = &pools_with_bucket_arena;
     }
 
+    /// The threshold of the adaptive merge drops groups from a bucket of any size.
+    const size_t groups = method.data.impls[bucket].size();
     AggregatedChunks chunks;
-    if (final && params.bucket_top_k && !method.data.impls[bucket].empty())
+    if (final && params.bucket_top_k && !method.data.impls[bucket].empty()
+        && (bucket_top_k_rank != BucketTopKRank::Extremum || top_k_threshold
+            || Params::valueSelectionPays(groups, params.bucket_top_k)))
     {
         chunks.push_back(
             convertOneBucketToChunkTopK(method, arena, *pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold));
@@ -3937,11 +3943,9 @@ Aggregator::AggregatedChunks Aggregator::convertOneBucketToChunks(
     if constexpr (MapAggregationMethod<Method>)
     {
         const size_t result_top_k = params.result_bucket_top_k;
-        const size_t groups = method.data.impls[bucket].size();
         if (final && result_top_k && !untruncated_keys
-            && params.having_prefilter_op == Params::HavingPrefilterOp::Disabled && groups > result_top_k
-            && (result_top_k <= Params::result_bucket_top_k_any_bucket_limit
-                || groups >= Params::result_bucket_top_k_min_groups_per_row * result_top_k))
+            && params.having_prefilter_op == Params::HavingPrefilterOp::Disabled
+            && Params::valueSelectionPays(groups, result_top_k))
         {
             chunks.push_back(convertOneBucketToChunkResultTopK(method, arena, *pools_for_output, bucket, keep_table_buffer));
             return chunks;
@@ -4007,7 +4011,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopK(
     bool keep_table_buffer,
     std::optional<UInt64> top_k_threshold) const
 {
-    if (bucket_top_k_rank == BucketTopKRank::FinalizedResult)
+    if (bucket_top_k_rank == BucketTopKRank::FinalizedResult || bucket_top_k_rank == BucketTopKRank::Extremum)
         return convertOneBucketToChunkTopKImpl</*finalized_rank=*/true>(
             method, arena, pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold);
     return convertOneBucketToChunkTopKImpl</*finalized_rank=*/false>(
@@ -4030,7 +4034,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
     ProfileEvents::increment(ProfileEvents::AggregationBucketTopKConversions);
 
     /// One selection pass with a bounded heap: the rank is read straight from the state (the inline table value for
-    /// simple count, the count state's UInt64, or the result of `uniqExact` finalized from its state, see
+    /// simple count, the count state's UInt64, or the result of `uniqExact`, `max` or `min` finalized from its state, see
     /// `finalizeBucketTopKRank`), so no group is finalized as a whole to be ranked, and the state pointers are chased
     /// exactly once - a second full pass over the bucket costs more than the whole materialization it saves. The heap
     /// keeps the first-seen cells on boundary ties, which is exact for LIMIT semantics: any correct top set is valid,
@@ -4087,7 +4091,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
             key_bytes_meter->add(method, key);
     };
 
-    /// A finalized rank is the result of a `uniqExact` state, which owns its set, so every loser has a state to destroy:
+    /// A finalized rank is the result of a state, and a `uniqExact` one owns its set, so every loser has a state to destroy:
     /// the scan destroys it and nulls the cell as soon as it rejects the cell, or evicts it from the heap, while the
     /// state is in the cache, instead of a second pass over the bucket that chases every state pointer again.
     std::vector<Candidate> top;
@@ -4132,7 +4136,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
             null_key_place = &data.getNullKeyData();
             if (key_bytes_meter)
                 key_bytes_meter->addDefaultKey();
-            offer(bucketTopKRank(*null_key_place, ColumnUInt64::create().get(), arena), TableKey{}, null_key_place);
+            offer(bucketTopKRank(*null_key_place, createBucketTopKRankScratch().get(), arena), TableKey{}, null_key_place);
         }
     }
 
@@ -4162,9 +4166,9 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         /// behind its inline buffer.
         static constexpr size_t state_prefetch_distance = 32;
         const size_t rank_state_bytes = finalized_rank ? aggregate_functions[params.bucket_top_k_rank_index]->sizeOfData() : 1;
-        [[maybe_unused]] ColumnUInt64::MutablePtr scratch;
+        [[maybe_unused]] MutableColumnPtr scratch;
         if constexpr (finalized_rank)
-            scratch = ColumnUInt64::create();
+            scratch = createBucketTopKRankScratch();
         struct PendingCell
         {
             TableKey key{};
@@ -4435,16 +4439,40 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
 
 UInt64 Aggregator::finalizeBucketTopKRank(AggregateDataPtr place, IColumn & scratch, Arena * arena) const
 {
+    const size_t rank = params.bucket_top_k_rank_index;
+    if (bucket_top_k_rank == BucketTopKRank::Extremum)
+    {
+        /// The result of a `max` or `min` of a group with rows always has a value.
+        if (!scratch.empty())
+            scratch.popBack(scratch.size());
+        aggregate_functions[rank]->insertResultInto(place + offsets_of_aggregate_states[rank], scratch, arena);
+        return extremumRankKey(orderedImageAt(bucket_top_k_extremum_type, scratch, 0));
+    }
     auto & counts = assert_cast<ColumnUInt64 &>(scratch).getData();
     counts.clear();
-    const size_t rank = params.bucket_top_k_rank_index;
     aggregate_functions[rank]->insertResultInto(place + offsets_of_aggregate_states[rank], scratch, arena);
     return counts.back();
 }
 
-std::span<const UInt64> Aggregator::bucketTopKRanks(const Chunk & chunk) const
+MutableColumnPtr Aggregator::createBucketTopKRankScratch() const
 {
-    return assert_cast<const ColumnUInt64 &>(*chunk.getColumns()[params.keys_size + params.bucket_top_k_rank_index]).getData();
+    if (bucket_top_k_rank == BucketTopKRank::Extremum)
+        return aggregate_functions[params.bucket_top_k_rank_index]->getResultType()->createColumn();
+    return ColumnUInt64::create();
+}
+
+std::span<const UInt64> Aggregator::bucketTopKRanks(const Chunk & chunk, PaddedPODArray<UInt64> & keys) const
+{
+    const IColumn & column = *chunk.getColumns()[params.keys_size + params.bucket_top_k_rank_index];
+    if (bucket_top_k_rank == BucketTopKRank::Extremum)
+    {
+        keys.resize(column.size());
+        fillOrderedImages(bucket_top_k_extremum_type, column, nullptr, keys.size(), reinterpret_cast<Int64 *>(keys.data()));
+        for (auto & key : keys)
+            key = extremumRankKey(static_cast<Int64>(key));
+        return {keys.data(), keys.size()};
+    }
+    return assert_cast<const ColumnUInt64 &>(column).getData();
 }
 
 Aggregator::AggregatedChunk Aggregator::mergeAndConvertOneBucketToChunk(
@@ -4464,11 +4492,12 @@ Aggregator::AggregatedChunk Aggregator::mergeAndConvertOneBucketToChunk(
     /// The top-K threshold merge produces the bucket's k best groups directly, merging only the
     /// groups that can rank among them, and counts only those for the group limit. It is not used when:
     /// - dataflow statistics are collected (`updater`): they must describe the merge of every group;
-    /// - the only aggregate is the rank of the bucket conversion (`bucket_top_k`), which selects it cheaper;
+    /// - the only aggregate is the count rank of the bucket conversion (`bucket_top_k`), which selects it cheaper;
     /// - the only aggregate is `count` without that conversion, as in a distributed plan: its count lives in
     ///   the cell instead of a state, and the merge reads and merges states only;
     /// - the HAVING pre-filter is enabled: only the ordinary conversion applies it.
-    if (final && params.threshold_top_k && !is_simple_count && (!params.bucket_top_k || params.aggregates_size > 1)
+    if (final && params.threshold_top_k && !is_simple_count
+        && (!params.bucket_top_k || params.aggregates_size > 1 || bucket_top_k_rank == BucketTopKRank::Extremum)
         && params.having_prefilter_op == Params::HavingPrefilterOp::Disabled && !updater)
         if (auto threshold_chunk = tryMergeAndConvertOneBucketToChunkThresholdTopK(
                 variants, arena, bucket, is_cancelled, threshold_top_k_verdict, merged_group_count))
