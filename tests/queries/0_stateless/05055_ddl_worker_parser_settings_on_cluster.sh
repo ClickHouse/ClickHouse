@@ -27,8 +27,8 @@ cleanup
 trap cleanup EXIT
 
 # A non-default `async_insert_select_as_async_insert` must be stripped even when set only in the session.
-# Session settings use aliases. Query settings keep their original spelling in the AST,
-# and `= DEFAULT` entries are stored separately from value assignments.
+# The settings packet uses canonical names. Explicit settings, including aliases and
+# `= DEFAULT`, belong to the SQL that workers execute.
 for spelling in session enable allow_experimental; do
     dialect_settings=""
     if [[ ${spelling} != session ]]; then
@@ -113,7 +113,8 @@ ${CLICKHOUSE_CLIENT} --query "
         count() = 3,
         countIf(NOT arrayExists(name -> mapContains(settings, name), parser_settings)) = count(),
         countIf(arrayAll(name -> mapContains(settings, name), semantic_settings)) = count(),
-        countIf(NOT arrayExists(name -> position(query, name) > 0, parser_settings)) = count(),
+        countIf(position(query, 'logsql_database_from_query') > 0) = count(),
+        countIf(position(query, 'prql_dialect = DEFAULT') > 0) = 2,
         countIf(arrayAll(name -> position(query, name) > 0, semantic_settings)) = count(),
         countIf(mapContains(settings, 'async_insert_select_as_async_insert')) = 0,
         countIf(settings['join_use_nulls'] = '1') = count()

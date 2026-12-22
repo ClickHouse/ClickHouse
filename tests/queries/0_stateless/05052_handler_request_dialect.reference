@@ -10,5 +10,6 @@ stored	3
 stored	4
 stored	5
 stored	6
+stored	7
 === request-controlled construction settings still use the request settings ===
 TOO_DEEP_RECURSION

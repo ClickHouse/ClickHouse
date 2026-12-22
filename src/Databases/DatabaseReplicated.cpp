@@ -29,7 +29,6 @@
 #include <IO/WriteHelpers.h>
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
 #include <Interpreters/Cluster.h>
-#include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -51,7 +50,6 @@
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Parsers/parseQuery.h>
-#include <Parsers/stripQuerySettings.h>
 #include <Processors/Sinks/EmptySink.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/StorageKeeperMap.h>
@@ -1774,12 +1772,7 @@ BlockIO DatabaseReplicated::tryEnqueueReplicatedDDL(const ASTPtr & query, Contex
     LOG_DEBUG(log, "Proposing query: {}", query->formatForLogging());
 
     DDLLogEntry entry;
-    /// Initiator-only and parser-only settings have already served their purpose. Keep them out of the
-    /// normalized query text so replicas do not reapply them and older replicas do not reject unknown settings.
-    auto query_to_enqueue = query->clone();
-    ClusterProxy::stripInitiatorOnlySettingsFromDDLQuery(query_to_enqueue);
-    removeSettingsFromQuery(query_to_enqueue, getDDLQueryParserOnlySettingNames());
-    entry.query = query_to_enqueue->formatWithSecretsOneLine();
+    entry.query = query->formatWithSecretsOneLine();
     entry.initiator = host_fqdn_id;
     entry.setSettingsIfRequired(query_context);
     entry.tracing_context = OpenTelemetry::CurrentContext();

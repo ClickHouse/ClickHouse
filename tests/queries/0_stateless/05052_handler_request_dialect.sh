@@ -35,10 +35,11 @@ ${CLICKHOUSE_CURL} -sS "${BASE}${URL}?dialect=promql&param_x=3"
 ${CLICKHOUSE_CURL} -sS "${BASE}${URL}?dialect=polyglot&param_x=4"
 ${CLICKHOUSE_CURL} -sS "${BASE}${URL}?dialect=clickhouse_json&param_x=5"
 ${CLICKHOUSE_CURL} -sS "${BASE}${URL}?dialect=clickhouse_json&enable_json_ast_dialect=1&param_x=6"
+${CLICKHOUSE_CURL} -sS "${BASE}${URL}?dialect=logsql&param_x=7"
 
 echo "=== request-controlled construction settings still use the request settings ==="
 # Only the server-owned stored text escapes the request's parser settings; the `filter` snippet is named
 # by the request, so it is still parsed under the request's own parser limits.
-${CLICKHOUSE_CURL} -sS "${BASE}${URL}?dialect=prql&max_parser_depth=1&param_x=7&filter=(((((1)))))" 2>&1 | grep -o -m1 "TOO_DEEP_RECURSION"
+${CLICKHOUSE_CURL} -sS "${BASE}${URL}?dialect=prql&max_parser_depth=1&param_x=8&filter=(((((1)))))" 2>&1 | grep -o -m1 "TOO_DEEP_RECURSION"
 
 ${CLICKHOUSE_CLIENT} --query "DROP HANDLER ${HANDLER}"

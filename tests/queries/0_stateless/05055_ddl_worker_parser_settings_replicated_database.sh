@@ -23,8 +23,7 @@ trap cleanup EXIT
 ${CLICKHOUSE_CLIENT} --query \
     "CREATE DATABASE ${DB} ENGINE = Replicated('${ZK_PATH}', '{shard}', '{replica}')"
 
-# Session settings use aliases. Query settings keep their original spelling in the AST,
-# and `= DEFAULT` entries are stored separately from value assignments.
+# The replicated log stores the SQL and the session settings on separate lines.
 for spelling in session enable allow_experimental; do
     dialect_settings=""
     if [[ ${spelling} != session ]]; then
@@ -77,13 +76,16 @@ ${CLICKHOUSE_CLIENT} --query "
             'logsql_time_column',
             'logsql_message_column'
         ] AS parser_settings,
-        ['database ='] AS initiator_only_settings,
-        ['implicit_select', 'allow_settings_after_format_in_insert', 'join_use_nulls'] AS semantic_settings
+        ['implicit_select', 'allow_settings_after_format_in_insert', 'join_use_nulls'] AS semantic_settings,
+        extract(value, '(?m)^settings: (.*)$') AS session_settings,
+        extract(value, '(?m)^query: (.*)$') AS query_text
     SELECT
         count() = 3,
-        countIf(NOT arrayExists(setting -> position(value, setting) > 0, parser_settings)) = count(),
-        countIf(NOT arrayExists(setting -> position(value, setting) > 0, initiator_only_settings)) = count(),
-        countIf(arrayAll(setting -> position(value, setting) > 0, semantic_settings)) = count()
+        countIf(NOT arrayExists(setting -> position(session_settings, setting) > 0, parser_settings)) = count(),
+        countIf(position(session_settings, 'database =') > 0) = 0,
+        countIf(arrayAll(setting -> position(session_settings, setting) > 0, semantic_settings)) = count(),
+        countIf(position(query_text, ' database = ') > 0 AND position(query_text, 'logsql_database_from_query') > 0) = count(),
+        countIf(position(query_text, 'prql_dialect = DEFAULT') > 0) = 2
     FROM system.zookeeper
     WHERE path = '${ZK_PATH}/log'
         AND startsWith(name, 'query-')

@@ -35,7 +35,7 @@
 #include <Common/logger_useful.h>
 
 #include <algorithm>
-#include <array>
+#include <string_view>
 
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedDatabaseCatalog.h>
@@ -76,36 +76,6 @@ namespace ErrorCodes
 String HostID::readableString() const
 {
     return host_name + ":" + DB::toString(port);
-}
-
-std::span<const std::string_view> getDDLQueryParserOnlySettingNames()
-{
-    /// These settings are used only while parsing the input query. Their values are materialized in the
-    /// normalized ClickHouse query before it is enqueued. Keep this list in sync when adding parser-only settings.
-    /// Preserve `implicit_select` and `allow_settings_after_format_in_insert`: SQL functions also use them
-    /// when parsing their string arguments during execution.
-    static constexpr std::array settings{
-        std::string_view{"dialect"},
-        std::string_view{"enable_kusto_dialect"},
-        std::string_view{"allow_experimental_kusto_dialect"},
-        std::string_view{"enable_prql_dialect"},
-        std::string_view{"allow_experimental_prql_dialect"},
-        std::string_view{"enable_polyglot_dialect"},
-        std::string_view{"allow_experimental_polyglot_dialect"},
-        std::string_view{"polyglot_dialect"},
-        std::string_view{"enable_json_ast_dialect"},
-        std::string_view{"enable_trino_dialect"},
-        std::string_view{"enable_logsql_dialect"},
-        std::string_view{"logsql_database"},
-        std::string_view{"logsql_table"},
-        std::string_view{"logsql_time_column"},
-        std::string_view{"logsql_message_column"},
-        std::string_view{"promql_database"},
-        std::string_view{"promql_table"},
-        std::string_view{"promql_evaluation_time"},
-        std::string_view{"evaluation_time"},
-    };
-    return settings;
 }
 
 HostID HostID::fromString(const String & host_port_str)
@@ -168,18 +138,23 @@ void DDLLogEntry::setSettingsIfRequired(ContextPtr context)
 
     settings.emplace(context->getSettingsRef().changes());
 
-    /// Use the same initiator-only names as the query-text path, so new settings cannot leak
-    /// through the `DDL` settings packet when they are already stripped from the queued query.
+    /// The initiator has already converted the input to ClickHouse SQL. Older workers may not recognize
+    /// its dialect settings. Keep `implicit_select` and `allow_settings_after_format_in_insert` because
+    /// SQL functions can use them to parse their string arguments during execution.
+    static constexpr std::string_view parser_only_settings[] = {
+        "dialect", "enable_kusto_dialect", "enable_prql_dialect", "enable_polyglot_dialect", "polyglot_dialect",
+        "enable_json_ast_dialect", "enable_trino_dialect", "enable_logsql_dialect",
+        "logsql_database", "logsql_table", "logsql_time_column", "logsql_message_column",
+        "promql_database", "promql_table", "promql_evaluation_time"};
+
     std::erase_if(*settings, [](const SettingChange & change)
     {
-        return ClusterProxy::isInitiatorOnlyDDLSettingName(change.name);
-    });
+        /// A `DDL` worker initiates the `SELECT` in `CREATE TABLE ... AS SELECT`.
+        if (change.name == "parallel_replicas_for_object_storage_tables")
+            return false;
 
-    /// The initiator has already parsed and normalized the query to the `ClickHouse` dialect. Forwarding
-    /// parser selection settings is unnecessary, and can make an older worker reject the entry with
-    /// `UNKNOWN_SETTING` during a rolling upgrade before it gets a chance to parse the normalized query.
-    for (const auto name : getDDLQueryParserOnlySettingNames())
-        settings->removeSetting(name);
+        return ClusterProxy::isInitiatorOnlySettingName(change.name) || std::ranges::contains(parser_only_settings, change.name);
+    });
 }
 
 String DDLLogEntry::toString() const
