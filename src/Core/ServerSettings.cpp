@@ -382,7 +382,7 @@ The setting is applied on the fly: it is re-read on every update of the asynchro
     DECLARE(String, default_session_user, "default", R"(
 The user name that is used for authentication when a client connects without specifying a user name: an HTTP request without the `user` parameter and `X-ClickHouse-User` header, a native protocol `Hello` packet with an empty user name, a MySQL or PostgreSQL handshake with an empty user name, a gRPC query without `user_name`, an Arrow Flight call without an `authorization` header (or with Basic credentials with an empty user name), or a [web terminal](/concepts/features/interfaces/web-terminal) WebSocket `auth` message with an omitted or empty `user` field.
 
-The empty user name is resolved to this value before authentication, so the connection is still subject to the substituted user's authentication: the password, network, and other access checks apply as usual. An empty user name is merely an alias for the configured user name, and accepting it grants no access beyond what specifying the same user name explicitly already gives. While this user (or the `default_session_user` of an endpoint in the `protocols` section) has no password and accepts connections from any host (like `default` in the shipped `users.xml`), anyone who can reach the listening port gets its access without a secret. A server that authenticates users on a non-loopback address (a listener that only exposes Prometheus metrics does not count) reports such users in [`system.warnings`](/reference/system-tables/warnings), as well as the user `default` in the same situation; `TRUNCATE TABLE system.warnings` hides this warning until the listen addresses or the reported users change. In versions before this setting was introduced, the fallback of an empty user name to `default` existed only for the plain HTTP query-parameter path, gRPC queries, Arrow Flight calls, and the web terminal, while the native, MySQL, and PostgreSQL protocols rejected an empty user name; now all of them accept it. HTTP Basic authentication with an empty user name and requests with `X-ClickHouse-Key` but without `X-ClickHouse-User` also rejected an empty user name before this setting was introduced.
+The empty user name is resolved to this value before authentication, so the connection is still subject to the substituted user's authentication: the password, network, and other access checks apply as usual. An empty user name is merely an alias for the configured user name, and accepting it grants no access beyond what specifying the same user name explicitly already gives. While this user (or the `default_session_user` of an endpoint in the `protocols` section) has no password and accepts connections from any host (like `default` in the shipped `users.xml`), anyone who can reach the listening port gets its access without a secret. A server that authenticates users on a non-loopback address (a listener that only exposes Prometheus metrics does not count) reports in [`system.warnings`](/reference/system-tables/warnings) all users that can connect without a password (a `bcrypt_password` is not checked, because verifying it is expensive by design), including those restricted to some hosts (a query can make the server connect to itself or to the other servers of its clusters with any user name and password, for example with the `remote` table function, and such a connection comes from an address of the server); `TRUNCATE TABLE system.warnings` hides this warning until the listen addresses or the reported users change. In versions before this setting was introduced, the fallback of an empty user name to `default` existed only for the plain HTTP query-parameter path, gRPC queries, Arrow Flight calls, and the web terminal, while the native, MySQL, and PostgreSQL protocols rejected an empty user name; now all of them accept it. HTTP Basic authentication with an empty user name and requests with `X-ClickHouse-Key` but without `X-ClickHouse-User` also rejected an empty user name before this setting was introduced.
 
 If set to an empty string, connections without a user name are rejected. HTTP handlers with a fixed user (the `user` key inside `handler` of an `http_handlers` rule, or the `user` key inside `handler` of a `prometheus.handlers` rule) authenticate as their configured user and are not affected.
 
@@ -659,6 +659,13 @@ A server of version 26.11 or older can't load a table with the `SQL SECURITY` cl
 Changing this setting affects only tables created afterwards; the stored definitions of existing tables stay unchanged.
 </Note>
 )", 0)  \
+    DECLARE(Bool, create_table_as_table_function_with_engine, true, R"(
+If true, a new `CREATE TABLE t AS merge(...)` query is stored as `CREATE TABLE t (columns) ENGINE = Merge(...)`. The arguments are evaluated once, by the server that receives the query. The other hosts of `ON CLUSTER` and the other replicas of a `Replicated` database get the rewritten query.
+
+If false, the query is stored as written.
+
+Tables created before are not changed. Available since version 27.1.
+)", 0) \
     DECLARE(UInt64, max_build_vector_similarity_index_thread_pool_size, 16, R"(
 The maximum number of threads to use for building vector indexes.
 
@@ -1643,7 +1650,7 @@ The global memory tracker is a counter: allocations add to it and deallocations 
 
 The correction does not hide the drift. `MemoryTrackingUncorrected` keeps the value the tracker would have had with no corrections applied (a snapshot of the plain counter, refreshed on every tick of the worker), so `MemoryTrackingUncorrected - MemoryTracking` is the drift accumulated so far.
 
-Setting this to `0` restores the behavior of previous versions: the tracker is corrected only on the first tick of the worker and whenever it goes negative.
+Setting this to `0` restores the behavior of previous versions: the tracker is corrected only on the first tick of the worker and whenever it goes negative. These one-shot corrections set the tracker to the amount of live allocations (jemalloc's `stats.allocated`, or the sanitizer allocator bytes in sanitizer builds), not to the external measurement. Builds without jemalloc and without a sanitizer (e.g. built with `ENABLE_JEMALLOC=0`, or for LoongArch) have no counter of live allocations, so there the tracker is not corrected on the first tick, and a negative tracker is reset to zero.
 )", 0) \
     DECLARE(Bool, memory_worker_use_cgroup, true, "Use current cgroup memory usage information to correct memory tracking.", 0) \
     DECLARE(Double, memory_worker_rss_speculative_reserve_ratio, getDefaultMemoryWorkerRssSpeculativeReserveRatio(), R"(
@@ -2342,6 +2349,13 @@ The server will not exit if IPv6 or IPv4 networks are unavailable while trying t
 )", 0) \
     DECLARE(Bool, mysql_require_secure_transport, false, R"(If set to true, secure communication is required with clients over [mysql_port](/reference/settings/server-settings/settings/mysql#mysql_port). Connection with option `<--ssl-mode=none>` will be refused. Use it with [OpenSSL](/reference/settings/server-settings/settings/other#openssl) settings.)", 0) \
     DECLARE(Bool, postgresql_require_secure_transport, false, R"(If set to true, secure communication is required with clients over [postgresql_port](/reference/settings/server-settings/settings/postgresql#postgresql_port). Connection with option `<sslmode=disable>` will be refused. Use it with [OpenSSL](/reference/settings/server-settings/settings/other#openssl) settings.)", 0) \
+    DECLARE(String, sftp_known_hosts_file, "", R"(
+The path to a file with the host keys of the SFTP servers that the [sftp](/reference/functions/table-functions/sftp) table function and the [SFTP](/reference/engines/table-engines/integrations/sftp) table engine can connect to, in the format of the `known_hosts` file of OpenSSH. A server that is not in this file is refused, unless its host key is specified in the `host_key` argument, or, for a table function only, the `sftp_strict_host_key_checking` setting is disabled. A table always verifies the host key.
+
+If it is not specified, the server knows no host keys besides the ones in the `host_key` arguments: the `known_hosts` files of the OS account of the server are never used. Only `clickhouse-local` uses `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts` in this case, the same as `ssh` does.
+
+The file is read on every connection, so a change of it does not require a restart of the server.
+)", 0) \
     DECLARE(Bool, skip_check_for_incorrect_settings, false, R"(
 If set to true, server settings will not be checked for correctness.
 
@@ -2925,6 +2939,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "schema_inference_cache_max_elements_for_url",
         "schema_inference_cache_max_elements_for_azure",
         "schema_inference_cache_max_elements_for_hdfs",
+        "schema_inference_cache_max_elements_for_sftp",
         "schema_inference_cache_max_elements_for_local",
 
         /// Config processing
