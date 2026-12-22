@@ -30,7 +30,8 @@ INSERT INTO plain_read SELECT s, rowNumberInAllBlocks() FROM values('s String',
 
 INSERT INTO tok_read SELECT s, x FROM plain_read;
 
-SET use_skip_indexes = 1, use_uncompressed_cache = 0, use_query_condition_cache = 0;
+-- CI's profile sets `max_rows_to_read`, and with `read_overflow_mode = 'throw'` that turns off applying skip indexes at read time.
+SET use_skip_indexes = 1, use_uncompressed_cache = 0, use_query_condition_cache = 0, max_rows_to_read = 0;
 
 -- `EXPLAIN indexes = 1` runs the index analysis at planning and reads no data, so the compressed bytes it
 -- reads are those of the skip indexes.
