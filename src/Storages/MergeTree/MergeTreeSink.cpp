@@ -81,8 +81,12 @@ MergeTreeSink::MergeTreeSink(
     , context(context_)
     , storage_snapshot(storage.getStorageSnapshotWithoutData(metadata_snapshot, context_))
     , deduplicate((*storage.getSettings())[MergeTreeSetting::non_replicated_deduplication_window] > 0 && storage.getDeduplicationLog() != nullptr)
+    , parts_to_sync([&storage_](const MergeTreeDataPartPtr & part) { storage_.detachPartAfterFailedFsync(part); })
 {
     LOG_TEST(storage.log, "Create MergeTreeSink, deduplicate={}", deduplicate);
+
+    defer_fsync = DeferredPartsSync::isEnabled(storage, metadata_snapshot);
+    sync_existing_parts = DeferredPartsSync::shouldSyncExistingParts(storage);
 
     /// It's only allowed to throw "too many parts" before write,
     /// because interrupting long-running INSERT query in the middle is not convenient for users.
@@ -132,6 +136,7 @@ void MergeTreeSink::onFinish()
         return;
 
     finishDelayedChunk();
+    parts_to_sync.syncAll();
 }
 
 void MergeTreeSink::consume(Chunk & chunk)
@@ -151,6 +156,7 @@ void MergeTreeSink::consume(Chunk & chunk)
     const Settings & settings = context->getSettingsRef();
     size_t total_streams = 0;
     bool support_parallel_write = false;
+    size_t max_insert_delayed_streams_for_parallel_write = 0;
 
     auto process_list_element = context->getProcessListElement();
 
@@ -237,8 +243,6 @@ void MergeTreeSink::consume(Chunk & chunk)
         if (!support_parallel_write && temp_part->part->getDataPartStorage().supportParallelWrite())
             support_parallel_write = true;
 
-        size_t max_insert_delayed_streams_for_parallel_write = 0;
-
         if (settings[Setting::max_insert_delayed_streams_for_parallel_write].changed)
             max_insert_delayed_streams_for_parallel_write = settings[Setting::max_insert_delayed_streams_for_parallel_write];
         else if (support_parallel_write)
@@ -293,6 +297,12 @@ void MergeTreeSink::consume(Chunk & chunk)
     if (synchronously_commit_part_for_dependent_views)
         finishDelayedChunk();
 
+    /// Delaying the final part flush lets it overlap with writing the next part, which helps only where writes are parallel
+    /// (e.g. S3). With `max_insert_delayed_streams_for_parallel_write` = 0 (the default otherwise) nothing is delayed, so do
+    /// not keep the just-written part, with its whole block and its write buffers, until the next `consume()`.
+    if (max_insert_delayed_streams_for_parallel_write == 0)
+        finishDelayedChunk();
+
     ++num_blocks_processed;
 }
 
@@ -333,6 +343,9 @@ void MergeTreeSink::finishDelayedChunk()
 
             if (conflicts.empty())
             {
+                if (defer_fsync)
+                    parts_to_sync.add(part);
+
                 partition.temp_part->prewarmCaches();
 
                 profile_events_scope.reset();
@@ -422,11 +435,13 @@ void MergeTreeSink::finishDelayedChunk()
     /// Any partition transaction that never reached a commit -- a deduplicated block, a
     /// discarded part -- is rolled back by its `MergeTreeTransactionHolder` here.
     delayed_chunk.reset();
+
+    parts_to_sync.syncOld();
 }
 
 MergeTreeTemporaryPartPtr MergeTreeSink::writeNewTempPart(BlockWithPartition & block, const MergeTreeTransactionPtr & txn)
 {
-    return storage.writer.writeTempPart(block, metadata_snapshot, context, /*may_have_leftover=*/true, txn);
+    return storage.writer.writeTempPart(block, metadata_snapshot, context, /*may_have_leftover=*/ true, defer_fsync, txn);
 }
 
 UniqueKeyInsertOutcome MergeTreeSink::commitUniqueKeyPart(
@@ -449,6 +464,15 @@ std::vector<std::string> MergeTreeSink::commitPart(MergeTreeMutableDataPartPtr &
     MergeTreeData::Transaction transaction(storage, context->getCurrentTransaction().get());
     {
         auto lock = storage.lockParts();
+
+        /// Under `leader_election`, check that this node is still the writable leader BEFORE anything in this
+        /// critical section touches shared object storage (the part rename below). `transaction.commit`
+        /// re-checks the lease, but by then the rename has already happened, so the check must be here.
+        /// The lease alone is not enough: while a takeover sync is in progress, the block number counter
+        /// that `fillNewPartName` reads is not yet advanced past the parts of the previous leader.
+        if (storage.hasLeaderElection())
+            storage.assertNotReadonly();
+
         auto block_holder = storage.fillNewPartName(part, lock);
 
         /// Check the size limits of a temporary table under the same lock as the deduplication and the commit,
@@ -473,6 +497,13 @@ std::vector<std::string> MergeTreeSink::commitPart(MergeTreeMutableDataPartPtr &
             {
                 LOG_INFO(storage.log, "Block with ID {} already exists as part {}; ignoring it", res.block_id, res.part_info.getPartNameForLogs());
                 conflict_block_ids.push_back(res.block_id);
+
+                /// The existing part may be committed by another insert that has not synced it yet,
+                /// or its sync may have failed. This insert relies on it, so it must not be acknowledged
+                /// before the part is durable, even if this insert syncs its own parts inline.
+                if (sync_existing_parts)
+                    if (auto existing_part = storage.getActiveContainingPart(res.part_info, MergeTreeDataPartState::Active, lock))
+                        parts_to_sync.add(existing_part);
             }
 
             if (!conflict_block_ids.empty())

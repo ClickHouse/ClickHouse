@@ -5,7 +5,10 @@
 #include <Interpreters/Context.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTRefreshStrategy.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 
 
@@ -28,6 +31,18 @@ namespace
         auto & create = data.create_query->as<ASTCreateQuery &>();
         create.reset(create.columns_list);
         create.reset(create.comment);
+    }
+
+    void visitStorageAliasTableEngine(const DDLAdjustingForBackupVisitor::Data & data)
+    {
+        /// Precondition: engine_name == "Alias"
+
+        /// An `Alias` has no schema of its own, it always resolves the columns of its target table.
+        /// Servers before 26.10 inlined the resolved columns into the stored definition, newer ones don't.
+        /// Remove them so that a definition written by an older server compares equal to a definition
+        /// written by a newer one, and so that a new backup doesn't carry a schema which doesn't belong to it.
+        auto & create = data.create_query->as<ASTCreateQuery &>();
+        create.reset(create.columns_list);
     }
 
     void visitStorageReplicatedTableEngine(ASTStorage & storage, const DDLAdjustingForBackupVisitor::Data & data)
@@ -92,14 +107,38 @@ namespace
         const String & engine_name = storage.engine->name;
         if (engine_name.starts_with("System"))
             visitStorageSystemTableEngine(storage, data);
+        else if (engine_name == "Alias")
+            visitStorageAliasTableEngine(data);
         else if (engine_name.starts_with("Replicated") && engine_name.ends_with("MergeTree"))
             visitStorageReplicatedTableEngine(storage, data);
         else if (engine_name == "Replicated")
             visitStorageReplicatedDatabaseEngine(storage);
     }
 
+    /// A backed-up definition names its references instead of pinning them: restoring mints fresh
+    /// UUIDs and remaps only `ASTCreateQuery::uuid` and the view-target UUIDs.
+    void dropTableReferenceUUIDClauses(IAST & ast)
+    {
+        if (auto * identifier = ast.as<ASTTableIdentifier>())
+        {
+            identifier->uuid = UUIDHelpers::Nil;
+            identifier->has_uuid = false;
+        }
+
+        for (const auto & child : ast.children)
+        {
+            if (child)
+                dropTableReferenceUUIDClauses(*child);
+        }
+    }
+
     void visitCreateQuery(ASTCreateQuery & create, const DDLAdjustingForBackupVisitor::Data & data)
     {
+        if (create.select)
+            dropTableReferenceUUIDClauses(*create.select);
+        if (create.refresh_strategy)
+            dropTableReferenceUUIDClauses(*create.refresh_strategy);
+
         if (create.storage)
             visitStorage(*create.storage, data);
     }

@@ -28,15 +28,14 @@ namespace ErrorCodes
     extern const int TYPE_MISMATCH;
 }
 
-std::shared_ptr<const DataTypeArray> getArrayJoinDataType(DataTypePtr type)
+boost::intrusive_ptr<const DataTypeArray> getArrayJoinDataType(DataTypePtr type)
 {
-    if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
-        return std::shared_ptr<const DataTypeArray>{type, array_type};
+    if (typeid_cast<const DataTypeArray *>(type.get()))
+        return boost::static_pointer_cast<const DataTypeArray>(type);
     if (const auto * map_type = typeid_cast<const DataTypeMap *>(type.get()))
     {
         const auto & nested_type = map_type->getNestedType();
-        const auto * nested_array_type = typeid_cast<const DataTypeArray *>(nested_type.get());
-        return std::shared_ptr<const DataTypeArray>{nested_type, nested_array_type};
+        return boost::static_pointer_cast<const DataTypeArray>(nested_type);
     }
     return nullptr;
 }
@@ -172,7 +171,7 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
     {
         /// Resize all array joined columns to the longest one, (at least 1 if LEFT ARRAY JOIN), padded with default values.
         auto rows = block.rows();
-        auto uint64 = std::make_shared<DataTypeUInt64>();
+        auto uint64 = make_intrusive<DataTypeUInt64>();
         auto max_length = ColumnUInt64::create(rows, (is_left ? 1u : 0u));
 
         for (const auto & name : columns)
@@ -195,9 +194,9 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
             array_col.column = function_array_resize->build(tmp_block)->execute(tmp_block, array_col.type, rows, /* dry_run = */ false);
 
             src_col = std::move(array_col);
-            any_array_map_ptr = src_col.column->convertToFullColumnIfConst();
         }
 
+        any_array_map_ptr = block.getByName(*columns.begin()).column->convertToFullColumnIfConst();
         initAnyArray();
     }
     else if (is_left)
@@ -211,7 +210,7 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
             non_empty_array_columns[name] = function_builder->build(tmp_block)->execute(tmp_block, array_col.type, array_col.column->size(), /* dry_run = */ false);
         }
 
-        any_array_map_ptr = non_empty_array_columns.begin()->second->convertToFullColumnIfConst();
+        any_array_map_ptr = non_empty_array_columns.at(*columns.begin())->convertToFullColumnIfConst();
         initAnyArray();
     }
 }
@@ -235,12 +234,12 @@ void ArrayJoinResultIterator::initAnyArray()
     for (size_t row = 0; row < replicated_offsets.size(); ++row)
     {
         size_t index = indexes.getIndexAt(row);
-        accumulated += nested_offsets[index] - nested_offsets[index - 1];
+        accumulated += nested_offsets[index] - nested_offsets[static_cast<ssize_t>(index) - 1];
         replicated_offsets[row] = accumulated;
     }
 }
 
-const IColumn::Offsets & ArrayJoinResultIterator::anyOffsets() const
+IColumn::OffsetsView ArrayJoinResultIterator::anyOffsets() const
 {
     return any_array ? any_array->getOffsets() : replicated_offsets;
 }
@@ -250,6 +249,17 @@ ColumnPtr ArrayJoinResultIterator::cutAnyArray(size_t start, size_t length) cons
     if (any_array)
         return any_array->cut(start, length);
     return getArrayJoinColumn(any_array_map_ptr->cut(start, length)->convertToFullColumnIfReplicated());
+}
+
+ColumnPtr ArrayJoinResultIterator::cutArrayJoinColumn(const String & name, const ColumnPtr & column, const ColumnPtr & cut_any_col, size_t window_rows) const
+{
+    if (name == *array_join->columns.begin())
+        return cut_any_col;
+
+    ColumnPtr array_ptr = (array_join->is_left && !array_join->is_unaligned)
+        ? non_empty_array_columns.at(name)->cut(current_row, window_rows)
+        : getArrayJoinColumn(column->cut(current_row, window_rows)->convertToFullColumnIfConst()->convertToFullColumnIfReplicated());
+    return array_ptr->convertToFullColumnIfConst()->convertToFullColumnIfReplicated();
 }
 
 bool ArrayJoinResultIterator::hasNext() const
@@ -273,7 +283,7 @@ Block ArrayJoinResultIterator::next()
     size_t next_row = current_row;
     for (; next_row < total_rows; ++next_row)
     {
-        if (offsets[next_row] - offsets[current_row - 1] >= max_block_size)
+        if (offsets[next_row] - offsets[static_cast<ssize_t>(current_row) - 1] >= max_block_size)
             break;
     }
     if (next_row == current_row)
@@ -283,7 +293,6 @@ Block ArrayJoinResultIterator::next()
     size_t num_columns = block.columns();
     const auto & columns = array_join->columns;
     bool is_unaligned = array_join->is_unaligned;
-    bool is_left = array_join->is_left;
     const size_t window_rows = next_row - current_row;
     auto cut_any_col = cutAnyArray(current_row, window_rows);
     const auto * cut_any_array = typeid_cast<const ColumnArray *>(cut_any_col.get());
@@ -295,30 +304,17 @@ Block ArrayJoinResultIterator::next()
 
         if (columns.contains(current.name))
         {
-            /// Reuse cut_any_col if possible to avoid unnecessary cut.
-            if (!is_unaligned && !is_left && current.name == *columns.begin())
-            {
-                current.column = cut_any_col;
-                current.type = getArrayJoinDataType(current.type);
-            }
-            else
-                current.column = current.column->cut(current_row, window_rows);
-
-            if (const auto & type = getArrayJoinDataType(current.type))
-            {
-                ColumnPtr array_ptr = (is_left && !is_unaligned) ? non_empty_array_columns[current.name]->cut(current_row, window_rows)
-                                                                 : getArrayJoinColumn(current.column->convertToFullColumnIfConst()->convertToFullColumnIfReplicated());
-                array_ptr = array_ptr->convertToFullColumnIfConst()->convertToFullColumnIfReplicated();
-
-                const ColumnArray & array = typeid_cast<const ColumnArray &>(*array_ptr);
-                if (!is_unaligned && !array.hasEqualOffsets(*cut_any_array))
-                    throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH, "Sizes of ARRAY-JOIN-ed arrays do not match");
-
-                current.column = typeid_cast<const ColumnArray &>(*array_ptr).getDataPtr();
-                current.type = type->getNestedType();
-            }
-            else
+            const auto & type = getArrayJoinDataType(current.type);
+            if (!type)
                 throw Exception(ErrorCodes::TYPE_MISMATCH, "ARRAY JOIN of not array nor map: {}", current.name);
+
+            ColumnPtr array_ptr = cutArrayJoinColumn(current.name, current.column, cut_any_col, window_rows);
+            const ColumnArray & array = typeid_cast<const ColumnArray &>(*array_ptr);
+            if (!is_unaligned && !array.hasEqualOffsets(*cut_any_array))
+                throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH, "Sizes of ARRAY-JOIN-ed arrays do not match");
+
+            current.column = array.getDataPtr();
+            current.type = type->getNestedType();
         }
         else if (enable_lazy_columns_replication && isLazyReplicationUseful(current.column))
         {
@@ -342,14 +338,13 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
     const auto & offsets = anyOffsets();
     const auto & columns = array_join->columns;
     const bool is_unaligned = array_join->is_unaligned;
-    const bool is_left = array_join->is_left;
 
     /// Skip fully-dead windows here, the inflating transform would push each empty chunk otherwise
     while (current_row < total_rows)
     {
         size_t next_row = current_row;
         for (; next_row < total_rows; ++next_row)
-            if (offsets[next_row] - offsets[current_row - 1] >= max_block_size)
+            if (offsets[next_row] - offsets[static_cast<ssize_t>(current_row) - 1] >= max_block_size)
                 break;
         if (next_row == current_row)
             ++next_row;
@@ -365,34 +360,16 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
         for (const auto & name : columns)
         {
             const auto & src = block.getByName(name);
-
-            /// Mirrors next(). The first aligned-inner column is already the unwrapped nested array
-            ColumnPtr column;
-            DataTypePtr branch_type;
-            if (!is_unaligned && !is_left && name == *columns.begin())
-            {
-                column = cut_any_col;
-                branch_type = getArrayJoinDataType(src.type);
-            }
-            else
-            {
-                column = src.column->cut(current_row, window_rows);
-                branch_type = src.type;
-            }
-
-            const auto & nested_type = getArrayJoinDataType(branch_type);
-            if (!nested_type)
+            const auto & type = getArrayJoinDataType(src.type);
+            if (!type)
                 throw Exception(ErrorCodes::TYPE_MISMATCH, "ARRAY JOIN of not array nor map: {}", name);
 
-            ColumnPtr array_ptr = (is_left && !is_unaligned) ? non_empty_array_columns[name]->cut(current_row, window_rows)
-                                                             : getArrayJoinColumn(column->convertToFullColumnIfConst()->convertToFullColumnIfReplicated());
-            array_ptr = array_ptr->convertToFullColumnIfConst()->convertToFullColumnIfReplicated();
-
+            ColumnPtr array_ptr = cutArrayJoinColumn(name, src.column, cut_any_col, window_rows);
             const ColumnArray & array = typeid_cast<const ColumnArray &>(*array_ptr);
             if (!is_unaligned && !array.hasEqualOffsets(*cut_any_array))
                 throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH, "Sizes of ARRAY-JOIN-ed arrays do not match");
 
-            element_block.insert({array.getDataPtr(), nested_type->getNestedType(), name});
+            element_block.insert({array.getDataPtr(), type->getNestedType(), name});
         }
 
         /// Row columns the filter reads are broadcast to the row's elements.
@@ -412,23 +389,23 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
         /// Avoids copying the whole filter into a fresh vector on every window.
         IColumn::Filter constant_mask;
         std::optional<FilterDescription> filter_description;
-        const IColumn::Filter * mask_data = nullptr;
+        std::optional<IColumn::FilterView> mask_data;
         if (constant_filter.always_true)
         {
             constant_mask.assign(num_elements, static_cast<UInt8>(1));
-            mask_data = &constant_mask;
+            mask_data = constant_mask;
         }
         else if (constant_filter.always_false)
         {
             constant_mask.assign(num_elements, static_cast<UInt8>(0));
-            mask_data = &constant_mask;
+            mask_data = constant_mask;
         }
         else
         {
             filter_description.emplace(*filter_column);
             mask_data = filter_description->data;
         }
-        const IColumn::Filter & mask = *mask_data;
+        IColumn::FilterView mask = *mask_data;
 
         size_t survivors = countBytesInFilter(mask);
         /// Skip dead windows, but still emit one structured empty block for the last one
@@ -445,7 +422,7 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
         /// first use: a query without eagerly-replicated passengers (e.g. count()) never needs them.
         IColumn::Offsets new_offsets;
         bool new_offsets_built = false;
-        auto get_result_offsets = [&]() -> const IColumn::Offsets &
+        auto get_result_offsets = [&]() -> IColumn::OffsetsView
         {
             if (all_survive)
                 return win_offsets;
@@ -455,7 +432,7 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
                 size_t accumulated = 0;
                 for (size_t row = 0; row != window_rows; ++row)
                 {
-                    for (size_t pos = win_offsets[row - 1]; pos != win_offsets[row]; ++pos)
+                    for (size_t pos = win_offsets[static_cast<ssize_t>(row) - 1]; pos != win_offsets[row]; ++pos)
                         accumulated += (mask[pos] != 0);
                     new_offsets[row] = accumulated;
                 }

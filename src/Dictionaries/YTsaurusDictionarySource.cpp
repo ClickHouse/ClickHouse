@@ -43,7 +43,7 @@ namespace YTsaurusSetting
 
 namespace Setting
 {
-    extern const SettingsBool allow_experimental_ytsaurus_dictionary_source;
+    extern const SettingsBool enable_ytsaurus_dictionary_source;
 }
 
 void registerDictionarySourceYTsaurus(DictionarySourceFactory & factory);
@@ -60,9 +60,9 @@ void registerDictionarySourceYTsaurus(DictionarySourceFactory & factory)
         const std::string & /* default_database */,
         bool created_from_ddl) -> DictionarySourcePtr
     {
-        if (!context->getSettingsRef()[Setting::allow_experimental_ytsaurus_dictionary_source])
+        if (!context->getSettingsRef()[Setting::enable_ytsaurus_dictionary_source])
             throw Exception(ErrorCodes::UNKNOWN_STORAGE, "Dictionary source YTsaurus is experimental. "
-                "Set `allow_experimental_ytsaurus_dictionary_source` setting to enable it");
+                "Set `enable_ytsaurus_dictionary_source` setting to enable it");
 
         const auto config_prefix = root_config_prefix + ".ytsaurus";
         std::shared_ptr<YTsaurusStorageConfiguration> configuration = nullptr;
@@ -113,11 +113,8 @@ void registerDictionarySourceYTsaurus(DictionarySourceFactory & factory)
     };
     #endif
 
-    factory.registerSource("ytsaurus", create_dictionary_source, SecretArgumentsSpec{.secret_keys = {"oauth_token"}}, Documentation{
+    factory.registerSource("ytsaurus", create_dictionary_source, SecretArgumentsSpec{.secret_keys = {"oauth_token"}, .destination_keys = {"http_proxy_urls"}}, Documentation{
         .description = R"DOCS_MD(
-import { ExperimentalBadge } from "/snippets/components/ExperimentalBadge/ExperimentalBadge.jsx";
-import { CloudNotSupportedBadge } from "/snippets/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
-
 # YTsaurus dictionary source
 
 <ExperimentalBadge/>
@@ -126,7 +123,7 @@ import { CloudNotSupportedBadge } from "/snippets/components/CloudNotSupportedBa
 <Info>
 This is an experimental feature that may change in backwards-incompatible ways in future releases.
 Enable usage of the YTsaurus dictionary source
-using setting [`allow_experimental_ytsaurus_dictionary_source`](/reference/settings/session-settings/allow-experimental#allow_experimental_ytsaurus_dictionary_source).
+using setting [`enable_ytsaurus_dictionary_source`](/reference/settings/session-settings/enable#enable_ytsaurus_dictionary_source).
 </Info>
 
 Example of settings:
@@ -167,8 +164,22 @@ Setting fields:
 | `http_proxy_urls` | URL to the YTsaurus http proxy. |
 | `cypress_path` | Cypress path to the table source. |
 | `oauth_token` | OAuth token. |
+| `select_page_size` | Maximum rows per request for a full load from a dynamic table. The default `0` uses one request. |
 | `lookup_throttler_max_requests_per_second` | Maximum number of YTsaurus lookup requests per second when fetching keys for selective dictionary loads (`CACHE`, `COMPLEX_KEY_CACHE`, etc.). `0` disables throttling. The default is `200000`. |
 | `lookup_max_rows_per_query` | Maximum number of rows per single YTsaurus lookup request. Selective loads are split into chunks of this size. `0`, the default, means unlimited: a selective load is sent as a single request. |
+
+Keep `select_page_size` below the row limits of the YTsaurus cluster.
+YTsaurus reads rows in batches. If a limit makes a page incomplete, the dictionary reload fails.
+
+Ordered tables read a fixed row range per tablet.
+If `trim_rows` removes unread rows from this range, the reload fails. The dictionary keeps its previous version.
+
+Sorted tables require ascending scalar keys and use one read timestamp.
+Finish the load within `min_data_ttl`. After that, the initial snapshot may expire.
+Set `encode_utf8` to `0` for non-ASCII key names or when `*` includes non-ASCII column names.
+In `ytsaurus_columns_description`, do not use a sorting key name as an alias, even in `id AS id`.
+Use `id` directly or give the expression a different name, such as `uint64(id) AS uid` with `PRIMARY KEY uid`.
+Set `check_table_schema` to `0` if the table schema does not contain the alias.
 )DOCS_MD"
 #if !USE_YTSAURUS
             "\n\nCurrently unavailable, because this ClickHouse build does not include YTsaurus support."
