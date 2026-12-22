@@ -134,7 +134,7 @@ private:
         bool is_internal_backup)
     {
         S3Settings settings;
-        settings.loadFromConfig(context->getConfigRef(), "s3", context->getSettingsRef());
+        settings.loadFromConfig(context->getConfigRefSlow(), "s3", context->getSettingsRef());
 
         if (auto endpoint_settings = context->getStorageS3Settings().getSettings(
                 s3_uri.uri.toString(), context->getUserName(), /*ignore_user=*/is_internal_backup))
@@ -311,7 +311,7 @@ private:
 
         S3::ClientSettings client_settings{
             .use_virtual_addressing = s3_uri.is_virtual_hosted_style,
-            .gcs_issue_compose_request = context->getConfigRef().getBool("s3.gcs_issue_compose_request", false),
+            .gcs_issue_compose_request = context->getConfigRefSlow().getBool("s3.gcs_issue_compose_request", false),
             .is_s3express_bucket = S3::isS3ExpressEndpoint(s3_uri.endpoint),
         };
 
@@ -561,7 +561,7 @@ BackupWriterS3::BackupWriterS3(
     : BackupWriterDefault(read_settings_, write_settings_, getLogger("BackupWriterS3"))
     , s3_uri(s3_uri_)
     , data_source_description{DataSourceType::ObjectStorage, ObjectStorageType::S3, MetadataStorageType::None, s3_uri.endpoint, false, false, ""}
-    , s3_capabilities(getCapabilitiesFromConfig(context_->getConfigRef(), "s3"))
+    , s3_capabilities(getCapabilitiesFromConfig(context_->getConfigRefSlow(), "s3"))
     , disk_client_factory(S3BackupClientCreator(context_))
 {
     s3_settings = resolveBackupS3Settings(s3_uri, named_collection_auth, allow_s3_native_copy, context_, is_internal_backup);

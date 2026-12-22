@@ -499,7 +499,7 @@ inline bool memoryIsZeroSmallAllowOverflow15(const void * data, size_t size)
     return true;
 }
 
-#elif defined(__aarch64__) && defined(__ARM_NEON)
+#elif CH_SIMD_ARM
 
 /// NEON, through the helpers of base/simd.h.
 

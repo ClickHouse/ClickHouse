@@ -861,6 +861,17 @@ def main():
     ):
         runner_options += " --repeat-newly-modified-tests"
 
+    # The tests a PR adds must drop the tables they create. Only a PR stores the key, so
+    # master and the merge queue do not check. Bugfix validation inverts the results, so a
+    # failure for leftover tables there would read as a reproduced bug.
+    new_test_files = info.get_kv_data("new_stateless_test_files")
+    if new_test_files and not is_bugfix_validation:
+        new_tests_file = f"{temp_dir}/new_tests.txt"
+        Path(new_tests_file).write_text(
+            "".join(f"{Path(path).name}\n" for path in new_test_files), encoding="utf-8"
+        )
+        runner_options += f' --new-tests-file "{new_tests_file}"'
+
     rerun_count = 1
     if args.count:
         print(f"Rerun count set from --count: {args.count}")
@@ -1069,9 +1080,33 @@ def main():
                 if changed_files is not None
                 else None
             )
+            if tests is not None and info.is_merge_queue_event:
+                master_tests = info.get_kv_data()["merge_queue_master_tests"]
+                if master_tests["lookback_bound"]:
+                    # The stored tests are only those changed inside the lookback
+                    # window; the ones changed between the PR CI and the window are
+                    # safe only if the coverage exports reach the window, which
+                    # cannot be checked without CIDB. Fail rather than pass without
+                    # them (a skip would pass too). Not cached, so a rerun selects again.
+                    Result.create_from(
+                        status=Result.Status.ERROR,
+                        info=(
+                            f"Coverage test selection unavailable ({cause}: {ex}), and "
+                            "the tests changed on master since the PR CI cannot be "
+                            "bounded without it (see "
+                            "`Targeting.get_master_uncovered_tests_with_info`)\n"
+                            f"{traceback.format_exc()}"
+                        ),
+                        results=results,
+                    ).complete_job(do_not_cache=True)
+                # Without CIDB the selection cannot tell which of the tests changed on
+                # `master` since the PR CI coverage already knows, so run all of them
+                # rather than none (see `Targeting.get_merge_queue_master_tests`).
+                tests = sorted(set(tests) | set(master_tests["tests"]))
             message = (
                 f"Coverage test selection unavailable ({cause}: {ex}); "
-                f"running only the {len(tests) if tests else 0} changed/new tests."
+                f"running only the {len(tests) if tests else 0} changed/new tests"
+                f"{' and tests changed on master' if info.is_merge_queue_event else ''}."
             )
             print(f"WARNING: {message}")
             info.add_workflow_warning(message)
@@ -2059,7 +2094,10 @@ def main():
                     # The job's goal is only to collect coverage: once the
                     # profile of a completed run is published, failed tests do
                     # not make the job fail. They stay visible in sub-results.
-                    reset_success = True
+                    # Except in a pull request, where a shard can be the only run of its
+                    # configuration: there failed tests must fail the merge check.
+                    if info.pr_number <= 0:
+                        reset_success = True
                 else:
                     print(f"ERROR: coverage merge produced no profile:\n{merge_output}")
 

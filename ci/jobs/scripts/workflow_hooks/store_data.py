@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ci.defs.job_configs import JobConfigs
 from ci.jobs.scripts.clickhouse_version import CHVersion
+from ci.jobs.scripts.find_tests import Targeting
 from ci.jobs.scripts.settings_history import (
     SETTINGS_DECLARATION_FILES,
     parse_declaration_changes,
@@ -292,6 +293,15 @@ if __name__ == "__main__":
         info.store_kv_data(
             "new_stateless_test_files",
             new_stateless_test_files(GH.get_changed_file_statuses()),
+        )
+
+    # The merge-queue stateless targeted check also reruns the tests `master`
+    # added or changed after the PR's last CI run that no coverage export has
+    # recorded yet. Computed here, because only this job has the commit history.
+    # Fail-close: that job requires this key.
+    if info.is_merge_queue_event:
+        info.store_kv_data(
+            "merge_queue_master_tests", Targeting.get_merge_queue_master_tests()
         )
 
     # For the settings-history style check (check_style.py): when a settings declaration file

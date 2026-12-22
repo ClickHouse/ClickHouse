@@ -1289,7 +1289,16 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
     schemer.prepareForReading();
     primitive_columns = std::move(schemer.primitive_columns);
     for (PrimitiveColumnInfo & column_info : primitive_columns)
+    {
         column_info.only_for_prewhere = column_info.idx_in_output_block >= sample_block->columns();
+
+        /// The statistics of a column with an unknown or missing column order must be ignored (parquet.thrift). Unlike in
+        /// `readMinMaxFromStatistics`, a file without `column_orders` keeps them: older writers do not write it.
+        if (file_metadata().__isset.column_orders
+            && (column_info.column_idx >= file_metadata().column_orders.size()
+                || !file_metadata().column_orders[column_info.column_idx].__isset.TYPE_ORDER))
+            column_info.decoder.allow_stats = false;
+    }
     total_primitive_columns_in_file = schemer.primitive_column_idx;
     output_columns = std::move(schemer.output_columns);
     parseColumnChunks();
@@ -2264,6 +2273,9 @@ void Reader::preparePrewhere()
     /// Convert ActionsDAG to ExpressionActions.
     std::optional<ExpressionActionsSettings> actions_settings;
 
+    /// Slots of the intermediates the steps of the current `add_step` call pass to each other.
+    UnorderedMapWithMemoryTracking<String, size_t> intermediate_slots;
+
     auto add_single_step = [&] (const ActionsDAG & dag, const String & filter_column_name, bool needs_filter, size_t step_idx)
     {
         if (!actions_settings.has_value())
@@ -2275,6 +2287,12 @@ void Reader::preparePrewhere()
         /// Find inputs in extended sample block.
         for (const auto & col : step.actions.getRequiredColumnsWithTypes())
         {
+            if (auto it = intermediate_slots.find(col.name); it != intermediate_slots.end())
+            {
+                chassert(prewhere_output_column_idxs.contains(it->second));
+                step.input_idxs.push_back(it->second);
+                continue;
+            }
             size_t idx_in_output_block = extended_sample_block.getPositionByName(col.name, /* case_insensitive= */ false);
             const auto & output_idx = sample_block_to_output_columns_idx.at(idx_in_output_block);
             if (output_idx.has_value())
@@ -2298,6 +2316,13 @@ void Reader::preparePrewhere()
         /// Find outputs in sample block.
         for (const auto * node : dag.getOutputs())
         {
+            if (auto it = intermediate_slots.find(node->result_name); it != intermediate_slots.end())
+            {
+                /// A later step that passes it through does not write it again.
+                if (prewhere_output_column_idxs.insert(it->second).second)
+                    step.idxs_in_output_block.emplace_back(node->result_name, it->second);
+                continue;
+            }
             auto idx = extended_sample_block.findPositionByName(node->result_name);
             /// Note: prewhere output may also be an input, if it's just passed through.
             if (idx.has_value() && !sample_block_to_output_columns_idx.at(*idx).has_value() && !prewhere_output_column_idxs.contains(*idx))
@@ -2317,6 +2342,7 @@ void Reader::preparePrewhere()
 
         PrewhereExprInfo prewhere_expr_info;
         bool success = false;
+        VectorWithMemoryTracking<NameAndTypePair> new_intermediates;
 
         /// The per-condition split only registers kept prewhere outputs while filtering, so it is
         /// used only when needs_filter is true; otherwise fall through to the single step below.
@@ -2331,13 +2357,12 @@ void Reader::preparePrewhere()
                 prewhere_expr_info,
                 /*force_short_circuit_execution*/ false);
 
-            /// A cross-step column is addressable only if it is an original prewhere input or an
-            /// intermediate an earlier step wrote to a dedicated prewhere-output slot. Otherwise the
-            /// split step is unaddressable (or would resolve to a physical column that only shares the
-            /// generated name), so fall back to a single step.
+            /// A step may read an original prewhere input, a prewhere output of an earlier step, or an earlier
+            /// step's column named like no column of `extended_sample_block`; anything else falls back to one step.
             NameSet addressable_columns;
             for (const auto & col : dag.getRequiredColumns())
                 addressable_columns.insert(col.name);
+            NameSet unslotted_outputs;
 
             for (const auto & step : prewhere_expr_info.steps)
             {
@@ -2345,23 +2370,27 @@ void Reader::preparePrewhere()
                     break;
                 for (const auto & col : step->actions->getActionsDAG().getRequiredColumns())
                 {
-                    if (!addressable_columns.contains(col.name))
+                    if (addressable_columns.contains(col.name))
+                        continue;
+                    if (!unslotted_outputs.contains(col.name))
                     {
                         success = false;
                         break;
                     }
+                    new_intermediates.push_back(col);
+                    addressable_columns.insert(col.name);
                 }
                 if (!success)
                     break;
 
-                /// An intermediate this step computes can be read by a later step only through a
-                /// dedicated prewhere-output slot: one present in `extended_sample_block` whose slot is
-                /// not an original output column. This mirrors how `add_single_step` registers prewhere
-                /// outputs, and excludes generated names that only collide with physical columns.
+                /// A column of `extended_sample_block` is addressable only through a prewhere-output slot,
+                /// never through a file column that has the same name.
                 for (const auto * node : step->actions->getActionsDAG().getOutputs())
                 {
                     auto idx = extended_sample_block.findPositionByName(node->result_name);
-                    if (idx.has_value() && !sample_block_to_output_columns_idx.at(*idx).has_value())
+                    if (!idx.has_value())
+                        unslotted_outputs.insert(node->result_name);
+                    else if (!sample_block_to_output_columns_idx.at(*idx).has_value())
                         addressable_columns.insert(node->result_name);
                 }
             }
@@ -2369,12 +2398,20 @@ void Reader::preparePrewhere()
 
         if (success)
         {
+            for (const auto & column : new_intermediates)
+            {
+                intermediate_slots.emplace(column.name, extended_sample_block.columns() + prewhere_intermediates.size());
+                prewhere_intermediates.push_back(column);
+            }
+
             /// Add all steps separately.
             for (size_t i = 0; i < prewhere_expr_info.steps.size(); ++i)
             {
                 auto filter = prewhere_expr_info.steps[i];
                 add_single_step(filter->actions->getActionsDAG(), filter->filter_column_name, true, i);
             }
+
+            intermediate_slots.clear();
         }
         else
         {
@@ -2407,8 +2444,12 @@ void Reader::preparePrewhere()
     for (size_t i = first_prewhere_step; i < steps.size(); ++i)
     {
         steps[i].is_query_filter = true;
-        /// Otherwise the step could not be left out, see `prepareFilterPassCondition`.
-        chassert(!filter_pass_condition || (steps[i].filter_column_name.has_value() && steps[i].idxs_in_output_block.empty()));
+        /// Otherwise the step could not be left out, see `prepareFilterPassCondition`. An intermediate slot is read
+        /// only by the later steps of the same PREWHERE, which are left out with it.
+        chassert(!filter_pass_condition
+            || (steps[i].filter_column_name.has_value()
+                && std::ranges::all_of(steps[i].idxs_in_output_block,
+                    [&](const auto & output) { return output.second >= extended_sample_block.columns(); })));
     }
 
     /// Assert that we found all columns of the sample block, either in the file or in prewhere outputs.
@@ -2477,6 +2518,7 @@ void Reader::preparePrewhere()
 
     /// `decode_dictionary_as_replicated`: the last step's single input, a plain column no other step reads.
     if (steps.empty() || steps.back().input_idxs.size() != 1
+        || steps.back().input_idxs[0] >= extended_sample_block.columns()
         || QueryPlanOptimizations::isSensitiveToEvaluationCount(steps.back().actions.getActionsDAG()))
         return;
     const auto & output_idx = sample_block_to_output_columns_idx.at(steps.back().input_idxs[0]);
@@ -3654,10 +3696,11 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
                     }
                 }
             }
+            row_subgroup.rows_pass_before_prewhere = row_subgroup.filter.rows_pass;
 
             row_subgroup.columns.resize(primitive_columns.size());
-            row_subgroup.output = VectorWithMemoryTracking<OutputColumnState>(extended_sample_block.columns());
-            for (size_t idx = 0; idx < row_subgroup.output.size(); ++idx)
+            row_subgroup.output = VectorWithMemoryTracking<OutputColumnState>(extended_sample_block.columns() + prewhere_intermediates.size());
+            for (size_t idx = 0; idx < extended_sample_block.columns(); ++idx)
             {
                 const auto & output_idx = sample_block_to_output_columns_idx.at(idx);
                 if (output_idx.has_value())
@@ -5267,10 +5310,13 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
         std::optional<NullMapView> null_map;
         if (rows_without_values)
             null_map = assert_cast<const ColumnUInt8 &>(*rows_without_values).getData();
+        const bool check_enum = options.format.check_conversion_from_numbers_to_enum;
         if (null_map && !memoryIsZero(null_map->data(), 0, null_map->size()))
-            castColumnToRequestedType(column, output_info.output_type, *null_map);
+            castColumnToRequestedType(
+                column, output_info.output_type, *null_map, RequestedTypeCastSettings{.check_conversion_from_numbers_to_enum = check_enum});
         else
-            column.column = castColumn(column, output_info.output_type);
+            column.column = castColumn(
+                column, output_info.output_type, InternalCastSettings{.check_conversion_from_numbers_to_enum = check_enum});
         chassert(column.column->use_count() == 1);
         res = IColumn::mutate(std::move(column.column));
     }
@@ -5300,7 +5346,8 @@ ColumnPtr & Reader::getOrFormOutputColumn(const RowGroup & row_group, RowSubgrou
         }
         /// Normally output column is formed by decodePrimitiveColumn. But if the column is missing
         /// in the file, and we're returning default values, or if the column is served from the
-        /// columns cache, we form it here, i.e. during prewhere or delivery.
+        /// columns cache, we form it here, i.e. during prewhere or delivery, or in a task of the
+        /// main step if rows are copied out of the cache (see `ReadManager::addTasksToReadColumns`).
         chassert(state.column || cached_column || (info.primitive_start == info.primitive_end));
         if (!state.column && cached_column)
         {
@@ -5346,6 +5393,34 @@ ColumnPtr & Reader::getOrFormOutputColumn(const RowGroup & row_group, RowSubgrou
     return state.column;
 }
 
+bool Reader::copiesOutputColumnFromColumnsCache(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t idx_in_output_block) const
+{
+    if (row_subgroup.filter.rows_pass == 0)
+        return false;
+    if (row_group.cached_columns.empty() || row_group.cached_columns[idx_in_output_block].empty())
+        return false;
+    if (row_subgroup.output.at(idx_in_output_block).column)
+        return false;
+
+    /// The same conditions as in `getOrFormOutputColumn`.
+    const size_t chunk = row_subgroup.start_row_idx / COLUMNS_CACHE_CHUNK_ROWS;
+    const ColumnPtr & cached_column = row_group.cached_columns[idx_in_output_block].at(chunk);
+    const bool is_whole_chunk = row_subgroup.filter.rows_pass == row_subgroup.filter.rows_total
+        && row_subgroup.start_row_idx == chunk * COLUMNS_CACHE_CHUNK_ROWS
+        && row_subgroup.filter.rows_total == cached_column->size();
+    return !is_whole_chunk;
+}
+
+double Reader::estimateCachedColumnMemoryBytes(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t idx_in_output_block) const
+{
+    const size_t chunk = row_subgroup.start_row_idx / COLUMNS_CACHE_CHUNK_ROWS;
+    const ColumnPtr & cached_column = row_group.cached_columns.at(idx_in_output_block).at(chunk);
+    if (cached_column->empty())
+        return 0;
+    return static_cast<double>(cached_column->byteSize()) * static_cast<double>(row_subgroup.filter.rows_pass)
+        / static_cast<double>(cached_column->size());
+}
+
 Chunk Reader::formChunk(const RowGroup & row_group, RowSubgroup & row_subgroup)
 {
     Columns output(sample_block->columns());
@@ -5365,6 +5440,18 @@ size_t Reader::approxBytesRead(const RowGroup & row_group, size_t num_rows) cons
         selected_columns_compressed_bytes += size_t(
             getColumnChunk(row_group.row_group_idx, primitive_column.column_idx).meta_data.total_compressed_size);
     return selected_columns_compressed_bytes * num_rows / std::max(size_t(1), size_t(row_group.meta->num_rows));
+}
+
+size_t Reader::approxBytesReadByFilterSteps(const RowGroup & row_group, size_t num_rows, size_t last_step) const
+{
+    /// `first_step_to_calculate` is the step that reads the column first: 0 for the main step, which never runs here,
+    /// and `SIZE_MAX` for a column that is never read.
+    size_t filter_columns_compressed_bytes = 0;
+    for (const auto & primitive_column : primitive_columns)
+        if (primitive_column.first_step_to_calculate >= 1 && primitive_column.first_step_to_calculate <= last_step)
+            filter_columns_compressed_bytes += size_t(
+                getColumnChunk(row_group.row_group_idx, primitive_column.column_idx).meta_data.total_compressed_size);
+    return filter_columns_compressed_bytes * num_rows / std::max(size_t(1), size_t(row_group.meta->num_rows));
 }
 
 /// Shrinking reallocates a column, so it is skipped when only a little memory would be freed.
@@ -5403,6 +5490,14 @@ void Reader::applyPrewhere(RowSubgroup & row_subgroup, const RowGroup & row_grou
         Block block;
         for (size_t idx_in_output_block : step.input_idxs)
         {
+            if (idx_in_output_block >= extended_sample_block.columns())
+            {
+                const auto & intermediate = prewhere_intermediates.at(idx_in_output_block - extended_sample_block.columns());
+                const ColumnPtr & column = row_subgroup.output.at(idx_in_output_block).column;
+                chassert(column && column->size() == row_subgroup.filter.rows_pass);
+                block.insert({column, intermediate.type, intermediate.name});
+                continue;
+            }
             const ColumnWithTypeAndName & col = extended_sample_block.getByPosition(idx_in_output_block);
             block.insert({getOrFormOutputColumn(row_group, row_subgroup, idx_in_output_block), col.type, col.name});
         }

@@ -520,11 +520,10 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
             }
 
             /// Then the columns cache, which also gives its memory back on demand.
-            DB::IMemoryReleasableCache * releasable_cache_ptr = nullptr;
-            if (overcommit_result == OvercommitResult::NONE && level == VariableContext::Global
-                && (releasable_cache_ptr = DB::getMemoryReleasableCache()))
+            if (overcommit_result == OvercommitResult::NONE && level == VariableContext::Global)
             {
-                if (releasable_cache_ptr->autoResize(std::max(will_be, will_be_rss), current_hard_limit))
+                DB::IMemoryReleasableCache * releasable_cache_ptr = DB::getMemoryReleasableCache();
+                if (releasable_cache_ptr && releasable_cache_ptr->autoResize(std::max(will_be, will_be_rss), current_hard_limit))
                     overcommit_result = OvercommitResult::MEMORY_FREED;
             }
 

@@ -144,6 +144,7 @@ static std::shared_ptr<const Parquet::ColumnsCacheOptions> getColumnsCacheOption
     /// The format settings that change the values decoded from the file without changing their
     /// types. The types are part of the identity of every column, see `Reader::initColumnsCache`.
     hash.update(format_settings.null_as_default);
+    hash.update(format_settings.check_conversion_from_numbers_to_enum);
     hash.update(format_settings.parquet.allow_geoparquet_parser);
     hash.update(format_settings.parquet.enable_json_parsing);
     hash.update(format_settings.parquet.local_time_as_utc);
@@ -514,6 +515,9 @@ Chunk ParquetV3BlockInputFormat::read()
     }
     previous_block_missing_values = res.block_missing_values;
     previous_approx_bytes_read_for_chunk = res.virtual_bytes_read;
+    previous_approx_rows_read_for_chunk = res.virtual_rows_read;
+    if (!res.chunk)
+        approx_rows_and_bytes_read_after_last_chunk = {res.virtual_rows_read, res.virtual_bytes_read};
     return std::move(res.chunk);
 }
 
@@ -647,6 +651,8 @@ void ParquetV3BlockInputFormat::resetParser()
         offset_indexes_cache_cell.reset();
     }
     previous_block_missing_values.clear();
+    previous_approx_rows_read_for_chunk = 0;
+    approx_rows_and_bytes_read_after_last_chunk = {};
     IInputFormat::resetParser();
 }
 
