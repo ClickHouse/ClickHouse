@@ -2727,6 +2727,10 @@ bool StorageSimpleReplicatedMergeTree::prepareReplacementOfSourceParts(
 
     entry.setReplicasWithSources(source_entries);
 
+    /// The source parts are read from the replicas that have them until the result is produced.
+    if (isPartProducedByOneReplica())
+        entry.setSourcePartReplicas(source_entries);
+
     /// The replicas that were removed can remain in the entries. The names of the parts of a removed replica are not kept:
     /// it will never obtain the result, so its list would be copied to the results of all further merges.
     if (!entry.replicas_with_some_sources.empty())
@@ -3637,12 +3641,14 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
                 /// The replicas that have the rows of the source part according to the entry go first, then the replica
                 /// that has assigned the merge, then all other replicas: a replica can have the part without the entry telling it.
                 const auto source_info = MergeTreePartInfo::fromPartName(task->part_name, format_version);
-                task->source_replicas = entry.getReplicasWithDataOfPart(source_info, format_version);
+                task->source_replicas = entry.getReplicasOfSourcePart(task->part_name);
                 auto add_source_replica = [&](const String & replica)
                 {
                     if (std::ranges::find(task->source_replicas, replica) == task->source_replicas.end())
                         task->source_replicas.push_back(replica);
                 };
+                for (const auto & replica : entry.getReplicasWithDataOfPart(source_info, format_version))
+                    add_source_replica(replica);
                 add_source_replica(entry.creator);
                 for (const auto & replica : getActiveReplicas(zookeeper))
                     add_source_replica(replica);
