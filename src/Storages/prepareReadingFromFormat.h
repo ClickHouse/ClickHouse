@@ -80,8 +80,8 @@ namespace DB
         /// the conjuncts on columns with a `DEFAULT` expression: `AddingDefaultsTransform` rewrites the values the format
         /// reports as missing (e.g. `NULL`s read into a non-`Nullable` column) after the format pruned by the filter.
         /// No filter if a default depends on the rows of its block, see `defaultsDependOnTheirBlock`.
-        std::shared_ptr<const ActionsDAG>
-        getFormatFilter(const std::shared_ptr<const ActionsDAG> & filter_actions_dag, const ContextPtr & context) const;
+        std::shared_ptr<const ActionsDAG> getFormatFilter(
+            const std::shared_ptr<const ActionsDAG> & filter_actions_dag, const ContextPtr & context) const;
         /// Whether the format reads `column` as stored and its bounds cover every value: a default is computed after
         /// skipping, float bounds omit NaN, `String` bounds of a fixed-length array keep padding, other types may lack bounds.
         bool canSkipDataByStatisticsOf(const ColumnWithTypeAndName & column) const;
