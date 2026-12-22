@@ -18,6 +18,7 @@
 #include <Formats/castColumnToRequestedType.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/DataTypeNullable.h>
 
 #include <Common/logger_useful.h>
 
@@ -158,7 +159,7 @@ void NativeReader::readData(
     ValueSizeMap * avg_value_size_hints_)
 {
     ISerialization::DeserializeBinaryBulkSettings settings;
-    settings.getter = [&](ISerialization::SubstreamPath) -> ReadBuffer * { return &istr; };
+    settings.getter = [&](const ISerialization::SubstreamPath &) -> ReadBuffer * { return &istr; };
     settings.position_independent_encoding = false;
     settings.native_format = true;
     settings.format_settings = format_settings;
@@ -455,7 +456,7 @@ Block NativeReader::read()
                 /// A NULL that the target column cannot hold takes the default like a row of the defaults mask: the conversion
                 /// below would mark it as missing at its position in the column, which lacks the rows already in the mask.
                 if (with_defaults_masks && format_settings && format_settings->null_as_default
-                    && isNullableOrLowCardinalityNullable(column.type) && !isNullableOrLowCardinalityNullable(header_column.type))
+                    && isNullableOrLowCardinalityNullable(column.type) && !canContainNull(*header_column.type))
                     moveNullsToDefaultsMask(column, rows, defaults_mask);
 
                 if (!header_column.type->equals(*column.type))
