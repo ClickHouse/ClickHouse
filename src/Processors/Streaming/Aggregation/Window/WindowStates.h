@@ -20,14 +20,12 @@ struct ClosedWindow
 class WindowStates
 {
 public:
-    WindowStates(const StreamingAggregationParams & params_, const PaneGrid & grid_);
+    WindowStates(const StreamingAggregationParams & params_, const PaneGrid & grid_, const KeysCounterPtr & keys_counter_);
 
     void addPaneStates(Int64 pane, const Columns & columns, size_t rows);
     std::optional<ClosedWindow> tryCloseOldestWindow(Int64 watermark);
 
 private:
-    const UInt64 max_rows_to_group_by;
-
     PaneStates pane_states;
     std::optional<Int64> last_watermark;
 };

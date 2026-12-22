@@ -3,9 +3,10 @@
 namespace DB
 {
 
-PaneStates::PaneStates(const StreamingAggregationParams & params_, const PaneGrid & grid_)
+PaneStates::PaneStates(const StreamingAggregationParams & params_, const PaneGrid & grid_, const KeysCounterPtr & keys_counter_)
     : params(params_)
     , grid(grid_)
+    , keys_counter(keys_counter_)
 {
 }
 
@@ -13,7 +14,7 @@ StatesTable & PaneStates::getOrCreatePane(Int64 pane)
 {
     auto & table = panes[pane];
     if (!table)
-        table = std::make_unique<StatesTable>(params);
+        table = std::make_unique<StatesTable>(params, keys_counter);
 
     return *table;
 }

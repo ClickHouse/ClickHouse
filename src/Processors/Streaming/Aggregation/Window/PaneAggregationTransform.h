@@ -20,7 +20,7 @@ class PaneAggregationTransform final : public IProcessor
     void work() override;
 
 public:
-    PaneAggregationTransform(SharedHeader input_header_, SharedHeader output_header_, const StreamingAggregationParams & params_, const PaneGrid & grid_);
+    PaneAggregationTransform(SharedHeader input_header_, SharedHeader output_header_, const StreamingAggregationParams & params_, const PaneGrid & grid_, const KeysCounterPtr & keys_counter_);
 
     static Block transformHeader(const StreamingAggregationParams & params);
 

@@ -217,8 +217,9 @@ Chunks convertStatesByKeyToChunks(const StreamingAggregationParams & params, con
 
 }
 
-StatesTable::StatesTable(const StreamingAggregationParams & params_)
+StatesTable::StatesTable(const StreamingAggregationParams & params_, const KeysCounterPtr & keys_counter_)
     : params(params_)
+    , keys_counter(keys_counter_)
     , arena(std::make_shared<Arena>())
 {
 }
@@ -236,12 +237,14 @@ void StatesTable::addRows(const Columns & columns, size_t rows)
         return;
 
     row_states_buffer.resize(rows);
+    const size_t keys_before = per_key_groups.size();
 
     if (params.keys.empty())
         findOrCreateStatesWithoutKey(params, *arena, states_without_key, row_states_buffer);
     else
         findOrCreateStatesByKey(params, columns, params.key_positions, *arena, per_key_groups, row_states_buffer);
 
+    keys_counter->incrementAndCheck(per_key_groups.size() - keys_before);
     addRowsToStates(params, columns, row_states_buffer, *arena);
 }
 
@@ -253,18 +256,21 @@ void StatesTable::addStates(const Columns & columns, size_t rows)
         return;
 
     row_states_buffer.resize(rows);
+    const size_t keys_before = per_key_groups.size();
 
     if (params.keys.empty())
         findOrCreateStatesWithoutKey(params, *arena, states_without_key, row_states_buffer);
     else
         findOrCreateStatesByKey(params, columns, params.states_key_positions, *arena, per_key_groups, row_states_buffer);
 
+    keys_counter->incrementAndCheck(per_key_groups.size() - keys_before);
     mergeRowsIntoStates(params, columns, row_states_buffer, *arena);
 }
 
 Chunks StatesTable::convertToChunks()
 {
     chassert(arena);
+    keys_counter->decrement(per_key_groups.size());
 
     Chunks chunks;
     if (params.keys.empty())

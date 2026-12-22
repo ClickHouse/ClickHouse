@@ -24,7 +24,7 @@ struct ClosedPane
 class PaneStates
 {
 public:
-    PaneStates(const StreamingAggregationParams & params_, const PaneGrid & grid_);
+    PaneStates(const StreamingAggregationParams & params_, const PaneGrid & grid_, const KeysCounterPtr & keys_counter_);
 
     StatesTable & getOrCreatePane(Int64 pane);
     std::optional<ClosedPane> tryCloseOldestPane(Int64 watermark);
@@ -36,6 +36,7 @@ public:
 private:
     const StreamingAggregationParams params;
     const PaneGrid grid;
+    const KeysCounterPtr keys_counter;
 
     MapWithMemoryTracking<Int64, std::unique_ptr<StatesTable>> panes;
 };

@@ -22,7 +22,7 @@ class WindowAggregationTransform final : public IProcessor
     void work() override;
 
 public:
-    WindowAggregationTransform(SharedHeader input_header_, SharedHeader output_header_, const StreamingAggregationParams & params_, const PaneGrid & grid_);
+    WindowAggregationTransform(SharedHeader input_header_, SharedHeader output_header_, const StreamingAggregationParams & params_, const PaneGrid & grid_, const KeysCounterPtr & keys_counter_);
 
     static Block transformHeader(const StreamingAggregationParams & params, const DataTypePtr & time_attribute_type);
 

@@ -177,10 +177,10 @@ void PaneAggregationTransform::work()
     }
 }
 
-PaneAggregationTransform::PaneAggregationTransform(SharedHeader input_header_, SharedHeader output_header_, const StreamingAggregationParams & params_, const PaneGrid & grid_)
+PaneAggregationTransform::PaneAggregationTransform(SharedHeader input_header_, SharedHeader output_header_, const StreamingAggregationParams & params_, const PaneGrid & grid_, const KeysCounterPtr & keys_counter_)
     : IProcessor({input_header_}, {output_header_})
     , time_attribute_type(input_header_->getByName(getStreamColumnName(StreamColumn::TimeAttribute)).type)
-    , pane_states(params_, grid_)
+    , pane_states(params_, grid_, keys_counter_)
 {
     validateHeaderHasPaneStartColumn(*input_header_);
     validateHeaderHasPaneStartColumn(*output_header_);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Processors/Chunk.h>
+#include <Processors/Streaming/Aggregation/States/KeysCounter.h>
 
 #include <AggregateFunctions/IAggregateFunction_fwd.h>
 
@@ -19,7 +20,7 @@ struct StreamingAggregationParams;
 class StatesTable
 {
 public:
-    explicit StatesTable(const StreamingAggregationParams & params_);
+    StatesTable(const StreamingAggregationParams & params_, const KeysCounterPtr & keys_counter_);
     ~StatesTable();
 
     void addRows(const Columns & columns, size_t rows);
@@ -30,6 +31,7 @@ public:
 
 private:
     const StreamingAggregationParams & params;
+    const KeysCounterPtr keys_counter;
 
     ArenaPtr arena;
     HashMapWithSavedHash<std::string_view, AggregateDataPtr> per_key_groups;
