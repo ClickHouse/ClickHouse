@@ -96,8 +96,7 @@ static size_t getRequestBytesCost(const Coordination::ZooKeeperRequest & request
 {
     return request.bytesSize() + sizeof(Coordination::ZooKeeperRequest);
 }
-/// The same cost for a queued request: the value that tryPutRequest stored, without walking the request again.
-/// (Debug and sanitizer builds still walk it, to check the stored value.)
+/// The same cost for a queued request: the value stored by tryPutRequest, if any.
 static size_t getRequestBytesCost(const KeeperRequestForSession & request)
 {
     chassert(!request.request_bytes_cost || request.request_bytes_cost == getRequestBytesCost(*request.request));
@@ -339,8 +338,7 @@ PutRequestResult KeeperRequestDispatcher::tryPutRequest(
     if (requests_queue_bytes.load() > max_request_queue_bytes)
         return PutRequestResult::QueueFull;
 
-    /// Computed after the byte limit check, so that a rejected retry does not walk the request.
-    /// Stored in the queued request, so that tryPopRequest subtracts exactly the number added below.
+    /// tryPopRequest subtracts the stored cost, so it is exactly the number added below.
     const size_t request_bytes_cost = getRequestBytesCost(*request);
     request_info.request_bytes_cost = request_bytes_cost;
 
