@@ -62,7 +62,9 @@ MergeTreeIndexPtr getIndex(const String & columns_definition, const String & ind
     metadata->setColumns(columns);
 
     MergeTreeSettings settings;
-    auto index = IndicesDescription::parse(index_definition, columns, /*escape_index_filenames=*/true, context).at(0);
+    /// The index keeps a reference to its description, which lives in the metadata that the index holds.
+    metadata->setSecondaryIndices(IndicesDescription::parse(index_definition, columns, /*escape_index_filenames=*/true, context));
+    const auto & index = metadata->getSecondaryIndices().at(0);
     /// As for the metadata of a table that the server loads from its disk.
     MergeTreeIndexFactory::instance().validate(index, /*attach=*/true, settings);
     cached.index = MergeTreeIndexFactory::instance().get(metadata, index, settings);
