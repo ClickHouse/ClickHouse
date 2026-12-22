@@ -66,9 +66,17 @@ SELECT '-- The empty probe side stops LEFT ANTI from reading the build side.';
 SELECT count() FROM (SELECT number FROM numbers(0) EXCEPT DISTINCT SELECT number FROM system.numbers)
 SETTINGS max_rows_to_read = 10000000, read_overflow_mode = 'throw', query_plan_join_swap_table = 'false';
 
+SELECT '-- A probe side with a few rows starts the build at once, without waiting for the end of the probe side.';
+SELECT count() FROM (SELECT * FROM (SELECT DISTINCT number % 10 AS x FROM system.numbers INTERSECT DISTINCT SELECT number FROM numbers(5)) LIMIT 3)
+SETTINGS max_rows_to_read = 10000000, read_overflow_mode = 'throw', query_plan_join_swap_table = 'false', hash_join_layout = 'serial', min_joined_block_size_rows = 65409, min_joined_block_size_bytes = 524288;
+SELECT count() FROM (SELECT * FROM (SELECT DISTINCT number % 10 AS x FROM system.numbers EXCEPT DISTINCT SELECT number FROM numbers(5)) LIMIT 3)
+SETTINGS max_rows_to_read = 10000000, read_overflow_mode = 'throw', query_plan_join_swap_table = 'false', hash_join_layout = 'serial', min_joined_block_size_rows = 65409, min_joined_block_size_bytes = 524288;
+
 SELECT '-- A join that spills gives the same result.';
 -- Keys repeat across blocks on the left and within a block on the right.
 -- The left side is a single stream, so the other probe streams are empty while the spilled buckets are joined.
+-- In the Robin Hood mode the hash tables of the parallel layout would stay below the threshold.
+SET enable_robin_hood_hash_under_memory_pressure = 0;
 SELECT count(), sum(x) FROM (SELECT number % 10000 AS x FROM numbers(30000) INTERSECT DISTINCT SELECT intDiv(number, 2) + 2000 FROM numbers(12000))
 SETTINGS max_bytes_before_external_join = 400000, query_plan_join_swap_table = 'false', log_comment = '05443_spill_intersect';
 SELECT count(), sum(x) FROM (SELECT number % 10000 AS x FROM numbers(30000) INTERSECT DISTINCT SELECT intDiv(number, 2) + 2000 FROM numbers(12000))

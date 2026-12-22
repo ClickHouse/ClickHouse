@@ -92,8 +92,8 @@ Les paramètres de coordination interne se trouvent dans la section `<keeper_ser
 | `shutdown_timeout`                                     | Attendre la fin des connections internes et l’arrêt (ms).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `5000`           |
 | `startup_timeout`                                      | Si le server ne se connecte pas aux autres participants du quorum dans le délai spécifié, il s’arrête (ms).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `30000`          |
 | `async_replication`                                    | Activer la réplication asynchrone. Toutes les garanties d’écriture et de lecture sont préservées tout en améliorant les performances. Ce paramètre est désactivé par défaut afin de ne pas rompre la compatibilité descendante                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `false`          |
-| `latest_logs_cache_entry_count_threshold`              | Nombre maximal d’entries dans l’in-memory cache des dernières log entries                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `200000`         |
-| `latest_logs_cache_size_threshold`                     | Mémoire maximale occupée par l’in-memory cache des dernières log entries, en tenant compte de l’overhead d’allocation par entry                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `1GiB`           |
+| `latest_logs_cache_entry_count_threshold`              | Nombre maximal d’entries dans l’in-memory cache des dernières log entries ; ignoré pour les logs compressés (`compress_logs`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `200000`         |
+| `latest_logs_cache_size_threshold`                     | Mémoire maximale occupée par l’in-memory cache des dernières log entries, en tenant compte de l’overhead d’allocation par entry ; ignoré pour les logs compressés (`compress_logs`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `1GiB`           |
 | `commit_logs_cache_size_threshold`                     | Obsolète. Utilisé pour `log_readahead_commit_window_bytes` si ce paramètre n’est pas lui-même défini.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | -                |
 | `commit_logs_cache_entry_count_threshold`              | Obsolète, sans effet. Utilisez plutôt `log_readahead_commit_window_bytes`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | -                |
 | `log_readahead_enabled`                                | Activer la lecture anticipée décodée par peer pour les lectures de rattrapage du changelog (réplication des followers).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `false`          |
@@ -116,12 +116,13 @@ La configuration du quorum se trouve dans la section `<keeper_server>.<raft_conf
 
 Le seul paramètre pour l’ensemble du quorum est `secure`, qui active une connexion chiffrée pour la communication entre les participants au quorum. Le paramètre peut être défini sur `true` si une connexion SSL est requise pour la communication interne entre les nœuds, ou laissé non spécifié dans le cas contraire.
 
-Les principaux paramètres de chaque `<server>` sont :
+Les principaux paramètres de chaque `<server>` sont :
 
 * `id` — Identifiant du serveur dans un quorum.
 * `hostname` — Nom d’hôte où ce serveur est hébergé.
 * `port` — Port sur lequel ce serveur écoute les connexions.
 * `can_become_leader` — Définissez `false` pour configurer le serveur comme `learner`. Si ce paramètre est omis, la valeur est `true`.
+  Au moins un serveur doit conserver la valeur `true`, faute de quoi Keeper refuse de démarrer.
 
 <Note>
   En cas de modification de la topologie de votre cluster ClickHouse Keeper (par ex., remplacement d’un serveur), veillez à conserver une association cohérente entre `server_id` et `hostname`, et évitez de permuter ou de réutiliser un `server_id` existant pour différents serveurs (par ex., cela peut se produire si vous utilisez des scripts d’automatisation pour déployer ClickHouse Keeper)
@@ -133,7 +134,7 @@ Les principaux paramètres de chaque `<server>` sont :
   `async_replication` est désactivé par défaut afin d’éviter de rompre la compatibilité descendante. Si toutes les instances Keeper de votre cluster exécutent une version prenant en charge `async_replication` (v23.9+), nous recommandons de l’activer, car cela peut améliorer les performances sans aucun inconvénient.
 </Note>
 
-Des exemples de configuration pour un quorum à trois nœuds sont disponibles dans les [tests d’intégration](https://github.com/ClickHouse/ClickHouse/tree/master/tests/integration) avec le préfixe `test_keeper_`. Exemple de configuration pour le serveur #1 :
+Des exemples de configuration pour un quorum à trois nœuds sont disponibles dans les [tests d’intégration](https://github.com/ClickHouse/ClickHouse/tree/master/tests/integration) avec le préfixe `test_keeper_`. Exemple de configuration pour le serveur #1 :
 
 ```xml
 <keeper_server>
@@ -786,6 +787,10 @@ l&#39;entrée ; le nombre d&#39;entrées que le cache peut contenir peut donc ê
 taille d&#39;une entrée. `KeeperLatestLogsCacheSize` indique la même quantité que celle bornée par le seuil.
 
 Si les valeurs par défaut sont trop élevées, vous pouvez réduire l&#39;utilisation de la mémoire en diminuant ces valeurs de configuration.
+
+Avec `compress_logs = true`, les deux limites sont ignorées et le cache est illimité.
+Il en va de même après sa désactivation, tant que Keeper lit encore des fichiers changelog compressés au démarrage.
+Les entrées des fichiers changelog compressés ne pouvant pas être relues depuis le disque, elles ne sont jamais évincées.
 
 Les entrées de journal nécessaires à la validation suivante sont fournies par un lecteur de prélecture décodé, dont la taille est définie par
 `log_readahead_commit_window_bytes` (`0` désactive la prélecture lors de la validation). Ce paramètre remplace les paramètres
@@ -1451,9 +1456,7 @@ Query id: b047d459-a1d2-4016-bcf9-3e97e30e49c2
 
 <SelfManaged />
 
-<div id="description">
-  ### Description {#description-1}
-</div>
+### Description {#description-1}
 
 ClickHouse Keeper prend en charge partiellement la commande ZooKeeper [`reconfig`](https://zookeeper.apache.org/doc/r3.5.3-beta/zookeeperReconfig.html#sc_reconfig_modifying)
 pour la reconfiguration dynamique du cluster si `keeper_server.enable_reconfiguration` est activé.
@@ -1464,7 +1467,7 @@ pour la reconfiguration dynamique du cluster si `keeper_server.enable_reconfigur
   Vous pouvez également envoyer une requête `reconfig` via n’importe quel client compatible avec ZooKeeper.
 </Note>
 
-Un nœud virtuel `/keeper/config` contient la dernière configuration du cluster validée au format suivant :
+Un nœud virtuel `/keeper/config` contient la dernière configuration du cluster validée au format suivant :
 
 ```text
 server.id = server_host:server_port[;server_type][;server_priority]
@@ -1477,7 +1480,7 @@ server.id2 = ...
 * `server_priority` est un entier positif ou nul indiquant [quels nœuds doivent être prioritaires lors de l’élection du leader](https://github.com/eBay/NuRaft/blob/master/docs/leader_election_priority.md).
   Une priorité de 0 signifie qu’un serveur ne sera jamais leader.
 
-Exemple :
+Exemple :
 
 ```sql
 :) get /keeper/config
@@ -1486,7 +1489,7 @@ server.2=zoo2:9234;participant;1
 server.3=zoo3:9234;participant;1
 ```
 
-Vous pouvez utiliser la commande `reconfig` pour ajouter de nouveaux serveurs, supprimer des serveurs existants et modifier la priorité de serveurs existants. Voici quelques exemples (avec `clickhouse-keeper-client`) :
+Vous pouvez utiliser la commande `reconfig` pour ajouter de nouveaux serveurs, supprimer des serveurs existants et modifier la priorité de serveurs existants. Voici quelques exemples (avec `clickhouse-keeper-client`) :
 
 ```bash
 # Add two new servers
@@ -1497,7 +1500,7 @@ reconfig remove "3,4"
 reconfig add "server.5=localhost:5123;participant;8"
 ```
 
-Et voici des exemples pour `kazoo` :
+Et voici des exemples pour `kazoo` :
 
 ```python
 # Add two new servers, remove two other servers
@@ -1517,7 +1520,19 @@ L&#39;hôte, le port et le type du serveur doivent correspondre à ceux de la co
 Les serveurs sont ajoutés et supprimés dans l&#39;ordre d&#39;apparition dans `joining` et `leaving`.
 Toutes les mises à jour de `joining` sont traitées avant celles de `leaving`.
 
-Il existe quelques points à connaître concernant l&#39;implémentation de la reconfiguration de Keeper :
+Une requête est refusée si elle mentionne le même serveur à la fois dans `joining` et dans `leaving`, ou si elle aboutissait à supprimer :
+
+* tous les serveurs actuels
+* tous les participants actuels
+* le dernier participant actuel ayant une priorité non nulle
+
+Les serveurs dans `joining` ne sont pas considérés comme actuels, car ils pourraient ne jamais rejoindre le cluster.
+Pour remplacer le dernier participant ayant une priorité non nulle, ajoutez le nouveau serveur dans une requête, puis supprimez l&#39;ancien dans la suivante.
+
+Une requête qui définit à 0 la priorité du leader actuel est également refusée, car NuRaft ne permet pas au leader d&#39;abaisser sa propre priorité à 0.
+Transférez d&#39;abord le rôle de leader à un autre serveur, par exemple avec [`ydld`](#four-letter-word-commands).
+
+Il existe quelques points à connaître concernant l&#39;implémentation de la reconfiguration de Keeper :
 
 * Seule la reconfiguration incrémentielle est prise en charge. Les requêtes avec un `new_members` non vide sont refusées.
 
