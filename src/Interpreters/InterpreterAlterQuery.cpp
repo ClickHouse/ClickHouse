@@ -813,9 +813,8 @@ void checkNoRowPolicyForPartitionSources(
                     "So the initiator must check whether a row policy restricts for the user the rows of the table whose parts "
                     "are taken to another table, and it cannot do it for a table that it does not have. Run the query on a host "
                     "that has this table. Alternatively, let every host check the table as the initiating user. For that, "
-                    "enable the server setting distributed_ddl_use_initial_user_and_roles on every host, and set "
-                    "distributed_ddl_entry_format_version to at least {}",
-                    backQuoteIfNeed(source.database_name), backQuoteIfNeed(source.table_name), DDLLogEntry::INITIATOR_USER_VERSION);
+                    "enable the server setting distributed_ddl_use_initial_user_and_roles on every host",
+                    backQuoteIfNeed(source.database_name), backQuoteIfNeed(source.table_name));
 
             row_policy_filter = context->getRowPolicyFilter(source.database_name, source.table_name, RowPolicyFilterType::SELECT_FILTER);
         }

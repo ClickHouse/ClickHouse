@@ -3,14 +3,13 @@
 #include <Coordination/KeeperNodesStorage.h>
 #include <Coordination/CompactChildrenSet.h>
 #include <Coordination/SnapshotableHashTable.h>
+#include <Common/AbslFlatHashSet.h>
 #include <Common/StringHashForHeterogeneousLookup.h>
 
 #include <map>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
-
-#include <absl/container/flat_hash_set.h>
 
 namespace DB
 {
@@ -214,7 +213,7 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
 
     /// Paths that prefetchCommittedNodes() did not find. The views point into the current request; clearPrefetched() clears them.
     /// No commit can add these paths while the request runs: a commit only changes paths that are in `uncommitted_nodes`.
-    absl::flat_hash_set<std::string_view> prefetched_absent;
+    AbslFlatHashSet<std::string_view> prefetched_absent;
 
     /// Uncommitted nodes grouped by parent path. Lets RemoveRecursive find the uncommitted
     /// children of a node without scanning all uncommitted nodes. Kept in sync with
@@ -254,7 +253,7 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
     bool
     createNode(
         const std::string & path,
-        String data,
+        const String & data,
         const KeeperNodeStats & stat,
         uint64_t * digest) TSA_NO_THREAD_SAFETY_ANALYSIS;
 
