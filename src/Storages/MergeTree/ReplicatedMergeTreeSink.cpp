@@ -635,7 +635,7 @@ void ReplicatedMergeTreeSink::finishDelayed(const ZooKeeperWithFaultInjectionPtr
                     break;
             }
 
-            /// Serial quorum waits here because the next commit fails while `quorum/status` exists.
+            /// Sequential quorum waits here because the next commit fails while `quorum/status` exists.
             if (isQuorumEnabled())
             {
                 if (has_unresolved_quorum_conflict)
