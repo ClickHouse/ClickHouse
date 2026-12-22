@@ -79,16 +79,21 @@ Endpoints:
   POST /v1/bad_request               — always returns HTTP 400, a deterministic client error that
       the url table function never retries, used to assert AI functions do not retry it either.
   POST /v1/embeddings_error          — always returns HTTP 500 (used for embedding errors)
+
+TCP port 18124 accepts connections and never answers, so a TLS handshake to it waits until the
+client's connect timeout.
 """
 
 import http.server
 import json
 import random
+import socket
 import threading
 import time
 from urllib.parse import urlparse, parse_qs
 
 MOCK_PORT = 18123
+SILENT_TLS_PORT = 18124
 DEFAULT_EMBED_DIM = 4
 
 # The server is threaded (see `ThreadingHTTPServer` below) so it can serve the concurrent AI calls a
@@ -656,7 +661,20 @@ class MockServer(http.server.ThreadingHTTPServer):
     request_queue_size = 128
 
 
+def serve_silent(listener):
+    connections = []
+    while True:
+        connection, _ = listener.accept()
+        connections.append(connection)
+
+
 if __name__ == "__main__":
+    silent_listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    silent_listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    silent_listener.bind(("0.0.0.0", SILENT_TLS_PORT))
+    silent_listener.listen(16)
+    threading.Thread(target=serve_silent, args=(silent_listener,), daemon=True).start()
+
     server = MockServer(("0.0.0.0", MOCK_PORT), Handler)
     try:
         server.serve_forever()

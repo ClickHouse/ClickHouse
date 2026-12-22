@@ -12051,7 +12051,7 @@ Allow the use of AI functions (`aiGenerate`, `aiClassify`, `aiFilter`, `aiExtrac
         {"26.9", false, true, "AI functions are beta and enabled by default. At the time the setting was named `allow_experimental_ai_functions`, which is now an alias of it. Keep the default regardless of `compatibility`.", CompatibilitySetting::Ignore}, \
         {"26.4", false, false, "New setting. At the time the setting was named `allow_experimental_ai_functions`, which is now an alias of it."}) \
     DECLARE(UInt64, ai_function_request_timeout_sec, 60, R"(
-Timeout in seconds for individual HTTP requests made by AI functions (AI chat completions and embedding API calls). If a request does not complete within this time, it is considered failed and may be retried according to `ai_function_max_retries`.
+Timeout in seconds for each network operation of an HTTP request made by AI functions (AI chat completions and embedding API calls): connecting to the provider, including the TLS handshake, sending the request, and each wait for response data. It limits each operation, not the whole request, so a request can take longer in total. If an operation does not complete within this time, the request fails and may be retried according to `ai_function_max_retries`. `0` means no limit for receiving the response; connecting and sending then use `http_connection_timeout` and `http_send_timeout`.
 )", BETA, \
         {"26.4", 60, 60, "New setting"}) \
     DECLARE(UInt64, ai_function_max_retries, 3, R"(

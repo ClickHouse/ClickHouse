@@ -17,6 +17,7 @@ from helpers.cluster import ClickHouseCluster
 from helpers.test_tools import wait_condition
 
 MOCK_PORT = 18123
+SILENT_TLS_PORT = 18124
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 
 cluster = ClickHouseCluster(__file__)
@@ -337,6 +338,20 @@ def started_cluster() -> typing.Generator[ClickHouseCluster, None, None]:
             f"CREATE NAMED COLLECTION ai_embed_flaky AS "
             f"provider = 'openai', "
             f"endpoint = 'http://localhost:{MOCK_PORT}/v1/embeddings_flaky', "
+            f"api_key = 'test-key'"
+        )
+        # TLS endpoints whose server accepts the connection and never answers the handshake.
+        instance.query(
+            f"CREATE NAMED COLLECTION ai_silent_tls AS "
+            f"provider = 'openai', "
+            f"endpoint = 'https://127.0.0.1:{SILENT_TLS_PORT}/v1/chat/completions', "
+            f"model = 'test-model', "
+            f"api_key = 'test-key'"
+        )
+        instance.query(
+            f"CREATE NAMED COLLECTION ai_embed_silent_tls AS "
+            f"provider = 'openai', "
+            f"endpoint = 'https://127.0.0.1:{SILENT_TLS_PORT}/v1/embeddings', "
             f"api_key = 'test-key'"
         )
 
@@ -2252,6 +2267,53 @@ def test_embed_retries_on_network_error(started_cluster):
     events = get_profile_events(qid)
     assert int(events["api_calls"]) == 3
     assert int(events["rows_processed"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# `ai_function_request_timeout_sec` limits connecting too, including the TLS handshake
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "aiGenerate('x', map('credentials', 'ai_silent_tls'))",
+        "aiEmbed('x', 'test-model', map('credentials', 'ai_embed_silent_tls'))",
+    ],
+)
+def test_request_timeout_bounds_tls_handshake(started_cluster, expression):
+    """The TLS handshake waits `ai_function_request_timeout_sec`, not `http_connection_timeout`."""
+    start = time.monotonic()
+    error = instance.query_and_get_error(
+        f"SELECT {expression}",
+        settings={
+            "ai_function_request_timeout_sec": 2,
+            "http_connection_timeout": 30,
+            "http_send_timeout": 30,
+            "ai_function_max_retries": 0,
+        },
+        timeout=120,
+    )
+    elapsed = time.monotonic() - start
+    assert "timed out" in error, error
+    assert elapsed < 15, elapsed
+
+
+def test_request_timeout_zero_keeps_connect_timeout(started_cluster):
+    """With `ai_function_request_timeout_sec = 0`, connecting waits `http_connection_timeout`."""
+    start = time.monotonic()
+    error = instance.query_and_get_error(
+        "SELECT aiGenerate('x', map('credentials', 'ai_silent_tls'))",
+        settings={
+            "ai_function_request_timeout_sec": 0,
+            "http_connection_timeout": 2,
+            "ai_function_max_retries": 0,
+        },
+        timeout=60,
+    )
+    elapsed = time.monotonic() - start
+    assert "timed out" in error, error
+    assert elapsed < 15, elapsed
 
 
 # ---------------------------------------------------------------------------

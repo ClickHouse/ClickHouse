@@ -1,4 +1,3 @@
-#include <Common/timespanFromSeconds.h>
 #include <Functions/FunctionBaseAI.h>
 #include <Functions/AI/AICallResultCache.h>
 
@@ -376,7 +375,11 @@ AIRequestPolicy FunctionBaseAI::makeRequestPolicy(const ContextPtr & context)
 
     AIRequestPolicy policy;
     policy.timeouts = ConnectionTimeouts::getHTTPTimeouts(settings, context->getServerSettings());
-    policy.timeouts.receive_timeout = timespanFromSeconds(settings[Setting::ai_function_request_timeout_sec].value);
+    const UInt64 request_timeout_sec = settings[Setting::ai_function_request_timeout_sec].value;
+    policy.timeouts.withReceiveTimeout(request_timeout_sec);
+    /// `0` is no limit, but Poco fails a connect with a zero timeout at once: connecting and sending keep the HTTP defaults then.
+    if (request_timeout_sec != 0)
+        policy.timeouts.withConnectionTimeout(request_timeout_sec).withSendTimeout(request_timeout_sec);
     policy.max_retries = settings[Setting::ai_function_max_retries].value;
     policy.retry_initial_delay_ms = settings[Setting::ai_function_retry_initial_delay_ms].value;
     policy.throw_on_error = settings[Setting::ai_function_throw_on_error].value;
