@@ -1342,6 +1342,9 @@ fi
         #    background download worker (CacheMetadata): the prefetched object can be
         #    concurrently removed (DROP, mutation, part removal), the download is just
         #    marked as failed and the data is re-read from the source later
+        #  - "Fuzzed query failed" of the server-side AST fuzzer reading a user object, which can
+        #    be deleted (S3Queue, a merge, another test) before the fuzzed copy reads it. An S3
+        #    disk read has "This error happened for S3 disk" after "does not exist": still reported
         no_such_key_ignores = " ".join(
             f"-e '{ignore}'"
             for ignore in (
@@ -1354,6 +1357,7 @@ fi
                 "AsynchronousBoundedReadBuffer",
                 "Error during background download",
                 "caller id: None:DistribCache",
+                "ASTFuzzer: Fuzzed query failed: Code: 499. DB::Exception: The specified key does not exist: while reading key:",
             )
         )
         # The matches go through a file rather than a pipe into `grep -q .`: `grep -q` exits at
