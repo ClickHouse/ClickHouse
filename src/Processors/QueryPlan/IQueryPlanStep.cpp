@@ -230,7 +230,8 @@ const ActionsDAG::Node & buildSubcolumnReplacement(
             if (!zero_node)
             {
                 auto zero_type = make_intrusive<DataTypeUInt64>();
-                zero_node = &dag.addColumn(zero_type->createColumnConst(0, UInt64(0)), std::move(zero_type), "0_UInt64");
+                auto zero_column = zero_type->createColumnConst(0, UInt64(0));
+                zero_node = &dag.addColumn(std::move(zero_column), std::move(zero_type), "0_UInt64");
             }
             const auto * func_name = kind == SubcolumnRewriteKind::EqualsZero ? "equals" : "notEquals";
             replacement = &dag.addFunction(FunctionFactory::instance().get(func_name, nullptr), {&source, zero_node}, {});
