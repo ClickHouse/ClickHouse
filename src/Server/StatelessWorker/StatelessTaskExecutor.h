@@ -167,7 +167,7 @@ private:
         QueryConditionCacheDeltaPtr query_condition_cache_delta;
         /// Lines handed to status replies so far.
         std::shared_ptr<ForwardedLogsCounter> forwarded_logs = std::make_shared<ForwardedLogsCounter>();
-        /// The task's rows of `system.query_log`, rendered on the task's thread before `completion_future` is ready, so
+        /// The task's rows of `system.query_log`, built on the task's thread before `completion_future` is ready, so
         /// `getStatuses` reads them only once the task has ended. Null when they are not collected or there are none.
         std::shared_ptr<ConstBlockPtr> query_log = std::make_shared<ConstBlockPtr>();
         /// The wake-up of the task's query.

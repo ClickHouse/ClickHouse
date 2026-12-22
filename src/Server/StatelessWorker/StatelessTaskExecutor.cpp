@@ -443,15 +443,15 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
                         fiu_do_on(FailPoints::distributed_plan_delay_failed_task_release, { sleepForMilliseconds(5000); });
                 }
 
-                /// The rows are observability data: a failure to render them does not change how the task ended.
+                /// The rows are observability data: a failure to build their block does not change how the task ended.
                 try
                 {
-                    *query_log_slot = renderForwardedQueryLogRows(query_log_rows);
+                    *query_log_slot = buildForwardedQueryLogBlock(query_log_rows);
                 }
                 catch (...)
                 {
                     tryLogCurrentException(getLogger("StatelessTaskExecutor"),
-                        fmt::format("Cannot render the rows of system.query_log of task {}", task_description.task.task_id));
+                        fmt::format("Cannot build the block of system.query_log rows of task {}", task_description.task.task_id));
                 }
             }
             catch (...)

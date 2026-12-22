@@ -49,7 +49,7 @@ Block makeQueryLogSampleBlock()
 
 }
 
-ConstBlockPtr renderForwardedQueryLogRows(const VectorWithMemoryTracking<QueryLogElement> & rows)
+ConstBlockPtr buildForwardedQueryLogBlock(const VectorWithMemoryTracking<QueryLogElement> & rows)
 {
     if (rows.empty())
         return nullptr;

@@ -4,13 +4,13 @@
 #include <Server/StatelessWorker/StatelessWorkerClient.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
+#include <Core/Settings.h>
 #include <Interpreters/ForwardedQueryLog.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/QueryLog.h>
 #include <Columns/IColumn.h>
 #include <Core/Block.h>
 #include <Core/ServerUUID.h>
-#include <Core/Settings.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -74,7 +74,8 @@ RemoteTaskTracker::RemoteTaskTracker(String unique_query_id_, String initial_que
     , stage_progress(std::move(stage_progress_))
     , context(std::move(context_))
     , query_status(context->getProcessListElement())
-    , query_log(context->getSettingsRef()[Setting::distributed_plan_forward_worker_query_log] && context->getSettingsRef()[Setting::log_queries]
+    , query_log(context->getSettingsRef()[Setting::distributed_plan_forward_worker_query_log]
+            && context->getSettingsRef()[Setting::log_queries]
         ? context->getQueryLog() : nullptr)
     , cancellation(std::move(cancellation_))
     , stage_wakeup(std::move(stage_wakeup_))
@@ -546,34 +547,38 @@ void RemoteTaskTracker::handleWorkerQueryLog(const RunningTaskInfo & task, const
     if (task_status.query_log && task_status.query_log_server_uuid == ServerUUID::get())
         return;
 
-    String error = task_status.query_log_error;
-    if (error.empty())
+    auto reject = [&](const String & error)
     {
-        try
-        {
-            const Block block = convertForwardedQueryLogRows(*task_status.query_log, task.task_id, initial_query_id);
-            for (size_t row = 0; row < block.rows(); ++row)
-            {
-                /// The element owns its values, built inside the callback, as `SystemLog::add` requires.
-                query_log->add([&](QueryLogElement & e)
-                {
-                    e.forwarded_row.reserve(block.columns());
-                    for (const auto & column : block)
-                        e.forwarded_row.push_back((*column.column)[row]);
-                });
-            }
-            ProfileEvents::increment(ProfileEvents::DistributedPlanForwardedQueryLogRows, block.rows());
-            return;
-        }
-        catch (...)
-        {
-            error = getCurrentExceptionMessage(/*with_stacktrace=*/ false);
-        }
+        ProfileEvents::increment(ProfileEvents::DistributedPlanForwardedQueryLogRejectedPayloads);
+        /// Not a warning: the poll runs in the query's thread group, so a warning would reach the client for every task.
+        LOG_INFO(logger, "The rows of system.query_log of task {} on {} are not written: {}", task.task_id, task.endpoint_uri, error);
+    };
+
+    if (!task_status.query_log_error.empty())
+    {
+        reject(task_status.query_log_error);
+        return;
     }
 
-    ProfileEvents::increment(ProfileEvents::DistributedPlanForwardedQueryLogRejectedPayloads);
-    /// Not a warning: the poll runs in the query's thread group, so a warning would reach the client for every task.
-    LOG_INFO(logger, "The rows of system.query_log of task {} on {} are not written: {}", task.task_id, task.endpoint_uri, error);
+    try
+    {
+        const Block block = convertForwardedQueryLogRows(*task_status.query_log, task.task_id, initial_query_id);
+        for (size_t row = 0; row < block.rows(); ++row)
+        {
+            /// The element owns its values, built inside the callback, as `SystemLog::add` requires.
+            query_log->add([&](QueryLogElement & e)
+            {
+                e.forwarded_row.reserve(block.columns());
+                for (const auto & column : block)
+                    e.forwarded_row.push_back((*column.column)[row]);
+            });
+        }
+        ProfileEvents::increment(ProfileEvents::DistributedPlanForwardedQueryLogRows, block.rows());
+    }
+    catch (...)
+    {
+        reject(getCurrentExceptionMessage(/*with_stacktrace=*/ false));
+    }
 }
 
 bool RemoteTaskTracker::isTerminalTaskStatus(const String & status)

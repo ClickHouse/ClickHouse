@@ -383,13 +383,13 @@ QueryLogElement makeQueryLogElement(QueryLogElementType type, const String & que
     return elem;
 }
 
-/// The rows of one task as the worker renders them: a start and a finish.
-Block renderTaskRows()
+/// The rows of one task as the worker builds them: a start and a finish.
+Block buildTaskRows()
 {
     VectorWithMemoryTracking<QueryLogElement> rows;
     rows.push_back(makeQueryLogElement(QUERY_START, task_query_id));
     rows.push_back(makeQueryLogElement(QUERY_FINISH, task_query_id));
-    auto block = renderForwardedQueryLogRows(rows);
+    auto block = buildForwardedQueryLogBlock(rows);
     EXPECT_NE(block, nullptr);
     return *block;
 }
@@ -434,22 +434,22 @@ TEST(TaskCollectors, QueryLogParseAndFormat)
 /// conversion to the coordinator's layout, come back unchanged.
 TEST(ForwardedQueryLog, RealRowsRoundTrip)
 {
-    Block rendered = renderTaskRows();
-    ASSERT_EQ(rendered.rows(), 2u);
+    Block built = buildTaskRows();
+    ASSERT_EQ(built.rows(), 2u);
 
-    auto out = deserialize(serialize(makeEndedStatus(std::make_shared<const Block>(rendered))));
+    auto out = deserialize(serialize(makeEndedStatus(std::make_shared<const Block>(built))));
     EXPECT_TRUE(out.query_log_error.empty()) << out.query_log_error;
     ASSERT_NE(out.query_log, nullptr);
     /// The coordinator recognizes the rows it logged itself, as the task's worker, by the worker's `ServerUUID`.
     EXPECT_EQ(out.query_log_server_uuid, worker_server_uuid);
 
     Block converted = convertForwardedQueryLogRows(*out.query_log, task_query_id, initial_query_id);
-    expectSameRows(rendered, converted);
+    expectSameRows(built, converted);
     EXPECT_EQ(converted.getByName("query_id").column->getDataAt(1), std::string_view(task_query_id));
     EXPECT_EQ(converted.getByName("read_rows").column->getUInt(1), 65536u);
 
     /// The coordinator queues each row as the values of an element, and the flush appends them as they were.
-    Block flushed = rendered.cloneEmpty();
+    Block flushed = built.cloneEmpty();
     MutableColumns columns = flushed.mutateColumns();
     for (size_t row = 0; row < converted.rows(); ++row)
     {
@@ -459,7 +459,7 @@ TEST(ForwardedQueryLog, RealRowsRoundTrip)
         elem.appendToBlock(columns);
     }
     flushed.setColumns(std::move(columns));
-    expectSameRows(rendered, flushed);
+    expectSameRows(built, flushed);
 }
 
 /// A payload the coordinator cannot read is reported, not thrown, and the payloads after it are still read.
@@ -499,7 +499,7 @@ TEST(ForwardedQueryLog, TooManyRowsAreRejected)
 /// and a column of another type is cast.
 TEST(ForwardedQueryLog, ConvertsByColumnName)
 {
-    Block worker = renderTaskRows();
+    Block worker = buildTaskRows();
     worker.erase("read_rows");
 
     auto extra = ColumnUInt64::create();
@@ -529,7 +529,7 @@ TEST(ForwardedQueryLog, ConvertsByColumnName)
 /// A column of the same enum type as this server's can still hold a value that is not in the enum.
 TEST(ForwardedQueryLog, UnknownEnumValueOfTheSameTypeIsRejected)
 {
-    Block worker = renderTaskRows();
+    Block worker = buildTaskRows();
     auto & type_column = worker.getByName("type");
     auto type_values = IColumn::mutate(type_column.column);
     typeid_cast<ColumnInt8 &>(*type_values).getData()[1] = 100;
@@ -540,7 +540,7 @@ TEST(ForwardedQueryLog, UnknownEnumValueOfTheSameTypeIsRejected)
 /// A row of another query never reaches this query's log.
 TEST(ForwardedQueryLog, RowsOfAnotherQueryAreRejected)
 {
-    Block worker = renderTaskRows();
+    Block worker = buildTaskRows();
     EXPECT_ANY_THROW(convertForwardedQueryLogRows(worker, "9f2c::stage_0_1", initial_query_id));
     EXPECT_ANY_THROW(convertForwardedQueryLogRows(worker, task_query_id, "another_query"));
     EXPECT_NO_THROW(convertForwardedQueryLogRows(worker, task_query_id, initial_query_id));
