@@ -282,12 +282,4 @@ Chunks StatesTable::convertToChunks()
     return chunks;
 }
 
-size_t StatesTable::getNumKeys() const
-{
-    if (params.keys.empty())
-        return states_without_key ? 1 : 0;
-    else
-        return per_key_groups.size();
-}
-
 }

@@ -40,7 +40,7 @@ SELECT window_start, c
 FROM (SELECT windowStart() AS window_start, count() AS c FROM t_tumble_aggregation STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE)
 WHERE window_start >= '2020-01-01 00:01:00' LIMIT 2;
 
--- max_rows_to_group_by limits the keys of a window per thread: a window can hold up to max_rows_to_group_by * max_threads keys.
+-- max_rows_to_group_by limits the keys of the windows that are still open.
 SELECT k, count() FROM t_tumble_aggregation STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE GROUP BY k LIMIT 1 SETTINGS max_rows_to_group_by = 1, max_threads = 1; -- { serverError TOO_MANY_ROWS }
 
 -- An aggregation needs a TUMBLE window, and takes no GROUP BY modifier or overflow mode that depends on the end of the input.
@@ -63,5 +63,30 @@ SELECT windowStart(), count(), sum(x)
 FROM t_tumble_aggregation_late STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE LIMIT 2
 SETTINGS max_block_size = 1;
 
+-- Rows of a window that is already closed do not wait for the next watermark: they are dropped when they arrive,
+-- so their keys do not add up for max_rows_to_group_by.
+CREATE TABLE t_tumble_aggregation_late_keys (ts DateTime('UTC'), k UInt64)
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+
+INSERT INTO t_tumble_aggregation_late_keys VALUES ('2030-01-01 00:00:00', 0);
+INSERT INTO t_tumble_aggregation_late_keys SELECT toDateTime('2020-01-01 00:00:00', 'UTC') + 60 * number, number + 1 FROM numbers(10);
+INSERT INTO t_tumble_aggregation_late_keys VALUES ('2031-01-01 00:00:00', 0);
+
+SELECT windowStart(), k, count()
+FROM t_tumble_aggregation_late_keys STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE GROUP BY k LIMIT 1
+SETTINGS max_block_size = 1, max_threads = 1, max_rows_to_group_by = 2;
+
+-- max_rows_to_group_by also holds while the watermark stands still: all rows are of one time, so no window is closed.
+CREATE TABLE t_tumble_aggregation_keys (ts DateTime('UTC'), k UInt64)
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+
+INSERT INTO t_tumble_aggregation_keys SELECT toDateTime('2020-01-01 00:00:10', 'UTC'), number FROM numbers(10);
+
+SELECT k, count() FROM t_tumble_aggregation_keys STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE GROUP BY k LIMIT 1 SETTINGS max_rows_to_group_by = 1, max_threads = 1; -- { serverError TOO_MANY_ROWS }
+
 DROP TABLE t_tumble_aggregation;
 DROP TABLE t_tumble_aggregation_late;
+DROP TABLE t_tumble_aggregation_late_keys;
+DROP TABLE t_tumble_aggregation_keys;
