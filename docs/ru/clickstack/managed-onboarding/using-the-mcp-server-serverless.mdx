@@ -1,0 +1,292 @@
+---
+title: 'Подключение ИИ-агента к MCP-серверу'
+sidebarTitle: 'Подключение ИИ-агента'
+description: 'Включите MCP-сервер для своего сервиса ClickHouse Observability, подключите Claude Code, Cursor, VS Code, Codex, OpenCode или любой другой MCP-клиент и поручите агенту исследовать ваши журналы, трассировки и метрики.'
+doc_type: 'guide'
+keywords: ['ClickHouse Observability', 'MCP', 'Model Context Protocol', 'ClickStack MCP server', 'ИИ-агент', 'Claude', 'Claude Code', 'Claude Desktop', 'Cursor', 'VS Code', 'Codex', 'OpenCode', 'OAuth', 'расследование']
+hidden: true
+custom_edit_url: null
+hide_advert: true
+---
+
+<Info>
+  **Кратко**
+
+  Включите удалённый сервер MCP в настройках своего сервиса, добавьте его в ИИ-клиент, которым вы уже пользуетесь, и войдите с помощью аккаунта ClickHouse Cloud. После этого задавайте агенту вопросы о своей телеметрии на обычном языке. Ключ API не нужен, и развёртывать ничего не требуется.
+
+  Необходимое время: около 10 минут
+</Info>
+
+## Зачем подключать агента {#why-connect-an-agent}
+
+Мы считаем, что большинство расследований будет начинаться с агента. Вы описываете симптом, а агент выясняет, какие сервисы изменились, находит ошибки, стоящие за этими изменениями, и прослеживает медленный запрос до спана, который его замедляет. Чтобы получить максимум от ClickHouse Observability, подключите агента сразу, как только начнут поступать данные.
+
+MCP-сервер ClickStack даёт агенту два способа помочь вам в расследовании:
+
+* **[Специализированные инструменты](/ru/clickstack/observability/mcp#capabilities).** Каждый из них выполняет отдельный шаг расследования: сравнивает долю ошибок и задержку каждого сервиса с более ранним окном, группирует журналы в повторяющиеся шаблоны, выявляет, чем сбойные запросы отличаются от успешных, или показывает, на что ушло время в трассе. По результатам наших оценок это даёт более точные ответы, меньше вызовов инструментов и более стабильные результаты от запуска к запуску.
+* **SQL как запасной вариант.** Если на вопрос нельзя ответить с помощью инструмента, агент напрямую выполняет запросы на ClickHouse SQL.
+
+В нашем бенчмарке из пяти сценариев инцидентов агент, использующий эти инструменты, набрал на 7–20 процентных пунктов больше, чем та же модель, имеющая доступ только к SQL. Методика и результаты описаны в статье [How we build and evaluate our MCP server for SRE agents](https://clickhouse.com/blog/benchmarking-the-clickstack-mcp-server-with-hdx-evals).
+
+<Note>
+  **Данных пока нет?**
+
+  Для расследования агенту нужна телеметрия. Начните с руководства [Инструментируйте своё приложение с помощью OpenTelemetry](/ru/clickstack/managed-onboarding/instrument-application-serverless) или отправьте порцию тестовых данных, как описано в разделе [Подключение OpenTelemetry Collector](/ru/clickstack/managed-onboarding/setting-up-your-opentelemetry-collector-serverless#send-sample-data).
+</Note>
+
+## Предварительные требования {#prerequisites}
+
+* Сервис ClickHouse Observability, получающий телеметрию. Если у вас его ещё нет, следуйте [руководству по началу работы](/ru/clickstack/observability/getting-started).
+* ИИ-клиент с поддержкой удалённых серверов MCP. Для вашего сервиса доступны готовые настройки для Claude Code, Cursor, VS Code, Codex и OpenCode, а также URL для подключения любого другого клиента, например Claude Desktop.
+* Разрешение на включение MCP-сервера для вашего сервиса или администратор, который может включить его за вас.
+
+## Подключение агента {#connect-your-agent}
+
+Используйте тот клиент, с которым вы уже работаете. Ниже приведены шаги для каждого из них. Начиная со входа в систему, в примерах используется [Claude Code](https://code.claude.com/docs). В других клиентах вход и результаты расследования должны быть примерно такими же.
+
+<Steps>
+  <Step title="Включите удалённый сервер MCP" id="turn-on-the-remote-mcp-server">
+    Откройте сервис ClickHouse Observability, выберите **Team Settings** на боковой панели, а затем **ИИ-агенты** в разделе **Developer**. По умолчанию удалённый сервер MCP выключен.
+
+    Включите **Удалённый сервер MCP**. Его статус изменится на **Включён**, а под ним появится вкладка для каждого клиента.
+  </Step>
+
+  <Step title="Добавьте сервер в клиент" id="add-the-server-to-your-client">
+    Выберите табуляцию для используемого вами клиента. На каждой из них вы найдёте команду, кнопку или URL.
+
+    <Tabs>
+      <Tab title="Claude Code" id="claude-code">
+        <div className="ch-image-lg">
+          <Frame>
+            ![Страница AI agents в Team settings с включённым удалённым сервером MCP, выбранной вкладкой Claude Code и готовой к копированию командой claude mcp add](/images/clickstack/getting-started/observability-mcp-ai-agents-enabled.png)
+          </Frame>
+        </div>
+
+        Нажмите **Copy**, затем вставьте команду в терминал, открытый в вашем рабочем каталоге:
+
+        ```shell wrap
+        claude mcp add clickstack --transport http "https://mcp.clickhouse.cloud/clickstack?serviceId=<your-service-id>"
+        ```
+
+        Claude Code добавляет сервер только для текущего каталога. Чтобы он был доступен во всех проектах, добавьте к команде `--scope user`.
+      </Tab>
+
+      <Tab title="Claude Desktop" id="claude-desktop">
+        Claude Desktop подключается через пользовательский коннектор, для которого нужен только URL. Выберите вкладку **Other** и скопируйте URL.
+
+        <div className="ch-image-lg">
+          <Frame>
+            ![Страница ИИ-агентов с выбранной вкладкой Other, где отображается URL MCP-сервера для копирования](/images/clickstack/getting-started/observability-mcp-ai-agents-other.png)
+          </Frame>
+        </div>
+
+        Затем в Claude Desktop:
+
+        1. Откройте **Customize → Connectors**.
+        2. Нажмите **+**, затем **Add custom connector**.
+        3. Введите имя, например `ClickHouse Observability`, вставьте URL и нажмите **Add**.
+        4. Выберите новый коннектор и нажмите **Connect**.
+      </Tab>
+
+      <Tab title="Cursor" id="cursor">
+        <div className="ch-image-lg">
+          <Frame>
+            ![Страница AI agents с выбранной вкладкой Cursor: кнопка Add to Cursor и ссылка Manual setup](/images/clickstack/getting-started/observability-mcp-ai-agents-cursor.png)
+          </Frame>
+        </div>
+
+        Нажмите **Add to Cursor**, чтобы открыть Cursor с уже подготовленным к установке сервером. Чтобы добавить сервер вручную, нажмите **Manual setup** и вставьте отображаемый JSON в настройки MCP в Cursor.
+      </Tab>
+
+      <Tab title="VS Code" id="vs-code">
+        <div className="ch-image-lg">
+          <Frame>
+            ![Страница AI agents с выбранной вкладкой VS Code: видны кнопка Add to VS Code и ссылка Manual setup](/images/clickstack/getting-started/observability-mcp-ai-agents-vs-code.png)
+          </Frame>
+        </div>
+
+        Нажмите **Add to VS Code**, чтобы открыть VS Code с уже подготовленным к установке сервером. Для этого нужен VS Code версии 1.101 или новее с включённой поддержкой MCP в Copilot Chat. Чтобы добавить сервер вручную, нажмите **Manual setup** и вставьте показанный JSON в `.vscode/mcp.json`.
+      </Tab>
+
+      <Tab title="Codex" id="codex">
+        <div className="ch-image-lg">
+          <Frame>
+            ![Страница AI agents с выбранной вкладкой Codex, на которой показаны команды codex mcp add и codex mcp login](/images/clickstack/getting-started/observability-mcp-ai-agents-codex.png)
+          </Frame>
+        </div>
+
+        Нажмите **Copy**, затем вставьте команду в терминал:
+
+        ```shell wrap
+        codex mcp add clickstack --url "https://mcp.clickhouse.cloud/clickstack?serviceId=<your-service-id>"
+        ```
+
+        Codex откроет браузер для входа. Если этого не произошло, выполните команду:
+
+        ```shell
+        codex mcp login clickstack
+        ```
+      </Tab>
+
+      <Tab title="OpenCode" id="opencode">
+        <div className="ch-image-lg">
+          <Frame>
+            ![Страница AI agents с выбранной вкладкой OpenCode, на которой показаны команды opencode mcp add и opencode mcp auth](/images/clickstack/getting-started/observability-mcp-ai-agents-opencode.png)
+          </Frame>
+        </div>
+
+        Нажмите **Copy**, затем вставьте команду в терминал, открытый в каталоге вашего проекта. Чтобы использовать сервер во всех проектах, добавьте `--global`:
+
+        ```shell wrap
+        opencode mcp add clickstack --url "https://mcp.clickhouse.cloud/clickstack?serviceId=<your-service-id>"
+        ```
+
+        Затем выполните вход:
+
+        ```shell
+        opencode mcp auth clickstack
+        ```
+      </Tab>
+
+      <Tab title="Другое" id="other">
+        <div className="ch-image-lg">
+          <Frame>
+            ![Страница «ИИ-агенты» с выбранной вкладкой «Другое», где показан URL MCP-сервера, который нужно добавить как MCP-сервер Streamable HTTP](/images/clickstack/getting-started/observability-mcp-ai-agents-other.png)
+          </Frame>
+        </div>
+
+        Скопируйте URL и добавьте его в свой клиент как MCP-сервер Streamable HTTP. После этого клиент выполнит вход через OAuth.
+      </Tab>
+    </Tabs>
+
+    URL содержит идентификатор вашего сервиса, поэтому запросы агента направляются именно в этот сервис. Секретных данных в нём нет. При первом подключении клиента вы входите в систему с помощью аккаунта ClickHouse Cloud, поэтому ключ API не нужно копировать, хранить или ротировать. Ключ API для приёма данных, с помощью которого вы отправляете телеметрию, здесь не используется.
+  </Step>
+
+  <Step title="Войти" id="sign-in">
+    При первом подключении клиент откроет в браузере страницу ClickHouse. Запустите сеанс в Claude Code:
+
+    ```shell
+    claude
+    ```
+
+    Claude Code сообщает, что одному MCP-серверу требуется аутентификация. Выполните `/mcp`, выберите `clickstack` и нажмите **Authenticate**.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Список MCP-серверов в Claude Code, где для сервера clickstack указан статус needs sign-in](/images/clickstack/getting-started/observability-mcp-claude-code-sign-in.png)
+      </Frame>
+    </div>
+
+    На открывшейся странице появится запрос на подключение вашего клиента. Если потребуется, войдите в аккаунт, который вы используете для ClickHouse Observability, затем нажмите **Connect app**. После этого агент работает с инструментами в рамках разрешений вашего текущего аккаунта.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Страница ClickHouse с запросом на подключение Claude Code к ClickHouse MCP и кнопками Cancel и Connect app](/images/clickstack/getting-started/observability-mcp-connect-app.png)
+      </Frame>
+    </div>
+
+    Claude Code подтверждает подключение сообщением `Signed in and connected to clickstack.`
+  </Step>
+
+  <Step title="Проверьте соединение" id="check-the-connection">
+    Задайте агенту вопрос, для ответа на который нужны ваши данные:
+
+    ```text
+    Which ClickHouse Observability sources can you see, and what is in each?
+    ```
+
+    Claude Code сообщает, какой инструмент собирается запустить, и перед первым запуском запрашивает подтверждение.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Claude Code запрашивает подтверждение на запуск инструмента clickstack List Sources and Connections](/images/clickstack/getting-started/observability-mcp-claude-code-approval.png)
+      </Frame>
+    </div>
+
+    Подтвердите вызов, и инструмент выведет список ваших источников для журналов, трассировок, метрик и сеансов с кратким описанием содержимого каждого из них. Кроме того, в Claude Code команда `/mcp` показывает, что `clickstack` подключён, и отображает список его инструментов.
+  </Step>
+</Steps>
+
+## Пример расследования {#an-example-investigation}
+
+Этот раздел — пример, а не шаг, который нужно выполнить. В нём показано реальное расследование, которое Claude Code провёл в Encore — демонстрационном приложении для продажи билетов, пользователи которого жаловались на проблемы со входом. Ваши данные и вопросы будут другими.
+
+В промпте симптом описан так, как о нём сообщили пользователи, а выбор инструментов оставлен агенту:
+
+```text wrap
+Customers of Encore, our ticketing app, say that signing in sometimes hangs for a few seconds and then fails, and that it comes and goes. Use ClickStack to find out what is failing, when it happens and what the root cause is. Show the evidence for each step.
+```
+
+В этом прогоне Claude ответил на первые два вопроса, опираясь на цифры из телеметрии: какой запрос завершается сбоем и с какой ошибкой, а также в какие десять минут каждого часа это происходит.
+
+<div className="ch-image-lg">
+  <Frame>
+    ![Claude Code отвечает на промпт о входе в систему после 13 вызовов инструментов clickstack: называет сбойный сервис и ошибку и перечисляет ежечасные интервалы, в которые вход завершается неудачей](/images/clickstack/getting-started/observability-mcp-investigation-prompt.png)
+  </Frame>
+</div>
+
+На это ушло меньше двух минут и 13 вызовов инструментов — от всех сервисов до одного-единственного запроса:
+
+1. **Service Health** проверил все шесть сервисов и выделил один из них, `identity-service`, из-за доли ошибок.
+2. **Time-Series Chart** построил графики входов, ошибок и задержки p95 с корзинами по 5 минут, и стало видно, что сбои приходятся на одни и те же десять минут каждого часа.
+3. **Aggregation Table** сгруппировал спаны и журналы предупреждений этого сервиса по операции и сообщению. Каждый неудачный вход оказался тайм-аутом ожидания соединения с базой данных.
+4. **Time-Series Chart**, на этот раз по метрикам, показал, что число ожидающих запросов и тайм-аутов пула соединений растёт и падает вместе с числом воркеров задачи очистки.
+5. **Search Events** прочитал строки журнала самой задачи очистки, чтобы узнать её расписание и настройки.
+6. **Trace Waterfall** открыл один неудачный вход: три секунды ожидания соединения и ни одного выполненного запроса.
+
+На каждом шаге использовался специализированный инструмент. Raw SQL в этом случае Claude не понадобился.
+
+Первопричиной оказалась задача очистки, запускавшая 32 воркера на под при общем пуле из 20 соединений с базой данных. Каждый час в течение десяти минут задача полностью занимала пул, и запросы на вход простаивали в очереди за 11-секундными удалениями, пока не истекал 3-секундный тайм-аут подключения.
+
+<div className="ch-image-lg">
+  <Frame>
+    ![Claude Code называет первопричину — задачу очистки, полностью занимающую общий пул соединений с базой данных, — а затем предлагает варианты исправления и указывает, что установить не удалось](/images/clickstack/getting-started/observability-mcp-investigation-root-cause.png)
+  </Frame>
+</div>
+
+В ответе также указано, чего телеметрия показать не смогла, так что вы знаете, что ещё нужно проверить. Путь агента меняется от прогона к прогону и от клиента к клиенту, но все клиенты работают с одними и теми же инструментами, поэтому результат должен быть схожим.
+
+## Промпты для ваших собственных данных {#prompts-for-your-own-data}
+
+Опишите симптом так, как о нём сообщили вам, и позвольте агенту самому выбрать инструменты. Если конкретного симптома для расследования нет, следующие промпты подойдут для любого сервиса с журналами и трассировками:
+
+* `Check the health of my services over the last hour compared with the same time yesterday. Which ones need attention?`
+* `What are the most common error patterns in the logs for <service>? Are any of them new?`
+* `Find a slow or failing trace from <service> and show me where the time went.`
+* `Create a dashboard with the error rate and p95 latency for <service>.`
+
+Если в промпте указать сервер, например «Use ClickStack», агент будет знать, где искать данные, даже когда у вас подключены и другие инструменты.
+
+## Инструменты, которые вы увидите {#tools-you-will-see}
+
+Запрашивая одобрение, агент указывает название каждого инструмента. Ниже перечислены те, которые встречаются чаще всего. Полный перечень возможностей инструментов, включая панели мониторинга, оповещения и сохранённые поиски, см. на странице [MCP-сервер ClickStack](/ru/clickstack/observability/mcp#capabilities).
+
+| Инструмент                                                      | Назначение                                                                                                      |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| **Service Health**                                              | Сравнивает пропускную способность, долю ошибок и задержку каждого сервиса с показателями за предыдущее окно.    |
+| **Event Pattern Mining**                                        | Группирует журналы или спаны в повторяющиеся [шаблоны](/ru/clickstack/observability/features/event-patterns).      |
+| **Emerging &amp; Disappeared Signals**                          | Находит шаблоны, которые появились или исчезли по сравнению с базовым периодом.                                 |
+| **Compare Events: Target vs Baseline**                          | Находит [атрибуты, по которым различаются](/ru/clickstack/observability/features/event-deltas) две группы событий. |
+| **Trace Waterfall**                                             | Возвращает одну трассу в виде дерева спанов.                                                                    |
+| **Search Events**, **Aggregation Table**, **Time-Series Chart** | Просмотр строк, агрегирование и построение чартов значений во времени.                                          |
+| **Raw SQL Query**                                               | Выполняет запросы на ClickHouse SQL для всего, что невозможно выразить с помощью других инструментов.           |
+
+Каждый инструмент помечен либо как работающий только для чтения, либо как вносящий изменения (например, сохраняющий панель мониторинга), поэтому клиент может запросить подтверждение, прежде чем агент что-либо изменит. В Claude Code команда `/mcp` выводит список всех инструментов с их пометками.
+
+## Если подключиться не удаётся {#if-it-does-not-connect}
+
+* Если страница входа не открывается, откройте её из своего клиента. В Claude Code выполните `/mcp`, выберите `clickstack` и нажмите **Authenticate**. В Codex выполните `codex mcp login clickstack`. В OpenCode выполните `opencode mcp auth clickstack`.
+* Если вход не завершается, убедитесь, что браузер не блокирует перенаправление, и повторите попытку. У аккаунта, под которым вы входите, должен быть доступ к сервису.
+* Если `clickstack` не отображается в списке `/mcp` в Claude Code, запустите Claude Code из каталога, в котором выполняли команду, или добавьте сервер повторно с параметром `--scope user`.
+* Если клиент не может подключиться к серверу, убедитесь, что для параметра **Удалённый сервер MCP** по-прежнему отображается значение **Включён**, а URL заканчивается на `/clickstack?serviceId=...`. Общая конечная точка ClickHouse Cloud, оканчивающаяся на `/mcp`, не включает инструменты обсервабилити.
+* Если агент отвечает по другому сервису, повторно скопируйте сведения о подключении из нужного сервиса. Именно параметр `serviceId` в URL определяет, к какому сервису агент отправляет запросы.
+* Если агент не находит данных, попросите его расширить временной диапазон и проверьте на странице **Поиск**, что у сервиса есть данные за этот период.
+* Если агент отвечает, не используя инструменты, попросите его воспользоваться инструментами `clickstack`. В Claude Desktop убедитесь, что коннектор включён для этого чата.
+
+## Дальнейшие шаги {#next-steps}
+
+* [MCP-сервер ClickStack](/ru/clickstack/observability/mcp): подробнее о каждом клиенте и о том, [что охватывают инструменты](/ru/clickstack/observability/mcp#capabilities).
+* [Как мы создаём и оцениваем наш MCP-сервер для SRE-агентов](https://clickhouse.com/blog/benchmarking-the-clickstack-mcp-server-with-hdx-evals): сценарии, на которых мы тестируем агентов, и сравнение инструментов с использованием только SQL.
+* [Шаблоны событий](/ru/clickstack/observability/features/event-patterns) и [Различия событий](/ru/clickstack/observability/features/event-deltas): те же виды анализа, что выполняет агент, но в интерфейсе.
+* [Text-to-Dashboard](/ru/clickstack/observability/text-to-dashboard): опишите панель мониторинга — и она будет создана прямо в интерфейсе.
+* [Оповещения](/ru/clickstack/observability/features/alerts): попросите агента превратить найденное в оповещение или создайте его самостоятельно.

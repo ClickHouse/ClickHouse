@@ -38,8 +38,8 @@ SELECT * FROM prometheusQueryRange('ts_time_arguments', '7', 1000, 1060, toFloat
 SELECT * FROM prometheusQueryRange('ts_time_arguments', '7', CAST(1000 AS Dynamic), 1060, CAST(toFloat64(30) AS Dynamic));
 
 SELECT '-- timeSeriesSelector';
-SELECT count() FROM timeSeriesSelector('ts_time_arguments', 'up', toDateTime64('2024-01-01 00:00:00', 3, 'UTC'), toDateTime64('2024-01-02 00:00:00', 3, 'UTC'), 'samples');
-SELECT count() FROM timeSeriesSelector('ts_time_arguments', 'up', 1000, toFloat32(2000), 'samples');
+SELECT count() FROM timeSeriesSelector('ts_time_arguments', 'up', min_time = toDateTime64('2024-01-01 00:00:00', 3, 'UTC'), max_time = toDateTime64('2024-01-02 00:00:00', 3, 'UTC'), return_columns = 'samples');
+SELECT count() FROM timeSeriesSelector('ts_time_arguments', 'up', min_time = 1000, max_time = toFloat32(2000), return_columns = 'samples');
 
 SELECT '-- rejected';
 SELECT timestamp FROM prometheusQuery('ts_time_arguments', '7', true); -- { serverError BAD_ARGUMENTS }
@@ -50,6 +50,6 @@ SELECT timestamp FROM prometheusQuery('ts_time_arguments', '7', CAST(NULL AS Nul
 SELECT timestamp FROM prometheusQuery('ts_time_arguments', '7', nan); -- { serverError BAD_ARGUMENTS }
 SELECT timestamp FROM prometheusQuery('ts_time_arguments', '7', toUUID('00000000-0000-0000-0000-000000000000')); -- { serverError BAD_ARGUMENTS }
 SELECT timestamp FROM prometheusQueryRange('ts_time_arguments', '7', 1000, 1060, true); -- { serverError BAD_ARGUMENTS }
-SELECT count() FROM timeSeriesSelector('ts_time_arguments', 'up', 1000, false, 'samples'); -- { serverError BAD_ARGUMENTS }
+SELECT count() FROM timeSeriesSelector('ts_time_arguments', 'up', min_time = 1000, max_time = false, return_columns = 'samples'); -- { serverError BAD_ARGUMENTS }
 
 DROP TABLE ts_time_arguments;

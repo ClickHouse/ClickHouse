@@ -240,10 +240,10 @@ public:
                     nested_array_offsets_type->getName());
         }
 
-        return std::make_shared<DataTypeFloat64>();
+        return make_intrusive<DataTypeFloat64>();
     }
 
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return std::make_shared<DataTypeFloat64>(); }
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return make_intrusive<DataTypeFloat64>(); }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
@@ -501,7 +501,7 @@ private:
     void vector(
         const IColumn & scores,
         const IColumn & labels,
-        const ColumnArray::Offsets & offsets,
+        ColumnArray::OffsetsView offsets,
         PaddedPODArray<Float64> & result,
         size_t input_rows_count,
         bool scale,

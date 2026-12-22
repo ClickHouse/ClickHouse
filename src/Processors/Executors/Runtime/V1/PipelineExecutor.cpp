@@ -7,6 +7,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/ConcurrencyControl.h>
+#include <Common/FiberLocal.h>
 #include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/Stopwatch.h>
 #include <Common/setThreadName.h>
@@ -17,12 +18,12 @@
 #include <Processors/Executors/Runtime/V1/PipelineExecutor.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
 #include <Processors/Executors/Runtime/V1/ExecutingGraph.h>
-#include <Common/MemorySpillScheduler.h>
 #include <QueryPipeline/printPipeline.h>
 #include <QueryPipeline/ReadProgressCallback.h>
 #include <Processors/ISource.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessorsProfileLog.h>
 #include <Interpreters/allocateCPUSlots.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/Exception.h>
@@ -58,6 +59,23 @@ namespace Runtime::V1
 namespace
 {
 
+/// The number of CPU slots of pipeline executors that the current execution context runs on: the slot of the executor whose step
+/// the context executes, and the slots of the outer executors if that executor was started from a processor of another one.
+/// A slot of any kind counts: a lease of the workload scheduler, a slot of `ConcurrencyControl`,
+/// and a slot granted without concurrency control.
+/// Private to a stackful coroutine, which can be resumed or unwound on another thread.
+constinit FiberLocal<size_t, FiberLocalSlot::EXECUTOR_CPU_SLOTS> executor_cpu_slots_of_current_context;
+
+/// Whether the current thread already runs on a CPU slot, so a single-threaded executor started on it runs on that slot
+/// instead of taking a slot of its own. Otherwise every nested executor would be one more allocation of
+/// `ConcurrencyControl`: a source that reads each file with its own executor (`file`, `url`, object storages, data lakes)
+/// would count as many times as it has streams in `ConcurrencyControl::getFairShare`, and the queries started
+/// during such a read would be planned with a single thread.
+bool currentThreadRunsOnCPUSlot()
+{
+    return executor_cpu_slots_of_current_context > 0 || getCurrentCPUSlot();
+}
+
 bool isQueryTimeLimitBreak(const std::exception_ptr & exception)
 {
     try
@@ -92,28 +110,32 @@ struct WorkloadResources
     ISlotLease * prev_cpu_lease = nullptr;
     bool publishes_lease = false; // moved to the new instance by the move constructor
 
+    // Whether this instance is counted in `executor_cpu_slots_of_current_context`
+    bool holds_cpu_slot = false; // moved to the new instance by the move constructor
+
     WorkloadResources(IAcquiredSlot * cpu_slot, const QueryStatusPtr & status)
         : lease(dynamic_cast<ISlotLease*>(cpu_slot))
         , reservation(status ? status->getMemoryReservation() : nullptr)
         , tracker(status ? status->getMemoryTracker() : nullptr)
     {
+        if (cpu_slot)
+        {
+            executor_cpu_slots_of_current_context = executor_cpu_slots_of_current_context + 1;
+            holds_cpu_slot = true;
+        }
+
         if (lease)
         {
             lease->startConsumption();
             last_renew_ns = clock_gettime_ns();
         }
 
-        // Publish own lease, or hide the outer executor's lease from a nested executor
-        // that does not park (it may have no lease at all)
-        prev_cpu_lease = getCurrentCPULease();
-        if (lease && lease->isParkingEnabled())
+        // Publish own lease. Without one, a nested executor runs on the lease of the outer executor's thread (if any),
+        // which stays published, so a non-CPU wait in the nested pipeline parks it.
+        prev_cpu_lease = getCurrentCPUSlot();
+        if (lease)
         {
-            setCurrentCPULease(lease);
-            publishes_lease = true;
-        }
-        else if (prev_cpu_lease)
-        {
-            setCurrentCPULease(nullptr);
+            setCurrentCPUSlot(lease);
             publishes_lease = true;
         }
     }
@@ -125,14 +147,21 @@ struct WorkloadResources
         , tracker(other.tracker)
         , prev_cpu_lease(other.prev_cpu_lease)
         , publishes_lease(other.publishes_lease)
+        , holds_cpu_slot(other.holds_cpu_slot)
     {
         other.publishes_lease = false; // the moved-to instance now owns the publication
+        other.holds_cpu_slot = false;
     }
 
     ~WorkloadResources()
     {
         if (publishes_lease)
-            setCurrentCPULease(prev_cpu_lease);
+            setCurrentCPUSlot(prev_cpu_lease);
+        if (holds_cpu_slot)
+        {
+            chassert(executor_cpu_slots_of_current_context > 0);
+            executor_cpu_slots_of_current_context = executor_cpu_slots_of_current_context - 1;
+        }
     }
 
     bool isCPULeaseRenewNeeded()
@@ -244,6 +273,23 @@ void PipelineExecutor::cancelWithException(std::exception_ptr cause)
     cancel(IProcessor::CancelReason::Exception);
 }
 
+void PipelineExecutor::logProcessorsProfile(Int32 exception_code, const String & exception)
+{
+    if (!profile_processors)
+        return;
+
+    const auto & processors = graph->getProcessors();
+
+    VectorWithMemoryTracking<ProcessorsProfileLogInfo> profiles;
+    profiles.reserve(processors.size());
+    for (const auto & processor : processors)
+        profiles.push_back(processor->getProcessorsProfileLogInfo());
+
+    const auto context = process_list_element->getContext();
+    logProcessorProfile(context, profiles, exception_code, exception);
+    logProcessorsPipeline(context, processors);
+}
+
 void PipelineExecutor::logAndRethrowException()
 {
     tasks.logLogicalErrors(log);
@@ -274,6 +320,10 @@ void PipelineExecutor::execute(size_t num_threads, bool concurrency_control)
 
     num_threads = std::max<size_t>(num_threads, 1);
 
+    /// The only thread is the calling one: it runs on the CPU slot that it already has, as in `executeUntil`.
+    if (num_threads == 1 && currentThreadRunsOnCPUSlot())
+        concurrency_control = false;
+
     OpenTelemetry::SpanHolder span("PipelineExecutor::execute()");
     span.addAttribute("clickhouse.thread_num", num_threads);
 
@@ -281,49 +331,59 @@ void PipelineExecutor::execute(size_t num_threads, bool concurrency_control)
     {
         executeImpl(num_threads, concurrency_control);
         logAndRethrowException();
+        finalizeExecution();
     }
     catch (...)
     {
         span.addAttribute(DB::ExecutionStatus::fromCurrentException());
-
-#ifndef NDEBUG
-        LOG_TRACE(log, "Exception while executing query. Current state:\n{}", graph->dump());
-#endif
+        finalizeExecution(std::current_exception());
         throw;
     }
-
-    finalizeExecution();
 }
 
 bool PipelineExecutor::executeUntil(std::atomic_bool * yield_flag)
 {
+    if (is_execution_finalized)
+        return false;
+
     const auto uncaught_exceptions = std::uncaught_exceptions();
     SCOPE_EXIT({
         if (tasks.isFinished() || std::uncaught_exceptions() > uncaught_exceptions)
             detachSpillables();
     });
-    if (!is_execution_initialized)
+
+    try
     {
-        initializeExecution(1, true);
+        if (!is_execution_initialized)
+        {
+            /// In a processor of an outer executor, the thread already runs on a CPU slot, and so does every step here.
+            /// A slot of its own would be a second slot for the same thread: it could wait for the slot that it holds,
+            /// and it would be one more allocation in the fair share of the concurrency control.
+            initializeExecution(1, /*concurrency_control=*/ !currentThreadRunsOnCPUSlot());
 
-        // Acquire slot until we are done
-        single_thread_cpu_slot = cpu_slots->acquire();
-        tasks.upscale(single_thread_cpu_slot->slot_id);
-        chassert(single_thread_cpu_slot && "Unable to allocate cpu slot for the first thread, but we just allocated at least one slot");
+            // Acquire slot until we are done
+            single_thread_cpu_slot = cpu_slots->acquire();
+            tasks.upscale(single_thread_cpu_slot->slot_id);
+            chassert(single_thread_cpu_slot && "Unable to allocate cpu slot for the first thread, but we just allocated at least one slot");
 
-        if (yield_flag && *yield_flag)
+            if (yield_flag && *yield_flag)
+                return true;
+        }
+
+        executeStepImpl(0, WorkloadResources(single_thread_cpu_slot.get(), process_list_element), yield_flag);
+
+        if (!tasks.isFinished())
             return true;
+
+        /// Execution can be stopped because of exception. Check and rethrow if any.
+        logAndRethrowException();
+        finalizeExecution();
     }
-
-    executeStepImpl(0, WorkloadResources(single_thread_cpu_slot.get(), process_list_element), yield_flag);
-
-    if (!tasks.isFinished())
-        return true;
-
-    /// Execution can be stopped because of exception. Check and rethrow if any.
-    logAndRethrowException();
-
-    finalizeExecution();
+    catch (...)
+    {
+        finalizeExecution(std::current_exception());
+        throw;
+    }
 
     return false;
 }
@@ -343,12 +403,23 @@ void PipelineExecutor::setExceptionCallback(std::function<void()> callback)
     exception_callback = std::move(callback);
 }
 
-void PipelineExecutor::finalizeExecution()
+void PipelineExecutor::finalizeExecution(std::exception_ptr exception)
 {
+    is_execution_finalized = true;
+
+    if (exception)
+    {
+        logProcessorsProfile(getExceptionErrorCode(exception), getExceptionMessage(exception, /*with_stacktrace=*/ false));
+        return;
+    }
+
     /// Stamped before the epilogue the output formats write in `onPipelineFinished` below, which is
     /// not part of the execution.
     if (step_profiler)
+    {
         step_profiler->markExecutionFinished();
+        step_profiler->addProcessors(graph->getProcessors());
+    }
 
     /// The output formats write their epilogue in `onPipelineFinished` below, and for some of them (`Parquet`,
     /// `ORC`, the parallel formatting) that is a substantial amount of work with its own memory, which used
@@ -369,7 +440,10 @@ void PipelineExecutor::finalizeExecution()
 
     const auto reason = cancel_reason.load();
     if (reason != IProcessor::CancelReason::NotCancelled && reason != IProcessor::CancelReason::CancelledByTimeout)
+    {
+        logProcessorsProfile(/*exception_code=*/ 0, /*exception=*/ {});
         return;
+    }
 
     /// `checkTimeLimit` above has not thrown, so with `timeout_overflow_mode = 'break'` the partial result
     /// is returned to the client as a success, and the pipeline has to be finalized as usual - in particular,
@@ -420,6 +494,8 @@ void PipelineExecutor::finalizeExecution()
     /// The whole progress of the query is known at this point, so the output formats can write their epilogue.
     for (const auto & processor : graph->getProcessors())
         processor->onPipelineFinished();
+
+    logProcessorsProfile(/*exception_code=*/ 0, /*exception=*/ {});
 }
 
 void PipelineExecutor::executeSingleThread(size_t thread_num, WorkloadResources && resources)
@@ -457,7 +533,7 @@ void PipelineExecutor::executeStepImpl(size_t thread_num, WorkloadResources && r
         if (resources.reservation && tasks.takeSpillNotification())
         {
             Queue spill_queue;
-            graph->scheduleSpills(spill_queue);
+            graph->scheduleSpills(spill_queue, thread_num);
             tasks.pushSpillTasks(spill_queue, thread_num);
         }
 
@@ -467,7 +543,8 @@ void PipelineExecutor::executeStepImpl(size_t thread_num, WorkloadResources && r
 
         if (!tasks.isFinished() && context.hasTask())
         {
-            auto * spill_target = resources.reservation ? graph->getSpillTarget(*context.getTask()) : nullptr;
+            /// This thread owns the node while its task is executed, so nothing else changes the spill target.
+            auto * spill_target = resources.reservation ? context.getTask()->spill_target : nullptr;
             if (!context.executeTask(spill_target))
             {
                 /// Code with no partial result, such as a function watching the time limit (`makeCancellationCheck`),
@@ -510,7 +587,8 @@ void PipelineExecutor::executeStepImpl(size_t thread_num, WorkloadResources && r
                 bool updated = false;
                 try
                 {
-                    updated = graph->updateNode(*context.getTask(), queue, async_queue, update_node_buffers) == ExecutingGraph::UpdateNodeStatus::Done;
+                    updated = graph->updateNode(*context.getTask(), queue, async_queue, update_node_buffers, thread_num)
+                        == ExecutingGraph::UpdateNodeStatus::Done;
                 }
                 catch (...)
                 {
@@ -575,7 +653,7 @@ void PipelineExecutor::executeStepImpl(size_t thread_num, WorkloadResources && r
             }
 
             /// Preemption and downscaling.
-            if (resources.isCPULeaseRenewNeeded()) // Check if preemption is enabled (see `cpu_slot_preemption` server setting)
+            if (resources.isCPULeaseRenewNeeded())
             {
                 try
                 {
@@ -659,7 +737,7 @@ void PipelineExecutor::initializeExecution(size_t num_threads, bool concurrency_
 
     Queue queue;
     Queue async_queue;
-    graph->initializeExecution(queue, async_queue);
+    graph->initializeExecution(queue, async_queue, num_threads, process_list_element ? process_list_element->getContext() : nullptr, step_profiler.get());
 
     /// use_threads should reflect number of thread spawned and can grow with tasks.upscale(...).
     /// Starting from 1 instead of 0 is to tackle the single thread scenario, where no upscale() will
@@ -706,10 +784,8 @@ void PipelineExecutor::spawnThreads(AcquiredSlotPtr slot)
         const size_t remaining_capacity = tasks.upscale(thread_num);
 
         /// Start new thread
-        pool->scheduleOrThrowOnError([this, thread_num, thread_group = CurrentThread::getGroup(), my_slot = std::move(slot)]
+        pool->scheduleOrThrowOnError(attachedJob(ThreadName::QUERY_ASYNC_EXECUTOR, [this, thread_num, my_slot = std::move(slot)]
         {
-            ThreadGroupSwitcher switcher(thread_group, ThreadName::QUERY_ASYNC_EXECUTOR);
-
             try
             {
                 executeSingleThread(thread_num, WorkloadResources(my_slot.get(), process_list_element));
@@ -720,7 +796,7 @@ void PipelineExecutor::spawnThreads(AcquiredSlotPtr slot)
                 tasks.getThreadContext(thread_num).setException(std::current_exception());
                 cancelWithException(std::current_exception());
             }
-        });
+        }));
 
         slot.reset(); // To make tidy build happy (bugprone-use-after-move)
 
@@ -737,7 +813,7 @@ void PipelineExecutor::executeImpl(size_t num_threads, bool concurrency_control)
     {
         if (num_threads > 1)
         {
-            // Start at least one thread, could block to acquire the first CPU slot
+            // Start at least one thread on the first CPU slot
             spawnThreads(cpu_slots->acquire());
             tasks.processAsyncTasks();
             pool->wait();

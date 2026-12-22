@@ -162,7 +162,7 @@ namespace HistogramMetrics
 
     MetricFamily & KeeperReadProcessTimeMetricFamily = Factory::instance().registerMetric(
         "keeper_read_process_time_milliseconds",
-        "Time to process read request",
+        "Time to process read request, from the start of its batch to the end of the batch processing. One sample per client request (a MultiRead counts once)",
         {10, 100, 250, 500},
         {}
     );

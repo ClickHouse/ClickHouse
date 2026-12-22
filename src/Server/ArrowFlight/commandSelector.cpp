@@ -14,7 +14,8 @@
 #include <Processors/Formats/Impl/ArrowIPC/FlatBuffersCommon.h>
 
 #include <boost/algorithm/string/join.hpp>
-#include <boost/range/adaptor/transformed.hpp>
+#include <fmt/ranges.h>
+#include <ranges>
 
 #include <arrow/flight/sql/FlightSql.pb.h>
 
@@ -494,11 +495,14 @@ static SQLSet commandGetPrimaryKeys(const arrow::flight::protocol::sql::CommandG
     {"Kafka", "REMOTE TABLE"},
     {"MaterializedPostgreSQL", "REMOTE TABLE"},
     {"MongoDB", "REMOTE TABLE"},
+    {"MSSQL", "REMOTE TABLE"},
     {"MySQL", "REMOTE TABLE"},
     {"NATS", "REMOTE TABLE"},
     {"ODBC", "REMOTE TABLE"},
     {"OSS", "REMOTE TABLE"},
+    {"Oracle", "REMOTE TABLE"},
     {"PostgreSQL", "REMOTE TABLE"},
+    {"Pulsar", "REMOTE TABLE"},
     {"QueryRunner", "REMOTE TABLE"},
     {"RabbitMQ", "REMOTE TABLE"},
     {"Redis", "REMOTE TABLE"},
@@ -506,6 +510,7 @@ static SQLSet commandGetPrimaryKeys(const arrow::flight::protocol::sql::CommandG
     {"RemoteSecure", "REMOTE TABLE"},
     {"S3", "REMOTE TABLE"},
     {"S3Queue", "REMOTE TABLE"},
+    {"SFTP", "REMOTE TABLE"},
     {"URL", "REMOTE TABLE"},
     {"YTsaurus", "REMOTE TABLE"},
 
@@ -592,12 +597,12 @@ static SQLSet commandGetTables(const arrow::flight::protocol::sql::CommandGetTab
     if (command.table_types_size())
     {
         where.push_back(
-            "table_type IN [" +
-            boost::algorithm::join(
-                command.table_types()
-                    | boost::adaptors::transformed([](const auto & table_type) { return quoteString(table_type); }),
-                ", ") +
-            "]"
+            fmt::format(
+                "table_type IN [{}]",
+                fmt::join(
+                    command.table_types()
+                        | std::views::transform([](const auto & table_type) { return quoteString(table_type); }),
+                    ", "))
         );
     }
     auto where_expression = where.empty() ? "" : " WHERE " + boost::algorithm::join(where, " AND ");
@@ -692,7 +697,7 @@ static SQLSet commandGetTables(const arrow::flight::protocol::sql::CommandGetTab
 
         block.getByPosition(table_schema_pos) = ColumnWithTypeAndName(
             std::move(new_column),
-            std::make_shared<DataTypeString>(),
+            make_intrusive<DataTypeString>(),
             table_schema_column.name);
     };
 
