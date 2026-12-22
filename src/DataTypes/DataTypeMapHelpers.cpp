@@ -767,11 +767,14 @@ bool tryNormalizeMonotonicRow(
             ++j;
         if (j == end)
         {
-            /// Scanning right-to-left and keeping positions where `k == begin` or `keys[k - 1] != keys[k]`
+            /// Scanning right-to-left and keeping positions where `idx == begin` or `keys[idx - 1] != keys[idx]`
             /// emits the earliest occurrence of each distinct key in strictly ascending order.
-            for (size_t k = end; k-- > begin;)
-                if (k == begin || keys.compareAt(k - 1, k, keys, 1) != 0)
-                    positions.push_back(k);
+            for (size_t k = end; k > begin; --k)
+            {
+                const size_t idx = k - 1;
+                if (idx == begin || keys.compareAt(idx - 1, idx, keys, 1) != 0)
+                    positions.push_back(idx);
+            }
             return true;
         }
     }

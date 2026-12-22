@@ -408,8 +408,8 @@ TEST(MapNormalizeKeys, MonotonicAndFallbackKeepFirst)
             const size_t i = (step * 37 + 13) % unique_keys;
             wide_in.emplace_back(fmt_key(i), static_cast<Int64>(1000 + i));
         }
-        for (size_t i = unique_keys; i-- > 0;)
-            wide_in.emplace_back(fmt_key(i), static_cast<Int64>(9000 + i));
+        for (size_t i = unique_keys; i > 0; --i)
+            wide_in.emplace_back(fmt_key(i - 1), static_cast<Int64>(9000 + (i - 1)));
         for (size_t i = 0; i < unique_keys; ++i)
             wide_expected.emplace_back(fmt_key(i), static_cast<Int64>(1000 + i));
 
@@ -437,5 +437,29 @@ TEST(MapNormalizeKeys, MonotonicAndFallbackKeepFirst)
             EXPECT_EQ(norm_keys.getDataAt(begin + j), expected_rows[row][j].first) << "row=" << row << " j=" << j;
             EXPECT_EQ(norm_vals[begin + j], expected_rows[row][j].second) << "row=" << row << " j=" << j;
         }
+    }
+
+    /// Descending map at row 0 (`begin == 0`) exercises the reverse fast-path boundary under UBSan.
+    {
+        auto k = ColumnString::create();
+        auto v = ColumnInt64::create();
+        auto o = ColumnArray::ColumnOffsets::create();
+        for (const auto & [key, val] : KeyValueRow{{"z", 1}, {"z", 2}, {"a", 3}})
+        {
+            k->insertData(key.data(), key.size());
+            v->insertValue(val);
+        }
+        o->getData().push_back(k->size());
+
+        ColumnPtr out = normalizeMapColumnKeys(ColumnMap::create(std::move(k), std::move(v), std::move(o)), *map_type);
+        const auto & nested = assert_cast<const ColumnMap &>(*out).getNestedColumn();
+        const auto & tuple = assert_cast<const ColumnTuple &>(nested.getData());
+        const auto & out_keys = assert_cast<const ColumnString &>(tuple.getColumn(0));
+        const auto & out_vals = assert_cast<const ColumnInt64 &>(tuple.getColumn(1)).getData();
+        ASSERT_EQ(out_keys.size(), 2u);
+        EXPECT_EQ(out_keys.getDataAt(0), "a");
+        EXPECT_EQ(out_vals[0], 3);
+        EXPECT_EQ(out_keys.getDataAt(1), "z");
+        EXPECT_EQ(out_vals[1], 1);
     }
 }
