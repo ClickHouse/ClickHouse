@@ -239,7 +239,7 @@ timeout 10m clickhouse-client --query="SELECT 'Tables count:', count() FROM syst
 (
     echo "thread apply all backtrace (on select tables count)" >> /test_output/gdb.log
     timeout 30m gdb -batch -ex 'thread apply all backtrace' -p "$(serving_server_pid)" | ts '%Y-%m-%d %H:%M:%S' >> /test_output/gdb.log
-    clickhouse stop --force
+    kill_server
 )
 
 # A query can outlive the stress phase and hold its table locks until it ends (one that reads an unreachable S3
@@ -286,6 +286,16 @@ fi
 # copy of the test keeps its tables in a `Memory` database (https://github.com/ClickHouse/ClickHouse/pull/139198).
 find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 -name '*.sql' -exec grep -lsZ "'__05564_r_" {} + \
     | xargs -0r -n1 sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh ||:
+
+# The previous release's copy of `06187_replicated_database_cluster_secret_from_sql_collection` drops its named collection
+# `plain_collection_<database>` even when a failed statement leaves its `Replicated` database, attached or detached, and a
+# server cannot load a database whose named collection is missing (`NAMED_COLLECTION_DOESNT_EXIST`), so create every such
+# collection again. The test keeps it since https://github.com/ClickHouse/ClickHouse/pull/144342.
+if previous_release_at_most 26.12 "the named collections of the databases that 06187 leaves"
+then
+    grep -hos "collection_name = 'plain_collection_[a-z0-9_]*'" /var/lib/clickhouse/metadata/*.sql | cut -d "'" -f 2 | sort -u \
+        | xargs -r -I{} timeout 1m clickhouse-client --query "CREATE NAMED COLLECTION IF NOT EXISTS {} AS cluster_username = 'default'" ||:
+fi
 
 detached_objects=unknown
 if database_metadata_files=$(find /var/lib/clickhouse/metadata -maxdepth 1 -name '*.sql' -printf '%f ' 2> /test_output/detached_objects_error.txt)
@@ -334,12 +344,13 @@ fi
 echo "Kill the mutations left unfinished by the stress phase"
 
 # Killing a mutation leaves the MUTATE_PART entries that replicas queued or are still logging for it. The
-# replicas that may hold them are listed before the kill, for the drain after it.
+# replicas that may hold them are listed before the kill, for the drain after it. Such an entry can only mismatch
+# another replica's part, so a table that Keeper lists with a single replica is left out of the drain.
 mutation_replicas=$(timeout 1m clickhouse-client --query "
     SELECT DISTINCT base64Encode(database), base64Encode(table)
     FROM system.replicas
     WHERE (zookeeper_name, zookeeper_path) IN (
-        SELECT zookeeper_name, zookeeper_path FROM system.replicas WHERE (database, table) IN (
+        SELECT zookeeper_name, zookeeper_path FROM system.replicas WHERE total_replicas != 1 AND (database, table) IN (
             SELECT database, table FROM system.mutations WHERE NOT is_done
             UNION ALL
             SELECT database, table FROM system.replication_queue WHERE type = 'MUTATE_PART'))
@@ -515,7 +526,9 @@ then
     do
         # Read-only replicas count too: their queue survives into the upgraded server.
         queued_mutation_entries=$(timeout 10s clickhouse-client --query "
-            SELECT count() FROM system.replication_queue WHERE type = 'MUTATE_PART'") \
+            SELECT count() FROM system.replication_queue WHERE type = 'MUTATE_PART' AND (database, table) IN (
+                SELECT database, table FROM system.replicas WHERE total_replicas != 1 AND (database, table) IN (
+                    SELECT database, table FROM system.replication_queue WHERE type = 'MUTATE_PART'))") \
             || { drain_failed=1; break; }
         if [ "$queued_mutation_entries" = 0 ] || [ "$SECONDS" -ge "$wait_deadline" ]
         then
@@ -536,7 +549,9 @@ then
             queue.num_tries, queue.last_exception, queue.postpone_reason
         FROM system.replication_queue AS queue
         LEFT JOIN system.replicas AS replica ON replica.database = queue.database AND replica.table = queue.table
-        WHERE queue.type = 'MUTATE_PART'
+        WHERE queue.type = 'MUTATE_PART' AND (queue.database, queue.table) IN (
+            SELECT database, table FROM system.replicas WHERE total_replicas != 1 AND (database, table) IN (
+                SELECT database, table FROM system.replication_queue WHERE type = 'MUTATE_PART'))
         ORDER BY queue.database, queue.table, queue.new_part_name
         FORMAT Vertical" > /test_output/undrained_mutation_entries.txt ||:
 fi
@@ -1132,6 +1147,13 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 #       `r2` by hand and drops both tables only in its last statement. A file stopped before that statement leaves the
 #       table, and then every restart refuses to attach it. Requires the attach thread, the fixture tables and the code
 #       together, so the same refusal of any other table still fails this job.
+# `MergeFromLogEntryTask` + `Different number of files` + `CHECKSUM_DOESNT_MATCH` on `t_merge_missing_znode_r2` is the
+#       same fixture of `05230`: its merge entry, written by hand, has no part format, which replication reads as `Wide`
+#       with storage `Full`, while the real merge of `r1` writes, e.g., a `Compact` part. When the file stops before its
+#       last statement, a restart that brings back the source parts of `r2` merges them by that entry into a part with
+#       other files than the part of `r1`, and `r2` fetches the part. The line names the table only by its UUID, so it is
+#       ignored only for the UUIDs of this table in this log (see `merge_missing_znode_fixture_merges.txt` below), with
+#       the task, the code and the file counts together: the same error of any other table still fails this job.
 # `MutatePlainMergeTreeTask` / `MergeTreeBackgroundExecutor` + `FUNCTION_THROW_IF_VALUE_IS_NON_ZERO` for the task
 #       `1_1_1_0_3` is the mutation of `05331_replace_partition_covers_outdated_mutated_parts`, which fails on purpose
 #       (`k = 2 OR throwIf(k = 1)`). When an injected `Code: 241` fails the commit of the empty covering part of its
@@ -1155,6 +1177,13 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 grep -ao -e "<Error> test_[a-z0-9_]*\.dst\( ([0-9a-f-]*)\)\?: .*StorageReplicatedMergeTree::processQueueEntry.*Code: 86\. DB::HTTPException: Received error from remote server [^ ]*%2Fclickhouse%2F05842_part_move_to_shard_source_part_mutated_[^%]*%2Fsrc%2Freplicas%2Fr1&part=[A-Za-z0-9_-]*&" /test_output/clickhouse-server.upgrade.log \
     | sed -e 's/.*&part=\([A-Za-z0-9_-]*\)&$/<Error> InterserverIOHTTPHandler: Code: 232\\. DB::Exception: No part \1 in table\\. (NO_SUCH_DATA_PART)/' \
     | sort -u > /tmp/part_move_fixture_missing_parts.txt
+
+# The UUIDs of the `r2` table of `05230_merge_entry_for_local_part_missing_in_zookeeper` in this log, as patterns for the
+# merge lines of that table, which name it only by its UUID. Without the table the file is empty, and an empty file of
+# patterns matches nothing.
+grep -ao -e "test_[a-z0-9_]*\.t_merge_missing_znode_r2 ([0-9a-f-]*)" /test_output/clickhouse-server.upgrade.log \
+    | sed -e 's/.* (\([0-9a-f-]*\))$/<Error> \1::[^ ]* (MergeFromLogEntryTask): Code: 40\\. DB::Exception: Different number of files: [0-9]* compressed (expected [0-9]*) and [0-9]* uncompressed ones (expected [0-9]*)\\. (CHECKSUM_DOESNT_MATCH)/' \
+    | sort -u > /tmp/merge_missing_znode_fixture_merges.txt
 
 # Drops the lines that match the grep arguments after `$1` while the previous release is the release `$1` or older.
 function drop_until()
@@ -1208,12 +1237,14 @@ rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
     | grep -av -e "(PartMovesBetweenShardsOrchestrator): .*Code: 232\. DB::Exception: Part [^ ]* is not active on replica [^ ]*, it cannot be attached on shard /clickhouse/\(05565_part_move_to_shard_source_part_removed\|05842_part_move_to_shard_source_part_mutated\)_[^/]*/dst\. (NO_SUCH_DATA_PART)" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.dst\( ([0-9a-f-]*)\)\?: .*StorageReplicatedMergeTree::processQueueEntry.*Code: 86\. DB::HTTPException: Received error from remote server [^ ]*%2Fclickhouse%2F05842_part_move_to_shard_source_part_mutated_[^%]*%2Fsrc%2Freplicas%2Fr1&part=[A-Za-z0-9_-]*&.*Code: 232\. DB::Exception: No part [^ ]* in table\. (NO_SUCH_DATA_PART)" \
     | grep -av -f /tmp/part_move_fixture_missing_parts.txt \
+    | drop_until 26.12 -f /tmp/merge_missing_znode_fixture_merges.txt \
     | drop_until 26.11 -e "<Error> test_[a-z0-9_]*\.t_\(sibling\|two_indices\|rematerialize\|absent\)_[a-z_]*\( ([0-9a-f-]*)\)\?: Cannot quickly remove directory [^ ]*/delete_tmp_[^/ ]* by removing files; fallback to recursive removal\. Reason: Code: 566\. .*\(strerror: Directory not empty\|Unable to remove directory [^ ]*/delete_tmp_[^/ ]*, the directory is not empty\).*(CANNOT_RMDIR)" \
     | drop_until 26.11 -e "<Error> void DB::MetadataOperationsHolder::commit(): Code: 566\. DB::ErrnoException: Cannot remove directory /var/lib/clickhouse/disks/s3/[^ ]*/delete_tmp_[^/ ]*: , errno: 39, strerror: Directory not empty: While committing metadata operation" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.t_replace_cover_rep (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 231\. DB::Exception: The local set of parts of table test_[a-z0-9_]*\.t_replace_cover_rep .*(TOO_MANY_UNEXPECTED_DATA_PARTS)" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.t_\(fetch\|merge\)_missing_znode_r2 (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 231\. DB::Exception: The local set of parts of table test_[a-z0-9_]*\.t_\(fetch\|merge\)_missing_znode_r2 .*(TOO_MANY_UNEXPECTED_DATA_PARTS)" \
     | grep -av -e "\({[0-9a-f-]*::1_1_1_0_3} <Error> MutatePlainMergeTreeTask\|{[0-9a-f-]*::1_1_1_0_3} <Error> virtual bool DB::MutatePlainMergeTreeTask::executeStep()\|<Error> MergeTreeBackgroundExecutor: Exception while executing background task {[0-9a-f-]*::1_1_1_0_3}\): Code: 395\. DB::Exception: Value passed to 'throwIf' function is non-zero: while executing 'FUNCTION or(equals(__table1\.k, 2_UInt8) :: 3, throwIf(equals(__table1\.k, 1_UInt8)) :: 2) -> .*(FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.already_exists_[12] (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 220\. DB::Exception: Duplicate interserver IO endpoint: DataPartsExchange:default:/clickhouse/tables/[0-9a-f-]*/s1/replicas/r1\. (DUPLICATE_INTERSERVER_IO_ENDPOINT)" \
+    | grep -av -e "<Error> test_[a-z0-9_]*\.keys_\(wide\|compact_marks\|compact_nomarks\) ([0-9a-f-]*): Table definition is incorrect\. Column 'json JSON(SHARED .* has two streams (json\.object_typed_shared_data\.paths\.a%2Eb and json\.object_typed_shared_data\.paths\.a%2Eb) with collision in file name" \
     | grep -Fa "<Error>" > /test_output/upgrade_error_messages.txt || true
 
 if [ -s /test_output/upgrade_error_messages.txt ] \

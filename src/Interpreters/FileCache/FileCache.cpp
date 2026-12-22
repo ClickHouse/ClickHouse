@@ -1,4 +1,5 @@
 #include <base/pathToString.h>
+#include <base/scope_guard.h>
 #include <Interpreters/FileCache/FileCache.h>
 
 #include <IO/Operators.h>
@@ -329,6 +330,7 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     , write_cache_per_user_directory(isOvercommitPolicy(settings[FileCacheSetting::cache_policy]))
     , allow_dynamic_cache_resize(settings[FileCacheSetting::allow_dynamic_cache_resize])
     , dynamic_resize_lock_wait_ms(settings[FileCacheSetting::dynamic_resize_lock_wait_ms])
+    , size_limit_metric(CurrentMetrics::FilesystemCacheSizeLimit, settings[FileCacheSetting::max_size])
     , keep_current_size_to_max_ratio(1 - settings[FileCacheSetting::keep_free_space_size_ratio])
     , keep_current_elements_to_max_ratio(1 - settings[FileCacheSetting::keep_free_space_elements_ratio])
     , keep_up_free_space_remove_batch(settings[FileCacheSetting::keep_free_space_remove_batch])
@@ -474,8 +476,6 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
         idle_client_eviction_job = maintenance_task.addJob(
             "evict idle clients",
             [this](MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time) { runIdleClientEvictionJob(now, next_due_time); });
-
-    CurrentMetrics::add(CurrentMetrics::FilesystemCacheSizeLimit, settings[FileCacheSetting::max_size]);
 }
 
 const FileCache::OriginInfo & FileCache::getCommonOrigin()
@@ -592,7 +592,22 @@ void FileCache::initialize()
 
         if (load_metadata_asynchronously)
         {
-            load_metadata_main_thread = std::make_unique<ThreadFromGlobalPool>([this, need_to_load_metadata] { initializeImpl(need_to_load_metadata); });
+            load_metadata_main_thread = std::make_unique<ThreadFromGlobalPool>([this, need_to_load_metadata]
+            {
+                try
+                {
+                    initializeImpl(need_to_load_metadata);
+                }
+                catch (...)
+                {
+                    std::lock_guard lock(init_mutex);
+                    if (!init_exception)
+                    {
+                        init_exception = std::current_exception();
+                        tryLogCurrentException(__PRETTY_FUNCTION__);
+                    }
+                }
+            });
         }
         else
         {
@@ -3173,6 +3188,9 @@ FileCache::SizeLimits FileCache::doDynamicResize(const SizeLimits & prev_limits,
         if (prev_limits.max_elements != main_priority->getElementsLimit(cache_lock))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Current limits inconsistency in elements number");
     }
+
+    /// Account for the effective limit after any rollback, while still holding the resize lock.
+    SCOPE_EXIT({ size_limit_metric.changeTo(getMaxCacheSize()); });
 
     SizeLimits result_limits;
     bool modified_size_limit = false;

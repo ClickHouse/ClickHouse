@@ -1,11 +1,11 @@
 --- SHOW TABLES
-DESCRIBE TABLE timeSeriesSelector(ts, 'up', 0, 1, 'samples')
+DESCRIBE TABLE timeSeriesSelector(ts, 'up', min_time = 0, max_time = 1, return_columns = 'samples')
 ACCESS_DENIED
-DESCRIBE TABLE timeSeriesSelector(ts_v11, 'up', 0, 1, 'histograms')
+DESCRIBE TABLE timeSeriesSelector(ts_v11, 'up', min_time = 0, max_time = 1, return_columns = 'histograms')
 ACCESS_DENIED
 --- missing table
-DESCRIBE TABLE timeSeriesSelector(no_such_table, 'up', 0, 1, 'histograms')
+DESCRIBE TABLE timeSeriesSelector(no_such_table, 'up', min_time = 0, max_time = 1, return_columns = 'histograms')
 ACCESS_DENIED
 --- SHOW COLUMNS
-DESCRIBE TABLE timeSeriesSelector(ts, 'up', 0, 1, 'histograms')
+DESCRIBE TABLE timeSeriesSelector(ts, 'up', min_time = 0, max_time = 1, return_columns = 'histograms')
 same as for the owner
