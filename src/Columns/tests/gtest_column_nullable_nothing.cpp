@@ -29,7 +29,8 @@ TEST(ColumnNullable, NothingRowsInsertedFromNotNullableAreNull)
     column->insertFromNotNullable(*source, 0);
     column->insertRangeFromNotNullable(*source, 0, 2);
     column->insertManyFromNotNullable(*source, 1, 2);
-    ASSERT_EQ(column->size(), 5);
+    column->insertData("", 0);
+    ASSERT_EQ(column->size(), 6);
     for (size_t i = 0; i < column->size(); ++i)
         EXPECT_TRUE(column->isNullAt(i));
 }

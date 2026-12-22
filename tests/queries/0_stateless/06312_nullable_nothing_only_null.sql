@@ -25,6 +25,22 @@ SELECT tupleToNameValuePairs(toNullable(tuple(materialize([])[1]))) FROM numbers
 -- A NULL is a member of a set of `Nullable(Nothing)`, and no value is.
 SELECT x IN (SELECT NULL), x NOT IN (SELECT NULL), materialize(toNullable(1)) IN (SELECT NULL)
 FROM (SELECT materialize(CAST(NULL, 'Nullable(UInt8)')) AS x) SETTINGS transform_null_in = 1;
+SELECT groupArray((x, y) IN (SELECT NULL, NULL)), groupArray(x IS NULL AND y IS NULL)
+FROM (SELECT if(number % 2, NULL, number) AS x, if(number % 3, NULL, number) AS y FROM numbers(12))
+SETTINGS transform_null_in = 1;
+-- `Native` data written before every row of `Nullable(Nothing)` was NULL: an all-zero null map, and a mixed one.
+SELECT n, isNull(n), n IN (SELECT NULL), n NOT IN (SELECT NULL)
+FROM format(Native, unhex('0101016e114e756c6c61626c65284e6f7468696e67290030'))
+SETTINGS transform_null_in = 1;
+SELECT n, isNull(n), n IN (SELECT NULL), n NOT IN (SELECT NULL)
+FROM format(Native, unhex('0102016e114e756c6c61626c65284e6f7468696e672900013030'))
+SETTINGS transform_null_in = 1;
+DROP TABLE IF EXISTS t_nullable_nothing;
+CREATE TABLE t_nullable_nothing (a UInt64, x Tuple(Nullable(Nothing))) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_nullable_nothing SELECT number, tuple(toNullable(materialize([])[1])) FROM numbers(3);
+SELECT a, x, x.1, x.1 IN (SELECT NULL) FROM t_nullable_nothing ORDER BY a SETTINGS transform_null_in = 1;
+SELECT a, x.1 FROM t_nullable_nothing ORDER BY a;
+DROP TABLE t_nullable_nothing;
 -- Repro 2 of the issue: the distributed plan ships the constant, to in-process tasks and to the workers.
 SELECT if(arraySort(x -> x, [])[toNullable(1)], throwIf(1), 2)
 SETTINGS short_circuit_function_evaluation = 'enable', make_distributed_plan = 1, distributed_plan_fallback_to_local_execution = 0, distributed_plan_execute_locally = 1;

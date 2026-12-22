@@ -378,11 +378,9 @@ Int64 ColumnNullable::getInt(size_t n) const
 
 void ColumnNullable::insertData(const char * pos, size_t length)
 {
-    if (pos == nullptr)
+    if (pos == nullptr || onlyNull())
     {
-        materializeNullMap();
-        nested_column->insertDefault();
-        getNullMapData().push_back(true);
+        insertDefault();
     }
     else
     {
