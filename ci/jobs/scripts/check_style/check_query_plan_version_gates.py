@@ -138,7 +138,7 @@ def main():
             )
 
         if last is not None:
-            for reg in re.finditer(r"StepVersions\s*\w*\s*\{|registerStep\s*\(", text):
+            for reg in re.finditer(r"StepVersions\s*\w*\s*=?\s*\{|registerStep\s*\(", text):
                 # The registration ends at the first `;`.
                 end = text.find(";", reg.end())
                 for m in STEP_VERSION.finditer(text, reg.end(), end if end != -1 else len(text)):
