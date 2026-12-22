@@ -28,6 +28,9 @@ public:
 
     bool isMergeTree() const override;
 
+    /// Answers for the target, as `isMergeTree` and `isRemote` do.
+    bool producesMergeableState(const ContextPtr & query_context) const override;
+
     bool readsFromOtherTables() const override { return true; }
     std::vector<StoragePtr> getUnderlyingStorages() const override
     {
@@ -183,6 +186,7 @@ public:
     bool supportsSubcolumns() const override { return getTargetTable()->supportsSubcolumns(); }
     bool supportsColumnsWithDynamicStructure() const override { return getTargetTable()->supportsColumnsWithDynamicStructure(); }
     bool supportsQuantizedCodec() const override { return getTargetTable()->supportsQuantizedCodec(); }
+    bool supportsSubcolumnCodecs() const override { return getTargetTable()->supportsSubcolumnCodecs(); }
     bool supportsPrewhere() const override { return getTargetTable()->supportsPrewhere(); }
     std::optional<NameSet> supportedPrewhereColumns() const override { return getTargetTable()->supportedPrewhereColumns(); }
     bool supportedPrewhereColumnsIncludeSubcolumns() const override { return getTargetTable()->supportedPrewhereColumnsIncludeSubcolumns(); }
@@ -357,6 +361,9 @@ public:
 private:
     /// The target, after checking the grants that `commands` need on it.
     StoragePtr getTargetTableForPartitionCommands(const PartitionCommands & commands, const ContextPtr & local_context) const;
+
+    /// `alter` of this alias, forwarded to it by the aliases in `aliases`.
+    void forwardAlter(const AlterCommands & params, ContextPtr local_context, DDLGuardPtr & ddl_guard, std::vector<StorageID> aliases);
 
 protected:
     String target_database;

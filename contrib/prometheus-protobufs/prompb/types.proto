@@ -18,6 +18,8 @@ option go_package = "prompb";
 
 import "gogoproto/gogo.proto";
 
+// ClickHouse: the text fields are `bytes` instead of `string`, because protobuf rejects the whole message
+// if a `string` field isn't valid UTF-8, while Prometheus accepts such text.
 message MetricMetadata {
   enum MetricType {
     UNKNOWN        = 0;
@@ -33,9 +35,9 @@ message MetricMetadata {
   // Represents the metric type, these match the set from Prometheus.
   // Refer to github.com/prometheus/common/model/metadata.go for details.
   MetricType type = 1;
-  string metric_family_name = 2;
-  string help = 4;
-  string unit = 5;
+  bytes metric_family_name = 2;
+  bytes help = 4;
+  bytes unit = 5;
 }
 
 message Sample {
@@ -134,8 +136,8 @@ message TimeSeries {
 }
 
 message Label {
-  string name  = 1;
-  string value = 2;
+  bytes name  = 1;
+  bytes value = 2;
 }
 
 message Labels {
@@ -151,16 +153,16 @@ message LabelMatcher {
     NRE = 3;
   }
   Type type    = 1;
-  string name  = 2;
-  string value = 3;
+  bytes name   = 2;
+  bytes value  = 3;
 }
 
 message ReadHints {
   int64 step_ms = 1;  // Query step size in milliseconds.
-  string func = 2;    // String representation of surrounding function or aggregation.
+  bytes func = 2;     // String representation of surrounding function or aggregation.
   int64 start_ms = 3; // Start time in milliseconds.
   int64 end_ms = 4;   // End time in milliseconds.
-  repeated string grouping = 5; // List of label names used in aggregation.
+  repeated bytes grouping = 5; // List of label names used in aggregation.
   bool by = 6; // Indicate whether it is without or by.
   int64 range_ms = 7; // Range vector selector range in milliseconds.
 }

@@ -188,44 +188,29 @@ public:
         return *this;
     }
 
-    void add(TimestampType timestamp, ValueType value)
+    ALWAYS_INLINE void add(TimestampType timestamp, ValueType value)
     {
         auto & samples = growing_chunk.samples;
-        if (samples.empty())
+        chassert(samples.capacity() <= MAX_GROWING_CHUNK_SIZE);
+        /// The capacity of the growing chunk is at most `MAX_GROWING_CHUNK_SIZE`, so the chunk doesn't get full here.
+        if (!samples.empty() && samples.back().first < timestamp && samples.size() + 1 < samples.capacity()) [[likely]]
         {
-            allocateGrowingChunk();
+            samples.emplace_back(timestamp, value);
+            return;
         }
-        /// Out-of-order and duplicate timestamps are rare (measured ~1 per 1.5 billion adds on production-shaped multithreaded reads), hence `[[unlikely]]`.
-        else if (timestamp <= samples.back().first) [[unlikely]]
-        {
-            auto & last = samples.back();
-            if (timestamp == last.first)
-            {
-                last.second = TimeSeriesDuplicateTimestampRule::floatSampleWinner(last.second, value);
-                return;
-            }
-            if (growing_chunk.is_sorted)
-            {
-                if (samples.size() >= MIN_SORTED_CHUNK_SIZE)
-                {
-                    flushGrowingChunk();
-                    allocateGrowingChunk();
-                }
-                else
-                {
-                    growing_chunk.is_sorted = false;
-                }
-            }
-        }
-        chassert(samples.capacity() != 0);
-        samples.emplace_back(timestamp, value);
-        if (samples.size() >= MAX_GROWING_CHUNK_SIZE)
-            onGrowingChunkFull();
+        addSlow(timestamp, value);
     }
 
     ALWAYS_INLINE void addMany(const TimestampType * __restrict timestamps, const ValueType * __restrict values, size_t count)
     {
         addSamples(SamplesInTwoArrays{timestamps, values}, count);
+    }
+
+    /// Like `addMany`, but in pieces of at most `MAX_GROWING_CHUNK_SIZE` samples: samples in timestamp order then make the same chunks as with `add`.
+    ALWAYS_INLINE void addManyInGrowingChunks(const TimestampType * __restrict timestamps, const ValueType * __restrict values, size_t count)
+    {
+        for (size_t i = 0; i < count; i += MAX_GROWING_CHUNK_SIZE)
+            addMany(timestamps + i, values + i, std::min(count - i, MAX_GROWING_CHUNK_SIZE));
     }
 
     void merge(const AggregateFunctionTimeseriesSamples & other)
@@ -444,6 +429,42 @@ private:
     void allocateGrowingChunk()
     {
         growing_chunk.samples.reserve_exact(sorted_chunks.chunks.empty() ? INITIAL_GROWING_CHUNK_CAPACITY : MAX_GROWING_CHUNK_SIZE);
+    }
+
+    /// The first sample, an out-of-order or duplicate one, or one which needs more memory or fills the growing chunk.
+    NO_INLINE void addSlow(TimestampType timestamp, ValueType value)
+    {
+        auto & samples = growing_chunk.samples;
+        if (samples.empty())
+        {
+            allocateGrowingChunk();
+        }
+        /// Out-of-order and duplicate timestamps are rare (measured ~1 per 1.5 billion adds on production-shaped multithreaded reads), hence `[[unlikely]]`.
+        else if (timestamp <= samples.back().first) [[unlikely]]
+        {
+            auto & last = samples.back();
+            if (timestamp == last.first)
+            {
+                last.second = TimeSeriesDuplicateTimestampRule::floatSampleWinner(last.second, value);
+                return;
+            }
+            if (growing_chunk.is_sorted)
+            {
+                if (samples.size() >= MIN_SORTED_CHUNK_SIZE)
+                {
+                    flushGrowingChunk();
+                    allocateGrowingChunk();
+                }
+                else
+                {
+                    growing_chunk.is_sorted = false;
+                }
+            }
+        }
+        chassert(samples.capacity() != 0);
+        samples.emplace_back(timestamp, value);
+        if (samples.size() >= MAX_GROWING_CHUNK_SIZE)
+            onGrowingChunkFull();
     }
 
     /// Adds new samples in any order: they are split into runs with ascending timestamps.

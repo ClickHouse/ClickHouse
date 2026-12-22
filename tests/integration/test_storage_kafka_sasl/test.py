@@ -130,6 +130,73 @@ def test_kafka_sasl_settings_precedence(kafka_cluster):
         instance.restart_clickhouse()
 
 
+def test_kafka_sasl_server_credentials_need_server_brokers(kafka_cluster):
+    # The SASL credentials of the `<kafka>` section are used only with the brokers that this section sets.
+    config = """
+<clickhouse>
+    <kafka>
+        <security_protocol>sasl_plaintext</security_protocol>
+        <sasl_mechanism>PLAIN</sasl_mechanism>
+        <sasl_username>{user}</sasl_username>
+        <sasl_password>{password}</sasl_password>
+        {brokers}
+    </kafka>
+</clickhouse>
+"""
+    config_file_path = "/etc/clickhouse-server/config.d/sasl_settings.xml"
+    create_table = """
+        DROP DATABASE IF EXISTS test SYNC;
+        CREATE DATABASE test;
+
+        CREATE TABLE test.kafka_sasl (key int, value String)
+            ENGINE = Kafka
+            SETTINGS kafka_broker_list = '{broker_list}',
+                     kafka_flush_interval_ms = 1000,
+                     kafka_topic_list = 'topic_server_credentials',
+                     kafka_group_name = 'group_server_credentials',
+                     kafka_format = 'JSONEachRow';
+        """
+
+    try:
+        with instance.with_replace_config(
+            config_file_path, config.format(user=kafka_sasl_user, password=kafka_sasl_pass, brokers="")
+        ):
+            instance.restart_clickhouse()
+            instance.query(create_table.format(broker_list="kafka_sasl:19092"))
+            error = instance.query_and_get_error("INSERT INTO test.kafka_sasl VALUES (1, 'refused')")
+            assert "are used only for the brokers that the server configuration sets" in error
+
+        with instance.with_replace_config(
+            config_file_path,
+            config.format(
+                user=kafka_sasl_user,
+                password=kafka_sasl_pass,
+                brokers="<bootstrap_servers>kafka_sasl:19092</bootstrap_servers>",
+            ),
+        ):
+            instance.restart_clickhouse()
+            # The table names a closed port: the client reaches the broker only through `<bootstrap_servers>`.
+            instance.query(create_table.format(broker_list="kafka_sasl:1"))
+            instance.query("INSERT INTO test.kafka_sasl VALUES (1, 'produced')")
+            instance.query(
+                """
+                CREATE TABLE test.messages (key int, value String) ENGINE = MergeTree ORDER BY key;
+
+                CREATE MATERIALIZED VIEW test.kafka_consumer TO test.messages (key int, value String)
+                AS SELECT key, value FROM test.kafka_sasl;
+                """
+            )
+            assert_eq_with_retry(
+                instance,
+                "SELECT value FROM test.messages",
+                "produced",
+                retry_count=120,
+                sleep_time=0.5,
+            )
+    finally:
+        instance.restart_clickhouse()
+
+
 # ClickHouse may crash when the table is created with an option to put
 # broken messages to a dead letter queue, while the table
 # system.dead_letter_queue is not configured.
