@@ -11,6 +11,7 @@
 #include <Columns/ColumnVector.h>
 #include <Columns/IColumn.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
+#include <base/unaligned.h>
 #include <Core/ColumnNumbers.h>
 #include <Core/CompareHelper.h>
 #include <Core/SortDescription.h>
@@ -45,10 +46,13 @@ struct SortCursorImpl
         const IColumn * column = nullptr;
         const UInt8 * null_map = nullptr;
         /// For a `ColumnVector` of `UInt8`-`UInt64`, `Int8`-`Int64`, `Float32` or `Float64`: its data and the type of the
-        /// values. For a `ColumnLowCardinality`: the data of its indexes and `TypeIndex::LowCardinality`. Otherwise nullptr
+        /// values. For a `ColumnDecimal` of `Decimal32`, `Decimal64`, `DateTime64` or `Time64`, and for a `ColumnVector` of
+        /// `IPv4`: its data and the integer type of the same width, which compares as the column does with one scale. For a `ColumnLowCardinality`: the data of its indexes and `TypeIndex::LowCardinality`. For a
+        /// `ColumnString`: its chars and `TypeIndex::String`, with its offsets in `string_offsets`. Otherwise nullptr
         /// and `TypeIndex::Nothing`.
         const void * values = nullptr;
         TypeIndex values_type = TypeIndex::Nothing;
+        const IColumn::Offset * string_offsets = nullptr;
         /// For a `ColumnLowCardinality`: the size of an index, the values of the dictionary without the null map, and
         /// whether the dictionary is of a `Nullable` type (then index 0 is NULL).
         UInt8 index_size = 0;
@@ -57,12 +61,19 @@ struct SortCursorImpl
     };
     VectorWithMemoryTracking<SortValueColumn> sort_value_columns;
 
+    /// The value at `pos` of `values`, read as `T` from the bytes of the column, whose elements may be of a type that
+    /// stores a `T` (such as `Decimal32` for `Int32`).
+    template <typename T>
+    [[nodiscard]] static ALWAYS_INLINE T sortValueAt(const SortValueColumn & values, size_t pos)
+    {
+        return unalignedLoad<T>(static_cast<const char *>(values.values) + pos * sizeof(T));
+    }
+
     template <typename T>
     [[nodiscard]] static ALWAYS_INLINE int compareValuesOfType(
         const SortValueColumn & lhs, size_t lhs_pos, const SortValueColumn & rhs, size_t rhs_pos, int nan_direction_hint)
     {
-        return CompareHelper<T>::compare(
-            static_cast<const T *>(lhs.values)[lhs_pos], static_cast<const T *>(rhs.values)[rhs_pos], nan_direction_hint);
+        return CompareHelper<T>::compare(sortValueAt<T>(lhs, lhs_pos), sortValueAt<T>(rhs, rhs_pos), nan_direction_hint);
     }
 
     /// The result of `compareAt` of the columns of `lhs` and `rhs`, which have the same position in the sort description.
@@ -78,6 +89,8 @@ struct SortCursorImpl
             {
                 case TypeIndex::LowCardinality:
                     return compareLowCardinalityValues(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+                case TypeIndex::String:
+                    return compareStringValues(lhs, lhs_pos, rhs, rhs_pos);
                 case TypeIndex::UInt8: return compareValuesOfType<UInt8>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
                 case TypeIndex::UInt16: return compareValuesOfType<UInt16>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
                 case TypeIndex::UInt32: return compareValuesOfType<UInt32>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
@@ -105,6 +118,9 @@ struct SortCursorImpl
                 return lhs_is_null && rhs_is_null;
         }
 
+        if (lhs.values_type == TypeIndex::String && rhs.values_type == TypeIndex::String)
+            return stringValuesEqual(lhs, lhs_pos, rhs, rhs_pos);
+
         return compareSortValues(lhs, lhs_pos, rhs, rhs_pos, /* nan_direction_hint = */ 1) == 0;
     }
 
@@ -117,6 +133,26 @@ struct SortCursorImpl
             case sizeof(UInt32): return static_cast<const UInt32 *>(values.values)[pos];
             default: return static_cast<const UInt64 *>(values.values)[pos];
         }
+    }
+
+    /// As `ColumnString::compareAt`.
+    [[nodiscard]] static ALWAYS_INLINE int compareStringValues(const SortValueColumn & lhs, size_t lhs_pos, const SortValueColumn & rhs, size_t rhs_pos)
+    {
+        const size_t lhs_begin = lhs.string_offsets[static_cast<ssize_t>(lhs_pos) - 1];
+        const size_t rhs_begin = rhs.string_offsets[static_cast<ssize_t>(rhs_pos) - 1];
+        return memcmpSmallAllowOverflow15(
+            static_cast<const UInt8 *>(lhs.values) + lhs_begin, lhs.string_offsets[lhs_pos] - lhs_begin,
+            static_cast<const UInt8 *>(rhs.values) + rhs_begin, rhs.string_offsets[rhs_pos] - rhs_begin);
+    }
+
+    /// Whether `compareStringValues` returns 0.
+    [[nodiscard]] static ALWAYS_INLINE bool stringValuesEqual(const SortValueColumn & lhs, size_t lhs_pos, const SortValueColumn & rhs, size_t rhs_pos)
+    {
+        const size_t lhs_begin = lhs.string_offsets[static_cast<ssize_t>(lhs_pos) - 1];
+        const size_t rhs_begin = rhs.string_offsets[static_cast<ssize_t>(rhs_pos) - 1];
+        return memequalSmallAllowOverflow15(
+            static_cast<const UInt8 *>(lhs.values) + lhs_begin, lhs.string_offsets[lhs_pos] - lhs_begin,
+            static_cast<const UInt8 *>(rhs.values) + rhs_begin, rhs.string_offsets[rhs_pos] - rhs_begin);
     }
 
     /// As `ColumnLowCardinality::compareAt`.
@@ -408,7 +444,7 @@ template <typename ColumnType>
     {
         chassert(lhs.values_type == TypeToTypeIndex<T> && rhs.values_type == TypeToTypeIndex<T>);
         return CompareHelper<T>::compare(
-            static_cast<const T *>(lhs.values)[lhs_pos], static_cast<const T *>(rhs.values)[rhs_pos], nan_direction_hint);
+            SortCursorImpl::sortValueAt<T>(lhs, lhs_pos), SortCursorImpl::sortValueAt<T>(rhs, rhs_pos), nan_direction_hint);
     }
 }
 
@@ -1036,10 +1072,12 @@ private:
 
     static DataTypes extractSortDescriptionTypesFromHeader(const Block & header, const SortDescription & sort_description);
 
-    /// Every queue here is one more instantiation of everything that merges sorted data, and `MergingSortedAlgorithm.cpp`
-    /// is close to the limit on the size of an object file (see `utils/check-large-objects.sh`). So the 512-bit types
-    /// (`Int512`, `UInt512`, `Decimal512`), which are rare, have no queues of their own: a single column of such a type
-    /// is merged with `SimpleSortCursor`, as the columns of all the types that are not here.
+    /// Every queue here is one more instantiation of everything that merges sorted data, which makes the objects of
+    /// `MergingSortedAlgorithm` large (see `utils/check-large-objects.sh`). So a single key column of a type whose
+    /// values are stored as integers of a width here (`Decimal32`, `Decimal64`, `DateTime64`, `Time64`, `IPv4`) uses the
+    /// queues of that integer type, and the 512-bit types (`Int512`, `UInt512`, `Decimal512`), which are rare, have no
+    /// queues of their own: a single column of such a type is merged with `SimpleSortCursor`, as the columns of all the
+    /// types that are not here.
     template <SortingQueueStrategy strategy>
     using QueueVariants = std::variant<
         SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<UInt8>>, strategy>,
@@ -1060,15 +1098,10 @@ private:
         SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<Float32>>, strategy>,
         SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<Float64>>, strategy>,
 
-        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnDecimal<Decimal32>>, strategy>,
-        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnDecimal<Decimal64>>, strategy>,
         SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnDecimal<Decimal128>>, strategy>,
         SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnDecimal<Decimal256>>, strategy>,
-        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnDecimal<DateTime64>>, strategy>,
-        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnDecimal<Time64>>, strategy>,
 
         SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<UUID>>, strategy>,
-        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<IPv4>>, strategy>,
         SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<IPv6>>, strategy>,
 
         SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnString>, strategy>,
@@ -1091,15 +1124,10 @@ private:
         SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<Float32>>, strategy>,
         SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<Float64>>, strategy>,
 
-        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnDecimal<Decimal32>>, strategy>,
-        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnDecimal<Decimal64>>, strategy>,
         SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnDecimal<Decimal128>>, strategy>,
         SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnDecimal<Decimal256>>, strategy>,
-        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnDecimal<DateTime64>>, strategy>,
-        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnDecimal<Time64>>, strategy>,
 
         SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<UUID>>, strategy>,
-        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<IPv4>>, strategy>,
         SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<IPv6>>, strategy>,
 
         SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnString>, strategy>,
