@@ -18,18 +18,13 @@ String StorageHiveMetadata::toString() const
     jobj.set("remote_path", remote_path);
     jobj.set("last_modification_timestamp", last_modification_timestamp);
     jobj.set("file_size", file_size);
-    std::stringstream buf; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    jobj.stringify(buf);
-    return buf.str();
-
+    return jobj.stringify();
 }
 
 bool StorageHiveMetadata::fromString(const String &buf)
 {
-    std::stringstream istream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    istream << buf;
     Poco::JSON::Parser parser;
-    auto jobj = parser.parse(istream).extract<Poco::JSON::Object::Ptr>();
+    auto jobj = parser.parse(buf).extract<Poco::JSON::Object::Ptr>();
     remote_path = jobj->get("remote_path").convert<String>();
     schema = jobj->get("schema").convert<String>();
     cluster = jobj->get("cluster").convert<String>();

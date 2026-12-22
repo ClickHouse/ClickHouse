@@ -13,6 +13,7 @@
 #include <IO/PackedFilesReader.h>
 #include <IO/PackedFilesIO.h>
 #include <fmt/format.h>
+#include <Common/SharedLockGuard.h>
 #include <Common/CurrentThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/FailPoint.h>
@@ -87,6 +88,8 @@ namespace Setting
 namespace FailPoints
 {
     extern const char backup_fail_before_writing_metadata[];
+    extern const char backup_fail_while_finalizing_archive[];
+    extern const char backup_fail_before_removing_lock_file[];
     extern const char backup_fail_lock_file_check_after_creation[];
     extern const char backup_fail_lock_file_removal[];
     extern const char backup_fail_lock_file_write_after_commit[];
@@ -297,7 +300,7 @@ namespace
         };
 
         write_file(info.data_file_name);
-        for (const auto & data_file_copy : info.data_file_copies)
+        for (const auto & data_file_copy : info.dataFileCopies())
             write_file(data_file_copy);
     }
 }
@@ -522,7 +525,13 @@ void BackupImpl::closeArchive(bool finalize)
     if (archive_writer)
     {
         if (finalize)
+        {
+            fiu_do_on(FailPoints::backup_fail_while_finalizing_archive,
+            {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint backup_fail_while_finalizing_archive is triggered");
+            });
             archive_writer->finalize();
+        }
         else
             archive_writer->cancel();
     }
@@ -555,7 +564,17 @@ private:
 
 std::shared_ptr<const IBackup> BackupImpl::getBaseBackup() const
 {
+    /// An incremental RESTORE asks for the base backup once per file that has data in it, so the common
+    /// case - the base is already open - must not take the lock exclusively: a writer blocks every new
+    /// shared locker, and these calls sit between the lookups that this mutex is shared for.
+    {
+        SharedLockGuard lock{mutex};
+        if (base_backup || !base_backup_info)
+            return base_backup;
+    }
     std::lock_guard lock{mutex};
+    /// `getBaseBackupUnlocked` re-checks the same condition, so two threads that both miss here still
+    /// open the base once, and a base that failed its checks is still retried on the next call.
     return getBaseBackupUnlocked();
 }
 
@@ -623,7 +642,7 @@ std::shared_ptr<const IBackup> BackupImpl::getBaseBackupUnlocked() const
 
 std::map<String, String> BackupImpl::getEngineSettings() const
 {
-    std::lock_guard lock{mutex};
+    SharedLockGuard lock{mutex};
 
     /// Both a BACKUP and a RESTORE can involve more than one engine with different endpoint settings, which
     /// a flat map cannot represent: an incremental BACKUP writes through `writer` but also reads from the
@@ -644,38 +663,32 @@ std::map<String, String> BackupImpl::getEngineSettings() const
 
 size_t BackupImpl::getNumFiles() const
 {
-    std::lock_guard lock{mutex};
-    return num_files;
+    return num_files.load(std::memory_order_relaxed);
 }
 
 UInt64 BackupImpl::getTotalSize() const
 {
-    std::lock_guard lock{mutex};
-    return total_size;
+    return total_size.load(std::memory_order_relaxed);
 }
 
 size_t BackupImpl::getNumEntries() const
 {
-    std::lock_guard lock{mutex};
-    return num_entries;
+    return num_entries.load(std::memory_order_relaxed);
 }
 
 UInt64 BackupImpl::getSizeOfEntries() const
 {
-    std::lock_guard lock{mutex};
-    return size_of_entries;
+    return size_of_entries.load(std::memory_order_relaxed);
 }
 
 UInt64 BackupImpl::getUncompressedSize() const
 {
-    std::lock_guard lock{mutex};
-    return uncompressed_size;
+    return uncompressed_size.load(std::memory_order_relaxed);
 }
 
 UInt64 BackupImpl::getCompressedSize() const
 {
-    std::lock_guard lock{mutex};
-    return compressed_size;
+    return compressed_size.load(std::memory_order_relaxed);
 }
 
 size_t BackupImpl::getNumReadFiles() const
@@ -824,9 +837,9 @@ void BackupImpl::writeBackupMetadata()
         *out << "<name>" << xml << xml_string("name", info.file_name) << "</name>";
         *out << "<size>" << info.size << "</size>";
 
-        if (!info.object_key.empty())
+        if (info.hasObjectKey())
         {
-            *out << "<object_key>" << xml << xml_string("object_key", info.object_key) << "</object_key>";
+            *out << "<object_key>" << xml << xml_string("object_key", info.objectKey()) << "</object_key>";
             if (original_endpoint.empty())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "In lightweight snapshot backup, the endpoint should not be empty. Do not run this command with `ON CLUSTER`");
         }
@@ -1063,7 +1076,7 @@ void BackupImpl::readBackupMetadata()
         BackupFileInfo info;
         info.file_name = req("name");
         validateFileNameFromBackup(info.file_name, "name", backup_name_for_logging);
-        info.object_key = opt("object_key", "");
+        info.setObjectKey(opt("object_key", ""));
         info.size = to_uint64(req("size"), "size");
         if (info.size)
         {
@@ -1130,7 +1143,7 @@ void BackupImpl::readBackupMetadata()
         if (open_mode != OpenMode::UNLOCK)
             BackupUtils::checkMemoryLimitPeriodically(num_files);
 
-        if (!info.object_key.empty())
+        if (info.hasObjectKey())
         {
             if (original_endpoint.empty() || original_namespace.empty())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "In lightweight snapshot backup, the endpoint or namespace should be not empty. We cannot restore this file.");
@@ -1144,9 +1157,9 @@ void BackupImpl::readBackupMetadata()
                     lightweight_snapshot_reader = lightweight_snapshot_reader_creator(original_endpoint, original_namespace);
 
                 add_file_name(info.file_name, size_and_checksum);
-                file_object_keys.emplace(info.file_name, info.object_key);
-                /// The key is copied from `info.object_key` before `info` is moved into the value.
-                lightweight_snapshot_file_infos.try_emplace(info.object_key, std::move(info));
+                file_object_keys.emplace(info.file_name, info.objectKey());
+                /// The key is copied from `info.objectKey()` before `info` is moved into the value.
+                lightweight_snapshot_file_infos.try_emplace(info.objectKey(), std::move(info));
             }
         }
         else
@@ -1265,7 +1278,7 @@ void BackupImpl::readBackupMetadata()
         uncompressed_size += encryption_sidecar->getFileSize();
     }
 #endif
-    compressed_size = uncompressed_size;
+    compressed_size = uncompressed_size.load();
     if (!isArchive())
         setCompressedSize();
 
@@ -1568,7 +1581,7 @@ Strings BackupImpl::listFiles(const String & directory, bool recursive) const
     String terminator = recursive ? "" : "/";
     Strings elements;
 
-    std::lock_guard lock{mutex};
+    SharedLockGuard lock{mutex};
     for (auto it = file_names.lower_bound(prefix); it != file_names.end(); ++it)
     {
         const String & name = it->first;
@@ -1599,7 +1612,7 @@ bool BackupImpl::hasFiles(const String & directory) const
     if (!prefix.empty() && !prefix.ends_with('/'))
         prefix += '/';
 
-    std::lock_guard lock{mutex};
+    SharedLockGuard lock{mutex};
     auto it = file_names.lower_bound(prefix);
     if (it == file_names.end())
         return false;
@@ -1614,7 +1627,7 @@ bool BackupImpl::fileExists(const String & file_name) const
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The backup file should not be opened for writing. Something is wrong internally");
 
     auto adjusted_path = removeLeadingSlash(file_name);
-    std::lock_guard lock{mutex};
+    SharedLockGuard lock{mutex};
     return findFileUnlocked(adjusted_path) != nullptr;
 }
 
@@ -1623,7 +1636,7 @@ bool BackupImpl::fileExists(const SizeAndChecksum & size_and_checksum) const
     if (open_mode == OpenMode::WRITE)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The backup file should not be opened for writing. Something is wrong internally");
 
-    std::lock_guard lock{mutex};
+    SharedLockGuard lock{mutex};
     if (params.for_file_lookups_only)
         return std::ranges::binary_search(sizes_and_checksums, size_and_checksum);
     return file_infos.contains(size_and_checksum);
@@ -1646,7 +1659,7 @@ SizeAndChecksum BackupImpl::getFileSizeAndChecksum(const String & file_name) con
 
     auto adjusted_path = removeLeadingSlash(file_name);
 
-    std::lock_guard lock{mutex};
+    SharedLockGuard lock{mutex};
     const auto * size_and_checksum = findFileUnlocked(adjusted_path);
     if (!size_and_checksum)
     {
@@ -1692,10 +1705,10 @@ std::unique_ptr<ReadBufferFromFileBase> BackupImpl::readFileByObjectKey(const Ba
     if (open_mode == OpenMode::WRITE)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The backup file should not be opened for writing. Something is wrong internally");
 
-    if (info.object_key.empty())
+    if (!info.hasObjectKey())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Object key of {} is empty string", info.data_file_name);
 
-    return lightweight_snapshot_reader->readFile(info.object_key);
+    return lightweight_snapshot_reader->readFile(info.objectKey());
 }
 
 void BackupImpl::loadPackIndexes()
@@ -1873,7 +1886,7 @@ BackupImpl::readFileImpl(const String & file_name, const SizeAndChecksum & size_
     std::optional<MemberLocation> packed_location;
     PackDownload * pack_download = nullptr;
     {
-        std::lock_guard lock{mutex};
+        SharedLockGuard lock{mutex};
         auto it = file_infos.find(size_and_checksum);
         if (it == file_infos.end())
         {
@@ -1966,7 +1979,7 @@ String BackupImpl::getObjectKey(const String & file_name) const
 
     auto adjusted_path = removeLeadingSlash(file_name);
 
-    std::lock_guard lock{mutex};
+    SharedLockGuard lock{mutex};
     auto it = file_object_keys.find(adjusted_path);
     if (it != file_object_keys.end())
         return it->second;
@@ -1997,7 +2010,7 @@ size_t BackupImpl::copyObjectKeyEntryToDiskSynced(
 
     BackupFileInfo info;
     {
-        std::lock_guard lock{mutex};
+        SharedLockGuard lock{mutex};
         auto it = lightweight_snapshot_file_infos.find(object_key);
         if (it == lightweight_snapshot_file_infos.end())
             throw Exception(
@@ -2072,7 +2085,7 @@ size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
     BackupFileInfo info;
     bool is_packed = false;
     {
-        std::lock_guard lock{mutex};
+        SharedLockGuard lock{mutex};
         auto it = file_infos.find(size_and_checksum);
         if (it == file_infos.end())
         {
@@ -2168,11 +2181,11 @@ void BackupImpl::checkDataFileNamesDoNotCollideIgnoringCase()
     coordination->forEachFileInfoForAllHosts([&](const BackupFileInfo & info)
     {
         /// Files with an object key are not written to the destination.
-        if (!info.object_key.empty())
+        if (info.hasObjectKey())
             return;
         if (!info.data_file_name.empty())
             names.emplace_back(info.data_file_name);
-        for (const auto & data_file_copy : info.data_file_copies)
+        for (const auto & data_file_copy : info.dataFileCopies())
             names.emplace_back(data_file_copy);
     });
 
@@ -2213,16 +2226,14 @@ void BackupImpl::writeFile(const BackupFileInfo & info, BackupEntryPtr entry)
     if (writing_finalized)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup is already finalized");
 
-    {
-        std::lock_guard lock{mutex};
 #if CLICKHOUSE_CLOUD
-        /// Only a continued attempt can find the manifest already published.
-        if (params.resume && params.resume->metadata_published())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup metadata is already published");
+    /// Only a continued attempt can find the manifest already published.
+    if (params.resume && params.resume->metadata_published())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup metadata is already published");
 #endif
-        ++num_files;
-        total_size += info.size;
-    }
+
+    ++num_files;
+    total_size += info.size;
 
     auto src_disk = entry->getDisk();
     auto src_file_path = entry->getFilePath();
@@ -2273,7 +2284,7 @@ void BackupImpl::writeFile(const BackupFileInfo & info, BackupEntryPtr entry)
             writer->copyDataToFile(info.data_file_name, create_read_buffer, info.base_size, info.size - info.base_size);
         }
 
-        for (const auto & data_file_copy : info.data_file_copies)
+        for (const auto & data_file_copy : info.dataFileCopies())
             writer->copyFile(data_file_copy, info.data_file_name, info.size - info.base_size);
     }
 
@@ -2282,16 +2293,13 @@ void BackupImpl::writeFile(const BackupFileInfo & info, BackupEntryPtr entry)
     if (params.fsync_backup_files && !isArchive())
     {
         writer->syncFileToDisk(info.data_file_name);
-        for (const auto & data_file_copy : info.data_file_copies)
+        for (const auto & data_file_copy : info.dataFileCopies())
             writer->syncFileToDisk(data_file_copy);
     }
 
-    {
-        std::lock_guard lock{mutex};
-        ++num_entries;
-        size_of_entries += info.size - info.base_size;
-        uncompressed_size += info.size - info.base_size;
-    }
+    ++num_entries;
+    size_of_entries += info.size - info.base_size;
+    uncompressed_size += info.size - info.base_size;
 }
 
 
@@ -2420,6 +2428,10 @@ void BackupImpl::finalizeWriting()
 
     if (!params.is_internal_backup)
     {
+        fiu_do_on(FailPoints::backup_fail_before_removing_lock_file,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint backup_fail_before_removing_lock_file is triggered");
+        });
         /// For an archive this reads the size back off the destination disk and can throw, so it
         /// must stay below the guard above.
         setCompressedSize();
@@ -2449,7 +2461,7 @@ void BackupImpl::setCompressedSize()
 #endif
     }
     else
-        compressed_size = uncompressed_size;
+        compressed_size = uncompressed_size.load();
 }
 
 
@@ -2538,7 +2550,7 @@ bool BackupImpl::tryRemoveAllFiles() noexcept
                     files_to_remove.push_back(file_info.data_file_name);
                 /// Copies are materialized next to the data file, so a failure after copying
                 /// (e.g. in a durability fsync) must not leave them behind.
-                for (const auto & data_file_copy : file_info.data_file_copies)
+                for (const auto & data_file_copy : file_info.dataFileCopies())
                     files_to_remove.push_back(data_file_copy);
             });
             for (size_t pack_id : pack_ids)
