@@ -150,6 +150,8 @@ Fields `1` and `2` have minimum revision `0`, so they are present whenever a `Bl
 [VarUInt: 0]
 ```
 
+**Byte order on big-endian platforms.** `bucket_number` and the values of `out_of_order_buckets` are little-endian, like every fixed-width integer of the format. Before version 27.1, a client or server on a big-endian platform (s390x) wrote and read them in its own byte order. No protocol revision marks the correction, because the layout and the sizes are the same: between a big-endian peer older than 27.1 and any other peer (a little-endian one, or a big-endian one of 27.1 or later), the bucket numbers arrive reversed, and the reader rejects a reversed number as out of range unless it is `0` or `-1`. Connections between little-endian peers were never affected.
+
 ### Column wire layout {#column-wire-layout}
 
 A Column appears `num_columns` times within a Block.
