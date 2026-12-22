@@ -158,22 +158,20 @@ void DDLLogEntry::setSettingsIfRequired(ContextPtr context)
         settings->removeSetting(name);
 }
 
-void DDLLogEntry::setInitiatorUserIfRequired(ContextPtr context, bool raise_version)
+void DDLLogEntry::setInitiatorUserIfRequired(ContextPtr context)
 {
     if (!context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles] || !context->getUserID())
         return;
 
-    if (raise_version)
-        version = std::max(version, INITIATOR_USER_VERSION);
-
     auto user_name = context->getUserName();
-    /// `toString` writes the name as is from this version on, and `parse` reads it up to a tab or a line feed.
-    if (version >= INITIATOR_USER_VERSION && user_name.find_first_of("\t\n") != String::npos)
+    /// `toString` writes the name as is, and `parse` reads it up to a tab or a line feed.
+    if (user_name.find_first_of("\t\n") != String::npos)
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED,
             "Cannot run a distributed DDL query as user {} with distributed_ddl_use_initial_user_and_roles: the name contains a tab or a line feed",
             backQuote(user_name));
 
+    version = std::max(version, INITIATOR_USER_VERSION);
     initiator_user = std::move(user_name);
     initiator_user_roles = context->getAccessControl().tryReadNames(context->getCurrentRoles());
 }

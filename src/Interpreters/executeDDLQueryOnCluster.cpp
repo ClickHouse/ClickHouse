@@ -132,9 +132,8 @@ void rejectPartitionValuesWithoutInitiatorUser(const IAST & ast)
             "initiating user, so it can only be a literal, or a tuple, an array or a CAST of literals. To use an "
             "expression, let every host "
             "run the query as the initiating user: enable the server setting distributed_ddl_use_initial_user_and_roles "
-            "on every host, and set distributed_ddl_entry_format_version to at least {}",
-            partition->value->formatForErrorMessage(),
-            DDLLogEntry::INITIATOR_USER_VERSION);
+            "on every host",
+            partition->value->formatForErrorMessage());
     }
 }
 
@@ -310,7 +309,7 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
     entry.setSettingsIfRequired(context);
     entry.tracing_context = OpenTelemetry::CurrentContext();
     entry.initial_query_id = context->getClientInfo().initial_query_id;
-    entry.setInitiatorUserIfRequired(context, /* raise_version = */ false);
+    entry.setInitiatorUserIfRequired(context);
 
     /// The workers run the query as the initiator's user and roles only if the entry carries them.
     const bool workers_use_initiator_user = !entry.initiator_user.empty() && entry.version >= DDLLogEntry::INITIATOR_USER_VERSION;

@@ -136,6 +136,33 @@ def test_initiator_user_in_nested_distributed_query(started_cluster):
         node1.query("DROP USER IF EXISTS reader, reader_without_grant")
 
 
+def test_on_cluster_runs_as_initiator_user_at_any_entry_version(started_cluster):
+    node1.query("INSERT INTO secret VALUES ('super_secret')")
+    # The initiator checks only SELECT on the view; the hosts read its body.
+    node1.query("CREATE VIEW default.v ON CLUSTER default SQL SECURITY INVOKER AS SELECT value FROM secret")
+    node1.query("GRANT CLUSTER ON *.* TO test")
+    node1.query("GRANT CREATE TABLE, INSERT, SELECT ON default.copied TO test")
+    node1.query("GRANT SELECT ON default.v TO test")
+    node1.query("GRANT TABLE ENGINE ON Memory TO test")
+    assert_eq_with_retry(node2, "SHOW GRANTS FOR test", node1.query("SHOW GRANTS FOR test"))
+    query = "CREATE TABLE default.copied ON CLUSTER default ENGINE = Memory AS SELECT value FROM v"
+    try:
+        for settings in [{}, {"distributed_ddl_entry_format_version": 5}]:
+            error = node1.query_and_get_error(query, user="test", settings=settings)
+            assert "Not enough privileges" in error
+            assert "super_secret" not in error
+            for node in all_nodes:
+                assert node.query("EXISTS TABLE default.copied") == "0\n"
+
+        node1.query("GRANT SELECT ON default.secret TO test")
+        assert_eq_with_retry(node2, "SHOW GRANTS FOR test", node1.query("SHOW GRANTS FOR test"))
+        node1.query(query, user="test")
+        assert node1.query("SELECT value FROM default.copied") == "super_secret\n"
+    finally:
+        node1.query("DROP TABLE IF EXISTS default.copied ON CLUSTER default SYNC")
+        node1.query("DROP VIEW IF EXISTS default.v ON CLUSTER default SYNC")
+
+
 def test_replicated_database_runs_as_initiator_user(started_cluster):
     for i, node in enumerate(all_nodes):
         node.query(f"CREATE DATABASE r ENGINE = Replicated('/clickhouse/databases/r_initiator_user', 's1', 'r{i + 1}')")
@@ -240,18 +267,16 @@ def test_replicated_database_runs_as_initiator_user(started_cluster):
         node2.query("SYSTEM SYNC DATABASE REPLICA r")
         for node in all_nodes:
             assert node.query("EXISTS TABLE r.t11") == "0\n"
-        # An ON CLUSTER entry stores the user only from version 8.
-        error = node1.http_query_and_get_error(
-            "CREATE TABLE default.t12 ON CLUSTER node1_only ENGINE = Memory AS SELECT 1 AS x",
-            method="POST",
-            params={"distributed_ddl_entry_format_version": 8},
-            user="tab\tuser",
-        )
-        assert "NOT_IMPLEMENTED" in error
-        node1.http_query(
-            "CREATE TABLE default.t13 ON CLUSTER node1_only ENGINE = Memory AS SELECT 1 AS x", method="POST", user="tab\tuser"
-        )
-        assert node1.query("SELECT x FROM default.t13") == "1\n"
+        # An ON CLUSTER entry stores the user too, whatever distributed_ddl_entry_format_version is.
+        for table, version in [("t12", 8), ("t13", 5)]:
+            error = node1.http_query_and_get_error(
+                f"CREATE TABLE default.{table} ON CLUSTER node1_only ENGINE = Memory AS SELECT 1 AS x",
+                method="POST",
+                params={"distributed_ddl_entry_format_version": version},
+                user="tab\tuser",
+            )
+            assert "NOT_IMPLEMENTED" in error
+            assert node1.query(f"EXISTS TABLE default.{table}") == "0\n"
 
         for table, query, user in [
             ("t1", "CREATE TABLE r.t1 ENGINE = Memory AS SELECT x FROM a.v", "u"),
