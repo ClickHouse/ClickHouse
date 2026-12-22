@@ -1,0 +1,68 @@
+-- a partition, an order and a frame, then the same query
+c0	0	0	0	0
+c0	1	60	60	60
+c0	2	120	180	120
+c0	3	30	150	120
+c0	4	90	120	90
+c1	0	100	100	100
+c0	0	0	0	0
+c0	1	60	60	60
+c0	2	120	180	120
+c0	3	30	150	120
+c0	4	90	120	90
+c1	0	100	100	100
+-- no partition and no order: one window with all rows
+0	0	60	4
+1	10	60	4
+2	20	60	4
+3	30	60	4
+-- a window node with sorted_input above a window node with the same order does not sort again
+Output: s_city, s_day, s_total, sum(s_total) OVER (PARTITION BY s_city ORDER BY s_day ASC), avg(s_total) OVER (PARTITION BY s_city ORDER BY s_day ASC ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
+
+Expression ((Project names + Projection))
+└──Window
+   └──Expression ((Before WINDOW + (Change column names to column identifiers + (Project names + Projection))))
+      └──Window
+         └──Sorting
+            └──Expression ((Before WINDOW + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+               └──ReadFromMergeTree (default.t_doc_sales)
+-- the document of a query with a window function
+{"version": 1, "result": "project_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_sales", "columns": ["s_city", "s_day", "s_total"]},
+  {"id": "window_2", "op": "window", "input": "read_1", "partition_by": ["s_city"], "order_by": ["s_total DESC"], "functions": ["rank() AS rank_1"]},
+  {"id": "project_3", "op": "project", "input": "window_2", "columns": ["s_city", "s_day", "rank_1 AS position"]}]}
+-- a window without functions
+-- the rows of one partition go to one node, each node computes its windows, then the same query
+c0	0	0	0
+c0	1	60	60
+c0	2	120	180
+c0	3	30	210
+c0	4	90	300
+c1	0	100	100
+c0	0	0	0
+c0	1	60	60
+c0	2	120	180
+c0	3	30	210
+c0	4	90	300
+c1	0	100	100
+Output: s_city, s_day, s_total, sum(s_total) OVER (PARTITION BY s_city ORDER BY s_day ASC, s_total ASC)
+
+GatherExchange
+└──Expression (Project names)
+   └──Expression (Projection)
+      └──Window (Partitioned )
+         └──Sorting
+            └──Expression (Before WINDOW)
+               └──Expression (Change column names to column identifiers)
+                  └──ShuffleExchange
+                     └──Expression (Project names)
+                        └──Expression (Projection)
+                           └──Expression (Change column names to column identifiers)
+                              └──ReadFromMergeTree (ParallelRead default.t_doc_sales)
+-- the document of a plan from a document has the same operators and exchanges
+{"version": 1, "result": "exchange_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_sales", "columns": ["s_city", "s_day", "s_total"], "mode": "parallel"},
+  {"id": "exchange_2", "op": "exchange", "input": "read_1", "kind": "shuffle", "keys": ["s_city"]},
+  {"id": "window_3", "op": "window", "input": "exchange_2", "partition_by": ["s_city"], "order_by": ["s_day ASC", "s_total ASC"], "functions": ["sum(s_total) AS sum_1"]},
+  {"id": "project_4", "op": "project", "input": "window_3", "columns": ["s_city", "s_day", "s_total", "sum_1 AS running"]},
+  {"id": "exchange_5", "op": "exchange", "input": "project_4", "kind": "gather"}]}

@@ -1,0 +1,26 @@
+-- the rows 4 to 6 of the sort, then the same query
+8	16
+5	15
+2	14
+8	16
+5	15
+2	14
+-- the plan has one sort and one limit
+Output: s_id, s_score
+
+Expression (Project names)
+└──Limit (preliminary LIMIT)
+   └──Sorting (Sorting for ORDER BY)
+      └──Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))
+         └──ReadFromMergeTree (default.t_doc_scores)
+-- the document of a query with an offset
+{"version": 1, "result": "project_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_scores", "columns": ["s_id", "s_score"]},
+  {"id": "sort_2", "op": "sort", "input": "read_1", "by": ["s_score DESC", "s_id ASC"], "limit": 3, "offset": 3},
+  {"id": "project_3", "op": "project", "input": "sort_2", "columns": ["s_id"]}]}
+-- an offset without a limit
+-- the sort above the rows of all nodes of a cluster
+8	16
+5	15
+2	14
+-- a sort in two phases has no offset

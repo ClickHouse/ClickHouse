@@ -21,34 +21,33 @@ Expression (((Project names + Projection) + Post Join Actions))
    │  └──Join (JOIN FillRightFirst)
    │     ├──Expression ((Left Pre Join Actions + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
    │     │  └──ReadFromMergeTree (default.t_doc_customers)
-   │     └──Expression ((Right Pre Join Actions + (Change column names to column identifiers + Project names)))
+   │     └──Expression ((Right Pre Join Actions + Change column names to column identifiers))
    │        └──Distinct (DISTINCT)
    │           └──Distinct (Preliminary DISTINCT)
-   │              └──Expression ((Projection + (Change column names to column identifiers + (Project names + (Projection + (Change column names to column identifiers + ))))))
+   │              └──Expression ((Project names + (Projection + (Change column names to column identifiers + ))))
    │                 └──ReadFromCommonBuffer
    └──Expression ((Right Pre Join Actions + Change column names to column identifiers))
       └──SaveSubqueryResultToBuffer
          └──Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
             └──ReadFromMergeTree (default.t_doc_orders)
 -- the document of that plan
-{"version": 1, "result": "project_10", "nodes": [
+{"version": 1, "result": "project_9", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.t_doc_customers", "columns": ["c_id", "c_region"]},
   {"id": "read_2", "op": "read", "table": "default.t_doc_orders", "columns": ["o_cust", "o_total"], "filter": "o_total > 990"},
   {"id": "project_3", "op": "project", "input": "read_2", "columns": ["o_cust AS big_cust"]},
   {"id": "distinct_4", "op": "distinct", "input": "project_3"},
-  {"id": "project_5", "op": "project", "input": "distinct_4", "columns": ["big_cust AS big_cust_2"]},
-  {"id": "join_6", "op": "join", "inputs": ["read_1", "project_5"], "kind": "inner", "on": "c_id = big_cust_2"},
-  {"id": "project_7", "op": "project", "input": "join_6", "columns": ["c_id", "c_region"]},
-  {"id": "project_8", "op": "project", "input": "read_2", "columns": ["o_cust AS o_cust_2", "o_total AS o_total_2"]},
-  {"id": "join_9", "op": "join", "inputs": ["project_7", "project_8"], "kind": "inner", "on": "c_id = o_cust_2"},
-  {"id": "project_10", "op": "project", "input": "join_9", "columns": ["c_id", "c_region", "o_cust_2 AS o_cust", "o_total_2 AS o_total"]}]}
+  {"id": "join_5", "op": "join", "inputs": ["read_1", "distinct_4"], "kind": "inner", "on": "c_id = big_cust"},
+  {"id": "project_6", "op": "project", "input": "join_5", "columns": ["c_id", "c_region"]},
+  {"id": "project_7", "op": "project", "input": "read_2", "columns": ["o_cust AS o_cust_2", "o_total AS o_total_2"]},
+  {"id": "join_8", "op": "join", "inputs": ["project_6", "project_7"], "kind": "inner", "on": "c_id = o_cust_2"},
+  {"id": "project_9", "op": "project", "input": "join_8", "columns": ["c_id", "c_region", "o_cust_2 AS o_cust", "o_total_2 AS o_total"]}]}
 -- the document of a query with a correlated subquery: the rows of `o1` are an input of two nodes
 {"version": 1, "result": "project_15", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_cust", "o_id"]},
   {"id": "read_2", "op": "read", "table": "default.t_doc_orders", "columns": ["o_cust", "o_id", "o_total"], "filter": "o_total > 990"},
   {"id": "project_3", "op": "project", "input": "read_2", "columns": ["o_total", "o_cust AS o_cust_2", "o_id AS o_id_2"]},
   {"id": "project_4", "op": "project", "input": "project_3", "columns": ["o_cust_2", "o_id_2"]},
-  {"id": "distinct_5", "op": "distinct", "input": "project_4"},
+  {"id": "distinct_5", "op": "distinct", "input": "project_4", "phase": "final"},
   {"id": "join_6", "op": "join", "inputs": ["read_1", "distinct_5"], "kind": "inner", "on": "o_cust = o_cust_2"},
   {"id": "project_7", "op": "project", "input": "join_6", "columns": ["o_id", "o_cust_2", "o_id_2"]},
   {"id": "filter_8", "op": "filter", "input": "project_7", "condition": "(o_id != o_id_2) AND 1"},

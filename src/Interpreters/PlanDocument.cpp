@@ -54,6 +54,16 @@ public:
         return has(name) ? getString(name) : default_value;
     }
 
+    bool getBoolOr(const String & name, bool default_value)
+    {
+        if (!has(name))
+            return default_value;
+        const auto value = get(name);
+        if (!value.isBoolean())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the field '{}' of {} must be `true` or `false`", name, what);
+        return value.extract<bool>();
+    }
+
     UInt64 getUInt64(const String & name)
     {
         const auto value = get(name);
@@ -178,10 +188,12 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
     node.kind = parseEnum<NodeKind>(reader.getString("op"),
         {{"read", NodeKind::Read}, {"filter", NodeKind::Filter}, {"project", NodeKind::Project}, {"join", NodeKind::Join},
          {"aggregate", NodeKind::Aggregate}, {"sort", NodeKind::Sort}, {"limit", NodeKind::Limit}, {"distinct", NodeKind::Distinct},
-         {"exchange", NodeKind::Exchange}},
+         {"window", NodeKind::Window}, {"union", NodeKind::Union}, {"intersect", NodeKind::Intersect},
+         {"except", NodeKind::Except}, {"exchange", NodeKind::Exchange}},
         "op", what);
 
-    if (node.kind == NodeKind::Join)
+    const bool has_two_inputs = node.kind == NodeKind::Join || node.kind == NodeKind::Intersect || node.kind == NodeKind::Except;
+    if (has_two_inputs || node.kind == NodeKind::Union)
         references.inputs = reader.getStrings("inputs");
     else if (node.kind != NodeKind::Read)
         references.inputs = {reader.getString("input")};
@@ -213,18 +225,22 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
             node.join_kind = reader.getStringOr("kind", "inner");
             node.join_strictness = reader.getStringOr("strictness", "all");
             node.join_algorithm = reader.getStringOr("algorithm", "");
-            node.condition = reader.getString("on");
+            /// A cross join returns each pair of rows, so it has no condition.
+            node.condition = node.join_kind == "cross" ? "" : reader.getString("on");
             node.build_runtime_filters = parseRuntimeFilterUses(reader, "build_runtime_filters", what);
             break;
         case NodeKind::Aggregate:
             node.keys = reader.getStringsOrEmpty("keys");
             node.aggregates = reader.getStringsOrEmpty("aggregates");
             node.phase = parsePhase(reader, what);
+            node.grouping = reader.getStringOr("grouping", "");
             break;
         case NodeKind::Sort:
             node.sort_by = reader.getStrings("by");
             if (reader.has("limit"))
                 node.limit = reader.getUInt64("limit");
+            if (reader.has("offset"))
+                node.offset = reader.getUInt64("offset");
             node.phase = parsePhase(reader, what);
             break;
         case NodeKind::Limit:
@@ -234,6 +250,20 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
             break;
         case NodeKind::Distinct:
             node.phase = parsePhase(reader, what);
+            node.keeps_order = reader.getBoolOr("keeps_order", false);
+            break;
+        case NodeKind::Window:
+            node.keys = reader.getStringsOrEmpty("partition_by");
+            node.sort_by = reader.getStringsOrEmpty("order_by");
+            node.frame = reader.getStringOr("frame", "");
+            node.aggregates = reader.getStrings("functions");
+            node.sorted_input = reader.getBoolOr("sorted_input", false);
+            break;
+        case NodeKind::Union:
+            break;
+        case NodeKind::Intersect:
+        case NodeKind::Except:
+            node.is_distinct = reader.getBoolOr("distinct", false);
             break;
         case NodeKind::Exchange:
             node.exchange_kind = parseEnum<PlanDocument::ExchangeKind>(reader.getString("kind"),
@@ -241,6 +271,7 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
                  {"broadcast", PlanDocument::ExchangeKind::Broadcast}, {"scatter", PlanDocument::ExchangeKind::Scatter}},
                 "kind", what);
             node.keys = reader.getStringsOrEmpty("keys");
+            node.sort_by = reader.getStringsOrEmpty("sorted_by");
             break;
     }
 
@@ -248,15 +279,25 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
     return node;
 }
 
+const char * nodeKindName(PlanDocument::NodeKind kind);
+
 void checkNodeFields(const PlanDocument::Node & node)
 {
     using NodeKind = PlanDocument::NodeKind;
 
-    if (node.kind == NodeKind::Join && node.inputs.size() != 2)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the join node '{}' must have two inputs, it has {}",
+    const bool has_two_inputs = node.kind == NodeKind::Join || node.kind == NodeKind::Intersect || node.kind == NodeKind::Except;
+    if (has_two_inputs && node.inputs.size() != 2)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the {} node '{}' must have two inputs, it has {}",
+            nodeKindName(node.kind), node.id, node.inputs.size());
+    /// The partial step removes equal rows in each stream on its own, so its result has no single order.
+    if (node.keeps_order && node.phase == PlanDocument::Phase::Partial)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Plan document: the partial distinct node '{}' cannot have the field 'keeps_order'", node.id);
+    if (node.kind == NodeKind::Union && node.inputs.size() < 2)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the union node '{}' must have two inputs or more, it has {}",
             node.id, node.inputs.size());
-    if ((node.kind == NodeKind::Read || node.kind == NodeKind::Project) && node.columns.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the node '{}' has no columns", node.id);
+    if (node.kind == NodeKind::Window && node.aggregates.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the window node '{}' has no functions", node.id);
     if (!node.sets.empty() && node.condition.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the node '{}' has sets, so it must have a filter", node.id);
     if (node.kind == NodeKind::Filter && node.condition.empty() && node.apply_runtime_filters.empty())
@@ -264,11 +305,22 @@ void checkNodeFields(const PlanDocument::Node & node)
             "Plan document: the filter node '{}' has no condition and applies no runtime filters", node.id);
     if (node.kind == NodeKind::Aggregate && node.keys.empty() && node.aggregates.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the aggregate node '{}' has no keys and no aggregates", node.id);
+    if (!node.grouping.empty() && node.grouping != "rollup" && node.grouping != "cube")
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Plan document: unknown value '{}' of the field 'grouping' of the aggregate node '{}', expected one of: rollup, cube",
+            node.grouping, node.id);
+    if (!node.grouping.empty() && node.keys.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Plan document: the aggregate node '{}' has the field 'grouping', so it must have keys", node.id);
     if (node.kind == NodeKind::Sort && node.sort_by.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the sort node '{}' has no sort elements", node.id);
     /// Without a limit, each node of the cluster would send all its rows, and the two phases would save nothing.
     if (node.kind == NodeKind::Sort && node.phase != PlanDocument::Phase::Single && !node.limit)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the sort node '{}' has a phase, so it must have a limit", node.id);
+    /// The first rows of each node of the cluster do not say which rows the sort of all rows skips.
+    if (node.kind == NodeKind::Sort && node.offset != 0 && (!node.limit || node.phase != PlanDocument::Phase::Single))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Plan document: the sort node '{}' has an offset, so it must have a limit and no phase", node.id);
 
     if (node.kind == NodeKind::Exchange)
     {
@@ -279,6 +331,10 @@ void checkNodeFields(const PlanDocument::Node & node)
             = node.exchange_kind == PlanDocument::ExchangeKind::Gather || node.exchange_kind == PlanDocument::ExchangeKind::Broadcast;
         if (is_kind_without_keys && has_keys)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the exchange '{}' of this kind cannot have keys", node.id);
+        /// Only a gather gives the rows of all nodes to one reader, which can merge them in their order.
+        if (node.exchange_kind != PlanDocument::ExchangeKind::Gather && !node.sort_by.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: the exchange '{}' has the field `sorted_by`, which only a gather exchange can have", node.id);
     }
 }
 
@@ -431,6 +487,13 @@ public:
         writeIntText(value, out);
     }
 
+    /// A field that is `true`. A field that is `false` is not written.
+    void flag(const char * name)
+    {
+        fieldName(name);
+        writeString("true", out);
+    }
+
     void field(const char * name, const Names & values)
     {
         fieldName(name);
@@ -485,6 +548,10 @@ const char * nodeKindName(PlanDocument::NodeKind kind)
         case PlanDocument::NodeKind::Sort: return "sort";
         case PlanDocument::NodeKind::Limit: return "limit";
         case PlanDocument::NodeKind::Distinct: return "distinct";
+        case PlanDocument::NodeKind::Window: return "window";
+        case PlanDocument::NodeKind::Union: return "union";
+        case PlanDocument::NodeKind::Intersect: return "intersect";
+        case PlanDocument::NodeKind::Except: return "except";
         case PlanDocument::NodeKind::Exchange: return "exchange";
     }
     UNREACHABLE();
@@ -526,7 +593,9 @@ void writeNode(const PlanDocument & document, const PlanDocument::Node & node, W
     writer.field("id", node.id);
     writer.field("op", String(nodeKindName(node.kind)));
 
-    if (node.kind == NodeKind::Join)
+    const bool has_list_of_inputs = node.kind == NodeKind::Join || node.kind == NodeKind::Union
+        || node.kind == NodeKind::Intersect || node.kind == NodeKind::Except;
+    if (has_list_of_inputs)
         writer.field("inputs", idsOf(document, node.inputs));
     else if (node.kind != NodeKind::Read)
         writer.field("input", document.nodes[node.inputs.at(0)].id);
@@ -556,7 +625,8 @@ void writeNode(const PlanDocument & document, const PlanDocument::Node & node, W
                 writer.field("strictness", node.join_strictness);
             if (!node.join_algorithm.empty())
                 writer.field("algorithm", node.join_algorithm);
-            writer.field("on", node.condition);
+            if (node.join_kind != "cross")
+                writer.field("on", node.condition);
             if (!node.build_runtime_filters.empty())
                 writer.field("build_runtime_filters", node.build_runtime_filters);
             break;
@@ -564,11 +634,15 @@ void writeNode(const PlanDocument & document, const PlanDocument::Node & node, W
             writer.field("keys", node.keys);
             writer.field("aggregates", node.aggregates);
             writePhase(writer, node.phase);
+            if (!node.grouping.empty())
+                writer.field("grouping", node.grouping);
             break;
         case NodeKind::Sort:
             writer.field("by", node.sort_by);
             if (node.limit)
                 writer.field("limit", *node.limit);
+            if (node.offset != 0)
+                writer.field("offset", node.offset);
             writePhase(writer, node.phase);
             break;
         case NodeKind::Limit:
@@ -578,11 +652,33 @@ void writeNode(const PlanDocument & document, const PlanDocument::Node & node, W
             break;
         case NodeKind::Distinct:
             writePhase(writer, node.phase);
+            if (node.keeps_order)
+                writer.flag("keeps_order");
+            break;
+        case NodeKind::Window:
+            if (!node.keys.empty())
+                writer.field("partition_by", node.keys);
+            if (!node.sort_by.empty())
+                writer.field("order_by", node.sort_by);
+            if (!node.frame.empty())
+                writer.field("frame", node.frame);
+            writer.field("functions", node.aggregates);
+            if (node.sorted_input)
+                writer.flag("sorted_input");
+            break;
+        case NodeKind::Union:
+            break;
+        case NodeKind::Intersect:
+        case NodeKind::Except:
+            if (node.is_distinct)
+                writer.flag("distinct");
             break;
         case NodeKind::Exchange:
             writer.field("kind", String(exchangeKindName(node.exchange_kind)));
             if (!node.keys.empty())
                 writer.field("keys", node.keys);
+            if (!node.sort_by.empty())
+                writer.field("sorted_by", node.sort_by);
             break;
     }
     if (!node.sets.empty())

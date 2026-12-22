@@ -92,6 +92,10 @@ void keepPlanAsWritten(const ContextMutablePtr & planning_context, bool is_distr
     for (const auto & [name, value] : settings_that_keep_plan_as_written)
         planning_context->setSetting(name, Field(value));
 
+    /// A name in an expression of a node is a column of the node's input. Without this, a column that the node
+    /// returns under the same name would be used, as in the `SELECT` list of a query.
+    planning_context->setSetting("prefer_column_name_to_alias", Field(true));
+
     /// The order of the joins and the side of each input are the ones of the document.
     planning_context->setSetting("query_plan_optimize_join_order_limit", Field(UInt64(0)));
     planning_context->setSetting("query_plan_join_swap_table", Field("false"));

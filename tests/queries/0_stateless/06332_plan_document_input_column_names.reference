@@ -1,0 +1,11 @@
+-- project: a new column uses an input column whose name another column takes
+10	2
+20	3
+-- project: two columns change names
+10	1
+20	2
+-- aggregate: an aggregate takes the name of an input column that another aggregate uses
+30	2
+-- the same on a cluster
+10	2
+20	3

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/MapWithMemoryTracking.h>
+#include <Interpreters/Context_fwd.h>
 #include <Interpreters/PlanDocument.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
@@ -19,5 +20,10 @@ using PlansOfSets = MapWithMemoryTracking<const FutureSetFromSubquery *, QueryPl
 /// The plan of a set of an `IN` is taken from `plans_of_sets`. A set that is not there must have its optimized plan
 /// itself. The optimization of a plan can fill a set of its `IN`, and such a set does not have its plan any more.
 PlanDocument exportPlanDocument(const QueryPlan & plan, const PlansOfSets & plans_of_sets = {});
+
+/// Turns off, for the planning of a query that is written as a plan document, the optimizations whose result has no
+/// form in a plan document: a read of something else than the rows of the table (a stored count, a projection, or the
+/// columns of only the rows of the result), and an aggregation whose first phase is below a join.
+void disablePlanningWithoutPlanDocumentForm(const ContextMutablePtr & context);
 
 }

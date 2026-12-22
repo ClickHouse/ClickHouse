@@ -44,39 +44,62 @@ struct PlanGroup
     size_t owner = 0;
     const IQueryPlanStep * step = nullptr;
     VectorWithMemoryTracking<GroupId> inputs;
+    /// For each input: whether the plan has a sort of the rows of that input. The optimizer removes such a sort step
+    /// and keeps its order as a requirement for the input.
+    VectorWithMemoryTracking<bool> has_sort_of_input;
 };
 
-/// A key of the memo with the document node that the plan of the key must match.
-struct KeyAtNode
+/// A place of the walk: the document node that the plan of a key must match.
+struct Place
+{
+    size_t node = 0;
+    /// The document has a sort of the rows of this place, so the plan can have a sort step as its first step. In
+    /// other places a sort that the optimizer adds is not a step of the document.
+    bool can_start_with_sort = false;
+    /// A gather above merges the rows in their order and no node between sorts them, so the order comes from a node
+    /// below: the requirement for it can go to the inputs of this place.
+    bool gives_order_to_gather = false;
+
+    bool operator==(const Place & other) const = default;
+};
+
+struct KeyAtPlace
 {
     DecisionKey key;
-    size_t node = 0;
+    Place place;
 
-    bool operator==(const KeyAtNode & other) const = default;
+    bool operator==(const KeyAtPlace & other) const = default;
 };
 
-struct KeyAtNodeHash
+struct KeyAtPlaceHash
 {
-    size_t operator()(const KeyAtNode & value) const
+    size_t operator()(const KeyAtPlace & value) const
     {
         size_t hash = DecisionKeyHash()(value.key);
-        boost::hash_combine(hash, value.node);
+        boost::hash_combine(hash, value.place.node);
+        boost::hash_combine(hash, value.place.can_start_with_sort);
+        boost::hash_combine(hash, value.place.gives_order_to_gather);
         return hash;
     }
 };
 
-using Nodes = VectorWithMemoryTracking<size_t>;
+using Places = VectorWithMemoryTracking<Place>;
 
-bool haveSameNames(const Names & left, const Names & right)
+/// The same names, each the same number of times, in any order. An exchange can have one key two times, and it then
+/// sends a row to another node than an exchange with that key one time.
+bool haveSameNames(Names left, Names right)
 {
-    return NameSet(left.begin(), left.end()) == NameSet(right.begin(), right.end());
+    std::ranges::sort(left);
+    std::ranges::sort(right);
+    return left == right;
 }
 
 /// Walks the document and the memo together from the root. At an operator node it takes an alternative that has the
 /// inputs of the plan that the optimizer got, so an alternative from a rule that changes the plan (a join with its sides
 /// exchanged, an aggregation below a join) does not match. At an exchange node it takes an exchange that the optimizer
-/// puts above the first step of the exchange's input node. Nowhere else it takes an exchange. When an alternative does
-/// not lead to a match of the whole subtree, the walk tries the next one.
+/// puts above the first step of the exchange's input node. Nowhere else it takes an exchange. It takes a sort that the
+/// optimizer adds only where a node of the document sorts: a `sort` node, or the input of a `window` node. When an
+/// alternative does not lead to a match of the whole subtree, the walk tries the next one.
 class PlanShapeMatcher
 {
 public:
@@ -91,7 +114,10 @@ public:
     {
         collectPlanGroups(root_key.group_id);
 
-        if (!matchKey(root_key, rootNodeOf(plan_groups.at(root_key.group_id).owner)))
+        /// The first step of the plan can be a sort: then the optimizer has it as the order of the result.
+        const Place root_place{
+            rootNodeOf(plan_groups.at(root_key.group_id).owner), !root_key.required_properties.sorting.empty(), false};
+        if (!matchKey(root_key, root_place))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Plan document: the optimizer cannot build this plan for {} nodes. {}",
                 memo.getContext().cluster_node_count, failure ? failure->message : String("The document has no nodes"));
@@ -138,7 +164,10 @@ private:
         plan_group.owner = owner->second;
         plan_group.step = expression->getQueryPlanStep();
         for (const auto & input : expression->inputs)
+        {
             plan_group.inputs.push_back(input.group_id);
+            plan_group.has_sort_of_input.push_back(!input.required_properties.sorting.empty());
+        }
         plan_groups.emplace(group_id, std::move(plan_group));
 
         for (const auto & input : expression->inputs)
@@ -182,17 +211,41 @@ private:
             shape.nodes[input_operator].id, shape.nodes[node].id);
     }
 
-    /// The document node that an input of an alternative at `node` must match. Nothing when the input must give an
-    /// order to another node: the sort of a `sort` node is done in that node, and an order that the input gives would
-    /// put the sort below the border of the two nodes.
-    [[nodiscard]] std::optional<size_t> nodeOfInput(const GroupExpression::Input & input, size_t node) const
+    /// The place that an input of an alternative at `place` must match. `has_sort_of_input` says that the plan of the
+    /// node has a sort of the rows of this input. Nothing when the input must give an order that no node of the
+    /// document makes in that place: then a sort would go below the border of two nodes.
+    [[nodiscard]] std::optional<Place> placeOfInput(const GroupExpression::Input & input, const Place & place, bool has_sort_of_input) const
     {
+        const size_t node = place.node;
+        const bool is_order_required = !input.required_properties.sorting.empty();
+        /// The order that a gather above needs goes on to this input when the node has no sort for it.
+        const bool gives_order_to_gather = place.gives_order_to_gather && is_order_required && !has_sort_of_input;
+
         const size_t input_owner = plan_groups.at(input.group_id).owner;
         if (input_owner == node)
-            return node;
-        if (!input.required_properties.sorting.empty())
-            return {};
-        return inputOfNode(node, input_owner);
+            return Place{node, has_sort_of_input, gives_order_to_gather};
+
+        const size_t input_node = inputOfNode(node, input_owner);
+        if (!is_order_required)
+            return Place{input_node, false, false};
+
+        const auto & input_shape = shape.nodes[input_node];
+        const bool is_exchange = input_shape.kind == PlanShape::NodeKind::Exchange;
+        /// A gather that merges sorted rows gives the order. Its input must have the order without a sort here.
+        if (is_exchange && input_shape.merges_sorted_rows)
+            return Place{input_node, false, false};
+        /// The `window` node below gives the order, so the requirement for it goes to that node.
+        if (!has_sort_of_input && shape.nodes[node].takes_order_of_input)
+            return Place{input_node, false, false};
+        if (!has_sort_of_input)
+            return gives_order_to_gather && !is_exchange ? std::optional<Place>(Place{input_node, false, true}) : std::nullopt;
+
+        if (!is_exchange)
+            return Place{input_node, true, false};
+        /// The rows lose their order in any other exchange. Only a `window` node sorts the rows that it gets from it.
+        if (shape.nodes[node].kind == PlanShape::NodeKind::Window)
+            return Place{input_node, true, false};
+        return {};
     }
 
     static bool isReadWithMode(const GroupExpression & alternative, PlanShape::ReadMode mode)
@@ -224,7 +277,8 @@ private:
                 /// on each node. There a gather that does not keep the order is not the plan of the document.
                 const auto * gather = typeid_cast<const GatherExchangeStep *>(step);
                 const bool is_above_partial_sort = shape.nodes[node.inputs.front()].kind == PlanShape::NodeKind::PartialSort;
-                return gather && gather->getMaintainSortDescription().has_value() == is_above_partial_sort;
+                const bool merges_sorted_rows = is_above_partial_sort || node.merges_sorted_rows;
+                return gather && gather->getMaintainSortDescription().has_value() == merges_sorted_rows;
             }
             case PlanShape::ExchangeKind::Broadcast:
                 return typeid_cast<const BroadcastExchangeStep *>(step) != nullptr;
@@ -259,13 +313,18 @@ private:
         UNREACHABLE();
     }
 
-    /// The distribution of the data that the exchange takes: a gather and a shuffle take the data of all nodes, a
-    /// broadcast and a scatter take the data of one node.
-    [[nodiscard]] ExpressionProperties sourceOfExchange(const PlanShape::Node & node) const
+    /// The properties of the data that the exchange takes: a gather and a shuffle take the data of all nodes, a
+    /// broadcast and a scatter take the data of one node. A gather that merges sorted rows takes them in their order.
+    [[nodiscard]] ExpressionProperties sourceOfExchange(const PlanShape::Node & node, const ExpressionProperties & required) const
     {
         ExpressionProperties source;
         if (node.exchange_kind == PlanShape::ExchangeKind::Gather || node.exchange_kind == PlanShape::ExchangeKind::Shuffle)
             source.distribution.node_count = memo.getContext().cluster_node_count;
+        if (node.merges_sorted_rows)
+        {
+            source.sorting = required.sorting;
+            source.sorting_for_window = required.sorting_for_window;
+        }
         return source;
     }
 
@@ -332,7 +391,7 @@ private:
     }
 
     /// Takes the alternative for the key and matches its inputs. Leaves no choices of this subtree when an input fails.
-    bool tryAlternative(const DecisionKey & key, const GroupExpressionPtr & alternative, size_t node, const Nodes & nodes_of_inputs)
+    bool tryAlternative(const DecisionKey & key, const GroupExpressionPtr & alternative, size_t node, const Places & places_of_inputs)
     {
         /// A choice is named by its key, so a plan cannot have two different choices for one key. A chain of exchanges
         /// that comes back to a distribution that it had (gather, scatter, gather) would need that.
@@ -345,7 +404,7 @@ private:
         for (size_t position = 0; position < alternative->inputs.size(); ++position)
         {
             const auto & input = alternative->inputs[position];
-            if (!matchKey(DecisionKey{input.group_id, input.required_properties}, nodes_of_inputs[position]))
+            if (!matchKey(DecisionKey{input.group_id, input.required_properties}, places_of_inputs[position]))
             {
                 removeChoicesAfter(choices_before);
                 return false;
@@ -354,34 +413,57 @@ private:
         return true;
     }
 
-    bool matchKey(const DecisionKey & key, size_t node)
+    bool matchKey(const DecisionKey & key, const Place & place)
     {
         checkStackSize();
 
-        const KeyAtNode key_at_node{key, node};
-        if (failed.contains(key_at_node))
+        const KeyAtPlace key_at_place{key, place};
+        if (failed.contains(key_at_place))
             return false;
 
-        const bool matched = shape.nodes[node].kind == PlanShape::NodeKind::Exchange
-            ? matchExchange(key, node)
-            : matchOperator(key, node);
+        const bool matched = shape.nodes[place.node].kind == PlanShape::NodeKind::Exchange
+            ? matchExchange(key, place)
+            : matchOperator(key, place);
         if (!matched)
-            failed.insert(key_at_node);
+            failed.insert(key_at_place);
         return matched;
+    }
+
+    static bool isSort(const GroupExpression & alternative)
+    {
+        return alternative.isEnforcer() && typeid_cast<const SortingStep *>(alternative.getQueryPlanStep()) != nullptr;
+    }
+
+    /// Takes a sort that the optimizer adds for the key. The plan below the sort must match the same node.
+    bool trySorts(const DecisionKey & key, size_t node)
+    {
+        for (const auto & alternative : getDecisionAlternatives(memo, key))
+            if (isSort(*alternative) && tryAlternative(key, alternative, node, Places{Place{node, false, false}}))
+                return true;
+        return false;
     }
 
     bool tryExchanges(const DecisionKey & key, size_t node)
     {
         const auto & exchange = shape.nodes[node];
+        /// The input of a gather that merges sorted rows has the order without a sort above it.
+        const Places places_of_inputs{Place{exchange.inputs.front(), false, exchange.merges_sorted_rows}};
         for (const auto & alternative : getDecisionAlternatives(memo, key))
-            if (isExchangeOfNode(*alternative, exchange) && tryAlternative(key, alternative, node, exchange.inputs))
+            if (isExchangeOfNode(*alternative, exchange) && tryAlternative(key, alternative, node, places_of_inputs))
                 return true;
         return false;
     }
 
-    bool matchExchange(const DecisionKey & key, size_t node)
+    bool matchExchange(const DecisionKey & key, const Place & place)
     {
+        const size_t node = place.node;
         const auto & exchange = shape.nodes[node];
+
+        /// The node above sorts the rows that it gets from the exchange: the sort is above the exchange.
+        const bool is_order_required = !key.required_properties.sorting.empty();
+        if (is_order_required && !exchange.merges_sorted_rows && place.can_start_with_sort)
+            return trySorts(key, node);
+
         if (!canGiveDistribution(exchange, key.required_properties.distribution))
         {
             noteFailure(/*is_definite=*/ false, fmt::format(
@@ -394,9 +476,10 @@ private:
 
         /// The search makes the exchanges for a key once, from the implementations that the group has at that time,
         /// so the memo can have no exchange here although the exchange is correct.
-        if (enforced.insert(KeyAtNode{key, node}).second)
+        if (enforced.insert(KeyAtPlace{key, place}).second)
         {
-            optimizer.enforceOverSource(key.group_id, key.required_properties, sourceOfExchange(exchange));
+            optimizer.enforceOverSource(
+                key.group_id, key.required_properties, sourceOfExchange(exchange, key.required_properties));
             /// The memo has more alternatives now, so an earlier failure can be a match.
             failed.clear();
             if (tryExchanges(key, node))
@@ -409,28 +492,29 @@ private:
         return false;
     }
 
-    /// The document nodes that the inputs of the alternative must match. Nothing when the alternative is not the
-    /// operator that the document has at `node`.
-    std::optional<Nodes> nodesOfInputs(GroupId group_id, const GroupExpression & alternative, size_t node)
+    /// The places that the inputs of the alternative must match. Nothing when the alternative is not the operator that
+    /// the document has at `place`.
+    std::optional<Places> placesOfInputs(GroupId group_id, const GroupExpression & alternative, const Place & place)
     {
         const auto * step = alternative.getQueryPlanStep();
 
+        const size_t node = place.node;
         const auto node_kind = shape.nodes[node].kind;
 
         if (alternative.isEnforcer())
         {
-            /// The sort of a `sort` node: the optimizer keeps a sort without a limit as a required order and adds the
-            /// step again. An exchange is taken only at an exchange node. A node of a sort in two phases has a limit,
-            /// so its sort is a step of the plan and not a required order.
+            /// The sort of a node that sorts: the optimizer keeps a sort without a limit as a required order and adds
+            /// the step again. An exchange is taken only at an exchange node. A node of a sort in two phases has a
+            /// limit, so its sort is a step of the plan and not a required order.
             const bool is_sort_in_two_phases = node_kind == PlanShape::NodeKind::PartialSort || node_kind == PlanShape::NodeKind::FinalSort;
-            if (typeid_cast<const SortingStep *>(step) == nullptr || is_sort_in_two_phases)
+            if (!isSort(alternative) || is_sort_in_two_phases || !place.can_start_with_sort)
                 return {};
-            return Nodes{node};
+            return Places{Place{node, false, false}};
         }
 
         const auto plan_group_it = plan_groups.find(group_id);
         if (plan_group_it == plan_groups.end())
-            return nodesOfPartialOperatorInput(group_id, alternative, node);
+            return placesOfPartialOperatorInput(group_id, alternative, node);
 
         const auto & plan_group = plan_group_it->second;
         if (plan_group.owner != node)
@@ -455,28 +539,28 @@ private:
             if (plan_groups.contains(partial_group_id))
                 return {};
             input_of_partial_operator[partial_group_id] = plan_group.inputs.front();
-            return Nodes{shape.nodes[node].inputs.front()};
+            return Places{Place{shape.nodes[node].inputs.front(), false, false}};
         }
 
         if (alternative.inputs.size() != plan_group.inputs.size())
             return {};
 
-        Nodes nodes;
+        Places places;
         for (size_t position = 0; position < plan_group.inputs.size(); ++position)
         {
             if (alternative.inputs[position].group_id != plan_group.inputs[position])
                 return {};
-            const auto input_node = nodeOfInput(alternative.inputs[position], node);
-            if (!input_node)
+            const auto input_place = placeOfInput(alternative.inputs[position], place, plan_group.has_sort_of_input[position]);
+            if (!input_place)
                 return {};
-            nodes.push_back(*input_node);
+            places.push_back(*input_place);
         }
 
         const bool is_read = shape.nodes[node].kind == PlanShape::NodeKind::Read && plan_group.inputs.empty();
         if (is_read && !isReadWithMode(alternative, shape.nodes[node].read_mode))
             return {};
 
-        return nodes;
+        return places;
     }
 
     /// Whether the alternative is the first phase of the operator that the document has at `node`.
@@ -499,7 +583,7 @@ private:
     }
 
     /// For a group that the split of an operator in two phases added.
-    std::optional<Nodes> nodesOfPartialOperatorInput(GroupId group_id, const GroupExpression & alternative, size_t node) const
+    std::optional<Places> placesOfPartialOperatorInput(GroupId group_id, const GroupExpression & alternative, size_t node) const
     {
         const auto operator_input = input_of_partial_operator.find(group_id);
         if (operator_input == input_of_partial_operator.end())
@@ -512,24 +596,31 @@ private:
             || alternative.inputs.front().group_id != operator_input->second)
             return {};
 
-        const auto input_node = nodeOfInput(alternative.inputs.front(), node);
-        if (!input_node)
+        const auto input_place = placeOfInput(alternative.inputs.front(), Place{node, false, false}, /*has_sort_of_input=*/ false);
+        if (!input_place)
             return {};
-        return Nodes{*input_node};
+        return Places{*input_place};
     }
 
-    bool matchOperator(const DecisionKey & key, size_t node)
+    bool matchOperator(const DecisionKey & key, const Place & place)
     {
-        for (const auto & alternative : getDecisionAlternatives(memo, key))
+        /// The rows can have the required order without a sort, for example from a `window` node below with the same
+        /// order. So the alternatives without a sort are tried first.
+        for (const bool take_sort : {false, true})
         {
-            const auto nodes_of_inputs = nodesOfInputs(key.group_id, *alternative, node);
-            if (nodes_of_inputs && tryAlternative(key, alternative, node, *nodes_of_inputs))
-                return true;
+            for (const auto & alternative : getDecisionAlternatives(memo, key))
+            {
+                if (isSort(*alternative) != take_sort)
+                    continue;
+                const auto places_of_inputs = placesOfInputs(key.group_id, *alternative, place);
+                if (places_of_inputs && tryAlternative(key, alternative, place.node, *places_of_inputs))
+                    return true;
+            }
         }
 
         noteFailure(/*is_definite=*/ true, fmt::format(
             "No alternative of the optimizer matches {} and its inputs where {} is required; the optimizer has: {}",
-            describeNode(shape.nodes[node]), key.required_properties.dump(), describeAlternatives(key)));
+            describeNode(shape.nodes[place.node]), key.required_properties.dump(), describeAlternatives(key)));
         return false;
     }
 
@@ -545,9 +636,9 @@ private:
     VectorWithMemoryTracking<Choice> choices;
     UnorderedSetWithMemoryTracking<DecisionKey, DecisionKeyHash> chosen_keys;
     /// Keys that cannot match a node, so the walk does not try them again from another alternative above.
-    UnorderedSetWithMemoryTracking<KeyAtNode, KeyAtNodeHash> failed;
+    UnorderedSetWithMemoryTracking<KeyAtPlace, KeyAtPlaceHash> failed;
     /// Keys for which the optimizer was asked to make the exchanges again.
-    UnorderedSetWithMemoryTracking<KeyAtNode, KeyAtNodeHash> enforced;
+    UnorderedSetWithMemoryTracking<KeyAtPlace, KeyAtPlaceHash> enforced;
     std::optional<Failure> failure;
 };
 

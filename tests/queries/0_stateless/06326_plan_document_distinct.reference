@@ -19,16 +19,13 @@ k2
 1	k0
 Output: e_user, e_kind
 
-Expression (Project names)
-└──Distinct (Local DISTINCT)
-   └──GatherExchange
-      └──Distinct (Preliminary DISTINCT)
+Distinct (Local DISTINCT)
+└──GatherExchange
+   └──Distinct (Preliminary DISTINCT)
+      └──Expression (Project names)
          └──Expression (Projection)
             └──Expression (Change column names to column identifiers)
-               └──Expression (Project names)
-                  └──Expression (Projection)
-                     └──Expression (Change column names to column identifiers)
-                        └──ReadFromMergeTree (ParallelRead default.t_doc_events)
+               └──ReadFromMergeTree (ParallelRead default.t_doc_events)
 -- the final phase on every node: equal rows go to one node by a key
 0	k0
 0	k1
@@ -40,4 +37,4 @@ Expression (Project names)
   {"id": "exchange_3", "op": "exchange", "input": "distinct_2", "kind": "shuffle", "keys": ["e_user"]},
   {"id": "distinct_4", "op": "distinct", "input": "exchange_3", "phase": "final"},
   {"id": "exchange_5", "op": "exchange", "input": "distinct_4", "kind": "gather"}]}
--- phases that are not correct
+-- the key of an exchange is not a column of the node below it

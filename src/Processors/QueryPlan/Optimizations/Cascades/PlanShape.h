@@ -35,6 +35,9 @@ struct PlanShape
         /// merges these rows. In the plan that the optimizer gets, the two nodes are one sort with a limit.
         PartialSort,
         FinalSort,
+        /// Sorts the rows of its input by the partition keys and the order of the window, also when the rows come
+        /// from an exchange.
+        Window,
         /// Every other operator: filter, join, one-phase aggregation, sort, limit.
         Operator,
         Exchange,
@@ -63,6 +66,11 @@ struct PlanShape
         ReadMode read_mode = ReadMode::Single;
         ExchangeKind exchange_kind = ExchangeKind::Gather;
         Names exchange_keys;
+        /// A gather that merges the rows of the nodes of the cluster in the order that they have.
+        bool merges_sorted_rows = false;
+        /// A `Window` node whose input is a `Window` node that gives the rows in the needed order. The plan of the
+        /// node then has no sort of its input.
+        bool takes_order_of_input = false;
         /// Positions in `nodes`.
         VectorWithMemoryTracking<size_t> inputs;
     };

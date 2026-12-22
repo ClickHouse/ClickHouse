@@ -22,7 +22,8 @@ namespace DB
 /// rows move between the nodes of a cluster, so a document with exchanges describes a distributed plan.
 ///
 /// A node can be an input of more than one node. Its rows are then made one time, and each of those nodes gets all
-/// of them.
+/// of them. The plan must have a join with these nodes below its two inputs: only a join reads the saved rows after
+/// all of them are saved.
 ///
 /// The right side of an `IN` can be the rows of another plan of the document. The node with the `IN` names the root
 /// node of that plan in its field `sets`, and its condition has the id of that node in the place of a subquery:
@@ -41,6 +42,31 @@ namespace DB
 ///
 /// The document names both places. The server does not move a filter: it only checks that the rows which the filter
 /// drops in that place cannot be in the result, see `checkPlanDocumentRuntimeFilters`.
+///
+/// A `window` node sorts its input by the partition keys and then by the order elements, and adds one column for
+/// each function. With `"sorted_input": true` it does not sort: the document says that the rows come in this order
+/// already. The server checks that: the input must be a `window` node that sorts by the same columns first and has no
+/// more partition keys than this node.
+///
+///   {"id": "w", "op": "window", "input": "s", "partition_by": ["city"], "order_by": ["day ASC"],
+///    "frame": "ROWS BETWEEN 6 PRECEDING AND CURRENT ROW", "functions": ["avg(total) AS week_avg"]}
+///
+/// An `aggregate` node with `"grouping": "rollup"` or `"grouping": "cube"` also returns the rows of the subtotals, as
+/// `GROUP BY ... WITH ROLLUP` and `WITH CUBE` do. Its field `aggregates` can then have calls of `grouping` over its keys.
+///
+/// A `union` node returns the rows of all its inputs. The inputs have the same number of columns, a column of the
+/// result is the columns of the inputs in the same position, and it has the name that the first input gives it.
+///
+/// An `intersect` node and an `except` node have two inputs, with the columns as for a `union` node. As `INTERSECT ALL`
+/// and `EXCEPT ALL`, they count the equal rows: a row that the first input has 3 times and the second input has 1 time
+/// is 1 time in the result of `intersect` and 2 times in the result of `except`. With `"distinct": true` they are
+/// `INTERSECT DISTINCT` and `EXCEPT DISTINCT`: the result has no equal rows.
+///
+/// A `distinct` node removes the equal rows of its input, by all columns. With `"phase": "partial"` it only removes a
+/// part of them, in each stream of rows on its own, so that less rows come to a sort, a union or an exchange above it.
+/// A `distinct` node above must then remove the rest. With `"phase": "final"` the node is only the step that removes
+/// all equal rows; without a phase the server also adds the partial step below it. With `"keeps_order": true` the rows
+/// leave the node in the order of its input.
 struct PlanDocument
 {
     enum class NodeKind : uint8_t
@@ -53,6 +79,10 @@ struct PlanDocument
         Sort,
         Limit,
         Distinct,
+        Window,
+        Union,
+        Intersect,
+        Except,
         Exchange,
     };
 
@@ -65,11 +95,10 @@ struct PlanDocument
         Replicated,
     };
 
-    /// An aggregation, a sort with a limit or a `DISTINCT` in two phases. A `Partial` aggregate node makes aggregation
-    /// states and its `Final` node merges them. A `Partial` sort node keeps the first rows of each node of the cluster
-    /// and its `Final` node merges them in the sort order. A `Partial` distinct node removes a part of the equal rows
-    /// where its input is, so that less rows move, and its `Final` node removes the rest. A `Final` node has its
-    /// `Partial` node below it, with only exchanges between them.
+    /// An aggregation or a sort with a limit in two phases. A `Partial` aggregate node makes aggregation states and its
+    /// `Final` node merges them. A `Partial` sort node keeps the first rows of each node of the cluster and its `Final`
+    /// node merges them in the sort order. Such a `Final` node has its `Partial` node below it, with only exchanges
+    /// between them. The phases of a `distinct` node are two steps that do not need each other, see above.
     enum class Phase : uint8_t
     {
         Single,
@@ -97,7 +126,8 @@ struct PlanDocument
     {
         String id;
         NodeKind kind = NodeKind::Read;
-        /// Positions in `nodes`. One input, two for `join`, none for `read`.
+        /// Positions in `nodes`. One input, two for `join`, `intersect` and `except`, two or more for `union`, none
+        /// for `read`.
         VectorWithMemoryTracking<size_t> inputs;
         /// `read` and `filter`: positions in `nodes` of the root nodes of the plans whose rows are the right side of
         /// an `IN` in the condition.
@@ -123,16 +153,30 @@ struct PlanDocument
         String join_strictness;
         String join_algorithm;
 
-        /// `aggregate`: expressions of the keys. `exchange`: names of the key columns.
+        /// `aggregate`: expressions of the keys. `exchange`: names of the key columns. `window`: names of the columns
+        /// of `PARTITION BY`.
         Names keys;
-        /// `aggregate`: aggregate function calls with optional aliases.
+        /// `aggregate`: aggregate function calls with optional aliases. `window`: the calls of the window functions,
+        /// without `OVER`, with aliases.
         Names aggregates;
         /// `aggregate`, `sort` and `distinct`
         Phase phase = Phase::Single;
+        /// `aggregate`: `rollup` or `cube` when the node also returns the rows of the subtotals. Empty in other nodes.
+        String grouping;
+        /// `distinct`: the rows leave the node in the order of its input.
+        bool keeps_order = false;
+        /// `window`: the rows of the input come in the order of the node, so the node does not sort them.
+        bool sorted_input = false;
+        /// `intersect` and `except`: the result has no equal rows.
+        bool is_distinct = false;
 
-        /// `sort`: the elements of `ORDER BY`.
+        /// `sort`: the elements of `ORDER BY`. `window`: the elements of `ORDER BY` of the window. A gather `exchange`:
+        /// the order that the rows of each node of the cluster have and that the exchange keeps, when it has one.
         Names sort_by;
-        /// `sort` and `limit`
+        /// `window`: the frame as in SQL, such as `ROWS BETWEEN 1 PRECEDING AND CURRENT ROW`. Empty for the default frame.
+        String frame;
+        /// `sort` and `limit`: the number of rows that the node returns, after it skips the first `offset` rows. A
+        /// `sort` node with them is the sort and the limit of `ORDER BY ... LIMIT ... OFFSET ...`.
         std::optional<UInt64> limit;
         UInt64 offset = 0;
 

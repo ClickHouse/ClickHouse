@@ -1,5 +1,5 @@
 -- A `distinct` node of a plan document removes equal rows. On a cluster it can have two phases: the partial node
--- removes a part of the equal rows where its input is, the final node removes the rest.
+-- removes a part of the equal rows where its input is, the final node above it removes the rest.
 
 DROP TABLE IF EXISTS t_doc_events;
 DROP TABLE IF EXISTS t_doc_users;
@@ -22,8 +22,9 @@ RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
   {"id": "s", "op": "sort", "input": "d", "by": ["e_kind"]}]}$plan$;
 
 SELECT '-- the document of a query with DISTINCT';
+-- With one thread the planner does not add the partial step, and the node is then `"phase": "final"`.
 EXPLAIN plan_document = 1 SELECT DISTINCT e_kind FROM t_doc_events
-SETTINGS optimize_distinct_in_order = 0, optimize_read_in_order = 0;
+SETTINGS optimize_distinct_in_order = 0, optimize_read_in_order = 0, max_threads = 2;
 
 SELECT '-- a semi join returns the columns of both inputs';
 RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
@@ -67,29 +68,13 @@ EXPLAIN plan_document = 1 RUN PLAN $plan${"version": 1, "result": "g", "nodes": 
   {"id": "fd", "op": "distinct", "input": "sh", "phase": "final"},
   {"id": "g", "op": "exchange", "input": "fd", "kind": "gather"}]}$plan$;
 
-SELECT '-- phases that are not correct';
--- A partial node without a final node.
-RUN PLAN $plan${"version": 1, "result": "g", "nodes": [
-  {"id": "e", "op": "read", "table": "t_doc_events", "columns": ["e_kind"], "mode": "parallel"},
-  {"id": "pd", "op": "distinct", "input": "e", "phase": "partial"},
-  {"id": "g", "op": "exchange", "input": "pd", "kind": "gather"}]}$plan$; -- { serverError BAD_ARGUMENTS }
--- A final node without a partial node.
-RUN PLAN $plan${"version": 1, "result": "fd", "nodes": [
-  {"id": "e", "op": "read", "table": "t_doc_events", "columns": ["e_kind"], "mode": "parallel"},
-  {"id": "g", "op": "exchange", "input": "e", "kind": "gather"},
-  {"id": "fd", "op": "distinct", "input": "g", "phase": "final"}]}$plan$; -- { serverError BAD_ARGUMENTS }
--- The key of an exchange between the phases is not a column of the node.
+SELECT '-- the key of an exchange is not a column of the node below it';
 RUN PLAN $plan${"version": 1, "result": "g", "nodes": [
   {"id": "e", "op": "read", "table": "t_doc_events", "columns": ["e_user", "e_kind"], "mode": "parallel"},
   {"id": "pd", "op": "distinct", "input": "e", "phase": "partial"},
   {"id": "sh", "op": "exchange", "input": "pd", "kind": "shuffle", "keys": ["e_id"]},
   {"id": "fd", "op": "distinct", "input": "sh", "phase": "final"},
   {"id": "g", "op": "exchange", "input": "fd", "kind": "gather"}]}$plan$; -- { serverError BAD_ARGUMENTS }
--- A phase in a plan for one node.
-RUN PLAN $plan${"version": 1, "result": "fd", "nodes": [
-  {"id": "e", "op": "read", "table": "t_doc_events", "columns": ["e_kind"]},
-  {"id": "pd", "op": "distinct", "input": "e", "phase": "partial"},
-  {"id": "fd", "op": "distinct", "input": "pd", "phase": "final"}]}$plan$; -- { serverError BAD_ARGUMENTS }
 
 DROP TABLE t_doc_events;
 DROP TABLE t_doc_users;

@@ -1,0 +1,53 @@
+-- a sort element with `WITH FILL`, then the same query
+0	0
+2	0
+3	10
+4	0
+6	20
+8	0
+9	30
+10	0
+0	0
+2	0
+3	10
+4	0
+6	20
+8	0
+9	30
+10	0
+-- the document of a query with `WITH FILL`
+{"version": 1, "result": "sort_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_points", "columns": ["p_x", "p_value"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["materialize(p_x) AS p_x", "p_value"]},
+  {"id": "sort_3", "op": "sort", "input": "project_2", "by": ["p_x ASC WITH FILL FROM 0 TO 12 STEP 2"]}]}
+-- `INTERPOLATE` has no form in a document
+-- each node sorts its rows, a gather merges them, then the same query
+7	307
+7	607
+7	907
+7	1207
+7	1507
+7	307
+7	607
+7	907
+7	1207
+7	1507
+Output: p_x, p_value
+
+GatherExchange
+└──Expression (Project names)
+   └──Sorting
+      └──Expression (Before ORDER BY)
+         └──Expression (Projection)
+            └──Expression (Change column names to column identifiers)
+               └──Expression (Project names)
+                  └──Expression (Projection)
+                     └──Filter (WHERE)
+                        └──Expression (Change column names to column identifiers)
+                           └──ReadFromMergeTree (ParallelRead default.t_doc_points)
+-- the document of a plan from a document has the same operators and exchanges
+{"version": 1, "result": "exchange_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_points", "columns": ["p_x", "p_value"], "filter": "(p_value % 300) = 7", "mode": "parallel"},
+  {"id": "sort_2", "op": "sort", "input": "read_1", "by": ["p_x DESC", "p_value ASC"]},
+  {"id": "exchange_3", "op": "exchange", "input": "sort_2", "kind": "gather", "sorted_by": ["p_x DESC", "p_value ASC"]}]}
+-- gathers with an order that are not correct

@@ -7,6 +7,7 @@
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/QueryTreePassManager.h>
 #include <Analyzer/TableNode.h>
+#include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
 #include <Common/Exception.h>
 #include <Common/MapWithMemoryTracking.h>
@@ -16,14 +17,19 @@
 #include <Core/Joins.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
 #include <Interpreters/PlanDocument.h>
 #include <Interpreters/PlanDocumentRuntimeFilters.h>
 #include <Interpreters/PreparedSets.h>
+#include <Interpreters/SelectIntersectExceptQueryVisitor.h>
 #include <Interpreters/SelectQueryOptions.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
+#include <Parsers/ASTWindowDefinition.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/ParserSelectWithUnionQuery.h>
@@ -34,6 +40,7 @@
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
 #include <Processors/QueryPlan/CommonSubplanStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
+#include <Processors/QueryPlan/CubeStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
@@ -41,6 +48,7 @@
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
+#include <Processors/QueryPlan/RollupStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
 #include <QueryPipeline/SizeLimits.h>
@@ -135,8 +143,15 @@ String commaSeparated(const Names & texts)
     return result;
 }
 
+/// The `SELECT` list of a node that returns rows without columns, for example the input of `count()`. A query cannot
+/// have an empty list, so the plan of such a node returns one constant.
+constexpr auto SELECT_LIST_WITHOUT_COLUMNS = "1";
+
 String backQuotedColumns(const Names & names)
 {
+    if (names.empty())
+        return SELECT_LIST_WITHOUT_COLUMNS;
+
     Names quoted;
     for (const auto & name : names)
         quoted.push_back(backQuote(name));
@@ -390,6 +405,10 @@ private:
                     shape_node.kind = PlanShape::NodeKind::Project;
                     break;
                 case NodeKind::Aggregate:
+                    /// With `ROLLUP` or `CUBE` the plan has no step that only merges the states: the step that adds the
+                    /// subtotals merges them. So the two nodes are two operators of the plan that the optimizer gets.
+                    if (!node.grouping.empty())
+                        break;
                     if (node.phase == PlanDocument::Phase::Partial)
                         shape_node.kind = PlanShape::NodeKind::PartialAggregate;
                     else if (node.phase == PlanDocument::Phase::Final)
@@ -401,10 +420,15 @@ private:
                     else if (node.phase == PlanDocument::Phase::Final)
                         shape_node.kind = PlanShape::NodeKind::FinalSort;
                     break;
+                case NodeKind::Window:
+                    shape_node.kind = PlanShape::NodeKind::Window;
+                    shape_node.takes_order_of_input = takesOrderOfInput(node);
+                    break;
                 case NodeKind::Exchange:
                     shape_node.kind = PlanShape::NodeKind::Exchange;
                     shape_node.exchange_kind = toShapeExchangeKind(node.exchange_kind);
                     shape_node.exchange_keys = node.keys;
+                    shape_node.merges_sorted_rows = !node.sort_by.empty();
                     break;
                 default:
                     break;
@@ -528,12 +552,14 @@ private:
         while (depth < path_of_reader.size() && depth < path_of_writer.size() && path_of_reader[depth] == path_of_writer[depth])
             ++depth;
 
-        /// The two uses are in one plan, and only a join has two inputs.
+        /// The two uses are in one plan. When no join has both of them below it, a `union`, `intersect` or `except`
+        /// node does, and such a node does not read one input to the end before it starts another.
         const bool is_one_join = depth < path_of_reader.size() && depth < path_of_writer.size()
             && path_of_reader[depth].join == path_of_writer[depth].join;
         if (!is_one_join)
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Two uses of the node '{}' of a plan document are not below one join", shared_node.id);
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: the node '{}' is an input of more than one node, and no join has these nodes below its two "
+                "inputs. Only a join reads the saved rows of such a node after all of them are saved", shared_node.id);
         return path_of_writer[depth].join;
     }
 
@@ -590,6 +616,8 @@ private:
                         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                             "Plan document: the key '{}' of the exchange node '{}' is not a column of its input. The input has: {}",
                             key, node.id, fmt::join(input.getCurrentHeader()->getNames(), ", "));
+                if (!node.sort_by.empty())
+                    requireOrderOfMergedRows(node, input);
                 return input;
             }
             case NodeKind::Read:
@@ -608,8 +636,43 @@ private:
                 return importLimit(index);
             case NodeKind::Distinct:
                 return importDistinct(index);
+            case NodeKind::Window:
+                return importWindow(index);
+            case NodeKind::Union:
+            case NodeKind::Intersect:
+            case NodeKind::Except:
+                return importSetOperation(index);
         }
         UNREACHABLE();
+    }
+
+    /// A gather with `sorted_by` merges the rows of the nodes of the cluster in that order. The optimizer keeps a sort
+    /// without a limit as an order that the rows must have, and it removes the step. So the sort step here only says
+    /// which order the rows of the exchange have: `pinPlanShape` takes the gather that keeps this order, and it takes
+    /// no sort for it.
+    void requireOrderOfMergedRows(const Node & node, QueryPlan & input) const
+    {
+        const auto & header = input.getCurrentHeader();
+        SortDescription description;
+        for (const auto & text : node.sort_by)
+        {
+            ParserOrderByElement parser;
+            const auto & settings = context->getSettingsRef();
+            const ASTPtr ast = parseQuery(
+                parser, text, fmt::format("an element of `sorted_by` of the plan node '{}'", node.id),
+                settings[Setting::max_query_size], settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
+
+            const auto & element = ast->as<ASTOrderByElement &>();
+            const auto * column = element.children.front()->as<ASTIdentifier>();
+            if (!column || element.getCollation() || element.with_fill || !header->has(column->name()))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: the element '{}' of `sorted_by` of the exchange node '{}' must be a column of its input "
+                    "with a direction. The input has: {}", text, node.id, fmt::join(header->getNames(), ", "));
+            description.emplace_back(column->name(), element.direction, element.nulls_direction);
+        }
+
+        input.addStep(std::make_unique<SortingStep>(
+            header, std::move(description), /*limit_=*/ 0, SortingStep::Settings(context->getSettingsRef())));
     }
 
     QueryPlan importRead(size_t index)
@@ -685,8 +748,10 @@ private:
     {
         const auto & node = document.nodes[index];
         auto input = importNode(node.inputs.front());
-        const auto select = fmt::format("SELECT {} FROM {}",
-            commaSeparated(checkedExpressionsWithAliases(node.columns, node, "a column")), inputTableName(0));
+        const auto columns = node.columns.empty()
+            ? String(SELECT_LIST_WITHOUT_COLUMNS)
+            : commaSeparated(checkedExpressionsWithAliases(node.columns, node, "a column"));
+        const auto select = fmt::format("SELECT {} FROM {}", columns, inputTableName(0));
         return planSelect(index, select, makeInputs(std::move(input)), Context::createCopy(context));
     }
 
@@ -694,12 +759,16 @@ private:
     {
         const auto & node = document.nodes[index];
 
-        static const NameSet kinds{"inner", "left", "right", "full"};
+        static const NameSet kinds{"inner", "left", "right", "full", "cross"};
         static const NameSet strictnesses{"all", "any", "semi", "anti"};
         if (!kinds.contains(node.join_kind))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Plan document: unknown kind '{}' of the join node '{}', expected one of: inner, left, right, full",
+                "Plan document: unknown kind '{}' of the join node '{}', expected one of: inner, left, right, full, cross",
                 node.join_kind, node.id);
+        const bool is_cross = node.join_kind == "cross";
+        if (is_cross && (node.join_strictness != "all" || !node.build_runtime_filters.empty()))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: the cross join node '{}' cannot have a strictness or make runtime filters", node.id);
         if (!strictnesses.contains(node.join_strictness))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Plan document: unknown strictness '{}' of the join node '{}', expected one of: all, any, semi, anti",
@@ -743,9 +812,10 @@ private:
         if (node.join_strictness != "all")
             join_keywords += " " + Poco::toUpper(node.join_strictness);
 
-        const auto select = fmt::format("SELECT {} FROM {} {} JOIN {} ON {}",
-            backQuotedColumns(result_names), inputTableName(0), join_keywords, inputTableName(1),
-            checkedExpression(node.condition, node, "the `on` expression"));
+        auto select = fmt::format("SELECT {} FROM {} {} JOIN {}",
+            backQuotedColumns(result_names), inputTableName(0), join_keywords, inputTableName(1));
+        if (!is_cross)
+            select += fmt::format(" ON {}", checkedExpression(node.condition, node, "the `on` expression"));
 
         auto node_context = Context::createCopy(context);
         if (!node.join_algorithm.empty())
@@ -939,10 +1009,11 @@ private:
             input_owner_index = findPartialNode(index, "aggregate");
             const auto & partial_node = document.nodes[input_owner_index];
             if (checkedExpressions(partial_node.keys, partial_node, "a key") != keys
-                || checkedExpressionsWithAliases(partial_node.aggregates, partial_node, "an aggregate") != aggregates)
+                || checkedExpressionsWithAliases(partial_node.aggregates, partial_node, "an aggregate") != aggregates
+                || partial_node.grouping != node.grouping)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Plan document: the final aggregate node '{}' and its partial aggregate node '{}' must have the same keys "
-                    "and the same aggregates", node.id, partial_node.id);
+                    "Plan document: the final aggregate node '{}' and its partial aggregate node '{}' must have the same keys, "
+                    "the same aggregates and the same field `grouping`", node.id, partial_node.id);
         }
 
         auto input = importNode(document.nodes[input_owner_index].inputs.front());
@@ -952,6 +1023,8 @@ private:
         String select = fmt::format("SELECT {} FROM {}", commaSeparated(select_list), inputTableName(0));
         if (!keys.empty())
             select += fmt::format(" GROUP BY {}", commaSeparated(keys));
+        if (!node.grouping.empty())
+            select += node.grouping == "rollup" ? " WITH ROLLUP" : " WITH CUBE";
 
         auto plan = planSelect(index, select, makeInputs(std::move(input)), Context::createCopy(context), input_owner_index);
         if (node.phase == PlanDocument::Phase::Final)
@@ -1031,46 +1104,224 @@ private:
             backQuotedColumns(input.getCurrentHeader()->getNames()), inputTableName(0), commaSeparated(checkedSortElements(node)));
         if (node.limit)
             select += fmt::format(" LIMIT {}", *node.limit);
+        if (node.offset != 0)
+            select += fmt::format(" OFFSET {}", node.offset);
 
         return planSelect(index, select, makeInputs(std::move(input)), Context::createCopy(context), input_owner_index);
     }
 
-    /// `DISTINCT` by all columns of the input. The planner makes two steps for it: one removes a part of the equal rows
-    /// in each stream, the other removes the rest. With two phases in the document, the first step is the partial node.
+    /// `DISTINCT` by all columns of the input. The two steps of the plan are the same as the planner makes for
+    /// `SELECT DISTINCT`: the first removes a part of the equal rows in each stream, the second removes the rest.
+    /// A node with a phase is one of the two steps.
     QueryPlan importDistinct(size_t index)
     {
         const auto & node = document.nodes[index];
-        checkIsNotPartial(node, "distinct");
+        auto plan = importNode(node.inputs.front());
 
-        const size_t input_owner_index = node.phase == PlanDocument::Phase::Final ? findPartialNode(index, "distinct") : index;
-        auto input = importNode(document.nodes[input_owner_index].inputs.front());
-        const auto columns = input.getCurrentHeader()->getNames();
-
-        const auto select = fmt::format("SELECT DISTINCT {} FROM {}", backQuotedColumns(columns), inputTableName(0));
-        auto plan = planSelect(index, select, makeInputs(std::move(input)), Context::createCopy(context), input_owner_index);
-        if (node.phase == PlanDocument::Phase::Final)
-            nameKeysOfExchangesAbovePartial(index, planNamesOfDistinctColumns(node, columns, plan));
+        if (node.phase != PlanDocument::Phase::Final)
+            addDistinctStep(plan, index, /*is_partial=*/ true);
+        if (node.phase != PlanDocument::Phase::Partial)
+            addDistinctStep(plan, index, /*is_partial=*/ false);
         return plan;
     }
 
-    /// The names that the final `DISTINCT` step of the plan has for the columns of the distinct node.
-    static MapWithMemoryTracking<String, String> planNamesOfDistinctColumns(
-        const Node & node, const Names & columns, const QueryPlan & plan)
+    void addDistinctStep(QueryPlan & plan, size_t index, bool is_partial)
     {
-        const auto * distinct_step = findStep<DistinctStep>(plan, [](const DistinctStep & step) { return !step.isPreliminary(); });
-        if (!distinct_step)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "The plan of the distinct node '{}' has no `DISTINCT` step", node.id);
+        const auto & header = plan.getCurrentHeader();
+        auto step = std::make_unique<DistinctStep>(
+            header, DistinctStep::Settings(context->getSettingsRef()), /*limit_hint_=*/ 0, header->getNames(), is_partial);
+        if (is_partial)
+            step->setStepDescription("Preliminary DISTINCT");
+        else
+            step->setStepDescription("DISTINCT");
+        if (!is_partial && document.nodes[index].keeps_order)
+            step->preserveInputOrder();
 
-        const auto & step_columns = distinct_step->getColumnNames();
-        if (step_columns.size() != columns.size())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "Plan document: the planner made a `DISTINCT` by {} columns for the node '{}', which has {} columns",
-                step_columns.size(), node.id, columns.size());
+        shape->owner_of_step.emplace(step.get(), index);
+        plan.addStep(std::move(step));
+    }
 
-        MapWithMemoryTracking<String, String> plan_name_of_key;
-        for (size_t position = 0; position < step_columns.size(); ++position)
-            plan_name_of_key.emplace(columns[position], step_columns[position]);
-        return plan_name_of_key;
+    /// The text of the `OVER` clause of a window node. The frame is checked on its own: a text that also has
+    /// `PARTITION BY` or `ORDER BY` is not a frame.
+    String checkedWindowDefinition(const Node & node) const
+    {
+        Names parts;
+        if (!node.keys.empty())
+            parts.push_back("PARTITION BY " + commaSeparated(checkedExpressions(node.keys, node, "a partition key")));
+        if (!node.sort_by.empty())
+            parts.push_back("ORDER BY " + commaSeparated(checkedSortElements(node)));
+
+        if (!node.frame.empty())
+        {
+            const auto & settings = context->getSettingsRef();
+            ParserWindowDefinition parser;
+            /// The parser reads a window in brackets.
+            const ASTPtr ast = parseQuery(
+                parser, fmt::format("({})", node.frame), fmt::format("the frame of the plan node '{}'", node.id),
+                settings[Setting::max_query_size], settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
+
+            const auto & definition = ast->as<ASTWindowDefinition &>();
+            const bool is_only_frame = !definition.frame_is_default && !definition.partition_by && !definition.order_by
+                && definition.parent_window_name.empty();
+            if (!is_only_frame || hasSubquery(ast))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: the field `frame` of the window node '{}' must be a frame, such as "
+                    "`ROWS BETWEEN 1 PRECEDING AND CURRENT ROW`", node.id);
+            parts.push_back(node.frame);
+        }
+        return fmt::format("{}", fmt::join(parts, " "));
+    }
+
+    /// The calls of the window functions of the node, each with the `OVER` clause and its alias.
+    Names checkedWindowFunctions(const Node & node, const String & window_definition, const Block & input_header) const
+    {
+        const auto & settings = context->getSettingsRef();
+        Names functions;
+        for (const auto & text : node.aggregates)
+        {
+            ParserExpressionWithOptionalAlias parser(/*allow_alias_without_as_keyword=*/ false);
+            const ASTPtr ast = parseQuery(
+                parser, text, fmt::format("a function of the plan node '{}'", node.id),
+                settings[Setting::max_query_size], settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
+
+            auto * function = ast->as<ASTFunction>();
+            const String alias = ast->tryGetAlias();
+            if (!function || function->isWindowFunction() || alias.empty() || hasSubquery(ast))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: the function '{}' of the window node '{}' must be one function call without `OVER` and "
+                    "with an alias, such as `sum(x) AS total`", text, node.id);
+
+            /// The node returns the columns of its input too, so the name would be the name of two columns.
+            if (input_header.has(alias))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: the function '{}' of the window node '{}' has the name of a column of the node's input",
+                    text, node.id);
+
+            function->setAlias({});
+            functions.push_back(fmt::format("{} OVER ({}) AS {}",
+                function->formatWithSecretsOneLine(), window_definition, backQuote(alias)));
+        }
+        return functions;
+    }
+
+    /// The sort that a window node needs from its input: the partition keys, then the order elements.
+    Names sortOfWindow(const Node & node) const
+    {
+        Names elements;
+        for (const auto & key : checkedExpressions(node.keys, node, "a partition key"))
+            elements.push_back(key + " ASC");
+        const auto order = checkedSortElements(node);
+        elements.insert(elements.end(), order.begin(), order.end());
+        return elements;
+    }
+
+    /// True when the document says that the input of the window node gives the rows in the order of the node. This is
+    /// correct when the input is a window node whose sort starts with the sort of this node, and no other node reads
+    /// its rows: the rows then go from one window to the next, as in the plan of a query. Each thread gets whole
+    /// partitions of the lower window. They are whole partitions of this node too only when the lower window has no
+    /// more partition keys than this node: its keys are then the first keys of this node.
+    bool takesOrderOfInput(const Node & node) const
+    {
+        if (!node.sorted_input)
+            return false;
+
+        const size_t input_index = node.inputs.front();
+        const auto & input = document.nodes[input_index];
+        const auto sort = sortOfWindow(node);
+        const auto sort_of_input = input.kind == NodeKind::Window ? sortOfWindow(input) : Names{};
+        const bool input_gives_order = input.kind == NodeKind::Window && uses_as_input[input_index] == 1
+            && input.keys.size() <= node.keys.size() && !sort.empty() && sort.size() <= sort_of_input.size()
+            && std::equal(sort.begin(), sort.end(), sort_of_input.begin());
+        if (!input_gives_order)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: the window node '{}' has 'sorted_input', but its input '{}' does not give the rows in the "
+                "order of the node. The input must be a window node that only this node reads, that sorts by the same "
+                "columns first and that has no more partition keys than this node", node.id, input.id);
+        return true;
+    }
+
+    bool givesOrderToWindowAbove(size_t index) const
+    {
+        return std::ranges::any_of(document.nodes, [&](const Node & upper)
+        {
+            return upper.kind == NodeKind::Window && upper.inputs.front() == index && takesOrderOfInput(upper);
+        });
+    }
+
+    /// The planner puts a sort below each window step, because it does not know the order of the input.
+    void removeSortOfWindow(QueryPlan & plan, const Node & node) const
+    {
+        auto * window = plan.getRootNode();
+        while (!typeid_cast<const WindowStep *>(window->step.get()) && window->children.size() == 1)
+            window = window->children.front();
+
+        auto * sort = window->children.size() == 1 ? window->children.front() : nullptr;
+        if (!typeid_cast<const WindowStep *>(window->step.get()) || !sort || !typeid_cast<const SortingStep *>(sort->step.get()))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The plan of the window node '{}' has no sort below its window step", node.id);
+
+        shape->owner_of_step.erase(sort->step.get());
+        window->children.front() = sort->children.at(0);
+    }
+
+    /// The node returns the columns of its input and one column for each function. The planner makes the sort of the
+    /// input and the window step from the `OVER` clause.
+    QueryPlan importWindow(size_t index)
+    {
+        const auto & node = document.nodes[index];
+        auto input = importNode(node.inputs.front());
+
+        Names select_list;
+        for (const auto & column : input.getCurrentHeader()->getNames())
+            select_list.push_back(backQuote(column));
+        const auto functions = checkedWindowFunctions(node, checkedWindowDefinition(node), *input.getCurrentHeader());
+        select_list.insert(select_list.end(), functions.begin(), functions.end());
+
+        auto node_context = Context::createCopy(context);
+        /// With this setting the window step would give its rows to all threads in turn, and the rows of a thread
+        /// would not be in the order of the window.
+        if (givesOrderToWindowAbove(index))
+            node_context->setSetting("query_plan_enable_multithreading_after_window_functions", false);
+
+        const auto select = fmt::format("SELECT {} FROM {}", commaSeparated(select_list), inputTableName(0));
+        auto plan = planSelect(index, select, makeInputs(std::move(input)), node_context);
+        if (takesOrderOfInput(node))
+            removeSortOfWindow(plan, node);
+        return plan;
+    }
+
+    /// `UNION ALL`, `INTERSECT` or `EXCEPT` of the inputs. The planner converts the columns of each input to the types
+    /// of the result.
+    QueryPlan importSetOperation(size_t index)
+    {
+        const auto & node = document.nodes[index];
+        VectorWithMemoryTracking<QueryPlan> inputs;
+        Names selects;
+        for (size_t position = 0; position < node.inputs.size(); ++position)
+        {
+            inputs.push_back(importNode(node.inputs[position]));
+            const size_t columns_of_first_input = inputs.front().getCurrentHeader()->columns();
+            const auto columns = inputs.back().getCurrentHeader()->getNames();
+            if (columns.size() != columns_of_first_input)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: the input '{}' of the node '{}' has {} columns, and the first input of the node has {}",
+                    document.nodes[node.inputs[position]].id, node.id, columns.size(), columns_of_first_input);
+            selects.push_back(fmt::format("SELECT {} FROM {}", backQuotedColumns(columns), inputTableName(position)));
+        }
+
+        auto node_context = Context::createCopy(context);
+        /// The node is the step of the set operation. A join that returns the same rows is a `join` node.
+        node_context->setSetting("rewrite_intersect_except_distinct_to_join", false);
+        const auto select = fmt::format("{}", fmt::join(selects, setOperationText(node)));
+        return planSelect(index, select, std::move(inputs), node_context);
+    }
+
+    static const char * setOperationText(const Node & node)
+    {
+        if (node.kind == NodeKind::Union)
+            return " UNION ALL ";
+        if (node.kind == NodeKind::Intersect)
+            return node.is_distinct ? " INTERSECT DISTINCT " : " INTERSECT ALL ";
+        return node.is_distinct ? " EXCEPT DISTINCT " : " EXCEPT ALL ";
     }
 
     QueryPlan importLimit(size_t index)
@@ -1088,6 +1339,25 @@ private:
         VectorWithMemoryTracking<QueryPlan> inputs;
         (inputs.push_back(std::move(plans)), ...);
         return inputs;
+    }
+
+    /// The queries of the `SELECT` of a node: one query, or the queries of the set operation of the node.
+    static VectorWithMemoryTracking<QueryNode *> queriesOf(const QueryTreeNodePtr & query_tree, const Node & node)
+    {
+        VectorWithMemoryTracking<QueryNode *> queries;
+        if (auto * union_node = query_tree->as<UnionNode>())
+        {
+            for (const auto & query : union_node->getQueries().getNodes())
+                queries.push_back(query->as<QueryNode>());
+        }
+        else
+        {
+            queries.push_back(query_tree->as<QueryNode>());
+        }
+
+        if (std::ranges::find(queries, nullptr) != queries.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The plan node '{}' is not planned as one query or one union", node.id);
+        return queries;
     }
 
     /// Plans the `SELECT` of the node at `index`, puts the plans of the inputs in the places of the reads from the
@@ -1110,14 +1380,18 @@ private:
             node_context->setSetting("optimize_functions_to_subcolumns", false);
 
         ParserSelectWithUnionQuery parser;
-        const ASTPtr ast = parseQuery(
+        ASTPtr ast = parseQuery(
             parser, select, fmt::format("the plan node '{}'", node.id),
             settings[Setting::max_query_size], settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
 
+        /// The same two steps as for the text of a query: they give the set operation of the node its form in the
+        /// query tree. The text of the node names `ALL` or `DISTINCT` each time, so no default mode is given.
+        SelectIntersectExceptQueryVisitor::Data intersect_and_except_modes{SetOperationMode::Unspecified, SetOperationMode::Unspecified};
+        SelectIntersectExceptQueryVisitor{intersect_and_except_modes}.visit(ast);
+        NormalizeSelectWithUnionQueryVisitor::Data union_modes{SetOperationMode::Unspecified};
+        NormalizeSelectWithUnionQueryVisitor{union_modes}.visit(ast);
+
         auto query_tree = buildQueryTree(ast, node_context);
-        auto * query_node = query_tree->as<QueryNode>();
-        if (!query_node)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "The plan node '{}' is not planned as one query", node.id);
 
         /// Each input is a table with the columns of the input's plan. It only stands for the input while the
         /// node is planned, so it has no data.
@@ -1128,7 +1402,8 @@ private:
                 ColumnsDescription(inputs[position].getCurrentHeader()->getNamesAndTypesList())));
 
         size_t replaced = 0;
-        replaceInputTables(query_node->getJoinTreeNode(), input_storages, node_context, replaced);
+        for (auto * query_node : queriesOf(query_tree, node))
+            replaceInputTables(query_node->getJoinTreeNode(), input_storages, node_context, replaced);
         if (replaced != inputs.size())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "The plan node '{}' has {} inputs, but its query reads {} of them",
                 node.id, inputs.size(), replaced);
@@ -1160,7 +1435,7 @@ private:
 
         putInputPlans(plan, node, input_storages, std::move(inputs));
         putSetPlans(plan, node, std::move(sets));
-        setStepOwners(plan.getRootNode(), node.kind, index, owner_of_partial_steps.value_or(index));
+        setStepOwners(plan.getRootNode(), node.kind, index, owner_of_partial_steps.value_or(index), !node.grouping.empty());
         return plan;
     }
 
@@ -1351,19 +1626,17 @@ private:
 
     /// Whether the step is the operator of a node of this kind that can have two phases. In a plan with two phases,
     /// this step is the final phase.
-    static bool isOperatorWithPhases(NodeKind kind, const IQueryPlanStep & step)
+    static bool isOperatorWithPhases(NodeKind kind, bool has_subtotals, const IQueryPlanStep & step)
     {
         switch (kind)
         {
             case NodeKind::Aggregate:
+                /// With `ROLLUP` or `CUBE` the aggregation step makes the states, and the step above it merges them.
+                if (has_subtotals)
+                    return typeid_cast<const RollupStep *>(&step) != nullptr || typeid_cast<const CubeStep *>(&step) != nullptr;
                 return typeid_cast<const AggregatingStep *>(&step) != nullptr;
             case NodeKind::Sort:
                 return typeid_cast<const SortingStep *>(&step) != nullptr;
-            case NodeKind::Distinct:
-            {
-                const auto * distinct = typeid_cast<const DistinctStep *>(&step);
-                return distinct && !distinct->isPreliminary();
-            }
             default:
                 return false;
         }
@@ -1371,16 +1644,17 @@ private:
 
     /// The steps of the inputs have their owners already, so the walk stops at them. The steps below the operator of
     /// a node that can have two phases belong to `owner_of_partial_steps`.
-    void setStepOwners(QueryPlan::Node * plan_node, NodeKind kind, size_t owner, size_t owner_of_partial_steps)
+    void setStepOwners(
+        QueryPlan::Node * plan_node, NodeKind kind, size_t owner, size_t owner_of_partial_steps, bool has_subtotals = false)
     {
         if (!shape->owner_of_step.emplace(plan_node->step.get(), owner).second)
             return;
 
-        if (isOperatorWithPhases(kind, *plan_node->step))
+        if (isOperatorWithPhases(kind, has_subtotals, *plan_node->step))
             owner = owner_of_partial_steps;
 
         for (auto * child : plan_node->children)
-            setStepOwners(child, kind, owner, owner_of_partial_steps);
+            setStepOwners(child, kind, owner, owner_of_partial_steps, has_subtotals);
     }
 
     const PlanDocument & document;

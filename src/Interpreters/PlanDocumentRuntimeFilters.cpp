@@ -195,6 +195,13 @@ private:
                 return names;
             case NodeKind::Limit:
                 throwCannotPass(node, place, "A limit returns other rows when rows of its input are dropped");
+            case NodeKind::Window:
+                throwCannotPass(node, place, "A window function returns other values when rows of its input are dropped");
+            case NodeKind::Union:
+                throwCannotPass(node, place, "A runtime filter below a union has no form in a plan document");
+            case NodeKind::Intersect:
+            case NodeKind::Except:
+                throwCannotPass(node, place, "Such a node returns other rows when rows of one input are dropped");
             case NodeKind::Project:
                 return namesAboveProject(node, names, place);
             case NodeKind::Aggregate:

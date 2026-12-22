@@ -1,0 +1,83 @@
+-- the upper node takes the order of the lower node: the plan has one sort
+Output: v_city, v_day, v_total, sum(v_total) OVER (PARTITION BY v_city ORDER BY v_day ASC, v_total ASC), row_number() OVER (PARTITION BY v_city, v_day ORDER BY v_total ASC)
+
+Expression ((Project names + Projection))
+└──Window
+   └──Expression ((Before WINDOW + (Change column names to column identifiers + (Project names + Projection))))
+      └──Window
+         └──Sorting
+            └──Expression ((Before WINDOW + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+               └──ReadFromMergeTree (default.t_doc_visits)
+-- its rows, then the same query
+c0	0	0	0	1
+c0	0	150	150	2
+c0	1	30	180	1
+c0	1	180	360	2
+c0	2	60	420	1
+c0	2	210	630	2
+c0	3	90	720	1
+c0	3	240	960	2
+c0	0	0	0	1
+c0	0	150	150	2
+c0	1	30	180	1
+c0	1	180	360	2
+c0	2	60	420	1
+c0	2	210	630	2
+c0	3	90	720	1
+c0	3	240	960	2
+-- without the field each node sorts
+Output: v_city, v_day, v_total, sum(v_total) OVER (PARTITION BY v_city ORDER BY v_day ASC, v_total ASC), row_number() OVER (PARTITION BY v_city, v_day ORDER BY v_total ASC)
+
+Expression ((Project names + Projection))
+└──Window
+   └──Sorting
+      └──Expression ((Before WINDOW + (Change column names to column identifiers + (Project names + Projection))))
+         └──Window
+            └──Sorting
+               └──Expression ((Before WINDOW + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+                  └──ReadFromMergeTree (default.t_doc_visits)
+-- the lower node has more partition keys, so a thread can have a part of a partition of the upper node
+-- the lower node sorts by other columns
+-- the input is not a window node
+-- the document of a query whose second window has no sort in the plan
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_visits", "columns": ["v_total", "v_day", "v_city"]},
+  {"id": "window_2", "op": "window", "input": "read_1", "partition_by": ["v_city"], "order_by": ["v_day ASC", "v_total ASC"], "functions": ["sum(v_total) AS sum_1"]},
+  {"id": "window_3", "op": "window", "input": "window_2", "partition_by": ["v_city"], "order_by": ["v_day ASC"], "functions": ["count() AS count_1"], "sorted_input": true},
+  {"id": "project_4", "op": "project", "input": "window_3", "columns": ["v_total", "sum_1 AS running", "count_1 AS visits"]}]}
+-- the plan of a query can have an expression between a window step and its sort: the node still sorts
+{"version": 1, "result": "project_6", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_visits", "columns": ["v_total"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["v_total", "v_total % 4 AS modulo_1"]},
+  {"id": "project_3", "op": "project", "input": "project_2", "columns": ["v_total % 7 AS modulo_2", "modulo_1"]},
+  {"id": "window_4", "op": "window", "input": "project_3", "order_by": ["modulo_1 ASC"], "functions": ["rank() AS rank_1"]},
+  {"id": "window_5", "op": "window", "input": "window_4", "order_by": ["modulo_2 ASC"], "functions": ["rank() AS rank_2"]},
+  {"id": "project_6", "op": "project", "input": "window_5", "columns": ["rank_2 AS by_seven", "rank_1 AS by_four"]}]}
+-- in a plan for a cluster the upper node also takes the order of the lower node
+Output: v_city, v_day, v_total, sum(v_total) OVER (PARTITION BY v_city ORDER BY v_day ASC, v_total ASC), row_number() OVER (PARTITION BY v_city, v_day ORDER BY v_total ASC)
+
+Expression (Project names)
+└──Expression (Projection)
+   └──Window
+      └──Expression (Before WINDOW)
+         └──Expression (Change column names to column identifiers)
+            └──Expression (Project names)
+               └──Expression (Projection)
+                  └──Window
+                     └──Sorting
+                        └──Expression (Before WINDOW)
+                           └──Expression (Change column names to column identifiers)
+                              └──GatherExchange
+                                 └──Expression (Project names)
+                                    └──Expression (Projection)
+                                       └──Expression (Change column names to column identifiers)
+                                          └──ReadFromMergeTree (ParallelRead default.t_doc_visits)
+-- its rows
+c0	0	0	0	1
+c0	0	150	150	2
+c0	1	30	180	1
+c0	1	180	360	2
+c0	2	60	420	1
+c0	2	210	630	2
+c0	3	90	720	1
+c0	3	240	960	2

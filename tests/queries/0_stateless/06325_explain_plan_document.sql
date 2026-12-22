@@ -34,7 +34,7 @@ RUN PLAN $plan${"version": 1, "result": "top", "nodes": [
   {"id": "top", "op": "sort", "input": "a", "by": ["total DESC"], "limit": 3}]}$plan$;
 
 SELECT '-- steps and options that have no form in a document';
-EXPLAIN plan_document = 1 SELECT c_id, count() OVER () FROM t_doc_customers; -- { serverError NOT_IMPLEMENTED }
+EXPLAIN plan_document = 1 SELECT c_id FROM t_doc_customers LIMIT 1 BY c_region; -- { serverError NOT_IMPLEMENTED }
 EXPLAIN plan_document = 1, json = 1 SELECT c_id FROM t_doc_customers; -- { serverError NOT_IMPLEMENTED }
 
 -- A document with `exchange` nodes is a plan for a cluster. Here all its parts run on this server.
