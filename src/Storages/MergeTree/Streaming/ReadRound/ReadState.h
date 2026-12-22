@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <map>
+#include <optional>
 #include <set>
 
 namespace DB
@@ -29,11 +30,10 @@ public:
     void updatePartitionWatermark(const std::string & partition, Field watermark);
     void updateGlobalWatermark(const Field & watermark);
     void updatePartitionSet(const ClassifiedPartitions & partitions);
-    void markSourceIdle();
 
     [[nodiscard]] bool hasWork(const ClassifiedPartitions & partitions) const;
     [[nodiscard]] int64_t calculateTimeToNextIdle(const StreamSettings & stream_settings) const;
-    [[nodiscard]] bool isSourceMarkedIdle() const;
+    [[nodiscard]] bool isSourceIdle() const;
 
     [[nodiscard]] PartitionCursor getPartitionCursor(const std::string & partition) const;
     [[nodiscard]] const std::map<std::string, PartitionCursor> & getPartitionCursors() const;
@@ -51,8 +51,7 @@ private:
 
     /// Idle
     std::map<std::string, std::chrono::steady_clock::time_point> partition_last_read_time;
-    std::set<std::string> reported_idle_partitions;
-    bool emitted_source_idle = false;
+    std::optional<std::set<std::string>> last_round_active_partitions;
 };
 
 }

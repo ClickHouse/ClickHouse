@@ -212,7 +212,7 @@ bool FilterSortedStreamByRange::isSupportedKeyType(const IDataType & data_type)
 FilterSortedStreamByRange::FilterSortedStreamByRange(
     SharedHeader header_,
     ExpressionActionsPtr expression_,
-    String filter_column_name_,
+    const String & filter_column_name_,
     bool remove_filter_column_,
     bool on_totals_,
     std::optional<KeyRange> key_range_)
