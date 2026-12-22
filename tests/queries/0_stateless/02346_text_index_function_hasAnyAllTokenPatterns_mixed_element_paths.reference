@@ -1,0 +1,20 @@
+tuple map with_buckets tupleElement(t, n)[k] any	0	0	0	0
+tuple map with_buckets tupleElement(t, n)[k] all	16	16	16	16
+tuple map with_buckets t.1[k] any	0	0	0	0
+tuple map with_buckets t.1[k] all	16	16	16	16
+tuple map basic tupleElement(t, n)[k] any	0	0	0	0
+tuple map basic tupleElement(t, n)[k] all	16	16	16	16
+tuple map basic t.1[k] any	0	0	0	0
+tuple map basic t.1[k] all	16	16	16	16
+nested tuple map tupleElement(tupleElement(t, n), m)[k] any	0	0	0	0
+nested tuple map tupleElement(tupleElement(t, n), m)[k] all	16	16	16	16
+nullable tuple map tupleElement(t, n)[k] any	8	8	8	8
+nullable tuple map tupleElement(t, n)[k] all	0	0	0	0
+map tuple tupleElement(m[n], k) any	0	0	0	0
+map tuple tupleElement(m[n], k) all	16	16	16	16
+map map m[n][k] any	0	0	0	0
+map map m[n][k] all	16	16	16	16
+claimed map tuple tupleElement(m[n], k) any	0	0	0	0
+claimed map tuple tupleElement(m[n], k) all	16	16	16	16
+claimed map tuple `m.key_n`.k any	16	16	16	16
+claimed map tuple `m.key_n`.k all	0	0	0	0
