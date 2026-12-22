@@ -10,7 +10,6 @@
 #include <Common/PODArray.h>
 #include <Common/assert_cast.h>
 #include <Common/memory.h>
-#include <Common/typeid_cast.h>
 #include <base/arithmeticOverflow.h>
 
 #include <bit>
@@ -32,9 +31,9 @@ extern const char aggregate_function_state_transfer_throw[];
 }
 
 template <typename Key>
-class AggregateFunctionResample final : public IAggregateFunctionHelper<AggregateFunctionResample<Key>>
+class AggregateFunctionResample : public IAggregateFunctionHelper<AggregateFunctionResample<Key>>
 {
-private:
+protected:
     /// Sanity threshold to avoid creation of too large arrays. The choice of this number is arbitrary.
     static constexpr size_t max_elements = 1048576;
 
@@ -299,6 +298,19 @@ public:
         if (first == last || step != 1 || filter >= 0 || !withKeys(*columns[last_col], batch))
             Base::addBatchSinglePlace(first, last, place, columns, arena, filter);
     }
+
+    virtual void addBatchNotNull(
+        size_t first, size_t last, AggregateDataPtr * places, size_t offset,
+        const IColumn ** columns, Arena * arena, const UInt8 * nulls) const
+    {
+        for (size_t i = first; i < last; ++i)
+            if (!nulls[i])
+                add(places[i] + offset, columns, i, arena);
+    }
+
+    [[nodiscard]] AggregateFunctionPtr
+    getOwnNullAdapter(const AggregateFunctionPtr & self, const DataTypes & types, const Array & params, const AggregateFunctionProperties &)
+        const override;
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
     {

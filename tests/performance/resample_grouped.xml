@@ -1,4 +1,46 @@
 <test>
+    <!-- Single group with unit and non-unit bucket widths. -->
+    <query>
+        SELECT sumResample(0, 12, 1)(toFloat64(number), number % 12)
+        FROM numbers(40000000) SETTINGS max_threads = 1 FORMAT Null
+    </query>
+    <query>
+        SELECT sumResample(0, 120, 10)(number, number % 120)
+        FROM numbers(30000000) SETTINGS max_threads = 1 FORMAT Null
+    </query>
+
+    <!-- Grouped sums and counts. -->
+    <query>
+        SELECT number % 5000 AS g, sumResample(0, 12, 1)(toFloat32(number), toInt16(intDiv(number, 5000) % 12))
+        FROM numbers_mt(100000000) GROUP BY g SETTINGS max_threads = 8 FORMAT Null
+    </query>
+    <query>
+        SELECT number % 5000 AS g, countResample(0, 12, 1)(toUInt8(intDiv(number, 5000) % 12))
+        FROM numbers_mt(100000000) GROUP BY g SETTINGS max_threads = 8 FORMAT Null
+    </query>
+
+    <!-- Compare the same input with and without the OrNull combinator. -->
+    <query>
+        SELECT number % 100000 AS g, sumResample(0, 12, 1)(toFloat64(number), toInt16(intDiv(number, 100000) % 12))
+        FROM numbers_mt(25000000) GROUP BY g SETTINGS max_threads = 8 FORMAT Null
+    </query>
+    <query>
+        SELECT number % 100000 AS g, sumOrNullResample(0, 12, 1)(toFloat64(number), toInt16(intDiv(number, 100000) % 12))
+        FROM numbers_mt(25000000) GROUP BY g SETTINGS max_threads = 8 FORMAT Null
+    </query>
+
+    <!-- Nullable decimal inputs fill all 24 buckets in the first query and only 10 in the second. -->
+    <query>
+        SELECT number % 5000 AS g,
+            sumOrNullResample(1, 25, 1)(nullIf(toDecimal128(number % 997, 2), 0), toInt16(intDiv(number, 5000) % 24 + 1))
+        FROM numbers_mt(35000000) GROUP BY g SETTINGS max_threads = 8 FORMAT Null
+    </query>
+    <query>
+        SELECT number % 100000 AS g,
+            sumOrNullResample(1, 25, 1)(nullIf(toDecimal128(number % 997, 2), 0), toInt16(intDiv(number, 100000) % 10 + 1))
+        FROM numbers_mt(15000000) GROUP BY g SETTINGS max_threads = 8 FORMAT Null
+    </query>
+
     <!-- About half the keys fall outside the range. -->
     <query>
         SELECT number % 1009 AS g, avgOrNullResample(0, 12, 1)(number, toInt16(intHash64(number) % 24))
