@@ -61,6 +61,7 @@ ContextMutablePtr MutateFromLogEntryTask::createTaskContext() const
 {
     auto context = Context::createCopy(storage.getContext()->getBackgroundContext());
     context->makeQueryContextForMutate(*storage.getSettings());
+    context->setCurrentDatabaseUnchecked(storage.getStorageID().getDatabaseName());
     context->setCurrentQueryId(getQueryId());
     return context;
 }
