@@ -53,8 +53,9 @@ TEST(CatalogResponseRedaction, HidesVendedCredentialsAndKeepsTheRest)
     EXPECT_FALSE(contains(redacted, "FAKE_SESSION")) << redacted;
     EXPECT_TRUE(contains(redacted, "[HIDDEN]")) << redacted;
     EXPECT_TRUE(contains(redacted, "s3.secret-access-key")) << redacted;
-    EXPECT_TRUE(contains(redacted, "https://s3.example")) << redacted;
-    EXPECT_TRUE(contains(redacted, "s3://bucket/t/metadata/v1.metadata.json")) << redacted;
+    /// Poco escapes slashes when it writes JSON.
+    EXPECT_TRUE(contains(redacted, R"(https:\/\/s3.example)")) << redacted;
+    EXPECT_TRUE(contains(redacted, R"(s3:\/\/bucket\/t\/metadata\/v1.metadata.json)")) << redacted;
     EXPECT_TRUE(contains(redacted, "\"format-version\":2")) << redacted;
 }
 

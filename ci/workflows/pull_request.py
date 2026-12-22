@@ -112,6 +112,12 @@ workflow = Workflow.Config(
     jobs=[
         JobConfigs.style_check,
         JobConfigs.code_review.set_run_after(CODE_REVIEW_BLOCKING_JOBS),
+        # Only PRs are synced to the private repository, so the `CH Inc sync` awaiting
+        # marker is posted in this workflow only. It runs after `Style check` and
+        # `Code Review` so it fires only once both passed (a red dependency drops it).
+        JobConfigs.set_sync_status_job.set_run_after(
+            [JobNames.STYLE_CHECK, JobNames.CODE_REVIEW]
+        ),
         JobConfigs.docs_job_mintlify,
         JobConfigs.fast_test,
         *JobConfigs.darwin_fast_test_jobs,

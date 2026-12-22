@@ -10,7 +10,6 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <sstream>
 
 namespace DataLake
 {
@@ -86,14 +85,11 @@ std::string redactCatalogResponseForLog(const std::string & json_str)
         return fmt::format("<response that is not valid JSON, {} bytes>", json_str.size());
     }
 
-    std::ostringstream out; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
     if (redacted.type() == typeid(Poco::JSON::Object::Ptr))
-        redacted.extract<Poco::JSON::Object::Ptr>()->stringify(out);
-    else if (redacted.type() == typeid(Poco::JSON::Array::Ptr))
-        redacted.extract<Poco::JSON::Array::Ptr>()->stringify(out);
-    else
-        out << "<response that is not a JSON object or array>";
-    return out.str();
+        return redacted.extract<Poco::JSON::Object::Ptr>()->stringify();
+    if (redacted.type() == typeid(Poco::JSON::Array::Ptr))
+        return redacted.extract<Poco::JSON::Array::Ptr>()->stringify();
+    return "<response that is not a JSON object or array>";
 }
 
 }
