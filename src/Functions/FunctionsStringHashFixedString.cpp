@@ -9,10 +9,6 @@
 
 #include "config.h"
 
-#if USE_BLAKE3
-#    include <llvm/Support/BLAKE3.h>
-#endif
-
 #if USE_SSL
 #    include <openssl/evp.h>
 #    include <openssl/ripemd.h>
@@ -177,42 +173,6 @@ struct Keccak256Impl
 #endif
 
 template <typename Impl>
-class GenericProvider
-{
-public:
-    static constexpr auto name = Impl::name;
-    static constexpr auto length = Impl::length;
-
-    void apply(const char* begin, size_t size, unsigned char* out_char_data)
-    {
-        Impl::apply(begin, size, out_char_data);
-    }
-};
-
-#if USE_BLAKE3
-struct ImplBLAKE3
-{
-    static constexpr auto name = "BLAKE3";
-    enum
-    {
-        length = 32
-    };
-
-    static void apply(const char * begin, size_t size, unsigned char * out_char_data)
-    {
-        static_assert(LLVM_BLAKE3_OUT_LEN == ImplBLAKE3::length);
-        auto & result = *reinterpret_cast<std::array<uint8_t, LLVM_BLAKE3_OUT_LEN> *>(out_char_data);
-
-        llvm::BLAKE3 hasher;
-        if (size > 0)
-            hasher.update(llvm::StringRef(begin, size));
-        hasher.final(result);
-    }
-};
-
-#endif
-
-template <typename Impl>
 class FunctionStringHashFixedString final : public IFunction
 {
 public:
@@ -304,14 +264,14 @@ public:
     }
 };
 
-#if USE_SSL || USE_BLAKE3
+#if USE_SSL
 REGISTER_FUNCTION(HashFixedStrings)
 {
-#    if USE_SSL
     using FunctionMD4 = FunctionStringHashFixedString<OpenSSLProvider<MD4Impl>>;
     /// MD5 is registered separately in FunctionMD5.cpp (multi-buffer SIMD implementation).
     /// SHA1 is registered separately in FunctionSHA1.cpp (multi-buffer SIMD implementation).
     /// SHA224 and SHA256 are registered separately in FunctionSHA256.cpp (calls the OpenSSL assembly directly).
+    /// BLAKE3 is registered separately in FunctionBLAKE3.cpp (multi-buffer SIMD implementation).
     using FunctionSHA384 = FunctionStringHashFixedString<OpenSSLProvider<SHA384Impl>>;
     using FunctionSHA512 = FunctionStringHashFixedString<OpenSSLProvider<SHA512Impl>>;
     using FunctionSHA512_256 = FunctionStringHashFixedString<OpenSSLProvider<SHA512Impl256>>;
@@ -460,47 +420,6 @@ SELECT HEX(SHA512_256('abc'));
 
     factory.registerFunction<FunctionSHA512_256>(documentation_SHA512_256);
 
-
-#    endif
-
-#    if USE_BLAKE3
-    using FunctionBLAKE3 = FunctionStringHashFixedString<GenericProvider<ImplBLAKE3>>;
-
-
-    FunctionDocumentation::Description description_BLAKE3  = R"(
-Calculates BLAKE3 hash string and returns the resulting set of bytes as FixedString.
-This cryptographic hash-function is integrated into ClickHouse with BLAKE3 Rust library.
-The function is rather fast and shows approximately two times faster performance compared to SHA-2, while generating hashes of the same length as SHA-256.
-It returns a BLAKE3 hash as a byte array with type FixedString(32).
-    )";
-    FunctionDocumentation::Syntax syntax_BLAKE3 = "BLAKE3(message)";
-    FunctionDocumentation::Arguments arguments_BLAKE3 = {
-        {"message", "The input string to hash.", {"String"}}
-    };
-    FunctionDocumentation::ReturnedValue returned_value_BLAKE3 = {
-        "Returns the 32-byte BLAKE3 hash of the input string as a fixed-length string.", {"FixedString(32)"}
-    };
-    FunctionDocumentation::Examples example_BLAKE3 = {
-    {
-        "hash",
-        R"(
-SELECT hex(BLAKE3('ABC'))
-        )",
-        R"(
-┌─hex(BLAKE3('ABC'))───────────────────────────────────────────────┐
-│ D1717274597CF0289694F75D96D444B992A096F1AFD8E7BBFA6EBB1D360FEDFC │
-└──────────────────────────────────────────────────────────────────┘
-        )"
-    }
-    };
-    FunctionDocumentation::IntroducedIn introduced_in_BLAKE3 = {22, 10};
-    FunctionDocumentation::Category category_BLAKE3 = FunctionDocumentation::Category::Hash;
-    FunctionDocumentation documentation_BLAKE3 = {description_BLAKE3, syntax_BLAKE3, arguments_BLAKE3, {}, returned_value_BLAKE3, example_BLAKE3, introduced_in_BLAKE3, category_BLAKE3};
-
-    factory.registerFunction<FunctionBLAKE3>(documentation_BLAKE3);
-#    endif
-
-#    if USE_SSL
     using FunctionKeccak256 = FunctionStringHashFixedString<OpenSSLProvider<Keccak256Impl>>;
 
     FunctionDocumentation::Description description_keccak256 = R"(
@@ -532,7 +451,6 @@ SELECT hex(keccak256('hello'))
     FunctionDocumentation documentation_keccak256 = {description_keccak256, syntax_keccak256, arguments_keccak256, {}, returned_value_keccak256, example_keccak256, introduced_in_keccak256, category_keccak256};
 
     factory.registerFunction<FunctionKeccak256>(documentation_keccak256);
-#    endif
 }
 #endif
 }
