@@ -321,16 +321,14 @@ def store_server_settings_added_names(info):
                 f"could not resolve the merge base of PR {pr_number} ({base_ref}...{head}): {merge_base!r}"
             )
         head_non_obsolete, head_obsolete = parse_server_settings_text(
-            "\n".join(fetch_file_at(info.repo_name, SERVER_SETTINGS_FILE, head)),
-            f"{head}:{SERVER_SETTINGS_FILE}",
+            "\n".join(fetch_file_at(info.repo_name, SERVER_SETTINGS_FILE, head))
         )
         if not head_non_obsolete:
             raise RuntimeError(
                 f"parsed zero server settings from {SERVER_SETTINGS_FILE} at head {head}"
             )
         base_non_obsolete, base_obsolete = parse_server_settings_text(
-            "\n".join(fetch_file_at(info.repo_name, SERVER_SETTINGS_FILE, merge_base)),
-            f"{merge_base}:{SERVER_SETTINGS_FILE}",
+            "\n".join(fetch_file_at(info.repo_name, SERVER_SETTINGS_FILE, merge_base))
         )
         base_declared = base_non_obsolete | base_obsolete
         if not base_declared:
