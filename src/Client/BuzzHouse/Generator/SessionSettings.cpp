@@ -1905,6 +1905,7 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.randomInt<uint32_t>(0, 30)); }, {"0", "1", "5", "10"}, false)},
     {"optimize_throw_if_noop", trueOrFalseSettingNoOracle},
+    {"optimize_numeric_filter_with_preimage", trueOrFalseSetting},
     {"optimize_time_filter_with_preimage", trueOrFalseSetting},
     {"merge_tree_prefetch_json_shared_data_substreams", trueOrFalseSettingNoOracle},
     {"optimize_trivial_insert_select", trueOrFalseSetting},

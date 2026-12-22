@@ -6818,6 +6818,10 @@ Possible values:
 Optimize Date and DateTime predicates by converting functions into equivalent comparisons without conversions (e.g. `toYear(col) = 2023 -> col >= '2023-01-01' AND col <= '2023-12-31'`)
 )", 0, \
         {"24.2", true, true, "Optimize Date and DateTime predicates by converting functions into equivalent comparisons without conversions (e.g. toYear(col) = 2023 -> col >= '2023-01-01' AND col <= '2023-12-31')"}) \
+    DECLARE(Bool, optimize_numeric_filter_with_preimage, true, R"(
+Replace a comparison of a function of a floating-point expression with a constant by comparisons of the expression itself, if the function knows the values it maps to the constant (its preimage). For example, `floor(x) = 3` is rewritten to `x >= 3 AND x < 4`, and `floor(x) > 3` to `x >= 4`. The comparisons of the expression can use the statistics of the column and the indexes on it, and the other optimizations of comparisons see them: `floor(x) = 3 AND x > 10` is rewritten to `false`. Only `floor` with one argument has a preimage now. The expression must not contain non-deterministic functions, because it is written twice. See also `optimize_time_filter_with_preimage` for the functions of dates and times.
+)", 0, \
+        {"27.1", false, true, "New setting to replace a comparison of `floor` of a floating-point expression with a constant by comparisons of the expression."}) \
     DECLARE(Bool, normalize_function_names, true, R"(
 Normalize function names to their canonical names
 )", 0, \

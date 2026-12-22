@@ -15,7 +15,7 @@ class OptimizeDateOrDateTimeConverterWithPreimagePass final : public IQueryTreeP
 public:
     String getName() override { return "OptimizeDateOrDateTimeConverterWithPreimagePass"; }
 
-    String getDescription() override { return "Replace predicate having Date/DateTime converters with their preimages"; }
+    String getDescription() override { return "Replace predicate having Date/DateTime converters or rounding functions with their preimages"; }
 
     void run(QueryTreeNodePtr & query_tree_node, ContextPtr context) override;
 

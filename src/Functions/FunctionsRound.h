@@ -10,6 +10,7 @@
 #include <Columns/ColumnVector.h>
 #include <Common/intExp10.h>
 #include <Interpreters/castColumn.h>
+#include <Functions/FieldInterval.h>
 #include <Functions/IFunction.h>
 #include <Common/intExp.h>
 #include <Common/NaNUtils.h>
@@ -866,6 +867,46 @@ public:
         return arguments.size() < 2 || isColumnConst(*arguments[1].column);
     }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+
+    /// `floor(x)` of a float is the largest integer that is not greater than `x`, so the values with `floor(x) = c`
+    /// are the left-closed and right-open interval from `c` to `c + 1`. The other rounding functions have no interval
+    /// of this form: the values with `ceil(x) = c` are right-closed.
+    [[nodiscard]] bool hasInformationAboutPreimage() const override { return rounding_mode == RoundingMode::Floor; }
+
+    [[nodiscard]] FieldIntervalPtr getPreimage(const IDataType & type, const Field & point) const override
+    {
+        if (rounding_mode != RoundingMode::Floor || !isFloat(type))
+            return nullptr;
+
+        Float64 value = 0;
+        switch (point.getType())
+        {
+            case Field::Types::UInt64:
+                value = static_cast<Float64>(point.safeGet<UInt64>());
+                break;
+            case Field::Types::Int64:
+                value = static_cast<Float64>(point.safeGet<Int64>());
+                break;
+            case Field::Types::Float64:
+                value = point.safeGet<Float64>();
+                break;
+            default:
+                return nullptr;
+        }
+
+        /// For a `c` that is not an integer the interval is empty and stands at the least integer above `c`,
+        /// so that `floor(x) < c` is still `x < first`, and `floor(x) > c` is `x >= second`.
+        const Float64 first = std::ceil(value);
+        const Float64 second = std::floor(value) + 1;
+
+        /// Every integer up to 2^53 is a `Float64`, so the ends are exact, and so is the comparison of a float with them.
+        static constexpr Float64 max_exact_integer = 9007199254740992.0;
+        if (!std::isfinite(value) || std::abs(first) >= max_exact_integer || std::abs(second) >= max_exact_integer)
+            return nullptr;
+
+        const auto to_field = [](Float64 integer) { return integer < 0 ? Field(static_cast<Int64>(integer)) : Field(static_cast<UInt64>(integer)); };
+        return std::make_shared<FieldInterval>(FieldInterval{to_field(first), to_field(second)});
+    }
 
     [[nodiscard]] String getSignatureString() const override
     {

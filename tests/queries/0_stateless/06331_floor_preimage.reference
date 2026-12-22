@@ -1,0 +1,37 @@
+-- every comparison but `!=`
+WHERE and(greaterOrEquals(__table1.f, 3), less(__table1.f, 4))
+WHERE and(greaterOrEquals(__table1.f, 3), less(__table1.f, 4))
+WHERE and(greaterOrEquals(__table1.f, -3), less(__table1.f, -2))
+WHERE less(__table1.f, 3)
+WHERE less(__table1.f, 4)
+WHERE greaterOrEquals(__table1.f, 4)
+WHERE greaterOrEquals(__table1.f, 3)
+-- a constant that is not an integer: no value has such a floor
+WHERE 0
+WHERE less(__table1.f, 4)
+WHERE greaterOrEquals(__table1.f, -2)
+-- Float32, Nullable, an expression
+WHERE and(greaterOrEquals(__table1.g, 3), less(__table1.g, 4))
+WHERE and(greaterOrEquals(__table1.n, 3), less(__table1.n, 4))
+WHERE greaterOrEquals((__table1.f / 2) + __table1.g, 8)
+-- the comparisons join the conjunction around them, where a contradiction and a redundant bound are found
+WHERE 0
+WHERE greaterOrEquals(__table1.f, 3) AND (__table1.f < 3.5) AND (__table1.i = 1)
+-- kept: `!=` is true for a NaN, a non-deterministic argument would be written twice, a second argument,
+-- another rounding function, an integer, a constant above 2^53, a GROUP BY key that is read after aggregation
+WHERE floor(__table1.f) != 3
+WHERE floor(rand() / 1000000) = 3
+WHERE floor(__table1.f, 1) = 3
+WHERE ceil(__table1.f) = 3
+WHERE floor(__table1.i) = 3
+WHERE floor(__table1.f) = 9007199254740993
+HAVING floor(__table1.f) = 3
+3	49
+-- kept without the setting
+WHERE floor(__table1.f) = 3
+-- the functions of dates have their own setting
+WHERE and(greaterOrEquals(__table1.d, \'2021-01-01\'), less(__table1.d, \'2022-01-01\'))
+WHERE (toYear(__table1.d) = 2021) AND greaterOrEquals(__table1.f, 3) AND less(__table1.f, 4)
+-- the values are the same with and without the optimization, also for NaN, inf and NULL
+49	47	49	5098	5147	4749	4798	0	5147	4857	5039	111	118	50	40	2000	3840	4681	0	0	9951	['UInt8']	['Nullable(UInt8)']	['Nullable(UInt8)']
+49	47	49	5098	5147	4749	4798	0	5147	4857	5039	111	118	50	40	2000	3840	4681	0	0	9951	['UInt8']	['Nullable(UInt8)']	['Nullable(UInt8)']

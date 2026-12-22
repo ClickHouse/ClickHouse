@@ -8,6 +8,7 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
 #include <Core/Settings.h>
@@ -16,6 +17,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool optimize_numeric_filter_with_preimage;
     extern const SettingsBool optimize_time_filter_with_preimage;
 }
 
@@ -26,6 +28,30 @@ extern const int LOGICAL_ERROR;
 
 namespace
 {
+
+/// The argument of a function takes the place of the function, and it does so twice in `x >= 3 AND x < 4`:
+/// it must be an expression that is the same wherever it is written.
+bool canBeWrittenTwice(const QueryTreeNodePtr & node)
+{
+    std::vector<const IQueryTreeNode *> nodes_to_process{node.get()};
+    while (!nodes_to_process.empty())
+    {
+        const auto * current = nodes_to_process.back();
+        nodes_to_process.pop_back();
+
+        if (current->getNodeType() == QueryTreeNodeType::QUERY || current->getNodeType() == QueryTreeNodeType::UNION)
+            return false;
+
+        if (const auto * function_node = current->as<FunctionNode>();
+            function_node && function_node->isOrdinaryCall() && !function_node->getFunctionOrThrow()->isDeterministicInScopeOfQuery())
+            return false;
+
+        for (const auto & child : current->getChildren())
+            if (child)
+                nodes_to_process.push_back(child.get());
+    }
+    return true;
+}
 
 class OptimizeDateOrDateTimeConverterWithPreimageVisitor
     : public InDepthQueryTreeVisitorWithContext<OptimizeDateOrDateTimeConverterWithPreimageVisitor>
@@ -53,7 +79,7 @@ public:
         return true;
     }
 
-    void enterImpl(QueryTreeNodePtr & node) const
+    void enterImpl(QueryTreeNodePtr & node)
     {
         const static std::unordered_map<String, String> swap_relations = {
             {"equals", "equals"},
@@ -63,9 +89,6 @@ public:
             {"lessOrEquals", "greaterOrEquals"},
             {"greaterOrEquals", "lessOrEquals"},
         };
-
-        if (!getSettings()[Setting::optimize_time_filter_with_preimage])
-            return;
 
         const auto * function = node->as<FunctionNode>();
 
@@ -92,7 +115,7 @@ public:
         size_t literal_id = 1 - func_id;
         const auto * literal = function->getArguments().getNodes()[literal_id]->as<ConstantNode>();
 
-        if (!literal || !literal->getResultType()->isValueRepresentedByUnsignedInteger())
+        if (!literal)
             return;
 
         String comparator = literal_id > func_id ? function->getFunctionName() : swap_relations.at(function->getFunctionName());
@@ -104,6 +127,15 @@ public:
             return;
 
         const auto & argument_node = func_node->getArguments().getNodes()[0];
+        if (isFloat(removeNullable(argument_node->getResultType())))
+        {
+            optimizeNumericFilter(node, comparator, *func_node, argument_node, *literal);
+            return;
+        }
+
+        if (!getSettings()[Setting::optimize_time_filter_with_preimage] || !literal->getResultType()->isValueRepresentedByUnsignedInteger())
+            return;
+
         const auto * column_id = argument_node->as<ColumnNode>();
         if (!column_id)
             return;
@@ -143,7 +175,80 @@ public:
         node = new_node;
     }
 
+    void leaveImpl(QueryTreeNodePtr & node)
+    {
+        /// `floor(x) = 3 AND x > 10`: the conjunction that replaced the comparison joins the conjunction it is in,
+        /// where the optimizations of comparisons look for the conditions on `x`.
+        auto * function = node->as<FunctionNode>();
+        if (!function || function->getFunctionName() != "and" || created_conjunctions.empty())
+            return;
+
+        auto & arguments = function->getArguments().getNodes();
+        const auto is_created = [&](const QueryTreeNodePtr & argument) { return created_conjunctions.contains(argument.get()); };
+        if (std::ranges::none_of(arguments, is_created))
+            return;
+
+        QueryTreeNodes flattened_arguments;
+        for (auto & argument : arguments)
+        {
+            if (is_created(argument))
+                flattened_arguments.append_range(argument->as<FunctionNode &>().getArguments().getNodes());
+            else
+                flattened_arguments.push_back(std::move(argument));
+        }
+        arguments = std::move(flattened_arguments);
+        resolveOrdinaryFunctionNodeByName(*function, "and", getContext());
+    }
+
 private:
+    /// The conjunctions that `optimizeNumericFilter` created; the nodes are alive in the tree.
+    std::unordered_set<const IQueryTreeNode *> created_conjunctions;
+
+    /// A comparison of a function of a float with a constant, for a function that knows its preimage:
+    /// `floor(x) = 3` is `x >= 3 AND x < 4`, and `floor(x) > 3` is `x >= 4`.
+    void optimizeNumericFilter(
+        QueryTreeNodePtr & node,
+        const String & comparator,
+        const FunctionNode & function_node,
+        const QueryTreeNodePtr & argument_node,
+        const ConstantNode & literal)
+    {
+        /// `floor(x) != 3` is true for a NaN, which is outside of every interval.
+        if (!getSettings()[Setting::optimize_numeric_filter_with_preimage] || comparator == "notEquals")
+            return;
+
+        const auto function_base = function_node.isOrdinaryCall() ? function_node.getFunction() : nullptr;
+        if (!function_base || !function_base->hasInformationAboutPreimage() || !isNativeNumber(literal.getResultType()))
+            return;
+
+        if (readsGroupByKey(node) || !canBeWrittenTwice(argument_node))
+            return;
+
+        const auto preimage = function_base->getPreimage(*removeNullable(argument_node->getResultType()), literal.getValue());
+        if (!preimage)
+            return;
+
+        const auto first = std::make_shared<ConstantNode>(preimage->first);
+        const auto second = std::make_shared<ConstantNode>(preimage->second);
+        QueryTreeNodePtr new_node;
+        if (comparator == "equals")
+            new_node = createFunctionNode(
+                "and", createFunctionNode("greaterOrEquals", argument_node, first), createFunctionNode("less", argument_node, second));
+        else if (comparator == "greater")
+            new_node = createFunctionNode("greaterOrEquals", argument_node, second);
+        else if (comparator == "lessOrEquals")
+            new_node = createFunctionNode("less", argument_node, second);
+        else
+            new_node = createFunctionNode(comparator, argument_node, first);
+
+        if (!new_node->getResultType()->equals(*node->getResultType()))
+            return;
+
+        if (comparator == "equals")
+            created_conjunctions.insert(new_node.get());
+        node = std::move(new_node);
+    }
+
     [[nodiscard]] QueryTreeNodePtr generateOptimizedDateFilter(
         const String & comparator, const QueryTreeNodePtr & column_node, const FieldInterval & range) const
     {
