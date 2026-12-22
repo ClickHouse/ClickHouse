@@ -917,7 +917,7 @@ struct ToDateTime64Transform
          * Compute the timestamp directly in 64-bit space from the day number so we
          * can represent the full range supported by DateTime64.
          */
-        Int64 dt = static_cast<Int64>(time_zone.fromDayNum(DayNum(d)));
+        Int64 dt = static_cast<Int64>(time_zone.fromDayNum(ExtendedDayNum(d)));
         /// A `Date` ends in 2149 and the scale is at most 9, so the product always fits, and it is a plain multiplication.
         /// `decimalFromComponentsWithMultiplier` would spend a division and two overflow checks on every value
         /// (the division is the remainder of the fractional part, which is zero here).
