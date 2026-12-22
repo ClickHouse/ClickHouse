@@ -791,6 +791,8 @@ public:
         const Block & block, const Block & saved_block_sample_, const VectorWithMemoryTracking<size_t> & saved_columns_positions);
 
     const Block & savedBlockSample() const { return data->sample_block; }
+    /// The position in `savedBlockSample` of a column of the right header.
+    size_t getSavedPosition(size_t right_position) const;
     /// The position in the right header of each column of `savedBlockSample`.
     const VectorWithMemoryTracking<size_t> & savedColumnsPositions() const { return data->saved_columns_positions; }
 
@@ -964,8 +966,6 @@ private:
     /// Finds the columns of `right_sample_block` in the saved sample of `data`.
     /// `build_positions[i]` is the position of column `i` in the right header that built `data`.
     void bindSavedColumns(const VectorWithMemoryTracking<size_t> & build_positions);
-    /// The position in the saved sample of a column of `right_sample_block`.
-    size_t getSavedPosition(size_t right_position) const;
     /// The same for every column of `right_sample_block`. The join saves all of them.
     VectorWithMemoryTracking<size_t> getSavedPositionsOfRightHeader() const;
     /// A block of the right header from the columns of a stored block.

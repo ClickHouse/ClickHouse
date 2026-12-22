@@ -134,7 +134,6 @@ void convertColumnsToNullable(MutableColumns & mutable_columns, size_t starting_
 void removeColumnNullability(ColumnWithTypeAndName & column);
 void changeColumnRepresentation(const ColumnPtr & src_column, ColumnPtr & dst_column);
 ColumnPtr emptyNotNullableClone(const ColumnPtr & column);
-ColumnPtr materializeColumn(const Block & block, const String & name);
 Columns materializeColumns(const Block & block, const VectorWithMemoryTracking<size_t> & positions);
 /// Like materializeColumns, but keeps LowCardinality columns as-is (only removes Const/Sparse). Used
 /// for the probe side of single-LowCardinality-column joins, whose key getter consumes the dictionary.
@@ -146,6 +145,7 @@ void restoreLowCardinalityInplace(Block & block, const Names & lowcard_keys);
 ColumnRawPtrs extractKeysForJoin(const Block & block_keys, const VectorWithMemoryTracking<size_t> & key_positions);
 
 Int64 getCurrentQueryMemoryUsage();
+/// `block` has the layout of `sample_block`.
 Block materializeColumnsFromRightBlock(Block block, const Block & sample_block);
 /// `block_positions[i]` is the position in `block` of column `i` of `sample_block`.
 Block materializeColumnsFromRightBlock(Block block, const Block & sample_block, const VectorWithMemoryTracking<size_t> & block_positions);
@@ -222,9 +222,7 @@ IColumn::Selector hashToSelector(PaddedSpan<const UInt32> hashes, Sharder sharde
     return selector;
 }
 
-Blocks scatterBlockByHash(const Strings & key_columns_names, const Block & block, size_t num_shards);
-Blocks scatterBlockByHash(const Strings & key_columns_names, const Blocks & blocks, size_t num_shards);
-Blocks scatterBlockByHash(const Strings & key_columns_names, const BlocksList & blocks, size_t num_shards);
+Blocks scatterBlockByHash(const VectorWithMemoryTracking<size_t> & key_positions, const Block & block, size_t num_shards);
 
 constexpr bool hasNonJoinedBlocks(JoinKind kind, JoinStrictness strictness)
 {

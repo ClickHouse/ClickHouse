@@ -202,13 +202,12 @@ static void materializeColumnFromRightBlock(ColumnWithTypeAndName & column, cons
 
 Block materializeColumnsFromRightBlock(Block block, const Block & sample_block)
 {
-    std::unordered_map<std::string_view, std::vector<ColumnWithTypeAndName *>> block_index;
-    for (auto & column : block)
-        block_index[column.name].push_back(&column);
+    if (block.columns() != sample_block.columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The right block [{}] of a join does not have the columns of its header [{}]", block.dumpNames(), sample_block.dumpNames());
 
-    for (const auto & sample_column : sample_block.getColumnsWithTypeAndName())
-        for (auto * column_ptr : block_index[sample_column.name])
-            materializeColumnFromRightBlock(*column_ptr, sample_column);
+    for (size_t i = 0; i < sample_block.columns(); ++i)
+        materializeColumnFromRightBlock(block.getByPosition(i), sample_block.getByPosition(i));
 
     return block;
 }
@@ -546,12 +545,6 @@ ColumnRawPtrs materializeColumnsInplace(Block & block, const Names & names)
     return ptrs;
 }
 
-ColumnPtr materializeColumn(const Block & block, const String & column_name)
-{
-    const auto & src_column = block.getByName(column_name).column;
-    return materializeColumn(src_column);
-}
-
 Columns materializeColumns(const Block & block, const VectorWithMemoryTracking<size_t> & positions)
 {
     Columns materialized;
@@ -878,16 +871,17 @@ void splitAdditionalColumns(const Names & key_names, const Block & sample_block,
 }
 
 template <Fn<size_t(size_t)> Sharder>
-static Blocks scatterBlockByHashImpl(const Strings & key_columns_names, const Block & block, size_t num_shards, Sharder sharder)
+static Blocks scatterBlockByHashImpl(
+    const VectorWithMemoryTracking<size_t> & key_positions, const Block & block, size_t num_shards, Sharder sharder)
 {
     size_t num_rows = block.rows();
     size_t num_cols = block.columns();
 
     PaddedPODArray<UInt32> hash(num_rows, WEAK_HASH32_INITIAL_VALUE);
-    for (const auto & key_name : key_columns_names)
+    for (size_t key_position : key_positions)
     {
         /// `-0.` and `0.` are equal keys, so they have to land in the same bucket.
-        ColumnPtr key_col = replaceNegativeZeros(materializeColumn(block, key_name));
+        ColumnPtr key_col = replaceNegativeZeros(materializeColumn(block.getByPosition(key_position).column));
         key_col->computeHashInto(0, num_rows, hash.data(), false);
     }
     auto selector = hashToSelector(hash, sharder);
@@ -911,58 +905,26 @@ static Blocks scatterBlockByHashImpl(const Strings & key_columns_names, const Bl
     return result;
 }
 
-static Blocks scatterBlockByHashPow2(const Strings & key_columns_names, const Block & block, size_t num_shards)
+static Blocks scatterBlockByHashPow2(const VectorWithMemoryTracking<size_t> & key_positions, const Block & block, size_t num_shards)
 {
     size_t mask = num_shards - 1;
-    return scatterBlockByHashImpl(key_columns_names, block, num_shards, [mask](size_t hash) { return hash & mask; });
+    return scatterBlockByHashImpl(key_positions, block, num_shards, [mask](size_t hash) { return hash & mask; });
 }
 
-static Blocks scatterBlockByHashGeneric(const Strings & key_columns_names, const Block & block, size_t num_shards)
+static Blocks scatterBlockByHashGeneric(const VectorWithMemoryTracking<size_t> & key_positions, const Block & block, size_t num_shards)
 {
     /// Use the "fastrange" method from Daniel Lemire:
-    return scatterBlockByHashImpl(key_columns_names, block, num_shards,
+    return scatterBlockByHashImpl(key_positions, block, num_shards,
         [num_shards](size_t hash) { return ((hash & 0xFFFFFFFF) * num_shards) >> 32; });
 }
 
-Blocks scatterBlockByHash(const Strings & key_columns_names, const Block & block, size_t num_shards)
+Blocks scatterBlockByHash(const VectorWithMemoryTracking<size_t> & key_positions, const Block & block, size_t num_shards)
 {
     if (num_shards == 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Number of shards must be positive");
     if (likely(isPowerOf2(num_shards)))
-        return scatterBlockByHashPow2(key_columns_names, block, num_shards);
-    return scatterBlockByHashGeneric(key_columns_names, block, num_shards);
-}
-
-template<typename T>
-static Blocks scatterBlockByHashForList(const Strings & key_columns_names, const T & blocks, size_t num_shards)
-{
-    std::vector<Blocks> scattered_blocks(num_shards);
-    for (const auto & block : blocks)
-    {
-        if (block.rows() == 0)
-            continue;
-        auto scattered = scatterBlockByHash(key_columns_names, block, num_shards);
-        for (size_t i = 0; i < num_shards; ++i)
-            scattered_blocks[i].emplace_back(std::move(scattered[i]));
-    }
-
-    Blocks result;
-    result.reserve(num_shards);
-    for (size_t i = 0; i < num_shards; ++i)
-    {
-        result.emplace_back(concatenateBlocks(scattered_blocks[i]));
-    }
-    return result;
-}
-
-Blocks scatterBlockByHash(const Strings & key_columns_names, const Blocks & blocks, size_t num_shards)
-{
-    return scatterBlockByHashForList(key_columns_names, blocks, num_shards);
-}
-
-Blocks scatterBlockByHash(const Strings & key_columns_names, const BlocksList & blocks, size_t num_shards)
-{
-    return scatterBlockByHashForList(key_columns_names, blocks, num_shards);
+        return scatterBlockByHashPow2(key_positions, block, num_shards);
+    return scatterBlockByHashGeneric(key_positions, block, num_shards);
 }
 
 bool hasNonJoinedBlocks(const TableJoin & table_join)

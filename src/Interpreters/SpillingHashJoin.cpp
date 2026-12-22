@@ -3,6 +3,7 @@
 #include <Interpreters/GraceHashJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/JoinBloomFilterBuild.h>
+#include <Interpreters/JoinSpec.h>
 #include <Interpreters/MergeJoin.h>
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Interpreters/TableJoin.h>
@@ -543,20 +544,15 @@ bool SpillingHashJoin::canPreserveLeftBlockOrder() const
     /// cannot take the order-preserving fallback (see `keyTypeBreaksHashSharding`).
     auto keys_preserve_hash_equality = [this]
     {
-        auto keys_ok = [](const Names & key_names, const Block & header)
-        {
-            for (const auto & name : key_names)
-            {
-                const auto * key = header.findByName(name);
-                /// Be conservative when a key column cannot be found.
-                if (!key || QueryPlanOptimizations::keyTypeBreaksHashSharding(*key->type))
-                    return false;
-            }
-            return true;
-        };
+        const auto & join_spec = table_join->getJoinSpec();
+        if (!join_spec || join_spec->clauses.size() != 1)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "SpillingHashJoin needs a join specification with one clause");
 
-        const auto & on_clause = table_join->getOnlyClause();
-        return keys_ok(on_clause.key_names_left, *left_sample_block) && keys_ok(on_clause.key_names_right, right_sample_block);
+        return std::ranges::none_of(join_spec->clauses.front().keys, [&](const auto & key)
+        {
+            return QueryPlanOptimizations::keyTypeBreaksHashSharding(*left_sample_block->getByPosition(key.left).type)
+                || QueryPlanOptimizations::keyTypeBreaksHashSharding(*right_sample_block.getByPosition(key.right).type);
+        });
     };
 
     /// The spill fallback must be able to run as an order-preserving MergeJoin. `any_take_last_row`

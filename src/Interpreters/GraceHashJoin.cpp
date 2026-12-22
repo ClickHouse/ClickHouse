@@ -17,6 +17,7 @@
 #include <Common/thread_local_rng.h>
 #include <Common/iota.h>
 #include <Interpreters/IJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Interpreters/JoinUtils.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
@@ -356,8 +357,6 @@ GraceHashJoin::GraceHashJoin(
     , max_num_buckets(max_num_buckets_)
     , external_join_threshold(external_join_threshold_)
     , max_threads(std::max<size_t>(1, max_threads_))
-    , left_key_names(table_join->getOnlyClause().key_names_left)
-    , right_key_names(table_join->getOnlyClause().key_names_right)
     , tmp_data(tmp_data_->childScope({
             .current_metric = CurrentMetrics::TemporaryFilesForJoin,
             .bytes_compressed = ProfileEvents::ExternalJoinCompressedBytes,
@@ -372,12 +371,24 @@ GraceHashJoin::GraceHashJoin(
     if (!GraceHashJoin::isSupported(table_join))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "GraceHashJoin is not supported for this join type");
 
+    const auto & join_spec = table_join->getJoinSpec();
+    if (!join_spec || join_spec->clauses.size() != 1)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "GraceHashJoin needs a join specification with one clause");
+
+    const auto & clause = join_spec->clauses.front();
+    for (const auto & key : clause.keys)
+    {
+        left_key_positions.push_back(key.left);
+        right_key_positions.push_back(hash_join->getSavedPosition(key.right));
+    }
+    if (clause.right_condition)
+        right_condition_position = hash_join->getSavedPosition(*clause.right_condition);
+
     /// A right row goes to the hash table unless a key part is NULL or the `ON` filter of the right side rejects it.
-    all_right_rows_have_keys = table_join->getOnlyClause().condColumnNames().second.empty()
-        && std::ranges::all_of(right_key_names, [&](const String & name)
+    all_right_rows_have_keys = !clause.right_condition
+        && std::ranges::none_of(clause.keys, [&](const auto & key)
         {
-            const auto * column = right_sample_block->findByName(name);
-            return column && !isNullableOrLowCardinalityNullable(column->type);
+            return isNullableOrLowCardinalityNullable(right_sample_block->getByPosition(key.right).type);
         });
 
     /// In legacy mode the size limits still drive spilling, so there is nothing to require here.
@@ -580,7 +591,7 @@ JoinResultPtr GraceHashJoin::joinBlock(Block block)
     /// number of buckets doesn't change after right table is split to buckets, i.e. read-only access to buckets
     /// so, no need to copy buckets here
     size_t num_buckets = getNumBuckets();
-    Blocks blocks = JoinCommon::scatterBlockByHash(left_key_names, block, num_buckets);
+    Blocks blocks = JoinCommon::scatterBlockByHash(left_key_positions, block, num_buckets);
 
     block = std::move(blocks[current_bucket->idx]);
     flushBlocksToBuckets<JoinTableSide::Left>(blocks, buckets);
@@ -727,14 +738,12 @@ public:
         size_t current_bucket_,
         Buckets buckets_,
         InMemoryJoinPtr hash_join_,
-        const Names & left_key_names_,
-        const Names & right_key_names_)
+        const VectorWithMemoryTracking<size_t> & left_key_positions_)
         : current_bucket(current_bucket_)
         , buckets(std::move(buckets_))
         , hash_join(std::move(hash_join_))
         , left_reader(buckets[current_bucket]->getLeftTableReader())
-        , left_key_names(left_key_names_)
-        , right_key_names(right_key_names_)
+        , left_key_positions(left_key_positions_)
     {
     }
 
@@ -798,7 +807,7 @@ public:
             }
 
             // block comes from left_reader, need to join with right table to get the result.
-            Blocks blocks = JoinCommon::scatterBlockByHash(left_key_names, block, num_buckets);
+            Blocks blocks = JoinCommon::scatterBlockByHash(left_key_positions, block, num_buckets);
             block = std::move(blocks[current_idx]);
 
             /*
@@ -839,8 +848,7 @@ public:
 
     AccumulatedBlockReader left_reader;
 
-    Names left_key_names;
-    Names right_key_names;
+    VectorWithMemoryTracking<size_t> left_key_positions;
 
     std::mutex extra_block_mutex;
     std::list<JoinResultPtr> not_processed_results TSA_GUARDED_BY(extra_block_mutex);
@@ -1070,7 +1078,7 @@ IBlocksStreamPtr GraceHashJoin::getDelayedBlocks()
     LOG_TRACE(log, "Loaded bucket {} with {}(/{}) rows, {}",
         bucket_idx, hash_join->getTotalRowCount(), num_rows, ReadableSize(hash_join->getTotalByteCount()));
 
-    return std::make_unique<DelayedBlocks>(bucket_idx, buckets, hash_join, left_key_names, right_key_names);
+    return std::make_unique<DelayedBlocks>(bucket_idx, buckets, hash_join, left_key_positions);
 }
 
 GraceHashJoin::InMemoryJoinPtr GraceHashJoin::makeInMemoryJoin(const String & bucket_id, size_t reserve_num, size_t parallel_streams)
@@ -1096,9 +1104,9 @@ bool GraceHashJoin::hasRightRowsWithoutKeys(const Block & block) const
     if (all_right_rows_have_keys || block.rows() == 0)
         return false;
 
-    for (const auto & name : right_key_names)
+    for (size_t key_position : right_key_positions)
     {
-        const ColumnPtr column = block.getByName(name).column->convertToFullColumnIfConst();
+        const ColumnPtr column = block.getByPosition(key_position).column->convertToFullColumnIfConst();
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(column.get()))
         {
             /// A column without a null map has no NULLs.
@@ -1113,11 +1121,10 @@ bool GraceHashJoin::hasRightRowsWithoutKeys(const Block & block) const
         }
     }
 
-    const auto & right_filter_names = table_join->getOnlyClause().condColumnNames().second;
-    if (right_filter_names.empty())
+    if (!right_condition_position)
         return false;
 
-    const JoinCommon::JoinMask mask = JoinCommon::getColumnAsMask(block, right_filter_names);
+    const JoinCommon::JoinMask mask = JoinCommon::getColumnAsMask(block, right_condition_position);
     if (mask.getKind() == JoinCommon::JoinMask::Kind::AllTrue)
         return false;
     for (size_t row = 0, rows = block.rows(); row < rows; ++row)
@@ -1156,14 +1163,14 @@ void GraceHashJoin::repartitionCurrentBucket(size_t prev_keys_num, Block leftove
 
         if (leftover.rows() > 0)
         {
-            Blocks blocks = JoinCommon::scatterBlockByHash(right_key_names, leftover, buckets_snapshot.size());
+            Blocks blocks = JoinCommon::scatterBlockByHash(right_key_positions, leftover, buckets_snapshot.size());
             flushBlocksToBuckets<JoinTableSide::Right>(blocks, buckets_snapshot, bucket_index);
             leftovers.emplace_back(std::move(blocks[bucket_index]));
         }
 
         for (const auto & right_block : right_blocks)
         {
-            Blocks blocks = JoinCommon::scatterBlockByHash(right_key_names, right_block, buckets_snapshot.size());
+            Blocks blocks = JoinCommon::scatterBlockByHash(right_key_positions, right_block, buckets_snapshot.size());
             flushBlocksToBuckets<JoinTableSide::Right>(blocks, buckets_snapshot, bucket_index);
             leftovers.emplace_back(std::move(blocks[bucket_index]));
         }
@@ -1224,7 +1231,7 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
     Block current_block;
 
     {
-        Blocks blocks = JoinCommon::scatterBlockByHash(right_key_names, block, buckets_snapshot.size());
+        Blocks blocks = JoinCommon::scatterBlockByHash(right_key_positions, block, buckets_snapshot.size());
         flushBlocksToBuckets<JoinTableSide::Right>(blocks, buckets_snapshot, bucket_index);
         current_block = std::move(blocks[bucket_index]);
     }
@@ -1271,7 +1278,7 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
             if (block_added)
                 return;
             LOG_TRACE(log, "mismatch buckets size. previous:{}, current:{}", buckets_snapshot.size(), getCurrentBuckets().size());
-            Blocks blocks = JoinCommon::scatterBlockByHash(right_key_names, current_block, current_buckets.size());
+            Blocks blocks = JoinCommon::scatterBlockByHash(right_key_positions, current_block, current_buckets.size());
             flushBlocksToBuckets<JoinTableSide::Right>(blocks, current_buckets, bucket_index);
             current_block = std::move(blocks[bucket_index]);
             if (!current_block.rows())

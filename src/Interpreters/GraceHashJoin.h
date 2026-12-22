@@ -213,8 +213,11 @@ private:
     const size_t external_join_threshold;
     const size_t max_threads;
 
-    Names left_key_names;
-    Names right_key_names;
+    /// The keys of the clause: positions in a left block, and in a right block with the layout of `hash_join_sample_block`.
+    VectorWithMemoryTracking<size_t> left_key_positions;
+    VectorWithMemoryTracking<size_t> right_key_positions;
+    /// The `ON` filter of the right side in a right block with the layout of `hash_join_sample_block`.
+    std::optional<size_t> right_condition_position;
     /// Every right row is in the hash table: no right key part is `Nullable` and the right side has no `ON` filter.
     bool all_right_rows_have_keys = false;
 
