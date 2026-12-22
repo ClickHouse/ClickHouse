@@ -4334,40 +4334,49 @@ static std::optional<VectorWithMemoryTracking<UUID>> assignUUIDsToFuzzedCreates(
 /// Drops the database or table the fuzzer created with this UUID, if it still exists, under its current name.
 static void dropFuzzedCopy(const UUID & uuid, const ContextPtr & context)
 {
-    try
+    /// A killed waiting drop can stop part way (e.g. after a view's inner table), so a copy still there is dropped without waiting.
+    for (const bool wait : {true, false})
     {
-        auto drop = make_intrusive<ASTDropQuery>();
-        drop->kind = ASTDropQuery::Drop;
-        drop->if_exists = true;
-        drop->sync = true;
-        /// Checked under the DDL guard of the drop, so a later object with the same name is not dropped.
-        drop->uuid = uuid;
+        try
         {
-            /// Released before the drop, which waits until nothing uses the table.
-            auto [database, table] = DatabaseCatalog::instance().tryGetByUUID(uuid);
-            if (!database)
-                return;
-            if (table)
+            auto drop = make_intrusive<ASTDropQuery>();
+            drop->kind = ASTDropQuery::Drop;
+            drop->if_exists = true;
+            drop->sync = wait;
+            /// Checked under the DDL guard of the drop, so a later object with the same name is not dropped.
+            drop->uuid = uuid;
             {
-                const auto table_id = table->getStorageID();
-                drop->setDatabase(table_id.database_name);
-                drop->setTable(table_id.table_name);
-                drop->is_dictionary = table->isDictionary();
+                /// Released before the drop, which waits until nothing uses the table.
+                auto [database, table] = DatabaseCatalog::instance().tryGetByUUID(uuid);
+                if (!database)
+                    return;
+                if (table)
+                {
+                    const auto table_id = table->getStorageID();
+                    drop->setDatabase(table_id.database_name);
+                    drop->setTable(table_id.table_name);
+                    drop->is_dictionary = table->isDictionary();
+                }
+                else
+                    drop->setDatabase(database->getDatabaseName());
             }
-            else
-                drop->setDatabase(database->getDatabaseName());
-        }
 
-        /// The server owns the copy, so it drops the copy with its own rights.
-        auto drop_context = Context::createCopy(context->getGlobalContext());
-        drop_context->makeQueryContext();
-        drop_context->setCurrentQueryId("");
-        drop_context->setSetting("ignore_drop_queries_probability", Field(0.0));
-        InterpreterDropQuery(drop, drop_context).execute();
-    }
-    catch (...)
-    {
-        tryLogCurrentException(getLogger("ASTFuzzer"), "Cannot drop a fuzzed copy");
+            /// The server owns the copy, so it drops the copy with its own rights.
+            auto drop_context = Context::createCopy(context->getGlobalContext());
+            drop_context->makeQueryContext();
+            drop_context->setCurrentQueryId("");
+            drop_context->setSetting("ignore_drop_queries_probability", Field(0.0));
+            if (wait)
+                drop_context->setProcessListElement(context->getProcessListElementSafe());
+            else
+                drop_context->setSetting("database_atomic_wait_for_drop_and_detach_synchronously", Field(false));
+            InterpreterDropQuery(drop, drop_context).execute();
+            return;
+        }
+        catch (...)
+        {
+            tryLogCurrentException(getLogger("ASTFuzzer"), "Cannot drop a fuzzed copy");
+        }
     }
 }
 
