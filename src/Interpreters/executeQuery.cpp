@@ -3804,7 +3804,6 @@ static BlockIO executeQueryImpl(
                         /// A query exempt from quotas stays exempt when it is served from the cache (see
                         /// `QueryResultCache::Key::ignore_quota`).
                         quota_ignored = flags.ignore_quota || reader->entryIgnoresQuota();
-                        quota_ignored = reader->entryIgnoresQuota();
 
                         /// A result read from the query result cache is charged against the quota like the same `SELECT`
                         /// executed without the cache. Only `SELECT` queries can use the cache, so a hit is a select query
