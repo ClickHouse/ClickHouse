@@ -306,8 +306,8 @@ void Aggregator::executeFrozenImpl(
     {
         if (const auto * indexes = inputs.keyIndexes())
         {
-            /// The frozen probe queries the table itself and remembers the last
-            /// outcome. It needs the mapping but no per-position memo.
+            /// The probe updates the frozen table directly. A lone `count` groups rows by position,
+            /// and the other kernels reuse the last probe. Neither caches mapped values.
             IndexedKeyStateOf<LocalMethod> state(
                 nullptr, /*memoizes=*/false, inputs.keyColumns(), *indexes, key_sizes, aggregation_state_cache);
             return probe(state);

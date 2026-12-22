@@ -5,6 +5,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <type_traits>
 #include <variant>
 
@@ -12,6 +13,7 @@
 #include <Common/Arena.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/MemoryTrackerSwitcher.h>
+#include <Common/PODArray.h>
 #include <Common/ProfileEvents.h>
 #include <Common/findExtreme.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
@@ -42,8 +44,8 @@ namespace adaptive_producer_detail
 
     /// What the probe loop of a kernel whose records carry no aggregate arguments does with its rows besides
     /// staging the misses (see `FrozenTableProbe`). A hit of an aggregation by a lone `count` (`with_count`)
-    /// adds one to the key's inline count, and a hit of one without aggregate functions costs nothing beyond
-    /// the probe. A row of the NULL key is only counted: the caller adds the rows to the key's slot.
+    /// adds the rows of the hit to the key's inline count. Without aggregate functions a hit costs nothing
+    /// beyond the probe. The caller adds the rows of the NULL key to the key's slot.
     template <bool with_count>
     struct KeyRecordRows
     {
@@ -64,15 +66,34 @@ namespace adaptive_producer_detail
         /// The lookup result comes by value: that of a string table reaches the mapped value only when not
         /// const.
         template <typename LookupResult>
-        void ALWAYS_INLINE hit(size_t, LookupResult it) const
+        void ALWAYS_INLINE hit(size_t, LookupResult it, UInt32 count = 1) const
         {
             if constexpr (with_count)
-                ++getInlineCountState(it->getMapped());
+                getInlineCountState(it->getMapped()) += count;
         }
         void ALWAYS_INLINE miss(size_t) const { }
         void ALWAYS_INLINE skip(size_t) const { }
         template <typename Data>
         void ALWAYS_INLINE nullRow(size_t, Data &) const { }
+    };
+
+    /// For indexes `[2, 0, 2, 0, 0, 2]`, rows 0 and 1 each stand for three rows. The probe
+    /// visits each position once. The key writer reads the key at its first row in the range.
+    struct CountedKeyRows : KeyRecordRows<true>
+    {
+        struct Position
+        {
+            UInt32 offset;
+            UInt32 count;
+        };
+
+        CountedKeyRows(std::span<const Position> positions_, size_t row_begin_)
+            : positions(positions_), row_begin(row_begin_)
+        {
+        }
+
+        std::span<const Position> positions;
+        size_t row_begin;
     };
 
     /// What the probe loop of a kernel whose records carry aggregate arguments does with its rows besides
@@ -170,8 +191,8 @@ namespace adaptive_producer_detail
             chassert(!Rows::only_bare_misses || bypass_local_probe);
         }
 
-        /// Probes the rows from `begin` to `end`, stages their misses through `stager`, and returns the hits
-        /// and the rows of the NULL key.
+        /// Probes the rows from `begin` to `end` and stages their misses through `stager`. For
+        /// `CountedKeyRows` the range selects positions. Hits, misses and NULLs count the rows they represent.
         ///
         /// When the loop compares rows (`compares_previous_row`), a row with the key of the last probed row
         /// does what that row did, without being hashed or probed: a repeat of a hit is a hit of the same
@@ -203,26 +224,34 @@ namespace adaptive_producer_detail
             /// Kept for the rows of one call, so the first row of a call is probed.
             [[maybe_unused]] LastProbedRow last_probed(find_state.keyViewsAreBlockStable(), repeats_add_nothing);
             [[maybe_unused]] size_t repeated_rows = 0;
-            for (size_t i = begin; i < end; ++i)
+            for (size_t index = begin; index < end; ++index)
             {
                 if constexpr (marks_repeated_rows)
                 {
-                    if (repeat_marks && repeat_marks[i - begin])
+                    if (repeat_marks && repeat_marks[index - begin])
                     {
-                        size_t run_end = i + 1;
+                        size_t run_end = index + 1;
                         while (run_end < end && repeat_marks[run_end - begin])
                             ++run_end;
-                        probes.collapsed += run_end - i;
-                        i = run_end - 1;
+                        probes.collapsed += run_end - index;
+                        index = run_end - 1;
                         continue;
                     }
+                }
+
+                size_t i = index;
+                UInt32 count = 1;
+                if constexpr (counted_positions)
+                {
+                    i = rows.row_begin + rows.positions[index].offset;
+                    count = rows.positions[index].count;
                 }
 
                 if constexpr (keeps_null_key_slot<LocalMethod> && Rows::checks_null_rows)
                 {
                     if (find_state.isNullAt(i))
                     {
-                        ++probes.null_rows;
+                        probes.null_rows += count;
                         rows.nullRow(i, local_method.data);
                         continue;
                     }
@@ -253,6 +282,21 @@ namespace adaptive_producer_detail
                     }
                 }
 
+                const auto stage_miss = [&](UInt64 hash) ALWAYS_INLINE
+                {
+                    if constexpr (counted_positions)
+                    {
+                        probes.missed_rows += count;
+                        ++probes.misses;
+                        stager.add(static_cast<UInt32>(i), hash, key, count);
+                    }
+                    else
+                    {
+                        rows.miss(i);
+                        stager.add(static_cast<UInt32>(i), hash, key);
+                    }
+                };
+
                 if constexpr (is_keys_and_packed_string<RecordKey>)
                 {
                     /// A key with an empty string that repeats the last missed key, as the rows of a missing
@@ -261,8 +305,7 @@ namespace adaptive_producer_detail
                     /// values decide it, as an empty string carries no hash.
                     if (key.str.isEmpty() && has_missed_key && last_missed_key.str.isEmpty() && key.keys == last_missed_key.keys)
                     {
-                        rows.miss(i);
-                        stager.add(static_cast<UInt32>(i), last_missed_hash, key);
+                        stage_miss(last_missed_hash);
                         keyHolderDiscardKey(key_holder);
                         continue;
                     }
@@ -274,8 +317,11 @@ namespace adaptive_producer_detail
                 {
                     if (auto it = local_method.data.find(key, hash))
                     {
-                        ++probes.hits;
-                        rows.hit(i, it);
+                        probes.hits += count;
+                        if constexpr (counted_positions)
+                            rows.hit(i, it, count);
+                        else
+                            rows.hit(i, it);
                         if constexpr (compares_previous_row || compares_previous_position)
                             last_probed.rememberHit(it, key);
                         keyHolderDiscardKey(key_holder);
@@ -283,8 +329,7 @@ namespace adaptive_producer_detail
                     }
                 }
 
-                rows.miss(i);
-                stager.add(static_cast<UInt32>(i), hash, key);
+                stage_miss(hash);
                 if constexpr (compares_previous_row || compares_previous_position)
                     last_probed.rememberMiss(hash, key);
                 if constexpr (is_keys_and_packed_string<RecordKey>)
@@ -305,6 +350,11 @@ namespace adaptive_producer_detail
                             last_probed.forget();
                     }
                 }
+            }
+            if constexpr (!counted_positions)
+            {
+                probes.missed_rows = end - begin - probes.hits - probes.null_rows;
+                probes.misses = probes.missed_rows;
             }
             if constexpr (compares_previous_position)
             {
@@ -350,9 +400,9 @@ namespace adaptive_producer_detail
         static constexpr bool compares_previous_row
             = Rows::compares_previous_row && !adaptive_key_stages_bytes<RecordKey> && !ColumnsHashing::KeyStateOverPositions<State>;
 
-        /// For indexed keys, matching positions guarantee matching keys. Comparing
-        /// positions avoids building and comparing the key bytes for a run of repeats.
-        static constexpr bool compares_previous_position = ColumnsHashing::KeyStateOverPositions<State>;
+        /// Counted positions are distinct. Other indexed probes can reuse a previous hit or stable miss.
+        static constexpr bool counted_positions = std::is_same_v<Rows, CountedKeyRows>;
+        static constexpr bool compares_previous_position = ColumnsHashing::KeyStateOverPositions<State> && !counted_positions;
 
         /// The last row that `probeRows` probed, for the rows that repeat its key. It keeps whether the row
         /// hit or missed, its key, and what a repeat needs to do the same: the lookup result of a hit, or the
@@ -479,8 +529,6 @@ namespace adaptive_producer_detail
     public:
         static constexpr size_t chunk_rows = std::numeric_limits<size_t>::max();
         /// The block looks the tail up once, whatever its rows, so it has no say in whether the lookups pay.
-        /// Counted by its rows (see `AdaptiveMissCombiner::takeChunkLookups`), a record that it starts would
-        /// weigh as many lookups without a hit.
         static constexpr bool reports_lookups = false;
         /// The block is one chunk, which a chunk of marks does not cover (see
         /// `FrozenTableProbe::marks_repeated_rows`).
@@ -524,7 +572,7 @@ namespace adaptive_producer_detail
             }
             else
                 stager.add(static_cast<UInt32>(begin), hash, key, static_cast<UInt32>(end - begin));
-            return {};
+            return {.missed_rows = end - begin, .misses = end - begin};
         }
 
     private:
@@ -602,7 +650,7 @@ namespace adaptive_producer_detail
                 if constexpr (Probe::reports_lookups)
                     open = tails.addLookups(combiner.takeChunkLookups());
             }
-            combiner.finish(row - row_begin - probes.hits - probes.null_rows);
+            combiner.finish(probes.missed_rows);
         }
         if (row != row_end)
         {
@@ -619,7 +667,6 @@ namespace adaptive_producer_detail
                     AdaptiveMissStager<RecordKey, KeepKeyBytes> stager{adaptive.misses, keep_key_bytes};
                     rest = probe.probeRows(stager, row, row_end);
                 }
-                tails.addClosedMisses(row_end - row - rest.hits - rest.null_rows);
             }
             else
             {
@@ -629,10 +676,9 @@ namespace adaptive_producer_detail
                 AdaptiveRunCombiner<RecordKey, kind, KeepKeyBytes> combiner(
                     adaptive.misses, adaptive.ordering_ranks, keep_key_bytes, selection);
                 rest = probe.probeRows(combiner, row, row_end);
-                const size_t missed_rows = row_end - row - rest.hits - rest.null_rows;
-                combiner.finish(missed_rows);
-                tails.addClosedMisses(missed_rows);
+                combiner.finish(rest.missed_rows);
             }
+            tails.addClosedMisses(rest.misses);
             probes += rest;
         }
         return probes;
@@ -701,12 +747,32 @@ AdaptiveLocalProbes ALWAYS_INLINE Aggregator::collectCombinedMisses(
 {
     const auto keep_key_bytes = adaptiveMissesKeepKeyBytes<RecordKey>(find_state);
     using KeepKeyBytes = std::remove_cv_t<decltype(keep_key_bytes)>;
-    using Rows = adaptive_producer_detail::KeyRecordRows<with_count>;
-    const adaptive_producer_detail::FrozenTableProbe<RecordKey, LocalMethod, State, KeepKeyBytes, StageMisses, Rows> probe(
-        local_method, find_state, scratch_pool, adaptive.misses, bypass_local_probe, keep_key_bytes, stage_misses, Rows{});
     constexpr auto kind = with_count ? AdaptiveMissCombine::counts() : AdaptiveMissCombine::keys();
-    return adaptive_producer_detail::combineRowMisses<RecordKey, kind, KeepKeyBytes>(
-        adaptive, keep_key_bytes, /*selection=*/nullptr, row_begin, row_end, probe);
+    const auto collect = [&]<typename Rows>(Rows rows, size_t begin, size_t end) ALWAYS_INLINE
+    {
+        const adaptive_producer_detail::FrozenTableProbe<RecordKey, LocalMethod, State, KeepKeyBytes, StageMisses, Rows> probe(
+            local_method, find_state, scratch_pool, adaptive.misses, bypass_local_probe, keep_key_bytes, stage_misses, rows);
+        return adaptive_producer_detail::combineRowMisses<RecordKey, kind, KeepKeyBytes>(
+            adaptive, keep_key_bytes, /*selection=*/nullptr, begin, end, probe);
+    };
+
+    if constexpr (with_count && ColumnsHashing::KeyStateOverPositions<State>)
+    {
+        if (find_state.canCountPositions(row_begin, row_end))
+        {
+            using Rows = adaptive_producer_detail::CountedKeyRows;
+            PODArrayWithStackMemory<Rows::Position, 4096> positions;
+            find_state.forEachPositionCount(row_begin, row_end, [&](size_t first_row, UInt32 count)
+            {
+                positions.push_back(Rows::Position{static_cast<UInt32>(first_row - row_begin), count});
+            });
+            ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, find_state.getRowsWithoutLookup());
+            const auto probes = collect(Rows(positions, row_begin), 0, positions.size());
+            chassert(probes.hits + probes.null_rows + probes.missed_rows == row_end - row_begin);
+            return probes;
+        }
+    }
+    return collect(adaptive_producer_detail::KeyRecordRows<with_count>{}, row_begin, row_end);
 }
 
 template <bool record_places, typename RecordKey, typename LocalMethod, typename State, typename EmplaceNullKey, typename StageMisses>

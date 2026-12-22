@@ -384,6 +384,11 @@ struct AdaptiveLocalProbes
     size_t hits = 0;
     size_t null_rows = 0;
 
+    /// A miss at a position used by three rows contributes three rows to the combiner
+    /// and one miss towards the next trial of the partition tails.
+    size_t missed_rows = 0;
+    size_t misses = 0;
+
     /// The missed rows that repeat the previous row in the key and the compared arguments, which the probe
     /// left out of the stager (see `FrozenTableProbe::probeRows`).
     size_t collapsed = 0;
@@ -396,6 +401,8 @@ struct AdaptiveLocalProbes
     {
         hits += other.hits;
         null_rows += other.null_rows;
+        missed_rows += other.missed_rows;
+        misses += other.misses;
         skipped_rows += other.skipped_rows;
         collapsed += other.collapsed;
         return *this;

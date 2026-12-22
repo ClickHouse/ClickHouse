@@ -326,8 +326,8 @@ public:
             row_arguments->prepareUpTo(end);
     }
 
-    /// Stages the miss of `key` with `hash`, whose record takes the arguments of `row`. The miss stands for
-    /// `rows` rows: one, or rows of a constant-key block. The caller guarantees that a miss of a row
+    /// Stages the miss of `key` with `hash`, whose record takes the arguments of `row`. A miss can
+    /// represent one row, a constant key or an indexed position. The caller guarantees that a miss of a row
     /// selection that counts rows stands for at most `staged_multiplicity_max` rows.
     ///
     /// Whatever the previous miss did, the tail of its partition is a record of its key afterwards, so a miss
@@ -378,19 +378,17 @@ public:
     void ALWAYS_INLINE addCollapsedRepeats(size_t rows) { tail_hits += rows; }
 
     /// What the lookups since the last call did, for the tails (see `AdaptivePartitionTails::addLookups`). A
-    /// miss of one row that does not repeat the previous miss looks its partition's tail up once: it combines
-    /// into a record of its key, a hit, or starts a record of one row. So the hits and the started rows add
-    /// up to the lookups, and the kernel's loop needs no counter of lookups, which would cost it a register.
-    /// A repeat of the previous miss counts only when it starts a record, which a full record makes it do:
-    /// closed tails combine the repeats of the previous miss as well, so they tell nothing about the tails.
-    /// Closed tails of a selection that compares arguments combine nothing (see `combineRowMisses`), so there
-    /// a repeat of the previous miss also counts when it combines, as a hit. A constant-key block would count
-    /// all its rows as lookups, so its probe reports none (see `ConstantKeyMissProbe`). Nothing here calls
-    /// out of line: a call between two chunks would keep whatever lives across it out of the registers of the
-    /// kernel's loop.
+    /// miss that does not repeat the previous miss looks its partition's tail up once. It either combines
+    /// into a record of its key or starts a record. A record can start with all the rows of one position,
+    /// so the gate counts records while `finish` counts rows.
+    ///
+    /// Closed tails also combine repeats of the previous miss. Such a repeat tells nothing about the
+    /// tails unless a full record makes it start a new one. When the selection compares arguments,
+    /// closed tails combine nothing (see `combineRowMisses`), so a repeat that combines counts as a hit.
+    /// A call out of line between chunks would keep the loop's live variables out of registers.
     [[nodiscard]] AdaptiveTailLookups ALWAYS_INLINE takeChunkLookups()
     {
-        const size_t lookups = tail_hits + started_rows;
+        const size_t lookups = tail_hits + started_records;
         const AdaptiveTailLookups chunk{.lookups = lookups - reported.lookups, .hits = tail_hits - reported.hits};
         reported = {.lookups = lookups, .hits = tail_hits};
         return chunk;
@@ -527,6 +525,7 @@ private:
     {
         addDescriptor(partition, row, hash, key, rows);
         started_rows += rows;
+        ++started_records;
     }
 
     void ALWAYS_INLINE addDescriptor(size_t partition, UInt32 row, UInt64 hash, const RecordKey & key, UInt32 rows)
@@ -548,9 +547,10 @@ private:
     Tails & tails;
     const AdaptivePartitionLayout layout;
     AdaptiveTopKCountBins * const count_bins;
-    /// The hits of the tails, the misses that combined into a tail (see `takeChunkLookups`), and what
-    /// `takeChunkLookups` reported.
+
+    /// The two outcomes of a lookup and the totals already reported to the gate.
     size_t tail_hits = 0;
+    size_t started_records = 0;
     AdaptiveTailLookups reported;
 
     /// The tail of the previous miss, which `remember` keeps for a kernel whose key views outlive their row:
