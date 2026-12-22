@@ -21,7 +21,7 @@ import { ExperimentalBadge } from "/snippets/pt-BR/components/ExperimentalBadge/
 * Organize o armazenamento tolerante a falhas.
 * Processe fluxos à medida que estiverem disponíveis.
 
-## Criar uma tabela
+## Criar uma tabela {#creating-a-table}
 
 ```sql
 CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
@@ -58,15 +58,18 @@ SETTINGS
     [kafka_compression_codec = '',]
     [kafka_compression_level = -1,]
     [kafka_partition_shard_num = '',]
-    [kafka_shard_count = 0];
+    [kafka_shard_count = 0]
+[DEFINER = user SQL SECURITY DEFINER];
 ```
 
 Parâmetros obrigatórios:
 
 * `kafka_broker_list` — Uma lista de brokers separada por vírgulas (por exemplo, `localhost:9092`).
 * `kafka_topic_list` — Uma lista de tópicos do Kafka.
-* `kafka_group_name` — Um grupo de consumidores do Kafka. Os offsets de leitura são acompanhados separadamente para cada grupo. Se você não quiser que as mensagens sejam duplicadas no cluster, use o mesmo nome de grupo em todos os lugares.
+* `kafka_group_name` — Um grupo de consumidores do Kafka. Os offsets de leitura são acompanhados separadamente para cada grupo. Se você não quiser que as mensagens sejam duplicadas no cluster, use o mesmo nome de grupo em todos os lugares. Suporta expansão de macros (por exemplo, `'consumers_{replica}'`), o que permite que cada réplica use seu próprio grupo de consumidores e leia todas as mensagens.
 * `kafka_format` — Formato da mensagem. Usa a mesma notação da função SQL `FORMAT`, como `JSONEachRow`. Para mais informações, consulte a seção [Formatos](/pt-BR/reference/formats/index).
+
+Os valores de `kafka_broker_list`, `kafka_topic_list`, `kafka_group_name`, `kafka_client_id` e `kafka_schema` suportam expansão de macros: `{database}` e `{table}` são substituídos pelo banco de dados e pelo nome da tabela, e outras macros, como `{shard}` e `{replica}`, são obtidas da configuração `macros` do servidor.
 
 Parâmetros opcionais:
 
@@ -90,8 +93,8 @@ Parâmetros opcionais:
 * `kafka_handle_error_mode` — Como lidar com erros no motor Kafka. Valores possíveis: default (uma exceção será gerada se não conseguirmos interpretar uma mensagem), stream (a mensagem da exceção e a mensagem bruta serão salvas nas colunas virtuais `_error` e `_raw_message`), dead&#95;letter&#95;queue (os dados relacionados ao erro serão salvos em system.dead&#95;letter&#95;queue).
 * `kafka_commit_on_select` —  Faz commit das mensagens quando uma consulta `SELECT` é executada. Padrão: `false`.
 * `kafka_consumer_acquire_timeout_ms` — Tempo limite, em milissegundos, para obter um consumidor do Kafka durante consultas `SELECT` diretas em uma tabela `Kafka2` (com armazenamento de offsets baseado em Keeper). Quando várias consultas `SELECT` diretas e concorrentes são executadas na mesma tabela, cada uma precisa esperar até que os consumidores fiquem disponíveis. Esse tempo limite evita deadlocks quando as consultas retêm subconjuntos diferentes de consumidores. Padrão: `30000`.
-* `kafka_max_rows_per_message` — O número máximo de linhas gravadas em uma mensagem Kafka para formatos baseados em linhas. Padrão: `1`.
-* `kafka_autodetect_client_rack` — Configura automaticamente o parâmetro `client.rack` do `librdkafka` para dar preferência às réplicas do Kafka mais próximas.
+* `kafka_max_rows_per_message` — O número máximo de linhas gravadas em uma mensagem do Kafka para formatos baseados em linhas. Padrão: `1`.
+* `kafka_autodetect_client_rack` — Configura automaticamente a propriedade `client.rack` do cliente Kafka para dar preferência às réplicas do Kafka mais próximas.
   Fontes compatíveis:
   `AWS_ZONE_ID` para o ID da zona de disponibilidade do AWS IMDSv2, por exemplo `euc1-az1`;
   `AWS_ZONE_NAME` para o nome da zona de disponibilidade do AWS IMDSv2, por exemplo `eu-central-1a`;
@@ -101,11 +104,124 @@ Parâmetros opcionais:
   Padrão: string vazia, desativado.
   Dica: ambientes diferentes usam formatos diferentes de zona de disponibilidade. O Amazon MSK normalmente usa IDs de zona, portanto prefira `AWS_ZONE_ID`. O Confluent Cloud normalmente usa nomes de zona, portanto prefira `AWS_ZONE_NAME`. Em caso de dúvida, use `AWS_ZONE_NAME_THEN_GCP_ZONE` ou verifique o valor de `broker.rack` no seu cluster.
   Observação: os brokers do Kafka precisam estar configurados com `broker.rack` e `replica.selector.class=org.apache.kafka.common.replica.RackAwareReplicaSelector`.
-* `kafka_compression_codec` — codec de compressão usado para produzir mensagens. Suportados: string vazia, `none`, `gzip`, `snappy`, `lz4`, `zstd`. No caso de string vazia, o codec de compressão não é definido pela tabela; portanto, serão usados os valores dos arquivos de configuração ou o valor padrão de `librdkafka`. Padrão: string vazia.
-* `kafka_compression_level` — Parâmetro do nível de compressão para o algoritmo selecionado por kafka&#95;compression&#95;codec. Valores mais altos resultarão em melhor compressão, ao custo de maior uso de CPU. O intervalo utilizável depende do algoritmo: `[0-9]` para `gzip`; `[0-12]` para `lz4`; apenas `0` para `snappy`; `[0-12]` para `zstd`; `-1` = nível de compressão padrão dependente do codec. Padrão: `-1`.
-* `kafka_map_virtual_columns_on_write` — Se ativado, colunas com nomes especiais `_key`, `_timestamp`, `_headers.name` e `_headers.value` no esquema da tabela são mapeadas para os metadados correspondentes da mensagem Kafka em `INSERT` e excluídas do payload da mensagem. Consulte [Mapeamento de colunas para metadados de mensagens Kafka](#mapping-columns-to-kafka-message-metadata). Padrão: `false`.
-* `kafka_partition_shard_num` — O número atual do shard para afinidade estática entre partição e shard. Deve estar entre 1 e `kafka_shard_count`, inclusive. As partições são atribuídas pela fórmula `partition_id % kafka_shard_count == kafka_partition_shard_num - 1`. Compatível com expansão de macro (por exemplo, `'{shard}'`). Deve ser usado junto com `kafka_shard_count`. Compatível apenas com StorageKafka2 (requer `kafka_keeper_path` e `kafka_replica_name`). Padrão: `''` (desativado).
-* `kafka_shard_count` — Número total de shards que participam do consumo. Usado junto com `kafka_partition_shard_num` para atribuir partições estaticamente. Deve ser usado junto com `kafka_partition_shard_num`. Compatível apenas com StorageKafka2. Padrão: `0` (desativado).
+* `kafka_compression_codec` — Codec de compressão usado na produção de mensagens. Valores compatíveis: string vazia, `none`, `gzip`, `snappy`, `lz4`, `zstd`. Com string vazia, o codec de compressão não é definido pela tabela; nesse caso, é usado o valor dos arquivos de configuração e, na ausência dele, as mensagens não são comprimidas. Padrão: string vazia.
+* `kafka_compression_level` — Parâmetro de nível de compressão para o algoritmo selecionado por kafka&#95;compression&#95;codec. Valores mais altos resultam em melhor compressão, ao custo de maior uso de CPU. O intervalo utilizável depende do algoritmo: `[0-9]` para `gzip`; `[0-12]` para `lz4`; apenas `0` para `snappy`; `[0-12]` para `zstd`; `-1` = nível de compressão padrão dependente do codec. Padrão: `-1`.
+* `kafka_map_virtual_columns_on_write` — Se habilitado, as colunas com os nomes especiais `_key`, `_timestamp`, `_headers.name` e `_headers.value` no esquema da tabela são mapeadas para os metadados correspondentes da mensagem do Kafka no `INSERT` e são excluídas do payload da mensagem. Consulte [Mapeamento de colunas para metadados de mensagens do Kafka](#mapping-columns-to-kafka-message-metadata). Padrão: `false`.
+* `kafka_partition_shard_num` — O número do shard atual para afinidade estática entre partição e shard. Deve estar entre 1 e `kafka_shard_count`, inclusive. As partições são atribuídas pela fórmula `partition_id % kafka_shard_count == kafka_partition_shard_num - 1`. Oferece suporte à expansão de macros (por exemplo, `'{shard}'`). Deve ser usado em conjunto com `kafka_shard_count`. Compatível apenas com StorageKafka2 (requer `kafka_keeper_path` e `kafka_replica_name`). Padrão: `''` (desabilitado).
+* `kafka_shard_count` — Número total de shards que participam do consumo. Usado com `kafka_partition_shard_num` para atribuir partições de forma estática. Deve ser usado em conjunto com `kafka_partition_shard_num`. Compatível apenas com StorageKafka2. Padrão: `0` (desabilitado).
+
+## Segurança SQL {#sql-security}
+
+Com [`format_schema_source`](/pt-BR/reference/settings/formats/format-schema#format_schema_source) definido como `query`, o schema de um formato como `Protobuf` ou `CapnProto` é obtido a partir de uma consulta.
+Essa consulta é executada em nome de um usuário, mas o consumidor em segundo plano que envia mensagens para as visões materializadas não tem nenhum usuário associado.
+`DEFINER` define o usuário que a executa:
+
+```sql
+CREATE TABLE queue (id Int64, name String)
+ENGINE = Kafka
+SETTINGS kafka_broker_list = 'localhost:9092',
+         kafka_topic_list = 'topic',
+         kafka_group_name = 'group',
+         kafka_format = 'ProtobufSingle',
+         format_schema_source = 'query',
+         format_schema = 'SELECT schema FROM db.schemas WHERE name = ''Message''',
+         format_schema_message_name = 'Message'
+DEFINER = alice SQL SECURITY DEFINER;
+```
+
+* Apenas a consulta de schema do consumidor em segundo plano é executada como o definer. Visões materializadas que leem a tabela e `INSERT`s nela continuam sendo executados como antes.
+* Uma consulta executada por um usuário, como um `INSERT` ou um `SELECT` direto, executa a consulta de schema como esse usuário.
+* O definer precisa de `SELECT` sobre o que a consulta de schema lê. Especificar outro usuário exige o privilégio `SET DEFINER`.
+* Qualifique as tabelas da consulta de schema com o respectivo banco de dados: o consumidor procura uma tabela sem banco de dados no banco de dados padrão do servidor.
+* Para definir o definer de uma tabela existente, use `ALTER TABLE queue MODIFY SQL SECURITY DEFINER DEFINER = alice`. `MODIFY SQL SECURITY INVOKER` o remove.
+* Um `format_schema` tem precedência sobre um `kafka_schema`, e um valor na definição da tabela tem precedência sobre a respectiva coleção nomeada.
+* Um definer é recusado quando o schema vem da coleção nomeada e o `format_schema_source` do consumidor é `query`. O consumidor obtém esse valor da tabela, da respectiva coleção nomeada ou do `system_profile` do servidor, cujo padrão é `default_profile`. Depois que o schema passa para a coleção, o definer deixa de ser usado assim que a tabela é carregada novamente.
+* `SQL SECURITY NONE` não é suportado.
+
+## TLS e SASL com coleções nomeadas {#kafka-tls-sasl-named-collections}
+
+O Mecanismo de tabela Kafka expõe apenas um subconjunto das [propriedades do cliente Kafka](#configuration) como parâmetros `kafka_*` no nível da tabela (por exemplo, `kafka_security_protocol`, `kafka_sasl_mechanism`, `kafka_sasl_username` e `kafka_sasl_password`). **Caminhos de certificados TLS, chaves privadas e senhas de chaves não são configurações da tabela**; configure-os como propriedades do cliente Kafka.
+
+Para `ENGINE = Kafka(named_collection)`:
+
+* As chaves `kafka_*` de nível superior na coleção nomeada são configurações do Mecanismo de tabela Kafka (brokers, tópico, formato e as configurações de protocolo/SASL listadas acima).
+* As chaves com o prefixo `kafka.` em `CREATE NAMED COLLECTION`, ou aninhadas em `<kafka>` no XML, são propriedades do cliente Kafka. Os sublinhados no nome da chave são convertidos em pontos (por exemplo, `kafka.ssl_ca_location` → `ssl.ca.location`, ou `<ssl_ca_location>` dentro de `<kafka>` → `ssl.ca.location`).
+
+Ao usar uma coleção nomeada, **o bloco global `<kafka>` do servidor em `config.xml` não é mesclado**. Cada coleção deve incluir todas as propriedades estendidas de que a tabela precisa (incluindo os arquivos TLS e `security.protocol`, caso essa propriedade não seja definida por meio de `SETTINGS` não vazias da tabela).
+
+Uma coleção nomeada criada com `CREATE NAMED COLLECTION` aceita apenas as propriedades que constam na [allowlist](https://github.com/ClickHouse/ClickHouse/blob/master/src/Storages/Kafka/KafkaConfigLoader.cpp). A allowlist contém todas as propriedades do cliente Kafka, exceto aquelas que usam um recurso do servidor do ClickHouse:
+
+* Caminhos de arquivos, bibliotecas e comandos, como `ssl.ca.location`, `sasl.kerberos.keytab`, `sasl.oauthbearer.assertion.file` e `plugin.library.paths`.
+* `offset.store.method`, que seleciona um arquivo local para armazenar os deslocamentos.
+* `sasl.oauthbearer.metadata.authentication.type`, que envia ao broker o token da instância de nuvem do servidor.
+* `internal.termination.signal` e `log.queue`.
+
+Se uma tabela usar uma coleção com uma dessas propriedades, o ClickHouse retorna `BAD_ARGUMENTS`. Para usá-las, defina a coleção no arquivo de configuração do servidor. Essa restrição também se aplica a propriedades adicionadas com `ALTER NAMED COLLECTION` após a criação da tabela.
+
+O host de `sasl.oauthbearer.token.endpoint.url` em uma coleção nomeada criada com SQL deve ser permitido por [remote&#95;url&#95;allow&#95;hosts](/pt-BR/reference/settings/server-settings/settings/remote#remote_url_allow_hosts), assim como os brokers.
+
+Em uma coleção nomeada criada com SQL, informe o conteúdo do arquivo em vez do seu caminho: `ssl.key.pem`, `ssl.certificate.pem`, `ssl.ca.pem`, `https.ca.pem` e `sasl.oauthbearer.assertion.private.key.pem`. O valor `probe` de `ssl.ca.location` e `https.ca.location` também é aceito, pois não é um caminho.
+
+Um layout comum para `SASL_SSL` com certificados do cliente: armazene os certificados, a chave privada e `ssl.key.password` na coleção nomeada; defina `kafka_broker_list`, `kafka_topic_list`, `kafka_group_name`, `kafka_format` e, opcionalmente, `kafka_sasl_username` / `kafka_sasl_password` na cláusula `SETTINGS` da tabela. Tanto `kafka.security_protocol` quanto `kafka_security_protocol` definem `security.protocol`, e a configuração da tabela, se não estiver vazia, tem precedência. Se a coleção já armazenar essa propriedade, a configuração da tabela passa a ser uma substituição da coleção nomeada: ela exige `SHOW NAMED COLLECTIONS SECRETS` na coleção e falha com `Override not allowed` se a chave for `NOT OVERRIDABLE`. O mesmo vale para `kafka_sasl_mechanism`, `kafka_sasl_username` e `kafka_sasl_password`.
+
+Exemplo com uma coleção nomeada criada com SQL, contendo os certificados e a chave privada no formato PEM:
+
+```sql
+CREATE NAMED COLLECTION kafka_mtls AS
+    kafka.security_protocol = 'SASL_SSL',
+    kafka.sasl_mechanism = 'PLAIN',
+    kafka.ssl_ca_pem = '-----BEGIN CERTIFICATE-----
+...
+-----END CERTIFICATE-----',
+    kafka.ssl_certificate_pem = '-----BEGIN CERTIFICATE-----
+...
+-----END CERTIFICATE-----',
+    kafka.ssl_key_pem = '-----BEGIN ENCRYPTED PRIVATE KEY-----
+...
+-----END ENCRYPTED PRIVATE KEY-----',
+    kafka.ssl_key_password = 'secret';
+
+CREATE TABLE queue (
+    id UInt64,
+    payload String
+) ENGINE = Kafka(kafka_mtls)
+SETTINGS
+    kafka_broker_list = 'broker:9092',
+    kafka_topic_list = 'topic',
+    kafka_group_name = 'group',
+    kafka_format = 'JSONEachRow',
+    kafka_sasl_username = 'user',
+    kafka_sasl_password = 'password';
+```
+
+As mesmas configurações estendidas em uma coleção nomeada definida em XML, que pode, em vez disso, fazer referência aos arquivos (os arquivos devem existir em todos os servidores do ClickHouse que executam consumidores da tabela):
+
+```xml
+<clickhouse>
+    <named_collections>
+        <kafka_mtls>
+            <kafka>
+                <security_protocol>SASL_SSL</security_protocol>
+                <sasl_mechanism>PLAIN</sasl_mechanism>
+                <ssl_ca_location>/etc/clickhouse/certs/ca.pem</ssl_ca_location>
+                <ssl_certificate_location>/etc/clickhouse/certs/client.pem</ssl_certificate_location>
+                <ssl_key_location>/etc/clickhouse/certs/client.key</ssl_key_location>
+                <ssl_key_password>secret</ssl_key_password>
+            </kafka>
+        </kafka_mtls>
+    </named_collections>
+</clickhouse>
+```
+
+Para ver todas as propriedades relacionadas a TLS e os valores padrão válidos para todo o servidor, sem coleções nomeadas, consulte [Configuração](#configuration) abaixo.
+
+## Autenticação OAUTHBEARER/OIDC {#oauthbearer-oidc-authentication}
+
+A autenticação `OAUTHBEARER` é configurada com as [propriedades do cliente Kafka](#configuration). Configure `sasl.oauthbearer.method`, `sasl.oauthbearer.client.id`, `sasl.oauthbearer.client.secret`, `sasl.oauthbearer.token.endpoint.url` e `sasl.oauthbearer.scope` para o fluxo de credenciais de cliente (client credentials) do OIDC.
+
+Ao definir essas propriedades no XML do ClickHouse, substitua os pontos por sublinhados. Por exemplo, use `<sasl_oauthbearer_client_id>` para `sasl.oauthbearer.client.id`.
+
+Para `ENGINE = Kafka(named_collection)`, as propriedades do cliente Kafka (incluindo as de OIDC) usam o mesmo espaço de nomes `kafka.` / `<kafka>` descrito em [TLS e SASL com coleções nomeadas](#kafka-tls-sasl-named-collections). A configuração global `<kafka>` do servidor não é mesclada quando se usa uma coleção nomeada; portanto, cada coleção deve incluir todas as propriedades OIDC necessárias. Consulte [Coleções nomeadas do Kafka](/pt-BR/concepts/features/configuration/server-config/named-collections#oauthbearer-oidc-authentication) para ver um exemplo completo.
 
 Exemplos:
 
@@ -151,10 +267,10 @@ CREATE TABLE queue3 (
 </details>
 
 <Info>
-  O motor de tabela Kafka não oferece suporte a colunas com [valor padrão](/pt-BR/reference/statements/create/table#default_values). Se você precisar de colunas com valor padrão, poderá adicioná-las na visão materializada (veja abaixo).
+  O mecanismo de tabela Kafka não oferece suporte a colunas com [valor padrão](/pt-BR/reference/statements/create/table#default_values). Se você precisar de colunas com valor padrão, poderá adicioná-las na visão materializada (veja abaixo).
 </Info>
 
-## Descrição
+## Descrição {#description}
 
 As mensagens entregues são rastreadas automaticamente, portanto cada mensagem em um grupo é contabilizada apenas uma vez. Se você quiser obter os dados duas vezes, crie uma cópia da tabela com outro nome de grupo.
 
@@ -203,6 +319,24 @@ Exemplo, usando [coleções nomeadas](/pt-BR/concepts/features/configuration/ser
 
 Para melhorar o desempenho, as mensagens recebidas são agrupadas em blocos com o tamanho de [max&#95;insert&#95;block&#95;size](/pt-BR/reference/settings/session-settings/max-insert#max_insert_block_size). Se o bloco não for formado dentro de [stream&#95;flush&#95;interval&#95;ms](/pt-BR/reference/settings/session-settings/stream#stream_flush_interval_ms) milissegundos, os dados serão gravados na tabela independentemente de o bloco estar completo.
 
+As seguintes configurações da tabela controlam com que frequência os dados consumidos são gravados nas visões materializadas:
+
+* `kafka_max_block_size` — o flush de um bloco é feito assim que ele atinge esse número de linhas. Padrão: `max_insert_block_size` dividido por `kafka_num_consumers`.
+* `kafka_flush_interval_ms` — o flush de um bloco é feito após esse tempo, mesmo que ele não esteja cheio. Padrão: [stream&#95;flush&#95;interval&#95;ms](/pt-BR/reference/settings/session-settings/stream#stream_flush_interval_ms) (7500 ms). Diminua esse valor para reduzir o atraso entre a produção de uma mensagem e sua chegada à tabela de destino.
+* `kafka_consumer_reschedule_ms` — quando não há novas mensagens, o motor aguarda esse tempo antes de consultar novamente. Padrão: `500` ms.
+
+Essas são configurações da tabela Kafka, definidas em sua cláusula `SETTINGS`. Elas não podem ser definidas na seção `<kafka>` do arquivo de configuração do servidor: todas as chaves ali são propriedades do cliente Kafka (consulte [Configuração](#configuration)); portanto, `<flush_interval_ms>`, por exemplo, não é uma configuração do ClickHouse nesse local.
+
+```sql
+CREATE TABLE queue (timestamp UInt64, level String, message String)
+ENGINE = Kafka
+SETTINGS kafka_broker_list = 'localhost:9092',
+         kafka_topic_list = 'topic',
+         kafka_group_name = 'group1',
+         kafka_format = 'JSONEachRow',
+         kafka_flush_interval_ms = 1000;
+```
+
 Para parar de receber dados do tópico ou alterar a lógica de conversão, desanexe a visão materializada:
 
 ```sql
@@ -212,7 +346,7 @@ ATTACH TABLE consumer;
 
 Se você quiser alterar a tabela de destino usando `ALTER`, recomendamos desativar a visão materializada para evitar discrepâncias entre a tabela de destino e os dados da visão materializada.
 
-## Configuração
+## Configuração {#configuration}
 
 Assim como o GraphiteMergeTree, o motor Kafka oferece suporte a uma configuração estendida por meio do arquivo de configuração do ClickHouse. Há duas chaves de configuração que você pode usar: global (em `<kafka>`) e no nível do tópico (em `<kafka><kafka_topic>`). A configuração global é aplicada primeiro e, em seguida, a configuração no nível do tópico é aplicada (se existir).
 
@@ -256,9 +390,19 @@ Assim como o GraphiteMergeTree, o motor Kafka oferece suporte a uma configuraç�
 </kafka>
 ```
 
-Para ver uma lista das opções de configuração disponíveis, consulte a [referência de configuração do librdkafka](https://github.com/edenhill/librdkafka/blob/master/CONFIGURATION.md). Use o sublinhado (`_`) em vez do ponto na configuração do ClickHouse. Por exemplo, `check.crcs=true` será `<check_crcs>true</check_crcs>`.
+O ClickHouse usa sua própria implementação do cliente Kafka. Suas opções de configuração têm os mesmos nomes e significados das [propriedades de configuração do librdkafka](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md), a biblioteca que o ClickHouse usava anteriormente, para que as configurações existentes continuem funcionando. Use o sublinhado (`_`) em vez do ponto na configuração do ClickHouse. Por exemplo, `check.crcs=true` será `<check_crcs>true</check_crcs>`.
 
-### Autenticação IAM do AWS MSK
+Cada propriedade se enquadra em uma das seguintes categorias:
+
+* Compatível. São as propriedades das conexões (incluindo TLS e SASL), dos grupos de consumidores, da obtenção e da produção de mensagens.
+* Aceita, mas não utilizada. Essas propriedades ajustam um mecanismo interno do librdkafka que o cliente não possui, por exemplo, suas filas e sockets (`queued.min.messages`, `socket.keepalive.enable`) ou seus contextos de depuração (`debug`). O valor é validado, e os nomes dessas propriedades são gravados no log do servidor.
+* Recusada com uma exceção. Essas propriedades solicitam algo que o cliente não consegue fazer: transações e o produtor idempotente (`transactional.id`, `enable.idempotence`), a estratégia de atribuição `cooperative-sticky`, o protocolo de grupo `consumer`, um keystore (`ssl.keystore.location`), a escolha de conjuntos de cifras (`ssl.cipher.suites`) e os métodos `OAUTHBEARER` diferentes de `oidc`. Propriedades desconhecidas e valores inválidos também são recusados.
+
+Um `INSERT` em uma Tabela Kafka não falha imediatamente quando os brokers não estão acessíveis: suas mensagens aguardam os brokers por `message.timeout.ms` (5 minutos por padrão) e, no caso de um tópico que os brokers não conhecem, por `topic.metadata.propagation.max.ms` (30 segundos por padrão). O produtor não mantém uma fila de mensagens: quando os brokers não recebem as mensagens na mesma velocidade em que o `INSERT` as produz, o `INSERT` aguarda. Por isso, `queue.buffering.max.messages` e `queue.buffering.max.kbytes` são aceitas, mas não utilizadas.
+
+O cliente funciona com brokers do Kafka 0.11 e versões mais recentes. A assinatura de tópicos que correspondem a uma expressão regular não é suportada.
+
+### Autenticação IAM do AWS MSK {#kafka-aws-msk-iam}
 
 <Note>
   A autenticação IAM do AWS MSK exige que o ClickHouse seja compilado com o suporte ao AWS S3 ativado.
@@ -292,7 +436,7 @@ A região da AWS é extraída automaticamente do endpoint do broker por correspo
 
 **Credenciais da AWS:**
 
-As credenciais são sempre carregadas de `~/.aws/credentials` e `~/.aws/config` (arquivos de perfil da AWS), quando presentes. Para também habilitar perfis de instância do EC2, variáveis de ambiente (`AWS_ACCESS_KEY_ID`, etc.), roles de tarefa do ECS e outras fontes automáticas de credenciais, adicione à configuração do servidor:
+Por padrão, o servidor não resolve nenhuma credencial da AWS para `AWS_MSK_IAM`, e a autenticação falha com `AWS credentials are empty or expired`. Para permitir que o servidor se autentique com a identidade da AWS obtida do ambiente, adicione à configuração do servidor:
 
 ```xml
 <kafka>
@@ -300,7 +444,15 @@ As credenciais são sempre carregadas de `~/.aws/credentials` e `~/.aws/config` 
 </kafka>
 ```
 
+As fontes de credenciais do ambiente são: variáveis de ambiente (`AWS_ACCESS_KEY_ID`, etc.), perfis de instância do EC2 (IMDS), funções do IAM para service accounts (IRSA), roles de tarefa do ECS, SSO e os arquivos de perfil `~/.aws/credentials` e `~/.aws/config`.
+
 Essa configuração só pode ser definida por administradores do servidor. Padrão: `false`.
+
+<Warning>
+  Essa configuração não é segura. Quando ela está habilitada, todo usuário com a concessão de fonte `KAFKA` e `CREATE TABLE` pode selecionar o mecanismo `AWS_MSK_IAM`, a lista de brokers e a região da AWS nas configurações da tabela. O servidor então assina um token `kafka-cluster:Connect` com sua própria identidade da AWS e envia o token para o broker escolhido pelo usuário. O token contém o ID da chave de acesso da AWS e o token de sessão do STS completo, e o host receptor pode reaplicá-lo contra clusters MSK nessa região, se passando pelo servidor.
+
+  Habilite essa configuração somente se você confiar a identidade da AWS do servidor a todos os usuários que podem criar tabelas Kafka. Restrinja os hosts aos quais as tabelas Kafka podem se conectar com [remote&#95;url&#95;allow&#95;hosts](/pt-BR/reference/settings/server-settings/settings/remote#remote_url_allow_hosts), que fica vazio por padrão (permitindo todos os hosts).
+</Warning>
 
 **PrivateLink e DNS personalizado:**
 
@@ -366,7 +518,7 @@ Permissões do produtor (para gravar mensagens):
 }
 ```
 
-### Suporte a Kerberos
+### Suporte a Kerberos {#kafka-kerberos-support}
 
 Para lidar com o Kafka com suporte a Kerberos, adicione o elemento filho `security_protocol` com o valor `sasl_plaintext`. Isso é suficiente se o ticket de concessão de tickets do Kerberos for obtido e armazenado em cache pelo sistema operacional.
 O ClickHouse consegue manter credenciais do Kerberos usando um arquivo keytab. Considere os elementos filhos `sasl_kerberos_service_name`, `sasl_kerberos_keytab` e `sasl_kerberos_principal`.
@@ -382,7 +534,7 @@ Exemplo:
 </kafka>
 ```
 
-## Colunas virtuais
+## Colunas virtuais {#virtual-columns}
 
 * `_topic` — Tópico do Kafka. Tipo de dado: `LowCardinality(String)`.
 * `_key` — Chave da mensagem. Tipo de dado: `String`.
@@ -400,7 +552,7 @@ Colunas virtuais adicionais quando `kafka_handle_error_mode='stream'`:
 
 Observação: as colunas virtuais `_raw_message` e `_error` são preenchidas apenas em caso de exceção durante a análise; elas ficam sempre vazias quando a mensagem é analisada com sucesso.
 
-## Mapeamento de colunas para metadados de mensagens do Kafka
+## Mapeamento de colunas para metadados de mensagens do Kafka {#mapping-columns-to-kafka-message-metadata}
 
 Ao produzir mensagens com `INSERT INTO`, o motor Kafka sempre usa uma coluna chamada `_key` (do tipo `String`) como a chave da mensagem do Kafka e uma coluna chamada `_timestamp` (do tipo `DateTime`) como o timestamp da mensagem do Kafka — se essas colunas existirem na tabela. Por padrão, essas colunas também aparecem no payload da mensagem junto com as outras colunas.
 
@@ -437,7 +589,7 @@ INSERT INTO kafka_out VALUES
 
 A mensagem produzida no Kafka tem payload `{"event_json":"{\"a\":1}"}`, chave `session-42`, o timestamp atual e dois cabeçalhos `source=api` e `trace_id=abc-123`.
 
-## Suporte a formatos de dados
+## Suporte a formatos de dados {#data-formats-support}
 
 O motor Kafka oferece suporte a todos os [formatos](/pt-BR/reference/formats/index) compatíveis com o ClickHouse.
 O número de linhas em uma mensagem do Kafka depende de o formato ser baseado em linhas ou em blocos:
@@ -445,7 +597,7 @@ O número de linhas em uma mensagem do Kafka depende de o formato ser baseado em
 * Para formatos baseados em linhas, o número de linhas em uma mensagem do Kafka pode ser controlado pela configuração `kafka_max_rows_per_message`.
 * Para formatos baseados em blocos, não é possível dividir um bloco em partes menores, mas o número de linhas em um bloco pode ser controlado pela configuração geral [max&#95;block&#95;size](/pt-BR/reference/settings/session-settings/max#max_block_size).
 
-## Motor para armazenar offsets confirmados no ClickHouse Keeper
+## Motor para armazenar offsets confirmados no ClickHouse Keeper {#engine-to-store-committed-offsets-in-clickhouse-keeper}
 
 <ExperimentalBadge />
 
@@ -456,7 +608,7 @@ Se `allow_kafka_offsets_storage_in_keeper` estiver habilitada, mais duas configu
 
 As duas configurações devem ser especificadas juntas, ou nenhuma delas. Quando ambas são especificadas, um novo motor Kafka experimental passa a ser usado. Esse novo motor não depende do armazenamento dos offsets confirmados no Kafka, mas os armazena no ClickHouse Keeper. Ele ainda tenta fazer commit dos offsets no Kafka, mas só depende desses offsets quando a tabela é criada. Em qualquer outra situação (se a tabela for reiniciada ou recuperada após algum erro), os offsets armazenados no ClickHouse Keeper serão usados para continuar consumindo mensagens. Além do offset confirmado, ele também armazena quantas mensagens foram consumidas no último lote, portanto, se o insert falhar, a mesma quantidade de mensagens será consumida, o que permite a desduplicação, se necessário.
 
-### Afinidade estática entre partições e shards
+### Afinidade estática entre partições e shards {#static-partition-to-shard-affinity}
 
 Ao usar `StorageKafka2`, você pode habilitar opcionalmente a afinidade estática entre partições e shards especificando `kafka_partition_shard_num` e `kafka_shard_count`. Isso permite que várias instâncias do ClickHouse (shards) consumam o mesmo tópico do Kafka, com cada shard processando apenas um subconjunto determinístico de partições, com base na fórmula:
 
@@ -505,7 +657,7 @@ kafka_replica_name = '{replica}'
 SETTINGS allow_kafka_offsets_storage_in_keeper=1;
 ```
 
-### Limitações conhecidas
+### Limitações conhecidas {#known-limitations}
 
 Como o novo motor é experimental, ele ainda não está pronto para produção. Existem algumas limitações conhecidas na implementação:
 
@@ -513,7 +665,7 @@ Como o novo motor é experimental, ele ainda não está pronto para produção. 
 * Para garantir leituras repetíveis, as mensagens não podem ser consumidas de várias partições em uma única thread. Por outro lado, os consumidores do Kafka precisam ser consultados regularmente para continuarem ativos. Como resultado dessas duas exigências, decidimos permitir a criação de vários consumidores apenas se `kafka_thread_per_consumer` estiver ativado; caso contrário, é muito complicado evitar problemas relacionados à consulta regular dos consumidores.
 * Ao usar afinidade de partição, todos os shards devem usar o mesmo `kafka_shard_count`; caso contrário, algumas partições podem ser consumidas por vários shards ou permanecer sem consumo.
 
-## Durabilidade dos dados
+## Durabilidade dos dados {#data-durability}
 
 O motor `Kafka` pode perder silenciosamente linhas já consumidas se o cache de páginas do SO for descartado antes de os dados inseridos serem gravados em disco. Depois que um lote é enviado às visões materializadas dependentes, o offset consumido é confirmado (no broker ou no ClickHouse Keeper quando `kafka_keeper_path` está definido), permitindo que o consumidor retome a partir de mensagens posteriores. No entanto, as linhas inseridas só se tornam duráveis quando é feito fsync na parte de destino, o que não ocorre de forma síncrona por padrão (`fsync_after_insert = 0`). Se o cache de páginas for perdido após a confirmação do offset, mas antes de ser feito fsync na parte de destino, o consumidor ignorará essas mensagens ao reiniciar; assim, as linhas serão perdidas sem nenhum erro e `count()` simplesmente retornará um valor menor. Encerrar um processo normalmente não revela esse problema, pois o kernel mantém o cache de páginas e acaba gravando os dados em disco. Já a perda do cache de páginas o revela; por exemplo, em caso de perda de energia no nível do dispositivo ou reinicialização forçada do host ou do kernel.
 

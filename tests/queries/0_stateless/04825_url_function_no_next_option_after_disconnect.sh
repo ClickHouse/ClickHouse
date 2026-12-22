@@ -130,13 +130,14 @@ done
 # The client disconnects without canceling the query first. The server notices, tears the pipeline
 # down, and the cancellation - a hard one which does not kill the query - reaches the source, which
 # leaves a trace in the log.
-kill -9 $CLIENT_PID
-wait $CLIENT_PID 2>/dev/null
+# One command under `2>/dev/null`: bash reports a killed job on its own stderr when it reads the next
+# line of the script, unless `wait` has collected the job already.
+{ kill -9 $CLIENT_PID; wait $CLIENT_PID; } 2>/dev/null
 
 DELIVERED=0
 for _ in {1..120}; do
     $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS text_log"
-    if [[ $($CLICKHOUSE_CLIENT --query "SELECT count() FROM system.text_log WHERE query_id = '$QUERY_ID' AND logger_name = 'StorageURLSource' AND message LIKE 'The read has been cancelled%'") != 0 ]]; then
+    if [[ $($CLICKHOUSE_CLIENT --query "SELECT count() FROM system.text_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = '$QUERY_ID' AND logger_name = 'StorageURLSource' AND message LIKE 'The read has been cancelled%'") != 0 ]]; then
         DELIVERED=1
         break
     fi

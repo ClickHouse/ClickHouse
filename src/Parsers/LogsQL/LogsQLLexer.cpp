@@ -5,9 +5,10 @@
 #include <Common/UTF8Helpers.h>
 #include <Poco/String.h>
 
-#include <base/hex.h>
+#include <Common/Hex.h>
 
 #include <cstring>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -85,7 +86,7 @@ bool LogsQLLexer::isKeyword(std::string_view keyword) const
     return true;
 }
 
-bool LogsQLLexer::isKeywordAny(const std::vector<std::string_view> & keywords) const
+bool LogsQLLexer::isKeywordAny(const VectorWithMemoryTracking<std::string_view> & keywords) const
 {
     for (const auto & keyword : keywords)
         if (isKeyword(keyword))
@@ -114,7 +115,7 @@ void LogsQLLexer::restoreState(const State & state)
     skipped_space = state.skipped_space;
 }
 
-void LogsQLLexer::checkPrevAdjacentToken(const std::vector<std::string_view> & allowed) const
+void LogsQLLexer::checkPrevAdjacentToken(const VectorWithMemoryTracking<std::string_view> & allowed) const
 {
     if (skipped_space || prev_raw_token.empty())
         return;
@@ -362,7 +363,7 @@ void LogsQLLexer::nextToken()
     }
 }
 
-bool LogsQLLexer::isAllowedCompoundToken(const std::vector<std::string_view> & stop_tokens) const
+bool LogsQLLexer::isAllowedCompoundToken(const VectorWithMemoryTracking<std::string_view> & stop_tokens) const
 {
     if (quoted || token.empty())
         return false;
@@ -378,7 +379,7 @@ bool LogsQLLexer::isAllowedCompoundToken(const std::vector<std::string_view> & s
     return isWord(token);
 }
 
-String LogsQLLexer::nextCompoundToken(const std::vector<std::string_view> & stop_tokens)
+String LogsQLLexer::nextCompoundToken(const VectorWithMemoryTracking<std::string_view> & stop_tokens)
 {
     if (quoted)
     {

@@ -13,12 +13,8 @@
 //
 
 
-#include "Poco/Net/HTTPAuthenticationParams.h"
-#include "Poco/Net/HTTPBasicCredentials.h"
 #include "Poco/Net/HTTPCredentials.h"
 #include "Poco/Net/HTTPRequest.h"
-#include "Poco/Net/HTTPResponse.h"
-#include "Poco/Net/NetException.h"
 #include "Poco/String.h"
 #include "Poco/Ascii.h"
 #include "Poco/URI.h"
@@ -37,7 +33,8 @@ HTTPCredentials::HTTPCredentials()
 
 
 HTTPCredentials::HTTPCredentials(const std::string& username, const std::string& password):
-	_digest(username, password)
+	_username(username),
+	_password(password)
 {
 }
 
@@ -47,7 +44,7 @@ HTTPCredentials::~HTTPCredentials()
 }
 
 
-void HTTPCredentials::fromUserInfo(const std::string& userInfo)
+void HTTPCredentials::fromUserInfo(std::string_view userInfo)
 {
 	std::string username;
 	std::string password;
@@ -55,7 +52,6 @@ void HTTPCredentials::fromUserInfo(const std::string& userInfo)
 	extractCredentials(userInfo, username, password);
 	setUsername(username);
 	setPassword(password);
-	_digest.reset();
 }
 
 
@@ -67,79 +63,6 @@ void HTTPCredentials::fromURI(const URI& uri)
 	extractCredentials(uri, username, password);
 	setUsername(username);
 	setPassword(password);
-	_digest.reset();
-}
-
-
-void HTTPCredentials::authenticate(HTTPRequest& request, const HTTPResponse& response)
-{
-	for (HTTPResponse::ConstIterator iter = response.find(HTTPAuthenticationParams::WWW_AUTHENTICATE); iter != response.end(); ++iter)
-	{
-		if (isBasicCredentials(iter->second)) 
-		{
-			HTTPBasicCredentials(_digest.getUsername(), _digest.getPassword()).authenticate(request);
-			return;
-		} 
-		else if (isDigestCredentials(iter->second)) 
-		{
-			_digest.authenticate(request, HTTPAuthenticationParams(iter->second.substr(7)));
-			return;
-		}
-	}
-}
-
-
-void HTTPCredentials::updateAuthInfo(HTTPRequest& request)
-{
-	if (request.has(HTTPRequest::AUTHORIZATION)) 
-	{
-		const std::string& authorization = request.get(HTTPRequest::AUTHORIZATION);
-
-		if (isBasicCredentials(authorization)) 
-		{
-			HTTPBasicCredentials(_digest.getUsername(), _digest.getPassword()).authenticate(request);
-		} 
-		else if (isDigestCredentials(authorization)) 
-		{
-			_digest.updateAuthInfo(request);
-		}
-	}
-}
-
-
-void HTTPCredentials::proxyAuthenticate(HTTPRequest& request, const HTTPResponse& response)
-{
-	for (HTTPResponse::ConstIterator iter = response.find(HTTPAuthenticationParams::PROXY_AUTHENTICATE); iter != response.end(); ++iter)
-	{
-		if (isBasicCredentials(iter->second)) 
-		{
-			HTTPBasicCredentials(_digest.getUsername(), _digest.getPassword()).proxyAuthenticate(request);
-			return;
-		} 
-		else if (isDigestCredentials(iter->second)) 
-		{
-			_digest.proxyAuthenticate(request, HTTPAuthenticationParams(iter->second.substr(7)));
-			return;
-		}
-	}
-}
-
-
-void HTTPCredentials::updateProxyAuthInfo(HTTPRequest& request)
-{
-	if (request.has(HTTPRequest::PROXY_AUTHORIZATION)) 
-	{
-		const std::string& authorization = request.get(HTTPRequest::PROXY_AUTHORIZATION);
-
-		if (isBasicCredentials(authorization)) 
-		{
-			HTTPBasicCredentials(_digest.getUsername(), _digest.getPassword()).proxyAuthenticate(request);
-		} 
-		else if (isDigestCredentials(authorization)) 
-		{
-			_digest.updateProxyAuthInfo(request);
-		}
-	}
 }
 
 
@@ -179,7 +102,7 @@ bool HTTPCredentials::hasProxyDigestCredentials(const HTTPRequest& request)
 }
 
 
-void HTTPCredentials::extractCredentials(const std::string& userInfo, std::string& username, std::string& password)
+void HTTPCredentials::extractCredentials(std::string_view userInfo, std::string& username, std::string& password)
 {
 	const std::string::size_type p = userInfo.find(':');
 

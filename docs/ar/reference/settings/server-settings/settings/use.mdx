@@ -12,64 +12,36 @@ import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/Setting
 
 تُعِدّ هذه الإعدادات خادم ClickHouse، وهي مُنشأة تلقائيًا استنادًا إلى الشفرة المصدرية لـ ClickHouse.
 
-<div id="use_minimalistic_part_header_in_zookeeper">
-  ## use_minimalistic_part_header_in_zookeeper
-</div>
+## use_minimalistic_part_header_in_zookeeper {#use_minimalistic_part_header_in_zookeeper}
 
-طريقة تخزين رؤوس أجزاء البيانات في ZooKeeper. لا ينطبق هذا الإعداد إلا على عائلة [`MergeTree`](/ar/reference/engines/table-engines/mergetree-family/index). ويمكن تحديده على النحو التالي:
+إعداد متقادم، ليس له أي تأثير. تخزّن الجداول [المتماثلة](/ar/reference/engines/table-engines/mergetree-family/replication) دائمًا ترويسة جزء البيانات بشكل مضغوط في `znode` واحد. ولا تزال ترويسات أجزاء البيانات التي كتبتها إصدارات أقدم باستخدام عقد `znodes` فرعية منفصلة لـ `columns` و`checksums` قابلةً للقراءة.
 
-**على مستوى عام في قسم [merge&#95;tree](/ar/reference/settings/server-settings/settings/merge#merge_tree) ضمن ملف `config.xml`**
-
-يستخدم ClickHouse هذا الإعداد لجميع الجداول على الخادم. يمكنك تغيير الإعداد في أي وقت. وتغيّر الجداول الحالية سلوكها عند تغيير هذا الإعداد.
-
-**لكل جدول**
-
-عند إنشاء جدول، حدِّد [إعداد المحرك](/ar/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-creating-a-table) المقابل. ولا يتغير سلوك أي جدول موجود يستخدم هذا الإعداد، حتى إذا تغيّر الإعداد العام.
-
-**القيم الممكنة**
-
-* `0` — تكون هذه الوظيفة معطلة.
-* `1` — تكون هذه الوظيفة مفعّلة.
-
-إذا كان [`use_minimalistic_part_header_in_zookeeper = 1`](/ar/reference/settings/server-settings/settings/use#use_minimalistic_part_header_in_zookeeper)، فإن الجداول [المكررة](/ar/reference/engines/table-engines/mergetree-family/replication) تخزّن رؤوس أجزاء البيانات بشكل مضغوط باستخدام `znode` واحد. وإذا كان الجدول يحتوي على عدد كبير من الأعمدة، فإن طريقة التخزين هذه تقلّل بشكل كبير من حجم البيانات المخزنة في ZooKeeper.
-
-<Note>
-  بعد تطبيق `use_minimalistic_part_header_in_zookeeper = 1`، لا يمكنك الرجوع بإصدار خادم ClickHouse إلى إصدار لا يدعم هذا الإعداد. توخَّ الحذر عند ترقية ClickHouse على الخوادم ضمن عنقود. لا تُرقِّ جميع الخوادم دفعة واحدة. ومن الأكثر أمانًا اختبار الإصدارات الجديدة من ClickHouse في بيئة اختبار، أو على عدد قليل فقط من خوادم العنقود.
-
-  لا يمكن استعادة رؤوس أجزاء البيانات المخزنة مسبقًا باستخدام هذا الإعداد إلى تمثيلها السابق (غير المضغوط).
-</Note>
-
-<div id="use_separate_cache_arena">
-  ## use_separate_cache_arena
-</div>
+## use_separate_cache_arena {#use_separate_cache_arena}
 
 <SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />
 
 يفعّل ساحة Arena مخصّصة في jemalloc لتخصيصات ذاكرة التخزين المؤقت (mark cache، وuncompressed cache، وpage cache).
 يعزل بيانات ذاكرة التخزين المؤقت عن تخصيصات الذاكرة الخاصة بمعالجة الاستعلامات، مما يقلّل من تجزؤ الذاكرة.
 
-<div id="use_shared_merge_tree_log_pipeline">
-  ## use_shared_merge_tree_log_pipeline
-</div>
+## use_shared_merge_tree_log_pipeline {#use_shared_merge_tree_log_pipeline}
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
 
-متاح فقط في ClickHouse Cloud. عند تفعيله، تعتمد جداول `system.*_log` على `SharedMergeTree` عبر مسار معالجة يستند إلى `S3`.
-لكل سجل `<log>`، تُنشأ الكائنات التالية تلقائيًا عند بدء التشغيل:
+متاح فقط في ClickHouse Cloud. عند تفعيل هذا الإعداد، تُكتب سجلات النظام عبر مسار `SharedMergeTree`
+وتصبح قاعدة البيانات `system` قاعدة بيانات مشتركة، بحيث ترى كل نسخة متماثلة جداول السجلات نفسها.
 
-* `system.<log>_s3` — جدول يعتمد على `S3` ويُعد هدف `flush` المباشر؛ إذ تكتب كل
-  عملية استدعاء لـ `SYSTEM FLUSH LOGS` ملفًا جديدًا مقسّمًا إلى `partition` هنا.
-* `system.<log>_s3queue` — جدول `S3Queue` (وضع `ordered`) يلتقط الملفات من
-  `<log>_s3` ويمرّر الصفوف إلى المراحل اللاحقة. وتعالج كل `node` ملفاتها فقط عبر
-  التقسيم المستند إلى `partition_regex`.
-* `system.<log>_mv` — `MATERIALIZED VIEW` يوجّه الصفوف من `<log>_s3queue` إلى
-  جدول `SharedMergeTree` النهائي.
-* `system.<log>` — جدول `SharedMergeTree` النهائي الذي تتراكم فيه الصفوف وتُنفَّذ عليه الاستعلامات.
+في كل عملية تفريغ لسجل، يُكتب ملف بتنسيق `Native` باستخدام دالة الجدول `s3` (أو `azureBlobStorage`) في مجلد
+توليد السجل، وهو التوليد المحدَّد بتجزئة أعمدته ومفاتيحه. ولكل توليد، يحتفظ المسار بقائمة الانتظار `system._<log>_s3queue_<hash>`
+التي تقرأ من ذلك المجلد، والعرض المُجسَّد `system._<log>_mv_<hash>`، والجدول `SharedMergeTree` المسمى `system.<log>_<hash>`.
+أما `system.all_<log>` فهو جدول `Merge` يشمل جميع التوليدات ويضم صفوف جميع النسخ المتماثلة، في حين أن `system.<log>` عرض مبني عليه
+يقتصر على صفوف النسخة المتماثلة التي يُنفَّذ عليها الاستعلام. يؤدي أي مخطط جديد إلى إنشاء توليد جديد؛ أما الإعدادات وTTL والفهارس
+فتُؤخذ من المفاتيح `smt_settings` و`smt_ttl` و`smt_indices` في تهيئة السجل، وتُعدَّل في مكانها دون إنشاء توليد جديد.
+تُنشأ الكائنات عند أول تفريغ للسجل، أو عند بدء التشغيل إذا فُعِّل `prepare_system_log_tables_on_startup`.
+يتكوّن مفتاح الفرز للجدول من مفتاح السجل مسبوقًا بـ `hostname`، بحيث تُقرأ صفوف كل نسخة متماثلة باستخدام المفتاح.
+تحل المفاتيح `smt_order_by` و`smt_partition_by` في تهيئة السجل محل مفاتيح الجدول.
 
-عند تغيير المخطط أو الإعدادات، يُعاد تسمية الجدول المتأثر إلى `<log>_0` و`<log>_1` وهكذا،
-ثم يُعاد إنشاؤه، بما يتوافق مع سلوك التدوير الحالي في `SystemLog`.
-
-يتطلب ذلك ضبط `<shared_log_pipeline><endpoint>` في إعدادات الخادوم.
+تُعاد تسمية قاعدة البيانات المحلية `system` إلى `system_local` طالما كان الإعداد مفعّلًا. ويتطلب ذلك وجود `shared_database_catalog`
+و`<shared_log_pipeline><endpoint>` في تكوين الخادم.
 انظر أيضًا: `shared_log_pipeline.enable_sync_flush`، `shared_log_pipeline.flush_timeout_seconds`.
 
 {/*AUTOGENERATED_END*/}

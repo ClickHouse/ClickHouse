@@ -70,11 +70,16 @@ private:
 /// A local disk whose first writer fails a chosen flush. Later writers are healthy, so the log can recover.
 /// It can also fail a chosen `writeFile` call outright, which makes an unwanted attempt to open a log
 /// file observable. `fail_write_file_on_call` counts every call and 0 means no such failure.
+/// `inject_on_write_file_call` selects another writer than the first one to fail the flush.
 class DiskFailingOnNthFlush : public DiskLocal
 {
 public:
-    DiskFailingOnNthFlush(const String & path_, size_t fail_on_flush_, size_t fail_write_file_on_call_ = 0)
-        : DiskLocal("faulty_flush", path_), fail_on_flush(fail_on_flush_), fail_write_file_on_call(fail_write_file_on_call_)
+    DiskFailingOnNthFlush(
+        const String & path_, size_t fail_on_flush_, size_t fail_write_file_on_call_ = 0, size_t inject_on_write_file_call_ = 1)
+        : DiskLocal("faulty_flush", path_)
+        , fail_on_flush(fail_on_flush_)
+        , fail_write_file_on_call(fail_write_file_on_call_)
+        , inject_on_write_file_call(inject_on_write_file_call_)
     {
     }
 
@@ -84,16 +89,16 @@ public:
             throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure while opening {}", path);
 
         auto impl = DiskLocal::writeFile(path, buf_size, mode, settings);
-        if (std::exchange(inject, false))
+        if (write_file_calls == inject_on_write_file_call)
             return std::make_unique<WriteBufferFailingOnNthFlush>(std::move(impl), fail_on_flush);
         return impl;
     }
 
 private:
-    bool inject = true;
     size_t write_file_calls = 0;
     const size_t fail_on_flush;
     const size_t fail_write_file_on_call;
+    const size_t inject_on_write_file_call;
 };
 
 /// A writer that publishes nothing when it is canceled. On an object-storage disk the metadata of the
@@ -392,6 +397,50 @@ TEST(MergeTreeDeduplicationLog, CanceledWriterDoesNotWedgeRetention)
         /// triggers has to remove the log that has fallen out of the window by now.
         EXPECT_TRUE(log.addPart({"block7"}, part("all_8_8_0")).empty());
         EXPECT_FALSE(std::filesystem::exists(second_log_path));
+    }
+
+    std::filesystem::remove_all(disk_path);
+}
+
+/// A failed `ALTER ... MODIFY SETTING non_replicated_deduplication_window` must leave the logs as they were.
+/// Before the fix, the half-written new log stayed on the disk and was replayed on load, and the failed flush
+/// canceled the current writer, so every later durable removal of a part failed with `CANNOT_FSYNC`.
+TEST(MergeTreeDeduplicationLog, FailedWindowChangeLeavesLogsIntact)
+{
+    const auto disk_path
+        = std::filesystem::temp_directory_path() / ("clickhouse_gtest_dedup_log_window_" + std::to_string(getpid()));
+    std::filesystem::remove_all(disk_path);
+    std::filesystem::create_directories(disk_path);
+
+    /// `load` opens the first log. The second writer is the one for the new log of the window change,
+    /// and it fails its second flush, which is the second record.
+    auto disk = std::make_shared<DiskFailingOnNthFlush>(disk_path.string() + "/", 2, 0, 2);
+
+    const MergeTreeDataFormatVersion format_version = MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING;
+    auto part = [&](const String & name) { return MergeTreePartInfo::fromPartName(name, format_version); };
+
+    const auto second_log_path = disk_path / "dedup_logs" / "deduplication_log_2.txt";
+
+    {
+        MergeTreeDeduplicationLog log("dedup_logs", /*deduplication_window=*/ 2, format_version, disk);
+        log.load();
+
+        EXPECT_TRUE(log.addPart({"block1"}, part("all_1_1_0")).empty());
+        EXPECT_TRUE(log.addPart({"block2"}, part("all_2_2_0")).empty());
+
+        expectInjectedFailure([&] { log.setDeduplicationWindowSize(3); });
+        EXPECT_FALSE(std::filesystem::exists(second_log_path));
+
+        EXPECT_NO_THROW(log.dropPart(part("all_1_1_0"), /*sync_to_disk=*/ true));
+        EXPECT_FALSE(log.addPart({"block2"}, part("all_3_3_0")).empty());
+    }
+
+    {
+        MergeTreeDeduplicationLog log("dedup_logs", /*deduplication_window=*/ 2, format_version, disk);
+        log.load();
+
+        EXPECT_TRUE(log.addPart({"block1"}, part("all_4_4_0")).empty());
+        EXPECT_FALSE(log.addPart({"block2"}, part("all_4_4_0")).empty());
     }
 
     std::filesystem::remove_all(disk_path);

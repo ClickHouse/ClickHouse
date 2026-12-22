@@ -6,13 +6,19 @@
 #include <Common/Scheduler/Nodes/TimeShared/TimeSharedScheduler.h>
 #include <Common/Scheduler/Nodes/tests/ResourceTest.h>
 
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/randomSeed.h>
 
 #include <barrier>
 #include <future>
+#include <stdexcept>
+#include <thread>
 #include <pcg_random.hpp>
 
 using namespace DB;
+
+namespace
+{
 
 struct ResourceTest : public ResourceTestBase
 {
@@ -40,10 +46,15 @@ struct ResourceTest : public ResourceTestBase
     }
 };
 
+}
+
 struct ResourceHolder
 {
     ResourceTest & t;
     SchedulerNodePtr root_node;
+    // Per-query scheduling context the classifier stamps onto links in production; the test owns one
+    // and stamps it onto the links it hands out so query-aware schedulers always have a context.
+    ResourceSchedulingContextPtr sched_context = std::make_shared<ResourceSchedulingContext>(0, 1.0, 1.0, 0.0, 0.0, 0.0, Priority{});
 
     explicit ResourceHolder(ResourceTest & t_)
         : t(t_)
@@ -63,7 +74,8 @@ struct ResourceHolder
     template <class... Args>
     ResourceLink addQueue(const String & path, Args... args)
     {
-        return {.queue = static_cast<ISchedulerQueue *>(ResourceTest::add<FifoQueue>(t.scheduler.event_queue, root_node, path, std::forward<Args>(args)...))};
+        return {.queue = static_cast<ISchedulerQueue *>(ResourceTest::add<RequestQueue>(t.scheduler.event_queue, root_node, path, std::forward<Args>(args)...)),
+                .scheduling_context = sched_context.get()};
     }
 
     void registerResource()
@@ -254,4 +266,27 @@ TEST(SchedulerTimeShared, Cancel)
     consumer2.join();
 
     EXPECT_TRUE(fc1->getInflights().first == 0);
+}
+
+TEST(SchedulerTimeShared, ExceptionInSchedulerThreadTerminates)
+{
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    EXPECT_DEATH(
+    {
+        TimeSharedScheduler scheduler;
+        scheduler.start(ThreadName::TEST_SCHEDULER);
+        scheduler.event_queue.enqueue([] { throw std::runtime_error("Test exception in the scheduler thread"); });
+        std::this_thread::sleep_for(std::chrono::seconds(60));
+    }, "Test exception in the scheduler thread");
+}
+
+TEST(SchedulerTimeShared, MemoryTrackerDoesNotThrowInSchedulerThread)
+{
+    ResourceTest t;
+    std::promise<bool> blocked;
+    t.scheduler.event_queue.enqueue([&]
+    {
+        blocked.set_value(LockMemoryExceptionInThread::isBlocked(VariableContext::Global, /* fault_injection = */ true));
+    });
+    EXPECT_TRUE(blocked.get_future().get());
 }
