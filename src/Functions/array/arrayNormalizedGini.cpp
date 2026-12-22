@@ -238,7 +238,7 @@ public:
         if (arg2_type == nullptr || !isNumber(arg2_type->getNestedType()))
             throw Exception(
                 ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "Second argument for function {} must be an Array of numeric typegot {}",
+                "Second argument for function {} must be an Array of numeric type, got {}",
                 getName(),
                 arguments[1]->getName());
 
