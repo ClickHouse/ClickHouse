@@ -10502,7 +10502,9 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
             if (duplicate_index)
                 block_id += "_" + toString(duplicate_index);
 
-            std::vector<std::string> block_id_path = replace ? std::vector<std::string>() : std::vector<std::string>{zkutil::joinZooKeeperPath(zookeeper_path, "blocks", block_id)};
+            std::vector<std::string> block_id_path;
+            if (!replace)
+                block_id_path.push_back(zkutil::joinZooKeeperPath(zookeeper_path, "blocks", block_id));
 
             auto lock = allocateBlockNumber(
                 partition_id,

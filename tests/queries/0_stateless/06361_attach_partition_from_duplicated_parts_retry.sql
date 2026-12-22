@@ -1,4 +1,5 @@
--- Tags: zookeeper
+-- Tags: zookeeper, no-shared-merge-tree
+-- Tag no-shared-merge-tree: the fix is in `ReplicatedMergeTree`, `SharedMergeTree` does not attach partitions from `MergeTree`.
 -- https://github.com/ClickHouse/ClickHouse/issues/143978
 -- Retrying ATTACH PARTITION FROM must not attach byte-identical source parts again
 
