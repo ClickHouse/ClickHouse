@@ -1,7 +1,9 @@
 option (ENABLE_Z3 "Enable Z3, an SMT solver for the analysis of filters" ${ENABLE_LIBRARIES})
 
 # The WebAssembly build is a `clickhouse local` for a browser: the solver would be a twentieth of its size.
-if (NOT ENABLE_Z3 OR OS_WASM)
+# Under MSan every library is instrumented, and the solver makes that binary 83 MiB larger, which takes too much of
+# what is left of the 2 GiB reach of its relocations (the check `Relocation headroom` of the build).
+if (NOT ENABLE_Z3 OR OS_WASM OR SANITIZE STREQUAL "memory")
     message (STATUS "Not using Z3")
     return ()
 endif ()
