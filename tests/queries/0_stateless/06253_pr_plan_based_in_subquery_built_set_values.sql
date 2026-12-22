@@ -14,18 +14,20 @@ DROP TABLE IF EXISTS t_06253_plain;
 DROP TABLE IF EXISTS t_06253_policy;
 DROP TABLE IF EXISTS t_06253_dict_source;
 
-CREATE TABLE t_06253 (k UInt64, v UInt64) ENGINE = MergeTree PARTITION BY v % 3 ORDER BY k SETTINGS index_granularity = 128;
+CREATE TABLE t_06253 (k UInt64, v UInt64) ENGINE = MergeTree PARTITION BY v % 3 ORDER BY k
+SETTINGS index_granularity = 128, add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_06253 SELECT number, number % 7 FROM numbers(100000);
 
 CREATE TABLE t_06253_skip_index (k UInt64, v UInt64, INDEX iv v TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128;
 INSERT INTO t_06253_skip_index SELECT number, number % 7 FROM numbers(100000);
 
--- Not partitioned by `v`: the analysis of the partition key would build the set first, copying its plan.
-CREATE TABLE t_06253_plain (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
+-- Not partitioned by `v` and without an implicit min-max index over `v`: the analysis of the partition key or of the
+-- index would build the set first, copying its plan.
+CREATE TABLE t_06253_plain (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k SETTINGS add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_06253_plain SELECT number, number % 7 FROM numbers(100000);
 
-CREATE TABLE t_06253_policy (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE t_06253_policy (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k SETTINGS add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_06253_policy SELECT number, number % 7 FROM numbers(100000);
 CREATE ROW POLICY p_06253 ON t_06253_policy USING v IN (SELECT number FROM numbers(3)) TO ALL;
 

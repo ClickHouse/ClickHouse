@@ -974,7 +974,14 @@ void AlterCommand::apply(
         if (isClearOfBlockColumns(metadata))
             return;
 
-        metadata.dropImplicitIndicesForColumn(column_name);
+        /// `DROP COLUMN n` of a `Nested` column drops its members `n.x`, ..., each with its own implicit index.
+        if (metadata.columns.hasNested(column_name))
+        {
+            for (const auto & nested_column : metadata.columns.getNested(column_name))
+                metadata.dropImplicitIndicesForColumn(nested_column.name);
+        }
+        else
+            metadata.dropImplicitIndicesForColumn(column_name);
 
         /// Otherwise just clear data on disk
         if (!clear && !partition)

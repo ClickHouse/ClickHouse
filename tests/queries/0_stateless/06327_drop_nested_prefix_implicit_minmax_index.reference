@@ -1,0 +1,10 @@
+auto_minmax_index_k
+auto_minmax_index_m.x
+auto_minmax_index_n.x
+auto_minmax_index_n.y
+-- after DROP COLUMN n
+auto_minmax_index_k
+auto_minmax_index_m.x
+1	4
+-- after ADD COLUMN n.x
+1	4	42
