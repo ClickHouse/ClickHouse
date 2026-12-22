@@ -34,6 +34,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
+#include <Interpreters/JoinSpec.h>
 #include <Interpreters/JoinUtils.h>
 #include <DataTypes/NullableUtils.h>
 #include <Interpreters/RowDataStore.h>
@@ -324,6 +325,28 @@ static void moveKeysThatCannotBeRestoredFromLeft(
     required_right_keys_sources = std::move(restorable_keys_sources);
 }
 
+static HashJoinClauses getClausesOfSpecification(const TableJoin & table_join)
+{
+    const auto & spec = table_join.getJoinSpec();
+    if (!spec)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "HashJoin has no join specification");
+
+    HashJoinClauses clauses;
+    clauses.reserve(spec->clauses.size());
+    for (const auto & clause_spec : spec->clauses)
+    {
+        auto & clause = clauses.emplace_back();
+        for (const auto & key : clause_spec.keys)
+        {
+            clause.left_keys.push_back(key.left);
+            clause.right_keys.push_back(key.right);
+        }
+        clause.left_condition = clause_spec.left_condition;
+        clause.right_condition = clause_spec.right_condition;
+    }
+    return clauses;
+}
+
 HashJoin::HashJoin(
     std::shared_ptr<TableJoin> table_join_,
     SharedHeader right_sample_block_,
@@ -332,11 +355,13 @@ HashJoin::HashJoin(
     const String & instance_id_,
     HashJoinBuildLayout build_layout_,
     const HashJoinStatsCollectingParams & stats_collecting_params_,
-    JoinRightColumnLabels right_column_labels_)
+    JoinRightColumnLabels right_column_labels_,
+    HashJoinClauses storage_clauses_)
     : table_join(table_join_)
     , kind(table_join->kind())
     , strictness(table_join->strictness())
     , right_column_labels(std::move(right_column_labels_))
+    , clauses(storage_clauses_.empty() ? getClausesOfSpecification(*table_join) : std::move(storage_clauses_))
     , any_take_last_row(any_take_last_row_)
     , reserve_num(reserve_num_)
     , instance_id(instance_id_)
@@ -1509,7 +1534,7 @@ ColumnWithTypeAndName HashJoin::joinGet(const Block & block, const Block & block
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN, "joinGet only supports StorageJoin of type Left Any");
     const auto & key_names_right = table_join->getOnlyClause().key_names_right;
 
-    /// Assemble the key block with correct names.
+    /// The result skips a column of the table when a left column has its name, so the keys get the names of the table.
     Block keys;
     for (size_t i = 0; i < block.columns(); ++i)
     {
@@ -1531,9 +1556,42 @@ ColumnWithTypeAndName HashJoin::joinGet(const Block & block, const Block & block
 
 void HashJoin::checkTypesOfKeys(const Block & block) const
 {
-    for (const auto & onexpr : table_join->getClauses())
+    checkTypesOfClauseColumns(block, /*check_conditions=*/ false);
+}
+
+void HashJoin::checkTypesOfClauseColumns(const Block & left_block, bool check_conditions) const
+{
+    const auto check_condition = [](const Block & block, std::optional<size_t> position)
     {
-        JoinCommon::checkTypesOfKeys(block, onexpr.key_names_left, right_table_keys, onexpr.key_names_right);
+        if (!position)
+            return;
+
+        const auto & condition = block.safeGetByPosition(*position);
+        if (!condition.type->canBeUsedInBooleanContext())
+            throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
+                "Expected logical expression in JOIN ON section, got unexpected column '{}' of type '{}'",
+                condition.name, condition.type->getName());
+    };
+
+    for (const auto & clause : clauses)
+    {
+        for (size_t i = 0; i < clause.left_keys.size(); ++i)
+        {
+            const auto & left = left_block.safeGetByPosition(clause.left_keys[i]);
+            const auto & right = right_sample_block.safeGetByPosition(clause.right_keys[i]);
+            const auto left_type = JoinCommon::getComparisonTypeOfKey(left.type);
+            const auto right_type = JoinCommon::getComparisonTypeOfKey(right.type);
+            if (!left_type->equals(*right_type))
+                throw Exception(ErrorCodes::TYPE_MISMATCH,
+                    "Type mismatch of columns to JOIN by: {} :: {} at left, {} :: {} at right",
+                    left.name, left_type->getName(), right.name, right_type->getName());
+        }
+
+        if (check_conditions)
+        {
+            check_condition(left_block, clause.left_condition);
+            check_condition(right_sample_block, clause.right_condition);
+        }
     }
 }
 
@@ -1609,12 +1667,7 @@ JoinResultPtr HashJoin::joinBlock(Block block)
 
     countProbeBlock(block.rows());
 
-    for (const auto & onexpr : table_join->getClauses())
-    {
-        auto cond_column_name = onexpr.condColumnNames();
-        JoinCommon::checkTypesOfKeys(
-            block, onexpr.key_names_left, cond_column_name.first, right_sample_block, onexpr.key_names_right, cond_column_name.second);
-    }
+    checkTypesOfClauseColumns(block, /*check_conditions=*/ true);
 
     materializeColumnsFromLeftBlock(block);
 

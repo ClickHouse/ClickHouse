@@ -3316,6 +3316,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
         fillTableJoinClauses(table_join->getClauses(), spec->clauses, *left_sample_block, *right_sample_block);
         join_spec = std::move(spec);
     }
+    table_join->setJoinSpec(join_spec);
 
     table_join->setInputColumns(
         left_dag.getNamesAndTypesList(),

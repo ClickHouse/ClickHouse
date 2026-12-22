@@ -25,8 +25,6 @@ class MatchedRowsStats;
 
 struct JoinOnKeyColumns
 {
-    Names key_names;
-
     Columns materialized_keys_holder;
     ColumnRawPtrs key_columns;
 
@@ -36,8 +34,10 @@ struct JoinOnKeyColumns
     /// Only rows where mask == true can be joined
     JoinCommon::JoinMask join_mask_column;
 
+    /// The positions are positions in `block`.
     JoinOnKeyColumns(
-        const ScatteredBlock & block, const Names & key_names_, const String & cond_column_name, bool keep_lowcardinality = false);
+        const ScatteredBlock & block, const VectorWithMemoryTracking<size_t> & key_positions,
+        std::optional<size_t> condition_position, bool keep_lowcardinality = false);
 
     /// A row with a NULL key and a row filtered out by the ON-section mask have the same
     /// effect - the row matches nothing - so the probe loop needs a single skip byte per

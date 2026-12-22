@@ -544,27 +544,25 @@ ColumnPtr materializeColumn(const Block & block, const String & column_name)
     return materializeColumn(src_column);
 }
 
-Columns materializeColumns(const Block & block, const Names & names)
+Columns materializeColumns(const Block & block, const VectorWithMemoryTracking<size_t> & positions)
 {
     Columns materialized;
-    materialized.reserve(names.size());
+    materialized.reserve(positions.size());
 
-    for (const auto & column_name : names)
-    {
-        materialized.emplace_back(materializeColumn(block, column_name));
-    }
+    for (size_t position : positions)
+        materialized.emplace_back(materializeColumn(block.getByPosition(position).column));
 
     return materialized;
 }
 
-Columns materializeColumnsKeepLowCardinality(const Block & block, const Names & names)
+Columns materializeColumnsKeepLowCardinality(const Block & block, const VectorWithMemoryTracking<size_t> & positions)
 {
     Columns materialized;
-    materialized.reserve(names.size());
+    materialized.reserve(positions.size());
 
-    for (const auto & column_name : names)
+    for (size_t position : positions)
     {
-        const auto & column = block.getByName(column_name).column;
+        const auto & column = block.getByPosition(position).column;
         ColumnPtr prepared = removeSpecialRepresentations(column->convertToFullColumnIfConst());
 
 
@@ -767,8 +765,15 @@ JoinMask getColumnAsMask(const Block & block, const String & column_name)
 {
     if (column_name.empty())
         return JoinMask(true, block.rows());
+    return getColumnAsMask(block, block.getPositionByName(column_name));
+}
 
-    const auto & src_col = block.getByName(column_name);
+JoinMask getColumnAsMask(const Block & block, std::optional<size_t> position)
+{
+    if (!position)
+        return JoinMask(true, block.rows());
+
+    const auto & src_col = block.getByPosition(*position);
 
     DataTypePtr col_type = recursiveRemoveLowCardinality(src_col.type);
     if (isNothing(col_type))

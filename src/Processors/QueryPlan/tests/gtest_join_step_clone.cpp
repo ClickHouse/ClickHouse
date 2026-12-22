@@ -45,17 +45,6 @@ SharedHeader keyHeader(const String & name)
 const SharedHeader left_header = keyHeader("lk");
 const SharedHeader right_header = keyHeader("rk");
 
-std::shared_ptr<TableJoin> makeTableJoin()
-{
-    Settings settings;
-    auto table_join = std::make_shared<TableJoin>(settings, JoinAnalyzeMode::None, nullptr, nullptr);
-    table_join->setJoinOperator(JoinOperator(JoinKind::Inner, JoinStrictness::All));
-    table_join->getClauses().emplace_back().addKey("lk", "rk", /*null_safe_comparison=*/false);
-    table_join->setInputColumns(left_header->getNamesAndTypesList(), right_header->getNamesAndTypesList());
-    table_join->setUsedColumns({"lk", "rk"});
-    return table_join;
-}
-
 /// The join returns `lk` and then `rk`. `with_key` adds the key pair `lk = rk`.
 JoinSpecPtr makeJoinSpec(JoinKind kind, bool with_key)
 {
@@ -72,8 +61,23 @@ JoinSpecPtr makeJoinSpec(JoinKind kind, bool with_key)
     return spec;
 }
 
-std::unique_ptr<JoinStep> makeJoinStep(JoinPtr join, JoinSpecPtr join_spec)
+/// `INNER ALL JOIN ON lk = rk`, the shape `convertLogicalJoinToPhysical` produces.
+std::shared_ptr<TableJoin> makeTableJoin()
 {
+    Settings settings;
+    auto table_join = std::make_shared<TableJoin>(settings, JoinAnalyzeMode::None, nullptr, nullptr);
+    table_join->setJoinOperator(JoinOperator(JoinKind::Inner, JoinStrictness::All));
+    table_join->getClauses().emplace_back().addKey("lk", "rk", /*null_safe_comparison=*/false);
+    table_join->setInputColumns(left_header->getNamesAndTypesList(), right_header->getNamesAndTypesList());
+    table_join->setUsedColumns({"lk", "rk"});
+    table_join->setJoinSpec(makeJoinSpec(JoinKind::Inner, /*with_key=*/ true));
+    return table_join;
+}
+
+/// The step and the algorithm share the specification.
+std::unique_ptr<JoinStep> makeJoinStep(JoinPtr join)
+{
+    auto join_spec = join->getTableJoin().getJoinSpec();
     return std::make_unique<JoinStep>(
         left_header,
         right_header,
@@ -83,12 +87,6 @@ std::unique_ptr<JoinStep> makeJoinStep(JoinPtr join, JoinSpecPtr join_spec)
         /*min_block_size_bytes_=*/0,
         /*max_streams_=*/1,
         std::move(join_spec));
-}
-
-/// `INNER ALL JOIN ON lk = rk`, the shape `convertLogicalJoinToPhysical` produces.
-std::unique_ptr<JoinStep> makeJoinStep(JoinPtr join)
-{
-    return makeJoinStep(std::move(join), makeJoinSpec(JoinKind::Inner, /*with_key=*/ true));
 }
 
 std::unique_ptr<JoinStep> makeJoinStep()
@@ -182,10 +180,10 @@ TEST(JoinStepClone, ClonedConstantJoinKeepsPredicateValue)
         table_join->setJoinOperator(JoinOperator(JoinKind::Full, JoinStrictness::All));
         table_join->setInputColumns(left_header->getNamesAndTypesList(), right_header->getNamesAndTypesList());
         table_join->setUsedColumns({"lk", "rk"});
+        table_join->setJoinSpec(makeJoinSpec(JoinKind::Full, /*with_key=*/ false));
 
         auto step = makeJoinStep(
-            std::make_shared<ConstantJoin>(table_join, right_header, predicate_value, /*any_take_last_row_=*/ false),
-            makeJoinSpec(JoinKind::Full, /*with_key=*/ false));
+            std::make_shared<ConstantJoin>(table_join, right_header, predicate_value, /*any_take_last_row_=*/ false));
         auto cloned = step->clone();
         const auto & cloned_join = typeid_cast<const ConstantJoin &>(*typeid_cast<JoinStep &>(*cloned).getJoin());
         EXPECT_EQ(cloned_join.getPredicateValue(), predicate_value);

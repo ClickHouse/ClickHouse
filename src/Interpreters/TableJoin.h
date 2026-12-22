@@ -34,6 +34,9 @@ struct ExplainFormatSettings;
 class IVolume;
 using VolumePtr = std::shared_ptr<IVolume>;
 
+struct JoinSpec;
+using JoinSpecPtr = std::shared_ptr<const JoinSpec>;
+
 class TableJoin
 {
 public:
@@ -175,6 +178,8 @@ private:
     std::shared_ptr<StorageJoin> right_storage_join;
 
     std::shared_ptr<const IKeyValueEntity> right_kv_storage;
+
+    JoinSpecPtr join_spec;
 
 
     /// Which statistics EXPLAIN ANALYZ` needs from this join
@@ -328,6 +333,10 @@ public:
     void setStorageJoin(std::shared_ptr<StorageJoin> storage);
 
     [[nodiscard]] std::shared_ptr<StorageJoin> getStorageJoin() const { return right_storage_join; }
+
+    /// The positions of the columns that the join reads and returns. Empty for the build of a table of the `Join` engine.
+    void setJoinSpec(JoinSpecPtr join_spec_) { join_spec = std::move(join_spec_); }
+    [[nodiscard]] const JoinSpecPtr & getJoinSpec() const { return join_spec; }
 
     [[nodiscard]] bool isSpecialStorage() const { return right_storage_join || right_kv_storage; }
 

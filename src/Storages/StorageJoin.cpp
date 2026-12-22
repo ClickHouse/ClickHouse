@@ -25,6 +25,7 @@
 #include <Core/BaseSettings.h>
 #include <Core/Settings.h>
 #include <Disks/DiskFromAST.h>
+#include <Interpreters/JoinSpec.h>
 #include <Interpreters/JoinUtils.h>
 #include <Formats/NativeWriter.h>
 
@@ -151,8 +152,21 @@ Names StorageJoin::getKeyNames() const
 
 HashJoinPtr StorageJoin::createEmptyJoin() const
 {
+    /// `joinGet` probes this join with a block of the key arguments in the order of the keys.
+    HashJoinClause clause;
+    clause.right_keys = build_spec.storage_keys;
+    for (size_t position = 0; position < build_spec.storage_keys.size(); ++position)
+        clause.left_keys.push_back(position);
+
     /// Filled from one thread, then shared unchanged. A `SELECT` from the table can read only the serial map layout.
-    return HashJoin::create(table_join, build_spec.storage_header, HashJoinBuildLayout::oneBucket(1), build_spec.overwrite);
+    return HashJoin::create(
+        table_join,
+        build_spec.storage_header,
+        HashJoinBuildLayout::oneBucket(1),
+        build_spec.overwrite,
+        /*stats_collecting_params_=*/{},
+        /*right_column_labels_=*/{},
+        HashJoinClauses{std::move(clause)});
 }
 
 RWLockImpl::LockHolder StorageJoin::tryLockTimedWithContext(const RWLock & lock, RWLockImpl::Type type, ContextPtr context) const
@@ -358,6 +372,12 @@ HashJoinPtr StorageJoin::getJoinLocked(
             "Number of keys in JOIN ON section ({}) doesn't match number of keys in Join engine ({})",
             key_names_right.size(), key_names.size());
 
+    /// The table is built already, so a condition on its columns cannot filter the rows of the build.
+    const auto & clause_spec = analyzed_join->getJoinSpec()->clauses.front();
+    if (clause_spec.right_condition)
+        throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
+            "ON section of JOIN with a condition on the columns of the Join table engine is not implemented");
+
     /* Resort left keys according to right keys order in StorageJoin
      * We can't change the order of keys in StorageJoin
      * because the hash table was already built with tuples serialized in the order of key_names.
@@ -376,16 +396,20 @@ HashJoinPtr StorageJoin::getJoinLocked(
         right_column_labels.set(storage_name, query_name);
 
     Names left_key_names_resorted;
+    HashJoinClause clause;
+    clause.left_condition = clause_spec.left_condition;
     for (const auto & key_name : key_names)
     {
         /// The first equality of the clause that uses the key of the table.
-        auto it = std::find(key_names_right.begin(), key_names_right.end(), right_column_labels.get(key_name));
-        if (it == key_names_right.end())
+        const auto it = std::ranges::find_if(
+            clause_spec.keys, [&](const auto & key) { return query_columns.at(key.right).first == key_name; });
+        if (it == clause_spec.keys.end())
             throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
                 "Key '{}' not found in JOIN ON section. Join engine key{} '{}' have to be used",
                 key_name, key_names.size() > 1 ? "s" : "", fmt::join(key_names, ", "));
-        const size_t key_position = std::distance(key_names_right.begin(), it);
+        const size_t key_position = std::distance(clause_spec.keys.begin(), it);
         left_key_names_resorted.push_back(key_names_left[key_position]);
+        clause.left_keys.push_back(it->left);
     }
 
     /// The blocks of the join keep the names of the table. The join gives the names of the query to its result.
@@ -395,13 +419,16 @@ HashJoinPtr StorageJoin::getJoinLocked(
     for (const auto & [storage_name, _] : query_columns)
         if (!right_sample_block.has(storage_name))
             right_sample_block.insert(build_spec.storage_header->getByName(storage_name));
+    for (const auto & key_name : key_names)
+        clause.right_keys.push_back(right_sample_block.getPositionByName(key_name));
     HashJoinPtr join_clone = HashJoin::create(
         analyzed_join,
         std::make_shared<const Block>(std::move(right_sample_block)),
         HashJoinBuildLayout::oneBucket(1),
         /*any_take_last_row_=*/false,
         /*stats_collecting_params_=*/{},
-        std::move(right_column_labels));
+        std::move(right_column_labels),
+        HashJoinClauses{std::move(clause)});
 
     RWLockImpl::LockHolder holder = tryLockTimed(rwlock, RWLockImpl::Read, query_id, Poco::Timespan(acquire_timeout.count() * 1000));
     join_clone->setLock(holder);

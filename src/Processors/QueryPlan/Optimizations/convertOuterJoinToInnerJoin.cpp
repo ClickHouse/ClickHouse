@@ -65,6 +65,7 @@ static size_t tryConvertOuterJoinToInnerJoinLegacy(QueryPlan::Node * parent_node
 
     auto updated_join_spec = std::make_shared<JoinSpec>(*join->getJoinSpec());
     updated_join_spec->kind = JoinKind::Inner;
+    updated_table_join->setJoinSpec(updated_join_spec);
 
     auto updated_join = join->getJoin()->clone(updated_table_join, left_stream_input_header, right_stream_input_header);
     join->setJoin(std::move(updated_join), std::move(updated_join_spec));

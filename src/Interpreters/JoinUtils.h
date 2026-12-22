@@ -135,10 +135,10 @@ void removeColumnNullability(ColumnWithTypeAndName & column);
 void changeColumnRepresentation(const ColumnPtr & src_column, ColumnPtr & dst_column);
 ColumnPtr emptyNotNullableClone(const ColumnPtr & column);
 ColumnPtr materializeColumn(const Block & block, const String & name);
-Columns materializeColumns(const Block & block, const Names & names);
+Columns materializeColumns(const Block & block, const VectorWithMemoryTracking<size_t> & positions);
 /// Like materializeColumns, but keeps LowCardinality columns as-is (only removes Const/Sparse). Used
 /// for the probe side of single-LowCardinality-column joins, whose key getter consumes the dictionary.
-Columns materializeColumnsKeepLowCardinality(const Block & block, const Names & names);
+Columns materializeColumnsKeepLowCardinality(const Block & block, const VectorWithMemoryTracking<size_t> & positions);
 ColumnRawPtrs materializeColumnsInplace(Block & block, const Names & names);
 ColumnRawPtrs getRawPointers(const Columns & columns);
 void restoreLowCardinalityInplace(Block & block, const Names & lowcard_keys);
@@ -189,6 +189,8 @@ bool isExactJoinKeyEquality(const DataTypePtr & left_type, const DataTypePtr & r
 
 /// Return mask array of type ColumnUInt8 for specified column. Source should have type UInt8 or Nullable(UInt8).
 JoinMask getColumnAsMask(const Block & block, const String & column_name);
+/// Without a position, every row passes.
+JoinMask getColumnAsMask(const Block & block, std::optional<size_t> position);
 
 /// Split key and other columns by keys name list
 void splitAdditionalColumns(const Names & key_names, const Block & sample_block, Block & block_keys, Block & block_others);

@@ -80,6 +80,19 @@ constexpr size_t BITS_FOR_BUCKET_SERIAL = 0;
 
 constexpr size_t NUM_HASH_TABLE_BUCKETS = 1ull << DEFAULT_BITS_FOR_BUCKET;
 
+/// The columns that one clause of a hash join reads. A left position is a position in a left block.
+/// A right position is a position in the right header of the join.
+struct HashJoinClause
+{
+    /// The keys of the two sides in the order of the hash key.
+    VectorWithMemoryTracking<size_t> left_keys;
+    VectorWithMemoryTracking<size_t> right_keys;
+    std::optional<size_t> left_condition;
+    std::optional<size_t> right_condition;
+};
+
+using HashJoinClauses = VectorWithMemoryTracking<HashJoinClause>;
+
 /// How a `HashJoin` is built: with two-level maps (the parallel layout) or one-bucket maps (the serial layout),
 /// how many build streams may fill it, and how many slots split the buckets of its maps.
 struct HashJoinBuildLayout
@@ -189,6 +202,8 @@ struct BuildResult
 class HashJoin : public IJoin
 {
 public:
+    /// `storage_clauses_` is the clause of a join that builds or reads a table of the `Join` engine.
+    /// A join of two streams takes its clauses from the specification of `table_join_`.
     HashJoin(
         std::shared_ptr<TableJoin> table_join_,
         SharedHeader right_sample_block,
@@ -197,7 +212,8 @@ public:
         const String & instance_id_,
         HashJoinBuildLayout build_layout_,
         const HashJoinStatsCollectingParams & stats_collecting_params_ = {},
-        JoinRightColumnLabels right_column_labels_ = {});
+        JoinRightColumnLabels right_column_labels_ = {},
+        HashJoinClauses storage_clauses_ = {});
 
     /// A join without a reserve or an instance id.
     static std::shared_ptr<HashJoin> create(
@@ -206,7 +222,8 @@ public:
         HashJoinBuildLayout build_layout_,
         bool any_take_last_row_ = false,
         const HashJoinStatsCollectingParams & stats_collecting_params_ = {},
-        JoinRightColumnLabels right_column_labels_ = {})
+        JoinRightColumnLabels right_column_labels_ = {},
+        HashJoinClauses storage_clauses_ = {})
     {
         return std::make_shared<HashJoin>(
             std::move(table_join_),
@@ -216,7 +233,8 @@ public:
             /*instance_id_=*/"",
             build_layout_,
             stats_collecting_params_,
-            std::move(right_column_labels_));
+            std::move(right_column_labels_),
+            std::move(storage_clauses_));
     }
 
     ~HashJoin() override;
@@ -791,7 +809,8 @@ private:
             instance_id,
             build_layout_,
             HashJoinStatsCollectingParams{},
-            right_column_labels);
+            right_column_labels,
+            clauses);
         cloned->allow_reordering = allow_reordering;
         return cloned;
     }
@@ -805,6 +824,8 @@ private:
 
     /// Not empty only for a join that reads the data of a `Join` table.
     const JoinRightColumnLabels right_column_labels;
+
+    const HashJoinClauses clauses;
 
     bool allow_reordering = false;
 
@@ -895,6 +916,8 @@ private:
     void recomputeBucketBytes();
 
     void initRightBlockStructure(Block & saved_block_sample);
+    /// Compares the keys of `left_block` with the keys of the right header, and checks the conditions of the two sides.
+    void checkTypesOfClauseColumns(const Block & left_block, bool check_conditions) const;
 
     class ContinuationResult;
 

@@ -220,6 +220,7 @@ void addHashJoin(
     }
     join_spec->result_header = std::make_shared<const Block>(Block(std::move(result_columns)));
     join_spec->validate();
+    table_join->setJoinSpec(join_spec);
 
     auto join = HashJoin::create(table_join, build_header, HashJoinBuildLayout::twoLevel(max_streams));
     auto step = std::make_unique<JoinStep>(

@@ -28,13 +28,10 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
     auto & disjuncts = left_block_state.disjuncts;
     if (disjuncts.empty())
     {
-        disjuncts.reserve(join.table_join->getClauses().size());
-        for (const auto & onexpr : join.table_join->getClauses())
-        {
-            const auto & key_names = !is_join_get ? onexpr.key_names_left : onexpr.key_names_right;
+        disjuncts.reserve(join.clauses.size());
+        for (const auto & clause : join.clauses)
             disjuncts.emplace_back(
-                JoinOnKeyColumns(block, key_names, onexpr.condColumnNames().first, HashJoin::isLowCardinalityType(join.keyType())));
-        }
+                JoinOnKeyColumns(block, clause.left_keys, clause.left_condition, HashJoin::isLowCardinalityType(join.keyType())));
         left_block_state.key_type = join.keyType();
     }
     else if (left_block_state.key_type != join.keyType())
