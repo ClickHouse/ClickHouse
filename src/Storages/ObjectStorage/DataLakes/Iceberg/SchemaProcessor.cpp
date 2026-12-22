@@ -261,6 +261,13 @@ String canonicalizeTypeName(const String & s)
     return result;
 }
 
+/// Iceberg v3 also allows promoting a date to a timestamp. Only reads accept it, writers keep the v2 promotions.
+bool isDateToTimestampPromotion(const String & old_type, const String & new_type)
+{
+    const String new_type_name = canonicalizeTypeSpacing(new_type);
+    return canonicalizeTypeSpacing(old_type) == f_date && (new_type_name == f_timestamp || new_type_name == f_timestamp_ns);
+}
+
 /// Calls `callback(id, type)` for `field_id` and for the ids of the fields, list elements and map keys/values nested in it.
 /// `type` is a JSON string (primitive leaf) or object (complex type) describing `field_id`.
 template <typename Callback>
@@ -1740,7 +1747,6 @@ DataTypePtr IcebergSchemaProcessor::getFieldType(
 * float -> double
 * decimal(P, S) -> decimal(P', S) where P' > P
 * unknown -> any type (Iceberg v3; `unknown` has no values but NULL)
-* date -> timestamp, timestamp_ns (Iceberg v3)
 * This function checks if `old_type` and `new_type` satisfy to one of these conditions.
 **/
 bool IcebergSchemaProcessor::allowPrimitiveTypeConversion(const String & old_type_arg, const String & new_type_arg)
@@ -1754,7 +1760,6 @@ bool IcebergSchemaProcessor::allowPrimitiveTypeConversion(const String & old_typ
     allowed_type_conversion |= (old_type == f_int) && (new_type == f_long);
     allowed_type_conversion |= (old_type == f_float) && (new_type == f_double);
     allowed_type_conversion |= (old_type == f_unknown);
-    allowed_type_conversion |= (old_type == f_date) && (new_type == f_timestamp || new_type == f_timestamp_ns);
     if (old_type.starts_with("decimal(") && old_type.ends_with(')') && new_type.starts_with("decimal(") && new_type.ends_with(")"))
     {
         auto [old_precision, old_scale] = parseDecimal(old_type);
@@ -1773,9 +1778,15 @@ Poco::Dynamic::Var IcebergSchemaProcessor::getTypeWithOldPrimitives(
     if (!new_holder->isObject(key))
     {
         auto old_type = old_holder->get(key);
-        if (!old_holder->isObject(key) && new_type.isString() && old_type.isString()
-            && allowPrimitiveTypeConversion(old_type.extract<String>(), new_type.extract<String>()))
-            return old_type;
+        if (!old_holder->isObject(key) && new_type.isString() && old_type.isString())
+        {
+            const auto & old_type_name = old_type.extract<String>();
+            const auto & new_type_name = new_type.extract<String>();
+            if (allowPrimitiveTypeConversion(old_type_name, new_type_name) || isDateToTimestampPromotion(old_type_name, new_type_name))
+                return old_type;
+            if (canonicalizeTypeName(old_type_name) != canonicalizeTypeName(new_type_name))
+                throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Can't cast type {} to type {}", old_type_name, new_type_name);
+        }
         return new_type;
     }
     if (!old_holder->isObject(key))
@@ -1916,7 +1927,7 @@ std::shared_ptr<ActionsDAG> IcebergSchemaProcessor::getSchemaTransformationDag(
                         node = &dag->addAlias(*old_node, name);
                     }
                 }
-                else if (allowPrimitiveTypeConversion(old_type, new_type))
+                else if (allowPrimitiveTypeConversion(old_type, new_type) || isDateToTimestampPromotion(old_type, new_type))
                 {
                     node = &dag->addCast(*old_node, getFieldType(field, f_type, required), name, nullptr);
                 }

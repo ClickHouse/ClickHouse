@@ -263,9 +263,9 @@ TEST(IcebergSchemaProcessor, ManifestSchemaWithNewIdRegistersNormally)
 /// per-field lookups and the cached transformation DAGs derived from it.
 TEST(IcebergSchemaProcessor, ManifestHeaderRegisteredFirstIsReplacedByMetadata)
 {
-    auto from_manifest = parseSchema(R"json({"schema-id":0,"fields":[{"id":1,"name":"x","required":false,"type":"int"}]})json");
-    auto other = parseSchema(R"json({"schema-id":1,"fields":[{"id":1,"name":"x","required":false,"type":"long"},{"id":2,"name":"v","required":false,"type":"int"}]})json");
-    auto from_metadata = parseSchema(R"json({"schema-id":0,"fields":[{"id":1,"name":"x","required":false,"type":"long"}]})json");
+    auto from_manifest = parseSchema(R"json({"schema-id":0,"fields":[{"id":1,"name":"c0","required":false,"type":"int"}]})json");
+    auto other = parseSchema(R"json({"schema-id":1,"fields":[{"id":1,"name":"c0","required":false,"type":"long"},{"id":2,"name":"v","required":false,"type":"int"}]})json");
+    auto from_metadata = parseSchema(R"json({"schema-id":0,"fields":[{"id":1,"name":"c0","required":false,"type":"long"}]})json");
     IcebergSchemaProcessor processor;
     processor.addIcebergTableSchema(from_manifest, IcebergSchemaProcessor::SchemaSource::ManifestFile, /*tolerate_conflicting_manifest_schemas=*/true);
     processor.addIcebergTableSchema(other);
@@ -486,6 +486,27 @@ TEST(IcebergSchemaProcessor, NarrowLongToIntAcrossSchemaIdsRejected)
 {
     auto old_schema = parseSchema(R"json({"schema-id":0,"fields":[{"id":1,"name":"c0","required":false,"type":"long"}]})json");
     auto new_schema = parseSchema(R"json({"schema-id":1,"fields":[{"id":1,"name":"c0","required":false,"type":"int"}]})json");
+    IcebergSchemaProcessor processor;
+    processor.addIcebergTableSchema(old_schema);
+    processor.addIcebergTableSchema(new_schema);
+    try
+    {
+        processor.getSchemaTransformationDagByIds(0, 1);
+        FAIL() << "expected ICEBERG_SPECIFICATION_VIOLATION";
+    }
+    catch (const DB::Exception & e)
+    {
+        EXPECT_EQ(e.code(), DB::ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION);
+    }
+}
+
+/// The same narrowing of a list element is rejected as well.
+TEST(IcebergSchemaProcessor, NarrowListElementLongToIntAcrossSchemaIdsRejected)
+{
+    auto old_schema = parseSchema(
+        R"json({"schema-id":0,"fields":[{"id":1,"name":"l","required":false,"type":{"type":"list","element-id":2,"element-required":false,"element":"long"}}]})json");
+    auto new_schema = parseSchema(
+        R"json({"schema-id":1,"fields":[{"id":1,"name":"l","required":false,"type":{"type":"list","element-id":2,"element-required":false,"element":"int"}}]})json");
     IcebergSchemaProcessor processor;
     processor.addIcebergTableSchema(old_schema);
     processor.addIcebergTableSchema(new_schema);
