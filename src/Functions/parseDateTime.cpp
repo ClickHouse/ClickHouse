@@ -1448,9 +1448,23 @@ namespace
 
                 Int32 hour = 0;
                 ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumber<2, NeedCheckSpace::No>(cur, end, fragment, hour)))
+                if (hour < 0 || hour > 23)
+                    RETURN_ERROR(
+                        ErrorCodes::CANNOT_PARSE_DATETIME,
+                        "Unable to parse fragment {} from {} because the hour of time zone offset not in range [0, 23]: {}",
+                        fragment,
+                        std::string_view(cur, end - cur),
+                        hour)
 
                 Int32 minute = 0;
                 ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumber<2, NeedCheckSpace::No>(cur, end, fragment, minute)))
+                if (minute < 0 || minute > 59)
+                    RETURN_ERROR(
+                        ErrorCodes::CANNOT_PARSE_DATETIME,
+                        "Unable to parse fragment {} from {} because the minute of time zone offset not in range [0, 59]: {}",
+                        fragment,
+                        std::string_view(cur, end - cur),
+                        minute)
 
                 parsed_value.has_time_zone_offset = true;
                 parsed_value.time_zone_offset = sign * (hour * 3600 + minute * 60);
@@ -1957,9 +1971,17 @@ namespace
             static PosOrError jodaTimezone(size_t, Pos cur, Pos end, const String &, ParsedValue<error_handling, return_type> & parsed_value)
             {
                 std::string_view read_time_zone{cur, end};
-                const DateLUTImpl & date_time_zone = DateLUT::instance(read_time_zone);
+                if (read_time_zone.empty())
+                    RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Expected a time zone name for Joda pattern 'z'")
+
+                const DateLUTImpl * date_time_zone = DateLUT::tryInstance(read_time_zone);
+                if (!date_time_zone)
+                    RETURN_ERROR(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "Unable to parse date time because time zone {} is not supported. Use a name from `system.time_zones`",
+                        read_time_zone)
                 const bool has_offset_before_time_zone = parsed_value.has_time_zone_offset;
-                const auto result = parsed_value.buildDateTime(date_time_zone);
+                const auto result = parsed_value.buildDateTime(*date_time_zone);
                 if (result.has_value())
                 {
                     /// An offset parsed before the time zone name selects the instant, for example one of the two occurrences
@@ -1967,7 +1989,7 @@ namespace
                     /// keep the offset that `buildDateTime` resolved for the local time: the offset at the resulting instant
                     /// differs from it for a local time that does not exist.
                     if (has_offset_before_time_zone)
-                        parsed_value.time_zone_offset = date_time_zone.timezoneOffset(*result);
+                        parsed_value.time_zone_offset = date_time_zone->timezoneOffset(*result);
                     parsed_value.has_time_zone_offset = true;
                     return end;
                 }
