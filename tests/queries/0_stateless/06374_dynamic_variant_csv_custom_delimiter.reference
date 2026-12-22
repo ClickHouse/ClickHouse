@@ -11,3 +11,7 @@ a	String	1
 2020-01-01 00:00:00	DateTime	1
 a	String	1
 b	String	2
+['a,b']	1
+['c','d']	2
+['a,b']	1
+['c','d']	2

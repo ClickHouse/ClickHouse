@@ -18,5 +18,9 @@ SELECT x, dynamicType(x), y FROM format(CustomSeparated, 'x Dynamic, y UInt32', 
 
 SELECT x, dynamicType(x), y FROM format(Template, 'x Dynamic, y UInt32', 'a||1\nb||2') SETTINGS format_template_row_format = '${x:CSV}||${y:CSV}', format_template_rows_between_delimiter = '\n';
 
+-- Elements of an array read as nested CSV end at the delimiter or at the end of the field, as with a one-character delimiter.
+SELECT x, y FROM format(CustomSeparated, 'x Array(String), y UInt32', 'a,b||1\n"[""c"",""d""]"||2\n') SETTINGS input_format_csv_arrays_as_nested_csv = 1;
+SELECT x, y FROM format(CustomSeparated, 'x Array(String), y UInt32', 'a,b|1\n"[""c"",""d""]"|2\n') SETTINGS input_format_csv_arrays_as_nested_csv = 1, format_custom_field_delimiter = '|';
+
 -- Truncated input still reports the missing delimiter.
 SELECT * FROM format(CustomSeparated, 'x UInt32, y String', '1||abc;;2||de') SETTINGS format_custom_row_after_delimiter = ';;'; -- { serverError INCORRECT_DATA }
