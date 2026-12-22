@@ -10,7 +10,8 @@
 
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
+
+#include <optional>
 
 namespace DB
 {
@@ -20,13 +21,16 @@ class CalibrateWatermarksProcessor final : public IProcessor
 {
     struct InputState
     {
-        bool idle = false;
         Field watermark;
+        bool idle = false;
+        bool gave_barrier = false;
+        bool finished = false;
     };
 
     struct OutputState
     {
         DequeWithMemoryTracking<Chunk> queue;
+        bool finished = false;
     };
 
     void handleOutputUpdate(OutputPort * output, OutputState & state);
@@ -35,6 +39,9 @@ class CalibrateWatermarksProcessor final : public IProcessor
     size_t getPendingQueuesCount() const;
     void broadcastMarker(const Chunk & marker);
     void mergeInputStates();
+
+    [[nodiscard]] bool hasBarrierFromAllInputs() const;
+    void releaseBarrier();
 
 public:
     CalibrateWatermarksProcessor(SharedHeader header, size_t num_inputs, size_t num_outputs, Field initial_watermark, bool initial_idle);
@@ -51,10 +58,9 @@ private:
     bool initialized = false;
 
     /// Runtime information.
-    UnorderedSetWithMemoryTracking<OutputPort *> finished_outputs;
-    UnorderedSetWithMemoryTracking<InputPort *> finished_inputs;
     Field last_emitted_watermark;
     bool emitted_idle = false;
+    std::optional<String> waited_snapshot_id;
 };
 
 }

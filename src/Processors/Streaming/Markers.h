@@ -25,6 +25,13 @@ struct WatermarkMarker : public ChunkInfoCloneable<WatermarkMarker>
     static Chunk create(const Block & header, Field watermark_);
 };
 
+struct BarrierMarker : public ChunkInfoCloneable<BarrierMarker>
+{
+    String snapshot_id;
+
+    static Chunk create(const Block & header, String snapshot_id_);
+};
+
 bool isMarker(const Chunk & chunk);
 
 }

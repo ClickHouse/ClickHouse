@@ -10,6 +10,8 @@
 
 #include <base/defines.h>
 
+#include <algorithm>
+#include <ranges>
 #include <utility>
 
 namespace DB
@@ -39,7 +41,7 @@ void CalibrateWatermarksProcessor::handleOutputUpdate(OutputPort * output, Outpu
     if (output->isFinished())
     {
         state.queue.clear();
-        finished_outputs.insert(output);
+        state.finished = true;
         return;
     }
 
@@ -48,9 +50,12 @@ void CalibrateWatermarksProcessor::handleOutputUpdate(OutputPort * output, Outpu
 
 void CalibrateWatermarksProcessor::handleInputUpdate(InputPort * input, InputState & input_state)
 {
+    if (input_state.gave_barrier)
+        return;
+
     if (input->isFinished())
     {
-        finished_inputs.insert(input);
+        input_state.finished = true;
         return;
     }
 
@@ -58,9 +63,7 @@ void CalibrateWatermarksProcessor::handleInputUpdate(InputPort * input, InputSta
         return;
 
     Chunk chunk = input->pull(/*set_not_needed=*/true);
-
-    if (input->isFinished())
-        finished_inputs.insert(input);
+    input_state.finished = input->isFinished();
 
     if (chunk.getChunkInfos().has<IdleMarker>())
     {
@@ -78,6 +81,14 @@ void CalibrateWatermarksProcessor::handleInputUpdate(InputPort * input, InputSta
             input_state.watermark = marker->watermark;
 
         mergeInputStates();
+    }
+    else if (auto barrier = chunk.getChunkInfos().get<BarrierMarker>())
+    {
+        if (waited_snapshot_id && *waited_snapshot_id != barrier->snapshot_id)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Got the barrier of snapshot {} while waiting for the barrier of snapshot {}", barrier->snapshot_id, *waited_snapshot_id);
+
+        waited_snapshot_id = barrier->snapshot_id;
+        input_state.gave_barrier = true;
     }
     else
     {
@@ -170,6 +181,28 @@ void CalibrateWatermarksProcessor::mergeInputStates()
     }
 }
 
+bool CalibrateWatermarksProcessor::hasBarrierFromAllInputs() const
+{
+    if (!waited_snapshot_id)
+        return false;
+
+    return std::ranges::all_of(inputs_state | std::views::values, [](const InputState & input_state)
+    {
+        return input_state.gave_barrier || input_state.finished;
+    });
+}
+
+void CalibrateWatermarksProcessor::releaseBarrier()
+{
+    LOG_TEST(log, "Broadcasting barrier marker of snapshot {}", *waited_snapshot_id);
+    broadcastMarker(BarrierMarker::create(outputs.front().getHeader(), *waited_snapshot_id));
+    waited_snapshot_id.reset();
+
+    for (auto & [input, input_state] : inputs_state)
+        if (std::exchange(input_state.gave_barrier, false))
+            handleInputUpdate(input, input_state);
+}
+
 CalibrateWatermarksProcessor::CalibrateWatermarksProcessor(SharedHeader header, size_t num_inputs, size_t num_outputs, Field initial_watermark, bool initial_idle)
     : IProcessor(InputPorts(num_inputs, header), OutputPorts(num_outputs, header))
     , log(getLogger("CalibrateWatermarks"))
@@ -199,10 +232,14 @@ IProcessor::Status CalibrateWatermarksProcessor::prepare(const UpdatedInputPorts
     for (auto * input : updated_input_ports)
         handleInputUpdate(input, inputs_state.at(input));
 
+    while (hasBarrierFromAllInputs())
+        releaseBarrier();
+
     for (auto * output : updated_output_ports)
         handleOutputUpdate(output, outputs_state.at(output));
 
-    if (finished_outputs.size() == outputs.size())
+    const bool all_outputs_finished = std::ranges::all_of(outputs_state | std::views::values, &OutputState::finished);
+    if (all_outputs_finished)
     {
         for (auto & input : inputs)
             input.close();
@@ -210,7 +247,8 @@ IProcessor::Status CalibrateWatermarksProcessor::prepare(const UpdatedInputPorts
         return Status::Finished;
     }
 
-    if (finished_inputs.size() == inputs.size())
+    const bool all_inputs_finished = std::ranges::all_of(inputs_state | std::views::values, &InputState::finished);
+    if (all_inputs_finished)
     {
         if (getPendingQueuesCount() > 0)
             return Status::PortFull;
@@ -221,7 +259,12 @@ IProcessor::Status CalibrateWatermarksProcessor::prepare(const UpdatedInputPorts
         return Status::Finished;
     }
 
-    if (getPendingQueuesCount() == outputs.size() - finished_outputs.size())
+    const bool has_free_output = std::ranges::any_of(outputs_state | std::views::values, [](const OutputState & output_state)
+    {
+        return !output_state.finished && output_state.queue.empty();
+    });
+
+    if (!has_free_output)
     {
         for (auto & input : inputs)
             input.setNotNeeded();
@@ -229,8 +272,9 @@ IProcessor::Status CalibrateWatermarksProcessor::prepare(const UpdatedInputPorts
         return Status::PortFull;
     }
 
-    for (auto & input : inputs)
-        input.setNeeded();
+    for (auto & [input, input_state] : inputs_state)
+        if (!input_state.gave_barrier)
+            input->setNeeded();
 
     return IProcessor::Status::NeedData;
 }

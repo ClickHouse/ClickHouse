@@ -27,11 +27,22 @@ Chunk WatermarkMarker::create(const Block & header, Field watermark_)
     return chunk;
 }
 
+Chunk BarrierMarker::create(const Block & header, String snapshot_id_)
+{
+    auto marker = std::make_shared<BarrierMarker>();
+    marker->snapshot_id = std::move(snapshot_id_);
+
+    Chunk chunk(header.cloneEmptyColumns(), 0);
+    chunk.getChunkInfos().add(std::move(marker));
+    return chunk;
+}
+
 bool isMarker(const Chunk & chunk)
 {
-    return chunk.getChunkInfos().has<WatermarkMarker>()
-        || chunk.getChunkInfos().has<IdleMarker>()
-        || chunk.getChunkInfos().has<ActiveMarker>();
+    return chunk.getChunkInfos().has<IdleMarker>()
+        || chunk.getChunkInfos().has<ActiveMarker>()
+        || chunk.getChunkInfos().has<WatermarkMarker>()
+        || chunk.getChunkInfos().has<BarrierMarker>();
 }
 
 }
