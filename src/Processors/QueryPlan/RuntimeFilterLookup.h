@@ -172,8 +172,7 @@ class RuntimeFilterEvaluationState
 public:
     explicit RuntimeFilterEvaluationState(RuntimeFilterConfig config_);
 
-    /// `values_looked_up` is the number of values that were looked up for the `rows_checked` rows: for a constant,
-    /// `LowCardinality`, sparse or replicated key it is fewer than the rows, see `RuntimeFilter::find`.
+    /// `values_looked_up` can be less than `rows_checked`, e.g. for a `LowCardinality` key.
     void updateStats(UInt64 rows_checked, UInt64 rows_passed, UInt64 values_looked_up) const;
     void recordLookupBeforeReady(UInt64 rows) const { stats->rows_before_ready += rows; }
     const RuntimeFilterStats & getStats() const { return *stats; }
@@ -552,11 +551,7 @@ public:
     /// No more inserts after this call, only finds.
     void finishInsert();
 
-    /// Looks up each row of `values` and returns a `UInt8` mask over the rows, which may be a constant.
-    /// `values` may be in any form that a block holds a column in. A constant, `LowCardinality`, sparse or replicated
-    /// column is looked up by the values that it stores, each once, unless its rows are fewer. The statistics count
-    /// its rows. Whether the filter is worth evaluating depends on the rows that it filters out for the values that
-    /// it looks up.
+    /// Looks up each value and returns column of Bool values.
     ColumnPtr find(const ColumnWithTypeAndName & values) const;
 
     /// Whether building and all expected merges have finished.

@@ -191,10 +191,8 @@ void RuntimeFilterEvaluationState::updateStats(UInt64 rows_checked, UInt64 rows_
     ProfileEvents::increment(ProfileEvents::RuntimeFilterRowsChecked, rows_checked);
     ProfileEvents::increment(ProfileEvents::RuntimeFilterRowsPassed, rows_passed);
 
-    /// Skip the configured number of blocks if too few rows got filtered out for the lookups that it took: the filter
-    /// costs a lookup per value, and saves the rows that it filters out. The rows that were not looked up one by one
-    /// cost nothing, so they are left out of the rows that passed. For a plain key every row is looked up, and this
-    /// is the ratio of the passed rows to the checked rows.
+    /// Skip the configured number of blocks if too few rows got filtered out per lookup.
+    /// With a lookup per row, this compares the ratio of passed rows to checked rows with the threshold.
     const Int64 rows_without_a_lookup = static_cast<Int64>(rows_checked) - static_cast<Int64>(values_looked_up);
     const double rows_passed_with_a_lookup = static_cast<double>(static_cast<Int64>(rows_passed) - rows_without_a_lookup);
     const double rows_passed_threshold = config.pass_ratio_threshold_for_disabling * static_cast<double>(values_looked_up);
@@ -1067,7 +1065,7 @@ RuntimeFilterDescription AdaptiveSetRuntimeFilter::describe() const
         filter);
 }
 
-/// `values` is a mask that `checkRowsMask` accepts.
+/// `values` is a `UInt8` mask or a constant.
 static size_t countPassedStats(ColumnPtr values)
 {
     if (const auto * column_const = typeid_cast<const ColumnConst *>(values.get()))
@@ -1479,8 +1477,7 @@ void RuntimeFilter::finishInsert()
 namespace
 {
 
-/// A mask over the rows of a column, the number of rows that it passes, and the number of values that were looked up
-/// for it.
+/// The result of a lookup: the mask over the rows and its statistics.
 struct RowsMask
 {
     ColumnPtr mask;
@@ -1490,11 +1487,11 @@ struct RowsMask
 
 RowsMask constantRowsMask(bool passed, size_t rows, size_t values_looked_up)
 {
-    return {DataTypeUInt8().createColumnConst(rows, passed), passed ? rows : 0, values_looked_up};
+    ColumnPtr mask = DataTypeUInt8().createColumnConst(rows, passed);
+    return {mask, passed ? rows : 0, values_looked_up};
 }
 
-/// What every filter answers with, and what `RuntimeFilter::find` promises: a `UInt8` mask over the rows, or a constant
-/// of it. The statistics, the mapping onto the rows of a compact column and `__applyFilter` all rely on it.
+/// A filter returns a `UInt8` mask over the rows, or a constant.
 void checkRowsMask(const IColumn & mask, size_t rows)
 {
     const IColumn * data = &mask;
@@ -1505,11 +1502,10 @@ void checkRowsMask(const IColumn & mask, size_t rows)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Runtime filter returned the mask {} for {} rows", mask.dumpStructure(), rows);
 }
 
-/// Maps `values_mask`, a mask over the values that a compact form of a column stores, onto the rows of the column.
+/// Expands a mask over the values that a column stores to a mask over its rows.
 template <typename Expand>
 RowsMask expandRowsMask(const RowsMask & values_mask, size_t rows, Expand && expand)
 {
-    /// It passes every value or none of them, so every row or none of them.
     if (const auto * mask_const = typeid_cast<const ColumnConst *>(values_mask.mask.get()))
         return constantRowsMask(mask_const->getBool(0), rows, values_mask.values_looked_up);
 
@@ -1518,9 +1514,8 @@ RowsMask expandRowsMask(const RowsMask & values_mask, size_t rows, Expand && exp
     return {std::move(mask), rows_passed, values_mask.values_looked_up};
 }
 
-/// Looks up the rows of `values`, see `RuntimeFilter::find`. This is what the default implementations of `IFunction`
-/// do with the arguments of a function, except that `rows_passed` counts rows, not the values that were looked up.
-/// `probe` looks up a column that is in none of the compact forms.
+/// Looks up a constant, `LowCardinality`, sparse or replicated column by the values that it stores, like the default
+/// implementations of `IFunction` do, but counts the rows. `probe` looks up a full column.
 template <typename Probe>
 RowsMask findRows(const ColumnWithTypeAndName & values, Probe && probe)
 {
@@ -1529,48 +1524,62 @@ RowsMask findRows(const ColumnWithTypeAndName & values, Probe && probe)
 
     if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
     {
-        const auto value_mask = findRows({column_const->getDataColumnPtr(), values.type, values.name}, probe);
+        const auto & value_column = column_const->getDataColumnPtr();
+        const auto value_mask = findRows({value_column, values.type, values.name}, probe);
         return constantRowsMask(value_mask.rows_passed != 0, rows, value_mask.values_looked_up);
     }
 
     if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(column.get()))
     {
-        /// A dictionary that blocks share, or that is left as it was when rows were filtered out, can hold more values
-        /// than the block has rows. Then the rows are the fewer to look up.
-        if (column_low_cardinality->getDictionary().size() > rows)
-            return findRows({column_low_cardinality->convertToFullColumn(), removeLowCardinality(values.type), values.name}, probe);
+        auto nested_type = removeLowCardinality(values.type);
 
-        const auto dictionary_mask = findRows(
-            {column_low_cardinality->getDictionary().getNestedColumn(), removeLowCardinality(values.type), values.name}, probe);
-        return expandRowsMask(
-            dictionary_mask, rows, [&](const ColumnPtr & mask) { return mask->index(column_low_cardinality->getIndexes(), 0); });
+        /// A shared or filtered dictionary can have more values than the block has rows.
+        if (column_low_cardinality->getDictionary().size() > rows)
+        {
+            auto full_column = column_low_cardinality->convertToFullColumn();
+            return findRows({full_column, nested_type, values.name}, probe);
+        }
+
+        const auto & dictionary_column = column_low_cardinality->getDictionary().getNestedColumn();
+        const auto dictionary_mask = findRows({dictionary_column, nested_type, values.name}, probe);
+        auto expand = [&](const ColumnPtr & mask) { return mask->index(column_low_cardinality->getIndexes(), 0); };
+        return expandRowsMask(dictionary_mask, rows, expand);
     }
 
     if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(column.get()))
     {
-        /// The first value is the default, which is in every row that the offsets do not list.
-        const auto values_mask = findRows({column_sparse->getValuesPtr(), values.type, values.name}, probe);
-        return expandRowsMask(
-            values_mask,
-            rows,
-            [&](const ColumnPtr & mask)
-            { return mask->createWithOffsets(column_sparse->getOffsetsData(), *createColumnConst(mask, 0), rows, /*shift=*/1); });
+        /// The first value is the default.
+        const auto & values_column = column_sparse->getValuesPtr();
+        const auto values_mask = findRows({values_column, values.type, values.name}, probe);
+        auto expand = [&](const ColumnPtr & mask)
+        {
+            auto default_mask = createColumnConst(mask, 0);
+            return mask->createWithOffsets(column_sparse->getOffsetsData(), *default_mask, rows, /*shift=*/1);
+        };
+        return expandRowsMask(values_mask, rows, expand);
     }
 
     if (const auto * column_replicated = typeid_cast<const ColumnReplicated *>(column.get()))
     {
-        /// Likewise for a nested column of which only some rows are still in use.
-        if (column_replicated->getNestedColumn()->size() > rows)
-            return findRows({column_replicated->convertToFullColumnIfReplicated(), values.type, values.name}, probe);
+        const auto & nested_column = column_replicated->getNestedColumn();
 
-        const auto nested_mask = findRows({column_replicated->getNestedColumn(), values.type, values.name}, probe);
-        return expandRowsMask(
-            nested_mask, rows, [&](const ColumnPtr & mask) { return mask->index(*column_replicated->getIndexesColumn(), 0); });
+        /// The nested column can have more rows than the block as well.
+        if (nested_column->size() > rows)
+        {
+            auto full_column = column_replicated->convertToFullColumnIfReplicated();
+            return findRows({full_column, values.type, values.name}, probe);
+        }
+
+        const auto nested_mask = findRows({nested_column, values.type, values.name}, probe);
+        auto expand = [&](const ColumnPtr & mask) { return mask->index(*column_replicated->getIndexesColumn(), 0); };
+        return expandRowsMask(nested_mask, rows, expand);
     }
 
-    /// A compact form inside the column, e.g. in a `Tuple` key, is not worth looking up by its values.
-    return probe(ColumnWithTypeAndName(
-        recursiveRemoveLowCardinality(recursiveRemoveSparse(column)), recursiveRemoveLowCardinality(values.type), values.name));
+    /// The elements of a `Tuple` key can be `LowCardinality` or sparse.
+    auto full_column = recursiveRemoveSparse(column);
+    full_column = recursiveRemoveLowCardinality(full_column);
+    auto full_type = recursiveRemoveLowCardinality(values.type);
+    return probe(ColumnWithTypeAndName(full_column, full_type, values.name));
 }
 
 }
@@ -1584,21 +1593,21 @@ ColumnPtr RuntimeFilter::find(const ColumnWithTypeAndName & values) const
     if (evaluation_state.shouldSkip(rows_in_block))
         return DataTypeUInt8().createColumnConst(rows_in_block, true);
 
-    auto [mask, rows_passed, values_looked_up] = std::visit(
-        [&](const auto & filter)
+    auto find_rows = [&](const auto & filter)
+    {
+        auto probe = [&](const ColumnWithTypeAndName & full_values)
         {
-            return findRows(
-                values,
-                [&](const ColumnWithTypeAndName & plain_values)
-                {
-                    std::optional<size_t> probed_rows_passed;
-                    ColumnPtr probed_mask = filter.find(plain_values, probed_rows_passed);
-                    checkRowsMask(*probed_mask, plain_values.column->size());
-                    const size_t passed = probed_rows_passed ? *probed_rows_passed : countPassedStats(probed_mask);
-                    return RowsMask{std::move(probed_mask), passed, plain_values.column->size()};
-                });
-        },
-        data.filter);
+            const size_t full_rows = full_values.column->size();
+            std::optional<size_t> full_rows_passed;
+            ColumnPtr full_mask = filter.find(full_values, full_rows_passed);
+            checkRowsMask(*full_mask, full_rows);
+            if (!full_rows_passed)
+                full_rows_passed = countPassedStats(full_mask);
+            return RowsMask{std::move(full_mask), *full_rows_passed, full_rows};
+        };
+        return findRows(values, probe);
+    };
+    auto [mask, rows_passed, values_looked_up] = std::visit(find_rows, data.filter);
     evaluation_state.updateStats(rows_in_block, rows_passed, values_looked_up);
     return mask;
 }

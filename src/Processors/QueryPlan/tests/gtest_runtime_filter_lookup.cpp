@@ -593,7 +593,7 @@ TEST(RuntimeFilterLookup, FindCountsTheRowsOfCompactColumns)
 
     check({ColumnReplicated::create(makeUInt64Column({7, 9}), makeUInt64Column({0, 0, 1, 0, 1})), type, "k"}, {1, 1, 0, 1, 0}, 3);
 
-    /// One compact form inside another.
+    /// A `LowCardinality` column inside a constant and inside a replicated column.
     check({ColumnConst::create(make_low_cardinality_column({9}), 2), low_cardinality_type, "k"}, {0, 0}, 0);
     check(
         {ColumnReplicated::create(make_low_cardinality_column({9, 7}), makeUInt64Column({1, 1, 0, 1})), low_cardinality_type, "k"},
@@ -640,7 +640,6 @@ TEST(RuntimeFilterLookup, ApplyFilterCountsTheRowsOfLowCardinalityKeys)
         const size_t rows = key->size();
         ColumnsWithTypeAndName arguments{{string_type->createColumnConst(rows, "runtime_filter"), string_type, "filter_id"}, {key, type, "k"}};
         auto apply_filter = FunctionFactory::instance().get("__applyFilter", query_context)->build(arguments);
-        /// The type that the default implementation for `LowCardinality` gives.
         EXPECT_EQ(apply_filter->getResultType()->getName(), "LowCardinality(UInt8)");
 
         const auto result = apply_filter->execute(arguments, apply_filter->getResultType(), rows, /*dry_run=*/false);
@@ -672,8 +671,7 @@ TEST(RuntimeFilterLookup, FilterIsSwitchedOffByTheRowsThatItFiltersOutPerLookup)
     EXPECT_TRUE(is_switched_off(100, 71, 100));
     EXPECT_FALSE(is_switched_off(100, 70, 100));
 
-    /// 11 lookups for 1000 rows, e.g. of a dictionary: the filter is worth them if it filters out more than 0.3 rows
-    /// per lookup, which is 3.3 rows.
+    /// 11 lookups for 1000 rows: the filter stays on if it filters out more than 0.3 rows per lookup, which is 3.3 rows.
     EXPECT_TRUE(is_switched_off(1000, 1000, 11));
     EXPECT_TRUE(is_switched_off(1000, 997, 11));
     EXPECT_FALSE(is_switched_off(1000, 996, 11));
