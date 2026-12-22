@@ -1,4 +1,5 @@
 #include <Common/checkStackSize.h>
+#include <Common/iota.h>
 #include <Common/logger_useful.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -40,7 +41,6 @@
 #include <Storages/SelectQueryInfo.h>
 
 #include <algorithm>
-#include <numeric>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -780,7 +780,7 @@ static VectorWithMemoryTracking<size_t> getLeafPositions(const QueryPlan::Node &
 
     if (&side_plan == &leaf)
     {
-        std::iota(positions.begin(), positions.end(), 0);
+        iota(positions.data(), positions.size(), size_t(0));
         return positions;
     }
 
