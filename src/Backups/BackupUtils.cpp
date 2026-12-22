@@ -13,8 +13,8 @@
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTProjectionSelectQuery.h>
 #include <Parsers/ASTSelectQuery.h>
-#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSQLSecurity.h>
 #include <Parsers/Access/ASTUserNameWithHost.h>
 #include <Parsers/ASTSetQuery.h>
@@ -223,14 +223,20 @@ AccessRightsElements getRequiredAccessToBackup(
     return required_access;
 }
 
-/// Whether normalizing the function names renames a column of a `SELECT` in the query of a view: an expression without
-/// an alias, such as `ST_PointFromWKB(wkb)`, is named after its text, and the view keeps its columns under the old names.
-/// Every `SELECT` is checked, also of a subquery, whose columns reach the view through `*` or are referenced by name.
+/// Whether normalizing the function names renames a column of a `SELECT` of a view or a projection: an expression without
+/// an alias, such as `ST_PointFromWKB(wkb)`, is named after its text, and the stored columns keep the old names.
+/// Every `SELECT` in the query is checked, since the columns of a subquery can reach the view through `*` or by name.
 static bool normalizationRenamesSelectColumns(const IAST & ast)
 {
-    if (const auto * select_query = ast.as<ASTSelectQuery>(); select_query && select_query->select())
+    ASTPtr select_list;
+    if (const auto * select_query = ast.as<ASTSelectQuery>())
+        select_list = select_query->select();
+    else if (const auto * projection_query = ast.as<ASTProjectionSelectQuery>())
+        select_list = projection_query->select();
+
+    if (select_list)
     {
-        for (const auto & expression : select_query->select()->children)
+        for (const auto & expression : select_list->children)
         {
             if (!expression->tryGetAlias().empty())
                 continue;
@@ -248,7 +254,7 @@ static bool normalizationRenamesSelectColumns(const IAST & ast)
 bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context, const String & restoring_user_name)
 {
     /// A backup of an older version can keep a function name that `RESTORE` now normalizes when it creates the table.
-    /// It is not when that renames a column of a view, which then would not match the columns it stores.
+    /// It is not when that renames a column of a view or a projection, which then would not match the stored columns.
     const bool normalize_function_names = !normalizationRenamesSelectColumns(create_query_from_backup);
 
     auto adjust_before_comparison = [&](const IAST & query) -> boost::intrusive_ptr<ASTCreateQuery>
