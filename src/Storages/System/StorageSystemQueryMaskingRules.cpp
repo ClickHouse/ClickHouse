@@ -21,11 +21,11 @@ ColumnsDescription StorageSystemQueryMaskingRules::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "Rule name."},
-        {"id", std::make_shared<DataTypeUUID>(), "Rule ID."},
-        {"storage", std::make_shared<DataTypeString>(), "Name of the access storage the rule is stored in."},
-        {"regexp", std::make_shared<DataTypeString>(), "The regular expression. Shown as `[HIDDEN]` unless the display of secrets is enabled."},
-        {"replace", std::make_shared<DataTypeString>(), "The substitution string for the matches of the regular expression."},
+        {"name", make_intrusive<DataTypeString>(), "Rule name."},
+        {"id", make_intrusive<DataTypeUUID>(), "Rule ID."},
+        {"storage", make_intrusive<DataTypeString>(), "Name of the access storage the rule is stored in."},
+        {"regexp", make_intrusive<DataTypeString>(), "The regular expression. Shown as `[HIDDEN]` unless the display of secrets is enabled."},
+        {"replace", make_intrusive<DataTypeString>(), "The substitution string for the matches of the regular expression."},
     };
 }
 

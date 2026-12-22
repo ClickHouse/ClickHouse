@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Parsers/IParserBase.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -17,7 +18,7 @@ class ParserCreateQueryMaskingRuleQuery : public IParserBase
 public:
     void useAttachMode(bool attach_mode_ = true) { attach_mode = attach_mode_; }
 
-    [[nodiscard]] std::map<String, Documentation> getDocumentation() const override;
+    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
 
 protected:
     [[nodiscard]] const char * getName() const override { return "CREATE QUERY MASKING RULE or ALTER QUERY MASKING RULE query"; }

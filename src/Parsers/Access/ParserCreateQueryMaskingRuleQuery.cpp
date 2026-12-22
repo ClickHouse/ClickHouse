@@ -1,7 +1,7 @@
-#include <Access/IAccessStorage.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/Access/ASTCreateQueryMaskingRuleQuery.h>
 #include <Parsers/Access/ParserCreateQueryMaskingRuleQuery.h>
+#include <Parsers/Access/parseAccessStorageName.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/parseIdentifierOrStringLiteral.h>
@@ -137,9 +137,9 @@ bool ParserCreateQueryMaskingRuleQuery::parseImpl(Pos & pos, ASTPtr & node, Expe
     return true;
 }
 
-std::map<String, Documentation> ParserCreateQueryMaskingRuleQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCreateQueryMaskingRuleQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["CREATE QUERY MASKING RULE"] =
     {
