@@ -270,6 +270,8 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
         && (credentials_configuration.no_sign_request || credentials_configuration.anonymous_fallback_for_server_credentials)
         && is_loading_from_existing_metadata)
     {
+        /// Not sent, but still checked on every request: the requests of a stored definition with a forbidden header are refused.
+        client_configuration.headers_to_check.assign(headers.begin(), headers.end());
         headers.clear();
         server_side_encryption_customer_key_base64.clear();
         server_side_encryption_kms_config = {};
@@ -309,7 +311,7 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
     /// A stored definition still loads after `http_forbid_headers` bans one of its headers: the client refuses its requests.
     if (!is_replayed_definition)
         context->getHTTPHeaderFilter().checkHeaders(headers);
-    client_configuration.headers_to_check.assign(headers.begin(), headers.end());
+    client_configuration.headers_to_check.insert(client_configuration.headers_to_check.end(), headers.begin(), headers.end());
 
     /// `gcp_oauth` adds an `Authorization` header to every request, so it must obey the same filter.
     if (boost::iequals(client_configuration.http_client, "gcp_oauth"))

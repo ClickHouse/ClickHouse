@@ -1780,3 +1780,25 @@ def test_stored_delta_lake_table_request_payer_forbidden_on_restart():
         node1.query("DROP TABLE IF EXISTS delta_request_payer")
         node1.exec_in_container(["rm", "-f", DELTA_REGION_CONFIG_PATH, SERVER_CREDENTIALS_CONFIG_PATH])
         node1.query("SYSTEM RELOAD CONFIG")
+
+
+@pytest.mark.parametrize("restart", [pytest.param(False, id="reload"), pytest.param(True, id="restart")])
+def test_stored_s3_table_truncate_with_forbidden_header(restart):
+    # After a restart a stored table does not send its headers, but its requests are still refused while one is forbidden.
+    table_name = "s3_headers_truncate"
+    minio_url = f"http://{cluster.minio_host}:{cluster.minio_port}/{cluster.minio_bucket}/s3_headers_truncate_{uuid.uuid4().hex}.tsv"
+    node1.query(f"DROP TABLE IF EXISTS {table_name}")
+    node1.query(
+        f"CREATE TABLE {table_name} (x UInt64) "
+        f"ENGINE = S3('{minio_url}', 'minio', '{cluster.minio_secret_key}', 'TSV', headers('X-Truncate-Probe'='1'))"
+    )
+    try:
+        node1.query(f"INSERT INTO {table_name} VALUES (1)")
+        with forbidden_header("X-Truncate-Probe"):
+            if restart:
+                node1.restart_clickhouse()
+            error = node1.query_and_get_error(f"TRUNCATE TABLE {table_name}")
+            assert 'http header "x-truncate-probe" is forbidden' in error.lower(), error
+        assert node1.query(f"SELECT * FROM {table_name}") == "1\n"
+    finally:
+        node1.query(f"DROP TABLE IF EXISTS {table_name}")
