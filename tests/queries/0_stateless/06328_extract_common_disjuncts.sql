@@ -6,7 +6,7 @@ SET enable_analyzer = 1;
 SET optimize_extract_common_expressions = 1, optimize_and_compare_chain = 1, optimize_using_constraints = 0, optimize_move_to_prewhere = 1;
 
 DROP TABLE IF EXISTS t_common_disjuncts;
-CREATE TABLE t_common_disjuncts (id UInt32, x Int32, y Int32, w Int32, n Nullable(Int32), s String) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 8;
+CREATE TABLE t_common_disjuncts (id UInt32, x Int32, y Int32, w Int32, n Nullable(Int32), s String) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 8, add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_common_disjuncts SELECT number, number % 10, number % 7, number % 10, if(number % 5 = 0, NULL, number % 10), toString(number) FROM numbers(1000);
 
 SELECT '-- the rest of the conjuncts is a contradiction';
