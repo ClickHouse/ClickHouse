@@ -1567,6 +1567,8 @@ void FuzzConfig::validateClickHouseHealth()
     static const String unexpected_part_error = "exception != '' AND error NOT IN (236, 710) AND error NOT IN " + data_conversion_errors
         + " AND NOT (error IN " + data_function_errors + " AND exception LIKE '%while executing%FUNCTION%')"
         + " AND NOT (error = 241 AND exception LIKE '%fault injected%')"
+        /// A merge or mutation that fetches its result logs the Keeper faults injected into its part commit
+        + " AND NOT (error = 999 AND match(exception, 'Fault injected [(](before|after) part commit[)]'))"
         + " AND NOT (error = 900 AND exception LIKE '%no server is available%')"
         + " AND NOT (error = 243 AND exception LIKE '%Failed to reserve % bytes for temporary file: reason cannot evict enough space %')"
         + " AND NOT (error = 234 AND event_type = 'MergeParts' AND " + always_fetch_merged_part_logged_table + ")"
