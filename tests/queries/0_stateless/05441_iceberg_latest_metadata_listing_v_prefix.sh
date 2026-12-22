@@ -18,39 +18,38 @@ PREFIX="05441_iceberg_v_prefix/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 UUID_A='6f6f6407-c6a5-465f-a808-ea8900e35a38'
 UUID_B='a90eed4c-f74b-4e5b-b630-096fb9d09021'
 
+# A query that copies the object $1 to $2.
 copy_object()
 {
-    $CLIENT --query "
+    echo "
         INSERT INTO FUNCTION s3(s3_conn, filename = '$2', format = 'RawBLOB')
-        SELECT * FROM s3(s3_conn, filename = '$1', format = 'RawBLOB')"
+        SELECT * FROM s3(s3_conn, filename = '$1', format = 'RawBLOB');"
 }
 
 # More objects than one list page (1000 keys) that are not metadata files add no list requests.
 P1="${PREFIX}/listing"
+
+select_sum()
+{
+    echo "SELECT '$1', sum(c) FROM icebergS3(s3_conn, filename = '${P1}') SETTINGS log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_$1';"
+}
+
 $CLIENT --query "
     CREATE TABLE t_listing (c Int32) ENGINE = IcebergS3(s3_conn, filename = '${P1}');
     INSERT INTO t_listing VALUES (1);
     INSERT INTO t_listing VALUES (2);
-    INSERT INTO t_listing VALUES (3);"
-
-select_sum()
-{
-    $CLIENT --log_comment="${CLICKHOUSE_TEST_UNIQUE_NAME}_$1" \
-        --query "SELECT '$1', sum(c) FROM icebergS3(s3_conn, filename = '${P1}')"
-}
-
-select_sum before
+    INSERT INTO t_listing VALUES (3);
+    $(select_sum before)"
+# The keys are new, so `s3_truncate_on_insert` only skips the request that checks whether each one exists.
 $CLIENT --query "
     INSERT INTO FUNCTION s3(s3_conn, filename = '${P1}/metadata/orphan_{_partition_id}.avro', format = 'CSV', structure = 'n UInt32')
     PARTITION BY n SELECT number FROM numbers(1100)
-    SETTINGS max_partitions_per_insert_block = 0, output_format_parallel_formatting = 0;
-    SELECT 'orphans', count() FROM s3(s3_conn, filename = '${P1}/metadata/orphan_*', format = 'One');"
-select_sum after
-$CLIENT --query "INSERT INTO t_listing VALUES (4)"
-select_sum after_insert
-
-$CLIENT --query "SYSTEM FLUSH LOGS query_log"
-$CLIENT --query "
+    SETTINGS max_partitions_per_insert_block = 0, output_format_parallel_formatting = 0, s3_truncate_on_insert = 1;
+    SELECT 'orphans', count() FROM s3(s3_conn, filename = '${P1}/metadata/orphan_*', format = 'One');
+    $(select_sum after)
+    INSERT INTO t_listing VALUES (4);
+    $(select_sum after_insert)
+    SYSTEM FLUSH LOGS query_log;
     SELECT
         replaceOne(log_comment, '${CLICKHOUSE_TEST_UNIQUE_NAME}_', ''),
         ProfileEvents['S3ListObjects'] > 0,
@@ -68,28 +67,29 @@ P3="${PREFIX}/mixed"
 $CLIENT --query "
     CREATE TABLE t_mixed (c Int32) ENGINE = IcebergS3(s3_conn, filename = '${P3}');
     INSERT INTO t_mixed VALUES (1);
-    INSERT INTO t_mixed VALUES (2);"
-copy_object "${P3}/metadata/v2.metadata.json" "${P3}/metadata/00005-${UUID_A}.metadata.json"
-$CLIENT --query "
+    INSERT INTO t_mixed VALUES (2);
+    $(copy_object "${P3}/metadata/v2.metadata.json" "${P3}/metadata/00005-${UUID_A}.metadata.json")
     SELECT 'mixed', count() FROM icebergS3(s3_conn, filename = '${P3}');"
 
 # The copies of `${P3}`'s metadata files keep its location, which a read re-roots under the copy's
-# directory, so the files they reference are copied first and a failed copy stops the rest.
+# directory, so the files they reference are copied first and a failed copy stops the rest. All copies run in one call.
 copy_files()
 {
     local f files
     files=$($CLIENT --query "SELECT _file FROM s3(s3_conn, filename = '${P3}/$1/$2', format = 'One') ORDER BY _file") || return 1
     for f in $files; do
-        copy_object "${P3}/$1/${f}" "$3/$1/${f}" || return 1
+        copies+="$(copy_object "${P3}/$1/${f}" "$3/$1/${f}")"
     done
 }
 
 copy_table()
 {
+    local copies=""
     copy_files data '*' "$1" \
         && copy_files metadata '*.avro' "$1" \
-        && copy_object "${P3}/metadata/v2.metadata.json" "$1/metadata/$2" \
-        && copy_object "${P3}/metadata/v3.metadata.json" "$1/metadata/$3"
+        && $CLIENT --query "${copies}
+            $(copy_object "${P3}/metadata/v2.metadata.json" "$1/metadata/$2")
+            $(copy_object "${P3}/metadata/v3.metadata.json" "$1/metadata/$3")"
 }
 
 # A directory with only `<N>-<uuid>` files is listed whole.
@@ -120,12 +120,11 @@ P5="${PREFIX}/drop_partition"
 $CLIENT --query "
     CREATE TABLE t_drop (a Int32, s String) ENGINE = IcebergS3(s3_conn, filename = '${P5}') PARTITION BY (a);
     INSERT INTO t_drop VALUES (1, 'x'), (2, 'y');
-    INSERT INTO t_drop VALUES (3, 'z');"
-copy_object "${P5}/metadata/v2.metadata.json" "${P5}/metadata/00005-${UUID_A}.metadata.json"
-$CLIENT --query "SELECT 'before drop', a, s FROM t_drop ORDER BY a"
+    INSERT INTO t_drop VALUES (3, 'z');
+    $(copy_object "${P5}/metadata/v2.metadata.json" "${P5}/metadata/00005-${UUID_A}.metadata.json")
+    SELECT 'before drop', a, s FROM t_drop ORDER BY a;"
 $CLIENT --query "ALTER TABLE t_drop DROP PARTITION 1" 2>&1 | grep -q "nothing declares which of the two schemes" && echo 'drop refused'
 $CLIENT --query "
     SELECT 'after drop', a, s FROM t_drop ORDER BY a;
-    SELECT 'v files', _file FROM s3(s3_conn, filename = '${P5}/metadata/v*.metadata.json', format = 'One') ORDER BY _file;"
-
-$CLIENT --query "DROP TABLE t_listing; DROP TABLE t_mixed; DROP TABLE t_drop;"
+    SELECT 'v files', _file FROM s3(s3_conn, filename = '${P5}/metadata/v*.metadata.json', format = 'One') ORDER BY _file;
+    DROP TABLE t_listing; DROP TABLE t_mixed; DROP TABLE t_drop;"
