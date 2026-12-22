@@ -1341,14 +1341,12 @@ void Client::checkURIForBucket(
 void Client::checkHttpRequestDestination(const Aws::AmazonWebServiceRequest & request, const Aws::Http::HttpRequest & http_request) const
 {
     const auto & remote_host_filter = client_configuration.remote_host_filter;
-    const auto & uri = http_request.GetUri();
-    const String host(uri.GetAuthority());
-    const UInt16 port = uri.GetPort();
-
-    Poco::URI destination;
-    destination.setScheme(String(Aws::Http::SchemeMapper::ToString(uri.GetScheme())));
-    destination.setHost(host);
-    destination.setPort(port);
+    /// Parse the destination exactly as `PocoHTTPClient::makeRequestInternalImpl` does, rather than
+    /// copying the SDK's authority: the SDK does not stop the authority at characters such as `#`,
+    /// so e.g. `127.0.0.2#s3.amazonaws.com` is a single SDK authority, but the transport connects to `127.0.0.2`.
+    const Poco::URI destination(String(http_request.GetUri().GetURIString()));
+    const String & host = destination.getHost();
+    const UInt16 port = destination.getPort();
 
     if (remote_host_filter.checkURL(destination, /*throw_on_error*/ false))
         return;
@@ -1384,8 +1382,12 @@ void Client::checkHttpRequestDestination(const Aws::AmazonWebServiceRequest & re
     /// so any other destination must pass `RemoteHostFilter` before the request is sent.
     auto & endpoint_provider = const_cast<Client &>(*this).accessEndpointProvider();
     auto resolved_endpoint = endpoint_provider->ResolveEndpoint(endpoint_params);
-    if (resolved_endpoint.IsSuccess() && resolved_endpoint.GetResult().GetURI().GetAuthority() == uri.GetAuthority())
-        return;
+    if (resolved_endpoint.IsSuccess())
+    {
+        const Poco::URI resolved_uri(String(resolved_endpoint.GetResult().GetURL()));
+        if (resolved_uri.getHost() == host && resolved_uri.getPort() == port)
+            return;
+    }
 
     remote_host_filter.checkURL(destination);
 }

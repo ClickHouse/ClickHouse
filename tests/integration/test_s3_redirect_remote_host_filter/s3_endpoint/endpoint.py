@@ -14,6 +14,8 @@
 # the AWS SDK sends its retry path-style to the redirect endpoint without the bucket prefix.
 # `region` also sends `x-amz-bucket-region`, which makes the AWS SDK retry the request itself
 # with the authority taken from `Location`, keeping the original path and port.
+# `fragment` does the same with an authority `<own IP>#s3.amazonaws.com`, which matches the
+# allow-listed `.*\.amazonaws\.com` as a whole, while the transport connects to `<own IP>`.
 import socket
 
 from bottle import request, response, route, run
@@ -92,10 +94,13 @@ def server(_bucket, _path=""):
     elif _bucket in ("virtual", "path_style"):
         target = VIRTUAL_HOSTED_REDIRECT_TARGET
         target_path = "forbidden_hit/" + suffix
+    elif _bucket == "fragment":
+        target = OWN_IP + "#s3.amazonaws.com"
+        target_path = "forbidden_hit/" + suffix
     else:
         target = REDIRECT_TARGET
         target_path = "forbidden_hit/" + suffix
-    if _bucket == "region":
+    if _bucket in ("region", "fragment"):
         response.set_header("x-amz-bucket-region", "eu-west-1")
     response.set_header("Location", "http://" + target + "/" + target_path)
     response.status = 301

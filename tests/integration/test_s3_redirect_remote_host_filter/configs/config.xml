@@ -7,6 +7,7 @@
         <host>bucket.s3.resolver:8080</host>
         <host>path_style.s3.resolver:8080</host>
         <host>s3.amazonaws.com:8080</host>
+        <host_regexp>.*\.amazonaws\.com</host_regexp>
     </remote_url_allow_hosts>
     <!-- Keep retries low so the test fails fast. -->
     <s3_retry_attempts>1</s3_retry_attempts>
