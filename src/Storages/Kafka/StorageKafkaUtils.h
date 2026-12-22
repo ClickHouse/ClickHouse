@@ -7,7 +7,7 @@
 #include <Core/StreamingHandleErrorMode.h>
 #include <Formats/FormatSettings.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <base/types.h>
 #include <boost/circular_buffer.hpp>
 #include <Common/SettingsChanges.h>
