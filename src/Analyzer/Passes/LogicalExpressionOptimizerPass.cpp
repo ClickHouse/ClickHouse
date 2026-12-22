@@ -359,7 +359,10 @@ static bool isComparedInTheOrderOfFields(const DataTypePtr & type)
 /// The comparison functions do something else for some pairs of types: a `FixedString` is padded with zero bytes to the
 /// length of the other `FixedString` or `String` (`'a' < toFixedString('a', 2)` is false, and so is `'a' >= 'a\0'`),
 /// the name of an `Enum` is compared with a `FixedString` without its padding, and a `String` is converted to the `Enum`
-/// it is compared with. A comparison of such a pair decides nothing in the rewrites.
+/// it is compared with. A `Date` compared with a `DateTime` is converted to the time point of its midnight, and two dates
+/// can have the same one in a time zone that skipped a day (`2011-12-30` and `2011-12-31` in `Pacific/Apia`), so a date
+/// converted from the time point does not stand for every date equal to it. A comparison of such a pair decides nothing
+/// in the rewrites.
 static bool isConstantComparedInTypeOfExpression(const DataTypePtr & expression_type, const DataTypePtr & constant_type)
 {
     const auto expression = removeNullable(removeLowCardinality(expression_type));
@@ -370,6 +373,8 @@ static bool isConstantComparedInTypeOfExpression(const DataTypePtr & expression_
         return expression->equals(*constant);
     if (which_expression.isString())
         return which_constant.isString();
+    if (which_expression.isDateOrDate32())
+        return !which_constant.isDateTimeOrDateTime64();
     return true;
 }
 
@@ -499,28 +504,6 @@ static bool isTotallyOrderedType(const DataTypePtr & type)
         || which.isStringOrFixedString() || which.isEnum() || which.isUUID() || which.isIPv4() || which.isIPv6();
 }
 
-/// The comparison rewrites convert the constant to the type of the expression and compare the values of this type.
-/// The comparison functions do something else for some pairs of types: a `FixedString` is padded with zero bytes to the
-/// length of the other `FixedString` or `String` (`'a' < toFixedString('a', 2)` is false, and so is `'a' >= 'a\0'`),
-/// the name of an `Enum` is compared with a `FixedString` without its padding, and a `String` is converted to the `Enum`
-/// it is compared with. A `Date` compared with a `DateTime` is converted to the time point of its midnight, and two dates
-/// can have the same one in a time zone that skipped a day (`2011-12-30` and `2011-12-31` in `Pacific/Apia`), so a date
-/// converted from the time point does not stand for every date equal to it. A comparison of such a pair decides nothing
-/// in the rewrites.
-static bool isConstantComparedInTypeOfExpression(const DataTypePtr & expression_type, const DataTypePtr & constant_type)
-{
-    const auto expression = removeNullable(removeLowCardinality(expression_type));
-    const auto constant = removeNullable(removeLowCardinality(constant_type));
-    const WhichDataType which_expression(expression);
-    const WhichDataType which_constant(constant);
-    if (which_expression.isFixedString() || which_constant.isFixedString() || which_constant.isEnum())
-        return expression->equals(*constant);
-    if (which_expression.isString())
-        return which_constant.isString();
-    if (which_expression.isDateOrDate32())
-        return !which_constant.isDateTimeOrDateTime64();
-    return true;
-}
 
 static ComparisonFunction flipComparisonFunction(ComparisonFunction f)
 {
