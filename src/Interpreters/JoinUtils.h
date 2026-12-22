@@ -7,7 +7,6 @@
 #include <Core/Block_fwd.h>
 #include <Core/Joins.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/JoinRightColumnLabels.h>
 #include <base/FnTraits.h>
 
 namespace DB

@@ -334,12 +334,10 @@ HashJoin::HashJoin(
     const String & instance_id_,
     HashJoinBuildLayout build_layout_,
     const HashJoinStatsCollectingParams & stats_collecting_params_,
-    JoinRightColumnLabels right_column_labels_,
     HashJoinClauses storage_clauses_)
     : table_join(table_join_)
     , kind(table_join->kind())
     , strictness(table_join->strictness())
-    , right_column_labels(std::move(right_column_labels_))
     , clauses(storage_clauses_.empty() ? getClausesOfSpecification(*table_join) : std::move(storage_clauses_))
     , any_take_last_row(any_take_last_row_)
     , reserve_num(reserve_num_)

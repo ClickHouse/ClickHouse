@@ -165,7 +165,6 @@ HashJoinPtr StorageJoin::createEmptyJoin() const
         HashJoinBuildLayout::oneBucket(1),
         build_spec.overwrite,
         /*stats_collecting_params_=*/{},
-        /*right_column_labels_=*/{},
         HashJoinClauses{std::move(clause)});
 }
 
@@ -352,11 +351,15 @@ HashJoinPtr StorageJoin::getJoinLocked(
             "Table {} needs the same join_use_nulls setting as present in LEFT or FULL JOIN",
             getStorageID().getNameForLogs());
 
-    if (analyzed_join->getClauses().size() != 1)
+    const auto & join_spec = analyzed_join->getJoinSpec();
+    if (!join_spec)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A join with a table of the Join engine has no join specification");
+
+    if (join_spec->clauses.size() != 1)
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN, "JOIN keys should match to the Join engine keys [{}]",
                         fmt::join(key_names, ", "));
 
-    const auto & join_on = analyzed_join->getOnlyClause();
+    const auto & clause_spec = join_spec->clauses.front();
 
     /// The prebuilt join is reused as is (see reuseJoinedData below), so it cannot serve an
     /// expression the query derived: the names are unqualified, the saved block has a different
@@ -365,15 +368,12 @@ HashJoinPtr StorageJoin::getJoinLocked(
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
             "ON section of JOIN with a condition involving columns from both tables is not implemented for the Join table engine");
 
-    const auto & key_names_right = join_on.key_names_right;
-    const auto & key_names_left = join_on.key_names_left;
-    if (key_names.size() != key_names_right.size() || key_names.size() != key_names_left.size())
+    if (key_names.size() != clause_spec.keys.size())
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
             "Number of keys in JOIN ON section ({}) doesn't match number of keys in Join engine ({})",
-            key_names_right.size(), key_names.size());
+            clause_spec.keys.size(), key_names.size());
 
     /// The table is built already, so a condition on its columns cannot filter the rows of the build.
-    const auto & clause_spec = analyzed_join->getJoinSpec()->clauses.front();
     if (clause_spec.right_condition)
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
             "ON section of JOIN with a condition on the columns of the Join table engine is not implemented");
@@ -391,13 +391,10 @@ HashJoinPtr StorageJoin::getJoinLocked(
      * ```
      * In that case right keys should still be (a, b), need to change the order of the left keys to (x, y).
      */
-    JoinRightColumnLabels right_column_labels;
-    for (const auto & [storage_name, query_name] : query_columns)
-        right_column_labels.set(storage_name, query_name);
-
-    Names left_key_names_resorted;
     HashJoinClause clause;
     clause.left_condition = clause_spec.left_condition;
+    const auto & key_names_left = analyzed_join->getOnlyClause().key_names_left;
+    Names left_key_names_resorted;
     for (const auto & key_name : key_names)
     {
         /// The first equality of the clause that uses the key of the table.
@@ -407,32 +404,30 @@ HashJoinPtr StorageJoin::getJoinLocked(
             throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
                 "Key '{}' not found in JOIN ON section. Join engine key{} '{}' have to be used",
                 key_name, key_names.size() > 1 ? "s" : "", fmt::join(key_names, ", "));
-        const size_t key_position = std::distance(clause_spec.keys.begin(), it);
-        left_key_names_resorted.push_back(key_names_left[key_position]);
         clause.left_keys.push_back(it->left);
         clause.right_keys.push_back(it->right);
+        left_key_names_resorted.push_back(key_names_left[it - clause_spec.keys.begin()]);
     }
-
-    /// The blocks of the join keep the names of the table. The join gives the names of the query to its result.
     analyzed_join->setRightKeys(key_names);
     analyzed_join->setLeftKeys(left_key_names_resorted);
-    /// One column of the table for each column of the right header of the query, so the positions of the
-    /// join specification are positions in this header.
-    Block right_sample_block;
-    /// The position in the header of the table of each column of `right_sample_block`.
+
+    /// One column of the table for each column of the right header of the query, under its name in the query.
+    /// So the positions of the join specification are positions in this header, and the result has the names of the query.
+    ColumnsWithTypeAndName right_columns;
+    /// The position in the header of the table of each column of `right_columns`.
     VectorWithMemoryTracking<size_t> build_positions;
-    for (const auto & [storage_name, _] : query_columns)
+    for (const auto & [storage_name, query_name] : query_columns)
     {
         build_positions.push_back(build_spec.storage_header->getPositionByName(storage_name));
-        right_sample_block.insert(build_spec.storage_header->getByPosition(build_positions.back()));
+        auto & column = right_columns.emplace_back(build_spec.storage_header->getByPosition(build_positions.back()));
+        column.name = query_name;
     }
     HashJoinPtr join_clone = HashJoin::create(
         analyzed_join,
-        std::make_shared<const Block>(std::move(right_sample_block)),
+        std::make_shared<const Block>(std::move(right_columns)),
         HashJoinBuildLayout::oneBucket(1),
         /*any_take_last_row_=*/false,
         /*stats_collecting_params_=*/{},
-        std::move(right_column_labels),
         HashJoinClauses{std::move(clause)});
 
     RWLockImpl::LockHolder holder = tryLockTimed(rwlock, RWLockImpl::Read, query_id, Poco::Timespan(acquire_timeout.count() * 1000));
@@ -879,20 +874,23 @@ public:
         column_indices.resize(sample_block->columns());
 
         auto & saved_block = join->getJoinedData()->sample_block;
-        std::unordered_map<String, size_t> key_output_positions;
+        /// The header of the table. A read gives the names of the columns of the table.
+        const auto & storage_header = join->right_sample_block;
+        /// The output position of a column of the table that is a key.
+        VectorWithMemoryTracking<std::optional<size_t>> key_output_positions(storage_header.columns());
 
         for (size_t i = 0; i < sample_block->columns(); ++i)
         {
-            const auto & [_, type, name] = sample_block->getByPosition(i);
-            if (join->right_table_keys.has(name))
+            const size_t storage_position = storage_header.getPositionByName(sample_block->getByPosition(i).name);
+            const auto key = std::ranges::find(join->right_table_keys_positions, storage_position);
+            if (key != join->right_table_keys_positions.end())
             {
-                key_output_positions.emplace(name, i);
-                const auto & column = join->right_table_keys.getByName(name);
-                restored_block.insert(column);
+                key_output_positions[storage_position] = i;
+                restored_block.insert(join->right_table_keys.getByPosition(key - join->right_table_keys_positions.begin()));
             }
             else
             {
-                size_t pos = saved_block.getPositionByName(name);
+                size_t pos = join->getSavedPosition(storage_position);
                 column_indices[i] = pos;
 
                 const auto & column = saved_block.getByPosition(pos);
@@ -901,17 +899,15 @@ public:
         }
 
         /// The output position of each key, in clause order. It comes from the clause and not from
-        /// `right_table_keys`, which deduplicates a repeated key name while the packed key does not.
-        const auto & key_names_right = table_join.getOnlyClause().key_names_right;
-
+        /// `right_table_keys`, which deduplicates a repeated key while the packed key does not.
         is_key_column.assign(sample_block->columns(), false);
-        for (const auto & key_name : key_names_right)
+        for (size_t right_key : join->clauses.front().right_keys)
         {
             auto & output = key_outputs.emplace_back();
-            if (auto it = key_output_positions.find(key_name); it != key_output_positions.end())
+            if (const auto output_position = key_output_positions[right_key])
             {
-                output = it->second;
-                is_key_column[it->second] = true;
+                output = *output_position;
+                is_key_column[*output_position] = true;
             }
         }
     }

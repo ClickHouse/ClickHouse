@@ -116,7 +116,6 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
         std::move(block),
         HashJoinResult::Properties{
             *join.table_join,
-            join.right_column_labels,
             join.required_right_keys,
             join.required_right_keys_sources,
             join.requiredAsofKey(),

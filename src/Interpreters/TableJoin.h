@@ -167,10 +167,6 @@ private:
     /// It's a subset of columns_from_joined_table
     NamesAndTypesList columns_added_by_join;
 
-    /// Special-storage right keys whose type is corrected after the join by a USING promotion.
-    /// Filled by JoinStepLogical; empty means no key is promoted.
-    NameSet using_promoted_right_keys;
-
     VolumePtr tmp_volume;
 
     TemporaryDataOnDiskScopePtr tmp_data;
@@ -308,8 +304,12 @@ public:
     /// The right keys of all clauses, in order.
     [[nodiscard]] Names getAllRightKeyNames() const;
 
-    /// The right keys that the join returns. `right_column_labels` gives the names of the keys in the result.
-    [[nodiscard]] NameSet requiredRightKeys(const JoinRightColumnLabels & right_column_labels = {}) const;
+    /// The right keys that the join returns.
+    [[nodiscard]] NameSet requiredRightKeys() const;
+
+    /// `StorageJoin` sets the keys to the names and the order of its key columns. Only the description of the plan reads them.
+    void setRightKeys(const Names & keys) { getOnlyClause().key_names_right = keys; }
+    void setLeftKeys(const Names & keys) { getOnlyClause().key_names_left = keys; }
 
     void setAsofInequality(ASOFJoinInequality inequality) { asof_inequality = inequality; }
     [[nodiscard]] ASOFJoinInequality getAsofInequality() const { return asof_inequality; }
@@ -320,14 +320,6 @@ public:
     void setUsedColumns(const Names & column_names);
     [[nodiscard]] const NamesAndTypesList & getOutputColumns(JoinTableSide side) const;
 
-    /// `StorageJoin` sets the right keys to the names of its key columns, and the left keys to the order of its keys.
-    void setRightKeys(const Names & keys) { getOnlyClause().key_names_right = keys; }
-    void setLeftKeys(const Names & keys) { getOnlyClause().key_names_left = keys; }
-
-    Block getRequiredRightKeys(
-        const Block & right_table_keys, const JoinRightColumnLabels & right_column_labels, std::vector<String> & keys_sources) const;
-
-    void setUsingPromotedRightKeys(NameSet keys) { using_promoted_right_keys = std::move(keys); }
 
     void setStorageJoin(std::shared_ptr<const IKeyValueEntity> storage);
     void setStorageJoin(std::shared_ptr<StorageJoin> storage);

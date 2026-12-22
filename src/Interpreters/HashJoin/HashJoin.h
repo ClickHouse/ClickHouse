@@ -13,7 +13,6 @@
 #include <Interpreters/BoundJoinPredicate.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/JoinRightColumnLabels.h>
 #include <Interpreters/RowDataStore.h>
 #include <Interpreters/RowRefs.h>
 
@@ -225,7 +224,6 @@ public:
         const String & instance_id_,
         HashJoinBuildLayout build_layout_,
         const HashJoinStatsCollectingParams & stats_collecting_params_ = {},
-        JoinRightColumnLabels right_column_labels_ = {},
         HashJoinClauses storage_clauses_ = {});
 
     /// A join without a reserve or an instance id.
@@ -235,7 +233,6 @@ public:
         HashJoinBuildLayout build_layout_,
         bool any_take_last_row_ = false,
         const HashJoinStatsCollectingParams & stats_collecting_params_ = {},
-        JoinRightColumnLabels right_column_labels_ = {},
         HashJoinClauses storage_clauses_ = {})
     {
         return std::make_shared<HashJoin>(
@@ -246,7 +243,6 @@ public:
             /*instance_id_=*/"",
             build_layout_,
             stats_collecting_params_,
-            std::move(right_column_labels_),
             std::move(storage_clauses_));
     }
 
@@ -796,7 +792,6 @@ public:
     /// The position in the right header of each column of `savedBlockSample`.
     const VectorWithMemoryTracking<size_t> & savedColumnsPositions() const { return data->saved_columns_positions; }
 
-    const JoinRightColumnLabels & rightColumnLabels() const { return right_column_labels; }
 
     bool isUsed(UInt32 block_no, size_t row_idx) const;
 
@@ -837,7 +832,6 @@ private:
             instance_id,
             build_layout_,
             HashJoinStatsCollectingParams{},
-            right_column_labels,
             clauses);
         cloned->allow_reordering = allow_reordering;
         return cloned;
@@ -849,9 +843,6 @@ private:
 
     /// This join was created from StorageJoin and it is already filled.
     bool from_storage_join = false;
-
-    /// Not empty only for a join that reads the data of a `Join` table.
-    const JoinRightColumnLabels right_column_labels;
 
     const HashJoinClauses clauses;
 

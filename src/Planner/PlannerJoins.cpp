@@ -32,6 +32,7 @@
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/IKeyValueEntity.h>
+#include <Interpreters/JoinSpec.h>
 #include <Interpreters/JoinSwitcher.h>
 #include <Interpreters/MergeJoin.h>
 #include <Interpreters/SpillingHashJoin.h>
@@ -163,21 +164,19 @@ static std::shared_ptr<DirectKeyValueJoin> tryDirectJoin(const std::shared_ptr<T
     if (table_join->getMixedJoinExpression())
         return {};
 
-    const auto & clauses = table_join->getClauses();
-    bool only_one_key = clauses.size() == 1 &&
-        clauses[0].key_names_left.size() == 1 &&
-        clauses[0].key_names_right.size() == 1 &&
-        clauses[0].analyzer_left_filter_condition_column_name.empty() &&
-        clauses[0].analyzer_right_filter_condition_column_name.empty();
+    const auto & join_spec = table_join->getJoinSpec();
+    if (!join_spec)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A join with a key-value storage has no join specification");
+
+    const auto & clauses = join_spec->clauses;
+    bool only_one_key = clauses.size() == 1 && clauses[0].keys.size() == 1
+        && !clauses[0].left_condition && !clauses[0].right_condition;
 
     if (!only_one_key)
         return {};
 
-    const String & key_name = clauses[0].key_names_right[0];
-    if (!right_table_expression_header->has(key_name))
-        return {};
-
-    const String & key_storage_column = right_storage_columns.at(right_table_expression_header->getPositionByName(key_name));
+    const size_t key_position = clauses[0].keys[0].right;
+    const String & key_storage_column = right_storage_columns.at(key_position);
     if (key_storage_column.empty())
         return {};
 
@@ -200,7 +199,7 @@ static std::shared_ptr<DirectKeyValueJoin> tryDirectJoin(const std::shared_ptr<T
         return {};
 
     auto right_key_type = removeNullable(recursiveRemoveLowCardinality(
-        right_table_expression_header->getByName(key_name).type));
+        right_table_expression_header->getByPosition(key_position).type));
     auto storage_primary_key_type = removeNullable(recursiveRemoveLowCardinality(
         storage_sample_block.getByName(key_storage_column).type));
 

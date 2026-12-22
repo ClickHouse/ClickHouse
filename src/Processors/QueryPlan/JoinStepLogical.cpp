@@ -1872,9 +1872,9 @@ static void addSortingForMergeJoin(
 }
 
 /// `actions` in a form that the rule of names binds to `header`. Input `i` of `actions` reads the column
-/// `positions[i]`, and an input reads every column. When the names do not give these positions, the result has one
-/// input for each column, in the order of the header. An input whose column has another name, a private label,
-/// becomes an alias of the column.
+/// `positions[i]`. When the names do not give these positions, the result has one input for each column, in the
+/// order of the header. An input whose column has another name, a private label, becomes an alias of the column.
+/// A step returns the columns that its actions do not read after the outputs, and so does the result.
 static ActionsDAG bindActionsByNames(ActionsDAG actions, const InputPositions & positions, const Block & header)
 {
     const auto & inputs = actions.getInputs();
@@ -1887,16 +1887,22 @@ static ActionsDAG bindActionsByNames(ActionsDAG actions, const InputPositions & 
     for (const auto & column : header)
         columns.push_back(&result.addInput(column.name, column.type));
 
+    VectorWithMemoryTracking<UInt8> is_read(header.columns());
     ActionsDAG::NodeMapping substitutions;
     for (size_t index = 0; index < inputs.size(); ++index)
     {
-        const auto * column = columns.at(positions[index].value());
+        const size_t position = positions[index].value();
+        is_read.at(position) = true;
+        const auto * column = columns[position];
         if (column->result_name != inputs[index]->result_name)
             column = &result.addAlias(*column, inputs[index]->result_name);
         substitutions.emplace(inputs[index], column);
     }
 
     auto outputs = actions.getOutputs();
+    for (size_t position = 0; position < header.columns(); ++position)
+        if (!is_read[position])
+            outputs.push_back(columns[position]);
     result.splice(std::move(actions), substitutions, std::move(outputs));
     return result;
 }
@@ -1930,31 +1936,22 @@ static void makePostJoinNode(
         nodes, makeDescription("Post Join Actions"));
 }
 
-/// The position of the only column `name` of `header`.
-static size_t getOnlyPositionOfName(const Block & header, const String & name)
+/// What an input of the post-join actions of a filled join reads: a pre-join column, or the result of a correction.
+struct FilledJoinPostInput
 {
-    std::optional<size_t> result;
-    for (size_t position = 0; position < header.columns(); ++position)
-    {
-        if (header.getByPosition(position).name != name)
-            continue;
-        if (result)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "The header [{}] has several columns {}", header.dumpNames(), name);
-        result = position;
-    }
-    if (!result)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "The header [{}] has no column {}", header.dumpNames(), name);
-    return *result;
-}
+    std::optional<JoinColumnSource> source;
+    size_t correction = 0;
+};
 
-/// A filled join returns the columns in the order of its algorithm. The labels make each name of its result unique,
-/// so input `i` of `post_join_actions` finds its column by the name `post_join_columns[i]`.
+/// A filled join returns the columns in the order of its algorithm. Input `i` of `right_type_corrections` reads the
+/// pre-join column `correction_sources[i]`, and input `i` of `post_join_actions` reads `post_join_inputs[i]`.
 static void constructPhysicalStep(
     QueryPlanNode & node,
     ActionsDAG left_pre_join_actions,
-    ActionsDAG right_after_join_actions,
+    ActionsDAG right_type_corrections,
+    const VectorWithMemoryTracking<JoinColumnSource> & correction_sources,
     ActionsDAG post_join_actions,
-    const VectorWithMemoryTracking<String> & post_join_columns,
+    const VectorWithMemoryTracking<FilledJoinPostInput> & post_join_inputs,
     const std::pair<String, bool> & residual_filter_condition,
     JoinPtr join_ptr,
     JoinSpecPtr join_spec,
@@ -1978,13 +1975,57 @@ static void constructPhysicalStep(
     node.step = std::move(filled_join_step);
     node.step->setStepDescription("Filled JOIN");
 
-    if (!right_after_join_actions.getNodes().empty())
-        makeExpressionNodeOnTopOf(node, std::move(right_after_join_actions), nodes, makeDescription("Right Type Conversion Actions"));
+    const auto & join_header = *node.step->getOutputHeader();
+    const auto sources = join_ptr->getResultSources(join_header);
+    const auto get_join_position = [&](const JoinColumnSource & source) -> size_t
+    {
+        const auto it = std::ranges::find(sources, source);
+        if (it == sources.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "The filled join does not return column {} of its {} input",
+                source.position, source.side == JoinTableSide::Left ? "left" : "right");
+        return it - sources.begin();
+    };
 
-    const auto & header = *node.step->getOutputHeader();
     InputPositions post_join_positions;
-    for (const auto & name : post_join_columns)
-        post_join_positions.emplace_back(getOnlyPositionOfName(header, name));
+    if (right_type_corrections.getNodes().empty())
+    {
+        for (const auto & input : post_join_inputs)
+            post_join_positions.emplace_back(get_join_position(input.source.value()));
+    }
+    else
+    {
+        /// The step of the corrections returns their results, and then the columns of the join that they do not read.
+        InputPositions correction_positions;
+        VectorWithMemoryTracking<std::optional<size_t>> position_after_corrections(join_header.columns());
+        for (const auto & source : correction_sources)
+            correction_positions.emplace_back(get_join_position(source));
+        size_t columns_after_corrections = right_type_corrections.getOutputs().size();
+        for (size_t position = 0; position < join_header.columns(); ++position)
+            if (!std::ranges::contains(correction_positions, position))
+                position_after_corrections[position] = columns_after_corrections++;
+
+        for (const auto & input : post_join_inputs)
+        {
+            if (!input.source)
+            {
+                post_join_positions.emplace_back(input.correction);
+                continue;
+            }
+
+            const auto position = position_after_corrections[get_join_position(*input.source)];
+            if (!position)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "The post-join actions read column {} of the {} input of a filled join, which a type correction replaces",
+                    input.source->position, input.source->side == JoinTableSide::Left ? "left" : "right");
+            post_join_positions.emplace_back(*position);
+        }
+
+        makeExpressionNodeOnTopOf(
+            node, bindActionsByNames(std::move(right_type_corrections), correction_positions, join_header),
+            nodes, makeDescription("Right Type Conversion Actions"));
+    }
+
     makePostJoinNode(node, std::move(post_join_actions), std::move(post_join_positions), residual_filter_condition, nodes);
 }
 
@@ -2573,7 +2614,8 @@ static void mergeActionsAfterJoinIntoRightInput(
 
 /// The right header of a join with a table of the `Join` engine: the labels of the query with the types that the
 /// table returns. `storage_columns` has the column of the table for each column of `right_header`.
-/// A key in `promoted_keys` is `Nullable` when its left key is, see `TableJoin::getRequiredRightKeys`.
+/// A key in `promoted_keys` is `Nullable` when its left key is: an unmatched left row then has `NULL` in it and not
+/// the default value of the table, which `firstNonDefault` would prefer over the `NULL` of the left key.
 static SharedHeader getRightHeaderOfStorageJoin(
     const Block & right_header,
     const VectorWithMemoryTracking<String> & storage_columns,
@@ -3205,16 +3247,13 @@ static QueryPlanNode buildPhysicalJoinImpl(
             return action->type != ActionsDAG::ActionType::INPUT && is_right_action(action);
         });
 
-    const auto get_label = [&](const JoinColumnSource & source) -> const String &
-    {
-        return getSlotLabel(source.side == JoinTableSide::Left ? *left_sample_block : *right_sample_block, source.position);
-    };
-
     /// The pre-join columns that the steps above the join read. The first ones are the inputs of the post-join
     /// actions, except the inputs that read a correction.
     VectorWithMemoryTracking<JoinColumnSource> post_join_sources;
-    /// With corrections: the name of the column that each input of the post-join actions reads from their result.
-    VectorWithMemoryTracking<String> post_join_columns;
+    /// With corrections: what each input of the post-join actions reads.
+    VectorWithMemoryTracking<FilledJoinPostInput> post_join_inputs;
+    /// The pre-join column that each input of `right_type_correction_actions` reads.
+    VectorWithMemoryTracking<JoinColumnSource> correction_sources;
     ActionsDAG right_type_correction_actions;
     if (right_type_corrections.empty())
         post_join_sources = getPostJoinSources(residual_dag, residual_dag_inputs, pre_join_columns);
@@ -3229,10 +3268,11 @@ static QueryPlanNode buildPhysicalJoinImpl(
             if (auto source = pre_join_columns.find(origin->second); source != pre_join_columns.end())
             {
                 post_join_sources.push_back(source->second);
-                post_join_columns.push_back(get_label(source->second));
+                post_join_inputs.push_back({.source = source->second, .correction = 0});
             }
-            else if (std::ranges::contains(right_type_corrections, origin->second))
-                post_join_columns.push_back(origin->second->result_name);
+            else if (auto correction = std::ranges::find(right_type_corrections, origin->second); correction != right_type_corrections.end())
+                post_join_inputs.push_back(
+                    {.source = std::nullopt, .correction = static_cast<size_t>(correction - right_type_corrections.begin())});
             else
                 throw Exception(ErrorCodes::LOGICAL_ERROR,
                     "Input {} of the post-join actions is not an output of the pre-join actions", input->result_name);
@@ -3242,9 +3282,11 @@ static QueryPlanNode buildPhysicalJoinImpl(
         auto corrections = ActionsDAG::cloneSubDAG(right_type_corrections, copy_map, /*remove_aliases=*/ false);
         const auto correction_inputs = getOriginsOfInputs(corrections, copy_map);
         for (const auto * origin : correction_inputs)
-            post_join_sources.push_back({JoinTableSide::Right, getPreJoinPosition(origin, JoinTableSide::Right, pre_join_columns)});
-        right_type_correction_actions = readPreJoinColumns(
-            std::move(corrections), correction_inputs, pre_join_columns, *left_sample_block, *right_sample_block);
+        {
+            correction_sources.push_back({JoinTableSide::Right, getPreJoinPosition(origin, JoinTableSide::Right, pre_join_columns)});
+            post_join_sources.push_back(correction_sources.back());
+        }
+        right_type_correction_actions = std::move(corrections);
     }
 
     /// Neither the InequalityJoin nor the block nested loop path reaches chooseJoinAlgorithm, so
@@ -3286,7 +3328,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
     /// Right keys of the Join engine whose output type is corrected after the join (USING
     /// common-type promotion). For a LEFT/FULL join these must be emitted as Nullable so an
     /// unmatched-left row fills NULL; the raw right key of a `JOIN ... ON` is not corrected here
-    /// and must keep its storage type. See TableJoin::getRequiredRightKeys.
+    /// and must keep its storage type.
     NameSet using_promoted_right_keys;
     for (const auto * action : right_type_corrections)
         using_promoted_right_keys.insert(get_right_label(action->result_name));
@@ -3324,9 +3366,6 @@ static QueryPlanNode buildPhysicalJoinImpl(
     /// The join returns the columns of `outputs`, under their names in the pre-join outputs.
     table_join->setUsedColumns(join_spec->result_header->getNames());
     table_join->setJoinOperator(join_operator);
-
-    if (logical_lookup && prepared_join_storage.storage_join)
-        table_join->setUsingPromotedRightKeys(std::move(using_promoted_right_keys));
 
     const bool right_has_strings = std::any_of(right_sample_block->begin(), right_sample_block->end(), [](const auto & column)
     {
@@ -3398,14 +3437,15 @@ static QueryPlanNode buildPhysicalJoinImpl(
     {
         if (right_type_corrections.empty())
             for (const auto & source : post_join_sources)
-                post_join_columns.push_back(get_label(source));
+                post_join_inputs.push_back({.source = source, .correction = 0});
 
         constructPhysicalStep(
             node,
             std::move(left_dag),
             std::move(right_type_correction_actions),
+            correction_sources,
             std::move(residual_dag),
-            post_join_columns,
+            post_join_inputs,
             std::make_pair(residual_filter_condition_name, can_remove_residual_filter),
             std::move(join_algorithm_ptr),
             join_spec,

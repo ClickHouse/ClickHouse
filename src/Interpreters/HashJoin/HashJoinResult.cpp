@@ -128,7 +128,7 @@ static void appendRightColumns(
     {
         ColumnWithTypeAndName col;
         col.column = std::move(columns[i]);
-        col.name = properties.right_column_labels.get(type_name[i].name);
+        col.name = type_name[i].name;
         col.type = type_name[i].type;
         block.insert(std::move(col));
     }
@@ -150,8 +150,6 @@ static void appendRightColumns(
         if (properties.required_asof_key == i)
             continue;
 
-        const auto right_col_name = properties.right_column_labels.get(right_key.name);
-
         ColumnWithTypeAndName right_col;
         if (is_left_anti_join)
         {
@@ -161,13 +159,13 @@ static void appendRightColumns(
                 column->insertManyDefaults(block.rows());
             else
                 right_key.type->insertManyDefaultsInto(*column, block.rows());
-            right_col = ColumnWithTypeAndName(std::move(column), right_key.type, right_col_name);
+            right_col = ColumnWithTypeAndName(std::move(column), right_key.type, right_key.name);
         }
         else
         {
             const auto & left_column = block.getByPosition(properties.required_right_keys_sources[i]);
             const auto * filter_ptr = properties.need_filter ? nullptr : &filter;
-            right_col = copyLeftKeyColumnToRight(right_key.type, right_col_name, left_column, filter_ptr);
+            right_col = copyLeftKeyColumnToRight(right_key.type, right_key.name, left_column, filter_ptr);
         }
         block.insert(std::move(right_col));
 

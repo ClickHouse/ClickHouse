@@ -31,6 +31,10 @@ public:
 
     std::string getAlgorithm() const override { return toString(JoinAlgorithm::DIRECT); }
     const TableJoin & getTableJoin() const override { return *table_join; }
+    VectorWithMemoryTracking<JoinColumnSource> getResultSources(const Block & result_header) const override
+    {
+        return getConcatenatedResultSources(result_header, right_sample_block.columns());
+    }
 
     /// Each left row's key is looked up once and the row is emitted in input order.
     bool preservesLeftBlockOrder() const override { return true; }
@@ -60,6 +64,9 @@ private:
     Block right_sample_block;
     Block right_sample_block_with_storage_column_names;
     Block sample_block_with_columns_to_add;
+    /// The key of the only equality: its position in a left block and in `right_sample_block`.
+    size_t left_key_position = 0;
+    size_t right_key_position = 0;
     LoggerPtr log;
 
     std::atomic<UInt64> left_rows_total{0};

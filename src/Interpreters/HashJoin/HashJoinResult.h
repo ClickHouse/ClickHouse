@@ -11,7 +11,6 @@ public:
     struct Properties
     {
         const TableJoin & table_join;
-        const JoinRightColumnLabels & right_column_labels;
         const Block & required_right_keys;
         /// The position in a left block of the left key that has the values of each column of `required_right_keys`.
         const VectorWithMemoryTracking<size_t> & required_right_keys_sources;
