@@ -19,17 +19,19 @@ $CLICKHOUSE_LOCAL -q "
     CREATE VIEW v AS SELECT id, ST_PointFromWKB(wkb) AS q FROM pts;
     CREATE MATERIALIZED VIEW mv ENGINE = MergeTree ORDER BY id AS SELECT id, ST_PointFromWKB(wkb) FROM pts;
     CREATE MATERIALIZED VIEW mv_nested ENGINE = MergeTree ORDER BY id AS SELECT * FROM (SELECT id, ST_PointFromWKB(wkb) FROM pts);
+    CREATE MATERIALIZED VIEW mv_apply ENGINE = MergeTree ORDER BY id AS SELECT id, COLUMNS('wkb') APPLY (x -> ST_PointFromWKB(x)) FROM pts;
     CREATE TABLE pts_proj (id UInt32, wkb String, PROJECTION p (SELECT ST_PointFromWKB(wkb), count() GROUP BY ST_PointFromWKB(wkb)))
         ENGINE = MergeTree ORDER BY id;
     INSERT INTO pts_proj SELECT id, wkb FROM pts;
-    BACKUP TABLE pts, TABLE v, TABLE mv, TABLE mv_nested, TABLE pts_proj TO File('${dir}/backup/') FORMAT Null;
+    BACKUP TABLE pts, TABLE v, TABLE mv, TABLE mv_nested, TABLE mv_apply, TABLE pts_proj TO File('${dir}/backup/') FORMAT Null;
     DROP TABLE pts_proj;
+    DROP TABLE mv_apply;
     DROP TABLE mv_nested;
     DROP TABLE mv;
     DROP TABLE v;
     DROP TABLE pts" "${local_args[@]}"
 
-for table in pts v mv mv_nested pts_proj; do
+for table in pts v mv mv_nested mv_apply pts_proj; do
     $CLICKHOUSE_LOCAL --param_metadata="${dir}/backup/metadata/default/${table}.sql" --param_copy="${dir}/${table}.sql" -q "
         SET engine_file_truncate_on_insert = 1;
         INSERT INTO FUNCTION file({copy:String}, 'RawBLOB')
@@ -46,8 +48,8 @@ $CLICKHOUSE_LOCAL -q "
     SELECT id, q FROM v" "${local_args[@]}"
 
 # Without an alias the column of the view or the projection is named after the old function name, which the restored `SELECT`
-# no longer produces, also when the column comes from a subquery.
-for table in mv mv_nested pts_proj; do
+# no longer produces, also when the column comes from a subquery or a matcher.
+for table in mv mv_nested mv_apply pts_proj; do
     $CLICKHOUSE_LOCAL -q "RESTORE TABLE ${table} FROM File('${dir}/backup/') FORMAT Null" "${local_args[@]}" 2>&1 \
         | grep -o -m1 'CANNOT_RESTORE_TABLE'
 done
