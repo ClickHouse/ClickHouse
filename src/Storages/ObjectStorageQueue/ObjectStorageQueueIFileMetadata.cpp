@@ -135,7 +135,10 @@ std::string ObjectStorageQueueIFileMetadata::NodeMetadata::toString() const
     json.set("retries", retries);
     json.set("processor_id", ""); /// Remains for compatibility
 
-    return Poco::JSON::Stringifier::stringify(json);
+    std::ostringstream oss;     // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    oss.exceptions(std::ios::failbit);
+    Poco::JSON::Stringifier::stringify(json, oss);
+    return oss.str();
 }
 
 ObjectStorageQueueIFileMetadata::NodeMetadata ObjectStorageQueueIFileMetadata::NodeMetadata::fromString(const std::string & metadata_str)
@@ -302,7 +305,10 @@ std::string ObjectStorageQueueIFileMetadata::getProcessorInfo(const std::string 
     json.set("hostname", DNSResolver::instance().getHostName());
     json.set("processor_id", processor_id);
 
-    return Poco::JSON::Stringifier::stringify(json);
+    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    oss.exceptions(std::ios::failbit);
+    Poco::JSON::Stringifier::stringify(json, oss);
+    return oss.str();
 }
 
 std::string ObjectStorageQueueIFileMetadata::generateProcessingID()

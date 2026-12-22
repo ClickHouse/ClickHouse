@@ -47,7 +47,6 @@ struct MergeTreeIndexBulkGranulesSet final : public IMergeTreeIndexBulkGranules
 {
     explicit MergeTreeIndexBulkGranulesSet(const Block & index_sample_block_);
     void deserializeBinary(size_t granule_num, ReadBuffer & istr, MergeTreeIndexVersion version) override;
-    [[nodiscard]] size_t numValues() const override { return block.rows(); }
 
     size_t min_granule = 0;
     size_t max_granule = 0;
@@ -107,7 +106,7 @@ public:
 
     [[nodiscard]] bool alwaysUnknownOrTrue() const override;
 
-    [[nodiscard]] bool mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
+    [[nodiscard]] bool mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
 
     [[nodiscard]] FilteredGranules getPossibleGranules(const MergeTreeIndexBulkGranulesPtr & idx_granules) const override;
 

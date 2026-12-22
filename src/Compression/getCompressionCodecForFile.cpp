@@ -1,13 +1,11 @@
-#include <span>
-#include <Compression/CompressionCodecMultiple.h>
-#include <Compression/CompressionFactory.h>
-#include <Compression/CompressionInfo.h>
 #include <Compression/getCompressionCodecForFile.h>
-#include <Storages/MergeTree/IDataPartStorage.h>
-#include <base/unaligned.h>
+#include <Compression/CompressionInfo.h>
+#include <Compression/CompressionFactory.h>
+#include <Compression/CompressionCodecMultiple.h>
 #include <Common/Exception.h>
 #include <Common/PODArray.h>
-#include <Common/typeid_cast.h>
+#include <Storages/MergeTree/IDataPartStorage.h>
+#include <base/unaligned.h>
 
 
 namespace DB
@@ -31,8 +29,8 @@ getCompressionCodecForFile(ReadBuffer & read_buffer, UInt32 & size_compressed, U
     compressed_buffer.resize(header_size);
     read_buffer.readStrict(compressed_buffer.data(), header_size);
     uint8_t method = ICompressionCodec::readMethod(compressed_buffer.data());
-    size_compressed = unalignedLoadLittleEndian<UInt32>(&compressed_buffer[1]);
-    size_decompressed = unalignedLoadLittleEndian<UInt32>(&compressed_buffer[5]);
+    size_compressed = unalignedLoad<UInt32>(&compressed_buffer[1]);
+    size_decompressed = unalignedLoad<UInt32>(&compressed_buffer[5]);
 
     if (size_compressed > DBMS_MAX_COMPRESSED_SIZE)
         throw Exception(
@@ -100,23 +98,6 @@ CompressionCodecPtr getCompressionCodecForFile(const IDataPartStorage & data_par
     UInt32 size_compressed = 0;
     UInt32 size_decompressed = 0;
     return getCompressionCodecForFile(*read_buffer, size_compressed, size_decompressed, false);
-}
-
-String getCodecFamilyChain(const CompressionCodecPtr & codec)
-{
-    /// Chain inside a chain is impossible.
-    std::span<const CompressionCodecPtr> stages(&codec, 1);
-    if (const auto * multiple = typeid_cast<const CompressionCodecMultiple *>(codec.get()))
-        stages = multiple->getCodecs();
-
-    String result;
-    for (const auto & stage : stages)
-    {
-        if (!result.empty())
-            result += ", ";
-        result += CompressionCodecFactory::getCodecNameAndArguments(stage->getCodecDescription()).first;
-    }
-    return result;
 }
 
 }

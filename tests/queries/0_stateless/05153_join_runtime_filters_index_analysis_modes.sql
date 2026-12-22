@@ -155,9 +155,9 @@ INNER JOIN
             '05153_parallel_replicas_serialized_plan',
             '05153_parallel_replicas_plan_based', '05153_parallel_replicas_plan_based_local_plan',
             '05153_parallel_replicas_plan_based_local_plan_right')
-        AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE
+        AND event_date >= yesterday() AND event_time > now() - INTERVAL 1 HOUR
 ) AS initiator ON part.initial_query_id = initiator.query_id
-WHERE part.type = 'QueryFinish' AND part.event_date >= yesterday() AND part.event_time > now() - INTERVAL 10 MINUTE
+WHERE part.type = 'QueryFinish' AND part.event_date >= yesterday() AND part.event_time > now() - INTERVAL 1 HOUR
 GROUP BY mode
 ORDER BY mode
 SETTINGS enable_parallel_replicas = 0, enable_join_runtime_filters_index_analysis = 0;

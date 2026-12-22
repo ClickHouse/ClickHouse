@@ -2,7 +2,6 @@
 
 #include <atomic>
 #include <functional>
-#include <mutex>
 
 #include <Storages/StorageProxy.h>
 #include <Common/Exception.h>
@@ -82,15 +81,10 @@ public:
 
         auto nested_storage = get_nested();
         nested_storage->startup();
-        {
-            /// A concurrent `renameInMemory` either runs before this block, and `getStorageID` returns the new
-            /// name, or after it, and finds the loaded table.
-            std::lock_guard rename_lock{rename_mutex};
-            nested_storage->renameInMemory(getStorageID());
-            nested = nested_storage;
-            is_loaded.store(true, std::memory_order_release);
-        }
+        nested_storage->renameInMemory(getStorageID());
+        nested = nested_storage;
         get_nested = {};
+        is_loaded.store(true, std::memory_order_release);
         return nested;
     }
 
@@ -126,17 +120,18 @@ public:
     /// Startup is deferred until first access via `getNested`.
     void startup() override { }
 
-    /// Not under `nested_mutex`: these can wait for work, such as `QueryRunner` jobs, that needs this proxy.
     void shutdown(bool is_drop) override
     {
-        if (auto nested_storage = tryGetNested())
-            nested_storage->shutdown(is_drop);
+        std::lock_guard lock{nested_mutex};
+        if (nested)
+            nested->shutdown(is_drop);
     }
 
     void flushAndPrepareForShutdown() override
     {
-        if (auto nested_storage = tryGetNested())
-            nested_storage->flushAndPrepareForShutdown();
+        std::lock_guard lock{nested_mutex};
+        if (nested)
+            nested->flushAndPrepareForShutdown();
     }
 
     void drop() override
@@ -199,26 +194,12 @@ public:
         return storage->write(query, nested_metadata, context, async_insert);
     }
 
-    StorageWriteSessionPtr beginWrite(
-        const ASTPtr & query,
-        const StorageMetadataPtr & /*metadata_snapshot*/,
-        ContextPtr context,
-        bool async_insert) override
-    {
-        /// The same metadata as in `write`.
-        auto storage = getNested();
-        auto nested_metadata = storage->getInMemoryMetadataPtr(context, false);
-        return storage->beginWrite(query, nested_metadata, context, async_insert);
-    }
-
-    /// Not under `nested_mutex`: `DatabaseAtomic::renameTable` calls this while holding the database mutex,
-    /// and `getNested` holds `nested_mutex` while loading the table, which may lock the database mutex.
     void renameInMemory(const StorageID & new_table_id) override
     {
-        std::lock_guard lock{rename_mutex};
+        std::lock_guard lock{nested_mutex};
         IStorage::renameInMemory(new_table_id); // NOLINT(bugprone-parent-virtual-call)
-        if (auto loaded = getLoadedTable())
-            loaded->renameInMemory(new_table_id);
+        if (nested)
+            nested->renameInMemory(new_table_id);
     }
 
     /// A table that is still a stand-in has nothing to answer with, and is deliberately not loaded to ask.
@@ -244,15 +225,6 @@ public:
         std::lock_guard lock{nested_mutex};
         if (nested)
             return nested->totalRows(query_context);
-        return std::nullopt;
-    }
-
-    std::optional<MinMaxCountStatistics>
-    getMinMaxCountStatistics(const MinMaxCountColumns & columns, const StorageSnapshotPtr &, ContextPtr query_context) const override
-    {
-        std::lock_guard lock{nested_mutex};
-        if (nested)
-            return nested->getMinMaxCountStatistics(columns, nullptr, query_context);
         return std::nullopt;
     }
 
@@ -285,9 +257,6 @@ private:
     mutable std::function<StoragePtr()> get_nested; /// Factory that creates the real storage. Cleared after first use.
     mutable StoragePtr nested; /// The materialized real storage, set on first access.
     mutable std::atomic<bool> is_loaded{false}; /// Set once `nested` has been assigned, see `getLoadedTable`.
-    /// Serializes `renameInMemory` with the rename of a freshly loaded table to the current name in `getNested`,
-    /// so that the loaded table cannot miss a concurrent rename. Taken after `nested_mutex` or a database mutex.
-    mutable std::mutex rename_mutex;
     LoggerPtr log;
 };
 

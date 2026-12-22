@@ -21,12 +21,11 @@ class ServerCompletionQueue;
 namespace DB
 {
 class IServer;
-class TCPServerThreadPool;
 
 class GRPCServer : public IGRPCServer
 {
 public:
-    GRPCServer(IServer & iserver_, const Poco::Net::SocketAddress & address_to_listen_, TCPServerThreadPool & thread_pool_);
+    GRPCServer(IServer & iserver_, const Poco::Net::SocketAddress & address_to_listen_);
     ~GRPCServer() override;
 
     /// Starts the server. A new thread will be created that waits for and accepts incoming connections.
@@ -42,7 +41,7 @@ public:
     [[nodiscard]] size_t currentConnections() const override;
 
     /// Returns the number of current threads.
-    [[nodiscard]] size_t currentThreads() const override;
+    [[nodiscard]] size_t currentThreads() const override { return currentConnections(); }
 
     [[nodiscard]] size_t refusedConnections() const override;
 
@@ -52,7 +51,6 @@ private:
 
     IServer & iserver;
     const Poco::Net::SocketAddress address_to_listen;
-    TCPServerThreadPool & thread_pool;
     LoggerRawPtr log;
     GRPCService grpc_service;
     std::unique_ptr<grpc::Server> grpc_server;

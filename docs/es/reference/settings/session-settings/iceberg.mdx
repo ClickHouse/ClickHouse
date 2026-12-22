@@ -22,6 +22,18 @@ Estas configuraciones están disponibles en [system.settings](/es/reference/syst
 
 Indica si se deben eliminar todos los archivos de Iceberg al hacer drop.
 
+## iceberg_file_entries_queue_size {#iceberg_file_entries_queue_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="100" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "100"},{"label": "Nueva configuración para la capacidad, antes fijada en el código, de la cola entre las tareas de decodificación del manifiesto de datos de Iceberg y la consulta."}]}]} />
+
+Capacidad de la cola entre las tareas de decodificación del manifiesto de datos de Iceberg y la consulta, expresada en entradas de archivos de datos.
+
+Las tareas de decodificación se pausan cuando la cola se llena y la consulta no está consumiendo datos, por lo que esto también limita la lectura anticipada.
+
+Debe ser mayor que cero.
+
 ## iceberg_list_only_v_prefixed_metadata_files {#iceberg_list_only_v_prefixed_metadata_files}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -32,6 +44,55 @@ Busca el archivo de metadatos más reciente de una tabla Iceberg leída por ruta
 
 Actívelo solo para tablas cuyos archivos de metadatos sigan todos el formato `v<N>...` (que es como los nombran los catálogos de ClickHouse y Hadoop): en un directorio que también contenga archivos `<N>-<uuid>.metadata.json`, esos archivos nunca se consideran candidatos, por lo que los commits de su escritor no se detectan.
 
+## iceberg_manifest_decode_concurrency {#iceberg_manifest_decode_concurrency}
+
+**Aliases**: `iceberg_delete_manifest_decode_concurrency`
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="16" />
+
+<VersionHistory
+  rows={[
+{
+  id: "row-1",
+  items: [
+    { label: "26.9" },
+    { label: "4" },
+    {
+      label:
+        "Nueva configuración que limita cuántos archivos de manifiesto de Iceberg se decodifican de forma concurrente, tanto los manifiestos de borrado como los de datos. Sustituye a `iceberg_delete_manifest_decode_concurrency` (que se conserva como alias). El valor `2` aproxima el data path anterior a 26.9, que decodificaba un manifiesto a la vez con el fetch del siguiente ya en curso; por tanto, con `compatibility` igual o inferior a 26.8, la decodificación de borrados también se ejecuta con 2 en lugar de su valor predeterminado publicado de 4, lo que preserva el envelope de memoria del data path anterior a costa de cierto solapamiento en la decodificación de borrados."
+    }
+  ]
+},
+{
+  id: "row-2",
+  items: [
+    { label: "26.8" },
+    { label: "4" },
+    {
+      label:
+        "Nueva configuración que limita cuántos archivos de manifiesto de borrado de Iceberg se decodifican de forma concurrente antes de leer la primera fila. Antes de 26.8, los manifiestos se decodificaban de uno en uno, con el fetch del siguiente ya en curso, por lo que `2` es el equivalente más cercano al comportamiento anterior, en el que la suma de sus round-trips al almacenamiento de objetos quedaba en la ruta crítica antes de la primera fila. En aquel momento, la configuración se llamaba `iceberg_delete_manifest_decode_concurrency`, nombre que ahora es un alias de esta."
+    }
+  ]
+},
+{
+  id: "row-3",
+  items: [
+    { label: "26.11" },
+    { label: "16" },
+    { label: "Aumenta de 4 a 16 el número predeterminado de archivos de manifiesto de Iceberg que se decodifican de forma concurrente, para solapar más round-trips al almacenamiento de objetos en tablas con muchos manifiestos." }
+  ]
+}
+]}
+/>
+
+Número máximo de archivos de manifiesto de Iceberg que se decodifican de forma concurrente durante la lectura de una tabla.
+
+Los manifiestos de borrado se decodifican en su totalidad antes de leer cualquier archivo de datos; los manifiestos de datos se decodifican mientras se genera la lista de archivos de datos de la consulta, y solo se decodifican nuevos a medida que la consulta consume las entries ya decodificadas. Decodificar varios manifiestos a la vez solapa los round-trip al almacenamiento de objetos con el trabajo de pruning por entry.
+
+Los valores más altos elevan el pico de memoria cuando la caché de metadata files de Iceberg está deshabilitada o llena, ya que cada manifiesto en curso retiene entonces su propio contenido decodificado.
+
+Debe ser mayor que cero; con `1` los manifiestos se decodifican de uno en uno.
+
 ## iceberg_manifest_min_count_to_compact {#iceberg_manifest_min_count_to_compact}
 
 <ExperimentalBadge />
@@ -40,26 +101,20 @@ Actívelo solo para tablas cuyos archivos de metadatos sigan todos el formato `v
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "100"},{"label": "Alineado con el valor predeterminado documentado de la propiedad de tabla Iceberg `commit.manifest.min-count-to-merge` (100), consulte https:\/\/iceberg.apache.org\/docs\/1.5.2\/configuration\/."}]}, {"id": "row-2","items": [{"label": "26.7"},{"label": "30"},{"label": "Nueva configuración para controlar la compactación de archivos de manifiesto en tablas Iceberg."}]}]} />
 
-Número mínimo de archivos de manifiesto necesario para activar la compactación únicamente de manifiestos mediante `OPTIMIZE TABLE ... MANIFEST`.
+Número mínimo de archivos de manifiesto necesario para activar la compactación únicamente de manifiestos mediante OPTIMIZE TABLE ... MANIFEST.
 Si el número actual de archivos de manifiesto es menor o igual que este umbral, se omite la compactación.
-`OPTIMIZE TABLE ... MANIFEST` requiere que `allow_experimental_iceberg_compaction` esté habilitado.
-
-Un `INSERT` en una tabla Iceberg fusiona los pequeños archivos de manifiesto de datos de la instantánea actual en el mismo commit cuando
-su número en la nueva instantánea superaría este umbral, salvo que
-[iceberg&#95;insert&#95;merge&#95;manifests](/es/reference/settings/session-settings/iceberg-insert#iceberg_insert_merge_manifests) esté deshabilitado. Para `INSERT`, la propiedad de tabla Iceberg
-`commit.manifest.min-count-to-merge` tiene precedencia sobre este parámetro de configuración.
+Requiere que allow&#95;experimental&#95;iceberg&#95;compaction esté habilitado.
 
 El valor predeterminado refleja el valor predeterminado documentado de la propiedad de tabla Iceberg `commit.manifest.min-count-to-merge` (100),
 consulte https://iceberg.apache.org/docs/1.5.2/configuration/.
 
 ## iceberg_max_number_datafiles_to_compact {#iceberg_max_number_datafiles_to_compact}
 
-<SettingsInfoBlock type="UInt64" default_value="100" />
+<SettingsInfoBlock type="UInt64" default_value="1000" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.5"},{"label": "1000"},{"label": "Nueva configuración"}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "100"},{"label": "Equivalente a `max_parts_to_merge_at_once` para `MergeTree`: una fusión lee todas sus entradas a la vez y la selección de fusiones conserva los rangos candidatos de cada partición."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.5"},{"label": "1000"},{"label": "Nueva configuración"}]}]} />
 
-Número máximo de archivos de datos que puede fusionar una única fusión de compactación de una tabla Iceberg; equivale a `max_parts_to_merge_at_once` para `MergeTree`.
-Una fusión lee todos sus archivos de entrada a la vez, por lo que su consumo de memoria aumenta con el número de entradas.
+Umbral para los archivos de datos de compactación en Iceberg.
 
 ## iceberg_orphan_files_min_retention_seconds {#iceberg_orphan_files_min_retention_seconds}
 
@@ -101,22 +156,10 @@ Consulta la tabla Iceberg con la instantánea vigente en una marca temporal espe
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1"},{"label": "Nueva configuración: cuando el encabezado de un archivo de manifiesto de Iceberg incluye un esquema que entra en conflicto con el esquema registrado para el mismo schema-id en metadata.json, se da prioridad al esquema de metadata.json en lugar de hacer fallar la consulta, igualando así el comportamiento de otros motores de consulta. Un valor de `compatibility` inferior a 26.8 restaura el comportamiento estricto anterior."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "1"},{"label": "El cambio se aplicó mediante backport a 26.8 y está registrado allí."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "Nueva configuración: cuando el encabezado de un archivo de manifiesto de Iceberg incluye un esquema que entra en conflicto con el esquema registrado para el mismo schema-id en metadata.json, se da prioridad al esquema de metadata.json en lugar de hacer fallar la consulta, igualando así el comportamiento de otros motores de consulta. Un valor de `compatibility` inferior a 26.10 restaura el comportamiento estricto anterior."}]}]} />
 
 Si está habilitado y el schema-id de un archivo de manifiesto de Iceberg ya está registrado en metadata.json, se utiliza el esquema de metadata.json y se ignora, sin compararla, la copia almacenada en la clave `schema` del encabezado del archivo de manifiesto. Si está deshabilitado, la copia del encabezado del manifiesto se compara con el esquema de metadata.json, y un conflicto hace fallar la consulta con un error ICEBERG&#95;SPECIFICATION&#95;VIOLATION.
 
-El esquema del encabezado del manifiesto es solo una copia del esquema de tabla en el momento en que se escribió el manifiesto, y se ha observado que algunos escritores (por ejemplo, los jobs de mantenimiento de AWS S3 Tables) almacenan allí copias degradadas. Otros motores de consulta resuelven los esquemas a partir de metadata.json e ignoran las copias divergentes del encabezado, de modo que el valor predeterminado sigue ese mismo criterio. Un conflicto entre dos definiciones de esquema de metadata.json siempre hace fallar la consulta.
-
-## iceberg_write_table_statistics_ndv {#iceberg_write_table_statistics_ndv}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nuevo ajuste."}]}]} />
-
-Al hacer un commit en una tabla Iceberg, se registra el número de valores distintos de cada columna en las estadísticas de tabla de su
-instantánea, para su uso con [`use_iceberg_table_statistics_ndv`](/es/reference/settings/session-settings/use-iceberg#use_iceberg_table_statistics_ndv). Un commit en una tabla de un catálogo REST
-o Unity lanza una excepción.
+El esquema del encabezado del manifiesto es solo una copia del esquema de tabla en el momento en que se escribió el manifiesto, y se ha observado que algunos writers (por ejemplo, los jobs de mantenimiento de AWS S3 Tables) almacenan allí copias degradadas. Otros motores de consulta resuelven los esquemas a partir de metadata.json e ignoran las copias divergentes del encabezado, de modo que el valor predeterminado sigue ese mismo criterio. Un conflicto entre dos definiciones de esquema de metadata.json siempre hace fallar la consulta.
 
 {/*AUTOGENERATED_END*/}

@@ -9,6 +9,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Core/Field.h>
+// #include <Core/ServerSettings.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 
 
@@ -107,7 +108,7 @@ REGISTER_FUNCTION(GetMergeTreeSetting)
     FunctionDocumentation::Description description = R"(
 Returns the current value of a MergeTree setting.
 
-Every user can call it, just as every user can read `system.merge_tree_settings`.
+Requires the `SELECT` privilege on `system.merge_tree_settings`, just like reading that table.
 Requires either no row policy on `system.merge_tree_settings` or one whose condition is the constant `1` (`true`), otherwise an `ACCESS_DENIED` error is returned.
 )";
     FunctionDocumentation::Syntax syntax = "getMergeTreeSetting(setting_name)";

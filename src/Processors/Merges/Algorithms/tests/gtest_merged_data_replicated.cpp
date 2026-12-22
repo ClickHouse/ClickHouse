@@ -32,8 +32,8 @@ TEST(MergedDataReplicated, InsertRowsReplicatedSourceRegularDestination)
 {
     /// Set up a header with 2 columns: "key" (would be sort) and "value" (non-sort).
     Block header;
-    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), DB::make_intrusive<DataTypeInt64>(), "key"));
-    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), DB::make_intrusive<DataTypeInt64>(), "value"));
+    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), std::make_shared<DataTypeInt64>(), "key"));
+    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), std::make_shared<DataTypeInt64>(), "value"));
 
     /// Initialize with input 0 having regular columns; input 1 is null (late-arriving).
     /// This means `MergedData` destination columns are regular (not `ColumnReplicated`).
@@ -78,8 +78,8 @@ TEST(MergedDataReplicated, InsertRowsReplicatedSourceRegularDestination)
 TEST(MergedDataReplicated, InsertRowReplicatedSourceRegularDestination)
 {
     Block header;
-    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), DB::make_intrusive<DataTypeInt64>(), "key"));
-    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), DB::make_intrusive<DataTypeInt64>(), "value"));
+    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), std::make_shared<DataTypeInt64>(), "key"));
+    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), std::make_shared<DataTypeInt64>(), "value"));
 
     /// Initialize with only regular columns.
     IMergingAlgorithm::Inputs inputs(1);
@@ -118,8 +118,8 @@ TEST(MergedDataReplicated, InsertRowReplicatedSourceRegularDestination)
 TEST(MergedDataReplicated, InsertRowsWrapsDestinationPreservingOptimization)
 {
     Block header;
-    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), DB::make_intrusive<DataTypeInt64>(), "key"));
-    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), DB::make_intrusive<DataTypeInt64>(), "value"));
+    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), std::make_shared<DataTypeInt64>(), "key"));
+    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), std::make_shared<DataTypeInt64>(), "value"));
 
     IMergingAlgorithm::Inputs inputs(1);
     {
@@ -162,8 +162,8 @@ TEST(MergedDataReplicated, InsertRowsWrapsDestinationPreservingOptimization)
 TEST(MergedDataReplicated, InsertChunkReplicatedSourceRegularDestination)
 {
     Block header;
-    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), DB::make_intrusive<DataTypeInt64>(), "key"));
-    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), DB::make_intrusive<DataTypeInt64>(), "value"));
+    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), std::make_shared<DataTypeInt64>(), "key"));
+    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), std::make_shared<DataTypeInt64>(), "value"));
 
     /// Initialize with only regular columns — no `ColumnReplicated` seen.
     IMergingAlgorithm::Inputs inputs(2);
@@ -218,8 +218,8 @@ TEST(MergedDataReplicated, InsertChunkReplicatedSourceRegularDestination)
 TEST(MergedDataReplicated, InsertChunkReplicatedDynamicSourceRegularDestination)
 {
     Block header;
-    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), DB::make_intrusive<DataTypeInt64>(), "key"));
-    header.insert(ColumnWithTypeAndName(ColumnDynamic::create(254), DB::make_intrusive<DataTypeDynamic>(), "value"));
+    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), std::make_shared<DataTypeInt64>(), "key"));
+    header.insert(ColumnWithTypeAndName(ColumnDynamic::create(254), std::make_shared<DataTypeDynamic>(), "value"));
 
     /// Initialize with one regular input (no `ColumnReplicated`) — destination is `ColumnDynamic`.
     /// Input 1 is null (late-arriving), so `MergedData` won't see `ColumnReplicated` during init.
@@ -267,8 +267,8 @@ TEST(MergedDataReplicated, InsertChunkReplicatedDynamicSourceRegularDestination)
 TEST(MergedDataReplicated, FastPathSkipsWrappingForRegularColumns)
 {
     Block header;
-    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), DB::make_intrusive<DataTypeInt64>(), "key"));
-    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), DB::make_intrusive<DataTypeInt64>(), "value"));
+    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), std::make_shared<DataTypeInt64>(), "key"));
+    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), std::make_shared<DataTypeInt64>(), "value"));
 
     IMergingAlgorithm::Inputs inputs(1);
     {
@@ -316,8 +316,8 @@ TEST(MergedDataReplicated, FastPathSkipsWrappingForRegularColumns)
 TEST(MergedDataReplicated, RestoringFlagReenablesWrapping)
 {
     Block header;
-    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), DB::make_intrusive<DataTypeInt64>(), "key"));
-    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), DB::make_intrusive<DataTypeInt64>(), "value"));
+    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), std::make_shared<DataTypeInt64>(), "key"));
+    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), std::make_shared<DataTypeInt64>(), "value"));
 
     IMergingAlgorithm::Inputs inputs(1);
     {
@@ -358,8 +358,8 @@ TEST(MergedDataReplicated, RestoringFlagReenablesWrapping)
 TEST(MergedDataReplicated, PullReturnsPlainColumnWithoutSharedRows)
 {
     Block header;
-    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), DB::make_intrusive<DataTypeInt64>(), "key"));
-    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), DB::make_intrusive<DataTypeInt64>(), "value"));
+    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), std::make_shared<DataTypeInt64>(), "key"));
+    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), std::make_shared<DataTypeInt64>(), "value"));
 
     IMergingAlgorithm::Inputs inputs(1);
     {
@@ -413,8 +413,8 @@ TEST(MergedDataReplicated, PullReturnsPlainColumnWithoutSharedRows)
 TEST(MergedDataReplicated, MergingSortedAlgorithmRaisesHintOnLateReplicatedChunk)
 {
     Block header;
-    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), DB::make_intrusive<DataTypeInt64>(), "key"));
-    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), DB::make_intrusive<DataTypeInt64>(), "value"));
+    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), std::make_shared<DataTypeInt64>(), "key"));
+    header.insert(ColumnWithTypeAndName(ColumnInt64::create(), std::make_shared<DataTypeInt64>(), "value"));
     auto shared_header = std::make_shared<const Block>(header);
 
     SortDescription description;

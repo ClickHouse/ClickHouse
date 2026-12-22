@@ -31,7 +31,7 @@ XML 配置文件应使用 `<clickhouse>...</clickhouse>` 作为顶层标签。
 在 YAML 配置文件中，`clickhouse:` 是可选的；如果省略，解析器会自动插入它。
 
 <div id="merging">
-  ## 合并配置 {#merging}
+  ## 合并配置
 </div>
 
 两个配置文件 (通常是主配置文件和来自 `config.d/` 的另一个配置文件) 会按如下方式合并：
@@ -86,7 +86,9 @@ XML 配置文件应使用 `<clickhouse>...</clickhouse>` 作为顶层标签。
 </clickhouse>
 ```
 
-### 通过环境变量和 ZooKeeper 节点进行替换 {#from_env_zk}
+<div id="from_env_zk">
+  ### 通过环境变量和 ZooKeeper 节点进行替换
+</div>
 
 若要指定将某个元素的值替换为环境变量的值，可以使用属性 `from_env`。
 
@@ -158,17 +160,11 @@ XML 配置文件应使用 `<clickhouse>...</clickhouse>` 作为顶层标签。
 
   早期版本会将每个通过 `from_zk` 获取的叶元素值重新解析为 XML，因此未经编码的 `&`、`<` 或 `>` 会因不符合 XML 格式要求而被拒绝。要包含这些字符，只能使用 XML 实体编码：存储为 `a&amp;b` 的值会解码为 `a&b`，`&lt;a&gt;1&lt;/a&gt;` 会解码为 `<a>1</a>`，`&#13;` 会解码为回车符。现在，不以 `<` 开头的叶元素值会保留其原始字节，因此上述节点值现在会分别得到原样的 `a&amp;b`、`&lt;a&gt;1&lt;/a&gt;` 和 `&#13;`。这意味着，只有*纯文本*标量的含义保持不变：如果叶元素值曾为适配旧的 XML 解析方式而使用实体编码，现在必须改为存储未经编码的文本 (例如存储为 `a&b`；旧版会拒绝该值，新版则会将其作为字面文本 `a&b` 接受) 。
 
-  同样的变化也适用于通过叶元素配置项或机密信息中的内联 `<include from_zk="…"/>` 替换的纯文本标量，例如 `<password><include from_zk="/secret"/></password>`：此处的标量现在也会保留其原始字节，因此 `/secret = a&amp;b` (以前会解码为 `a&b`) 现在会得到原样的 `a&amp;b`，必须改为存储未经编码的 `a&b`。使用这种形式时，不要在其周围添加空白字符，因为这些空白字符也会成为最终配置值的一部分；如果需要确保字节完全一致，优先使用直接指定 `<password from_zk="…"/>` 的形式。 (以 `<` 开头的 `from_zk` 值，以及通过 `<include from_zk="…" yaml="true"/>` 引用的 YAML 子树不受影响——只有未标记且不以 `<` 开头的值会按原样保留。)
-</Note>
-
-<Note>
-  **值中的 `${...}` 是纯文本**
-
-  除本页所述的替换机制外，配置中的值一律按原样使用。具体而言，值中的 `${name}` 既不会引用配置中的其他元素，也不会引用环境变量。早期版本会在配置的所有值中将 `${key}` 替换为元素 `key` 的值，并将 `${system.env.NAME}` 替换为环境变量 `NAME` 的值。如果现有配置依赖此行为，请改用 `from_env` 和 `from_zk` 属性，或通过 `incl` 和 `include` 进行替换。
+  同样的变化也适用于通过叶元素配置项或机密信息中的内联 `<include from_zk="…"/>` 替换的纯文本标量，例如 `<password><include from_zk="/secret"/></password>`：此处的标量现在也会保留其原始字节，因此 `/secret = a&amp;b` (以前会解码为 `a&b`) 现在会得到原样的 `a&amp;b`，必须改为存储未经编码的 `a&b`。使用这种形式时，不要在其周围添加空白字符，因为这些空白字符也会成为最终配置值的一部分；如果需要确保字节完全一致，优先使用直接指定 `<password from_zk="…"/>` 的形式。 (以 `<` 开头的 `from_zk` 值，以及通过 `<include from_zk="…" yaml="true"/>` 引用的 YAML 子树不受影响——只有未标记且不以 `<` 开头的值会按原样保留。) 
 </Note>
 
 <div id="default-values">
-  #### 默认值 {#default-values}
+  #### 默认值
 </div>
 
 带有 `from_env` 或 `from_zk` 属性的元素还可以额外指定 `replace="1"` 属性 (后者必须出现在 `from_env`/`from_zk` 之前) 。
@@ -200,7 +196,7 @@ XML 配置文件应使用 `<clickhouse>...</clickhouse>` 作为顶层标签。
 ```
 
 <div id="substitution-with-file-content">
-  ## 使用文件内容进行替换 {#substitution-with-file-content}
+  ## 使用文件内容进行替换
 </div>
 
 也可以用文件内容替换配置中的部分内容。这可以通过两种方式实现：
@@ -230,7 +226,7 @@ XML 配置文件应使用 `<clickhouse>...</clickhouse>` 作为顶层标签。
 如果你想将替换内容与现有配置合并，而不是追加，可以使用 `merge="true"` 属性。例如：`<include from_zk="/some_path" merge="true">`。在这种情况下，现有配置会与替换内容合并，且现有配置中的设置会被替换内容中的值覆盖。
 
 <div id="encryption">
-  ## 加密并隐藏配置 {#encryption}
+  ## 加密并隐藏配置
 </div>
 
 你可以使用对称加密来加密配置元素，例如明文密码或私钥。
@@ -352,7 +348,7 @@ XML 配置文件应使用 `<clickhouse>...</clickhouse>` 作为顶层标签。
 ```
 
 <div id="user-settings">
-  ## 用户设置 {#user-settings}
+  ## 用户设置
 </div>
 
 `config.xml` 文件可以指定一个单独的配置文件，其中包含用户设置、profile 和 quotas。该配置的相对路径在 `users_config` 元素中设置。默认值为 `users.xml`。如果省略 `users_config`，则用户设置、profile 和 quotas 直接在 `config.xml` 中指定。
@@ -365,7 +361,7 @@ XML 配置文件应使用 `<clickhouse>...</clickhouse>` 作为顶层标签。
 请注意，配置文件会先在考虑相关设置的情况下进行[合并](#merging)，之后才会处理 include。
 
 <div id="example">
-  ## XML 示例 {#example}
+  ## XML 示例
 </div>
 
 例如，你可以像下面这样为每个用户分别创建一个配置文件：
@@ -505,9 +501,9 @@ map_key:
 ```
 
 <div id="implementation-details">
-  ## 实现细节 {#implementation-details}
+  ## 实现细节
 </div>
 
-对于每个配置文件，服务端在启动时还会生成一个预处理文件。该文件写入服务端 [`path`](/zh/reference/settings/server-settings/settings/other#path) 下的 `preprocessed_configs` 子目录中，文件名为配置文件名加扩展名 `.xml`，例如 `/var/lib/clickhouse/preprocessed_configs/config.xml`。预处理文件始终采用 XML 格式，YAML 配置文件也不例外：`config.yaml` 会生成 `config.xml`。这些文件包含所有已完成的替换和覆盖，仅供参考使用。如果配置文件中使用了 ZooKeeper 替换，但在服务端启动时 ZooKeeper 不可用，则服务端会从预处理文件中加载配置。
+对于每个配置文件，服务器在启动时还会生成 `file-preprocessed.xml` 文件。这些文件包含所有已完成的替换和覆盖，仅供参考使用。如果配置文件中使用了 ZooKeeper 替换，但在服务器启动时 ZooKeeper 不可用，则服务器会从预处理文件中加载配置。
 
-服务端会跟踪配置文件的变更，以及执行替换和覆盖时所使用的文件和 ZooKeeper 节点，并动态重新加载用户和集群的设置。这意味着你可以在不重启服务端的情况下修改集群、用户及其设置。
+服务器会跟踪配置文件的变更，以及执行替换和覆盖时所使用的文件和 ZooKeeper 节点，并动态重新加载用户和集群的设置。这意味着你可以在不重启服务器的情况下修改集群、用户及其设置。

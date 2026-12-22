@@ -11,7 +11,8 @@
 #include <Interpreters/removeOnClusterClauseIfNeeded.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
-#include <algorithm>
+#include <boost/range/algorithm/copy.hpp>
+#include <boost/range/algorithm/set_algorithm.hpp>
 #include <Storages/StorageFactory.h>
 
 namespace DB
@@ -253,7 +254,7 @@ namespace
 
         const auto & all_granted_roles_set = admin_option ? all_granted_roles.getGrantedWithAdminOption() : all_granted_roles.getGranted();
         if (roles_to_revoke.all)
-            std::ranges::set_difference(all_granted_roles_set, roles_to_revoke.except_ids, std::back_inserter(roles_to_revoke_ids), std::less{});
+            boost::range::set_difference(all_granted_roles_set, roles_to_revoke.except_ids, std::back_inserter(roles_to_revoke_ids));
         else
             std::erase_if(roles_to_revoke_ids, [&](const UUID & id) { return !all_granted_roles_set.count(id); });
 
@@ -400,7 +401,7 @@ namespace
         std::shared_ptr<const ContextAccessWrapper> current_user_access,
         const AccessRightsElements & elements_to_grant)
     {
-        auto current_user_grantable_rights = current_user_access->getGrantableRights();
+        auto current_user_grantable_rights = current_user_access->getAccessRights()->getGrantableRights();
         rights.grant(elements_to_grant);
         rights.makeIntersection(current_user_grantable_rights);
     }
