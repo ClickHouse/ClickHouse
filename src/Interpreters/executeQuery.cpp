@@ -52,6 +52,7 @@
 #include <Parsers/ASTShowProcesslistQuery.h>
 #include <Parsers/ASTTransactionControl.h>
 #include <Parsers/ASTExplainQuery.h>
+#include <Parsers/ASTRunPlanQuery.h>
 #include <Parsers/Access/ASTExecuteAsQuery.h>
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTExpressionList.h>
@@ -3932,9 +3933,11 @@ static BlockIO executeQueryImpl(
                         /// reuse the same predicate that gates execution instead of the AST kind alone.
                         const auto * explain_interpreter = dynamic_cast<const InterpreterExplainQuery *>(interpreter.get());
                         const bool is_executable_analyze = explain_interpreter && explain_interpreter->isExecutableAnalyze();
+                        /// `RUN PLAN` reads tables and returns rows as a `SELECT` does.
                         const bool charge_as_select = query_plan
                             || out_ast->as<ASTSelectQuery>()
                             || out_ast->as<ASTSelectWithUnionQuery>()
+                            || out_ast->as<ASTRunPlanQuery>()
                             || is_executable_analyze;
 
                         std::optional<QuotaType> query_kind;
