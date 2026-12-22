@@ -333,41 +333,31 @@ QUERY id: 0
   JOIN TREE
     TABLE id: 7, alias: __table1, table_name: default.test_table
   WHERE
-    FUNCTION id: 13, function_name: and, function_type: ordinary, result_type: UInt8
+    FUNCTION id: 13, function_name: greater, function_type: ordinary, result_type: UInt8
       ARGUMENTS
         LIST id: 14, nodes: 2
-          FUNCTION id: 15, function_name: greater, function_type: ordinary, result_type: UInt8
-            ARGUMENTS
-              LIST id: 16, nodes: 2
-                COLUMN id: 6, column_name: uint64, result_type: UInt64, source_id: 7
-                CONSTANT id: 17, constant_value: UInt64_0, constant_value_type: UInt8
-          CONSTANT id: 18, constant_value: UInt64_1, constant_value_type: UInt8
-            EXPRESSION
-              FUNCTION id: 19, function_name: greater, function_type: ordinary, result_type: UInt8
-                ARGUMENTS
-                  LIST id: 20, nodes: 2
-                    CONSTANT id: 21, constant_value: UInt64_1, constant_value_type: UInt8
-                    CONSTANT id: 22, constant_value: UInt64_0, constant_value_type: UInt8
+          COLUMN id: 6, column_name: uint64, result_type: UInt64, source_id: 7
+          CONSTANT id: 15, constant_value: UInt64_0, constant_value_type: UInt8
   HAVING
-    FUNCTION id: 23, function_name: greater, function_type: ordinary, result_type: UInt8
+    FUNCTION id: 16, function_name: greater, function_type: ordinary, result_type: UInt8
       ARGUMENTS
-        LIST id: 24, nodes: 2
-          FUNCTION id: 25, function_name: plus, function_type: ordinary, result_type: UInt64
+        LIST id: 17, nodes: 2
+          FUNCTION id: 18, function_name: plus, function_type: ordinary, result_type: UInt64
             ARGUMENTS
-              LIST id: 26, nodes: 2
-                FUNCTION id: 27, function_name: sum, function_type: aggregate, result_type: UInt64
+              LIST id: 19, nodes: 2
+                FUNCTION id: 20, function_name: sum, function_type: aggregate, result_type: UInt64
                   ARGUMENTS
-                    LIST id: 28, nodes: 1
+                    LIST id: 21, nodes: 1
                       COLUMN id: 6, column_name: uint64, result_type: UInt64, source_id: 7
-                FUNCTION id: 29, function_name: multiply, function_type: ordinary, result_type: UInt64
+                FUNCTION id: 22, function_name: multiply, function_type: ordinary, result_type: UInt64
                   ARGUMENTS
-                    LIST id: 30, nodes: 2
-                      CONSTANT id: 31, constant_value: UInt64_1, constant_value_type: UInt8
-                      FUNCTION id: 32, function_name: count, function_type: aggregate, result_type: UInt64
+                    LIST id: 23, nodes: 2
+                      CONSTANT id: 24, constant_value: UInt64_1, constant_value_type: UInt8
+                      FUNCTION id: 25, function_name: count, function_type: aggregate, result_type: UInt64
                         ARGUMENTS
-                          LIST id: 33, nodes: 1
+                          LIST id: 26, nodes: 1
                             COLUMN id: 6, column_name: uint64, result_type: UInt64, source_id: 7
-          CONSTANT id: 34, constant_value: UInt64_0, constant_value_type: UInt8
+          CONSTANT id: 27, constant_value: UInt64_0, constant_value_type: UInt8
 EXPLAIN QUERY TREE (SELECT sum(((uint64 AS m) + (1 AS n)) AS i) j from test_table where m > 0 and n > 0 and i > 0 having j > 0);
 QUERY id: 0
   PROJECTION COLUMNS
@@ -394,48 +384,41 @@ QUERY id: 0
   WHERE
     FUNCTION id: 13, function_name: and, function_type: ordinary, result_type: UInt8
       ARGUMENTS
-        LIST id: 14, nodes: 3
+        LIST id: 14, nodes: 2
           FUNCTION id: 15, function_name: greater, function_type: ordinary, result_type: UInt8
             ARGUMENTS
               LIST id: 16, nodes: 2
                 COLUMN id: 6, column_name: uint64, result_type: UInt64, source_id: 7
                 CONSTANT id: 17, constant_value: UInt64_0, constant_value_type: UInt8
-          CONSTANT id: 18, constant_value: UInt64_1, constant_value_type: UInt8
-            EXPRESSION
-              FUNCTION id: 19, function_name: greater, function_type: ordinary, result_type: UInt8
-                ARGUMENTS
-                  LIST id: 20, nodes: 2
-                    CONSTANT id: 21, constant_value: UInt64_1, constant_value_type: UInt8
-                    CONSTANT id: 22, constant_value: UInt64_0, constant_value_type: UInt8
-          FUNCTION id: 23, function_name: greater, function_type: ordinary, result_type: UInt8
+          FUNCTION id: 18, function_name: greater, function_type: ordinary, result_type: UInt8
             ARGUMENTS
-              LIST id: 24, nodes: 2
-                FUNCTION id: 25, function_name: plus, function_type: ordinary, result_type: UInt64
+              LIST id: 19, nodes: 2
+                FUNCTION id: 20, function_name: plus, function_type: ordinary, result_type: UInt64
                   ARGUMENTS
-                    LIST id: 26, nodes: 2
+                    LIST id: 21, nodes: 2
                       COLUMN id: 6, column_name: uint64, result_type: UInt64, source_id: 7
-                      CONSTANT id: 27, constant_value: UInt64_1, constant_value_type: UInt8
-                CONSTANT id: 28, constant_value: UInt64_0, constant_value_type: UInt8
+                      CONSTANT id: 22, constant_value: UInt64_1, constant_value_type: UInt8
+                CONSTANT id: 23, constant_value: UInt64_0, constant_value_type: UInt8
   HAVING
-    FUNCTION id: 29, function_name: greater, function_type: ordinary, result_type: UInt8
+    FUNCTION id: 24, function_name: greater, function_type: ordinary, result_type: UInt8
       ARGUMENTS
-        LIST id: 30, nodes: 2
-          FUNCTION id: 31, function_name: plus, function_type: ordinary, result_type: UInt64
+        LIST id: 25, nodes: 2
+          FUNCTION id: 26, function_name: plus, function_type: ordinary, result_type: UInt64
             ARGUMENTS
-              LIST id: 32, nodes: 2
-                FUNCTION id: 33, function_name: sum, function_type: aggregate, result_type: UInt64
+              LIST id: 27, nodes: 2
+                FUNCTION id: 28, function_name: sum, function_type: aggregate, result_type: UInt64
                   ARGUMENTS
-                    LIST id: 34, nodes: 1
+                    LIST id: 29, nodes: 1
                       COLUMN id: 6, column_name: uint64, result_type: UInt64, source_id: 7
-                FUNCTION id: 35, function_name: multiply, function_type: ordinary, result_type: UInt64
+                FUNCTION id: 30, function_name: multiply, function_type: ordinary, result_type: UInt64
                   ARGUMENTS
-                    LIST id: 36, nodes: 2
-                      CONSTANT id: 37, constant_value: UInt64_1, constant_value_type: UInt8
-                      FUNCTION id: 38, function_name: count, function_type: aggregate, result_type: UInt64
+                    LIST id: 31, nodes: 2
+                      CONSTANT id: 32, constant_value: UInt64_1, constant_value_type: UInt8
+                      FUNCTION id: 33, function_name: count, function_type: aggregate, result_type: UInt64
                         ARGUMENTS
-                          LIST id: 39, nodes: 1
+                          LIST id: 34, nodes: 1
                             COLUMN id: 6, column_name: uint64, result_type: UInt64, source_id: 7
-          CONSTANT id: 40, constant_value: UInt64_0, constant_value_type: UInt8
+          CONSTANT id: 35, constant_value: UInt64_0, constant_value_type: UInt8
 SELECT sum(1 + uint64 AS i) from test_table where i > 0;
 20
 SELECT sum(1 + uint64) AS j from test_table having j > 0;
@@ -599,41 +582,31 @@ QUERY id: 0
   JOIN TREE
     TABLE id: 10, alias: __table1, table_name: default.test_table
   WHERE
-    FUNCTION id: 13, function_name: and, function_type: ordinary, result_type: UInt8
+    FUNCTION id: 13, function_name: greater, function_type: ordinary, result_type: UInt8
       ARGUMENTS
         LIST id: 14, nodes: 2
-          CONSTANT id: 15, constant_value: UInt64_1, constant_value_type: UInt8
-            EXPRESSION
-              FUNCTION id: 16, function_name: greater, function_type: ordinary, result_type: UInt8
-                ARGUMENTS
-                  LIST id: 17, nodes: 2
-                    CONSTANT id: 18, constant_value: UInt64_1, constant_value_type: UInt8
-                    CONSTANT id: 19, constant_value: UInt64_0, constant_value_type: UInt8
-          FUNCTION id: 20, function_name: greater, function_type: ordinary, result_type: UInt8
-            ARGUMENTS
-              LIST id: 21, nodes: 2
-                COLUMN id: 9, column_name: uint64, result_type: UInt64, source_id: 10
-                CONSTANT id: 22, constant_value: UInt64_0, constant_value_type: UInt8
+          COLUMN id: 9, column_name: uint64, result_type: UInt64, source_id: 10
+          CONSTANT id: 15, constant_value: UInt64_0, constant_value_type: UInt8
   HAVING
-    FUNCTION id: 23, function_name: greater, function_type: ordinary, result_type: UInt8
+    FUNCTION id: 16, function_name: greater, function_type: ordinary, result_type: UInt8
       ARGUMENTS
-        LIST id: 24, nodes: 2
-          FUNCTION id: 25, function_name: plus, function_type: ordinary, result_type: UInt64
+        LIST id: 17, nodes: 2
+          FUNCTION id: 18, function_name: plus, function_type: ordinary, result_type: UInt64
             ARGUMENTS
-              LIST id: 26, nodes: 2
-                FUNCTION id: 27, function_name: multiply, function_type: ordinary, result_type: UInt64
+              LIST id: 19, nodes: 2
+                FUNCTION id: 20, function_name: multiply, function_type: ordinary, result_type: UInt64
                   ARGUMENTS
-                    LIST id: 28, nodes: 2
-                      CONSTANT id: 29, constant_value: UInt64_1, constant_value_type: UInt8
-                      FUNCTION id: 30, function_name: count, function_type: aggregate, result_type: UInt64
+                    LIST id: 21, nodes: 2
+                      CONSTANT id: 22, constant_value: UInt64_1, constant_value_type: UInt8
+                      FUNCTION id: 23, function_name: count, function_type: aggregate, result_type: UInt64
                         ARGUMENTS
-                          LIST id: 31, nodes: 1
+                          LIST id: 24, nodes: 1
                             COLUMN id: 9, column_name: uint64, result_type: UInt64, source_id: 10
-                FUNCTION id: 32, function_name: sum, function_type: aggregate, result_type: UInt64
+                FUNCTION id: 25, function_name: sum, function_type: aggregate, result_type: UInt64
                   ARGUMENTS
-                    LIST id: 33, nodes: 1
+                    LIST id: 26, nodes: 1
                       COLUMN id: 9, column_name: uint64, result_type: UInt64, source_id: 10
-          CONSTANT id: 34, constant_value: UInt64_0, constant_value_type: UInt8
+          CONSTANT id: 27, constant_value: UInt64_0, constant_value_type: UInt8
 EXPLAIN QUERY TREE (SELECT sum(((1 AS m) + (uint64 AS n)) AS i) j from test_table where m > 0 and n > 0 and i > 0 having j > 0);
 QUERY id: 0
   PROJECTION COLUMNS
@@ -660,48 +633,41 @@ QUERY id: 0
   WHERE
     FUNCTION id: 13, function_name: and, function_type: ordinary, result_type: UInt8
       ARGUMENTS
-        LIST id: 14, nodes: 3
-          CONSTANT id: 15, constant_value: UInt64_1, constant_value_type: UInt8
-            EXPRESSION
-              FUNCTION id: 16, function_name: greater, function_type: ordinary, result_type: UInt8
-                ARGUMENTS
-                  LIST id: 17, nodes: 2
-                    CONSTANT id: 18, constant_value: UInt64_1, constant_value_type: UInt8
-                    CONSTANT id: 19, constant_value: UInt64_0, constant_value_type: UInt8
-          FUNCTION id: 20, function_name: greater, function_type: ordinary, result_type: UInt8
+        LIST id: 14, nodes: 2
+          FUNCTION id: 15, function_name: greater, function_type: ordinary, result_type: UInt8
             ARGUMENTS
-              LIST id: 21, nodes: 2
+              LIST id: 16, nodes: 2
                 COLUMN id: 9, column_name: uint64, result_type: UInt64, source_id: 10
-                CONSTANT id: 22, constant_value: UInt64_0, constant_value_type: UInt8
-          FUNCTION id: 23, function_name: greater, function_type: ordinary, result_type: UInt8
+                CONSTANT id: 17, constant_value: UInt64_0, constant_value_type: UInt8
+          FUNCTION id: 18, function_name: greater, function_type: ordinary, result_type: UInt8
             ARGUMENTS
-              LIST id: 24, nodes: 2
-                FUNCTION id: 25, function_name: plus, function_type: ordinary, result_type: UInt64
+              LIST id: 19, nodes: 2
+                FUNCTION id: 20, function_name: plus, function_type: ordinary, result_type: UInt64
                   ARGUMENTS
-                    LIST id: 26, nodes: 2
-                      CONSTANT id: 27, constant_value: UInt64_1, constant_value_type: UInt8
+                    LIST id: 21, nodes: 2
+                      CONSTANT id: 22, constant_value: UInt64_1, constant_value_type: UInt8
                       COLUMN id: 9, column_name: uint64, result_type: UInt64, source_id: 10
-                CONSTANT id: 28, constant_value: UInt64_0, constant_value_type: UInt8
+                CONSTANT id: 23, constant_value: UInt64_0, constant_value_type: UInt8
   HAVING
-    FUNCTION id: 29, function_name: greater, function_type: ordinary, result_type: UInt8
+    FUNCTION id: 24, function_name: greater, function_type: ordinary, result_type: UInt8
       ARGUMENTS
-        LIST id: 30, nodes: 2
-          FUNCTION id: 31, function_name: plus, function_type: ordinary, result_type: UInt64
+        LIST id: 25, nodes: 2
+          FUNCTION id: 26, function_name: plus, function_type: ordinary, result_type: UInt64
             ARGUMENTS
-              LIST id: 32, nodes: 2
-                FUNCTION id: 33, function_name: multiply, function_type: ordinary, result_type: UInt64
+              LIST id: 27, nodes: 2
+                FUNCTION id: 28, function_name: multiply, function_type: ordinary, result_type: UInt64
                   ARGUMENTS
-                    LIST id: 34, nodes: 2
-                      CONSTANT id: 35, constant_value: UInt64_1, constant_value_type: UInt8
-                      FUNCTION id: 36, function_name: count, function_type: aggregate, result_type: UInt64
+                    LIST id: 29, nodes: 2
+                      CONSTANT id: 30, constant_value: UInt64_1, constant_value_type: UInt8
+                      FUNCTION id: 31, function_name: count, function_type: aggregate, result_type: UInt64
                         ARGUMENTS
-                          LIST id: 37, nodes: 1
+                          LIST id: 32, nodes: 1
                             COLUMN id: 9, column_name: uint64, result_type: UInt64, source_id: 10
-                FUNCTION id: 38, function_name: sum, function_type: aggregate, result_type: UInt64
+                FUNCTION id: 33, function_name: sum, function_type: aggregate, result_type: UInt64
                   ARGUMENTS
-                    LIST id: 39, nodes: 1
+                    LIST id: 34, nodes: 1
                       COLUMN id: 9, column_name: uint64, result_type: UInt64, source_id: 10
-          CONSTANT id: 40, constant_value: UInt64_0, constant_value_type: UInt8
+          CONSTANT id: 35, constant_value: UInt64_0, constant_value_type: UInt8
 SELECT sum(uint64 - 1 AS i) from test_table where i > 0;
 10
 SELECT sum(uint64 - 1) AS j from test_table having j > 0;
@@ -865,41 +831,31 @@ QUERY id: 0
   JOIN TREE
     TABLE id: 7, alias: __table1, table_name: default.test_table
   WHERE
-    FUNCTION id: 13, function_name: and, function_type: ordinary, result_type: UInt8
+    FUNCTION id: 13, function_name: greater, function_type: ordinary, result_type: UInt8
       ARGUMENTS
         LIST id: 14, nodes: 2
-          FUNCTION id: 15, function_name: greater, function_type: ordinary, result_type: UInt8
-            ARGUMENTS
-              LIST id: 16, nodes: 2
-                COLUMN id: 6, column_name: uint64, result_type: UInt64, source_id: 7
-                CONSTANT id: 17, constant_value: UInt64_0, constant_value_type: UInt8
-          CONSTANT id: 18, constant_value: UInt64_1, constant_value_type: UInt8
-            EXPRESSION
-              FUNCTION id: 19, function_name: greater, function_type: ordinary, result_type: UInt8
-                ARGUMENTS
-                  LIST id: 20, nodes: 2
-                    CONSTANT id: 21, constant_value: UInt64_1, constant_value_type: UInt8
-                    CONSTANT id: 22, constant_value: UInt64_0, constant_value_type: UInt8
+          COLUMN id: 6, column_name: uint64, result_type: UInt64, source_id: 7
+          CONSTANT id: 15, constant_value: UInt64_0, constant_value_type: UInt8
   HAVING
-    FUNCTION id: 23, function_name: greater, function_type: ordinary, result_type: UInt8
+    FUNCTION id: 16, function_name: greater, function_type: ordinary, result_type: UInt8
       ARGUMENTS
-        LIST id: 24, nodes: 2
-          FUNCTION id: 25, function_name: minus, function_type: ordinary, result_type: Int64
+        LIST id: 17, nodes: 2
+          FUNCTION id: 18, function_name: minus, function_type: ordinary, result_type: Int64
             ARGUMENTS
-              LIST id: 26, nodes: 2
-                FUNCTION id: 27, function_name: sum, function_type: aggregate, result_type: UInt64
+              LIST id: 19, nodes: 2
+                FUNCTION id: 20, function_name: sum, function_type: aggregate, result_type: UInt64
                   ARGUMENTS
-                    LIST id: 28, nodes: 1
+                    LIST id: 21, nodes: 1
                       COLUMN id: 6, column_name: uint64, result_type: UInt64, source_id: 7
-                FUNCTION id: 29, function_name: multiply, function_type: ordinary, result_type: UInt64
+                FUNCTION id: 22, function_name: multiply, function_type: ordinary, result_type: UInt64
                   ARGUMENTS
-                    LIST id: 30, nodes: 2
-                      CONSTANT id: 31, constant_value: UInt64_1, constant_value_type: UInt8
-                      FUNCTION id: 32, function_name: count, function_type: aggregate, result_type: UInt64
+                    LIST id: 23, nodes: 2
+                      CONSTANT id: 24, constant_value: UInt64_1, constant_value_type: UInt8
+                      FUNCTION id: 25, function_name: count, function_type: aggregate, result_type: UInt64
                         ARGUMENTS
-                          LIST id: 33, nodes: 1
+                          LIST id: 26, nodes: 1
                             COLUMN id: 6, column_name: uint64, result_type: UInt64, source_id: 7
-          CONSTANT id: 34, constant_value: UInt64_0, constant_value_type: UInt8
+          CONSTANT id: 27, constant_value: UInt64_0, constant_value_type: UInt8
 EXPLAIN QUERY TREE (SELECT sum(((uint64 AS m) - (1 AS n)) AS i) j from test_table where m > 0 and n > 0 and i > 0 having j > 0);
 QUERY id: 0
   PROJECTION COLUMNS
@@ -926,48 +882,41 @@ QUERY id: 0
   WHERE
     FUNCTION id: 13, function_name: and, function_type: ordinary, result_type: UInt8
       ARGUMENTS
-        LIST id: 14, nodes: 3
+        LIST id: 14, nodes: 2
           FUNCTION id: 15, function_name: greater, function_type: ordinary, result_type: UInt8
             ARGUMENTS
               LIST id: 16, nodes: 2
                 COLUMN id: 6, column_name: uint64, result_type: UInt64, source_id: 7
                 CONSTANT id: 17, constant_value: UInt64_0, constant_value_type: UInt8
-          CONSTANT id: 18, constant_value: UInt64_1, constant_value_type: UInt8
-            EXPRESSION
-              FUNCTION id: 19, function_name: greater, function_type: ordinary, result_type: UInt8
-                ARGUMENTS
-                  LIST id: 20, nodes: 2
-                    CONSTANT id: 21, constant_value: UInt64_1, constant_value_type: UInt8
-                    CONSTANT id: 22, constant_value: UInt64_0, constant_value_type: UInt8
-          FUNCTION id: 23, function_name: greater, function_type: ordinary, result_type: UInt8
+          FUNCTION id: 18, function_name: greater, function_type: ordinary, result_type: UInt8
             ARGUMENTS
-              LIST id: 24, nodes: 2
-                FUNCTION id: 25, function_name: minus, function_type: ordinary, result_type: Int64
+              LIST id: 19, nodes: 2
+                FUNCTION id: 20, function_name: minus, function_type: ordinary, result_type: Int64
                   ARGUMENTS
-                    LIST id: 26, nodes: 2
+                    LIST id: 21, nodes: 2
                       COLUMN id: 6, column_name: uint64, result_type: UInt64, source_id: 7
-                      CONSTANT id: 27, constant_value: UInt64_1, constant_value_type: UInt8
-                CONSTANT id: 28, constant_value: UInt64_0, constant_value_type: UInt8
+                      CONSTANT id: 22, constant_value: UInt64_1, constant_value_type: UInt8
+                CONSTANT id: 23, constant_value: UInt64_0, constant_value_type: UInt8
   HAVING
-    FUNCTION id: 29, function_name: greater, function_type: ordinary, result_type: UInt8
+    FUNCTION id: 24, function_name: greater, function_type: ordinary, result_type: UInt8
       ARGUMENTS
-        LIST id: 30, nodes: 2
-          FUNCTION id: 31, function_name: minus, function_type: ordinary, result_type: Int64
+        LIST id: 25, nodes: 2
+          FUNCTION id: 26, function_name: minus, function_type: ordinary, result_type: Int64
             ARGUMENTS
-              LIST id: 32, nodes: 2
-                FUNCTION id: 33, function_name: sum, function_type: aggregate, result_type: UInt64
+              LIST id: 27, nodes: 2
+                FUNCTION id: 28, function_name: sum, function_type: aggregate, result_type: UInt64
                   ARGUMENTS
-                    LIST id: 34, nodes: 1
+                    LIST id: 29, nodes: 1
                       COLUMN id: 6, column_name: uint64, result_type: UInt64, source_id: 7
-                FUNCTION id: 35, function_name: multiply, function_type: ordinary, result_type: UInt64
+                FUNCTION id: 30, function_name: multiply, function_type: ordinary, result_type: UInt64
                   ARGUMENTS
-                    LIST id: 36, nodes: 2
-                      CONSTANT id: 37, constant_value: UInt64_1, constant_value_type: UInt8
-                      FUNCTION id: 38, function_name: count, function_type: aggregate, result_type: UInt64
+                    LIST id: 31, nodes: 2
+                      CONSTANT id: 32, constant_value: UInt64_1, constant_value_type: UInt8
+                      FUNCTION id: 33, function_name: count, function_type: aggregate, result_type: UInt64
                         ARGUMENTS
-                          LIST id: 39, nodes: 1
+                          LIST id: 34, nodes: 1
                             COLUMN id: 6, column_name: uint64, result_type: UInt64, source_id: 7
-          CONSTANT id: 40, constant_value: UInt64_0, constant_value_type: UInt8
+          CONSTANT id: 35, constant_value: UInt64_0, constant_value_type: UInt8
 SELECT sum(1 - uint64 AS i) from test_table;
 -10
 SELECT sum(1 - uint64) AS j from test_table;
@@ -1131,41 +1080,31 @@ QUERY id: 0
   JOIN TREE
     TABLE id: 10, alias: __table1, table_name: default.test_table
   WHERE
-    FUNCTION id: 13, function_name: and, function_type: ordinary, result_type: UInt8
+    FUNCTION id: 13, function_name: greater, function_type: ordinary, result_type: UInt8
       ARGUMENTS
         LIST id: 14, nodes: 2
-          CONSTANT id: 15, constant_value: UInt64_1, constant_value_type: UInt8
-            EXPRESSION
-              FUNCTION id: 16, function_name: greater, function_type: ordinary, result_type: UInt8
-                ARGUMENTS
-                  LIST id: 17, nodes: 2
-                    CONSTANT id: 18, constant_value: UInt64_1, constant_value_type: UInt8
-                    CONSTANT id: 19, constant_value: UInt64_0, constant_value_type: UInt8
-          FUNCTION id: 20, function_name: greater, function_type: ordinary, result_type: UInt8
-            ARGUMENTS
-              LIST id: 21, nodes: 2
-                COLUMN id: 9, column_name: uint64, result_type: UInt64, source_id: 10
-                CONSTANT id: 22, constant_value: UInt64_0, constant_value_type: UInt8
+          COLUMN id: 9, column_name: uint64, result_type: UInt64, source_id: 10
+          CONSTANT id: 15, constant_value: UInt64_0, constant_value_type: UInt8
   HAVING
-    FUNCTION id: 23, function_name: less, function_type: ordinary, result_type: UInt8
+    FUNCTION id: 16, function_name: less, function_type: ordinary, result_type: UInt8
       ARGUMENTS
-        LIST id: 24, nodes: 2
-          FUNCTION id: 25, function_name: minus, function_type: ordinary, result_type: Int64
+        LIST id: 17, nodes: 2
+          FUNCTION id: 18, function_name: minus, function_type: ordinary, result_type: Int64
             ARGUMENTS
-              LIST id: 26, nodes: 2
-                FUNCTION id: 27, function_name: multiply, function_type: ordinary, result_type: UInt64
+              LIST id: 19, nodes: 2
+                FUNCTION id: 20, function_name: multiply, function_type: ordinary, result_type: UInt64
                   ARGUMENTS
-                    LIST id: 28, nodes: 2
-                      CONSTANT id: 29, constant_value: UInt64_1, constant_value_type: UInt8
-                      FUNCTION id: 30, function_name: count, function_type: aggregate, result_type: UInt64
+                    LIST id: 21, nodes: 2
+                      CONSTANT id: 22, constant_value: UInt64_1, constant_value_type: UInt8
+                      FUNCTION id: 23, function_name: count, function_type: aggregate, result_type: UInt64
                         ARGUMENTS
-                          LIST id: 31, nodes: 1
+                          LIST id: 24, nodes: 1
                             COLUMN id: 9, column_name: uint64, result_type: UInt64, source_id: 10
-                FUNCTION id: 32, function_name: sum, function_type: aggregate, result_type: UInt64
+                FUNCTION id: 25, function_name: sum, function_type: aggregate, result_type: UInt64
                   ARGUMENTS
-                    LIST id: 33, nodes: 1
+                    LIST id: 26, nodes: 1
                       COLUMN id: 9, column_name: uint64, result_type: UInt64, source_id: 10
-          CONSTANT id: 34, constant_value: UInt64_0, constant_value_type: UInt8
+          CONSTANT id: 27, constant_value: UInt64_0, constant_value_type: UInt8
 EXPLAIN QUERY TREE (SELECT sum(((1 AS m) - (uint64 AS n)) AS i) j from test_table where m > 0 and n > 0 and i < 0 having j < 0);
 QUERY id: 0
   PROJECTION COLUMNS
@@ -1192,48 +1131,41 @@ QUERY id: 0
   WHERE
     FUNCTION id: 13, function_name: and, function_type: ordinary, result_type: UInt8
       ARGUMENTS
-        LIST id: 14, nodes: 3
-          CONSTANT id: 15, constant_value: UInt64_1, constant_value_type: UInt8
-            EXPRESSION
-              FUNCTION id: 16, function_name: greater, function_type: ordinary, result_type: UInt8
-                ARGUMENTS
-                  LIST id: 17, nodes: 2
-                    CONSTANT id: 18, constant_value: UInt64_1, constant_value_type: UInt8
-                    CONSTANT id: 19, constant_value: UInt64_0, constant_value_type: UInt8
-          FUNCTION id: 20, function_name: greater, function_type: ordinary, result_type: UInt8
+        LIST id: 14, nodes: 2
+          FUNCTION id: 15, function_name: greater, function_type: ordinary, result_type: UInt8
             ARGUMENTS
-              LIST id: 21, nodes: 2
+              LIST id: 16, nodes: 2
                 COLUMN id: 9, column_name: uint64, result_type: UInt64, source_id: 10
-                CONSTANT id: 22, constant_value: UInt64_0, constant_value_type: UInt8
-          FUNCTION id: 23, function_name: less, function_type: ordinary, result_type: UInt8
+                CONSTANT id: 17, constant_value: UInt64_0, constant_value_type: UInt8
+          FUNCTION id: 18, function_name: less, function_type: ordinary, result_type: UInt8
             ARGUMENTS
-              LIST id: 24, nodes: 2
-                FUNCTION id: 25, function_name: minus, function_type: ordinary, result_type: Int64
+              LIST id: 19, nodes: 2
+                FUNCTION id: 20, function_name: minus, function_type: ordinary, result_type: Int64
                   ARGUMENTS
-                    LIST id: 26, nodes: 2
-                      CONSTANT id: 27, constant_value: UInt64_1, constant_value_type: UInt8
+                    LIST id: 21, nodes: 2
+                      CONSTANT id: 22, constant_value: UInt64_1, constant_value_type: UInt8
                       COLUMN id: 9, column_name: uint64, result_type: UInt64, source_id: 10
-                CONSTANT id: 28, constant_value: UInt64_0, constant_value_type: UInt8
+                CONSTANT id: 23, constant_value: UInt64_0, constant_value_type: UInt8
   HAVING
-    FUNCTION id: 29, function_name: less, function_type: ordinary, result_type: UInt8
+    FUNCTION id: 24, function_name: less, function_type: ordinary, result_type: UInt8
       ARGUMENTS
-        LIST id: 30, nodes: 2
-          FUNCTION id: 31, function_name: minus, function_type: ordinary, result_type: Int64
+        LIST id: 25, nodes: 2
+          FUNCTION id: 26, function_name: minus, function_type: ordinary, result_type: Int64
             ARGUMENTS
-              LIST id: 32, nodes: 2
-                FUNCTION id: 33, function_name: multiply, function_type: ordinary, result_type: UInt64
+              LIST id: 27, nodes: 2
+                FUNCTION id: 28, function_name: multiply, function_type: ordinary, result_type: UInt64
                   ARGUMENTS
-                    LIST id: 34, nodes: 2
-                      CONSTANT id: 35, constant_value: UInt64_1, constant_value_type: UInt8
-                      FUNCTION id: 36, function_name: count, function_type: aggregate, result_type: UInt64
+                    LIST id: 29, nodes: 2
+                      CONSTANT id: 30, constant_value: UInt64_1, constant_value_type: UInt8
+                      FUNCTION id: 31, function_name: count, function_type: aggregate, result_type: UInt64
                         ARGUMENTS
-                          LIST id: 37, nodes: 1
+                          LIST id: 32, nodes: 1
                             COLUMN id: 9, column_name: uint64, result_type: UInt64, source_id: 10
-                FUNCTION id: 38, function_name: sum, function_type: aggregate, result_type: UInt64
+                FUNCTION id: 33, function_name: sum, function_type: aggregate, result_type: UInt64
                   ARGUMENTS
-                    LIST id: 39, nodes: 1
+                    LIST id: 34, nodes: 1
                       COLUMN id: 9, column_name: uint64, result_type: UInt64, source_id: 10
-          CONSTANT id: 40, constant_value: UInt64_0, constant_value_type: UInt8
+          CONSTANT id: 35, constant_value: UInt64_0, constant_value_type: UInt8
 SELECT sum(uint64 + 2.11) From test_table;
 25.549999999999997
 SELECT sum(2.11 + uint64) From test_table;

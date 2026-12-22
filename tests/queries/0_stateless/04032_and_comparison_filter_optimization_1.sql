@@ -1,4 +1,7 @@
 SET optimize_and_compare_chain = 1;
+-- Another optimization, which removes a duplicate operand and folds a comparison with its opposite by itself:
+-- here the rewrite of comparisons is shown with and without its own setting.
+SET optimize_redundant_logical_operands = 0;
 SET optimize_empty_string_comparisons = 1;
 
 DROP TABLE IF EXISTS 04032_t;

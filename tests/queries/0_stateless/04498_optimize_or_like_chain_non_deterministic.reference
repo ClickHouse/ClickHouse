@@ -45,31 +45,27 @@ QUERY id: 0
     FUNCTION id: 4, function_name: and, function_type: ordinary, result_type: UInt8
       ARGUMENTS
         LIST id: 5, nodes: 2
-          FUNCTION id: 6, function_name: or, function_type: ordinary, result_type: UInt8
+          FUNCTION id: 6, function_name: multiSearchAny, function_type: ordinary, result_type: UInt8
             ARGUMENTS
               LIST id: 7, nodes: 2
-                FUNCTION id: 8, function_name: multiSearchAny, function_type: ordinary, result_type: UInt8
-                  ARGUMENTS
-                    LIST id: 9, nodes: 2
-                      COLUMN id: 10, column_name: s, result_type: String, source_id: 3
-                      CONSTANT id: 11, constant_value: Array_[\'a\', \'b\'], constant_value_type: Array(String)
-                CONSTANT id: 12, constant_value: UInt64_0, constant_value_type: UInt8
-          FUNCTION id: 13, function_name: indexHint, function_type: ordinary, result_type: UInt8
+                COLUMN id: 8, column_name: s, result_type: String, source_id: 3
+                CONSTANT id: 9, constant_value: Array_[\'a\', \'b\'], constant_value_type: Array(String)
+          FUNCTION id: 10, function_name: indexHint, function_type: ordinary, result_type: UInt8
             ARGUMENTS
-              LIST id: 14, nodes: 1
-                FUNCTION id: 15, function_name: or, function_type: ordinary, result_type: UInt8
+              LIST id: 11, nodes: 1
+                FUNCTION id: 12, function_name: or, function_type: ordinary, result_type: UInt8
                   ARGUMENTS
-                    LIST id: 16, nodes: 2
-                      FUNCTION id: 17, function_name: like, function_type: ordinary, result_type: UInt8
+                    LIST id: 13, nodes: 2
+                      FUNCTION id: 14, function_name: like, function_type: ordinary, result_type: UInt8
                         ARGUMENTS
-                          LIST id: 18, nodes: 2
-                            COLUMN id: 19, column_name: s, result_type: String, source_id: 3
-                            CONSTANT id: 20, constant_value: \'%a%\', constant_value_type: String
-                      FUNCTION id: 21, function_name: like, function_type: ordinary, result_type: UInt8
+                          LIST id: 15, nodes: 2
+                            COLUMN id: 16, column_name: s, result_type: String, source_id: 3
+                            CONSTANT id: 17, constant_value: \'%a%\', constant_value_type: String
+                      FUNCTION id: 18, function_name: like, function_type: ordinary, result_type: UInt8
                         ARGUMENTS
-                          LIST id: 22, nodes: 2
-                            COLUMN id: 23, column_name: s, result_type: String, source_id: 3
-                            CONSTANT id: 24, constant_value: \'%b%\', constant_value_type: String
+                          LIST id: 19, nodes: 2
+                            COLUMN id: 20, column_name: s, result_type: String, source_id: 3
+                            CONSTANT id: 21, constant_value: \'%b%\', constant_value_type: String
 QUERY id: 0
   PROJECTION COLUMNS
     x UInt8
