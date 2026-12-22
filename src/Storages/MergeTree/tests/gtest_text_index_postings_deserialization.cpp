@@ -297,4 +297,3 @@ TEST(TextIndexPostingsDeserializationTest, ForgedBitmapRejected)
         }
     }
 }
-
