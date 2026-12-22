@@ -1366,7 +1366,7 @@ void StorageDistributed::read(
 }
 
 
-SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
+SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool async_insert)
 {
     checkLocalShardAccess(AccessType::INSERT, local_context);
 
@@ -1413,8 +1413,17 @@ SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadata
     else
         columns_to_send = metadata_snapshot->getSampleBlockNonMaterialized().getNames();
 
+    ContextPtr sink_context = local_context;
+    /// Shards must not queue a synchronous send from a flush: flushes of different servers can wait for each other.
+    if (insert_sync && async_insert)
+    {
+        auto context_copy = Context::createCopy(local_context);
+        context_copy->setSetting("async_insert", false);
+        sink_context = std::move(context_copy);
+    }
+
     /// DistributedSink will not own cluster, but will own ConnectionPools of the cluster
-    return std::make_shared<DistributedSink>(local_context, *this, metadata_snapshot, cluster, insert_sync, timeout, columns_to_send);
+    return std::make_shared<DistributedSink>(sink_context, *this, metadata_snapshot, cluster, insert_sync, timeout, columns_to_send);
 }
 
 
@@ -1757,6 +1766,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
 
     /// Here we take addresses from destination cluster and assume source table exists on these nodes
     size_t replica_index = 0;
+    UInt64 min_worker_protocol_version = std::numeric_limits<UInt64>::max();
     for (const auto & replicas : cluster->getShardsInfo())
     {
         /// Skip unavailable hosts if necessary
@@ -1766,6 +1776,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
         /// There will be only one replica, because we consider each replica as a shard
         for (const auto & try_result : try_results)
         {
+            min_worker_protocol_version = std::min(min_worker_protocol_version, try_result->getWorkerClusterFunctionProtocolVersion());
             IConnections::ReplicaInfo replica_info{ .number_of_current_replica = replica_index++ };
 
             auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
@@ -1793,6 +1804,9 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
             pipeline.addCompletedPipeline(std::move(remote_pipeline));
         }
     }
+
+    if (extension.min_worker_cluster_function_protocol_version && replica_index > 0)
+        extension.min_worker_cluster_function_protocol_version->store(min_worker_protocol_version);
 
     return pipeline;
 }

@@ -1,0 +1,24 @@
+06321_5.csv	1
+06321_5.csv	2
+06321_blue.csv	3
+06321_6.csv	4
+06321_7.csv	5
+06321_8.csv	8
+06321_9.csv	9
+InsertQuery   (children 3)
+ Identifier t_06321
+ SelectWithUnionQuery (children 1)
+  ExpressionList (children 1)
+   SelectQuery (children 1)
+    ExpressionList (children 1)
+     Literal UInt64_1
+ Set
+5
+8
+9
+a	1
+a	2
+b	0
+2020-03-04 00:00:00
+2020-03-04 00:00:00
+2020-04-03 00:00:00
