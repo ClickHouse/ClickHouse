@@ -1,0 +1,32 @@
+<!-- Reads of a table with and without a `UNIQUE KEY`, after the same inserts: with it, 10% of the rows of every large part are
+     killed in 100 delete bitmap versions. The measured runs read the merged bitmap from the cache, not the 100 files. -->
+<test iceberg="0">
+    <settings>
+        <enable_unique_key>1</enable_unique_key>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>table</name>
+            <values>
+                <value>no_unique_key</value>
+                <value>unique_key</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>CREATE TABLE select_no_unique_key (id UInt64, value UInt64) ENGINE = MergeTree ORDER BY id SETTINGS max_bytes_to_merge_at_max_space_in_pool = 0</create_query>
+    <create_query>CREATE TABLE select_unique_key (id UInt64, value UInt64) ENGINE = MergeTree UNIQUE KEY (id) ORDER BY id SETTINGS max_bytes_to_merge_at_max_space_in_pool = 0</create_query>
+
+    <!-- 20 parts of 500000 rows, then 100 parts of 10000 rows; each of the 100 overwrites rows of all 20. -->
+    <fill_query>INSERT INTO select_{table} SELECT number, intHash64(number) FROM numbers(10000000) SETTINGS max_block_size = 500000, min_insert_block_size_rows = 500000</fill_query>
+    <fill_query>INSERT INTO select_{table} SELECT (number % 10000 * 100 + intDiv(number, 10000)) * 10, intHash64(number) FROM numbers(1000000) SETTINGS max_block_size = 10000, min_insert_block_size_rows = 10000</fill_query>
+
+    <query>SELECT sum(value) FROM select_{table} WHERE id IN (SELECT number * 49999 FROM numbers(200))</query>
+    <query>SELECT sum(id) FROM select_{table} WHERE value % 100 = 7</query>
+    <query>SELECT value % 1000 AS g, count(), sum(id) FROM select_{table} GROUP BY g FORMAT Null</query>
+    <query>SELECT id, value FROM select_{table} ORDER BY value DESC LIMIT 10</query>
+
+    <drop_query>DROP TABLE IF EXISTS select_{table}</drop_query>
+</test>
