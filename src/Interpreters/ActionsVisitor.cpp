@@ -1800,12 +1800,12 @@ FutureSetPtr ActionsMatcher::makeSet(const ASTFunction & node, Data & data, bool
                 if (auto set = data.prepared_sets->findStorage(set_key))
                     return set;
 
-                if (auto * storage_set = castStorage<StorageSet>(table, DeferredTable::Load).get())
+                if (std::shared_ptr<StorageSet> storage_set = getSetStorageFromTable(table, data.getContext()))
                 {
                     storage_set->checkNoRowPolicy(data.getContext());
 #if CLICKHOUSE_CLOUD
                     /// NOLINT(storage-cast): `storage_set` is resolved above.
-                    if (auto * storage_shared_set = dynamic_cast<StorageSharedSet *>(storage_set))
+                    if (auto * storage_shared_set = dynamic_cast<StorageSharedSet *>(storage_set.get()))
                         return data.prepared_sets->addFromStorage(
                             set_key, right_in_operand, storage_shared_set->getSet(data.getContext()), table_id);
 #endif

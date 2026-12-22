@@ -543,7 +543,7 @@ arrayCumSum([func,] arr1[, arr2, ... , arrN])
 
 **Returned value**
 
-Returns an array of the partial sums of the elements in the source array. The result type matches the input array's numeric type. [`Array(T)`](/reference/data-types/array)
+Returns an array of the partial sums of the elements in the source array. The element type is widened: `(U)Int8` to `(U)Int64` become `(U)Int64`, floats become `Float64` and `Decimal32` to `Decimal128` become `Decimal(38, S)`. Wider integers keep their type, and wider decimals get the largest precision of their type. [`Array((U)Int*)`](/reference/data-types/array) or [`Array(Float64)`](/reference/data-types/array) or [`Array(Decimal*)`](/reference/data-types/array)
 
 **Examples**
 
@@ -587,7 +587,7 @@ arrayCumSumNonNegative([func,] arr1[, arr2, ... , arrN])
 
 **Returned value**
 
-Returns an array of the partial sums of the elements in the source array, with any negative running sum replaced by zero. The result type matches the input array's numeric type. [`Array(T)`](/reference/data-types/array)
+Returns an array of the partial sums of the elements in the source array, with any negative running sum replaced by zero. The element type is widened: `(U)Int8` to `(U)Int64` become `(U)Int64`, floats become `Float64` and `Decimal32` to `Decimal128` become `Decimal(38, S)`. Wider integers keep their type, and wider decimals get the largest precision of their type. [`Array((U)Int*)`](/reference/data-types/array) or [`Array(Float64)`](/reference/data-types/array) or [`Array(Decimal*)`](/reference/data-types/array)
 
 **Examples**
 

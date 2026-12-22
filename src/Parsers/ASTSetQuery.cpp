@@ -86,6 +86,14 @@ public:
 };
 
 
+NameToNameMap ASTSetQuery::getQueryParametersMap() const
+{
+    NameToNameMap result;
+    for (const auto & [name, value] : query_parameters)
+        result.insert_or_assign(name, value);
+    return result;
+}
+
 void ASTSetQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
 {
     /// None of the members below is a child, so the default implementation does not see them.

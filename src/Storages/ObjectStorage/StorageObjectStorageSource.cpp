@@ -485,6 +485,30 @@ namespace
 
         return fmt::format("web:{}:{}", toString(hash.get128()), object_info.getPath());
     }
+
+    MarkRanges unmatchedRowGroupRanges(const std::unordered_set<size_t> & matched_row_groups, size_t total_row_groups)
+    {
+        MarkRanges unmatched_ranges;
+        for (size_t i = 0; i < total_row_groups; ++i)
+        {
+            if (matched_row_groups.contains(i))
+                continue;
+            if (!unmatched_ranges.empty() && unmatched_ranges.back().end == i)
+                ++unmatched_ranges.back().end;
+            else
+                unmatched_ranges.push_back({UInt64(i), UInt64(i + 1)});
+        }
+        return unmatched_ranges;
+    }
+}
+
+FileCacheKey getObjectStorageFileCacheKey(const IObjectStorage & object_storage, const String & path, const String & content_token)
+{
+    SipHash hash;
+    hash.update(getObjectStorageHash(object_storage));
+    hash.update(path);
+    hash.update(content_token);
+    return FileCacheKey::fromKey(hash.get128());
 }
 
 namespace Setting
@@ -886,13 +910,24 @@ StorageObjectStorageSource::StorageObjectStorageSource(
     , lazy_row_index_registry(std::move(lazy_row_index_registry_))
 {
     if (format_filter_info && format_filter_info->condition_hash)
-        query_condition_cache_table_id = QueryConditionCache::getTableIdForFileEntries(
-            storage_id.uuid,
-            configuration->format,
-            configuration->compression_method,
-            storage_snapshot->metadata->getColumns(),
-            format_filter_info->column_mapper.get(),
-            format_settings ? &*format_settings : nullptr);
+        query_condition_cache_table_id = getQueryConditionCacheTableId(
+            storage_id, *configuration, storage_snapshot, *format_filter_info, format_settings);
+}
+
+UUID StorageObjectStorageSource::getQueryConditionCacheTableId(
+    const StorageID & storage_id,
+    const StorageObjectStorageConfiguration & configuration,
+    const StorageSnapshotPtr & storage_snapshot,
+    const FormatFilterInfo & format_filter_info,
+    const std::optional<FormatSettings> & format_settings)
+{
+    return QueryConditionCache::getTableIdForFileEntries(
+        storage_id.uuid,
+        configuration.format,
+        configuration.compression_method,
+        storage_snapshot->metadata->getColumns(),
+        format_filter_info.column_mapper.get(),
+        format_settings ? &*format_settings : nullptr);
 }
 
 StorageObjectStorageSource::~StorageObjectStorageSource()
@@ -937,18 +972,7 @@ void StorageObjectStorageSource::writePendingTopKQueryConditionCacheEntries()
                 if (!tracker.isValueInsideThreshold(best_value))
                     matched_row_groups.erase(row_group);
 
-        MarkRanges unmatched_ranges;
-        for (size_t i = 0; i < entry.total_row_groups; ++i)
-        {
-            if (!matched_row_groups.contains(i))
-            {
-                if (!unmatched_ranges.empty() && unmatched_ranges.back().end == i)
-                    unmatched_ranges.back().end++;
-                else
-                    unmatched_ranges.push_back({UInt64(i), UInt64(i + 1)});
-            }
-        }
-
+        const MarkRanges unmatched_ranges = unmatchedRowGroupRanges(matched_row_groups, entry.total_row_groups);
         if (unmatched_ranges.empty())
             continue;
 
@@ -1094,9 +1118,15 @@ std::string StorageObjectStorageSource::getUniqueStoragePathIdentifier(
 std::optional<ObjectMetadata> StorageObjectStorageSource::tryMakeObjectMetadataFromTableRecords(
     const StorageObjectStorageConfiguration & configuration, const ObjectInfo & object_info, const StorageID & storage_id)
 {
+    return tryMakeObjectMetadataFromTableRecords(
+        configuration, storage_id, object_info.getFileSizeHint(), object_info.getFileFormat().value_or(configuration.format));
+}
+
+std::optional<ObjectMetadata> StorageObjectStorageSource::tryMakeObjectMetadataFromTableRecords(
+    const StorageObjectStorageConfiguration & configuration, const StorageID & storage_id,
+    std::optional<size_t> size_from_table, const String & file_format)
+{
     /// Parquet and ORC locate their footer from the size, so a wrong size fails the read instead of dropping rows.
-    const auto size_from_table = object_info.getFileSizeHint();
-    const auto file_format = object_info.getFileFormat().value_or(configuration.format);
     if (!configuration.dataFilesAreImmutable()
         || storage_id.uuid == UUIDHelpers::Nil
         || !size_from_table
@@ -1107,6 +1137,29 @@ std::optional<ObjectMetadata> StorageObjectStorageSource::tryMakeObjectMetadataF
         size_from_table,
         fmt::format("immutable:{}:{}:{}:{}", toString(storage_id.uuid), storage_id.database_name,
                     configuration.getDataSourceDescription(), *size_from_table));
+}
+
+static void letPositionDeletesUseTableRecords(
+    ObjectInfo & object_info, const StorageObjectStorageConfigurationPtr & configuration, const StorageID & storage_id)
+{
+#if USE_AVRO
+    auto * iceberg_object = dynamic_cast<IcebergDataObjectInfo *>(&object_info);
+    if (!iceberg_object || iceberg_object->info.position_deletes_objects.empty())
+        return;
+
+    iceberg_object->position_delete_metadata_from_table = [configuration, storage_id](const Iceberg::PositionDeleteObject & position_delete)
+    {
+        std::optional<size_t> size_from_table;
+        if (position_delete.file_size_in_bytes > 0)
+            size_from_table = static_cast<size_t>(position_delete.file_size_in_bytes);
+        return StorageObjectStorageSource::tryMakeObjectMetadataFromTableRecords(
+            *configuration, storage_id, size_from_table, position_delete.file_format);
+    };
+#else
+    UNUSED(object_info);
+    UNUSED(configuration);
+    UNUSED(storage_id);
+#endif
 }
 
 /// The object identifier already uses the full path, so files that share a base name in
@@ -1901,62 +1954,59 @@ Chunk StorageObjectStorageSource::generate()
         {
             const auto & object_info = reader.getObjectInfo();
             const auto query_condition_cache_key = makeQueryConditionCacheKey(*configuration, *object_info, storage_id.uuid);
-            try
+            if (reader.getInputFormat() && object_info->split_object_read_state)
             {
-                const auto * input_format = reader.getInputFormat();
-                if (input_format)
+                finishReadingSplitObjectBucket(*object_info, *reader.getInputFormat(), query_condition_cache_key);
+            }
+            else
+            {
+                try
                 {
-                    auto buckets_opt = input_format->getMatchedBuckets();
-
-                    if (buckets_opt.has_value())
+                    const auto * input_format = reader.getInputFormat();
+                    if (input_format)
                     {
-                        const auto & matched_groups = buckets_opt->first;
-                        size_t total_groups = buckets_opt->second;
+                        auto buckets_opt = input_format->getMatchedBuckets();
 
-                        std::unordered_set<size_t> matched_set(matched_groups.begin(), matched_groups.end());
-                        MarkRanges unmatched_ranges;
-                        for (size_t i = 0; i < total_groups; ++i)
+                        if (buckets_opt.has_value())
                         {
-                            if (!matched_set.contains(i))
-                            {
-                                if (!unmatched_ranges.empty() && unmatched_ranges.back().end == i)
-                                    unmatched_ranges.back().end++;
-                                else
-                                    unmatched_ranges.push_back({UInt64(i), UInt64(i + 1)});
-                            }
-                        }
+                            const auto & matched_groups = buckets_opt->first;
+                            size_t total_groups = buckets_opt->second;
 
-                        size_t unmatched_count = total_groups - matched_groups.size();
-                        LOG_DEBUG(log,
-                            "Query condition cache: storing {}/{} unmatched row groups for condition {} in file {}.",
-                            unmatched_count,
-                            total_groups,
-                            format_filter_info->filter_actions_dag->dumpNames(),
-                            object_info->getFileName());
+                            std::unordered_set<size_t> matched_set(matched_groups.begin(), matched_groups.end());
+                            const MarkRanges unmatched_ranges = unmatchedRowGroupRanges(matched_set, total_groups);
 
-                        /// A reader of one bucket of a split file reports the row groups of the other
-                        /// buckets as not matching, although it never read them.
-                        const bool read_whole_file
-                            = !object_info->file_bucket_info || object_info->file_bucket_info_from_query_condition_cache;
-                        if (!unmatched_ranges.empty() && query_condition_cache_key && read_whole_file)
-                        {
-                            auto query_condition_cache = Context::getGlobalContextInstance()->getQueryConditionCache();
-                            query_condition_cache->write(
-                                query_condition_cache_table_id,
-                                *query_condition_cache_key,
-                                *format_filter_info->condition_hash,
-                                format_filter_info->filter_actions_dag->dumpNames(),
-                                unmatched_ranges,
+                            size_t unmatched_count = total_groups - matched_groups.size();
+                            LOG_DEBUG(log,
+                                "Query condition cache: storing {}/{} unmatched row groups for condition {} in file {}.",
+                                unmatched_count,
                                 total_groups,
-                                false
-                            );
+                                format_filter_info->filter_actions_dag->dumpNames(),
+                                object_info->getFileName());
+
+                            /// A reader of one bucket of a split file reports the row groups of the other
+                            /// buckets as not matching, although it never read them.
+                            const bool read_whole_file
+                                = !object_info->file_bucket_info || object_info->file_bucket_info_from_query_condition_cache;
+                            if (!unmatched_ranges.empty() && query_condition_cache_key && read_whole_file)
+                            {
+                                auto query_condition_cache = Context::getGlobalContextInstance()->getQueryConditionCache();
+                                query_condition_cache->write(
+                                    query_condition_cache_table_id,
+                                    *query_condition_cache_key,
+                                    *format_filter_info->condition_hash,
+                                    format_filter_info->filter_actions_dag->dumpNames(),
+                                    unmatched_ranges,
+                                    total_groups,
+                                    false
+                                );
+                            }
                         }
                     }
                 }
-            }
-            catch (...)
-            {
-                tryLogCurrentException(getLogger("StorageObjectStorageSource"), "Failed to write to query condition cache");
+                catch (...)
+                {
+                    tryLogCurrentException(getLogger("StorageObjectStorageSource"), "Failed to write to query condition cache");
+                }
             }
         }
 
@@ -2025,6 +2075,61 @@ Chunk StorageObjectStorageSource::generate()
     return {};
 }
 
+void StorageObjectStorageSource::finishReadingSplitObjectBucket(
+    const ObjectInfo & object_info,
+    const IInputFormat & input_format,
+    const std::optional<String> & query_condition_cache_key)
+{
+    /// A bucket reader reports the row groups of the other buckets as not matching, although it has not read them, and a
+    /// row group that is in no bucket was dropped by the query condition cache entry for the same condition.
+    std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> matched_buckets;
+    if (query_condition_cache_key && !isCancelled())
+        matched_buckets = input_format.getMatchedBuckets();
+
+    auto & state = *object_info.split_object_read_state;
+    size_t total_row_groups = 0;
+    std::unordered_set<size_t> matched_row_groups;
+    {
+        std::lock_guard lock(state.mutex);
+        if (matched_buckets && state.can_write_query_condition_cache)
+        {
+            state.total_row_groups = matched_buckets->second;
+            state.matched_row_groups.insert(matched_buckets->first.begin(), matched_buckets->first.end());
+        }
+        else
+        {
+            state.can_write_query_condition_cache = false;
+        }
+
+        ++state.buckets_read;
+        if (state.buckets_read < state.num_buckets || !state.can_write_query_condition_cache)
+            return;
+
+        total_row_groups = state.total_row_groups;
+        matched_row_groups = std::move(state.matched_row_groups);
+    }
+
+    const MarkRanges unmatched_ranges = unmatchedRowGroupRanges(matched_row_groups, total_row_groups);
+    if (unmatched_ranges.empty())
+        return;
+
+    LOG_DEBUG(log,
+        "Query condition cache: storing {}/{} unmatched row groups for condition {} in file {}.",
+        total_row_groups - matched_row_groups.size(),
+        total_row_groups,
+        format_filter_info->filter_actions_dag->dumpNames(),
+        object_info.getFileName());
+
+    Context::getGlobalContextInstance()->getQueryConditionCache()->write(
+        query_condition_cache_table_id,
+        *query_condition_cache_key,
+        *format_filter_info->condition_hash,
+        format_filter_info->filter_actions_dag->dumpNames(),
+        unmatched_ranges,
+        total_row_groups,
+        false);
+}
+
 void StorageObjectStorageSource::addScanTotalsFromIterator()
 {
     auto totals = file_iterator->takeScanTotals();
@@ -2041,7 +2146,13 @@ void StorageObjectStorageSource::addFinishedObjectBytes(const ObjectInfo & objec
     /// As in `addTotalRowsApproxFromMetadata`: an object split between several readers, or read once more
     /// for lazy materialization, would be counted more than once.
     if (object_info.file_bucket_info && !object_info.file_bucket_info_from_query_condition_cache)
-        return;
+    {
+        /// The sources of one read take all the buckets of an object that is split for them
+        /// (see `DeferredObjectSplit`), so such an object is counted once, with the last of its buckets.
+        const auto & split_state = object_info.split_object_read_state;
+        if (!split_state || split_state->buckets_finished.fetch_add(1, std::memory_order_relaxed) + 1 != split_state->num_buckets)
+            return;
+    }
     if (object_info.rows_to_read)
         return;
     /// The size in the metadata of an archive member is the size of the whole archive.
@@ -2233,6 +2344,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             if (metadata_from_table)
             {
                 object_info->setObjectMetadata(*metadata_from_table);
+                letPositionDeletesUseTableRecords(*object_info, configuration, storage_id);
             }
             else if (query_settings.ignore_non_existent_file)
             {
@@ -2882,6 +2994,11 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 filter_info = filter_info_for_header;
             }
         }
+
+        /// A per-file copy with the PREWHERE of the read measures its steps together with the other files of the read.
+        if (filter_info && format_filter_info && filter_info != format_filter_info && filter_info->prewhere_info
+            && filter_info->prewhere_info == format_filter_info->prewhere_info)
+            filter_info->sharePrewhereStepOrder(*format_filter_info);
 
         /// A file read under an older schema gets only the columns that the schema transform, pruned to the
         /// needed outputs, still reads. Equality deletes are applied before the transform by the names of the
@@ -3627,12 +3744,7 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
         }
         else
         {
-            SipHash hash;
-            hash.update(getObjectStorageHash(*object_storage));
-            hash.update(object_info.getPath());
-            hash.update(*content_token);
-
-            auto cache_key = FileCacheKey::fromKey(hash.get128());
+            auto cache_key = getObjectStorageFileCacheKey(*object_storage, object_info.getPath(), *content_token);
             auto cache = FileCacheFactory::instance().get(filesystem_cache_name);
 
             pipeline.needFilesystemCache(
@@ -3648,7 +3760,7 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
                 filesystem_cache_name,
                 object_info.getPath(),
                 *content_token,
-                toString(hash.get128()));
+                cache_key.toString());
         }
     }
 
@@ -4358,6 +4470,20 @@ static size_t getKnownArchiveSize(const ObjectInfoPtr & object_info)
     return object_metadata->size_bytes;
 }
 
+/// An `ObjectInfoInArchive` holds its archive reader and can outlive the iterator that made it (lazy
+/// materialization reads it again), so the read function must not refer to the iterator.
+static IArchiveReader::ReadArchiveFunction makeArchiveReadFunction(
+    ObjectInfoPtr archive_object_, ObjectStoragePtr object_storage_, ContextWeakPtr context_, LoggerPtr log_)
+{
+    return [archive_object = std::move(archive_object_),
+            object_storage = std::move(object_storage_),
+            context_holder = WithContext(std::move(context_)),
+            log = std::move(log_)]
+    {
+        return createReadBuffer(archive_object->relative_path_with_metadata, object_storage, context_holder.getContext(), log);
+    };
+}
+
 /// Returns the enumerator at entry `position` of the archive, which must be named `name`.
 static std::unique_ptr<IArchiveReader::FileEnumerator> locateArchiveEntry(
     IArchiveReader & archive_reader, const std::string & name, size_t position)
@@ -4458,7 +4584,7 @@ ObjectInfoPtr StorageObjectStorageSource::ReadTaskIterator::createObjectInfoInAr
             const auto archive_size = getKnownArchiveSize(archive_object);
             archive_reader = DB::createArchiveReader(
                 path_to_archive,
-                [=, this]() { return createReadBuffer(archive_object->relative_path_with_metadata, object_storage, getContext(), log); },
+                makeArchiveReadFunction(archive_object, object_storage, context, log),
                 archive_size);
 
             archive_readers.emplace(archive_reader_key, archive_reader);
@@ -4530,8 +4656,7 @@ StorageObjectStorageSource::ArchiveIterator::createArchiveReader(ObjectInfoPtr o
     return DB::createArchiveReader(
         /* path_to_archive */
         object_info->getPath(),
-        /* archive_read_function */ [=, this]()
-        { return createReadBuffer(object_info->relative_path_with_metadata, object_storage, getContext(), log); },
+        /* archive_read_function */ makeArchiveReadFunction(object_info, object_storage, context, log),
         /* archive_size */ size);
 }
 
