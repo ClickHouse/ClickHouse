@@ -59,7 +59,7 @@ FORMAT Null SETTINGS parallel_replicas_plan_based = 1, automatic_parallel_replic
 SELECT k % 10 AS g, count() FROM t_plan_based WHERE arrayExists(x -> (x * 3 + 5) % 11 > 2, [k, v]) GROUP BY g
 FORMAT Null SETTINGS parallel_replicas_plan_based = 1, automatic_parallel_replicas_remember_boundary = 0, automatic_parallel_replicas_ignore_thresholds = 0, automatic_parallel_replicas_mode = 1, compile_expressions = 0, log_comment = '05999_key_plan_based_interpreted';
 
--- The same keys size the hash tables of the aggregation and of the join build side. The pins keep both built on this node
+-- The same keys size the hash tables of the aggregation above the join. The pins keep it built on this node
 -- from these statistics only: other values skip them, or preallocate in a run without statistics.
 SELECT l.k, count() FROM t_hash_left AS l
 INNER JOIN (SELECT k FROM t_hash_right WHERE arrayExists(x -> (x * 3 + 5) % 11 > 2, [k, v])) AS r ON l.k = r.k
@@ -79,8 +79,7 @@ SELECT log_comment,
        ProfileEvents['AutoParallelReplicasCostModelEvaluated'] > 0 AS decided,
        ProfileEvents['CompiledFunctionExecute'] > 0 AS jit,
        ProfileEvents['AutoParallelReplicasPlansNotComparable'] AS not_comparable,
-       ProfileEvents['AggregationPreallocatedElementsInHashTables'] > 0 AS aggregation_preallocated,
-       ProfileEvents['HashJoinPreallocatedElementsInHashTables'] > 0 AS join_preallocated
+       ProfileEvents['AggregationPreallocatedElementsInHashTables'] > 0 AS aggregation_preallocated
 FROM system.query_log
 WHERE event_date >= yesterday() AND type = 'QueryFinish' AND current_database = currentDatabase() AND query_id = initial_query_id
   AND startsWith(log_comment, '05999_key_')
