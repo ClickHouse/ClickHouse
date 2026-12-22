@@ -4,7 +4,6 @@
 #include <Server/HTTP/HTTPResponseHelpers.h>
 #include <Server/HTTP/WriteBufferFromHTTPServerResponse.h>
 #include <IO/HTTPCommon.h>
-#include <Poco/Net/HTTPMessage.h>
 
 /// Embedded HTML pages
 constexpr unsigned char resource_index_html[] =
@@ -39,9 +38,9 @@ void IndexRequestHandler::handleRequest(HTTPServerRequest & request, HTTPServerR
     }
     else
     {
-        auto http_response_headers = http_response_headers_override;
-        http_response_headers[Poco::Net::HTTPMessage::CONTENT_TYPE] = "text/html; charset=UTF-8";
-        StaticRequestHandler(server, "Ok.\n", http_response_headers).handleRequest(request, response, write_event);
+        auto headers = http_response_headers_override;
+        headers["Content-Type"] = "text/html; charset=UTF-8";
+        StaticRequestHandler(server, "Ok.\n", headers).handleRequest(request, response, write_event);
     }
 }
 
