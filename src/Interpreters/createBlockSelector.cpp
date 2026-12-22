@@ -37,7 +37,7 @@ IColumn::Selector createBlockSelector(
     using UnsignedT = make_unsigned_t<T>;
 
     /// libdivide support only UInt32 and UInt64.
-    /// A constant is taken in the same width as a column, so that a negative value goes to the same shard.
+    /// A const column uses the same width, so that a negative key goes to the same shard as on insert.
     using TUInt32Or64 = std::conditional_t<sizeof(UnsignedT) <= 4, UInt32, UInt64>;
 
     /// const columns contain only one value, therefore we do not need to read it at every iteration
