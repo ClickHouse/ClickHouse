@@ -96,7 +96,8 @@ Set `honor_labels: true` so the `postgres_service` and
 `postgres_service_name` labels from the endpoint are preserved instead
 of being overwritten by Prometheus.
 
-To scrape a single service, append `/<PG_ID>` to the `metrics_path`.
+To scrape a single service, set `metrics_path` to
+`/v1/organizations/<ORG_ID>/postgres/<PG_ID>/prometheus`.
 
 ### Automatic service discovery {#automatic-service-discovery}
 
