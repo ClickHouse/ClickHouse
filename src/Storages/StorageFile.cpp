@@ -34,6 +34,7 @@
 #include <IO/PlatformFileIO.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadBufferFromFileDescriptor.h>
+#include <IO/ReadBufferWrapperBase.h>
 #include <IO/EmptyReadBuffer.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromFile.h>
@@ -1289,6 +1290,29 @@ bool fileCacheVersionTokenStillHolds(const String & path, const String & expecte
     return 0 == platformFileVersion(path, version) && computeFileCacheVersionToken(version) == expected_token;
 }
 
+/// Whether `buf`, opened by `path`, reads the version `expected_token` of the file. The descriptor is checked, because
+/// the path can name another file than the one opened, after a `RENAME_EXCHANGE` or with a cache of opened files.
+bool fileCacheVersionTokenHoldsForReadBuffer(const ReadBuffer & buf, const String & path, const String & expected_token)
+{
+    const ReadBuffer * current = &buf;
+    while (const auto * wrapper = dynamic_cast<const ReadBufferWrapperBase *>(current))
+        current = &wrapper->getWrappedReadBuffer();
+
+    int fd = -1;
+    if (const auto * descriptor_buf = dynamic_cast<const ReadBufferFromFileDescriptor *>(current))
+        fd = descriptor_buf->getFD();
+    else if (const auto * mmap_buf = dynamic_cast<const MMapReadBufferFromFileDescriptor *>(current))
+        fd = mmap_buf->getFD();
+    else if (const auto * async_buf = dynamic_cast<const AsynchronousReadBufferFromFileDescriptor *>(current))
+        fd = async_buf->getFD();
+    /// Every buffer of `selectReadBuffer` has a descriptor.
+    if (fd < 0)
+        return fileCacheVersionTokenStillHolds(path, expected_token);
+
+    PlatformFileVersion version;
+    return 0 == platformFileVersionOfDescriptor(fd, version) && computeFileCacheVersionToken(version) == expected_token;
+}
+
 /// Records in the query condition cache that the row groups of a file other than `matched_row_groups`
 /// hold no row the condition needs.
 void writeQueryConditionCacheEntry(
@@ -2096,7 +2120,7 @@ size_t StorageFile::getMaxReadStreams(size_t num_streams, ContextPtr)
     return std::min(num_streams, std::max(1uz, files_to_read));
 }
 
-StorageFile::StorageFile(int table_fd_, CommonArguments args)
+StorageFile::StorageFile(int table_fd_, const CommonArguments & args)
     : StorageFile(args)
 {
     /// This check goes before any use of the descriptor: otherwise the error would depend on whether
@@ -2118,7 +2142,7 @@ StorageFile::StorageFile(int table_fd_, CommonArguments args)
     setStorageMetadata(args);
 }
 
-StorageFile::StorageFile(FileSource file_source_, CommonArguments args)
+StorageFile::StorageFile(FileSource file_source_, const CommonArguments & args)
     : StorageFile(args)
 {
     paths = std::move(file_source_.paths);
@@ -2140,7 +2164,7 @@ StorageFile::StorageFile(FileSource file_source_, bool distributed_processing_, 
     distributed_processing = distributed_processing_;
 }
 
-StorageFile::StorageFile(const std::string & relative_table_dir_path, CommonArguments args)
+StorageFile::StorageFile(const std::string & relative_table_dir_path, const CommonArguments & args)
     : StorageFile(args)
 {
     if (relative_table_dir_path.empty())
@@ -2160,7 +2184,7 @@ StorageFile::StorageFile(const std::string & relative_table_dir_path, CommonArgu
     setStorageMetadata(args);
 }
 
-StorageFile::StorageFile(CommonArguments args)
+StorageFile::StorageFile(const CommonArguments & args)
     : IStorage(args.table_id)
     , format_name(args.format_name)
     , format_settings(args.format_settings)
@@ -2177,7 +2201,7 @@ StorageFile::StorageFile(CommonArguments args)
     /// If you know answers to these questions, consider adding a comment or something.
 }
 
-void StorageFile::setStorageMetadata(CommonArguments args)
+void StorageFile::setStorageMetadata(const CommonArguments & args)
 {
     StorageInMemoryMetadata storage_metadata;
 
@@ -2866,12 +2890,12 @@ Chunk StorageFileSource::generate()
                     /// `createReadBuffer` opens the file by path, strictly after the `stat` above computed
                     /// `current_file_cache_version`. Another writer - e.g. a second `File` table pointing at
                     /// the same path, which is guarded by its own independent `rwlock` and so isn't excluded
-                    /// by ours - could truncate and rewrite the file in that window. Re-stat right after
-                    /// opening: if the token no longer matches what we just opened, it cannot be trusted to
+                    /// by ours - could truncate and rewrite the file in that window. Check the opened file
+                    /// right after opening: if the token no longer matches what we just opened, it cannot be trusted to
                     /// pin this read's generation, so fail close (the gates below skip both the Query
                     /// Condition Cache lookup and, per the bracketing check further down, its population).
                     if (!storage->use_table_fd && (current_file_version_settled || split_file)
-                        && !fileCacheVersionTokenStillHolds(current_path, *current_file_cache_version))
+                        && !fileCacheVersionTokenHoldsForReadBuffer(*read_buf, current_path, *current_file_cache_version))
                     {
                         if (split_file)
                             throw Exception(ErrorCodes::FILE_CHANGED_DURING_READ,
@@ -2913,10 +2937,13 @@ Chunk StorageFileSource::generate()
                 /// cache, check `isEtagUsableAsCacheKey`.
                 md.etag_is_strong = current_file_version_settled;
                 object_with_metadata.emplace(current_path, std::move(md));
-                /// The path of a local file is absolute, so it identifies the file on the server.
+                /// The path of a local file is absolute, so it identifies the file on the server, which reads it with its
+                /// own permissions. A settled version is checked on the opened file above.
+                object_with_metadata->path_for_content_cache = current_path;
+                object_with_metadata->credentials_identity_for_content_cache = String{};
+                object_with_metadata->read_pinned_to_etag = true;
                 if (auto table_uuid = getColumnsCacheTableUUIDOfExternalFile(storage->getStorageID()))
                 {
-                    object_with_metadata->path_for_content_cache = current_path;
                     object_with_metadata->storage_type_for_content_cache = ObjectStorageType::Local;
                     object_with_metadata->table_uuid_for_content_cache = *table_uuid;
                 }
@@ -3543,6 +3570,24 @@ void ReadFromFile::updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_valu
     output_header = std::make_shared<const Block>(info.source_header);
 }
 
+bool ReadFromFile::canRemoveUnusedColumns() const
+{
+    return canRemoveUnusedPrewhereInputsFromFormatInfo(info, query_info.row_level_filter);
+}
+
+ReadFromFile::RemoveUnusedColumnsResult
+ReadFromFile::removeUnusedColumns(
+    const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & /*inputs*/)
+{
+    auto dropped_output_positions = removeUnusedPrewhereInputsFromFormatInfo(info, query_info.row_level_filter, unneeded_output_positions);
+    if (!dropped_output_positions)
+        return {};
+
+    query_info.prewhere_info = info.prewhere_info;
+    output_header = std::make_shared<const Block>(info.source_header);
+    return {true, std::move(*dropped_output_positions)};
+}
+
 bool ReadFromFile::canUseLazyMaterialization() const
 {
     if (need_only_count)
@@ -4141,8 +4186,8 @@ public:
                 read_buf = createReadBuffer(path, file_stat, /*use_table_fd=*/ false, -1, storage->compression_method, getContext());
 
                 /// `createReadBuffer` opens the file by path, strictly after the `stat` above;
-                /// re-stat to close that window the same way the main pass does.
-                if (!fileCacheVersionTokenStillHolds(path, file.file.version_token))
+                /// check the opened file to close that window the same way the main pass does.
+                if (!fileCacheVersionTokenHoldsForReadBuffer(*read_buf, path, file.file.version_token))
                     throwFileChanged(path);
 
                 /// Exactly the synthetic metadata the main pass builds - unconditionally, under the
@@ -4161,9 +4206,11 @@ public:
                     md.etag = file.file.version_token;
                     md.etag_is_strong = isFileCacheVersionTokenSettled(static_cast<Int64>(file_stat.st_mtime));
                     object_with_metadata.emplace(path, std::move(md));
+                    object_with_metadata->path_for_content_cache = path;
+                    object_with_metadata->credentials_identity_for_content_cache = String{};
+                    object_with_metadata->read_pinned_to_etag = true;
                     if (auto table_uuid = getColumnsCacheTableUUIDOfExternalFile(storage->getStorageID()))
                     {
-                        object_with_metadata->path_for_content_cache = path;
                         object_with_metadata->storage_type_for_content_cache = ObjectStorageType::Local;
                         object_with_metadata->table_uuid_for_content_cache = *table_uuid;
                     }
@@ -4303,7 +4350,7 @@ public:
         std::string path_,
         const CompressionMethod compression_method_,
         const std::optional<FormatSettings> & format_settings_,
-        const String format_name_,
+        const String & format_name_,
         const ContextPtr & context_,
         int flags_)
         : SinkToStorage(std::make_shared<const Block>(metadata_snapshot_->getSampleBlock())), WithContext(context_)
@@ -4311,8 +4358,8 @@ public:
         , table_name_for_log(table_name_for_log_)
         , table_fd(table_fd_)
         , use_table_fd(use_table_fd_)
-        , base_path(base_path_)
-        , path(path_)
+        , base_path(std::move(base_path_))
+        , path(std::move(path_))
         , compression_method(compression_method_)
         , format_name(format_name_)
         , format_settings(format_settings_)
@@ -4331,7 +4378,7 @@ public:
         const std::string & path_,
         const CompressionMethod compression_method_,
         const std::optional<FormatSettings> & format_settings_,
-        const String format_name_,
+        const String & format_name_,
         const ContextPtr & context_,
         int flags_)
         : SinkToStorage(std::make_shared<const Block>(metadata_snapshot_->getSampleBlock())), WithContext(context_)
@@ -4339,7 +4386,7 @@ public:
         , table_name_for_log(table_name_for_log_)
         , table_fd(table_fd_)
         , use_table_fd(use_table_fd_)
-        , base_path(base_path_)
+        , base_path(std::move(base_path_))
         , path(path_)
         , compression_method(compression_method_)
         , format_name(format_name_)
@@ -4491,14 +4538,14 @@ public:
         String path_,
         const CompressionMethod compression_method_,
         const std::optional<FormatSettings> & format_settings_,
-        const String format_name_,
+        const String & format_name_,
         ContextPtr context_,
         int flags_)
         : PartitionedSink(partition_strategy_, context_, std::make_shared<const Block>(metadata_snapshot_->getSampleBlock()))
-        , path(path_)
+        , path(std::move(path_))
         , metadata_snapshot(metadata_snapshot_)
         , table_name_for_log(table_name_for_log_)
-        , base_path(base_path_)
+        , base_path(std::move(base_path_))
         , compression_method(compression_method_)
         , format_name(format_name_)
         , format_settings(format_settings_)

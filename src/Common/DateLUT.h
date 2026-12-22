@@ -35,6 +35,17 @@ public:
         return date_lut.getImplementation(time_zone);
     }
 
+    /// Same as `instance(time_zone)`, but returns nullptr instead of throwing for a time zone that is not supported.
+    static const DateLUTImpl * tryInstance(std::string_view time_zone);
+
+    /// Return DateLUTImpl instance for a time zone whose name is read from, or written to, the metadata
+    /// of a file, where a program other than ClickHouse reads or writes it too. Only a canonical name
+    /// is accepted there, see `DateLUTImpl::isCanonicalTimeZoneName`. The abbreviations and offsets that
+    /// `instance` takes as aliases are a convention of ClickHouse, and another program can mean another
+    /// time zone by the same text: for Java, which writes most ORC files, `PST` is the zone of Los
+    /// Angeles with its daylight saving time, and `AST` is the zone of Alaska.
+    static const DateLUTImpl & instanceByCanonicalName(std::string_view time_zone);
+
     /// Return singleton DateLUTImpl for the server time zone.
     /// It may be set using 'timezone' server setting.
     static ALWAYS_INLINE const DateLUTImpl & serverTimezoneInstance()
@@ -57,6 +68,7 @@ private:
     static DateLUT & getInstance();
 
     const DateLUTImpl & getImplementation(std::string_view time_zone) const;
+    const DateLUTImpl * tryGetImplementation(std::string_view time_zone) const;
 
     using DateLUTImplPtr = std::unique_ptr<DateLUTImpl>;
 

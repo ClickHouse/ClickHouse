@@ -9,7 +9,6 @@
 
 #include <Common/HistogramMetrics.h>
 #include <Common/SecretString.h>
-#include <Common/Silk/FiberMutex.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/ProxyConfiguration.h>
 #include <IO/ConnectionTimeouts.h>
@@ -176,7 +175,7 @@ class PocoHTTPResponse : public Aws::Http::Standard::StandardHttpResponse
 public:
     using SessionPtr = HTTPSessionPtr;
 
-    explicit PocoHTTPResponse(const std::shared_ptr<const Aws::Http::HttpRequest> request)
+    explicit PocoHTTPResponse(const std::shared_ptr<const Aws::Http::HttpRequest> & request)
         : Aws::Http::Standard::StandardHttpResponse(request)
         , body_stream(request->GetResponseStreamFactory())
     {
@@ -334,7 +333,7 @@ private:
     const SecretString google_adc_refresh_token;
     const SecretString google_service_account_key;
 
-    mutable Silk::FiberMutex mutex;
+    mutable std::mutex mutex;
     mutable std::optional<BearerToken> bearer_token TSA_GUARDED_BY(mutex);
 
     BearerToken requestBearerToken() const TSA_REQUIRES(mutex);
