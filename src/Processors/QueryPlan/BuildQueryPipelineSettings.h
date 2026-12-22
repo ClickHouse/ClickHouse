@@ -3,6 +3,7 @@
 #include <Core/Block.h>
 #include <IO/Progress.h>
 #include <Interpreters/ExpressionActionsSettings.h>
+#include <Processors/QueryPlan/WorkerPayload.h>
 
 #include <cstddef>
 #include <memory>
@@ -70,6 +71,8 @@ struct BuildQueryPipelineSettings
     QuerySnapshotParticipantPtr query_snapshot_participant;
     CheckedLookupPtr<IParameterLookup> parameter_lookup;
     CheckedLookupPtr<IExchangeLookup> exchange_lookup;
+    /// The data that the tasks of this stage share on this worker (`IWorkerPayloadBuilder`). Null outside a distributed task.
+    WorkerPayloadsPtr worker_payloads;
     QueryConditionCacheSinkPtr query_condition_cache_sink; /// Set on stateless workers (a delta).
 
     size_t max_threads;
