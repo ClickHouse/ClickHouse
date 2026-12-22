@@ -1,5 +1,6 @@
 v	Sparse
 max, table-held	1	1
+max with a count() rider	1	1
 min, staged	1	1
 max, Int32 below the nested default of NULL	1	1
 min, fewer groups with a value than the limit	1	1
@@ -25,12 +26,15 @@ EXPLAIN min ASC	Bucket top-K: 10 ascending
 EXPLAIN NULLS LAST	Bucket top-K: 10 descending
 EXPLAIN LowCardinality(Nullable)	Bucket top-K: 10 descending
 EXPLAIN Nullable(DateTime64)	Bucket top-K: 10 descending
+EXPLAIN Nullable(Int64)	Bucket top-K: 3 descending
+EXPLAIN Nullable(UInt64) min	Bucket top-K: 3 ascending
 EXPLAIN NULLS FIRST	Bucket top-K by result: 10 descending
 EXPLAIN min ASC NULLS FIRST	Bucket top-K by result: 10 ascending
 EXPLAIN maxIf	Bucket top-K by result: 10 descending
 EXPLAIN Nullable(Float64)	Bucket top-K by result: 10 descending
 EXPLAIN aggregate_functions_null_for_empty	Bucket top-K by result: 10 descending
 max, table-held	1	1	1	0
+max with a count() rider	1	1	1	0
 min, staged	1	1	1	0
 max, Int32 below the nested default of NULL	1	0	1	0
 min, fewer groups with a value than the limit	0	0	1	0

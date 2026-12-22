@@ -43,6 +43,12 @@ SELECT 'max, table-held',
 FROM (SELECT k, max(v) AS m FROM v_head GROUP BY k ORDER BY m DESC LIMIT 10)
 SETTINGS log_comment = '06373/max, table-held', transform_null_in = 1;
 
+SELECT 'max with a count() rider',
+    arraySort(groupArray(tuple(m, c))) = (SELECT arraySort(groupArray(tuple(m, c))) FROM (SELECT k, max(v) AS m, count() AS c FROM v_head GROUP BY k ORDER BY m DESC, k LIMIT 10 SETTINGS query_plan_aggregation_bucket_top_k = 0, enable_adaptive_aggregator = 0, max_threads = 1)),
+    countIf((k, m, c) NOT IN (SELECT k, max(v) AS m, count() AS c FROM v_head GROUP BY k SETTINGS query_plan_aggregation_bucket_top_k = 0, max_threads = 1)) = 0
+FROM (SELECT k, max(v) AS m, count() AS c FROM v_head GROUP BY k ORDER BY m DESC LIMIT 10)
+SETTINGS log_comment = '06373/max with a count() rider', transform_null_in = 1;
+
 SELECT 'min, staged',
     arraySort(groupArray(tuple(m))) = (SELECT arraySort(groupArray(tuple(m))) FROM (SELECT k, min(v) AS m FROM v_staged GROUP BY k ORDER BY m ASC, k LIMIT 10 SETTINGS query_plan_aggregation_bucket_top_k = 0, enable_adaptive_aggregator = 0, max_threads = 1)),
     countIf((k, m) NOT IN (SELECT k, min(v) AS m FROM v_staged GROUP BY k SETTINGS query_plan_aggregation_bucket_top_k = 0, max_threads = 1)) = 0
@@ -168,6 +174,8 @@ SELECT 'EXPLAIN min ASC', arrayStringConcat(groupArray(extract(explain, 'Bucket 
 SELECT 'EXPLAIN NULLS LAST', arrayStringConcat(groupArray(extract(explain, 'Bucket top-K.*')), '; ') FROM (EXPLAIN actions = 1 SELECT k, max(v) AS m FROM v_head GROUP BY k ORDER BY m DESC NULLS LAST LIMIT 10) WHERE explain LIKE '%Bucket top-K%';
 SELECT 'EXPLAIN LowCardinality(Nullable)', arrayStringConcat(groupArray(extract(explain, 'Bucket top-K.*')), '; ') FROM (EXPLAIN actions = 1 SELECT k, max(v) AS m FROM v_lc GROUP BY k ORDER BY m DESC LIMIT 10) WHERE explain LIKE '%Bucket top-K%';
 SELECT 'EXPLAIN Nullable(DateTime64)', arrayStringConcat(groupArray(extract(explain, 'Bucket top-K.*')), '; ') FROM (EXPLAIN actions = 1 SELECT k, max(toNullable(toDateTime64(number, 3, 'UTC'))) AS m FROM (SELECT toUInt64(number % 1000) AS k, number FROM numbers(10)) GROUP BY k ORDER BY m DESC LIMIT 10) WHERE explain LIKE '%Bucket top-K%';
+SELECT 'EXPLAIN Nullable(Int64)', arrayStringConcat(groupArray(extract(explain, 'Bucket top-K.*')), '; ') FROM (EXPLAIN actions = 1 SELECT k, max(v) AS m FROM v_min_int64 GROUP BY k ORDER BY m DESC LIMIT 3) WHERE explain LIKE '%Bucket top-K%';
+SELECT 'EXPLAIN Nullable(UInt64) min', arrayStringConcat(groupArray(extract(explain, 'Bucket top-K.*')), '; ') FROM (EXPLAIN actions = 1 SELECT k, min(v) AS m FROM v_max_uint64 GROUP BY k ORDER BY m ASC LIMIT 3) WHERE explain LIKE '%Bucket top-K%';
 SELECT 'EXPLAIN NULLS FIRST', arrayStringConcat(groupArray(extract(explain, 'Bucket top-K.*')), '; ') FROM (EXPLAIN actions = 1 SELECT k, max(v) AS m FROM v_head GROUP BY k ORDER BY m DESC NULLS FIRST LIMIT 10) WHERE explain LIKE '%Bucket top-K%';
 SELECT 'EXPLAIN min ASC NULLS FIRST', arrayStringConcat(groupArray(extract(explain, 'Bucket top-K.*')), '; ') FROM (EXPLAIN actions = 1 SELECT k, min(v) AS m FROM v_staged GROUP BY k ORDER BY m ASC NULLS FIRST LIMIT 10) WHERE explain LIKE '%Bucket top-K%';
 SELECT 'EXPLAIN maxIf', arrayStringConcat(groupArray(extract(explain, 'Bucket top-K.*')), '; ') FROM (EXPLAIN actions = 1 SELECT k, maxIf(v, k > 5) AS m FROM v_head GROUP BY k ORDER BY m DESC LIMIT 10) WHERE explain LIKE '%Bucket top-K%';

@@ -4129,7 +4129,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
     /// after the scan.
     const bool defer_null_ranks
         = finalized_rank && bucket_top_k_rank == BucketTopKRank::Extremum && bucket_top_k_extremum_nullable;
-    std::vector<Candidate> null_ranks;
+    VectorWithMemoryTracking<Candidate> null_ranks;
     [[maybe_unused]] const auto offer_finalized = [&](const TableKey & key, AggregateDataPtr * mapped, IColumn & scratch)
     {
         const UInt64 value = finalizeBucketTopKRank(*mapped, scratch, arena);
