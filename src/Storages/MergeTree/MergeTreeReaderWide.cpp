@@ -91,9 +91,11 @@ MergeTreeReaderWide::MergeTreeReaderWide(
         column_kinds.resize(columns_to_read.size());
         for (size_t i = 0; i < columns_to_read.size(); ++i)
         {
-            /// Column was dropped by a pending mutation or invalidated. Don't read stale data;
+            /// Column was dropped by a pending mutation, invalidated, or is an altered `Map` key subcolumn
+            /// whose enclosing `Map` in the part has an older type (deferred to `evaluateMissingDefaults`
+            /// over the injected parent column). Don't read stale data; let defaults / extraction handle it.
             auto & kind = column_kinds[i];
-            kind.skipped = isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i);
+            kind.skipped = isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i) || isAlteredMapKeySubcolumn(i);
             if (!kind.skipped)
                 addStreams(columns_to_read[i], serializations[i], kind);
             has_columns_read_only_from_part = has_columns_read_only_from_part || kind.read_only_from_part;
@@ -1335,9 +1337,14 @@ ReadBuffer * MergeTreeReaderWide::getStream(
     const auto & stream_name = resolved.stream_name;
     if (!stream_name)
     {
-        /// We allow missing streams only for columns/subcolumns that are not present in this part.
+        /// We allow missing streams only for columns/subcolumns that are not present in this part
+        /// (or whose stored physical type differs from the requested storage type, e.g. a flattened
+        /// `Nested` column altered to `JSON`).
         auto column = data_part_info_for_read->getColumnsDescription().tryGetColumn(GetColumnsOptions::AllPhysical, name_and_type.getNameInStorage());
-        if (column && (!name_and_type.isSubcolumn() || column->type->hasSubcolumn(name_and_type.getSubcolumnName())))
+        if (column
+            && (!name_and_type.isSubcolumn() || column->type->hasSubcolumn(name_and_type.getSubcolumnName()))
+            && (column->type.get() == name_and_type.getTypeInStorage().get()
+                || column->type->equals(*name_and_type.getTypeInStorage())))
         {
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
@@ -1490,7 +1497,7 @@ void MergeTreeReaderWide::deserializePrefixForAllColumnsImpl(size_t num_columns,
         DeserializeBinaryBulkStateMap deserialize_state_map;
         for (size_t pos = 0; pos < num_columns; ++pos)
         {
-            if (isColumnDroppedByPendingMutation(pos) || isSystemColumnInvalidated(pos))
+            if (isColumnSkipped(pos))
                 continue;
 
             try

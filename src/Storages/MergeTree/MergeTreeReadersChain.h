@@ -1,4 +1,5 @@
 #pragma once
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/PatchParts/MergeTreePatchReader.h>
 
@@ -38,7 +39,10 @@ class MergeTreeReadersChain
 {
 public:
     MergeTreeReadersChain() = default;
-    MergeTreeReadersChain(RangeReaders range_readers_, MergeTreePatchReaders patch_readers_);
+    MergeTreeReadersChain(
+        RangeReaders range_readers_,
+        MergeTreePatchReaders patch_readers_,
+        NameSet injected_only_map_key_owners_ = {});
     [[nodiscard]] bool isInitialized() const { return is_initialized; }
 
     using ReadResult = MergeTreeRangeReader::ReadResult;
@@ -65,7 +69,8 @@ private:
         MergeTreeRangeReader & range_reader,
         const Block & previous_header,
         const NameSet & previous_step_columns,
-        size_t num_read_rows) const;
+        size_t num_read_rows,
+        bool save_raw_map_key_owners) const;
 
     /// Evaluates default expressions for columns that are absent in part.
     void evaluateMissingDefaults(
@@ -102,6 +107,30 @@ private:
         const std::set<ColumnForPatch::Order> & suitable_orders,
         const Block & additional_columns) const;
 
+    /// Extracts altered `Map` key subcolumns from injected-only helper owner columns before
+    /// `performRequiredConversions` so unrequested map entries are never cast, saving raw owners
+    /// when later chain steps may evaluate defaults and returning default-filled dummy placeholders.
+    Columns extractHelperMapKeySubcolumnsBeforeConversions(
+        IMergeTreeReader * merge_tree_reader,
+        ReadResult & result,
+        Columns & read_columns,
+        ColumnsForPatches & columns_for_patches,
+        const NameSet & derived_from_mutation_result,
+        bool save_raw_map_key_owners) const;
+
+    /// Applies owner-only patches (from older-schema patch parts that hold an altered `Map`
+    /// owner column instead of its `key_<k>` subcolumn) to surviving rows of `result_columns`:
+    /// reconciles patch versions on raw owner types without casting, then extracts and casts
+    /// only the requested key's values for winning rows.
+    void applyAlteredMapKeyOwnerPatches(
+        const Block & result_header,
+        Columns & result_columns,
+        Block & versions_block,
+        std::optional<UInt64> min_version,
+        std::optional<UInt64> max_version,
+        const Block & additional_columns,
+        const std::function<bool(size_t col_idx, size_t patch_idx, const String & owner_name, const PatchPartInfoForReader & patch)> & should_apply) const;
+
     RangeReaders range_readers;
     /// The readers of `range_readers` that read columns, not only a filter: see `MergeTreeRangeReader::startReadingChain`.
     std::vector<IMergeTreeReader *> columns_cache_readers;
@@ -128,6 +157,26 @@ private:
     /// See `collectColumnsConsumedByChainActions` and `executeActionsBeforePrewhere`.
     NameSet columns_consumed_by_chain_actions;
 
+    struct AlteredMapKeyOwnerPatchGroup
+    {
+        String owner_name;
+        DataTypePtr owner_type;
+        VectorWithMemoryTracking<size_t> patch_indices;
+    };
+
+    struct AlteredMapKeyOwnerPatchPlan
+    {
+        NameAndTypePair col_in_storage;
+        VectorWithMemoryTracking<AlteredMapKeyOwnerPatchGroup> groups;
+    };
+
+    /// Columns injected solely as physical helpers for altered `Map` dynamic key subcolumns.
+    NameSet injected_only_map_key_owners;
+    /// Subset of `injected_only_map_key_owners` substituted with default dummies before
+    /// `performRequiredConversions` (with physical data retained in `ReadResult::raw_map_key_owners`).
+    NameSet skipped_helper_owners;
+    /// Precomputed owner-only patch plans per subcolumn name (empty for normal queries).
+    UnorderedMapWithMemoryTracking<String, AlteredMapKeyOwnerPatchPlan> altered_map_key_owner_patches;
     NameSet columns_computed_by_mutation_steps;
 
     /// PREWHERE granule ProfileEvents (GranulesReadByPrewhereReaders / GranulesSkippedByPrewhereReaders).

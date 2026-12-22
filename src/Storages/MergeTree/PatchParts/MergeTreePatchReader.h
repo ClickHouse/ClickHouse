@@ -29,7 +29,7 @@ public:
     virtual bool needOldPatch(const ReadResult & main_result, const PatchReadResult & old_patch, const Block & main_block) const = 0;
 
     const PatchPartInfoForReader & getPatchPart() const { return patch_part; }
-    Block getHeader() const { return range_reader.getSampleBlock(); }
+    const Block & getHeader() const { return range_reader.getSampleBlock(); }
     IMergeTreeReader * getReader() const { return reader.get(); }
 
 protected:

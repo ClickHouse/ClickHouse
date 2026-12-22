@@ -1,4 +1,5 @@
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
@@ -72,6 +73,12 @@ bool canReadTextIndexVirtualColumnInPart(
 /// Columns absent in part may depend on other absent columns so we are
 /// searching all required physical columns recursively. Return true if found at
 /// least one existing (physical) column in part.
+struct MapKeyInjectionTracker
+{
+    NameSet injected_only_map_key_owners;
+    NameSet non_map_key_required_columns;
+};
+
 bool injectRequiredColumnsRecursively(
     const String & column_name,
     const StorageSnapshotPtr & storage_snapshot,
@@ -81,12 +88,17 @@ bool injectRequiredColumnsRecursively(
     const GetColumnsOptions & options,
     Names & columns,
     NameSet & required_columns,
-    NameSet & injected_columns)
+    NameSet & injected_columns,
+    MapKeyInjectionTracker * tracker,
+    bool from_default_expression = false)
 {
     /// This is needed to prevent stack overflow in case of cyclic defaults or
     /// huge AST which for some reason was not validated on parsing/interpreter
     /// stages.
     checkStackSize();
+
+    if (from_default_expression && tracker)
+        tracker->non_map_key_required_columns.emplace(column_name);
 
     auto add_column = [&](const String & name)
     {
@@ -121,18 +133,50 @@ bool injectRequiredColumnsRecursively(
         {
             /// Resolved against the serialization the part holds for the column - which it always does, the column
             /// comes from its own list - instead of a newly built one.
+            /// A `Map` key subcolumn (`key_<k>`) whose physical parent type in the part differs from the current
+            /// storage type (pending metadata-only `ALTER MODIFY COLUMN`) cannot be read directly from the old
+            /// type: key matching and missing-key defaults depend on the target type (e.g. `Map(String, Int32)` ->
+            /// `Map(String, String)` must return `''` rather than `'0'`, and `Map(UInt32, V)` -> `Map(String, V)`
+            /// must not match `'01'` against `1`). Read the parent column so it is filtered, patched, and cast
+            /// in the normal pipeline order before extracting the subcolumn.
+            const bool is_altered_map_key_subcolumn = column_in_storage->isSubcolumn()
+                && isAlteredMapKeyValueSubcolumn(
+                    *column_in_part->type, *column_in_storage->getTypeInStorage(), column_in_storage->getSubcolumnName());
+
             if (!column_in_storage->isSubcolumn()
-                || column_in_part->type->tryGetSubcolumnType(
-                       column_in_storage->getSubcolumnName(), data_part_info_for_reader.getSerialization(*column_in_part)))
+                || (!is_altered_map_key_subcolumn
+                    && column_in_part->type->tryGetSubcolumnType(
+                           column_in_storage->getSubcolumnName(), data_part_info_for_reader.getSerialization(*column_in_part))))
             {
                 add_column(column_name);
                 return true;
             }
 
             /// Parent is present but the part's (older) type lacks the requested subcolumn (metadata-only
-            /// `ALTER MODIFY COLUMN T -> Nullable(T)`). Read the parent so it can be converted and the
-            /// subcolumn extracted from it, instead of being filled from the storage-type default.
-            add_column(column_in_storage->getNameInStorage());
+            /// `ALTER MODIFY COLUMN T -> Nullable(T)`) or is an altered `Map` key subcolumn. Read the parent
+            /// (or the enclosing `Map` subcolumn when nested inside a `Tuple`) so it can be converted and
+            /// the subcolumn extracted from it, instead of reading stale pre-ALTER key values/defaults or
+            /// converting unrelated sibling `Tuple` elements.
+            if (is_altered_map_key_subcolumn)
+            {
+                auto owner_name = getColumnToInjectForAlteredMapKey(
+                    *column_in_storage, *column_in_part->type, data_part_info_for_reader.getSerialization(*column_in_part));
+                if (tracker)
+                    tracker->injected_only_map_key_owners.emplace(owner_name);
+                add_column(owner_name);
+                /// When invoked for a default-expression input (e.g. `ADD COLUMN x String DEFAULT m.key_a`),
+                /// `column_name` itself is not yet in `columns`; add it too so the reader chain extracts it
+                /// from `owner_name` before evaluating the default expression.
+                if (from_default_expression)
+                    add_column(column_name);
+            }
+            else
+            {
+                const auto & parent_name = column_in_storage->getNameInStorage();
+                if (tracker)
+                    tracker->non_map_key_required_columns.emplace(parent_name);
+                add_column(parent_name);
+            }
             return true;
         }
         else if (isTextIndexVirtualColumn(column_name_in_part)
@@ -148,12 +192,34 @@ bool injectRequiredColumnsRecursively(
                  && (alter_conversions->isColumnDropped(column_name_in_part, share_nested)
                      || alter_conversions->isColumnDropped(column_in_storage->getNameInStorage(), share_nested))))
         {
-            /// Filled by the reader from the marker, which is not a physical column; a subcolumn the marker type lacks is extracted from
-            /// the converted parent. A wide-part `Nested` leaf ignores the marker, so the inputs of its current default are still read.
-            if (isSubcolumnMissingFromMarkerType(data_part_info_for_reader, column_name_in_part, column_in_storage->getSubcolumnName()))
-                add_column(column_in_storage->getNameInStorage());
+            /// Filled by the reader from the marker, which is not a physical column; a subcolumn the marker type lacks
+            /// (or an altered `Map` key subcolumn whose default/key type changed) is extracted from the converted parent.
+            /// A wide-part `Nested` leaf ignores the marker, so the inputs of its current default are still read.
+            auto marker_type = DataTypeFactory::instance().get(missing->type_name);
+            const bool is_altered_map_key_marker = column_in_storage->isSubcolumn()
+                && isAlteredMapKeyValueSubcolumn(
+                    *marker_type, *column_in_storage->getTypeInStorage(), column_in_storage->getSubcolumnName());
+            if (is_altered_map_key_marker
+                || (column_in_storage->isSubcolumn() && !marker_type->tryGetSubcolumnType(column_in_storage->getSubcolumnName())))
+            {
+                auto owner_name = getColumnToInjectForAlteredMapKey(*column_in_storage, *marker_type);
+                if (is_altered_map_key_marker)
+                {
+                    if (tracker)
+                        tracker->injected_only_map_key_owners.emplace(owner_name);
+                }
+                else if (tracker)
+                {
+                    tracker->non_map_key_required_columns.emplace(owner_name);
+                }
+                add_column(owner_name);
+                if (from_default_expression && is_altered_map_key_marker)
+                    add_column(column_name);
+            }
             else
+            {
                 add_column(column_name);
+            }
         }
     }
 
@@ -185,7 +251,8 @@ bool injectRequiredColumnsRecursively(
     for (const auto & identifier : identifiers)
         result |= injectRequiredColumnsRecursively(
             identifier, storage_snapshot, alter_conversions, data_part_info_for_reader, index_read_tasks,
-            options, columns, required_columns, injected_columns);
+            options, columns, required_columns, injected_columns,
+            tracker, /*from_default_expression=*/ true);
 
     return result;
 }
@@ -208,30 +275,79 @@ bool canReadTextIndexInPart(const IMergeTreeIndex & index, const IMergeTreeDataP
     return !alter_conversions || !alter_conversions->hasPatches();
 }
 
-bool isSubcolumnMissingFromMarkerType(
-    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader, const String & name_in_part, const String & subcolumn_name)
+String getColumnToInjectForAlteredMapKey(
+    const NameAndTypePair & column_in_storage,
+    const IDataType & type_in_part,
+    const SerializationPtr & serialization_in_part)
 {
-    if (subcolumn_name.empty())
-        return false;
-    const auto * missing = data_part_info_for_reader.getSerializationInfos().getMissingColumnInfo(name_in_part);
-    return missing && !missing->type_name.empty()
-        && !DataTypeFactory::instance().get(missing->type_name)->tryGetSubcolumnType(subcolumn_name);
+    if (auto split = trySplitMapKeyValueSubcolumn(*column_in_storage.getTypeInStorage(), column_in_storage.getSubcolumnName());
+        split && !split->owner_subcolumn_name.empty())
+    {
+        auto owner_in_part = serialization_in_part
+            ? type_in_part.tryGetSubcolumnType(split->owner_subcolumn_name, serialization_in_part)
+            : type_in_part.tryGetSubcolumnType(split->owner_subcolumn_name);
+        if (owner_in_part)
+            return split->getOwnerColumnName(column_in_storage.getNameInStorage());
+    }
+
+    return column_in_storage.getNameInStorage();
 }
 
-/** If some of the requested columns are not in the part,
-  * then find out which columns may need to be read further,
-  * so that you can calculate the DEFAULT expression for these columns.
-  * Adds them to the `columns`.
-  */
-NameSet injectRequiredColumns(
+std::optional<String> tryGetOwnerToInjectForDeferredSubcolumn(
+    const NameAndTypePair & column_in_storage,
+    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
+    const AlterConversionsPtr & alter_conversions,
+    bool share_nested)
+{
+    if (!column_in_storage.isSubcolumn())
+        return std::nullopt;
+
+    String col_name_in_part = column_in_storage.getNameInStorage();
+    if (alter_conversions && alter_conversions->isColumnRenamed(col_name_in_part))
+        col_name_in_part = alter_conversions->getColumnOldName(col_name_in_part);
+
+    if (auto col_in_part = data_part_info_for_reader.getColumnsDescription().tryGetPhysical(col_name_in_part);
+        col_in_part && !(alter_conversions && alter_conversions->isColumnDropped(col_name_in_part, share_nested)))
+    {
+        if (isAlteredMapKeyValueSubcolumn(*col_in_part->type, *column_in_storage.getTypeInStorage(), column_in_storage.getSubcolumnName()))
+            return getColumnToInjectForAlteredMapKey(
+                column_in_storage, *col_in_part->type, data_part_info_for_reader.getSerialization(*col_in_part));
+        if (!col_in_part->type->tryGetSubcolumnType(
+                column_in_storage.getSubcolumnName(), data_part_info_for_reader.getSerialization(*col_in_part)))
+            return column_in_storage.getNameInStorage();
+        return std::nullopt;
+    }
+
+    if (const auto * missing = data_part_info_for_reader.getSerializationInfos().getMissingColumnInfo(col_name_in_part);
+        missing && !missing->type_name.empty()
+        && !(alter_conversions
+             && (alter_conversions->isColumnDropped(col_name_in_part, share_nested)
+                 || alter_conversions->isColumnDropped(column_in_storage.getNameInStorage(), share_nested))))
+    {
+        auto marker_type = DataTypeFactory::instance().get(missing->type_name);
+        if (isAlteredMapKeyValueSubcolumn(*marker_type, *column_in_storage.getTypeInStorage(), column_in_storage.getSubcolumnName())
+            || !marker_type->tryGetSubcolumnType(column_in_storage.getSubcolumnName()))
+            return getColumnToInjectForAlteredMapKey(column_in_storage, *marker_type);
+    }
+
+    return std::nullopt;
+}
+
+namespace
+{
+
+NameSet injectRequiredColumnsImpl(
     const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
     const StorageSnapshotPtr & storage_snapshot,
     const IndexReadTasks & index_read_tasks,
     bool with_subcolumns,
-    Names & columns)
+    Names & columns,
+    MapKeyInjectionTracker * tracker)
 {
     NameSet required_columns{std::begin(columns), std::end(columns)};
     NameSet injected_columns;
+    if (tracker)
+        tracker->non_map_key_required_columns.insert(columns.begin(), columns.end());
 
     bool have_at_least_one_physical_column = false;
     AlterConversionsPtr alter_conversions;
@@ -260,7 +376,8 @@ NameSet injectRequiredColumns(
             options,
             columns,
             required_columns,
-            injected_columns);
+            injected_columns,
+            tracker);
     }
 
     /** Add a column of the minimum size.
@@ -291,6 +408,24 @@ NameSet injectRequiredColumns(
     }
 
     return injected_columns;
+}
+
+}
+
+/** If some of the requested columns are not in the part,
+  * then find out which columns may need to be read further,
+  * so that you can calculate the DEFAULT expression for these columns.
+  * Adds them to the `columns`.
+  */
+NameSet injectRequiredColumns(
+    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
+    const StorageSnapshotPtr & storage_snapshot,
+    const IndexReadTasks & index_read_tasks,
+    bool with_subcolumns,
+    Names & columns)
+{
+    return injectRequiredColumnsImpl(
+        data_part_info_for_reader, storage_snapshot, index_read_tasks, with_subcolumns, columns, /*tracker=*/ nullptr);
 }
 
 MergeTreeBlockSizePredictor::MergeTreeBlockSizePredictor(
@@ -518,6 +653,20 @@ void addPatchPartsColumns(
             if (isPatchPartSystemColumn(column_name_in_patch) || !patch_part_columns.hasPhysical(column_name_in_patch))
                 continue;
 
+            /// If the patch part holds an older physical type for an altered `Map` key subcolumn,
+            /// read only the narrowest enclosing `Map` owner column from the patch so
+            /// `MergeTreeReadersChain` reconciles patch versions on the raw physical type and
+            /// extracts the target key subcolumn only for surviving winning rows without converting
+            /// obsolete patches, filtered-out rows, unrequested map entries, or sibling tuple members.
+            const auto patch_col = patch_part_columns.tryGetPhysical(column_name_in_patch);
+            if (column_in_storage.isSubcolumn() && patch_col
+                && isAlteredMapKeyValueSubcolumn(
+                    *patch_col->type, *column_in_storage.getTypeInStorage(), column_in_storage.getSubcolumnName()))
+            {
+                patch_columns_to_read_set.insert(getColumnToInjectForAlteredMapKey(column_in_storage, *patch_col->type));
+                continue;
+            }
+
             /// Add requested column name, not the column name in patch, for correct query analysis and applying patches.
             /// This column name will be translated to the column name in patch in MergeTree reader.
             patch_columns_to_read_set.insert(column_name);
@@ -586,10 +735,17 @@ MergeTreeReadTaskColumns getReadTaskColumns(
 {
     MergeTreeReadTaskColumns result;
     NameSet columns_from_previous_steps;
+    MapKeyInjectionTracker map_key_tracker;
     Names column_to_read_after_prewhere = required_columns;
 
     /// Inject columns required for defaults evaluation
-    injectRequiredColumns(data_part_info_for_reader, storage_snapshot, index_read_tasks, with_subcolumns, column_to_read_after_prewhere);
+    injectRequiredColumnsImpl(
+        data_part_info_for_reader,
+        storage_snapshot,
+        index_read_tasks,
+        with_subcolumns,
+        column_to_read_after_prewhere,
+        &map_key_tracker);
 
     const auto options = getReadTaskColumnsOptions(with_subcolumns);
 
@@ -612,6 +768,7 @@ MergeTreeReadTaskColumns getReadTaskColumns(
         Names step_column_names;
         for (const auto & name : required_source_columns)
         {
+            map_key_tracker.non_map_key_required_columns.insert(name);
             if (!columns_from_previous_steps.contains(name))
                 step_column_names.push_back(name);
         }
@@ -622,9 +779,10 @@ MergeTreeReadTaskColumns getReadTaskColumns(
         /// because we cannot determine the correct size of the last granule without reading data.
         if (!step_column_names.empty() || !has_adaptive_granularity)
         {
-            injectRequiredColumns(
+            injectRequiredColumnsImpl(
                 data_part_info_for_reader, storage_snapshot,
-                index_read_tasks, with_subcolumns, step_column_names);
+                index_read_tasks, with_subcolumns, step_column_names,
+                &map_key_tracker);
         }
 
         /// More columns could have been added, filter them as well by the list of columns from previous steps.
@@ -672,6 +830,9 @@ MergeTreeReadTaskColumns getReadTaskColumns(
     }
 
     result.columns = storage_snapshot->getColumnsByNames(options, post_column_names);
+    for (const auto & owner : map_key_tracker.injected_only_map_key_owners)
+        if (!map_key_tracker.non_map_key_required_columns.contains(owner))
+            result.injected_only_map_key_owners.insert(owner);
     return result;
 }
 

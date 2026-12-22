@@ -93,12 +93,26 @@ public:
     void performRequiredConversions(Columns & res_columns) const;
 
     [[nodiscard]] ALWAYS_INLINE const NamesAndTypesList & getColumns() const { return data_part_info_for_read->isWidePart() ? converted_requested_columns : original_requested_columns; }
+    [[nodiscard]] ALWAYS_INLINE const NamesAndTypesList & getOriginalColumns() const { return original_requested_columns; }
     [[nodiscard]] size_t numColumnsInResult() const { return getColumns().size(); }
 
     /// Returns column names and types as they are stored on disk (may differ from requested types
     /// when there are pending type-changing mutations). Used to build correct `ColumnsWithTypeAndName`
     /// before `performRequiredConversions` is applied.
     [[nodiscard]] const NamesAndTypes & getColumnsToRead() const { return columns_to_read; }
+
+    /// Returns true if the column at position @pos in columns_to_read was dropped
+    /// by a pending mutation that hasn't been applied to this part yet.
+    /// Such columns should not be read from the part; defaults should be used instead.
+    [[nodiscard]] bool isColumnDroppedByPendingMutation(size_t pos) const;
+
+    /// Returns true if the column at position @pos in `columns_to_read` is an altered `Map`
+    /// dynamic key subcolumn whose enclosing `Map` has an older type in this part and must be
+    /// extracted from the injected parent column instead of read directly from disk.
+    [[nodiscard]] bool isAlteredMapKeySubcolumn(size_t pos) const
+    {
+        return pos < altered_map_key_columns.size() && altered_map_key_columns[pos] != 0;
+    }
 
     /// Columns for which only a part of the streams is read (e.g. only the offsets of an array
     /// whose data is missing from the part). Such columns are not fully populated until
@@ -252,11 +266,6 @@ protected:
     /// Alter conversions, which must be applied on fly if required
     AlterConversionsPtr alter_conversions;
 
-    /// Returns true if the column at position @pos in columns_to_read was dropped
-    /// by a pending mutation that hasn't been applied to this part yet.
-    /// Such columns should not be read from the part; defaults should be used instead.
-    [[nodiscard]] bool isColumnDroppedByPendingMutation(size_t pos) const;
-
     /// Returns true if the column at position @pos in columns_to_read is a system column that was invalidated.
     [[nodiscard]] bool isSystemColumnInvalidated(size_t pos) const;
 
@@ -357,6 +366,7 @@ private:
         NameAndTypePair column;
         SerializationPtr serialization;
         bool frozen = false; /// absent from the part, with a marker of the type whose default the values are
+        bool is_altered_map_key = false; /// altered `Map` key subcolumn deferred to `evaluateMissingDefaults`
     };
 
     /// Resolves both at once: they share the lookup of the column in the part and, for a subcolumn, the
@@ -407,6 +417,10 @@ private:
     /// Resolved once per reader, from the lookup of the columns in the part: `fillMissingColumns` only replicates the
     /// one-row defaults on every read step.
     VectorWithMemoryTracking<FrozenColumn> frozen_columns;
+
+    /// Per-column flags parallel to `columns_to_read` for altered `Map` dynamic key subcolumns
+    /// skipped from direct part reads and extracted from their injected parent column instead.
+    VectorWithMemoryTracking<UInt8> altered_map_key_columns;
 
     mutable std::optional<bool> may_evaluate_missing_defaults;
 

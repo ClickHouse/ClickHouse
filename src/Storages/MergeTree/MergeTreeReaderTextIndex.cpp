@@ -8,10 +8,14 @@
 #include <Storages/MergeTree/TextIndexPhraseSearch.h>
 #include <Storages/MergeTree/PostingListCursor.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
+#include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/TextIndexUtils.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/castColumn.h>
+#include <Interpreters/getColumnFromBlock.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Common/logger_useful.h>
 #include <Columns/ColumnsNumber.h>
@@ -36,6 +40,11 @@ namespace Setting
     extern const SettingsTextIndexPostingListApplyMode text_index_posting_list_apply_mode;
     extern const SettingsTextIndexPostingsIntersectionAlgorithm text_index_postings_intersection_algorithm;
     extern const SettingsFloat text_index_hint_max_selectivity;
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool share_nested_offsets;
 }
 
 namespace ErrorCodes
@@ -196,12 +205,33 @@ void MergeTreeReaderTextIndex::initializeFallbackReader()
         /// A required subcolumn is a plain name here; the snapshot gives the subcolumn pair the reader needs.
         for (const auto & req : actions->getRequiredColumnsWithTypes())
         {
+            fallback_required_columns.insert(req.name);
             if (fallback_columns_set.insert(req.name).second)
                 fallback_columns_list.push_back(
                     storage_snapshot->getColumn(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns(), req.name));
         }
 
         fallback_expressions.emplace(column.name, std::move(actions));
+    }
+
+    /// For any deferred subcolumn whose physical/marker parent in this part cannot serve it
+    /// directly (e.g. altered `Map` key subcolumn or subcolumn missing from a marker type),
+    /// inject its narrowest owner column so `readRows` can extract target-type values via
+    /// `tryGetSubcolumnFromBlock`.
+    {
+        auto alter_conversions = data_part_info_for_read->isProjectionPart() ? nullptr : data_part_info_for_read->getAlterConversions();
+        const bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
+        Names owners_to_add;
+        for (const auto & col : fallback_columns_list)
+            if (auto owner_name = tryGetOwnerToInjectForDeferredSubcolumn(col, *data_part_info_for_read, alter_conversions, share_nested))
+                owners_to_add.push_back(std::move(*owner_name));
+
+        for (const auto & owner_name : owners_to_add)
+        {
+            if (fallback_columns_set.insert(owner_name).second)
+                fallback_columns_list.push_back(
+                    storage_snapshot->getColumn(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns(), owner_name));
+        }
     }
 
     if (!fallback_columns_list.empty())
@@ -505,32 +535,11 @@ size_t MergeTreeReaderTextIndex::readRows(
     }
 
     const bool any_use_fallback = !use_fallback.empty() && std::ranges::any_of(use_fallback, [](bool b) { return b; });
-
-    /// If any column needs the fallback evaluation, read the physical columns upfront.
-    /// We pass the same mark/continue_reading/offset arguments so the fallback reader stays
-    /// in sync with the text-index reader across multiple readRows calls.
-    Block fallback_block;
-    if (any_use_fallback && fallback_reader && max_rows_to_read > 0)
-    {
-        MutableColumns fallback_cols(fallback_columns_list.size());
-        Columns fallback_shared_cols(fallback_columns_list.size());
-        fallback_reader->readRows(from_mark, current_range_last_mark, continue_reading, max_rows_to_read, fallback_cols, fallback_shared_cols);
-        size_t col_idx = 0;
-        for (const auto & col_name_type : fallback_columns_list)
-        {
-            ColumnPtr col = fallback_cols[col_idx] ? std::move(fallback_cols[col_idx]) : fallback_shared_cols[col_idx];
-            if (!col)
-                throw Exception(ErrorCodes::LOGICAL_ERROR,
-                    "Fallback reader of text index '{}' returned no data for column '{}' of part '{}'",
-                    index_read_task.index.index->index.name, col_name_type.name, data_part_info_for_read->getPartName());
-            fallback_block.insert({col, col_name_type.type, col_name_type.name});
-            ++col_idx;
-        }
-    }
+    const size_t initial_from_mark = from_mark;
 
     auto is_filled_from_fallback = [&](size_t i)
     {
-        return !fallback_block.empty() && use_fallback[i] && !is_always_true[i] && !getFoldedPostings(i);
+        return fallback_reader && use_fallback[i] && !is_always_true[i] && !getFoldedPostings(i);
     };
 
     std::optional<size_t> last_processed_mark;
@@ -604,6 +613,69 @@ size_t MergeTreeReaderTextIndex::readRows(
 
     if (read_rows > 0)
     {
+        Block fallback_block;
+        if (any_use_fallback && fallback_reader)
+        {
+            MutableColumns fallback_cols(fallback_columns_list.size());
+            Columns fallback_shared_cols(fallback_columns_list.size());
+            size_t fallback_read_rows = fallback_reader->readRows(
+                initial_from_mark, current_range_last_mark, continue_reading, read_rows, fallback_cols, fallback_shared_cols);
+
+            Columns result_cols(fallback_columns_list.size());
+            for (size_t i = 0; i < fallback_columns_list.size(); ++i)
+                result_cols[i] = fallback_cols[i] ? std::move(fallback_cols[i]) : std::move(fallback_shared_cols[i]);
+
+            bool should_evaluate_missing_defaults = false;
+            fallback_reader->fillMissingColumns(result_cols, should_evaluate_missing_defaults, fallback_read_rows ? fallback_read_rows : read_rows);
+
+            const auto & original_columns = fallback_reader->getOriginalColumns();
+            const auto & physical_columns = fallback_reader->getColumnsToRead();
+            Block physical_block;
+            auto get_physical_block = [&]() -> const Block &
+            {
+                if (physical_block.empty())
+                {
+                    auto orig_it = original_columns.begin();
+                    for (size_t pos = 0; pos < result_cols.size() && pos < physical_columns.size() && orig_it != original_columns.end(); ++pos, ++orig_it)
+                        if (result_cols[pos])
+                            physical_block.insert({result_cols[pos], physical_columns[pos].type, orig_it->name});
+                }
+                return physical_block;
+            };
+
+            size_t col_idx = 0;
+            for (const auto & col_name_type : fallback_columns_list)
+            {
+                if (!fallback_required_columns.contains(col_name_type.name))
+                {
+                    ++col_idx;
+                    continue;
+                }
+
+                ColumnPtr col = result_cols[col_idx];
+                bool extracted_to_target = false;
+                if (!col && col_name_type.isSubcolumn())
+                {
+                    col = tryGetSubcolumnFromBlock(get_physical_block(), col_name_type.getTypeInStorage(), col_name_type);
+                    extracted_to_target = (col != nullptr);
+                }
+
+                if (!col)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "Fallback reader of text index '{}' returned no data for column '{}' of part '{}'",
+                        index_read_task.index.index->index.name, col_name_type.name, data_part_info_for_read->getPartName());
+
+                if (!extracted_to_target && col_idx < physical_columns.size()
+                    && !physical_columns[col_idx].type->equals(*col_name_type.type))
+                {
+                    col = castColumn({col, physical_columns[col_idx].type, col_name_type.name}, col_name_type.type);
+                }
+
+                fallback_block.insert({col, col_name_type.type, col_name_type.name});
+                ++col_idx;
+            }
+        }
+
         for (size_t i = 0; i < res_columns.size(); ++i)
         {
             if (const auto * folded_postings = getFoldedPostings(i))

@@ -13,6 +13,7 @@
 #include <Storages/MergeTree/BorrowedMergeTreeDataPartInfoForReader.h>
 #endif
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeObject.h>
@@ -93,6 +94,7 @@ IMergeTreeReader::IMergeTreeReader(
 
     columns_to_read.reserve(getColumns().size());
     serializations.reserve(getColumns().size());
+    altered_map_key_columns.reserve(getColumns().size());
 
     if (data_part_info_for_read->isWidePart())
     {
@@ -109,6 +111,7 @@ IMergeTreeReader::IMergeTreeReader(
     for (const auto & column : getColumns())
     {
         auto column_and_serialization_in_part = getColumnAndSerializationInPart(column);
+        altered_map_key_columns.push_back(static_cast<UInt8>(column_and_serialization_in_part.is_altered_map_key));
         const auto & column_to_read = columns_to_read.emplace_back(std::move(column_and_serialization_in_part.column));
         auto & serialization = column_and_serialization_in_part.serialization;
 
@@ -422,6 +425,9 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         /// Defaults should be executed on full columns to get correct values for subcolumns.
         /// TODO: rewrite with columns interface. It will be possible after changes in ExpressionActions.
 
+        /// First populate `additional_columns` with all columns read in this step so the second pass
+        /// can check whether a deferred nested `Map` key subcolumn (`t.m.key_a`) already has its
+        /// enclosing `Map` owner (`t.m`) available without requesting the full parent (`t`).
         auto it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)
         {
@@ -433,13 +439,38 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
 
                 additional_columns.insert({res_columns[pos], it->type, it->name});
             }
-            else
+        }
+
+        it = original_requested_columns.begin();
+        for (size_t pos = 0; pos < num_columns; ++pos, ++it)
+        {
+            if (res_columns[pos])
+                continue;
+
+            /// If a deferred subcolumn is already in `additional_columns` or its parent / enclosing
+            /// `Map` owner is available there, extract it before default evaluation so default
+            /// expressions referencing that subcolumn (e.g. `ADD COLUMN x String DEFAULT m.key_a`) find it.
+            if (it->isSubcolumn())
             {
-                /// If column or subcolumn is missed, request full column for correct evaluation of defaults of subcolumns.
-                auto name_in_storage = it->getNameInStorage();
-                if (full_requested_columns_set.emplace(name_in_storage).second)
-                    full_requested_columns.emplace_back(name_in_storage, it->getTypeInStorage());
+                if (additional_columns.has(it->name))
+                {
+                    res_columns[pos] = additional_columns.getByName(it->name).column;
+                    continue;
+                }
+                if (auto extracted = tryGetSubcolumnFromBlock(additional_columns, it->getTypeInStorage(), *it))
+                {
+                    additional_columns.insert({extracted, it->type, it->name});
+                    res_columns[pos] = extracted;
+                    if (full_requested_columns_set.emplace(it->name).second)
+                        full_requested_columns.emplace_back(it->name, it->type);
+                    continue;
+                }
             }
+
+            /// If column or subcolumn is missed, request full column for correct evaluation of defaults of subcolumns.
+            auto name_in_storage = it->getNameInStorage();
+            if (full_requested_columns_set.emplace(name_in_storage).second)
+                full_requested_columns.emplace_back(name_in_storage, it->getTypeInStorage());
         }
 
         auto context_copy = createContextForDefaultExpressions();
@@ -678,6 +709,17 @@ std::optional<NameAndTypePair> IMergeTreeReader::tryGetColumnInPart(
     /// way by another column: a column named like a subcolumn of another column (`a.size0` next to an `Array` column
     /// `a`, created by `CREATE TABLE` or added by an older version) may be missing from a part, which then holds the
     /// subcolumn of the other column under its name. The column's default belongs there, not the sizes of `a`.
+    /// Patch parts store sorting-key subcolumns (e.g. `tup.a`) as physical columns without their parent.
+    /// In normal parts, only flattened `Nested` leaves (`requested_as_nested`) are stored physically under
+    /// `name_in_part`; any other physical dotted column with the same name is a separate column (for example
+    /// one left behind by a pending `DROP` or `RENAME`) and must not shadow a non-`Nested` subcolumn.
+    const bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
+    const bool allow_physical_subcolumn = requested_as_nested
+        || (data_part_info_for_read->getPartInfo().isPatch()
+            && !(alter_conversions
+                 && (alter_conversions->isColumnDropped(name_in_part, share_nested)
+                     || alter_conversions->columnHasNewName(name_in_part))));
+
     bool is_missing = false;
     if (subcolumn_name.empty())
     {
@@ -688,12 +730,13 @@ std::optional<NameAndTypePair> IMergeTreeReader::tryGetColumnInPart(
 
         is_missing = !stored_columns.hasPhysical(name_in_part);
     }
-    else if (!stored_columns.hasPhysical(name_in_part))
+    else if (!allow_physical_subcolumn || !stored_columns.hasPhysical(name_in_part))
     {
         /// For the same reason a subcolumn is read only from the column that holds it in the table: a part that does
         /// not hold a column `a.x` next to a `JSON` column `a` extracts the subcolumn `a.x.y` from the default of `a.x`,
-        /// not from the path `x.y` of `a`. For a wide part a `Nested` column is found here as the column collected from
-        /// its flattened columns.
+        /// not from the path `x.y` of `a`. Likewise, a non-`Nested` subcolumn (e.g. `m.key_x` of a `Map` column `m`)
+        /// must never bind to an unrelated physical column named `m.key_x` left behind in the part by a pending `DROP`/`RENAME`.
+        /// For a wide part a `Nested` column is found here as the column collected from its flattened columns.
         auto parent_in_part = part_columns.tryGetPhysical(name_in_storage);
         is_missing = !parent_in_part;
 
@@ -723,7 +766,8 @@ std::optional<NameAndTypePair> IMergeTreeReader::tryGetColumnInPart(
     /// column `a`, or the typed path `x.y` of a `JSON` column `a`, is another column of the table.
     auto is_read_from_other_column = [&](const NameAndTypePair & column_in_part)
     {
-        return !subcolumn_name.empty() && !requested_as_nested && !stored_columns.hasPhysical(name_in_part)
+        return !subcolumn_name.empty() && !requested_as_nested
+            && !(allow_physical_subcolumn && stored_columns.hasPhysical(name_in_part))
             && column_in_part.getNameInStorage() != name_in_storage;
     };
 
@@ -786,8 +830,43 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
 
     const auto & infos = data_part_info_for_read->getSerializationInfos();
 
+    /// A `Map` key subcolumn (`key_<k>`) whose enclosing `Map` in the part has an older pre-`ALTER MODIFY COLUMN`
+    /// type (including flattened `Nested` map leaves) cannot be read directly from disk: key matching and
+    /// missing-key defaults depend on the target schema. Mark it as skipped from direct part streams so
+    /// `injectRequiredColumns` reads the parent column and `evaluateMissingDefaults` extracts the subcolumn
+    /// after filtering, patch application, and type conversion.
+    if (column_in_part && column_in_part->isSubcolumn()
+        && isAlteredMapKeyValueSubcolumn(
+            *column_in_part->getTypeInStorage(),
+            *required_column.getTypeInStorage(),
+            column_in_part->getSubcolumnName(),
+            required_column.getSubcolumnName()))
+    {
+        return {required_column, IDataType::getSerialization(required_column), /*frozen=*/ false, /*is_altered_map_key=*/ true};
+    }
+
     if (!column_in_part)
     {
+        /// Even when `tryGetColumnInPart` returned nothing (for example, `Map(UInt32, Int32)` altered to
+        /// `Map(String, String)` where key `abc` cannot parse under the old `UInt32` key type, so a Wide
+        /// `basic` reader would otherwise open the old numeric `keys`/`values` streams under the new `String`
+        /// serialization), mark an altered `Map` key subcolumn whose physical parent exists in the part as
+        /// skipped from direct reads so `evaluateMissingDefaults` extracts it from the converted parent.
+        if (required_column.isSubcolumn())
+        {
+            auto parent_in_part = part_columns.tryGetPhysical(name_pair.first);
+            if (!parent_in_part)
+                parent_in_part = data_part_info_for_read->getColumnsDescription().tryGetPhysical(name_pair.first);
+            if (parent_in_part
+                && isAlteredMapKeyValueSubcolumn(
+                    *parent_in_part->type,
+                    *required_column.getTypeInStorage(),
+                    name_pair.second,
+                    required_column.getSubcolumnName()))
+            {
+                return {required_column, IDataType::getSerialization(required_column), /*frozen=*/ false, /*is_altered_map_key=*/ true};
+            }
+        }
         /// A column `a.x` requested as the subcolumn `x` of a `Nested` column `a` is missing from a part that has another
         /// kind of column `a`, such as a `JSON` column. The streams of the `Nested` column, like its shared sizes `a.size0`,
         /// must not be looked up in that column, so the column is read as the missing column `a.x` in its own right.
@@ -804,19 +883,36 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
         DataTypePtr type_in_part = required_column.getTypeInStorage();
         DataTypePtr requested_type_in_part = required_column.type;
         bool frozen = false;
-        /// A subcolumn the marker type lacks is extracted from the converted parent, see `injectRequiredColumnsRecursively`.
-        if (const auto * missing = infos.getMissingColumnInfo(name_pair.first); missing && !missing->type_name.empty()
-            && !isSubcolumnMissingFromMarkerType(*data_part_info_for_read, name_pair.first, name_pair.second))
+        bool is_altered_map_key = false;
+        /// A subcolumn the marker type lacks (or an altered `Map` key subcolumn) is extracted from the converted parent,
+        /// see `injectRequiredColumnsRecursively`.
+        if (const auto * missing = infos.getMissingColumnInfo(name_pair.first); missing && !missing->type_name.empty())
         {
-            type_in_part = DataTypeFactory::instance().get(missing->type_name);
-            requested_type_in_part = name_pair.second.empty()
-                ? type_in_part
-                : type_in_part->getSubcolumnType(name_pair.second);
-            frozen = true;
+            auto marker_type = DataTypeFactory::instance().get(missing->type_name);
+            if (name_pair.second.empty())
+            {
+                type_in_part = std::move(marker_type);
+                requested_type_in_part = type_in_part;
+                frozen = true;
+            }
+            else if (isAlteredMapKeyValueSubcolumn(
+                         *marker_type, *required_column.getTypeInStorage(), name_pair.second, required_column.getSubcolumnName()))
+            {
+                is_altered_map_key = true;
+            }
+            else if (auto subcol_type = marker_type->tryGetSubcolumnType(name_pair.second))
+            {
+                type_in_part = std::move(marker_type);
+                requested_type_in_part = std::move(subcol_type);
+                frozen = true;
+            }
         }
 
+        if (is_altered_map_key)
+            return {required_column, IDataType::getSerialization(required_column), /*frozen=*/ false, /*is_altered_map_key=*/ true};
+
         NameAndTypePair missed_column{name_pair.first, name_pair.second, type_in_part, requested_type_in_part};
-        return {missed_column, IDataType::getSerialization(missed_column), frozen};
+        return {missed_column, IDataType::getSerialization(missed_column), frozen, /*is_altered_map_key=*/ false};
     }
 
     /// The `Quantize` codec attaches a custom serialization that exposes companion subcolumns (`quantized`,

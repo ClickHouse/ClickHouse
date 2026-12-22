@@ -1,15 +1,20 @@
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <Storages/MergeTree/MergeTreeReadersChain.h>
+#include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/StorageSnapshot.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/getColumnFromBlock.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMapHelpers.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
 #include <Functions/IFunction.h>
 
@@ -39,11 +44,74 @@ LoggerPtr getMergeTreeReadersChainLogger()
 static NameSet collectColumnsConsumedByChainActions(const RangeReaders & range_readers);
 static NameSet collectColumnsComputedByMutationSteps(const RangeReaders & range_readers);
 
-MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeTreePatchReaders patch_readers_)
+namespace
+{
+
+/// Returns the actual column type carried in patch blocks produced by `patch_reader` for `column_name`
+/// (matching `fixPatchBlockTypes` in `MergeTreePatchReader.cpp`), or nullptr if absent.
+DataTypePtr tryGetPatchBlockColumnType(const MergeTreePatchReader & patch_reader, const String & column_name)
+{
+    const Block & header = patch_reader.getHeader();
+    if (!header.has(column_name))
+        return nullptr;
+
+    if (!patch_reader.getPatchPart().perform_alter_conversions)
+    {
+        const auto * reader = patch_reader.getReader();
+        const auto & requested = reader->getColumns();
+        const auto & on_disk = reader->getColumnsToRead();
+        auto req_it = requested.begin();
+        auto disk_it = on_disk.begin();
+        for (; req_it != requested.end() && disk_it != on_disk.end(); ++req_it, ++disk_it)
+            if (req_it->name == column_name)
+                return disk_it->type;
+    }
+
+    return header.getByName(column_name).type;
+}
+
+/// Copies the per-row patch version column of `src_name` to `dst_name` in `versions_block`
+/// (only when `src_name` has tracked versions and `dst_name` does not yet).
+void propagatePatchVersionColumn(Block & versions_block, const String & src_name, const String & dst_name)
+{
+    String src_ver_name = PartDataVersionColumn::name + "_" + src_name;
+    String dst_ver_name = PartDataVersionColumn::name + "_" + dst_name;
+    if (!versions_block.has(src_ver_name) || versions_block.has(dst_ver_name))
+        return;
+
+    const auto & src_col = versions_block.getByName(src_ver_name);
+    versions_block.insert({src_col.column->cloneResized(src_col.column->size()), src_col.type, dst_ver_name});
+}
+
+/// Resolves `(storage_name_in_patch, column_name_in_patch)` by applying any column rename recorded
+/// in `patch`'s `AlterConversions`.
+std::pair<String, String> resolveColumnNamesInPatch(
+    const PatchPartInfoForReader & patch,
+    const String & name_in_storage,
+    const String & subcolumn_name)
+{
+    String storage_name_in_patch = name_in_storage;
+    const auto & alter_conversions = patch.part->getAlterConversions();
+    if (alter_conversions && alter_conversions->isColumnRenamed(storage_name_in_patch))
+        storage_name_in_patch = alter_conversions->getColumnOldName(storage_name_in_patch);
+
+    String column_name_in_patch = subcolumn_name.empty()
+        ? storage_name_in_patch
+        : Nested::concatenateName(storage_name_in_patch, subcolumn_name);
+    return {std::move(storage_name_in_patch), std::move(column_name_in_patch)};
+}
+
+}
+
+MergeTreeReadersChain::MergeTreeReadersChain(
+    RangeReaders range_readers_,
+    MergeTreePatchReaders patch_readers_,
+    NameSet injected_only_map_key_owners_)
     : range_readers(std::move(range_readers_))
     , patch_readers(std::move(patch_readers_))
     , patches_results(patch_readers.size())
     , columns_consumed_by_chain_actions(collectColumnsConsumedByChainActions(range_readers))
+    , injected_only_map_key_owners(std::move(injected_only_map_key_owners_))
     , columns_computed_by_mutation_steps(collectColumnsComputedByMutationSteps(range_readers))
     , is_initialized(true)
 {
@@ -52,17 +120,29 @@ MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeT
         if (!range_reader.getReader()->producesFilterOnly())
             columns_cache_readers.push_back(range_reader.getReader());
     }
-    previous_steps_columns.resize(range_readers.size());
-    for (size_t i = 1; i < range_readers.size(); ++i)
-        for (const auto & column : range_readers[i - 1].getSampleBlock())
-            previous_steps_columns[i].insert(column.name);
-
     for (size_t i = range_readers.size(); i > 1; --i)
     {
         if (range_readers[i - 1].getReader()->mayEvaluateMissingDefaults())
         {
             last_reader_evaluating_defaults = i - 1;
             break;
+        }
+    }
+
+    previous_steps_columns.resize(range_readers.size());
+    for (size_t i = 1; i < range_readers.size(); ++i)
+    {
+        for (const auto & column : range_readers[i - 1].getSampleBlock())
+            previous_steps_columns[i].insert(column.name);
+
+        /// Steps before `last_reader_evaluating_defaults` preserve projected-out columns in
+        /// `ReadResult::additional_columns` so later steps can evaluate defaults / extract
+        /// subcolumns from them. Advertise those read columns to `fillMissingColumns` as well.
+        if (i <= last_reader_evaluating_defaults)
+        {
+            previous_steps_columns[i].insert(previous_steps_columns[i - 1].begin(), previous_steps_columns[i - 1].end());
+            for (const auto & column : range_readers[i - 1].getReadSampleBlock())
+                previous_steps_columns[i].insert(column.name);
         }
     }
 
@@ -89,6 +169,157 @@ MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeT
         const auto & reader_settings = range_readers.front().getReader()->getMergeTreeReaderSettings();
         collect_prewhere_dropped_marks = reader_settings.use_query_condition_cache
             && reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere.has_value();
+
+        if (!injected_only_map_key_owners.empty())
+        {
+            for (const auto & range_reader : range_readers)
+            {
+                const auto * reader = range_reader.getReader();
+                const auto * prewhere_info = range_reader.getPrewhereInfo();
+                const NameSet * overwritten_skip = (prewhere_info && !prewhere_info->perform_alter_conversions)
+                    ? &prewhere_info->columns_overwritten_by_chain
+                    : nullptr;
+                const auto & original_columns = reader->getOriginalColumns();
+                const auto & reader_columns = reader->getColumns();
+                const auto & physical_columns = reader->getColumnsToRead();
+                auto orig_it = original_columns.begin();
+                auto reader_it = reader_columns.begin();
+                for (size_t pos = 0;
+                     pos < physical_columns.size() && orig_it != original_columns.end() && reader_it != reader_columns.end();
+                     ++pos, ++orig_it, ++reader_it)
+                {
+                    if (reader->isColumnDroppedByPendingMutation(pos) || !injected_only_map_key_owners.contains(orig_it->name))
+                        continue;
+                    const auto storage_name = reader_it->getNameInStorage();
+                    if (overwritten_skip && overwritten_skip->contains(storage_name) && !columns_consumed_by_chain_actions.contains(storage_name))
+                        continue;
+                    if (!physical_columns[pos].type->equals(*orig_it->type)
+                        && isMapOrArrayOfMap(*physical_columns[pos].type)
+                        && isMapOrArrayOfMap(*orig_it->type))
+                    {
+                        skipped_helper_owners.insert(orig_it->name);
+                    }
+                }
+            }
+        }
+
+        if (!patch_readers.empty())
+        {
+            const auto & storage_snapshot = range_readers.front().getReader()->getStorageSnapshot();
+            auto options = GetColumnsOptions(GetColumnsOptions::All).withSubcolumns();
+            NameSet seen_subcolumns;
+
+            auto consider_subcolumn = [&](const String & col_name)
+            {
+                if (!col_name.contains('.') || !seen_subcolumns.insert(col_name).second)
+                    return;
+
+                auto col_in_storage = storage_snapshot->tryGetColumn(options, col_name);
+                if (!col_in_storage || !col_in_storage->isSubcolumn())
+                    return;
+
+                auto split = trySplitMapKeyValueSubcolumn(*col_in_storage->getTypeInStorage(), col_in_storage->getSubcolumnName());
+                const String preferred_owner = split
+                    ? split->getOwnerColumnName(col_in_storage->getNameInStorage())
+                    : col_in_storage->getNameInStorage();
+
+                struct Candidate
+                {
+                    size_t patch_idx;
+                    Int64 max_data_version;
+                    String owner_name;
+                    DataTypePtr owner_type;
+                };
+
+                VectorWithMemoryTracking<Candidate> candidates;
+                for (size_t i = 0; i < patch_readers.size(); ++i)
+                {
+                    const auto & patch = patch_readers[i]->getPatchPart();
+                    const Block & patch_header = patch_readers[i]->getHeader();
+                    if (patch_header.has(col_name))
+                        continue;
+
+                    String owner_name;
+                    String owner_subcol;
+                    if (patch_header.has(preferred_owner))
+                    {
+                        owner_name = preferred_owner;
+                        owner_subcol = split ? split->owner_subcolumn_name : String{};
+                    }
+                    else if (preferred_owner != col_in_storage->getNameInStorage()
+                        && patch_header.has(col_in_storage->getNameInStorage()))
+                    {
+                        owner_name = col_in_storage->getNameInStorage();
+                    }
+                    else
+                    {
+                        continue;
+                    }
+
+                    auto [storage_name_in_patch, owner_name_in_patch]
+                        = resolveColumnNamesInPatch(patch, col_in_storage->getNameInStorage(), owner_subcol);
+                    if (patch.stored_sorting_key_columns.contains(owner_name_in_patch)
+                        || patch.stored_sorting_key_columns.contains(storage_name_in_patch))
+                        continue;
+
+                    auto owner_type = tryGetPatchBlockColumnType(*patch_readers[i], owner_name);
+                    if (!owner_type)
+                        continue;
+
+                    if (!split
+                        && !isAlteredMapKeyValueSubcolumn(
+                            *owner_type, *col_in_storage->getTypeInStorage(), col_in_storage->getSubcolumnName()))
+                        continue;
+
+                    candidates.push_back(Candidate{
+                        .patch_idx = i,
+                        .max_data_version = patch.part->getMaxDataVersion(),
+                        .owner_name = std::move(owner_name),
+                        .owner_type = std::move(owner_type),
+                    });
+                }
+
+                if (candidates.empty())
+                    return;
+
+                std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate & lhs, const Candidate & rhs)
+                {
+                    return lhs.max_data_version > rhs.max_data_version;
+                });
+
+                AlteredMapKeyOwnerPatchPlan plan{.col_in_storage = std::move(*col_in_storage), .groups = {}};
+                for (size_t begin = 0; begin < candidates.size();)
+                {
+                    AlteredMapKeyOwnerPatchGroup group{
+                        .owner_name = candidates[begin].owner_name,
+                        .owner_type = candidates[begin].owner_type,
+                        .patch_indices = {},
+                    };
+                    size_t end = begin;
+                    while (end < candidates.size()
+                        && candidates[end].owner_name == group.owner_name
+                        && candidates[end].owner_type->equals(*group.owner_type))
+                    {
+                        group.patch_indices.push_back(candidates[end].patch_idx);
+                        ++end;
+                    }
+                    plan.groups.push_back(std::move(group));
+                    begin = end;
+                }
+
+                altered_map_key_owner_patches.emplace(col_name, std::move(plan));
+            };
+
+            for (const auto & range_reader : range_readers)
+            {
+                for (const auto & col : range_reader.getReader()->getOriginalColumns())
+                    consider_subcolumn(col.name);
+                for (const auto & col : range_reader.getReadSampleBlock())
+                    consider_subcolumn(col.name);
+                for (const auto & col : range_reader.getSampleBlock())
+                    consider_subcolumn(col.name);
+            }
+        }
     }
 }
 
@@ -422,7 +653,14 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
         first_reader.getReader()->fillVirtualColumns(read_result.columns, read_result.num_rows);
 
         readPatches(first_reader.getReadSampleBlock(), patch_ranges, read_result);
-        executeActionsBeforePrewhere(read_result, read_result.columns, first_reader, {}, previous_steps_columns.front(), read_result.num_rows);
+        executeActionsBeforePrewhere(
+            read_result,
+            read_result.columns,
+            first_reader,
+            {},
+            previous_steps_columns.front(),
+            read_result.num_rows,
+            last_reader_evaluating_defaults > 0);
 
         executePrewhereActions(first_reader, read_result, {}, range_readers.size() == 1, last_reader_evaluating_defaults > 0);
         addPatchVirtuals(read_result, first_reader.getSampleBlock());
@@ -454,7 +692,14 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
             if (num_read_rows == 0)
                 num_read_rows = read_result.num_rows;
 
-            executeActionsBeforePrewhere(read_result, columns, range_readers[i], previous_header, previous_steps_columns[i], num_read_rows);
+            executeActionsBeforePrewhere(
+                read_result,
+                columns,
+                range_readers[i],
+                previous_header,
+                previous_steps_columns[i],
+                num_read_rows,
+                i < last_reader_evaluating_defaults);
             read_result.columns.insert(read_result.columns.end(), columns.begin(), columns.end());
         }
 
@@ -583,7 +828,8 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
     MergeTreeRangeReader & range_reader,
     const Block & previous_header,
     const NameSet & previous_step_columns,
-    size_t num_read_rows) const
+    size_t num_read_rows,
+    bool save_raw_map_key_owners) const
 {
     auto * merge_tree_reader = range_reader.getReader();
     const auto * prewhere_info = range_reader.getPrewhereInfo();
@@ -668,6 +914,47 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
         for (auto & columns_for_patch : columns_for_patches)
             std::erase_if(columns_for_patch, [&](const ColumnForPatch & column) { return derived_from_mutation_result.contains(column.column_name); });
 
+    /// Track which owner columns each patch actually applied in `BeforeConversions`, so
+    /// `applyAlteredMapKeyOwnerPatches` skips only those already baked into the base owner
+    /// while still applying pre-`ALTER` patches for absent/default-filled columns or
+    /// mismatched-type patches.
+    VectorWithMemoryTracking<NameSet> applied_before_conv_owners;
+    if (!patch_readers.empty() && (!altered_map_key_owner_patches.empty() || !injected_only_map_key_owners.empty()))
+    {
+        applied_before_conv_owners.resize(patch_readers.size());
+        std::unordered_map<String, DataTypePtr> base_helper_types;
+        if (!injected_only_map_key_owners.empty())
+        {
+            const auto & original_columns = merge_tree_reader->getOriginalColumns();
+            const auto & physical_columns = merge_tree_reader->getColumnsToRead();
+            auto orig_it = original_columns.begin();
+            for (size_t pos = 0; pos < read_columns.size() && pos < physical_columns.size() && orig_it != original_columns.end(); ++pos, ++orig_it)
+                if (read_columns[pos] && injected_only_map_key_owners.contains(orig_it->name))
+                    base_helper_types.emplace(orig_it->name, physical_columns[pos].type);
+        }
+
+        for (size_t i = 0; i < patch_readers.size(); ++i)
+        {
+            auto & cols_for_patch = columns_for_patches[i];
+            std::erase_if(cols_for_patch, [&](const ColumnForPatch & c)
+            {
+                if (c.order != ColumnForPatch::Order::BeforeConversions)
+                    return false;
+                auto it = base_helper_types.find(c.column_name);
+                if (it == base_helper_types.end())
+                {
+                    applied_before_conv_owners[i].insert(c.column_name);
+                    return false;
+                }
+                auto patch_type = tryGetPatchBlockColumnType(*patch_readers[i], c.column_name);
+                if (patch_type && !patch_type->equals(*it->second))
+                    return true;
+                applied_before_conv_owners[i].insert(c.column_name);
+                return false;
+            });
+        }
+    }
+
     auto apply_patches = [&](ColumnForPatch::Order order)
     {
         /// Apply patches without min version for new columns because
@@ -684,6 +971,11 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
     };
 
     apply_patches(ColumnForPatch::Order::BeforeConversions);
+
+    Columns skipped_helper_map_owners;
+    if (!skipped_helper_owners.empty())
+        skipped_helper_map_owners = extractHelperMapKeySubcolumnsBeforeConversions(
+            merge_tree_reader, result, read_columns, columns_for_patches, derived_from_mutation_result, save_raw_map_key_owners);
 
     /// Apply alter conversions for columns read by this step.
     ///
@@ -753,13 +1045,78 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
         }
     }
 
+    if (!skipped_helper_map_owners.empty())
+    {
+        for (size_t pos = 0; pos < skipped_helper_map_owners.size(); ++pos)
+            if (skipped_helper_map_owners[pos])
+                read_columns[pos] = std::move(skipped_helper_map_owners[pos]);
+    }
+
     apply_patches(ColumnForPatch::Order::AfterConversions);
+
+    /// Apply owner-only patches not already applied to the base owner in `BeforeConversions`
+    /// (e.g. metadata-only `ALTER MODIFY` with `perform_alter_conversions == true`, absent columns
+    /// filled by `fillMissingColumns` without a `DEFAULT` expression, or mismatched-type patches).
+    if (!altered_map_key_owner_patches.empty())
+    {
+        applyAlteredMapKeyOwnerPatches(
+            result_header,
+            read_columns,
+            result.patch_versions_block,
+            /*min_version=*/ {},
+            patch_max_version,
+            result.columns_for_patches,
+            [&](size_t col_idx, size_t patch_idx, const String & owner_name, const PatchPartInfoForReader &)
+            {
+                return read_columns[col_idx] != nullptr
+                    && !derived_from_mutation_result.contains(result_header.getByPosition(col_idx).name)
+                    && (patch_idx >= applied_before_conv_owners.size() || !applied_before_conv_owners[patch_idx].contains(owner_name));
+            });
+    }
+
+    VectorWithMemoryTracking<UInt8> was_null_before_defaults;
+    if (should_evaluate_missing_defaults && !patch_readers.empty())
+    {
+        was_null_before_defaults.resize(read_columns.size(), 0);
+        for (size_t idx = 0; idx < read_columns.size(); ++idx)
+            was_null_before_defaults[idx] = (read_columns[idx] == nullptr);
+    }
 
     /// If some columns absent in part, then evaluate default values
     if (should_evaluate_missing_defaults)
         evaluateMissingDefaults(range_reader, result, previous_header, read_columns);
 
+    if (!was_null_before_defaults.empty())
+    {
+        const auto & original_columns = merge_tree_reader->getOriginalColumns();
+        auto orig_it = original_columns.begin();
+        for (size_t idx = 0; idx < read_columns.size() && orig_it != original_columns.end(); ++idx, ++orig_it)
+        {
+            if (!was_null_before_defaults[idx] || !read_columns[idx] || !orig_it->isSubcolumn())
+                continue;
+            if (auto owner = tryGetMapOwnerColumnName(orig_it->getNameInStorage(), *orig_it->getTypeInStorage(), orig_it->getSubcolumnName()))
+                propagatePatchVersionColumn(result.patch_versions_block, *owner, orig_it->name);
+            propagatePatchVersionColumn(result.patch_versions_block, orig_it->getNameInStorage(), orig_it->name);
+        }
+    }
+
     apply_patches(ColumnForPatch::Order::AfterEvaluatingDefaults);
+
+    if (!was_null_before_defaults.empty() && !altered_map_key_owner_patches.empty())
+    {
+        applyAlteredMapKeyOwnerPatches(
+            result_header,
+            read_columns,
+            result.patch_versions_block,
+            /*min_version=*/ {},
+            patch_max_version,
+            result.columns_for_patches,
+            [&](size_t col_idx, size_t, const String &, const PatchPartInfoForReader &)
+            {
+                return col_idx < was_null_before_defaults.size() && was_null_before_defaults[col_idx]
+                    && !derived_from_mutation_result.contains(result_header.getByPosition(col_idx).name);
+            });
+    }
 
     /// Every column of the step is filled here: a null is a bug of a step above, not a missing column.
     size_t pos = 0;
@@ -988,7 +1345,6 @@ ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & head
     {
         const auto & patch = patch_reader->getPatchPart();
         const auto & patch_columns = patch.part->getColumnsDescription();
-        const auto & alter_conversions = patch.part->getAlterConversions();
 
         const auto & sorting_key_columns = patch.stored_sorting_key_columns;
         auto & columns_for_patch = res.emplace_back();
@@ -998,30 +1354,29 @@ ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & head
             if (isPatchPartSystemColumn(column.name))
                 continue;
 
-            String column_name_in_patch = column.name;
-            if (alter_conversions && alter_conversions->isColumnRenamed(column.name))
+            String name_in_storage = column.name;
+            String subcolumn_name;
+            if (column.name.contains('.'))
             {
-                column_name_in_patch = alter_conversions->getColumnOldName(column.name);
-            }
-            else if (alter_conversions && !alter_conversions->getRenameMap().empty())
-            {
-                /// A rename is recorded for the column, not for its subcolumns.
                 auto options = GetColumnsOptions(GetColumnsOptions::All).withSubcolumns();
-                auto column_in_storage = patch_reader->getReader()->getStorageSnapshot()->tryGetColumn(options, column.name);
-
-                if (column_in_storage && column_in_storage->isSubcolumn()
-                    && alter_conversions->isColumnRenamed(column_in_storage->getNameInStorage()))
+                if (auto column_in_storage = patch_reader->getReader()->getStorageSnapshot()->tryGetColumn(options, column.name);
+                    column_in_storage && column_in_storage->isSubcolumn())
                 {
-                    auto old_name = alter_conversions->getColumnOldName(column_in_storage->getNameInStorage());
-                    column_name_in_patch = Nested::concatenateName(old_name, column_in_storage->getSubcolumnName());
+                    name_in_storage = column_in_storage->getNameInStorage();
+                    subcolumn_name = column_in_storage->getSubcolumnName();
                 }
             }
 
+            auto [storage_name_in_patch, column_name_in_patch] = resolveColumnNamesInPatch(patch, name_in_storage, subcolumn_name);
+
             /// Sorting key columns are never updated.
-            if (sorting_key_columns.contains(column_name_in_patch))
+            if (sorting_key_columns.contains(column_name_in_patch) || sorting_key_columns.contains(storage_name_in_patch))
                 continue;
 
             if (!patch_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, column_name_in_patch))
+                continue;
+
+            if (!patch_reader->getReader()->getColumns().contains(column.name))
                 continue;
 
             /// Add requested column name, not the column name in patch, for correct applying patches.
@@ -1067,21 +1422,79 @@ void MergeTreeReadersChain::applyPatchesAfterReader(ReadResult & result, size_t 
             column.column = ColumnUInt64::create(result.patch_versions_block.rows(), *min_version);
     }
 
-    const auto & result_header = current_reader.getSampleBlock();
-    auto columns_for_patches = getColumnsForPatches(result_header, result.columns);
-
     using enum ColumnForPatch::Order;
-    std::set<ColumnForPatch::Order> suitable_orders = {AfterConversions, AfterEvaluatingDefaults};
+    /// Include `BeforeConversions` so patches written between an on-fly mutation step and a pending
+    /// `ALTER MODIFY COLUMN` (which have `perform_alter_conversions = false`) are still applied;
+    /// `applyPatches` casts mismatched patch columns to the already-converted result column type.
+    std::set<ColumnForPatch::Order> suitable_orders = {BeforeConversions, AfterConversions, AfterEvaluatingDefaults};
 
-    applyPatches(
-        result_header,
-        result.columns,
-        result.patch_versions_block,
-        min_version,
-        max_version,
-        columns_for_patches,
-        suitable_orders,
-        result.columns_for_patches);
+    auto apply_all_patches = [&](const Block & header, Columns & cols)
+    {
+        auto cols_for_patches = getColumnsForPatches(header, cols);
+        /// Dummy `skipped_helper_owners` columns hold default placeholders (physical data lives
+        /// in `result.raw_map_key_owners`): never patch the dummies or bump their versions.
+        if (!skipped_helper_owners.empty())
+        {
+            for (auto & per_patch : cols_for_patches)
+                std::erase_if(per_patch, [&](const ColumnForPatch & c) { return skipped_helper_owners.contains(c.column_name); });
+        }
+        applyPatches(
+            header,
+            cols,
+            result.patch_versions_block,
+            min_version,
+            max_version,
+            cols_for_patches,
+            suitable_orders,
+            result.columns_for_patches);
+        applyAlteredMapKeyOwnerPatches(
+            header,
+            cols,
+            result.patch_versions_block,
+            min_version,
+            max_version,
+            result.columns_for_patches,
+            [](size_t, size_t, const String &, const PatchPartInfoForReader &) { return true; });
+    };
+
+    apply_all_patches(current_reader.getSampleBlock(), result.columns);
+
+    if (!result.additional_columns.empty())
+    {
+        auto additional_header = result.additional_columns.cloneEmpty();
+        auto additional_cols = result.additional_columns.getColumns();
+        apply_all_patches(additional_header, additional_cols);
+        result.additional_columns = additional_header.cloneWithColumns(additional_cols);
+    }
+
+    if (!result.raw_map_key_owners.empty())
+    {
+        auto raw_header = result.raw_map_key_owners.cloneEmpty();
+        auto raw_cols = result.raw_map_key_owners.getColumns();
+        auto raw_columns_for_patches = getColumnsForPatches(raw_header, raw_cols);
+        /// Apply only same-type `BeforeConversions` patches directly onto raw owners so mismatched
+        /// patches never trigger whole-map conversion here (handled lazily by `applyAlteredMapKeyOwnerPatches`).
+        for (size_t i = 0; i < patch_readers.size() && i < raw_columns_for_patches.size(); ++i)
+        {
+            std::erase_if(raw_columns_for_patches[i], [&](const ColumnForPatch & c)
+            {
+                if (c.order != BeforeConversions)
+                    return true;
+                auto patch_type = tryGetPatchBlockColumnType(*patch_readers[i], c.column_name);
+                return patch_type && !patch_type->equals(*raw_header.getByName(c.column_name).type);
+            });
+        }
+        applyPatches(
+            raw_header,
+            raw_cols,
+            result.patch_versions_block,
+            min_version,
+            max_version,
+            raw_columns_for_patches,
+            {BeforeConversions},
+            result.columns_for_patches);
+        result.raw_map_key_owners = raw_header.cloneWithColumns(raw_cols);
+    }
 }
 
 void MergeTreeReadersChain::applyPatches(
@@ -1154,6 +1567,258 @@ void MergeTreeReadersChain::applyPatches(
 
     result_columns = result_block.getColumns();
     result_columns.resize(result_header.columns());
+}
+
+Columns MergeTreeReadersChain::extractHelperMapKeySubcolumnsBeforeConversions(
+    IMergeTreeReader * merge_tree_reader,
+    ReadResult & result,
+    Columns & read_columns,
+    ColumnsForPatches & columns_for_patches,
+    const NameSet & derived_from_mutation_result,
+    bool save_raw_map_key_owners) const
+{
+    const auto & original_columns = merge_tree_reader->getOriginalColumns();
+    const auto & physical_columns = merge_tree_reader->getColumnsToRead();
+
+    struct HelperOwnerInfo
+    {
+        String name;
+        size_t pos;
+        DataTypePtr target_type;
+    };
+
+    VectorWithMemoryTracking<HelperOwnerInfo> helper_owner_list;
+    UnorderedMapWithMemoryTracking<String, size_t> helper_owner_pos;
+    {
+        auto orig_it = original_columns.begin();
+        for (size_t pos = 0; pos < read_columns.size() && pos < physical_columns.size() && orig_it != original_columns.end();
+             ++pos, ++orig_it)
+        {
+            if (read_columns[pos] && skipped_helper_owners.contains(orig_it->name))
+            {
+                if (helper_owner_pos.emplace(orig_it->name, pos).second)
+                    helper_owner_list.push_back(HelperOwnerInfo{orig_it->name, pos, orig_it->type});
+            }
+        }
+    }
+
+    if (!helper_owner_list.empty() || !result.raw_map_key_owners.empty())
+    {
+        auto orig_it = original_columns.begin();
+        for (size_t idx = 0; idx < read_columns.size() && orig_it != original_columns.end(); ++idx, ++orig_it)
+        {
+            if (read_columns[idx] || !orig_it->isSubcolumn() || !merge_tree_reader->isAlteredMapKeySubcolumn(idx)
+                || derived_from_mutation_result.contains(orig_it->name))
+                continue;
+
+            auto split = trySplitMapKeyValueSubcolumn(*orig_it->getTypeInStorage(), orig_it->getSubcolumnName());
+            if (!split)
+                continue;
+
+            String owner_name = split->getOwnerColumnName(orig_it->getNameInStorage());
+            if (!injected_only_map_key_owners.contains(owner_name))
+                continue;
+
+            ColumnPtr owner_col;
+            DataTypePtr source_owner_type;
+            if (auto it = helper_owner_pos.find(owner_name); it != helper_owner_pos.end())
+            {
+                owner_col = read_columns[it->second];
+                source_owner_type = physical_columns[it->second].type;
+            }
+            else if (const auto * saved_owner = result.raw_map_key_owners.findByName(owner_name))
+            {
+                owner_col = saved_owner->column;
+                source_owner_type = saved_owner->type;
+            }
+
+            if (auto extracted = tryExtractAlteredMapKeySubcolumn(
+                    owner_col, source_owner_type, split->owner_type, split->key_subcolumn_name))
+            {
+                read_columns[idx] = std::move(extracted);
+                propagatePatchVersionColumn(result.patch_versions_block, owner_name, orig_it->name);
+            }
+        }
+    }
+
+    if (helper_owner_list.empty())
+        return {};
+
+    Columns skipped_helper_map_owners(read_columns.size());
+    for (const auto & info : helper_owner_list)
+    {
+        if (save_raw_map_key_owners && !result.raw_map_key_owners.has(info.name))
+            result.raw_map_key_owners.insert({read_columns[info.pos], physical_columns[info.pos].type, info.name});
+
+        auto dummy = info.target_type->createColumn();
+        dummy->insertManyDefaults(result.num_rows);
+        skipped_helper_map_owners[info.pos] = std::move(dummy);
+        read_columns[info.pos] = nullptr;
+    }
+
+    /// Do not apply `AfterConversions` / `AfterEvaluatingDefaults` patches to dummy
+    /// `skipped_helper_map_owners` columns: doing so would bump `versions[owner_name]`
+    /// above the actual version stored in `result.raw_map_key_owners[owner_name]`.
+    for (auto & cols_for_patch : columns_for_patches)
+    {
+        std::erase_if(cols_for_patch, [&](const ColumnForPatch & c)
+        {
+            return c.order != ColumnForPatch::Order::BeforeConversions && helper_owner_pos.contains(c.column_name);
+        });
+    }
+
+    return skipped_helper_map_owners;
+}
+
+void MergeTreeReadersChain::applyAlteredMapKeyOwnerPatches(
+    const Block & result_header,
+    Columns & result_columns,
+    Block & versions_block,
+    std::optional<UInt64> min_version,
+    std::optional<UInt64> max_version,
+    const Block & additional_columns,
+    const std::function<bool(size_t col_idx, size_t patch_idx, const String & owner_name, const PatchPartInfoForReader & patch)> & should_apply) const
+{
+    if (altered_map_key_owner_patches.empty() || result_columns.empty())
+        return;
+
+    size_t num_rows = 0;
+    for (const auto & col : result_columns)
+    {
+        if (col)
+        {
+            num_rows = col->size();
+            break;
+        }
+    }
+    if (num_rows == 0)
+        return;
+
+    UInt64 source_data_version = patch_readers.front()->getPatchPart().source_data_version;
+    if (min_version.has_value())
+        source_data_version = std::max(source_data_version, *min_version);
+
+    const auto & part_name = range_readers.front().getReader()->data_part_info_for_read->getPartName();
+
+    /// Built lazily on the first column that actually has applicable owner-only patch groups.
+    std::optional<Block> patch_key_columns;
+    auto get_patch_key_columns = [&]() -> const Block &
+    {
+        if (!patch_key_columns)
+        {
+            patch_key_columns = additional_columns;
+            Block current_block;
+            for (size_t i = 0; i < result_header.columns() && i < result_columns.size(); ++i)
+                if (result_columns[i])
+                    current_block.insert({result_columns[i], result_header.getByPosition(i).type, result_header.getByPosition(i).name});
+            addPatchVirtuals(*patch_key_columns, current_block);
+        }
+        return *patch_key_columns;
+    };
+
+    for (size_t col_idx = 0; col_idx < result_header.columns() && col_idx < result_columns.size(); ++col_idx)
+    {
+        if (!result_columns[col_idx])
+            continue;
+
+        const auto & col_header = result_header.getByPosition(col_idx);
+        auto plan_it = altered_map_key_owner_patches.find(col_header.name);
+        if (plan_it == altered_map_key_owner_patches.end())
+            continue;
+
+        const auto & plan = plan_it->second;
+        const NameAndTypePair target_subcolumn{
+            plan.col_in_storage.getNameInStorage(),
+            plan.col_in_storage.getSubcolumnName(),
+            plan.col_in_storage.getTypeInStorage(),
+            col_header.type};
+
+        for (const auto & group : plan.groups)
+        {
+            std::vector<PatchReadResultToApply> group_patch_results;
+            Names updated_columns{group.owner_name};
+            for (size_t p_idx : group.patch_indices)
+            {
+                if (patches_results[p_idx].empty())
+                    continue;
+                const auto & patch = patch_readers[p_idx]->getPatchPart();
+                if (min_version.has_value() && !patchHasHigherDataVersion(*patch.part, *min_version))
+                    continue;
+                if (max_version.has_value() && patchHasHigherDataVersion(*patch.part, *max_version))
+                    continue;
+                if (!should_apply(col_idx, p_idx, group.owner_name, patch))
+                    continue;
+                for (const auto & patch_result : patches_results[p_idx])
+                    group_patch_results.push_back(PatchReadResultToApply{patch, patch_result, updated_columns});
+            }
+
+            if (group_patch_results.empty())
+                continue;
+
+            const Block & key_columns = get_patch_key_columns();
+            auto & dst_versions = addDataVersionForColumn(versions_block, col_header.name, num_rows, source_data_version);
+
+            Block temp_versions;
+            String temp_ver_name = PartDataVersionColumn::name + "_" + group.owner_name;
+            auto temp_ver_col = ColumnUInt64::create(num_rows);
+            temp_ver_col->getData().assign(dst_versions.begin(), dst_versions.end());
+            temp_versions.insert({ColumnPtr(std::move(temp_ver_col)), make_intrusive<DataTypeUInt64>(), temp_ver_name});
+
+            auto temp_owner_col = group.owner_type->createColumn();
+            temp_owner_col->insertManyDefaults(num_rows);
+            Block temp_block;
+            temp_block.insert({ColumnPtr(std::move(temp_owner_col)), group.owner_type, group.owner_name});
+            addPatchVirtuals(temp_block, key_columns);
+
+            applyPatchesToBlock(
+                temp_block,
+                temp_versions,
+                key_columns,
+                group_patch_results,
+                source_data_version,
+                part_name);
+
+            auto new_versions = getColumnUInt64Data(std::as_const(temp_versions), temp_ver_name);
+            PaddedPODArray<size_t> winning_rows;
+            for (size_t r = 0; r < num_rows; ++r)
+                if (new_versions[r] > dst_versions[r])
+                    winning_rows.push_back(r);
+
+            if (winning_rows.empty())
+                continue;
+
+            const auto & patched_owner = *temp_block.getByName(group.owner_name).column;
+            auto winning_owner_mut = group.owner_type->createColumn();
+            winning_owner_mut->reserve(winning_rows.size());
+            for (size_t r : winning_rows)
+                winning_owner_mut->insertFrom(patched_owner, r);
+
+            Block winning_owner_block{{ColumnPtr(std::move(winning_owner_mut)), group.owner_type, group.owner_name}};
+            ColumnPtr extracted = tryGetSubcolumnFromBlock(
+                winning_owner_block, plan.col_in_storage.getTypeInStorage(), target_subcolumn);
+            if (!extracted)
+                continue;
+
+            ColumnPtr full_dst = removeSpecialRepresentations(result_columns[col_idx]->convertToFullColumnIfConst());
+            ColumnPtr full_src = removeSpecialRepresentations(extracted->convertToFullColumnIfConst());
+            auto merged = col_header.type->createColumn();
+            merged->reserve(num_rows);
+            size_t win_idx = 0;
+            for (size_t r = 0; r < num_rows; ++r)
+            {
+                if (win_idx < winning_rows.size() && winning_rows[win_idx] == r)
+                {
+                    merged->insertFrom(*full_src, win_idx++);
+                    dst_versions[r] = new_versions[r];
+                }
+                else
+                {
+                    merged->insertFrom(*full_dst, r);
+                }
+            }
+            result_columns[col_idx] = std::move(merged);
+        }
+    }
 }
 
 }

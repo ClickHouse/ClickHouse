@@ -31,9 +31,24 @@ NameSet injectRequiredColumns(
 /// the default expressions on a block that does not contain the columns they refer to.
 bool canReadTextIndexInPart(const IMergeTreeIndex & index, const IMergeTreeDataPartInfoForReader & part_info);
 
-/// Whether the part omits the column `name_in_part` (a missing-column marker) whose write-time type has no subcolumn `subcolumn_name`.
-bool isSubcolumnMissingFromMarkerType(
-    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader, const String & name_in_part, const String & subcolumn_name);
+/// Returns the narrowest parent column name to inject or read for an altered `Map` key subcolumn:
+/// when the `Map` is nested inside a container (e.g. `t.m.key_a` in `Tuple(m Map(...), bad String)`)
+/// and the enclosing `Map` (`t.m`) also exists in `type_in_part`, returns `t.m` so unrelated sibling
+/// elements (`t.bad`) are never read or converted; otherwise returns `column_in_storage.getNameInStorage`.
+String getColumnToInjectForAlteredMapKey(
+    const NameAndTypePair & column_in_storage,
+    const IDataType & type_in_part,
+    const SerializationPtr & serialization_in_part = nullptr);
+
+/// If `column_in_storage` is a subcolumn that cannot be read directly from `data_part_info_for_reader`
+/// (an altered `Map` key subcolumn backed by a physical column or missing-column marker, or a subcolumn
+/// absent from a physical column's or missing-column marker's older type), returns the narrowest owner
+/// column name to inject.
+std::optional<String> tryGetOwnerToInjectForDeferredSubcolumn(
+    const NameAndTypePair & column_in_storage,
+    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
+    const AlterConversionsPtr & alter_conversions,
+    bool share_nested);
 
 PrewhereExprStepPtr createLightweightDeleteStep(bool remove_filter_column);
 

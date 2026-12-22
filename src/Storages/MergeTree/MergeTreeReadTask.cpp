@@ -283,7 +283,8 @@ MergeTreeReadersChain MergeTreeReadTask::createReadersChain(
     const Readers & task_readers,
     const PrewhereExprInfo & prewhere_actions,
     const ReadStepsPerformanceCounters & read_steps_performance_counters,
-    bool collect_predicate_statistics)
+    bool collect_predicate_statistics,
+    NameSet injected_only_map_key_owners)
 {
     if (prewhere_actions.steps.size() != task_readers.prewhere.size())
     {
@@ -350,7 +351,8 @@ MergeTreeReadersChain MergeTreeReadTask::createReadersChain(
             can_read_incomplete_granules);
     }
 
-    return MergeTreeReadersChain{std::move(range_readers), task_readers.patches};
+    return MergeTreeReadersChain{
+        std::move(range_readers), task_readers.patches, std::move(injected_only_map_key_owners)};
 }
 
 void MergeTreeReadTask::initializeReadersChain(
@@ -376,7 +378,7 @@ void MergeTreeReadTask::initializeReadersChain(
 
     readers_chain = createReadersChain(
         readers, all_prewhere_actions, read_steps_performance_counters,
-        collect_predicate_statistics);
+        collect_predicate_statistics, info->task_columns.injected_only_map_key_owners);
 }
 
 void MergeTreeReadTask::initializeIndexReader(const MergeTreeIndexBuildContextPtr & index_build_context, const LazyMaterializingRowsPtr & lazy_materializing_rows)

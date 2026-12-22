@@ -433,6 +433,7 @@ void MergeTreeRangeReader::ReadResult::clear()
     num_rows = 0;
     columns.clear();
     additional_columns.clear();
+    raw_map_key_owners.clear();
     columns_for_patches.clear();
 }
 
@@ -492,6 +493,11 @@ void MergeTreeRangeReader::ReadResult::checkInternalConsistency() const
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Number of rows in additional columns {} is not equal to number of rows in result columns {}",
             additional_columns.rows(), num_rows);
+
+    if (!raw_map_key_owners.empty() && raw_map_key_owners.rows() != num_rows)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Number of rows in raw map key owner columns {} is not equal to number of rows in result columns {}",
+            raw_map_key_owners.rows(), num_rows);
 
     /// Check that columns for patches have the same number of rows as the main columns.
     if (!columns_for_patches.empty() && columns_for_patches.rows() != num_rows)
@@ -638,6 +644,10 @@ std::string MergeTreeRangeReader::ReadResult::dumpInfo() const
     {
         out << ", additional_columns: " << additional_columns.dumpStructure();
     }
+    if (!raw_map_key_owners.empty())
+    {
+        out << ", raw_map_key_owners: " << raw_map_key_owners.dumpStructure();
+    }
     if (!columns_for_patches.empty())
     {
         out << ", columns_for_patches: " << columns_for_patches.dumpStructure();
@@ -682,6 +692,7 @@ void MergeTreeRangeReader::ReadResult::applyFilter(const FilterWithCachedCount &
 
     filterColumns(columns, filter);
     filterBlock(additional_columns, filter);
+    filterBlock(raw_map_key_owners, filter);
     filterBlock(columns_for_patches, filter);
     filterBlock(patch_versions_block, filter);
 
@@ -771,6 +782,7 @@ void MergeTreeRangeReader::ReadResult::optimize(const FilterWithCachedCount & cu
             /// If all zeros are in granule tails, we can use shrink to filter out rows.
             shrink(columns, rows_per_granule_previous); /// shrink acts as filtering in such case
             shrink(additional_columns, rows_per_granule_previous);
+            shrink(raw_map_key_owners, rows_per_granule_previous);
             shrink(columns_for_patches, rows_per_granule_previous);
             shrink(patch_versions_block, rows_per_granule_previous);
 
@@ -1917,6 +1929,9 @@ void MergeTreeRangeReader::executePrewhereActionsAndFilterColumns(ReadResult & r
         }
 
         result.additional_columns.clear();
+
+        if (!keep_additional_columns)
+            result.raw_map_key_owners.clear();
 
         if (keep_additional_columns)
         {
