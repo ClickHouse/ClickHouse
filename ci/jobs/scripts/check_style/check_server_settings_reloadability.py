@@ -231,18 +231,10 @@ def _added_names_from_workspace():
 
 
 def main(lists_only=False, added_names_file=None):
-    # `lists_only` is set by the caller when there is no added set to check (ServerSettings.cpp
-    # unchanged, a non-PR run, or the hook could not compute it): only the list well-formedness is
-    # checked.
-    # `added_names_file`, when set, holds the names this change ADDS (one per line, possibly empty),
-    # precomputed by the workflow hook. When it is None (local runs) the added set is derived from
-    # the working tree and the git merge base.
-    #
-    # Bias: the gate prefers a miss to a false positive. It fails open (skips the added-settings
-    # check) whenever the added set cannot be determined - a read failure, an unavailable base, an
-    # unreadable input - so it never blocks a PR on its own inability to compute. Only a list
-    # well-formedness problem (including a deleted mandatory list) and a confidently-computed,
-    # unclassified addition fail the check.
+    # `lists_only`: no added set to check (ServerSettings.cpp unchanged, a non-PR run, or the hook
+    # could not compute it) - only validate the lists. `added_names_file`: the names this change
+    # adds, precomputed by the hook; when absent (local runs) they are derived from the working tree
+    # and the git merge base. The fail-open bias and what fails the check are described at the top.
     errors, classified = _list_wellformedness_errors()
     if lists_only:
         return _report(errors)
