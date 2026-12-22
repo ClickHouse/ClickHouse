@@ -128,7 +128,7 @@ FiltersAndLimitOfSource collectFiltersAndLimitOfSource(const Stack & stack)
     return result;
 }
 
-void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
+void optimizePrimaryKeyConditionAndLimit(const Stack & stack, const QueryPlanOptimizationSettings & optimization_settings)
 {
     auto * source_step_with_filter = dynamic_cast<SourceStepWithFilterBase *>(stack.back().node->step.get());
     if (!source_step_with_filter)
@@ -139,7 +139,8 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
         source_step_with_filter->addFilter(std::move(filter.dag), std::move(filter.column_name));
     if (collected.limit)
         source_step_with_filter->setLimit(*collected.limit);
-    if (collected.no_rows_needed)
+    /// A plan built for distributed execution keeps the ranges: its reads are chosen and split into tasks by them.
+    if (collected.no_rows_needed && !optimization_settings.make_distributed_plan)
         if (auto * read_from_merge_tree = typeid_cast<ReadFromMergeTree *>(source_step_with_filter))
             read_from_merge_tree->setNoRowsNeeded();
 
