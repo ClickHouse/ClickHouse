@@ -35,6 +35,10 @@ SETTINGS transform_null_in = 1;
 SELECT n, isNull(n), n IN (SELECT NULL), n NOT IN (SELECT NULL)
 FROM format(Native, unhex('0102016e114e756c6c61626c65284e6f7468696e672900013030'))
 SETTINGS transform_null_in = 1;
+-- A `groupArray` state written by master from the mixed null map above.
+SELECT s, arrayMap(t -> t.1 IN (SELECT NULL), s)
+FROM (SELECT finalizeAggregation(materialize(CAST(unhex('020200000101'), 'AggregateFunction(groupArray, Tuple(Nullable(Nothing)))'))) AS s)
+SETTINGS transform_null_in = 1;
 DROP TABLE IF EXISTS t_nullable_nothing;
 CREATE TABLE t_nullable_nothing (a UInt64, x Tuple(Nullable(Nothing))) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_nullable_nothing SELECT number, tuple(toNullable(materialize([])[1])) FROM numbers(3);
