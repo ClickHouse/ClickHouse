@@ -54,6 +54,7 @@ namespace ErrorCodes
     extern const int TYPE_MISMATCH;
     extern const int SUPPORT_IS_DISABLED;
     extern const int ARGUMENT_OUT_OF_BOUND;
+    extern const int DECIMAL_OVERFLOW;
     extern const int CANNOT_READ_ALL_DATA;
     extern const int INCORRECT_DATA;
 }
@@ -375,8 +376,10 @@ bool ValuesBlockInputFormat::tryReadValue(IColumn & column, size_t column_idx)
     }
     catch (Exception & e)
     {
-        /// Do not consider decimal overflow as parse error to avoid attempts to parse it as expression with float literal
-        bool decimal_overflow = e.code() == ErrorCodes::ARGUMENT_OUT_OF_BOUND;
+        /// Do not consider decimal overflow as parse error to avoid attempts to parse it as expression with float literal.
+        /// The same goes for a `DateTime64` that is out of range (`DECIMAL_OVERFLOW`): as an expression,
+        /// an out-of-range number would be stored saturated instead of being rejected.
+        bool decimal_overflow = e.code() == ErrorCodes::ARGUMENT_OUT_OF_BOUND || e.code() == ErrorCodes::DECIMAL_OVERFLOW;
         /// A throwing read cancels its buffer for good, and the recovery below reads it again.
         if (!isParseError(e.code()) || decimal_overflow || buf->isCanceled())
         {
@@ -421,6 +424,8 @@ bool ValuesBlockInputFormat::tryReadValue(IColumn & column, size_t column_idx)
 
 namespace
 {
+    /// Replaces the NULL elements of a composite value that cannot be stored in its target type with the default value,
+    /// for `input_format_null_as_default`.
     void tryToReplaceNullFieldsInComplexTypesWithDefaultValues(Field & value, const IDataType & data_type)
     {
         checkStackSize();
@@ -452,21 +457,18 @@ namespace
         }
         else if (type.isArray() && value.getType() == Field::Types::Array)
         {
-            const DataTypeArray & type_aray = static_cast<const DataTypeArray &>(data_type);
-            const auto & element_type = *(type_aray.getNestedType());
+            const DataTypeArray & type_array = static_cast<const DataTypeArray &>(data_type);
+            const auto & element_type = *(type_array.getNestedType());
 
             if (element_type.isNullable())
                 return;
 
-            Array & array_value = value.safeGet<Array>();
-            size_t array_value_size = array_value.size();
-
-            for (size_t i = 0; i < array_value_size; ++i)
+            for (auto & element : value.safeGet<Array>())
             {
-                if (array_value[i].isNull())
-                    array_value[i] = element_type.getDefault();
+                if (element.isNull())
+                    element = element_type.getDefault();
 
-                tryToReplaceNullFieldsInComplexTypesWithDefaultValues(array_value[i], element_type);
+                tryToReplaceNullFieldsInComplexTypesWithDefaultValues(element, element_type);
             }
         }
         else if (type.isMap() && value.getType() == Field::Types::Map)
@@ -476,12 +478,9 @@ namespace
             const auto & key_type = *type_map.getKeyType();
             const auto & value_type = *type_map.getValueType();
 
-            auto & map = value.safeGet<Map>();
-            size_t map_size = map.size();
-
-            for (size_t i = 0; i < map_size; ++i)
+            for (auto & entry : value.safeGet<Map>())
             {
-                auto & map_entry = map[i].safeGet<Tuple>();
+                auto & map_entry = entry.safeGet<Tuple>();
 
                 auto & entry_key = map_entry[0];
                 auto & entry_value = map_entry[1];
@@ -889,7 +888,8 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
         }
         catch (Exception & e)
         {
-            bool decimal_overflow = e.code() == ErrorCodes::ARGUMENT_OUT_OF_BOUND;
+            /// See `tryReadValue`.
+            bool decimal_overflow = e.code() == ErrorCodes::ARGUMENT_OUT_OF_BOUND || e.code() == ErrorCodes::DECIMAL_OVERFLOW;
             if (!isParseError(e.code()) || decimal_overflow)
             {
                 e.recordToSystemErrors();
