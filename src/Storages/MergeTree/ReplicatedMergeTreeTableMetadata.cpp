@@ -50,7 +50,7 @@ static String formattedASTNormalized(const ASTPtr & ast)
     return ast_normalized->formatIgnoringRedundantParentheses();
 }
 
-/// Keeper can keep a function alias as an older version wrote it, while the local definitions have it normalized.
+/// Keeper may store a function alias as written by an older version, while the local definitions are normalized.
 static String formattedDefinitionsNormalized(const String & definitions, IParser && parser)
 {
     if (definitions.empty())
@@ -449,7 +449,8 @@ bool ReplicatedMergeTreeTableMetadata::checkEquals(
     /// so at this point `from_zk.skip_indices` only contains explicit indices.
     constexpr bool escape_index_filenames = true; /// It doesn't matter here, as we compare parsed strings
     String parsed_zk_skip_indices = IndicesDescription::parse(
-        formattedDefinitionsNormalized(from_zk.skip_indices, ParserIndexDeclarationList()), columns, escape_index_filenames, context).allToString();
+        formattedDefinitionsNormalized(from_zk.skip_indices, ParserIndexDeclarationList()), columns, escape_index_filenames, context)
+        .allToString();
     if (skip_indices != parsed_zk_skip_indices)
     {
         handleTableMetadataMismatch(table_name_for_error_message, "skip indexes", from_zk.skip_indices, parsed_zk_skip_indices, skip_indices, strict_check, logger);

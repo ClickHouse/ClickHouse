@@ -24,15 +24,17 @@ CREATE TABLE t_06359_r1
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_06359', 'r1')
 ORDER BY key;
 
--- Put the aliases back into the Keeper metadata, as servers before 27.1 wrote `ST_PointFromWKB`.
+-- Put the aliases back into the Keeper metadata of the table and its replica, as servers before 27.1 wrote `ST_PointFromWKB`.
 INSERT INTO system.zookeeper (path, name, value)
 SELECT path, name, replaceAll(replaceAll(value, 'readWKBPoint(', 'ST_PointFromWKB('), 'lower(', 'LCASE(')
 FROM system.zookeeper
-WHERE path = '/clickhouse/tables/' || currentDatabase() || '/t_06359' AND name = 'metadata';
+WHERE path IN ('/clickhouse/tables/' || currentDatabase() || '/t_06359', '/clickhouse/tables/' || currentDatabase() || '/t_06359/replicas/r1')
+    AND name = 'metadata';
 
 SELECT value LIKE '%ST_PointFromWKB(wkb)%LCASE(s)%LCASE(s)%'
 FROM system.zookeeper
-WHERE path = '/clickhouse/tables/' || currentDatabase() || '/t_06359' AND name = 'metadata';
+WHERE path IN ('/clickhouse/tables/' || currentDatabase() || '/t_06359', '/clickhouse/tables/' || currentDatabase() || '/t_06359/replicas/r1')
+    AND name = 'metadata';
 
 CREATE TABLE t_06359_r2 AS t_06359_r1
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_06359', 'r2')
