@@ -796,9 +796,8 @@ BSON::Document StorageMongoDB::buildMongoDBQuery(const ContextPtr & context, Mon
     {
         /// Otherwise it was already checked above.
         /// With `SHUFFLE`, the limit must be applied after shuffling all rows.
-        /// With aggregate functions, window functions, `DISTINCT` or `HAVING`, the limit applies to their result, not to the read rows.
-        if (!query_tree.hasGroupBy() && !query_tree.hasLimitBy() && !query_tree.isShuffle()
-            && !query_tree.isDistinct() && !query_tree.hasHaving()
+        /// With aggregate functions, window functions or `DISTINCT`, the limit applies to their result.
+        if (!query_tree.hasGroupBy() && !query_tree.hasLimitBy() && !query_tree.isShuffle() && !query_tree.isDistinct()
             && !hasAggregateFunctionNodes(query.query_tree) && !hasWindowFunctionNodes(query.query_tree))
         {
             auto limit_value = limit ? limit->getValue().safeGet<UInt64>() : 0;

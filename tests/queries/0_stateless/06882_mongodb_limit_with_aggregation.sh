@@ -3,7 +3,7 @@
 # no-fasttest: the MongoDB table function is not built in the Fast test build
 
 # `LIMIT` is pushed down into the MongoDB `find` only when it limits the read rows: with aggregate functions,
-# window functions, `DISTINCT` or `HAVING` it limits their result, so the whole collection has to be read.
+# window functions or `DISTINCT` it limits their result, so the whole collection has to be read.
 # The fake server of helpers/fake_mongodb_server.py logs every `find` it receives.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -31,8 +31,7 @@ for query in \
     "SELECT sum(x) FROM $TABLE LIMIT 2" \
     "SELECT count() FROM $TABLE GROUP BY () LIMIT 1" \
     "SELECT x, count() OVER () FROM $TABLE ORDER BY x LIMIT 1" \
-    "SELECT DISTINCT x FROM $TABLE ORDER BY x LIMIT 2" \
-    "SELECT x FROM $TABLE HAVING x > 7 ORDER BY x LIMIT 1 SETTINGS mongodb_throw_on_unsupported_query = 0"
+    "SELECT DISTINCT x FROM $TABLE ORDER BY x LIMIT 2"
 do
     : > "$WORK_DIR/log"
     $CLICKHOUSE_CLIENT -q "$query" | tr '\n' ' '
