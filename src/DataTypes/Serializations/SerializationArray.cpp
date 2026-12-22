@@ -18,6 +18,7 @@
 #include <Formats/ParseError.h>
 
 #include <algorithm>
+#include <optional>
 
 namespace DB
 {
@@ -889,6 +890,18 @@ void SerializationArray::serializeTextCSV(const IColumn & column, size_t row_num
 }
 
 
+/// The outer field has already been extracted. Inside it, deserializeTextImpl separates array elements with commas.
+static const FormatSettings & getCSVArrayElementSettings(const FormatSettings & settings, std::optional<FormatSettings> & storage)
+{
+    if (settings.csv.delimiter == ',' && settings.csv.custom_delimiter.empty())
+        return settings;
+
+    storage.emplace(settings);
+    storage->csv.delimiter = ',';
+    storage->csv.custom_delimiter.clear();
+    return *storage;
+}
+
 void SerializationArray::deserializeTextCSV(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
 {
     String s;
@@ -897,13 +910,15 @@ void SerializationArray::deserializeTextCSV(IColumn & column, ReadBuffer & istr,
 
     if (settings.csv.arrays_as_nested_csv)
     {
+        std::optional<FormatSettings> storage;
+        const auto & element_settings = getCSVArrayElementSettings(settings, storage);
         deserializeTextImpl(column, rb,
             [&](IColumn & nested_column)
             {
                 if (settings.null_as_default && !isColumnNullableOrLowCardinalityNullable(nested_column))
-                    SerializationNullable::deserializeNullAsDefaultOrNestedTextCSV(nested_column, rb, settings, nested, nested_type.get());
+                    SerializationNullable::deserializeNullAsDefaultOrNestedTextCSV(nested_column, rb, element_settings, nested, nested_type.get());
                 else
-                    nested->deserializeTextCSV(nested_column, rb, settings);
+                    nested->deserializeTextCSV(nested_column, rb, element_settings);
             }, true);
     }
     else
@@ -928,11 +943,13 @@ bool SerializationArray::tryDeserializeTextCSV(IColumn & column, ReadBuffer & is
 
     if (settings.csv.arrays_as_nested_csv)
     {
+        std::optional<FormatSettings> storage;
+        const auto & element_settings = getCSVArrayElementSettings(settings, storage);
         auto read_nested = [&](IColumn & nested_column)
         {
             if (settings.null_as_default && !isColumnNullableOrLowCardinalityNullable(nested_column))
-                return SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextCSV(nested_column, rb, settings, nested, nested_type.get());
-            return nested->tryDeserializeTextCSV(nested_column, rb, settings);
+                return SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextCSV(nested_column, rb, element_settings, nested, nested_type.get());
+            return nested->tryDeserializeTextCSV(nested_column, rb, element_settings);
         };
 
         return deserializeTextImpl<bool>(column, rb, read_nested, true);
