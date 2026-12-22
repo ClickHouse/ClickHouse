@@ -53,7 +53,7 @@ SYSTEM SYNC REPLICA merged_r2 PULL;
 SYSTEM START FETCHES merged_r2;
 SYSTEM SYNC REPLICA merged_r2;
 SYSTEM FLUSH LOGS part_log;
-SELECT count() FROM system.part_log WHERE event_date >= yesterday() AND database = currentDatabase() AND table = 'merged_r2' AND event_type = 'DownloadPart';
+SELECT count() FROM system.part_log WHERE event_date >= yesterday() AND database = currentDatabase() AND table = 'merged_r2' AND event_type = 'DownloadPart' AND error = 0;
 
 DROP TABLE src_r1 SYNC;
 DROP TABLE src_r2 SYNC;
