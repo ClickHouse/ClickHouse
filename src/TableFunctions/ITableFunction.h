@@ -185,6 +185,12 @@ public:
     /// in readonly mode and the query is not an insert.
     void checkCreateTemporaryTableAccess(ContextPtr context, bool is_insert_query) const;
 
+    /// Metadata of an `Alias` is its target's, so reading it also needs `access_type` on the target,
+    /// the way `DESCRIBE` of that name does. Takes the resolved storage so the check binds to the
+    /// object whose metadata is consumed.
+    void checkSourceStorageAccess(
+        const ContextPtr & context, const StoragePtr & storage, const StorageID & table_id, AccessType access_type) const;
+
     /// The URI of the function for permission checking. Can be an empty string if not applicable.
     /// For example, for url('https://foo.bar') the URI would be 'https://foo.bar'.
     virtual String getFunctionURI() const { return {}; }
