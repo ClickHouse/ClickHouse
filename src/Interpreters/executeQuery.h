@@ -9,6 +9,7 @@
 #include <Interpreters/QueryFlags.h>
 #include <Interpreters/QueryLogElement.h>
 #include <QueryPipeline/BlockIO.h>
+#include <Storages/IStorage_fwd.h>
 
 #include <future>
 #include <memory>
@@ -210,4 +211,8 @@ std::pair<std::shared_ptr<QueryFuzzer>, std::unique_lock<std::mutex>> getGlobalA
 /// The AST fuzzer drops each database it creates with everything under its name. Throws if `uuid` is the one the fuzzer gave a
 /// database its running statement creates, and a database of this name is detached or left files behind. Call under the DDL guard.
 void checkNameOfFuzzedDatabaseCopy(const String & database_name, const UUID & uuid, const ContextPtr & context);
+
+/// The AST fuzzer drops a table it creates in a database without UUIDs only while its name still holds the table its statement
+/// created. Records `table` if `uuid` is the one the fuzzer gave the table. Call under the DDL guard of the table's name.
+void addFuzzedTableCopy(const UUID & uuid, const StoragePtr & table);
 }

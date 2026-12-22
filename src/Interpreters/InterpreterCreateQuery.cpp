@@ -3580,6 +3580,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
 
     database = DatabaseCatalog::instance().getDatabase(create.getDatabase());
     bool has_explicit_uuid = create.uuid != UUIDHelpers::Nil || create.hasInnerUUIDs();
+    const UUID requested_uuid = create.uuid;
     assertOrSetUUID(create, database);
 
     String storage_name = create.is_dictionary ? "Dictionary" : "Table";
@@ -3870,6 +3871,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         getContext()->clearCaches();
 
     database->createTable(getContext(), create.getTable(), res, query_ptr);
+    addFuzzedTableCopy(requested_uuid, res);
 
     /// Move table data to the proper place. Wo do not move data earlier to avoid situations
     /// when data directory moved, but table has not been created due to some error.
