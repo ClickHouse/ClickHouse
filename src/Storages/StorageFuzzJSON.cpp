@@ -414,8 +414,13 @@ void fuzzJSONObject(
     if (should_fuzz)
         fuzzSingleJSONNode(*next_node, config, rnd, depth, node_count);
 
-    FormatSettings format_settings;
-    format_settings.json.escape_forward_slashes = false;
+    /// Constructing `FormatSettings` is not cheap, and this function is called for every JSON node.
+    static const FormatSettings format_settings = []
+    {
+        FormatSettings settings;
+        settings.json.escape_forward_slashes = false;
+        return settings;
+    }();
 
     if (next_node->key)
     {
