@@ -697,6 +697,33 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
     return false;
 }
 
+std::shared_ptr<ConditionSelectivityEstimator> ConditionSelectivityEstimator::clone(ContextPtr context_) const
+{
+    auto result = std::make_shared<ConditionSelectivityEstimator>(std::move(context_));
+    result->total_rows = total_rows;
+    result->described_rows = described_rows;
+    for (const auto & [column_name, column_estimator] : column_estimators)
+        result->column_estimators[column_name].stats = column_estimator.stats ? column_estimator.stats->clone() : nullptr;
+    return result;
+}
+
+size_t ConditionSelectivityEstimator::allocatedBytes() const
+{
+    /// A node of `std::unordered_map` holds the value and a pointer, and the map has a bucket for it.
+    static constexpr size_t map_node_overhead = 2 * sizeof(void *);
+    /// `ColumnStatistics::allocatedBytes` does not count the data type, which is shared with the table in MergeTree.
+    static constexpr size_t data_type_allowance = 256;
+
+    size_t res = sizeof(*this);
+    for (const auto & [column_name, column_estimator] : column_estimators)
+    {
+        res += sizeof(ColumnEstimators::value_type) + map_node_overhead + column_name.capacity();
+        if (column_estimator.stats)
+            res += column_estimator.stats->allocatedBytes() + data_type_allowance;
+    }
+    return res;
+}
+
 ConditionSelectivityEstimatorBuilder::ConditionSelectivityEstimatorBuilder(ContextPtr context_)
     : estimator(std::make_shared<ConditionSelectivityEstimator>(context_))
 {
