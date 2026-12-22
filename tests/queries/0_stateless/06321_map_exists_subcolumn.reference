@@ -9,9 +9,9 @@
 0	1
 0	1
 0	1
-1
-1
-1
+0	1
+0	1
+0	1
 0	1
 1	1	1	0	1	1
 2	0	1	0	0	0
@@ -82,3 +82,16 @@
 1
 1
 1
+=== 8. Wrapper storages (Merge, Buffer, MaterializedView) keep child column isolation and key conversions ===
+1	1
+2	0
+1	1
+2	0
+1	1
+2	0
+1	1
+2	0
+1	1
+2	1
+1	1
+2	1

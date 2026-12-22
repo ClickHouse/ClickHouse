@@ -11,7 +11,6 @@
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
@@ -470,23 +469,6 @@ void IStorage::deleteByUniqueKey(const ASTPtr &, ContextPtr)
 {
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
         "DELETE on a UNIQUE KEY table is not supported by engine {}", getName());
-}
-
-bool IStorage::hasKeyOrIndexOnColumn(const String & column_name, const ContextPtr & local_context) const
-{
-    const auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
-    if (!metadata_snapshot)
-        return false;
-
-    auto contains = [&](const Names & cols) { return std::ranges::find(cols, column_name) != cols.end(); };
-    if (contains(metadata_snapshot->getColumnsRequiredForPrimaryKey())
-        || contains(metadata_snapshot->getColumnsRequiredForPartitionKey()))
-        return true;
-
-    return std::ranges::any_of(metadata_snapshot->getSecondaryIndices(), [&](const auto & index)
-    {
-        return index.expression && contains(index.expression->getRequiredColumns());
-    });
 }
 
 VectorWithMemoryTracking<String> IStorage::getAllRegisteredNames() const

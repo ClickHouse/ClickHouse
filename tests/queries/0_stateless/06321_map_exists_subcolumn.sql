@@ -95,7 +95,9 @@ SELECT countIf(explain LIKE '%m.exists_a%'), countIf(explain LIKE '%m.keys%') > 
 -- Dynamic key on bucketed MergeTree falls back to m.keys.
 SELECT countIf(explain LIKE '%m.exists_%'), countIf(explain LIKE '%m.keys%') > 0 FROM (EXPLAIN actions = 1 SELECT mapContains(m, toString(id)) FROM t_exists_bucketed);
 
--- Wrapper engines (Merge, MaterializedView, Buffer) forward `hasBucketedMapSerialization`.
+-- Wrapper engines (`Merge`, `MaterializedView`, `Buffer`) intentionally fall back to `m.keys` instead of
+-- rewriting to `m.exists_<k>` because the target table may expose different key types, hidden physical
+-- columns matching `m.exists_<k>`, or skip indexes on `m.keys`.
 CREATE TABLE t_exists_merge (id UInt64, m Map(String, String)) ENGINE = Merge(currentDatabase(), '^t_exists_bucketed$');
 CREATE MATERIALIZED VIEW t_exists_mv (id UInt64, m Map(String, String))
 ENGINE = MergeTree ORDER BY id
@@ -104,9 +106,9 @@ AS SELECT id, m FROM t_exists_bucketed;
 CREATE TABLE t_exists_buffer (id UInt64, m Map(String, String))
 ENGINE = Buffer(currentDatabase(), t_exists_bucketed, 1, 10, 100, 10000, 1000000, 10000000, 100000000);
 
-SELECT countIf(explain LIKE '%m.exists_a%') > 0 FROM (EXPLAIN actions = 1 SELECT id FROM t_exists_merge WHERE mapContains(m, 'a'));
-SELECT countIf(explain LIKE '%m.exists_a%') > 0 FROM (EXPLAIN actions = 1 SELECT id FROM t_exists_mv WHERE mapContains(m, 'a'));
-SELECT countIf(explain LIKE '%m.exists_a%') > 0 FROM (EXPLAIN actions = 1 SELECT id FROM t_exists_buffer WHERE mapContains(m, 'a'));
+SELECT countIf(explain LIKE '%m.exists_a%'), countIf(explain LIKE '%m.keys%') > 0 FROM (EXPLAIN actions = 1 SELECT id FROM t_exists_merge WHERE mapContains(m, 'a'));
+SELECT countIf(explain LIKE '%m.exists_a%'), countIf(explain LIKE '%m.keys%') > 0 FROM (EXPLAIN actions = 1 SELECT id FROM t_exists_mv WHERE mapContains(m, 'a'));
+SELECT countIf(explain LIKE '%m.exists_a%'), countIf(explain LIKE '%m.keys%') > 0 FROM (EXPLAIN actions = 1 SELECT id FROM t_exists_buffer WHERE mapContains(m, 'a'));
 
 -- Mixed Merge (bucketed + basic) falls back to m.keys.
 DROP TABLE t_exists_merge;
@@ -577,3 +579,64 @@ SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_in
 DROP TABLE t_exists_indexed_buffer;
 DROP TABLE t_exists_indexed_merge;
 DROP TABLE t_exists_indexed_keys;
+
+SELECT '=== 8. Wrapper storages (Merge, Buffer, MaterializedView) keep child column isolation and key conversions ===';
+
+-- Underlying child has a hidden physical column `m.exists_a` not exposed by `Merge`, `Buffer`, or `MaterializedView`.
+DROP TABLE IF EXISTS t_exists_wrap_shadow_src;
+DROP TABLE IF EXISTS t_exists_wrap_shadow_merge;
+DROP TABLE IF EXISTS t_exists_wrap_shadow_buffer;
+DROP TABLE IF EXISTS t_exists_wrap_shadow_mv;
+DROP TABLE IF EXISTS t_exists_wrap_shadow_in;
+
+CREATE TABLE t_exists_wrap_shadow_src
+(
+    id UInt64,
+    m Map(String, String),
+    `m.exists_a` UInt8
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets';
+
+INSERT INTO t_exists_wrap_shadow_src VALUES (1, {'a': 'present'}, 0), (2, {}, 1);
+
+CREATE TABLE t_exists_wrap_shadow_merge (id UInt64, m Map(String, String))
+ENGINE = Merge(currentDatabase(), '^t_exists_wrap_shadow_src$');
+CREATE TABLE t_exists_wrap_shadow_buffer (id UInt64, m Map(String, String))
+ENGINE = Buffer(currentDatabase(), t_exists_wrap_shadow_src, 1, 10, 100, 10000, 1000000, 10000000, 100000000);
+CREATE TABLE t_exists_wrap_shadow_in (id UInt64, m Map(String, String)) ENGINE = Null;
+CREATE MATERIALIZED VIEW t_exists_wrap_shadow_mv TO t_exists_wrap_shadow_src (id UInt64, m Map(String, String))
+AS SELECT id, m FROM t_exists_wrap_shadow_in;
+
+SELECT id, mapContains(m, 'a') FROM t_exists_wrap_shadow_merge ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT id, mapContains(m, 'a') FROM t_exists_wrap_shadow_merge ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT id, mapContains(m, 'a') FROM t_exists_wrap_shadow_buffer ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT id, mapContains(m, 'a') FROM t_exists_wrap_shadow_mv ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+
+DROP TABLE t_exists_wrap_shadow_mv;
+DROP TABLE t_exists_wrap_shadow_in;
+DROP TABLE t_exists_wrap_shadow_buffer;
+DROP TABLE t_exists_wrap_shadow_merge;
+DROP TABLE t_exists_wrap_shadow_src;
+
+-- `Merge` converting child `Map(Float64, String)` keys to `Map(Int64, String)` preserves key conversion before presence check.
+DROP TABLE IF EXISTS t_exists_wrap_cast_src;
+DROP TABLE IF EXISTS t_exists_wrap_cast_merge;
+CREATE TABLE t_exists_wrap_cast_src (id UInt64, m Map(Float64, String))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets';
+INSERT INTO t_exists_wrap_cast_src VALUES (1, {1.5: 'fractional'}), (2, {1.0: 'integer'});
+CREATE TABLE t_exists_wrap_cast_merge (id UInt64, m Map(Int64, String))
+ENGINE = Merge(currentDatabase(), '^t_exists_wrap_cast_src$');
+
+SELECT id, mapContains(m, toInt64(1)) FROM t_exists_wrap_cast_merge ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT id, mapContains(m, toInt64(1)) FROM t_exists_wrap_cast_merge ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+
+DROP TABLE t_exists_wrap_cast_merge;
+DROP TABLE t_exists_wrap_cast_src;

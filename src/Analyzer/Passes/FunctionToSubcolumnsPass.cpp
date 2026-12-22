@@ -87,7 +87,7 @@ struct SubcolumnSupportAnswers
     std::optional<bool> tuple_element_only;
     std::optional<bool> map_keys_and_values;
     std::optional<bool> bucketed_map_serialization;
-    std::unordered_map<String, bool> key_or_index_on_column;
+    std::optional<bool> map_key_exists_subcolumn;
 };
 
 using SubcolumnSupportCache = std::unordered_map<const IStorage *, SubcolumnSupportAnswers>;
@@ -96,7 +96,7 @@ SubcolumnSupportAnswers & getSubcolumnSupportAnswers(const IStorage & storage, S
 {
     auto it = cache.find(&storage);
     if (it == cache.end())
-        it = cache.emplace(&storage, SubcolumnSupportAnswers{storage.supportsOptimizationToSubcolumns(), std::nullopt, std::nullopt, std::nullopt, {}}).first;
+        it = cache.emplace(&storage, SubcolumnSupportAnswers{storage.supportsOptimizationToSubcolumns(), std::nullopt, std::nullopt, std::nullopt, std::nullopt}).first;
     return it->second;
 }
 
@@ -108,14 +108,29 @@ bool storageHasBucketedMapSerialization(const IStorage & storage, SubcolumnSuppo
     return *answers.bucketed_map_serialization;
 }
 
-bool storageHasKeyOrIndexOnColumn(
-    const IStorage & storage, const String & column_name, const ContextPtr & context, SubcolumnSupportCache & cache)
+bool storageSupportsMapKeyExistsSubcolumn(const IStorage & storage, SubcolumnSupportCache & cache)
 {
     auto & answers = getSubcolumnSupportAnswers(storage, cache);
-    auto [it, inserted] = answers.key_or_index_on_column.try_emplace(column_name, false);
-    if (inserted)
-        it->second = storage.hasKeyOrIndexOnColumn(column_name, context);
-    return it->second;
+    if (!answers.map_key_exists_subcolumn)
+        answers.map_key_exists_subcolumn = storage.supportsOptimizationToMapKeyExistsSubcolumn();
+    return *answers.map_key_exists_subcolumn;
+}
+
+bool metadataHasKeyOrIndexOnColumn(const StorageInMemoryMetadata & metadata, const String & column_name)
+{
+    auto contains = [&](const Names & columns)
+    {
+        return std::ranges::find(columns, column_name) != columns.end();
+    };
+    if (contains(metadata.getColumnsRequiredForPrimaryKey())
+        || contains(metadata.getColumnsRequiredForSortingKey())
+        || contains(metadata.getColumnsRequiredForPartitionKey()))
+        return true;
+
+    return std::ranges::any_of(metadata.getSecondaryIndices(), [&](const auto & index)
+    {
+        return contains(index.expression->getRequiredColumns());
+    });
 }
 
 struct ColumnContext
@@ -707,16 +722,17 @@ bool hasUnsupportedMapExistsKeyType(const IDataType & type)
 bool tryOptimizeMapKeyContainsToSubcolumn(
     QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx, bool negate)
 {
-    /// On bucketed Maps, `m.exists_<key>` reads only the single bucket's keys stream instead of
-    /// reassembling `m.keys` across all buckets (and `bucket_indexes`).
+    /// On direct bucketed MergeTree storages, `m.exists_<key>` reads only the single bucket's keys
+    /// stream instead of reassembling `m.keys` across all buckets (and `bucket_indexes`).
     auto storage = getStorageForColumnSource(ctx.column_source);
-    if (!storage || !storageHasBucketedMapSerialization(*storage, ctx.subcolumn_support_cache))
+    auto storage_snapshot = getStorageSnapshotForColumnSource(ctx.column_source);
+    if (!storage || !storage_snapshot
+        || !storageSupportsMapKeyExistsSubcolumn(*storage, ctx.subcolumn_support_cache))
         return false;
 
-    /// Preserve existing key and skip-index analysis on `m.keys` (including through wrapper storages
-    /// such as `Merge`, `Buffer`, `MaterializedView`, `Alias`, and `StorageProxy`) by falling back
+    /// Preserve existing key and skip-index analysis on `m.keys` by falling back
     /// to `has(m.keys, ...)` / `notHas(m.keys, ...)`.
-    if (storageHasKeyOrIndexOnColumn(*storage, ctx.column.name + ".keys", ctx.context, ctx.subcolumn_support_cache))
+    if (metadataHasKeyOrIndexOnColumn(*storage_snapshot->metadata, ctx.column.name + ".keys"))
         return false;
 
     auto & function_arguments_nodes = function_node.getArguments().getNodes();

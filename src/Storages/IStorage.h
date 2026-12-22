@@ -259,10 +259,13 @@ public:
     /// can be read without reading the whole column. Gates the `m['key']` -> `m.key_<key>` rewrite.
     virtual bool hasBucketedMapSerialization() const { return false; }
 
-    /// Returns true if this storage (or any underlying table delegated to by a wrapper storage
-    /// such as `Merge`, `Buffer`, `MaterializedView`, `Alias`, or `StorageProxy`) references
-    /// `column_name` in its primary key, partition key, or any secondary skip index.
-    virtual bool hasKeyOrIndexOnColumn(const String & column_name, const ContextPtr & local_context) const;
+    /// Returns true if the storage directly owns bucketed `Map` data matching its own metadata,
+    /// so `mapContains` / `has` / `notHas` can safely rewrite to `m.exists_<key>` using this storage's
+    /// metadata for column shadowing, key types, and `m.keys` index checks.
+    /// Wrappers that resolve another table by name (`Merge`, `Buffer`, `Alias`, materialized views)
+    /// keep the default `false` because the target table may expose a different key type, contain a
+    /// hidden physical column with the generated subcolumn name, or declare skip indexes on `m.keys`.
+    virtual bool supportsOptimizationToMapKeyExistsSubcolumn() const { return false; }
 
     /// Returns true if the storage supports transactions for SELECT, INSERT and ALTER queries.
     /// Storage may throw an exception later if some query kind is not fully supported.
