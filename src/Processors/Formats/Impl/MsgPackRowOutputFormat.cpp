@@ -42,7 +42,7 @@ namespace ErrorCodes
 MsgPackRowOutputFormat::MsgPackRowOutputFormat(WriteBuffer & out_, SharedHeader header_, const FormatSettings & format_settings_)
     : IRowOutputFormat(header_, out_), packer(out_), format_settings(format_settings_) {}
 
-void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr data_type, size_t row_num)
+void MsgPackRowOutputFormat::serializeField(const IColumn & column, const DataTypePtr & data_type, size_t row_num)
 {
     switch (data_type->getTypeId())
     {
@@ -199,7 +199,7 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
         case TypeIndex::Array:
         {
             checkStackSize();
-            auto nested_type = assert_cast<const DataTypeArray &>(*data_type).getNestedType();
+            const auto & nested_type = assert_cast<const DataTypeArray &>(*data_type).getNestedType();
             const ColumnArray & column_array = assert_cast<const ColumnArray &>(column);
             const IColumn & nested_column = column_array.getData();
             ColumnArray::OffsetsView offsets = column_array.getOffsets();
@@ -226,7 +226,7 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
         }
         case TypeIndex::Nullable:
         {
-            auto nested_type = removeNullable(data_type);
+            const auto & nested_type = assert_cast<const DataTypeNullable &>(*data_type).getNestedType();
             const ColumnNullable & column_nullable = assert_cast<const ColumnNullable &>(column);
             if (!column_nullable.isNullAt(row_num))
                 serializeField(column_nullable.getNestedColumn(), nested_type, row_num);
@@ -263,8 +263,8 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
         case TypeIndex::LowCardinality:
         {
             const auto & lc_column = assert_cast<const ColumnLowCardinality &>(column);
-            auto dict_type = assert_cast<const DataTypeLowCardinality *>(data_type.get())->getDictionaryType();
-            auto dict_column = lc_column.getDictionary().getNestedColumn();
+            const auto & dict_type = assert_cast<const DataTypeLowCardinality *>(data_type.get())->getDictionaryType();
+            const auto & dict_column = lc_column.getDictionary().getNestedColumn();
             size_t index = lc_column.getIndexAt(row_num);
             serializeField(*dict_column, dict_type, index);
             return;
