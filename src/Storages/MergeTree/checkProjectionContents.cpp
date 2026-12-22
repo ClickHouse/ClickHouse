@@ -187,10 +187,8 @@ private:
 
         std::vector<ColumnPtr> columns;
         columns.reserve(names.size());
-        /// A subcolumn (`x.a`) can be compared while the block has only its column (`x`): a projection part does not store
-        /// the subcolumns of the projection query, and the parent part can store the column.
         for (const auto & name : names)
-            columns.push_back(block.getColumnOrSubcolumnByName(name).column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality());
+            columns.push_back(block.getByName(name).column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality());
 
         UInt128 sum = 0;
         for (size_t row = 0; row < block.rows(); ++row)
