@@ -66,34 +66,25 @@ public:
             return value;
         };
 
-        const auto span0 = makeUIntColumnSpan(*arguments[0 + vector_start_index].column);
+        const ColumnPtr & col0 = arguments[0 + vector_start_index].column;
         if (num_dimensions == 1)
         {
-            span0.withReader([&](auto read0)
+            for (size_t i = 0; i < input_rows_count; ++i)
             {
-                for (size_t i = 0; i < input_rows_count; ++i)
-                {
-                    vec_res[i] = expand(i, read0(i), 0);
-                }
-            });
+                vec_res[i] = expand(i, col0->getUInt(i), 0);
+            }
             return col_res;
         }
 
-        const auto span1 = makeUIntColumnSpan(*arguments[1 + vector_start_index].column);
+        const ColumnPtr & col1 = arguments[1 + vector_start_index].column;
         if (num_dimensions == 2)
         {
-            span0.withReader([&](auto read0)
+            for (size_t i = 0; i < input_rows_count; ++i)
             {
-                span1.withReader([&](auto read1)
-                {
-                    for (size_t i = 0; i < input_rows_count; ++i)
-                    {
-                        vec_res[i] = FunctionHilbertEncode2DWIthLookupTableImpl<3>::encode(
-                            expand(i, read0(i), 0),
-                            expand(i, read1(i), 1));
-                    }
-                });
-            });
+                vec_res[i] = FunctionHilbertEncode2DWIthLookupTableImpl<3>::encode(
+                    expand(i, col0->getUInt(i), 0),
+                    expand(i, col1->getUInt(i), 1));
+            }
             return col_res;
         }
 

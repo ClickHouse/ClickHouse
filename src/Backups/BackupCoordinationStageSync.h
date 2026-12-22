@@ -74,10 +74,6 @@ public:
     /// (see `restoreSQLDefinedHandlers`).
     bool doesInitiatorCheckSQLDefinedHandlersRestoreRights() const;
 
-    /// Whether the initiating host understands a part backed up as its `blobs.list`
-    /// (see `kVersionWithBlobsListContainer`).
-    bool doesInitiatorSupportBlobsListContainer() const;
-
     /// Returns a printable name of a specific host. For empty host the function returns "initiator".
     static String getHostDesc(const String & host);
     static String getHostsDesc(const Strings & hosts);

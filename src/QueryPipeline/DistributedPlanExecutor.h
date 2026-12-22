@@ -4,9 +4,7 @@
 
 #include <atomic>
 #include <exception>
-#include <memory>
 #include <mutex>
-#include <optional>
 
 #include <Processors/Chunk.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
@@ -163,13 +161,11 @@ private:
 
 using DistributedQueryCancellationPtr = std::shared_ptr<DistributedQueryCancellation>;
 
-class DistributedPlanSpans;
-
 /// Implements distributed query plan execution logic by executing stages according to dependencies between them.
 class DistributedQueryPlanExecutor
 {
 public:
-    virtual ~DistributedQueryPlanExecutor();
+    virtual ~DistributedQueryPlanExecutor() = default;
 
     void start();
     /// Returns true if the execution is finished, false if it is still in progress and should be called again later.
@@ -178,17 +174,6 @@ public:
     bool execute(UInt64 poll_timeout_ms);
 
     virtual void cleanup() = 0;
-
-    /// What the owner calls when the execution ends, in any way: `cleanup`, and ends the spans while the executor
-    /// is still alive, so before the `query` span of the query. A stage whose tasks all succeeded before the stop
-    /// ends `OK` at the end of its last task, the other stages end `UNSET`, and the execution span records the
-    /// outcome of the query (see `DistributedPlanSpans`).
-    void stop();
-
-    /// Ends the spans as `stop` does, without the cleanup. For a query whose pipeline finished before the last stage ended,
-    /// e.g. with `result_overflow_mode = 'break'`: the cleanup is left to the destructor, so the result does not wait for the
-    /// tasks to be torn down.
-    void finishSpans() noexcept;
 
 private:
     void startStageWithDependencies(const String & stage_name, UnorderedSetWithMemoryTracking<String> & executed_stages);
@@ -213,9 +198,6 @@ protected:
     StageWakeupPtr stage_wakeup;
     DequeWithMemoryTracking<String> running_stages;
     LoggerPtr logger;
-
-    /// The spans of the execution on the initiator; they end in `stop`, or when the executor is destroyed.
-    std::unique_ptr<DistributedPlanSpans> spans;
 };
 
 std::unique_ptr<DistributedQueryPlanExecutor> createDistributedQueryExecutor(
@@ -248,8 +230,6 @@ struct DistributedQueryTaskDescription
     DistributedQueryTask task;
     /// Shared by the tasks of a stage, so the stage's plan is kept once.
     SerializedQueryPlanPtr serialized_query_plan;
-    /// The data that the tasks of the stage share on this worker, shared by them as the plan is. Null when the stage has none.
-    WorkerPayloadsPtr worker_payloads;
     ExchangeDescriptions exchanges;
     ExchangeStreamSources exchange_stream_sources;
     /// The initiator's changed settings, applied on the worker so query limits and execution-affecting
@@ -274,10 +254,6 @@ struct DistributedQueryTaskBatch
         String name;
         SerializedQueryPlanPtr serialized_query_plan;
         VectorWithMemoryTracking<Task> tasks;
-        /// What the `worker_payload_builders` of the stage built for this worker, written after the tasks of the stage from
-        /// task serialization version 6.
-        /// Null when the stage has none.
-        WorkerPayloadsPtr worker_payloads;
     };
 
     String initial_query_id;
@@ -317,6 +293,7 @@ struct IExchangeLookup;
 using ExchangeLookupPtr = std::shared_ptr<IExchangeLookup>;
 
 struct ExchangeDescription;
+struct DistributedPlanFormats;
 
 /// `execute_locally` must be the value the plan was built with, not a fresh read of
 /// `distributed_plan_execute_locally`: an ambient read can disagree with the plan and pick a
@@ -328,6 +305,7 @@ ExchangeLookupPtr createExchangeLookup(
     const ExchangeDescriptions & exchanges_,
     const ExchangeStreamSources & exchange_stream_sources,
     TemporaryFileLookupPtr temporary_files_,
+    const DistributedPlanFormats & formats,
     ContextPtr context,
     bool execute_locally,
     DistributedQueryCancellationPtr cancellation);

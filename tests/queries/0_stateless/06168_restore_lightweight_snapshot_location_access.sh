@@ -21,8 +21,6 @@ nc="nc_${uniq}"
 s3_endpoint="http://localhost:11111"
 s3="${s3_endpoint}/test"
 
-# The setup stops at its first failed step: the restores below would read the objects that it did not write.
-set -e
 ${CLICKHOUSE_CLIENT} -m -q "
 DROP USER IF EXISTS ${user}, ${user2};
 DROP NAMED COLLECTION IF EXISTS ${nc};
@@ -71,7 +69,6 @@ for object in ${objects}; do
     INSERT INTO FUNCTION s3('${s3}/${uniq}/primary/${object}', 'test', 'testtest', 'RawBLOB')
     SELECT * FROM s3('${s3}/${uniq}/secret/${object}', 'test', 'testtest', 'RawBLOB')"
 done
-set +e
 
 ${CLICKHOUSE_CLIENT} -m -q "
 CREATE NAMED COLLECTION ${nc} AS url = '${s3}/${uniq}/primary', access_key_id = 'test', secret_access_key = 'testtest';

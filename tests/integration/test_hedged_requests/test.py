@@ -55,10 +55,6 @@ def started_cluster():
 
         yield cluster
 
-        # Reset the sleeps that the tests leave in the default profile of the replicas,
-        # so that the queries sent to them at shutdown do not wait for them.
-        update_configs()
-
     finally:
         cluster.shutdown()
 

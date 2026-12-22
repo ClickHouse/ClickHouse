@@ -182,8 +182,9 @@ cleanup()
     kill $PEER_PID 2>/dev/null
     rm -f "$PEER_SCRIPT" "$PEER_PORT_FILE"
     for i in {1..13}; do
-        echo "DROP QUOTA IF EXISTS ${Q}_$i; DROP USER IF EXISTS ${U}_$i;"
-    done | ${CLICKHOUSE_CLIENT}
+        ${CLICKHOUSE_CLIENT} -q "DROP QUOTA IF EXISTS ${Q}_$i"
+        ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS ${U}_$i"
+    done
 }
 trap cleanup EXIT
 
@@ -201,11 +202,9 @@ for scenario in honest wrap near_max read_rows read_rows_split read_bytes read_b
         AS remote('127.0.0.1:${PEER_PORT}', view(SELECT 1 AS x), '${scenario}');"
 done | $CLICKHOUSE_CLIENT
 
-# Direct, so that the query itself reads the peer: a loaded dictionary is shared, and any query of the server can load it
-# first (e.g. a `merge` over all the databases).
 $CLICKHOUSE_CLIENT -q "CREATE DICTIONARY dict_peer_read_rows (id UInt64, x UInt8) PRIMARY KEY id
     SOURCE(CLICKHOUSE(HOST '127.0.0.1' PORT ${PEER_PORT} USER 'read_rows' DB '${CLICKHOUSE_DATABASE}' TABLE 'peer_source'))
-    LAYOUT(DIRECT())"
+    LAYOUT(FLAT()) LIFETIME(0)"
 
 $CLICKHOUSE_CLIENT -n -q "
     CREATE TABLE insert_src (k UInt8) ENGINE = MergeTree ORDER BY k;
@@ -217,12 +216,11 @@ $CLICKHOUSE_CLIENT -n -q "
 # The test profile limits the rows and bytes to read, which would refuse the queries of the peer before the quota does.
 create_user()
 {
-    ${CLICKHOUSE_CLIENT} -n -q "
-        CREATE USER ${U}_$1
-            SETTINGS max_rows_to_read = 0, max_bytes_to_read = 0, max_rows_to_read_leaf = 0, max_bytes_to_read_leaf = 0;
-        GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO ${U}_$1;
-        GRANT SELECT ON ${CLICKHOUSE_DATABASE}.* TO ${U}_$1;
-        CREATE QUOTA ${Q}_$1 FOR INTERVAL 100 year MAX $2 TO ${U}_$1;"
+    ${CLICKHOUSE_CLIENT} -q "CREATE USER ${U}_$1
+        SETTINGS max_rows_to_read = 0, max_bytes_to_read = 0, max_rows_to_read_leaf = 0, max_bytes_to_read_leaf = 0"
+    ${CLICKHOUSE_CLIENT} -q "GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO ${U}_$1"
+    ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.* TO ${U}_$1"
+    ${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${Q}_$1 FOR INTERVAL 100 year MAX $2 TO ${U}_$1"
 }
 
 # $1: the case, $2: the query, which must succeed.

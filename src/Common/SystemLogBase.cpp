@@ -45,7 +45,7 @@
 #include <Common/assert_cast.h>
 #include <Core/Field.h>
 #include <Interpreters/ClientInfo.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Poco/Net/SocketAddress.h>
 
 #include <Common/logger_useful.h>

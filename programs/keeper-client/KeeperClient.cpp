@@ -3,8 +3,6 @@
 #include <KeeperClient.h>
 #include <Client/LineReader.h>
 #include <Client/ClientBase.h>
-#include <Client/ClientBaseHelpers.h>
-#include <Client/MessageWriteBuffer.h>
 #include <Common/VersionNumber.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Config/getConfigPath.h>
@@ -17,8 +15,6 @@
 #include <Common/getUserHomePath.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/clearPasswordFromCommandLine.h>
-#include <IO/LinesFromFileDescriptor.h>
-#include <IO/Operators.h>
 #include <Parsers/TokenIterator.h>
 #include <Poco/Util/HelpFormatter.h>
 
@@ -465,16 +461,16 @@ void KeeperClient::initialize(Poco::Util::Application & /* self */)
 namespace
 {
 
-void printExpected(const Expected & expected, WriteBuffer & out)
+void printExpected(const Expected & expected)
 {
     if (expected.variants.empty())
         return;
 
-    out << (expected.variants.size() == 1 ? ": expected " : ": expected one of: ");
+    std::cerr << (expected.variants.size() == 1 ? ": expected " : ": expected one of: ");
     const char * separator = "";
     for (const char * variant : expected.variants)
     {
-        out << separator << variant;
+        std::cerr << separator << variant;
         separator = ", ";
     }
 }
@@ -539,10 +535,10 @@ bool KeeperClient::processQueryText(const String & text, bool is_interactive)
                     if (expected.max_parsed_pos && expected.max_parsed_pos > statement_begin)
                         error_pos = expected.max_parsed_pos;
 
-                    cerr << "Syntax error at position " << (error_pos - begin);
+                    std::cerr << "Syntax error at position " << (error_pos - begin);
                     if (error_pos > statement_begin)
-                        printExpected(expected, cerr);
-                    cerr << "\n" << flush;
+                        printExpected(expected);
+                    std::cerr << "\n";
                     return true;
                 }
 
@@ -555,12 +551,12 @@ bool KeeperClient::processQueryText(const String & text, bool is_interactive)
                 /// (e.g. "create /x v garbage") — report without executing.
                 if (!pos->isEnd() && pos->type != TokenType::Semicolon)
                 {
-                    cerr << "Syntax error: unexpected trailing input at position "
+                    std::cerr << "Syntax error: unexpected trailing input at position "
                         << (pos->begin - begin);
                     /// An optional argument which failed to parse, e.g. a misspelled mode of `create`.
                     if (expected.max_parsed_pos == pos->begin)
-                        printExpected(expected, cerr);
-                    cerr << "\n" << flush;
+                        printExpected(expected);
+                    std::cerr << "\n";
                     return true;
                 }
 
@@ -574,20 +570,20 @@ bool KeeperClient::processQueryText(const String & text, bool is_interactive)
         }
         catch (Coordination::Exception & err)
         {
-            cerr << err.message() << "\n" << flush;
+            std::cerr << err.message() << "\n";
 
             if (!is_interactive || !Coordination::isHardwareError(err.code))
                 break;
 
             if (i == total_retries)
             {
-                cerr << "Failed to connect to Keeper\n" << flush;
+                std::cerr << "Failed to connect to Keeper" << std::endl;
                 break;
             }
 
             ++i;
             current_sleep = std::min<std::chrono::milliseconds>(current_sleep * 2, std::chrono::milliseconds{5000});
-            cerr << fmt::format("Will try to reconnect after {}ms ({}/{})\n", current_sleep.count(), i, total_retries) << flush;
+            std::cerr << fmt::format("Will try to reconnect after {}ms ({}/{})", current_sleep.count(), i, total_retries) << std::endl;
             std::this_thread::sleep_for(current_sleep);
         }
     }
@@ -631,24 +627,24 @@ void KeeperClient::runInteractiveLineReader()
             break;
     }
 
-    cout << "\n" << flush;
+    cout << std::endl;
 }
 
 /// In tests-mode, commands are read line by line from stdin.
 /// After each command, a separator (four BEL characters + newline) is written
 /// to stdout so the test harness can detect where one command's output ends.
 /// Errors from failed commands go to stderr.
-/// Every message is flushed as soon as it is written, so the error is in stderr before the separator
-/// is written to stdout: otherwise the test harness could see the separator first and miss the error.
+/// We must flush stderr before writing the separator to stdout, otherwise
+/// the test harness may see the separator first and miss the error.
 void KeeperClient::runInteractiveInputStream()
 {
-    LinesFromFileDescriptor lines(STDIN_FILENO);
-    for (String input; lines.readLine(input);)
+    for (String input; std::getline(std::cin, input);)
     {
         if (!processQueryText(input, /*is_interactive=*/true))
             break;
 
-        cout << "\a\a\a\a\n" << flush;
+        cerr << std::flush;
+        cout << "\a\a\a\a" << std::endl;
     }
 }
 
@@ -775,7 +771,7 @@ int KeeperClient::main(const std::vector<String> & args)
         if (args.size() > 1 || config().has("query"))
         {
             /// Not an exception: Poco catches the exceptions from `main` and returns `EXIT_SOFTWARE`.
-            cerr << "Positional option `" << args.back() << "` is not supported.\n" << flush;
+            std::cerr << "Positional option `" << args.back() << "` is not supported.\n";
             return ErrorCodes::BAD_ARGUMENTS;
         }
         config().setString("query", args[0]);
@@ -797,7 +793,7 @@ int KeeperClient::main(const std::vector<String> & args)
         help_formatter.setCommand(app_name);
         help_formatter.setUsage("[OPTION] [query]");
         help_formatter.setHeader("Without a query, the client starts in the interactive mode.");
-        cout << printToString([&](std::ostream & stream) { help_formatter.format(stream); }) << flush;
+        help_formatter.format(std::cout);
         return 0;
     }
 
@@ -826,31 +822,27 @@ int KeeperClient::main(const std::vector<String> & args)
 int mainEntryClickHouseKeeperClient(int argc, char ** argv);
 int mainEntryClickHouseKeeperClient(int argc, char ** argv)
 {
-    /// They outlive the client, and the messages about the exceptions that it throws are written here.
-    DB::MessageWriteBuffer out(STDOUT_FILENO);
-    DB::MessageWriteBuffer err(STDERR_FILENO);
-
     try
     {
-        DB::KeeperClient client(out, err);
+        DB::KeeperClient client;
         client.init(argc, argv);
         clearPasswordFromCommandLine(argc, argv);
         return client.run();
     }
     catch (DB::Exception & e)
     {
-        err << DB::getExceptionMessageForLogging(e, false) << "\n" << DB::flush;
+        std::cerr << DB::getExceptionMessageForLogging(e, false) << std::endl;
         auto code = DB::getCurrentExceptionCode();
         return static_cast<UInt8>(code) ? code : 1;
     }
     catch (const boost::program_options::error & e)
     {
-        err << "Bad arguments: " << e.what() << "\n" << DB::flush;
+        std::cerr << "Bad arguments: " << e.what() << std::endl;
         return DB::ErrorCodes::BAD_ARGUMENTS;
     }
     catch (...)
     {
-        err << DB::getCurrentExceptionMessage(true) << "\n" << DB::flush;
+        std::cerr << DB::getCurrentExceptionMessage(true) << std::endl;
         auto code = DB::getCurrentExceptionCode();
         return static_cast<UInt8>(code) ? code : 1;
     }

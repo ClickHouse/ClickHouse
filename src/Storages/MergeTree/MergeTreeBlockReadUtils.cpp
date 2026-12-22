@@ -294,14 +294,8 @@ NameSet injectRequiredColumns(
 }
 
 MergeTreeBlockSizePredictor::MergeTreeBlockSizePredictor(
-    const MergeTreeDataPartInfoForReaderPtr & data_part_,
-    const Names & columns,
-    const Block & sample_block,
-    const StorageMetadataPtr & metadata_snapshot_,
-    bool allow_subcolumns_sizes_calculation_)
-    : data_part(data_part_)
-    , metadata_snapshot(metadata_snapshot_)
-    , allow_subcolumns_sizes_calculation(allow_subcolumns_sizes_calculation_)
+    const MergeTreeDataPartInfoForReaderPtr & data_part_, const Names & columns, const Block & sample_block, bool allow_subcolumns_sizes_calculation_)
+    : data_part(data_part_), allow_subcolumns_sizes_calculation(allow_subcolumns_sizes_calculation_)
 {
     number_of_rows_in_part = data_part->getRowCount();
 
@@ -352,7 +346,7 @@ void MergeTreeBlockSizePredictor::initialize(const Block & sample_block, const C
         if (typeid_cast<const ColumnConst *>(column_data.get()))
             continue;
 
-        auto column_from_part = data_part->tryGetColumnForTable(column_name, metadata_snapshot->getColumns());
+        auto column_from_part = data_part->tryGetColumn(column_name);
         if ((!column_from_part || !column_from_part->isSubcolumn()) && column_data->valuesHaveFixedSize())
         {
             size_t size_of_value = column_data->sizeOfValueIfFixed();
@@ -515,7 +509,7 @@ void addPatchPartsColumns(
             if (alter_conversions && alter_conversions->isColumnRenamed(column_name_in_patch))
                 column_name_in_patch = alter_conversions->getColumnOldName(column_name_in_patch);
 
-            if (isPatchPartSystemColumn(column_name_in_patch) || !patch_part_columns.hasPhysical(column_name_in_patch))
+            if (!patch_part_columns.hasPhysical(column_name_in_patch))
                 continue;
 
             /// Add requested column name, not the column name in patch, for correct query analysis and applying patches.
@@ -545,11 +539,6 @@ void addPatchPartsColumns(
         });
 
         result.patch_columns[i] = storage_snapshot->getColumnsByNames(options, patch_columns_to_read_names);
-
-        /// A table column may hide a system column of the patch part.
-        for (auto & column : result.patch_columns[i])
-            if (auto system_column = getAllPatchPartSystemColumns().tryGetByName(column.name))
-                column = *system_column;
     }
 
     auto & first_step_columns = result.pre_columns.empty() ? result.columns : result.pre_columns.front();

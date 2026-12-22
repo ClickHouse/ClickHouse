@@ -51,7 +51,7 @@ function set_role()
     done
 }
 
-TIMEOUT=5
+TIMEOUT=10
 
 create_and_login_user 2> /dev/null &
 delete_user 2> /dev/null &

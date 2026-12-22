@@ -360,14 +360,6 @@ static void apply(struct JoinsAndSourcesWithCommonPrimaryKeyPrefix & data)
     auto logger = getLogger("optimizeJoinByLayers");
     auto all_split = splitIntersectingPartsRangesIntoLayers(
         all_parts, data.sources.front()->getNumStreams(), data.common_prefix, data.is_reverse_order, logger);
-
-    /// Each layer is read by one stream, so with a single layer sharding gains no parallelism and loses the
-    /// multi-stream read of each side. An `ASOF` join is then left unsharded.
-    if (all_split.layers.size() < 2
-        && std::ranges::any_of(data.joins, [](const auto & join_and_sharding)
-            { return join_and_sharding.join->getJoin()->getTableJoin().strictness() == JoinStrictness::Asof; }))
-        return;
-
     VectorWithMemoryTracking<SplitPartsByRanges> splits(analysis_results.size());
     splits[0].borders = std::move(all_split.borders);
     splits[0].in_reverse_order = data.is_reverse_order;
@@ -494,11 +486,10 @@ void optimizeJoinByShards(QueryPlan::Node & root)
             auto kind = table_join.kind();
             auto strictness = table_join.strictness();
             const auto & clauses = table_join.getClauses();
-            const bool is_asof = strictness == JoinStrictness::Asof;
 
             bool can_split_join = frame.results.back() != std::nullopt && can_split_left_table
                 && (isLeft(kind) || isRight(kind) || isInner(kind) || isFull(kind))
-                && (!is_asof || full_sorting_merge_join)
+                && strictness != JoinStrictness::Asof
                 && clauses.size() == 1;
 
             // std::cerr << "can_split_join " << can_split_join << std::endl;
@@ -507,15 +498,6 @@ void optimizeJoinByShards(QueryPlan::Node & root)
             VectorWithMemoryTracking<size_t> matched_clause_keys;
             if (can_split_join)
             {
-                /// The closest match of an `ASOF` row is among the rows with the same equality keys,
-                /// so the join is split by those keys only, without the trailing `ASOF` key.
-                auto clause = clauses[0];
-                if (is_asof)
-                {
-                    clause.key_names_left.pop_back();
-                    clause.key_names_right.pop_back();
-                }
-
                 // std::cerr << frame.results.front()->dag.dumpDAG() << std::endl;
                 // std::cerr << frame.results.back()->dag.dumpDAG() << std::endl;
 
@@ -526,16 +508,7 @@ void optimizeJoinByShards(QueryPlan::Node & root)
                 sharding = findCommonPrimaryKeyPrefixByJoinKey(
                     frame.results.front()->joins.sources.front(), frame.results.front()->dag,
                     frame.results.back()->joins.sources.front(), frame.results.back()->dag,
-                    clause, matched_clause_keys);
-
-                /// An `ASOF` join does not join a group below it that is split by more keys: it would cut that split
-                /// to the `ASOF` equality keys, which often have few values.
-                auto is_split_by_more_keys = [&](const std::optional<Result> & input)
-                {
-                    return !(input->joins.joins.empty() && input->joins.multiway_joins.empty()) && sharding.size() < input->joins.common_prefix;
-                };
-                if (is_asof && (is_split_by_more_keys(frame.results.front()) || is_split_by_more_keys(frame.results.back())))
-                    sharding = {};
+                    clauses[0], matched_clause_keys);
             }
 
             // std::cerr << "common_prefix " << common_prefix << std::endl;
@@ -715,7 +688,7 @@ void optimizeParallelFullSortingMergeJoin(QueryPlan::Node & root, size_t num_sha
             /// `ASOF` joins also use `FullSortingMergeJoin` but cannot be sharded by the hash of the whole
             /// key list: its trailing key is the inequality key, so rows with equal equality keys but
             /// different `ASOF` values would land in different shards and the closest match could be missed.
-            /// Hashing by the equality keys only would sort all rows of one key value in one shard, without the parallel sort.
+            /// The primary-key-range path (`optimizeJoinByShards`) excludes `ASOF` for the same reason.
             const auto * full_sorting_merge_join = typeid_cast<const FullSortingMergeJoin *>(join.get());
             if (full_sorting_merge_join
                 && full_sorting_merge_join->isParallel()

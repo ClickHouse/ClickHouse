@@ -79,8 +79,11 @@ static Chunk prepareTotals(Chunk chunk)
     return chunk;
 }
 
-void IOutputFormat::writePendingProgressUnlocked()
+void IOutputFormat::writeProgressIfNeededUnlocked()
 {
+    if (!has_progress_update_to_write)
+        return;
+
     if (framing)
     {
         /// Honor the same `interactive_delay` throttle as the concurrent `onProgress` path: this

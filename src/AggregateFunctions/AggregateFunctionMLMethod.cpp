@@ -9,9 +9,6 @@
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
-#include <base/arithmeticOverflow.h>
-
-#include <array>
 
 
 namespace DB
@@ -20,7 +17,6 @@ struct Settings;
 
 namespace ErrorCodes
 {
-    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
@@ -600,14 +596,6 @@ void LinearModelData::merge(const DB::LinearModelData & rhs)
     updateState();
     /// can't update rhs state because it's constant
 
-    UInt64 merged_iter_num = 0;
-    if (common::addOverflow(iter_num, rhs.iter_num, merged_iter_num))
-        throw Exception(
-            ErrorCodes::ARGUMENT_OUT_OF_BOUND,
-            "Cannot merge states of a machine learning aggregate function: the number of iterations ({} + {}) does not fit into UInt64",
-            iter_num,
-            rhs.iter_num);
-
     /// squared mean is more stable (in sense of quality of prediction) when two states with quietly different number of learning steps are merged
     Float64 iter_num_double = static_cast<Float64>(iter_num);
     Float64 rhs_iter_num_double = static_cast<Float64>(rhs.iter_num);
@@ -619,7 +607,7 @@ void LinearModelData::merge(const DB::LinearModelData & rhs)
     }
     bias = bias * frac + rhs.bias * (1 - frac);
 
-    iter_num = merged_iter_num;
+    iter_num += rhs.iter_num;
     weights_updater->merge(*rhs.weights_updater, frac, 1 - frac);
 }
 
@@ -877,28 +865,6 @@ void IWeightsUpdater::addToBatch(
 
 /// Gradient computers
 
-namespace
-{
-
-/// The feature values of one row: on the stack for up to 64 features, otherwise in a vector.
-class RowValues
-{
-public:
-    explicit RowValues(size_t size) // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
-        : heap_values(size > stack_size ? size : 0)
-    {
-    }
-
-    [[nodiscard]] Float64 * data() { return heap_values.empty() ? stack_values.data() : heap_values.data(); }
-
-private:
-    static constexpr size_t stack_size = 64;
-    std::array<Float64, stack_size> stack_values;
-    VectorWithMemoryTracking<Float64> heap_values;
-};
-
-}
-
 void LogisticRegression::predict(
     ColumnVector<Float64>::Container & container,
     const ColumnsWithTypeAndName & arguments,
@@ -946,8 +912,7 @@ void LogisticRegression::compute(
 {
     Float64 derivative = bias;
 
-    RowValues row_values(weights.size());
-    Float64 * const values = row_values.data();
+    VectorWithMemoryTracking<Float64> values(weights.size());
 
     for (size_t i = 0; i < weights.size(); ++i)
     {
@@ -1022,8 +987,7 @@ void LinearRegression::compute(
 {
     Float64 derivative = (target - bias);
 
-    RowValues row_values(weights.size());
-    Float64 * const values = row_values.data();
+    VectorWithMemoryTracking<Float64> values(weights.size());
 
 
     for (size_t i = 0; i < weights.size(); ++i)

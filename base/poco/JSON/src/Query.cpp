@@ -16,6 +16,7 @@
 #include "Poco/StringTokenizer.h"
 #include "Poco/RegularExpression.h"
 #include "Poco/NumberParser.h"
+#include <sstream>
 
 
 using Poco::Dynamic::Var;

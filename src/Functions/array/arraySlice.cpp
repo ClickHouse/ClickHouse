@@ -115,11 +115,6 @@ public:
         const auto offset_column = arguments[1].column->convertToFullColumnIfReplicated();
         const auto length_column = arguments.size() > 2 ? arguments[2].column->convertToFullColumnIfReplicated() : nullptr;
 
-        /// `getInt` reads a UInt64 of 2^63 or more as a negative number, which would count from the end (issue #132511).
-        checkIntegerArgumentFitsInt64(*offset_column, getName(), "offset");
-        if (length_column)
-            checkIntegerArgumentFitsInt64(*length_column, getName(), "length");
-
         if (isColumnConst(*offset_column)
             && !offset_column->onlyNull()
             && offset_column->getUInt(0) == 1
@@ -517,7 +512,7 @@ The first argument may also be a [QBit](/reference/data-types/qbit): the result 
     FunctionDocumentation::Arguments arguments = {
         {"arr", "Array to slice.", {"Array(T)", "QBit"}},
         {"offset", "Indent from the edge of the array. A positive value indicates an offset on the left, and a negative value is an indent on the right. Numbering of the array items begins with `1`.", {"(U)Int*"}},
-        {"length", "The length of the required slice. If you specify a negative value, the function excludes the last `abs(length)` elements of the array from the slice. For a positive `offset`, a non-empty slice ends at `array_length + length`, inclusive. If you omit the value, the function returns the slice `[offset, the_end_of_array]`.", {"(U)Int*"}},
+        {"length", "The length of the required slice. If you specify a negative value, the function returns an open slice `[offset, array_length - length]`. If you omit the value, the function returns the slice `[offset, the_end_of_array]`.", {"(U)Int*"}},
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns a slice of the array with `length` elements from the specified `offset`", {"Array(T)"}};
     FunctionDocumentation::Examples examples = {{"Usage example", "SELECT arraySlice([1, 2, NULL, 4, 5], 2, 3) AS res;", "[2,NULL,4]"}};

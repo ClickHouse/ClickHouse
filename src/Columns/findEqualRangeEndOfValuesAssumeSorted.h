@@ -2,7 +2,6 @@
 
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <base/defines.h>
-#include <base/simd.h>
 #include <base/types.h>
 #include <base/unaligned.h>
 #include <Common/NaNUtils.h>
@@ -42,7 +41,7 @@ ALWAYS_INLINE bool notEqualInRun(T value, T ref)
         return value != ref && !isNaN(value);
 }
 
-#if CH_SIMD_X86 || CH_SIMD_ARM
+#if defined(__x86_64__) || defined(__aarch64__)
 
 /// Compares 64 bytes of values with `ref` at once. Floats and integers of up to 8 bytes are lanes; wider integers are
 /// compared by their 8-byte words, which is the same as comparing them.
@@ -58,9 +57,8 @@ class EqualRangeEndOfValues
             std::conditional_t<sizeof(T) == 2, uint16_t, std::conditional_t<sizeof(T) == 4, uint32_t, uint64_t>>>>;
     static constexpr size_t words = sizeof(T) / sizeof(Lane);
     static constexpr size_t lanes = 64 / sizeof(Lane);
-    using Lanes = VectorType<Lane, lanes>;
-    /// Compared with operators, not the bitwise `SIMD` helpers: floats need `-0 == 0` and `NaN != NaN`.
-    using Mask = BoolVectorType<lanes>;
+    using Lanes = Lane __attribute__((ext_vector_type(lanes)));
+    using Mask = bool __attribute__((ext_vector_type(lanes)));
     static_assert(sizeof(T) % sizeof(Lane) == 0);
 
 public:
@@ -102,7 +100,7 @@ public:
     [[nodiscard]] ALWAYS_INLINE size_t firstNotEqualInBlock(size_t row) const
     {
         Lanes values;
-        SIMD::load(values, data + row * sizeof(T));
+        memcpy(&values, data + row * sizeof(T), sizeof(values));
         Mask not_equal;
         if constexpr (equality == RunEquality::Equal)
             not_equal = __builtin_convertvector(values != ref_lanes, Mask);
@@ -233,7 +231,7 @@ size_t findEqualRangeEndOfValuesAssumeSorted(const void * data, size_t begin, si
     auto load = [&](size_t row) { return unalignedLoad<T>(bytes + row * sizeof(T)); };
     const T ref = load(begin);
     auto equals = [&](size_t i) { return !detail::notEqualInRun<T, equality>(load(i), ref); };
-#if CH_SIMD_X86 || CH_SIMD_ARM
+#if defined(__x86_64__) || defined(__aarch64__)
     const size_t run_end = begin + 1 == end || !equals(begin + 1)
         ? begin + 1
         : detail::findEqualRangeEndOfValuesFromSecond<T, equality>(bytes, begin, end);

@@ -1302,7 +1302,7 @@ bool CachedOnDiskReadBufferFromFile::writeCache(
     catch (ErrnoException & e)
     {
         int code = e.getErrno();
-        if (isNoSpaceLeftOnDevice(code))
+        if (code == /* No space left on device */28 || code == /* Quota exceeded */122)
         {
             LOG_INFO(log, "Insert into cache is skipped due to insufficient disk space. ({})", e.displayText());
             chassert(file_segment.state() == FileSegment::State::PARTIALLY_DOWNLOADED_NO_CONTINUATION);
@@ -1901,8 +1901,7 @@ size_t CachedOnDiskReadBufferFromFile::readBigAt(
             object_size,
             create_settings,
             /* batch_size */0,
-            origin,
-            info.cache_settings.boundary_alignment);
+            origin);
         current_info.file_segments->setIOSchedulingSettings(current_info.io_scheduling);
     }
 

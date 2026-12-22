@@ -467,23 +467,19 @@ void KeeperRequestDispatcher::onResponse(KeeperResponseForSession response) noex
 
 void KeeperRequestDispatcher::registerSession(int64_t session_id, ZooKeeperResponseCallback callback)
 {
-    std::shared_ptr<const ZooKeeperResponseCallback> response_callback;
-    if (callback)
-        response_callback = std::make_shared<const ZooKeeperResponseCallback>(std::move(callback));
-
     std::lock_guard sessions_lock(sessions_mutex);
 
     auto [it, inserted] = sessions.try_emplace(session_id);
     if (!inserted)
         throw Exception(DB::ErrorCodes::LOGICAL_ERROR, "Session with id {} already registered in dispatcher", session_id);
 
-    it->second.response_callback = std::move(response_callback);
+    it->second.response_callback = std::move(callback);
     CurrentMetrics::add(CurrentMetrics::KeeperAliveConnections);
 }
 
 void KeeperRequestDispatcher::finishSession(int64_t session_id)
 {
-    std::shared_ptr<const ZooKeeperResponseCallback> callback;
+    ZooKeeperResponseCallback callback;
     {
         std::lock_guard sessions_lock(sessions_mutex);
 
@@ -509,7 +505,7 @@ void KeeperRequestDispatcher::finishSession(int64_t session_id)
         bool deferred_deallocation = false;
         try
         {
-            deferred_deallocation = (*callback)(close_response, nullptr);
+            deferred_deallocation = callback(close_response, nullptr);
         }
         catch (...)
         {
@@ -545,17 +541,10 @@ void KeeperRequestDispatcher::recreateStreamWithBackoff()
             return current_stream_is_suspect.load() && slept < saturatedWaitMilliseconds(
                 keeper_context->getCoordinationSettings()[CoordinationSetting::stream_suspect_retry_delay_ms].totalMilliseconds());
         };
-        /// The leader stamps a stream's entries with the stream's term, and entries are applied in log order,
-        /// so once an entry of a newer term is applied, every in-flight write either committed or never will.
-        auto in_flight_requests_cannot_commit = [&]
-        {
-            return server->raft_instance->get_log_term(keeper_context->lastCommittedIndex()) > stream_term;
-        };
         auto is_waiting_for_in_flight_requests = [&]
         {
             return head_idx.load() < tail_idx.load() && slept < saturatedWaitMilliseconds(
-                keeper_context->getCoordinationSettings()[CoordinationSetting::stream_in_flight_drain_timeout_ms].totalMilliseconds())
-                && !in_flight_requests_cannot_commit();
+                keeper_context->getCoordinationSettings()[CoordinationSetting::stream_in_flight_drain_timeout_ms].totalMilliseconds());
         };
         if (server->isLeaderAlive() && !is_delaying_reconnect() && !is_waiting_for_in_flight_requests())
             break;
@@ -564,7 +553,7 @@ void KeeperRequestDispatcher::recreateStreamWithBackoff()
     }
 
     /// Currently we drop all in-flight appends (that weren't committed within
-    /// stream_in_flight_drain_timeout_ms, or before an entry of a newer term was applied).
+    /// stream_in_flight_drain_timeout_ms).
     ///
     /// TODO: We could do better: if some batches were cleanly rejected by the leader (e.g. because
     ///       of term mismatch), we can re-send them into the new stream. I imagine it would look
@@ -601,10 +590,7 @@ void KeeperRequestDispatcher::recreateStreamWithBackoff()
         keeper_context->getCoordinationSettings()[CoordinationSetting::operation_timeout_ms].totalMilliseconds()));
 
     if (stream)
-    {
-        stream_term = stream->get_term();
-        LOG_INFO(log, "Created append stream for term {}", stream_term);
-    }
+        LOG_INFO(log, "Created append stream");
     else
         LOG_DEBUG(log, "Failed to create append stream");
 }
@@ -1225,7 +1211,7 @@ void KeeperRequestDispatcher::responseThread()
 
             const UInt64 dequeue_time_us = ZooKeeperOpentelemetrySpans::now();
 
-            std::shared_ptr<const ZooKeeperResponseCallback> callback;
+            ZooKeeperResponseCallback callback;
             {
                 std::shared_lock sessions_lock(sessions_mutex);
 
@@ -1234,8 +1220,25 @@ void KeeperRequestDispatcher::responseThread()
                     callback = it->second.response_callback;
             }
 
-            /// Before the callback: it starts the request's `SendResponse` operation and hands its spans to the handler thread.
-            if (callback && response_for_session.request)
+            bool deferred_deallocation = false;
+            bool response_was_sent = false;
+            if (callback)
+            {
+                try
+                {
+                    deferred_deallocation = callback(response_for_session.response, response_for_session.request);
+                    response_was_sent = true;
+                }
+                catch (...)
+                {
+                    tryLogCurrentException(__PRETTY_FUNCTION__);
+                }
+            }
+
+            if (!deferred_deallocation)
+                onResponseDeallocated(*response_for_session.response);
+
+            if (response_was_sent && response_for_session.request)
             {
                 response_for_session.request->spans.maybeFinalize(
                     KeeperSpan::DispatcherResponsesQueue,
@@ -1252,22 +1255,6 @@ void KeeperRequestDispatcher::responseThread()
                     "",
                     dequeue_time_us);
             }
-
-            bool deferred_deallocation = false;
-            if (callback)
-            {
-                try
-                {
-                    deferred_deallocation = (*callback)(response_for_session.response, response_for_session.request);
-                }
-                catch (...)
-                {
-                    tryLogCurrentException(__PRETTY_FUNCTION__);
-                }
-            }
-
-            if (!deferred_deallocation)
-                onResponseDeallocated(*response_for_session.response);
         }
     }
     catch (...)

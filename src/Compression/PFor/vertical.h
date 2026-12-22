@@ -12,11 +12,9 @@
 // Vector extensions lower each lane op to one SSE/NEON instruction.
 
 #include <Compression/PFor/common.h>
-#include <base/simd.h>
 
 #include <bit>
 #include <cstring>
-#include <utility>
 
 #if defined(__clang__)
 #    define PFOR_HAS_VERTICAL 1
@@ -29,27 +27,26 @@
 namespace DB::PFor::detail
 {
 
-/// Loads and stores stay `memcpy`: through a `uint32_t *` it keeps the 4-byte alignment, which `SIMD::load` and
-/// `SIMD::store` lose (RISC-V then accesses each byte).
+using v4u32 = uint32_t __attribute__((vector_size(16)));
 
 // The packed stream is canonical little-endian (matching bitpack.h), but a vector store/load is
 // native-endian, so byte-swap each 32-bit lane on big-endian targets. On little-endian this is the
 // identity and folds back to a plain 16-byte move, leaving the fast path unchanged.
-inline ALWAYS_INLINE UInt32x4 bswapLanes(const UInt32x4 & v) noexcept
+inline ALWAYS_INLINE v4u32 bswapLanes(v4u32 v) noexcept
 {
-    return UInt32x4{__builtin_bswap32(v[0]), __builtin_bswap32(v[1]), __builtin_bswap32(v[2]), __builtin_bswap32(v[3])};
+    return v4u32{__builtin_bswap32(v[0]), __builtin_bswap32(v[1]), __builtin_bswap32(v[2]), __builtin_bswap32(v[3])};
 }
 
-inline ALWAYS_INLINE void storeStripeLE(uint8_t * p, UInt32x4 v) noexcept
+inline ALWAYS_INLINE void storeStripeLE(uint8_t * p, v4u32 v) noexcept
 {
     if constexpr (std::endian::native == std::endian::big)
         v = bswapLanes(v);
     std::memcpy(p, &v, 16);
 }
 
-inline ALWAYS_INLINE UInt32x4 loadStripeLE(const uint8_t * p) noexcept
+inline ALWAYS_INLINE v4u32 loadStripeLE(const uint8_t * p) noexcept
 {
-    UInt32x4 v;
+    v4u32 v;
     std::memcpy(&v, p, 16);
     if constexpr (std::endian::native == std::endian::big)
         v = bswapLanes(v);
@@ -59,13 +56,13 @@ inline ALWAYS_INLINE UInt32x4 loadStripeLE(const uint8_t * p) noexcept
 inline ALWAYS_INLINE void packVertical32(const uint32_t * r, unsigned b, uint8_t * out) noexcept
 {
     const uint32_t m = (1u << b) - 1u; // b in [1,31]
-    const UInt32x4 mask = UInt32x4{} + m;
-    UInt32x4 acc{};
+    const v4u32 mask = {m, m, m, m};
+    v4u32 acc = {0, 0, 0, 0};
     unsigned bits = 0;
     uint8_t * p = out;
     for (unsigned row = 0; row < 32; ++row)
     {
-        UInt32x4 v;
+        v4u32 v;
         std::memcpy(&v, r + 4u * row, 16);
         v &= mask;
         acc |= v << bits;
@@ -76,7 +73,7 @@ inline ALWAYS_INLINE void packVertical32(const uint32_t * r, unsigned b, uint8_t
             p += 16;
             if (nb == 32)
             {
-                acc = UInt32x4{};
+                acc = v4u32{0, 0, 0, 0};
                 bits = 0;
             }
             else
@@ -95,13 +92,13 @@ inline ALWAYS_INLINE void packVertical32(const uint32_t * r, unsigned b, uint8_t
 inline ALWAYS_INLINE void unpackVertical32(const uint8_t * in, unsigned b, uint32_t * out) noexcept
 {
     const uint32_t m = (1u << b) - 1u; // b in [1,31]
-    const UInt32x4 mask = UInt32x4{} + m;
-    UInt32x4 acc{};
+    const v4u32 mask = {m, m, m, m};
+    v4u32 acc = {0, 0, 0, 0};
     unsigned bits = 0;
     const uint8_t * p = in;
     for (unsigned row = 0; row < 32; ++row)
     {
-        UInt32x4 outv;
+        v4u32 outv;
         if (bits >= b)
         {
             outv = acc & mask;
@@ -110,7 +107,7 @@ inline ALWAYS_INLINE void unpackVertical32(const uint8_t * in, unsigned b, uint3
         }
         else
         {
-            UInt32x4 w = loadStripeLE(p);
+            v4u32 w = loadStripeLE(p);
             p += 16;
             outv = (acc | (w << bits)) & mask; // low `bits` from acc, the rest from w
             acc = w >> (b - bits); // b - bits in [1,31]
@@ -123,10 +120,10 @@ inline ALWAYS_INLINE void unpackVertical32(const uint8_t * in, unsigned b, uint3
 /// The smallest of the deltas of two groups `x` and `y`, folded into `min_delta` for the check of `check_zero_delta` that
 /// no delta is zero. The first delta of a block, from the value before it, is not checked: `skip_first` is 1 in its lane
 /// in the first step, and zero after it.
-inline ALWAYS_INLINE void foldMinDelta(UInt32x4 & min_delta, UInt32x4 & skip_first, UInt32x4 x, UInt32x4 y) noexcept
+inline ALWAYS_INLINE void foldMinDelta(v4u32 & min_delta, v4u32 & skip_first, v4u32 x, v4u32 y) noexcept
 {
     min_delta = __builtin_elementwise_min(min_delta, __builtin_elementwise_min(x | skip_first, y));
-    skip_first = UInt32x4{};
+    skip_first = v4u32{0, 0, 0, 0};
 }
 
 // SIMD delta reconstruction (inclusive prefix sum) over a contiguous uint32 residual
@@ -138,33 +135,34 @@ inline ALWAYS_INLINE void foldMinDelta(UInt32x4 & min_delta, UInt32x4 & skip_fir
 template <uint32_t plus, bool check_zero_delta = false>
 inline ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW bool deltaDecode32(uint32_t * out, unsigned cnt, uint32_t & carry) noexcept
 {
-    const UInt32x4 plusv = UInt32x4{} + plus;
-    UInt32x4 cv = UInt32x4{} + carry;
-    [[maybe_unused]] UInt32x4 min_delta = ~UInt32x4{};
-    [[maybe_unused]] UInt32x4 skip_first = {1, 0, 0, 0};
+    const v4u32 plusv = {plus, plus, plus, plus};
+    const v4u32 zero = {0, 0, 0, 0};
+    v4u32 cv = {carry, carry, carry, carry};
+    [[maybe_unused]] v4u32 min_delta = ~zero;
+    [[maybe_unused]] v4u32 skip_first = {1, 0, 0, 0};
     unsigned i = 0;
 
     /// Two groups per step: their local sums do not depend on the carry, so the carry chain is one add and one broadcast per 8 values.
     for (; i + 8 <= cnt; i += 8)
     {
-        UInt32x4 x;
-        UInt32x4 y;
+        v4u32 x;
+        v4u32 y;
         std::memcpy(&x, out + i, 16);
         std::memcpy(&y, out + i + 4, 16);
         x += plusv;
         y += plusv;
         if constexpr (check_zero_delta)
             foldMinDelta(min_delta, skip_first, x, y);
-        x += SIMD::shiftLanesUp<1>(x);
-        y += SIMD::shiftLanesUp<1>(y);
-        x += SIMD::shiftLanesUp<2>(x);
-        y += SIMD::shiftLanesUp<2>(y);
-        y += SIMD::broadcastLane<3>(x);
+        x += __builtin_shufflevector(zero, x, 3, 4, 5, 6);
+        y += __builtin_shufflevector(zero, y, 3, 4, 5, 6);
+        x += __builtin_shufflevector(zero, x, 2, 3, 4, 5);
+        y += __builtin_shufflevector(zero, y, 2, 3, 4, 5);
+        y += __builtin_shufflevector(x, x, 3, 3, 3, 3);
         x += cv;
         y += cv;
         std::memcpy(out + i, &x, 16);
         std::memcpy(out + i + 4, &y, 16);
-        cv = SIMD::broadcastLane<3>(y);
+        cv = __builtin_shufflevector(y, y, 3, 3, 3, 3);
     }
 
     uint32_t c = cv[0];
@@ -206,18 +204,19 @@ inline ALWAYS_INLINE bool unpackVertical32FusedDelta(
     const uint8_t * in, unsigned b, uint32_t * out, uint32_t & carry) noexcept
 {
     const uint32_t m = (1u << b) - 1u; // b in [1,31]
-    const UInt32x4 mask = UInt32x4{} + m;
-    const UInt32x4 plusv = UInt32x4{} + plus;
-    UInt32x4 acc{};
+    const v4u32 mask = {m, m, m, m};
+    const v4u32 plusv = {plus, plus, plus, plus};
+    v4u32 acc = {0, 0, 0, 0};
     unsigned bits = 0;
     const uint8_t * p = in;
-    UInt32x4 cv = UInt32x4{} + carry;
-    [[maybe_unused]] UInt32x4 min_delta = ~UInt32x4{};
-    [[maybe_unused]] UInt32x4 skip_first = {1, 0, 0, 0};
+    const v4u32 zero = {0, 0, 0, 0};
+    v4u32 cv = {carry, carry, carry, carry};
+    [[maybe_unused]] v4u32 min_delta = ~zero;
+    [[maybe_unused]] v4u32 skip_first = {1, 0, 0, 0};
 
     auto unpack_row = [&]() ALWAYS_INLINE
     {
-        UInt32x4 v;
+        v4u32 v;
         if (bits >= b)
         {
             v = acc & mask;
@@ -226,7 +225,7 @@ inline ALWAYS_INLINE bool unpackVertical32FusedDelta(
         }
         else
         {
-            UInt32x4 w = loadStripeLE(p);
+            v4u32 w = loadStripeLE(p);
             p += 16;
             v = (acc | (w << bits)) & mask;
             acc = w >> (b - bits);
@@ -238,22 +237,22 @@ inline ALWAYS_INLINE bool unpackVertical32FusedDelta(
     /// Two rows per step, as in `deltaDecode32`: the carry chain is one add and one broadcast per 8 values.
     for (unsigned row = 0; row < 32; row += 2)
     {
-        UInt32x4 x = unpack_row();
-        UInt32x4 y = unpack_row();
+        v4u32 x = unpack_row();
+        v4u32 y = unpack_row();
 
         if constexpr (check_zero_delta)
             foldMinDelta(min_delta, skip_first, x, y);
 
-        x += SIMD::shiftLanesUp<1>(x);
-        y += SIMD::shiftLanesUp<1>(y);
-        x += SIMD::shiftLanesUp<2>(x);
-        y += SIMD::shiftLanesUp<2>(y);
-        y += SIMD::broadcastLane<3>(x);
+        x += __builtin_shufflevector(zero, x, 3, 4, 5, 6);
+        y += __builtin_shufflevector(zero, y, 3, 4, 5, 6);
+        x += __builtin_shufflevector(zero, x, 2, 3, 4, 5);
+        y += __builtin_shufflevector(zero, y, 2, 3, 4, 5);
+        y += __builtin_shufflevector(x, x, 3, 3, 3, 3);
         x += cv;
         y += cv;
         std::memcpy(out + 4u * row, &x, 16);
         std::memcpy(out + 4u * row + 4, &y, 16);
-        cv = SIMD::broadcastLane<3>(y);
+        cv = __builtin_shufflevector(y, y, 3, 3, 3, 3);
     }
     carry = cv[0];
     return check_zero_delta && __builtin_reduce_min(min_delta) == 0;

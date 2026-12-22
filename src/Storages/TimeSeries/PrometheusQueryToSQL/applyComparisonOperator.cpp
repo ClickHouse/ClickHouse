@@ -131,7 +131,8 @@ SQLQueryPiece applyComparisonOperator(
             std::move(right_argument),
             context,
             apply_function_to_ast,
-            /* drop_metric_name = */ true);
+            /* drop_metric_name = */ true,
+            /* allow_grouping_modifier_copy_metric_name = */ false);
     }
     else
     {
@@ -173,7 +174,8 @@ SQLQueryPiece applyComparisonOperator(
             std::move(right_argument),
             context,
             apply_function_to_ast,
-            /* drop_metric_name = */ false);
+            /* drop_metric_name = */ false,
+            /* allow_grouping_modifier_copy_metric_name = */ true);
     }
 }
 
