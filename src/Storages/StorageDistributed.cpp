@@ -1530,7 +1530,7 @@ struct SourceQualifierFinder
             }
 
             /// The right side of IN is a table, as in `x IN src.lookup` for the table `lookup` of the database `src`.
-            if (function->name.ends_with("in") || function->name.ends_with("In"))
+            if (functionIsInOrGlobalInOperator(function->name))
                 if (function->arguments && function->arguments->children.size() == 2
                     && function->arguments->children[1]->as<ASTIdentifier>())
                     return find(function->arguments->children[0], lambda_arguments);

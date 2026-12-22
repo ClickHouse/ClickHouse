@@ -32,6 +32,7 @@ queries=(
     "SELECT COLUMNS('^x\$') APPLY ${CLICKHOUSE_DATABASE}_add_x FROM src_dist"
     "SELECT arraySum(arrayMap(${CLICKHOUSE_DATABASE}_add_x, [x])) FROM src_dist"
     "SELECT arraySum(arrayMap(${CLICKHOUSE_DATABASE}_add_x, [x])) FROM src_dist AS ${CLICKHOUSE_DATABASE}_add_x"
+    "SELECT argMin(x, src_dist.x) FROM src_dist"
 )
 
 for query in "${queries[@]}"
@@ -197,6 +198,7 @@ done
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE ms_local (x UInt64) ENGINE = Memory;
     CREATE TABLE ms_dist AS ms_local ENGINE = Remote('127.0.0.1,127.0.0.1', currentDatabase(), ms_local);
+    CREATE TABLE ms_dst AS dst_local ENGINE = Remote('127.0.0.1,127.0.0.1', currentDatabase(), dst_local, x);
     CREATE TABLE ${CLICKHOUSE_DATABASE}_db_dist AS ms_local ENGINE = Remote('127.0.0.1,127.0.0.1', currentDatabase(), ms_local);
     CREATE DATABASE ${CLICKHOUSE_DATABASE}_db_dist;
     CREATE TABLE ${CLICKHOUSE_DATABASE}_db_dist.lookup (x UInt64) ENGINE = Memory;
@@ -207,17 +209,18 @@ $CLICKHOUSE_CLIENT -q "
 
 multi_queries=(
     "SELECT multi_src_dist.* APPLY sum FROM multi_src_dist"
-    "WITH y -> y + 1 AS ${CLICKHOUSE_DATABASE}_add_ms SELECT * APPLY ${CLICKHOUSE_DATABASE}_add_ms FROM ms_dist"
+    "WITH y -> y + 1 AS ${CLICKHOUSE_DATABASE}_add_ms SELECT * APPLY ${CLICKHOUSE_DATABASE}_add_ms APPLY sum FROM ms_dist"
     "SELECT sum(x) FROM ${CLICKHOUSE_DATABASE}_db_dist WHERE x IN ${CLICKHOUSE_DATABASE}_db_dist.lookup"
 )
 
 for query in "${multi_queries[@]}"
 do
-    $CLICKHOUSE_CLIENT -q "INSERT INTO multi_dst_dist $query SETTINGS parallel_distributed_insert_select = 2, prefer_localhost_replica = 0, distributed_foreground_insert = 1; SELECT arraySort(groupArray(x)) FROM dst_local; TRUNCATE TABLE dst_local"
+    $CLICKHOUSE_CLIENT -q "INSERT INTO ms_dst $query SETTINGS parallel_distributed_insert_select = 2, prefer_localhost_replica = 0, distributed_foreground_insert = 1; SELECT arraySort(groupArray(x)) FROM dst_local; TRUNCATE TABLE dst_local"
 done
 
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE multi_dst_dist;
+    DROP TABLE ms_dst;
     DROP TABLE ms_dist;
     DROP TABLE ms_local;
     DROP TABLE ${CLICKHOUSE_DATABASE}_db_dist;
