@@ -1,9 +1,10 @@
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/geometryConverters.h>
+#include <Functions/geometryFormatting.h>
 #include <Columns/ColumnString.h>
+#include <IO/WriteBufferFromVector.h>
 
-#include <string>
 #include <memory>
 
 namespace DB
@@ -24,55 +25,67 @@ public:
         return std::make_shared<FunctionWKT>();
     }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return name;
     }
 
-    size_t getNumberOfArguments() const override
+    [[nodiscard]] size_t getNumberOfArguments() const override
     {
         return 1;
     }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
     {
-        checkGeometryArgumentType(arguments[0], getName(), 0);
-        return std::make_shared<DataTypeString>();
+        return "(Any) -> String";
     }
 
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    /// Route the column path through the `DataTypes` override below: the base implementation answers
+    /// from the signature above and would skip the geometry-domain check.
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        return std::make_shared<DataTypeString>();
+        DataTypes argument_types(arguments.size());
+        for (size_t i = 0; i < arguments.size(); ++i)
+            argument_types[i] = arguments[i].type;
+        return getReturnTypeImpl(argument_types);
     }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    {
+        /// A non-geometry argument is refused during analysis, not only once a row reaches `executeImpl`.
+        checkGeometryArgumentIsGeometry(arguments[0].type);
+        return make_intrusive<DataTypeString>();
+    }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    {
+        return make_intrusive<DataTypeString>();
+    }
+
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         auto res_column = ColumnString::create();
+        auto & chars = res_column->getChars();
+        auto & offsets = res_column->getOffsets();
+        offsets.resize(input_rows_count);
 
-        callOnGeometryDataType<CartesianPoint>(arguments[0].type, [&] (const auto & type)
+        const GeometryKind kind = getGeometryKind(arguments[0].type);
+        ColumnGeometries geometries(arguments[0].column, kind, RingCorrection::None, input_rows_count);
+
+        WriteBufferFromVector<ColumnString::Chars> out(chars);
+        for (size_t i = 0; i < input_rows_count; ++i)
         {
-            using TypeConverter = std::decay_t<decltype(type)>;
-            using Converter = typename TypeConverter::Type;
-
-            auto figures = Converter::convert(arguments[0].column->convertToFullColumnIfConst());
-
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                std::stringstream str; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-                str.exceptions(std::ios::failbit);
-                str << boost::geometry::wkt(figures[i]);
-                std::string serialized = str.str();
-                res_column->insertData(serialized.data(), serialized.size());
-            }
+            writeWKT(out, geometries.get(i), kind);
+            offsets[i] = out.count();
         }
-        );
+        out.finalize();
 
         return res_column;
     }
 
-    bool useDefaultImplementationForConstants() const override
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override
     {
         return true;
     }

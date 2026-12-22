@@ -8,7 +8,6 @@
 -- ^ no-parallel: the SQL SECURITY DEFINER cases below create globally-named users,
 -- which would collide across concurrent runs (e.g. the flaky check).
 
-SET allow_experimental_analyzer = 1;
 -- This test targets `pushOrderByIntoView` specifically. Disable the unrelated
 -- `optimize_trivial_view_pushdown_to_distributed` (default on): it ships the
 -- whole outer query (including modifiers like FINAL/SAMPLE) to the underlying
@@ -109,6 +108,18 @@ SELECT 'No LIMIT disables pushdown:',
 
 SELECT 'No LIMIT returns rows:',
     (SELECT count() > 0 FROM (SELECT id FROM test_view_04241 ORDER BY ts DESC)) AS has_rows;
+
+-- ORDER BY an expression: pushdown must be disabled, it is done only for plain columns of the view.
+-- The expression is not monotonic in `id`, so it cannot be rewritten to `ORDER BY id`, and it maps the ids
+-- `0..99` to distinct values, so there are no ties; each row comes twice, since the two shards read the
+-- same local table.
+SELECT 'Expression ORDER BY disables pushdown:',
+    (SELECT count() = 0 FROM (EXPLAIN SELECT id FROM test_view_04241 ORDER BY (id * 37) % 100 DESC LIMIT 10)
+     WHERE explain LIKE '%Merge sorted streams%') AS no_merge_sort;
+
+SELECT 'Expression ORDER BY result:', groupArray(id) FROM (
+    SELECT id FROM test_view_04241 ORDER BY (id * 37) % 100 DESC LIMIT 10
+);
 
 -- Outer GROUP BY: pushdown must be disabled (it would otherwise break aggregate
 -- projection matching and similar optimizations). The query must still produce

@@ -1,23 +1,29 @@
 #include <Storages/NamedCollectionsHelpers.h>
+#include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <Access/ContextAccess.h>
-#include <Core/Settings.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/assert_cast.h>
+#include <Common/logger_useful.h>
+#include <Core/Settings.h>
 
 #include <Poco/Util/AbstractConfiguration.h>
+
+#include <algorithm>
+#include <filesystem>
 
 namespace DB
 {
 namespace Setting
 {
-    extern const SettingsBool allow_named_collection_override_by_default;
+    extern const SettingsBool throw_on_unknown_storage_setting;
 }
 
 namespace ErrorCodes
@@ -28,18 +34,6 @@ namespace ErrorCodes
 
 namespace
 {
-    std::optional<std::string> getCollectionName(ASTs asts)
-    {
-        if (asts.empty())
-            return std::nullopt;
-
-        const auto * identifier = asts[0]->as<ASTIdentifier>();
-        if (!identifier)
-            return std::nullopt;
-
-        return identifier->name();
-    }
-
     std::optional<std::pair<std::string, std::variant<Field, ASTPtr>>>
     getKeyValueFromASTImpl(ASTPtr ast, bool fallback_to_ast_value, ContextPtr context)
     {
@@ -83,15 +77,85 @@ namespace
         return std::pair{key, Field(value)};
     }
 
-    /// A credential can be given either as a path to a file (`ssl_ca`, `nats_credential_file`) or as
-    /// the contents of that file (`ssl_ca_pem`, `nats_credentials`) - two spellings of one setting.
-    /// Only the contents form is accepted from a query (see `StorageMySQL::getSSLParams`,
-    /// `StoragePostgreSQL::getSSLParams` and `resolveCredentialSource` in `StorageNATS.cpp`), where it
-    /// replaces the path inherited from the collection.
-    /// Returns the path key a contents key replaces, if the key is a contents key.
-    std::optional<std::string> credentialsPathKeyFor(const std::string & key)
+    /// `XMLConfiguration` accepts indexes, escapes and redundant dots in paths. Compare the
+    /// underlying key names so these spellings cannot disguise an override as a new key.
+    /// With `keep_indexes`, `name[N]` stays a different element than `name` (the same as `name[0]`).
+    String normalizeKey(std::string_view key, bool keep_indexes = false)
     {
-        static constexpr std::pair<std::string_view, std::string_view> credentials_keys[] = {
+        String normalized;
+        for (size_t i = 0; i < key.size(); ++i)
+        {
+            if (key[i] == '[')
+            {
+                auto end = key.find(']', i);
+                if (end == std::string_view::npos)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid named collection key '{}'", key);
+                const auto index = key.substr(i, end - i + 1);
+                if (keep_indexes && index != "[0]")
+                    normalized += index;
+                i = end;
+            }
+            else if (key[i] == '\\' && i + 1 < key.size())
+                normalized += key[++i];
+            else if (key[i] != '.' || (!normalized.empty() && normalized.back() != '.'))
+                normalized += key[i];
+        }
+        if (!normalized.empty() && normalized.back() == '.')
+            normalized.pop_back();
+        return normalized;
+    }
+
+    /// The property of the Kafka client that a `Kafka` key sets, and whether the key is a flat `kafka_*` table setting.
+    /// `KafkaConfigLoader` sets the properties from nested collection keys (`kafka.<property>`, `kafka.consumer.<property>`
+    /// and `kafka.producer.<property>`, with `_` converted to `.`), and the non-empty flat settings overwrite them afterwards.
+    struct KafkaProperty
+    {
+        String name;
+        bool is_flat_setting;
+    };
+
+    std::optional<KafkaProperty> getKafkaProperty(std::string_view key)
+    {
+        static constexpr auto flat_settings = std::to_array<std::pair<std::string_view, std::string_view>>({
+            {"kafka_security_protocol", "security.protocol"},
+            {"kafka_sasl_mechanism", "sasl.mechanism"},
+            {"kafka_sasl_username", "sasl.username"},
+            {"kafka_sasl_password", "sasl.password"},
+            {"kafka_broker_list", "metadata.broker.list"},
+            {"kafka_compression_codec", "compression.codec"},
+            {"kafka_compression_level", "compression.level"},
+            {"kafka_autodetect_client_rack", "client.rack"},
+        });
+
+        for (const auto & [setting, property] : flat_settings)
+        {
+            if (key == setting)
+                return KafkaProperty{String(property), true};
+        }
+
+        for (const std::string_view prefix : {"kafka.consumer.", "kafka.producer.", "kafka."})
+        {
+            if (!key.starts_with(prefix))
+                continue;
+
+            KafkaProperty property{String(key.substr(prefix.size())), false};
+            /// `log_level` is the only property of the Kafka client with an underscore.
+            if (property.name != "log_level")
+                std::ranges::replace(property.name, '_', '.');
+            if (property.name == "bootstrap.servers")
+                property.name = "metadata.broker.list";
+            return property;
+        }
+        return std::nullopt;
+    }
+
+    bool areEquivalentKeys(std::string_view key, std::string_view other)
+    {
+        if (NamedCollectionValidateKey<ExternalDatabaseEqualKeysSet>{key} == NamedCollectionValidateKey<ExternalDatabaseEqualKeysSet>{other}
+            || NamedCollectionValidateKey<MongoDBEqualKeysSet>{key} == NamedCollectionValidateKey<MongoDBEqualKeysSet>{other})
+            return true;
+
+        static constexpr auto equal_keys = std::to_array<std::pair<std::string_view, std::string_view>>({
             {"ssl_ca_pem", "ssl_ca"},
             {"ssl_cert_pem", "ssl_cert"},
             {"ssl_key_pem", "ssl_key"},
@@ -99,45 +163,215 @@ namespace
             {"sslcert_pem", "sslcert"},
             {"sslkey_pem", "sslkey"},
             {"nats_credentials", "nats_credential_file"},
-        };
+            {"nats_url", "nats_server_list"},
+            {"rabbitmq_host_port", "rabbitmq_address"},
+            {"http_method", "method"},
+            /// The `HTTP` dictionary source requests `url` + `endpoint`, so each of them changes where the stored credentials are sent.
+            {"url", "endpoint"},
+            {"compression_method", "compression"},
+            {"storage_account_url", "connection_string"},
+            {"user", "credentials.user"},
+            {"password", "credentials.password"},
+        });
 
-        for (const auto & [contents_key, path_key] : credentials_keys)
+        for (const auto & [first, second] : equal_keys)
         {
-            if (key == contents_key)
-                return std::string(path_key);
+            if ((key == first && other == second) || (key == second && other == first))
+                return true;
         }
 
-        return std::nullopt;
+        /// A flat `Kafka` setting and a nested collection key that set the same property of the Kafka client replace each other.
+        const auto kafka_property = getKafkaProperty(key);
+        const auto other_kafka_property = getKafkaProperty(other);
+        if (kafka_property && other_kafka_property && kafka_property->name == other_kafka_property->name
+            && (kafka_property->is_flat_setting || other_kafka_property->is_flat_setting))
+            return true;
+
+        /// Configuration values include the text of their descendants. Replacing a subtree,
+        /// or adding a child of an alias, can therefore replace a stored value as well.
+        const auto key_root = key.substr(0, key.find('.'));
+        const auto other_root = other.substr(0, other.find('.'));
+        if (key_root != key || other_root != other)
+            return areEquivalentKeys(key_root, other_root);
+        return false;
     }
 
-    /// Whether an override of `key` at the point of use is permitted by the collection.
-    /// Returns the key that forbids it - which is not always `key` itself - or nullopt when allowed.
-    ///
-    /// A contents form (`ssl_ca_pem`) is not a brand-new key when the collection defines the
-    /// corresponding path (`ssl_ca`): it replaces it, so the permission is taken from the key it
-    /// replaces. Passing the contents is the only way to supply such a credential from SQL at all - a
-    /// path is refused there unconditionally - so the permission is the one the operator states
-    /// explicitly with `<ssl_ca overridable="false">` rather than the value of
-    /// `allow_named_collection_override_by_default`. `StorageMySQL::getSSLParams` re-checks the very
-    /// same condition when the replacement happens; without this the two disagree, and the documented
-    /// SQL-safe form is rejected on exactly the installations that need it.
-    std::optional<std::string> findOverrideForbiddingKey(const NamedCollection & collection, const std::string & key, bool default_value)
+    /// Whether `key` sets the destination `destination`. Every spelling of a Kafka client property is the same destination.
+    bool isDestinationKey(std::string_view key, std::string_view destination)
     {
-        if (!collection.has(key))
+        if (areEquivalentKeys(key, destination))
+            return true;
+        const auto key_property = getKafkaProperty(key);
+        const auto destination_property = getKafkaProperty(destination);
+        return key_property && destination_property && key_property->name == destination_property->name;
+    }
+
+    struct StoredKeyOverride
+    {
+        /// Replaces a stored key without an explicit `OVERRIDABLE`, which requires `SHOW NAMED COLLECTIONS SECRETS`.
+        bool requires_privilege = false;
+        /// Replaces a stored key explicitly marked `OVERRIDABLE` with the same spelling: the creator of the collection
+        /// allows anyone to replace it. An alias such as `addresses_expr` for `host` can set more than the stored key,
+        /// and another index such as `headers.header[1].name` for `headers.header.name` adds a new element.
+        bool explicitly_overridable = false;
+    };
+
+    /// Throws if `key` replaces a stored key that is `NOT OVERRIDABLE`, unless a replayed definition replaces a stored `'auto'`.
+    StoredKeyOverride checkOverrideLockAndFindStoredKey(const NamedCollection & collection, const std::string & key, bool is_replayed_definition)
+    {
+        StoredKeyOverride result;
+        const auto normalized_key = normalizeKey(key);
+        const auto indexed_key = normalizeKey(key, /* keep_indexes= */ true);
+        for (const auto & stored_key : collection.getKeys())
         {
-            auto path_key = credentialsPathKeyFor(key);
-            if (path_key && collection.has(*path_key))
-            {
-                /// The locked key is the path, so name it rather than the contents form the query used.
-                if (collection.isOverridable(*path_key, /* default_value= */ true))
-                    return std::nullopt;
-                return path_key;
-            }
+            if (!areEquivalentKeys(normalized_key, normalizeKey(stored_key)))
+                continue;
+
+            /// ClickHouse appends the inferred `format` and `structure` to the arguments and parses them again.
+            /// Replacing the stored value `'auto'` neither hides a stored value nor redirects credentials, so it is not an override.
+            const bool replaces_auto = (stored_key == "format" || stored_key == "structure")
+                && collection.getOrDefault<String>(stored_key, "") == "auto";
+
+            if (!collection.isOverridable(stored_key, /* default_value= */ true) && !(replaces_auto && is_replayed_definition))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Override not allowed for '{}'", stored_key);
+
+            if (replaces_auto)
+                continue;
+
+            if (!collection.isOverridable(stored_key, /* default_value= */ false))
+                result.requires_privilege = true;
+            else if (normalizeKey(stored_key, /* keep_indexes= */ true) == indexed_key)
+                result.explicitly_overridable = true;
+        }
+        return result;
+    }
+
+    bool hasExpression(const Poco::Util::AbstractConfiguration & config, const std::string & prefix)
+    {
+        Poco::Util::AbstractConfiguration::Keys keys;
+        config.keys(prefix, keys);
+        return std::ranges::any_of(
+            keys, [&](const std::string & key) { return key == "expression" || hasExpression(config, prefix + "." + key); });
+    }
+
+    bool addsSQLToSource(
+        const Poco::Util::AbstractConfiguration & config,
+        const std::string & config_prefix,
+        const NamedCollection & collection,
+        const SecretArgumentsSpec & spec)
+    {
+        for (const auto * key : {"where", "query", "invalidate_query", "update_field"})
+        {
+            if (config.has(config_prefix + "." + key))
+                return true;
         }
 
-        if (collection.isOverridable(key, default_value))
-            return std::nullopt;
-        return key;
+        if (spec.applies_dictionary_settings)
+        {
+            /// Only the loader reads `dictionary_lazy_load`.
+            Poco::Util::AbstractConfiguration::Keys settings;
+            config.keys(config_prefix.substr(0, config_prefix.rfind('.')) + ".settings", settings);
+            if (std::ranges::any_of(settings, [](const std::string & setting) { return setting != "dictionary_lazy_load"; }))
+                return true;
+        }
+
+        /// A stored `query` is sent instead of the expressions.
+        if (!collection.getOrDefault<String>("query", "").empty())
+            return false;
+        return hasExpression(config, config_prefix.substr(0, config_prefix.find('.')) + ".structure");
+    }
+}
+
+std::optional<std::string> getNamedCollectionName(const ASTs & asts)
+{
+    if (asts.empty())
+        return std::nullopt;
+
+    const auto * identifier = asts[0]->as<ASTIdentifier>();
+    if (!identifier)
+        return std::nullopt;
+
+    return identifier->name();
+}
+
+void checkNamedCollectionOverrideLock(const NamedCollection & collection, const std::string & key)
+{
+    checkOverrideLockAndFindStoredKey(collection, key, /* is_replayed_definition= */ false);
+}
+
+void checkNamedCollectionOverride(
+    const NamedCollection & collection, const std::string & key, ContextPtr context, const SecretArgumentsSpec & spec, bool is_replayed_definition)
+{
+    if (!context)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Checking an override of named collection key '{}' requires a context", key);
+    const auto stored_key_override = checkOverrideLockAndFindStoredKey(collection, key, is_replayed_definition);
+    /// A destination the collection does not store would send the stored credentials wherever the user chooses.
+    const auto normalized_key = normalizeKey(key);
+    const bool is_destination = std::ranges::any_of(
+        spec.destination_keys, [&](const String & destination) { return isDestinationKey(normalized_key, destination); });
+    if (stored_key_override.requires_privilege || (is_destination && !stored_key_override.explicitly_overridable))
+        context->checkAccess(AccessType::SHOW_NAMED_COLLECTIONS_SECRETS, collection.getName());
+}
+
+void checkNamedCollectionOverridesInDictionarySource(
+    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context, const SecretArgumentsSpec & spec)
+{
+    auto collection_name = config.getString(config_prefix + ".name", "");
+    if (collection_name.empty())
+        return;
+
+    /// A missing collection is reported when the dictionary source is created.
+    auto collection = NamedCollectionFactory::instance().tryGet(collection_name, context);
+    if (!collection)
+        return;
+
+    Poco::Util::AbstractConfiguration::Keys keys;
+    config.keys(config_prefix, keys);
+    for (const auto & key : keys)
+    {
+        /// The 'name' key identifies the named collection itself and is not a data key to override.
+        if (key == "name")
+            continue;
+
+        checkNamedCollectionOverride(*collection, key, context, spec);
+
+        /// The `MySQL` and `PostgreSQL` sources read `replica` elements, which set the host and the port of a replica
+        /// that receives the stored credentials. Each of their keys overrides the stored key of the same name.
+        if (key.starts_with("replica"))
+        {
+            Poco::Util::AbstractConfiguration::Keys replica_keys;
+            config.keys(config_prefix + "." + key, replica_keys);
+            for (const auto & replica_key : replica_keys)
+                checkNamedCollectionOverride(*collection, replica_key, context, spec);
+        }
+    }
+
+    const bool stores_data_key = std::ranges::any_of(spec.data_keys, [&](const String & key)
+        { return collection->has(key) && !collection->isOverridable(key, /* default_value= */ false); });
+    if (stores_data_key && addsSQLToSource(config, config_prefix, *collection, spec))
+        context->checkAccess(AccessType::SHOW_NAMED_COLLECTIONS_SECRETS, collection_name);
+}
+
+void validateNamedCollectionOverrides(
+    const NamedCollection & collection, std::span<const std::string_view> allowed_keys, const ContextPtr & context)
+{
+    const bool throw_on_unknown = context->getSettingsRef()[Setting::throw_on_unknown_storage_setting];
+    for (const auto & key : collection.getKeys())
+    {
+        if (!collection.isQueryOverridden(key) || std::ranges::find(allowed_keys, key) != allowed_keys.end())
+            continue;
+
+        if (throw_on_unknown)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Unexpected key `{}` in named collection: only {} can be passed as key-value arguments. "
+                "Set `throw_on_unknown_storage_setting = 0` to ignore it",
+                key, fmt::join(allowed_keys, ", "));
+
+        LOG_WARNING(
+            getLogger("NamedCollectionsHelpers"),
+            "Ignoring unknown key `{}` passed over named collection {}, because `throw_on_unknown_storage_setting` is disabled",
+            key, collection.getName());
     }
 }
 
@@ -168,29 +402,34 @@ std::map<String, Field> getParamsMapFromAST(ASTs asts, ContextPtr context)
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     ASTs asts,
     ContextPtr context,
+    const SecretArgumentsSpec & spec,
     bool throw_unknown_collection,
     VectorWithMemoryTracking<std::pair<std::string, ASTPtr>> * complex_args,
-    const StorageID * dependent_table_id)
+    const StorageID * dependent_table_id,
+    const ASTSetQuery * settings,
+    bool is_replayed_definition)
 {
     if (asts.empty())
         return nullptr;
 
-    NamedCollectionFactory::instance().loadIfNot();
-
-    auto collection_name = getCollectionName(asts);
+    auto collection_name = getNamedCollectionName(asts);
     if (!collection_name.has_value())
         return nullptr;
 
-    context->checkAccess(AccessType::NAMED_COLLECTION, *collection_name);
-
     NamedCollectionPtr collection;
     if (throw_unknown_collection)
-        collection = NamedCollectionFactory::instance().get(*collection_name);
+        collection = NamedCollectionFactory::instance().get(*collection_name, context);
     else
-        collection = NamedCollectionFactory::instance().tryGet(*collection_name);
+        collection = NamedCollectionFactory::instance().tryGet(*collection_name, context);
 
     if (!collection)
         return nullptr;
+
+    if (settings)
+    {
+        for (const auto & change : settings->changes)
+            checkNamedCollectionOverride(*collection, change.name, context, spec);
+    }
 
     auto collection_copy = collection->duplicate();
 
@@ -201,23 +440,19 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
         return collection_copy;
     }
 
-    const auto allow_override_by_default = context->getSettingsRef()[Setting::allow_named_collection_override_by_default];
-
     for (auto it = std::next(asts.begin()); it != asts.end(); ++it)
     {
         auto value_override = getKeyValueFromASTImpl(*it, /* fallback_to_ast_value */ complex_args != nullptr, context);
 
         if (!value_override)
         {
-            if (!(*it)->as<ASTFunction>())
+            const auto * function = (*it)->as<ASTFunction>();
+            if (!function)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected key-value argument or function");
-            if (allow_override_by_default)
-                continue;
-            // if allow_override_by_default is false we don't allow extra arguments
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Override not allowed because setting allow_override_by_default is disabled");
+            checkNamedCollectionOverride(*collection, function->name, context, spec);
+            continue;
         }
-        if (auto forbidding_key = findOverrideForbiddingKey(*collection_copy, value_override->first, allow_override_by_default))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Override not allowed for '{}'", *forbidding_key);
+        checkNamedCollectionOverride(*collection, value_override->first, context, spec, is_replayed_definition);
 
         if (const ASTPtr * value = std::get_if<ASTPtr>(&value_override->second))
         {
@@ -226,11 +461,20 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
         }
 
         const auto & [key, value] = *value_override;
+        const auto value_string = fieldToString(std::get<Field>(value));
         /// Marked before the value is written: the mark remembers the stored value the override
         /// replaces, so consumers can tell an override that drops a collection-provided value
         /// from one that never had anything to drop (see `StorageMySQL::getSSLParams`).
         collection_copy->markQueryOverridden(key);
-        collection_copy->setOrUpdate<String>(key, fieldToString(std::get<Field>(value)), {});
+        collection_copy->setOrUpdate<String>(key, value_string, {});
+
+        /// The definition of a table keeps the value an expression had when the table was created.
+        if (dependent_table_id)
+        {
+            auto & value_ast = (*it)->as<ASTFunction &>().arguments->children[1];
+            if (!value_ast->as<ASTLiteral>() && !value_ast->as<ASTIdentifier>())
+                value_ast = make_intrusive<ASTLiteral>(value_string);
+        }
     }
 
     if (dependent_table_id)
@@ -240,28 +484,24 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
 }
 
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
-    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context)
+    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context, bool register_dependency)
 {
     auto collection_name = config.getString(config_prefix + ".name", "");
     if (collection_name.empty())
         return nullptr;
 
-    context->checkAccess(AccessType::NAMED_COLLECTION, collection_name);
-
-    const auto & collection = NamedCollectionFactory::instance().get(collection_name);
+    const auto & collection = NamedCollectionFactory::instance().get(collection_name, context);
     auto collection_copy = collection->duplicate();
 
     Poco::Util::AbstractConfiguration::Keys keys;
     config.keys(config_prefix, keys);
-    const auto allow_override_by_default = context->getSettingsRef()[Setting::allow_named_collection_override_by_default];
     for (const auto & key : keys)
     {
         /// The 'name' key identifies the named collection itself and is not a data key to override.
         if (key == "name")
             continue;
 
-        if (auto forbidding_key = findOverrideForbiddingKey(*collection_copy, key, allow_override_by_default))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Override not allowed for '{}'", *forbidding_key);
+        checkNamedCollectionOverrideLock(*collection, key);
 
         /// The keys of a dictionary created with a DDL query come from the query, so mark them the
         /// same way as the AST-based overload above: `StorageMySQL::getSSLParams` distinguishes a
@@ -270,6 +510,9 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
         collection_copy->markQueryOverridden(key);
         collection_copy->setOrUpdate<String>(key, config.getString(config_prefix + '.' + key), {});
     }
+
+    if (!register_dependency)
+        return collection_copy;
 
     /// Register the dictionary that uses this named collection as a dependency,
     /// so that DROP NAMED COLLECTION is blocked while the dictionary exists.
@@ -284,6 +527,13 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     return collection_copy;
 }
 
+String appendFilenameToNamedCollectionURL(const String & url, const String & filename)
+{
+    if (filename.starts_with('/'))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The file name '{}' must be relative to the `url` of the named collection", filename);
+    return (std::filesystem::path(url) / filename).string();
+}
+
 HTTPHeaderEntries getHeadersFromNamedCollection(const NamedCollection & collection)
 {
     HTTPHeaderEntries headers;
@@ -291,6 +541,37 @@ HTTPHeaderEntries getHeadersFromNamedCollection(const NamedCollection & collecti
     for (const auto & key : keys)
         headers.emplace_back(collection.get<String>(key + ".name"), collection.get<String>(key + ".value"));
     return headers;
+}
+
+bool isNamedCollectionHeaderKey(const String & key)
+{
+    static const re2::RE2 header_key(R"(headers\.header(\[[0-9]*\])?\.(name|value))");
+    return re2::RE2::FullMatch(key, header_key);
+}
+
+bool isNamedCollectionHeaderValueKey(const String & key)
+{
+    return key.ends_with(".value") && isNamedCollectionHeaderKey(key);
+}
+
+SecretArgumentsSpec mysqlPostgreSQLSecretArguments(size_t password_slot)
+{
+    return {
+        .positional_secret_slots = {password_slot},
+        .secret_keys = {"password", "ssl_ca_pem", "ssl_cert_pem", "ssl_key_pem", "ssl_key_passphrase", "sslrootcert_pem", "sslcert_pem", "sslkey_pem"},
+        /// A first identifier is a named collection or an identifier host (`mysql(localhost, ...)`). Too few
+        /// arguments to reach the password slot make it no valid explicit form, so the extra positionals are
+        /// invalid overrides of a collection (`MySQL(creds, 'password')`), logged before validation: hide them.
+        .custom = [password_slot](FunctionSecretArgumentsFinder & finder)
+        {
+            if (!finder.isNamedCollectionName(0) || finder.function->arguments->size() > password_slot)
+                return;
+            for (const size_t index : finder.classifyPositionalArguments())
+                if (index != 0)
+                    finder.markSecretArgument(index);
+        },
+        .destination_keys = {"host", "port"},
+    };
 }
 
 }

@@ -1,6 +1,8 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/geometryConverters.h>
 
+#include <Common/Geometry/Measures.h>
+
 
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -18,7 +20,7 @@ namespace ErrorCodes
 namespace
 {
 
-template <typename Point>
+template <typename CoordinateSystem>
 class FunctionPolygonArea final : public IFunction
 {
 public:
@@ -31,71 +33,77 @@ public:
         return std::make_shared<FunctionPolygonArea>();
     }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return name;
     }
 
-    bool isVariadic() const override
+    [[nodiscard]] bool isVariadic() const override
     {
         return false;
     }
 
-    size_t getNumberOfArguments() const override
+    [[nodiscard]] size_t getNumberOfArguments() const override
     {
         return 1;
     }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
     {
-        checkGeometryArgumentType(arguments[0], getName(), GeoKindPoint, "The argument of function {} must not be {}", ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT);
-        return std::make_shared<DataTypeFloat64>();
+        return "(Any) -> Float64";
     }
 
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    /// Route the column path through the `DataTypes` override below: the base implementation answers
+    /// from the signature above and would skip the geometry-domain check.
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        return std::make_shared<DataTypeFloat64>();
+        DataTypes argument_types(arguments.size());
+        for (size_t i = 0; i < arguments.size(); ++i)
+            argument_types[i] = arguments[i].type;
+        return getReturnTypeImpl(argument_types);
     }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    {
+        checkGeometryArgumentIsNotPoint(getGeometryKind(arguments[0].type), getName());
+        return make_intrusive<DataTypeFloat64>();
+    }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    {
+        return make_intrusive<DataTypeFloat64>();
+    }
+
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         auto res_column = ColumnFloat64::create();
         auto & res_data = res_column->getData();
         res_data.reserve(input_rows_count);
 
-        callOnGeometryDataType<Point>(arguments[0].type, [&] (const auto & type)
-        {
-            using TypeConverter = std::decay_t<decltype(type)>;
-            using Converter = typename TypeConverter::Type;
+        const GeometryKind kind = getGeometryKind(arguments[0].type);
+        if (kind == GeometryKind::Point)
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "The argument of function {} must not be Point", getName());
 
-            if constexpr (std::is_same_v<ColumnToPointsConverter<Point>, Converter>)
-                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "The argument of function {} must not be Point", getName());
-            else
-            {
-                auto geometries = Converter::convert(arguments[0].column->convertToFullColumnIfConst());
-
-                for (size_t i = 0; i < input_rows_count; ++i)
-                    res_data.emplace_back(boost::geometry::area(geometries[i]));
-            }
-        }
-        );
+        ColumnGeometries geometries(arguments[0].column, kind, RingCorrection::None, input_rows_count);
+        for (size_t i = 0; i < input_rows_count; ++i)
+            res_data.push_back(Geo::area<CoordinateSystem>(geometries.get(i)));
 
         return res_column;
     }
 
-    bool useDefaultImplementationForConstants() const override
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override
     {
         return true;
     }
 };
 
 template <>
-const char * FunctionPolygonArea<CartesianPoint>::name = "polygonAreaCartesian";
+const char * FunctionPolygonArea<Geo::Cartesian>::name = "polygonAreaCartesian";
 
 template <>
-const char * FunctionPolygonArea<SphericalPoint>::name = "polygonAreaSpherical";
+const char * FunctionPolygonArea<Geo::Spherical>::name = "polygonAreaSpherical";
 
 }
 
@@ -123,7 +131,7 @@ SELECT polygonAreaCartesian([[[(0., 0.), (0., 5.), (5., 5.), (5., 0.)]]])
     FunctionDocumentation::Category category_cartesian = FunctionDocumentation::Category::GeoPolygon;
     FunctionDocumentation function_documentation_cartesian = {description_cartesian, syntax_cartesian, arguments_cartesian, {}, returned_value_cartesian, examples_cartesian, introduced_in_cartesian, category_cartesian};
 
-    factory.registerFunction<FunctionPolygonArea<CartesianPoint>>(function_documentation_cartesian);
+    factory.registerFunction<FunctionPolygonArea<Geo::Cartesian>>(function_documentation_cartesian);
 
     FunctionDocumentation::Description description_spherical = R"(
 Calculates the surface area of a polygon.
@@ -147,7 +155,7 @@ SELECT round(polygonAreaSpherical([[[(4.346693, 50.858306), (4.367945, 50.852455
     FunctionDocumentation::Category category_spherical = FunctionDocumentation::Category::GeoPolygon;
     FunctionDocumentation function_documentation_spherical = {description_spherical, syntax_spherical, arguments_spherical, {}, returned_value_spherical, examples_spherical, introduced_in_spherical, category_spherical};
 
-    factory.registerFunction<FunctionPolygonArea<SphericalPoint>>(function_documentation_spherical);
+    factory.registerFunction<FunctionPolygonArea<Geo::Spherical>>(function_documentation_spherical);
 }
 
 

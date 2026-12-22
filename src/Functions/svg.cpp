@@ -3,18 +3,14 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/geometryConverters.h>
 #include <Columns/ColumnString.h>
+#include <Common/Geometry/Measures.h>
+#include <Common/Geometry/SVG.h>
 
 #include <string>
 #include <memory>
 
 namespace DB
 {
-
-namespace ErrorCodes
-{
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
-    extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
-}
 
 namespace
 {
@@ -31,44 +27,53 @@ public:
         return std::make_shared<FunctionSvg>();
     }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return name;
     }
 
-    bool isVariadic() const override
+    [[nodiscard]] bool isVariadic() const override
     {
         return true;
     }
 
-    size_t getNumberOfArguments() const override
+    [[nodiscard]] size_t getNumberOfArguments() const override
     {
         return 2;
     }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    /// The arity and the second argument's type are the signature's business; the geometry kind of
+    /// the first argument is not expressible there, so it is checked in `getReturnTypeImpl`.
+    [[nodiscard]] String getSignatureString() const override
     {
-        if (arguments.empty() || arguments.size() > 2)
-        {
-            throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Incorrect number of arguments: expected 1 or 2 arguments");
-        }
-        if (arguments.size() == 2 && checkAndGetDataType<DataTypeString>(arguments[1].get()) == nullptr)
-        {
-            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Second argument should be String");
-        }
-
-        checkGeometryArgumentType(arguments[0], getName(), 0);
-        return std::make_shared<DataTypeString>();
+        return "(Any, [String]) -> String";
     }
 
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    /// Route the column path through the `DataTypes` override below: the base implementation answers
+    /// from the signature above and would skip the geometry-domain check.
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        return std::make_shared<DataTypeString>();
+        DataTypes argument_types(arguments.size());
+        for (size_t i = 0; i < arguments.size(); ++i)
+            argument_types[i] = arguments[i].type;
+        return getReturnTypeImpl(argument_types);
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    {
+        /// A non-geometry argument is refused during analysis, not only once a row reaches `executeImpl`.
+        checkGeometryArgumentIsGeometry(arguments[0].type);
+        return make_intrusive<DataTypeString>();
+    }
+
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    {
+        return make_intrusive<DataTypeString>();
+    }
+
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         auto res_column = ColumnString::create();
         bool has_style = arguments.size() > 1;
@@ -76,19 +81,22 @@ public:
         if (has_style)
             style = arguments[1].column;
 
-        callOnGeometryDataType<CartesianPoint>(arguments[0].type, [&] (const auto & type)
+        callOnGeometryDataType(arguments[0].type, [&] (const auto & type)
         {
             using TypeConverter = std::decay_t<decltype(type)>;
             using Converter = typename TypeConverter::Type;
 
             auto figures = Converter::convert(arguments[0].column->convertToFullColumnIfConst());
 
+            String serialized;
             for (size_t i = 0; i < input_rows_count; ++i)
             {
-                std::stringstream str; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-                boost::geometry::correct(figures[i]);
-                str << boost::geometry::svg(figures[i], has_style ? std::string{style->getDataAt(i)} : "");
-                std::string serialized = str.str();
+                /// Rings are closed and oriented before they are drawn; points and lines are drawn as they are.
+                if constexpr (requires { Geo::correct<Geo::Cartesian>(figures[i]); })
+                    Geo::correct<Geo::Cartesian>(figures[i]);
+
+                serialized.clear();
+                Geo::writeSVG(figures[i], has_style ? style->getDataAt(i) : std::string_view{}, serialized);
                 res_column->insertData(serialized.data(), serialized.size());
             }
         }
@@ -97,7 +105,7 @@ public:
         return res_column;
     }
 
-    bool useDefaultImplementationForConstants() const override
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override
     {
         return true;
     }

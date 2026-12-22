@@ -12,7 +12,6 @@
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Columns/IColumn.h>
-#include <Columns/ColumnSparse.h>
 #include <Core/Settings.h>
 #include <Core/Block.h>
 #include <IO/WriteHelpers.h>
@@ -69,7 +68,8 @@ DeduplicationHash DeduplicationHash::createUnifiedHash(UInt128 hash, std::string
 
 std::string DeduplicationHash::getBlockId() const
 {
-    return fmt::format("{}_{}_{}", partition_id, hash.items[0], hash.items[1]);
+    /// The halves in numeric order, so that a block id does not depend on the byte order.
+    return fmt::format("{}_{}_{}", partition_id, hash.items[UInt128::_impl::little(0)], hash.items[UInt128::_impl::little(1)]);
 }
 
 
@@ -148,7 +148,7 @@ DeduplicationInfo::FilterResult DeduplicationInfo::deduplicateSelf(bool deduplic
 }
 
 
-DeduplicationInfo::Ptr DeduplicationInfo::filterToPartition(const PaddedPODArray<UInt64> & row_to_partition, size_t partition_index, bool deduplication_enabled) const
+DeduplicationInfo::Ptr DeduplicationInfo::filterToPartition(PaddedSpan<const UInt64> row_to_partition, size_t partition_index, bool deduplication_enabled) const
 {
     /// An empty selector means the block was not split (single partition); with dedup off or a
     /// single token there is nothing to attribute. Every token then belongs to this partition.
@@ -416,12 +416,23 @@ void DeduplicationInfo::calculateDataHashes() const
 
     chassert(original_block && original_block->rows() == getRows());
 
-    /// The hash must not depend on the column's sparse/dense representation, so remove sparse before hashing.
+    /// The hash must not depend on the column's representation, so strip every representation wrapper
+    /// (`ColumnConst`, `ColumnReplicated`, `ColumnSparse`) before hashing. A wrapper hashes through the
+    /// generic per-row loop, whose byte stream differs from the dense column's range overload for every
+    /// variable-size type - the same rows would then produce two different block hashes and a retried
+    /// insert would not deduplicate.
+    /// `convertToFullIfWrapped` strips the whole column tree rather than just the root, because a
+    /// composite column hashes by delegating to its children (`ColumnTuple::updateHashWithValueRange`
+    /// calls each element's), so a wrapper anywhere in the tree would reach the generic loop. Every
+    /// wrapper observed here so far sits at the root, and it costs nothing to be exhaustive: with no
+    /// wrapper anywhere the call returns the column itself.
+    /// `LowCardinality` is deliberately not removed: it is a semantic type rather than a representation,
+    /// so it cannot differ between two attempts at the same insert.
     /// Column-major so only one column is materialized at a time, instead of a dense copy of the whole block.
     std::vector<SipHash> hashes(pending.size());
     for (const auto & col : original_block->getColumns())
     {
-        auto dense = recursiveRemoveSparse(col);
+        auto dense = col->convertToFullIfWrapped();
         for (size_t i = 0; i < pending.size(); ++i)
             dense->updateHashWithValueRange(getTokenBegin(pending[i]), getTokenEnd(pending[i]), hashes[i]);
     }
@@ -458,7 +469,7 @@ DeduplicationHash DeduplicationInfo::getBlockUnifiedHash(size_t offset, const st
     else
     {
         auto data_hash = getDataHash(offset);
-        extension = fmt::format("{}_{}", data_hash.items[0], data_hash.items[1]);
+        extension = fmt::format("{}_{}", data_hash.items[UInt128::_impl::little(0)], data_hash.items[UInt128::_impl::little(1)]);
     }
 
     // for other token sources addition parts are appended
@@ -926,9 +937,9 @@ void DeduplicationInfo::setViewBlockNumber(size_t block_number)
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED,
             "The deduplication with async insert is only supported for the materialized view with the inner query which produces no more rows than in the input. "
-            " You can either use sync inserts with deduplicaton or disable deduplication in dependent materialised views with async insert (deduplicate_blocks_in_dependent_materialized_views=0). "
-            " Inner query of the materialized view '{}' produced more that one block. "
-            " debug: {}",
+            "You can either use sync inserts with deduplicaton or disable deduplication in dependent materialised views with async insert (deduplicate_blocks_in_dependent_materialized_views=0). "
+            "Inner query of the materialized view '{}' produced more that one block. "
+            "debug: {}",
             visited_views.back(),
             debug());
 }
@@ -961,7 +972,7 @@ size_t DeduplicationInfo::getTokenBegin(size_t pos) const
     chassert(pos < offsets.size());
     if (pos == 0)
         return 0;
-    return offsets[pos - 1];
+    return offsets[static_cast<ssize_t>(pos) - 1];
 }
 
 

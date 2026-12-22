@@ -23,6 +23,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char file_cache_dynamic_resize_fail_to_evict[];
+    extern const char file_cache_pause_eviction_with_locked_key[];
 }
 
 void QueueEvictionInfo::releaseHoldSpace(const CacheStateGuard::Lock & lock)
@@ -151,7 +152,7 @@ const QueueEvictionInfo & EvictionInfo::get(const QueueID & queue_id) const
     {
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
-            "Eviction info for queue  with id {} does not exist ({})",
+            "Eviction info for queue with id {} does not exist ({})",
             queue_id, toString());
     }
 }
@@ -392,6 +393,8 @@ void EvictionCandidates::evict()
             continue;
         }
 
+        FailPointInjection::pauseFailPoint(FailPoints::file_cache_pause_eviction_with_locked_key);
+
         KeyCandidates failed_key_candidates(key_candidates.key_metadata, key_candidates.guard);
 
         while (!key_candidates.candidates.empty())
@@ -407,6 +410,13 @@ void EvictionCandidates::evict()
                 }
 
                 const auto segment = candidate->file_segment;
+
+                /// Capture the disk-accounted size before `removeFileSegment` detaches the
+                /// segment: detaching clears `key_metadata`, after which
+                /// `FileSegment::getDiskAccountedSize` can no longer align the size and would
+                /// fall back to the raw reserved size. The eviction telemetry must free the
+                /// same unit that `FilesystemCacheSize` tracks.
+                const size_t disk_accounted_size = segment->getDiskAccountedSize();
 
                 IFileCachePriority::IteratorPtr iterator;
                 if (removed_queue_entries)
@@ -453,7 +463,7 @@ void EvictionCandidates::evict()
                 {
                     try
                     {
-                        on_evict_callback(*segment, key_candidates.key_metadata->origin->user_id);
+                        on_evict_callback(*segment, disk_accounted_size, key_candidates.key_metadata->origin->user_id);
                     }
                     catch (...)
                     {

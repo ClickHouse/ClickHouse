@@ -6,8 +6,7 @@
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ParserPartition.h>
-#include <Parsers/StatementFactory.h>
-#include <Parsers/registerStatements.h>
+#include <Common/MapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -107,14 +106,11 @@ bool ParserUpdateQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-}
-
-namespace DB
+MapWithMemoryTracking<String, Documentation> ParserUpdateQuery::getDocumentation() const
 {
+    MapWithMemoryTracking<String, Documentation> documentation;
 
-void registerStatementUpdate(StatementFactory & factory)
-{
-    factory.registerStatement("UPDATE",
+    documentation["UPDATE"] =
     {
         .description = R"DOCS_MD(
 import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
@@ -135,7 +131,7 @@ UPDATE [db.]table [ON CLUSTER cluster] SET column1 = expr1 [, ...] [IN PARTITION
 ```
 
 The `filter_expr` must be of type `UInt8`. This query updates values of the specified columns to the values of the corresponding expressions in rows for which the `filter_expr` takes a non-zero value.
-Values are cast to the column type using the `CAST` operator. Updating columns used in the calculation of the primary or partition keys is not supported.
+Values are cast to the column type using the `CAST` operator. Updating columns used in the calculation of the primary or partition keys, or in a `TTL` expression, is not supported.
 
 The `IN PARTITION` clause limits the update to the listed partitions. Without it, on tables of the `ReplicatedMergeTree` family, when the [optimize_mutations_with_partition_pruning](/reference/settings/session-settings/optimize) setting is enabled (the default), ClickHouse automatically detects partition key conditions in `filter_expr` and only updates the affected partitions. On non-replicated `MergeTree` tables, use an explicit `IN PARTITION` clause to limit an update to specific partitions.
 
@@ -147,16 +143,19 @@ UPDATE hits SET Title = 'Updated Title' WHERE EventDate = today();
 UPDATE wikistat SET hits = hits + 1, time = now() WHERE path = 'ClickHouse';
 ```
 
-## Lightweight updates do not update data immediately {#lightweight-update-does-not-update-data-immediately}
+## Lightweight updates are immediately visible in queries {#lightweight-update-does-not-update-data-immediately}
 
-Lightweight `UPDATE` is implemented using **patch parts** - a special kind of data part that contains only the updated columns and rows.
-A lightweight `UPDATE` creates patch parts but does not immediately modify the original data physically in storage.
-The process of updating is similar to a `INSERT ... SELECT ...` query but the `UPDATE` query waits until the patch part creation is completed before returning.
+Lightweight `UPDATE` makes updated values immediately visible in `SELECT` queries by applying **patch parts**. Queries do not need to wait for a merge to read the updated values.
+Patch parts are a special kind of data part that contains only the updated columns and rows. Creating them does not immediately modify the original data physically in storage.
+The update process is similar to an `INSERT ... SELECT ...` query, and the `UPDATE` query waits until patch part creation is completed before returning.
 
-The updated values are:
-- **Immediately visible** in `SELECT` queries through patches application
-- **Physically materialized** only during subsequent merges and mutations
-- **Automatically cleaned up** once all active parts have the patches materialized
+Query visibility and physical materialization are separate:
+
+- **Query visibility:** `SELECT` queries apply patches to read the updated values before those patches are materialized into the original data parts.
+- **Physical materialization:** subsequent merges and mutations incorporate the updated values into the data parts.
+- **Cleanup:** patch parts are automatically removed once all active parts have the patches materialized.
+
+For the consistency of concurrent updates, see [Concurrent operations](#concurrent-operations).
 
 ## Lightweight updates requirements {#lightweight-update-requirements}
 
@@ -240,7 +239,9 @@ The join mode is slower and requires more memory than the merge mode, but it is 
 UPDATE [db.]table [ON CLUSTER cluster] SET column1 = expr1 [, ...] [IN PARTITION partition_expr1 [, partition_expr2 ...]] WHERE filter_expr
 )",
         .related = {"ALTER TABLE ... UPDATE", "ALTER TABLE ... APPLY PATCHES", "DELETE", "INSERT INTO"},
-    });
+    };
+
+    return documentation;
 }
 
 }

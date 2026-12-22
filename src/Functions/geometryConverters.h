@@ -3,257 +3,178 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <Core/Types.h>
 
-#include <boost/geometry/geometries/geometries.hpp>
-#include <boost/geometry.hpp>
-#include <boost/geometry/geometries/point_xy.hpp>
-
-#include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnConst.h>
 #include <Columns/ColumnTuple.h>
-#include <Common/NaNUtils.h>
+#include <Columns/ColumnsNumber.h>
+#include <Common/Exception.h>
+#include <Common/Geometry/Types.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeFactory.h>
-#include <Interpreters/castColumn.h>
+#include <DataTypes/IDataType.h>
 
-#include <cmath>
+#include <optional>
 
 namespace DB
 {
 
 namespace ErrorCodes
 {
-    extern const int BAD_ARGUMENTS;
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+    extern const int LOGICAL_ERROR;
 }
 
-/// Use AllocatorWithMemoryTracking so that building geometries (in particular parsing untrusted
-/// WKB/WKT, where element counts come straight off the wire) charges the MemoryTracker through its
-/// throwing path. Otherwise a declared-but-absent element count drives a large `reserve` that
-/// `max_memory_usage` does not bound (the default container tracking is non-throwing).
-template <typename Point>
-using MultiPoint = boost::geometry::model::multi_point<Point, std::vector, AllocatorWithMemoryTracking>;
+/// The geometry data types. A column of every type but `Point` is a (nested) array of points.
+using GeometryKind = Geo::GeometryType;
 
-template <typename Point>
-using LineString = boost::geometry::model::linestring<Point, std::vector, AllocatorWithMemoryTracking>;
+inline bool isAreal(GeometryKind kind)
+{
+    return kind == GeometryKind::Ring || kind == GeometryKind::Polygon || kind == GeometryKind::MultiPolygon;
+}
 
-template <typename Point>
-using MultiLineString = boost::geometry::model::multi_linestring<LineString<Point>, std::vector, AllocatorWithMemoryTracking>;
+/// The kind of geometry of a data type.
+/// `MultiPoint`, `LineString` and `Ring` are all arrays of points, and `MultiLineString` and `Polygon` are arrays of them,
+/// so these are told apart by the name of the type; an array without a geometry type name is a `Ring` or a `Polygon`.
+///
+/// A type that is no geometry at all raises `ILLEGAL_TYPE_OF_ARGUMENT`, the code
+/// `FunctionBaseVariantAdaptor` reads as "this alternative does not fit", so a `Variant`
+/// alternative a geometry function refuses is skipped instead of failing the whole query.
+GeometryKind getGeometryKind(const DataTypePtr & type);
 
-template <typename Point>
-using Ring = boost::geometry::model::ring<Point, true, true, std::vector, AllocatorWithMemoryTracking>;
+/// The checks below state a function's accepted argument domain. Call them from
+/// `getReturnTypeImpl`, so a refusal happens during analysis, uniformly with every other
+/// function. One raised from `executeImpl` instead is bound to the data path rather than to the
+/// query plan, so anything that removes every row -- an empty part, a constant-false filter,
+/// primary-key or skip-index pruning, or the `input_rows_count == 0` early return that
+/// `useDefaultImplementationForNulls` takes for a `Nullable` argument -- silently suppresses it
+/// and the function answers as if the argument had been valid.
 
-template <typename Point>
-using Polygon = boost::geometry::model::polygon<Point, true, true, std::vector, std::vector, AllocatorWithMemoryTracking, AllocatorWithMemoryTracking>;
+/// Throws unless the type is one of the geometry types `getGeometryKind` recognises.
+void checkGeometryArgumentIsGeometry(const DataTypePtr & type);
 
-template <typename Point>
-using MultiPolygon = boost::geometry::model::multi_polygon<Polygon<Point>, std::vector, AllocatorWithMemoryTracking>;
+/// The functions of polygons do not take points and lines: throws if a kind is not a ring, a polygon or a multi-polygon.
+void checkGeometryArgumentIsAreal(GeometryKind kind, const String & function_name);
 
-using CartesianPoint = boost::geometry::model::d2::point_xy<Float64>;
-using CartesianMultiPoint = MultiPoint<CartesianPoint>;
-using CartesianLineString = LineString<CartesianPoint>;
-using CartesianMultiLineString = MultiLineString<CartesianPoint>;
-using CartesianRing = Ring<CartesianPoint>;
-using CartesianPolygon = Polygon<CartesianPoint>;
-using CartesianMultiPolygon = MultiPolygon<CartesianPoint>;
+/// Throws if one of the two arguments is not a ring, a polygon or a multi-polygon.
+void checkGeometryArgumentsAreAreal(GeometryKind left, GeometryKind right, const String & function_name);
 
-using SphericalPoint = boost::geometry::model::point<Float64, 2, boost::geometry::cs::spherical_equatorial<boost::geometry::degree>>;
-using SphericalPointInRadians = boost::geometry::model::point<Float64, 2, boost::geometry::cs::spherical_equatorial<boost::geometry::radian>>;
-using SphericalMultiPoint = MultiPoint<SphericalPoint>;
-using SphericalLineString = LineString<SphericalPoint>;
-using SphericalMultiLineString = MultiLineString<SphericalPoint>;
-using SphericalRing = Ring<SphericalPoint>;
-using SphericalPolygon = Polygon<SphericalPoint>;
-using SphericalMultiPolygon = MultiPolygon<SphericalPoint>;
+/// Throws if the argument is `Point`.
+void checkGeometryArgumentIsNotPoint(GeometryKind kind, const String & function_name);
 
-/**
- * Class which takes converts Column with type Tuple(Float64, Float64) to a vector of boost point type.
- * They are (x,y) in case of cartesian coordinated and (lon,lat) in case of Spherical.
-*/
-template <typename Point>
+/// Throws if one of the two arguments is `Point`.
+void checkGeometryArgumentsAreNotPoints(GeometryKind left, GeometryKind right, const String & function_name);
+
+/// How the rings of areal geometries are brought to the form the algorithms expect: closed, the exterior rings clockwise
+/// and the interior ones counterclockwise. The orientation of a ring is found from the sign of its area,
+/// which depends on the coordinate system.
+enum class RingCorrection : UInt8
+{
+    None,
+    Cartesian,
+    Spherical,
+};
+
+template <typename CoordinateSystem>
+constexpr RingCorrection ringCorrectionFor()
+{
+    if constexpr (std::is_same_v<CoordinateSystem, Geo::Cartesian>)
+        return RingCorrection::Cartesian;
+    else
+        return RingCorrection::Spherical;
+}
+
+/** The geometries of the rows of a column, to be passed to the algorithms of `Common/Geometry`.
+  *
+  * A column keeps x and y separately, and the algorithms take points, so the coordinates of a row are copied
+  * into an array of points when the row is asked for, and the row is a `Geo::GeometryView` into it.
+  * The array is reused for the next row: no memory is allocated per row or per ring, and the points of the row
+  * being processed stay in the cache whatever the size of the column is. Rings are corrected while they are copied.
+  *
+  * A constant column is converted once and gives the same view for every row.
+  */
+class ColumnGeometries
+{
+public:
+    /// `rows` is the number of rows of the block: a constant column of an empty block is not converted,
+    /// so that an invalid constant does not throw when there is nothing to calculate.
+    /// With `check_finite`, throws if a coordinate of any row is NaN or infinite.
+    ColumnGeometries(const ColumnPtr & column, GeometryKind kind_, RingCorrection correction_, size_t rows, bool check_finite = true);
+
+    ColumnGeometries(const ColumnGeometries &) = delete;
+    ColumnGeometries & operator=(const ColumnGeometries &) = delete;
+
+    /// The view is valid until the next call for another row.
+    Geo::GeometryView get(size_t row)
+    {
+        if (is_const)
+            row = 0;
+        if (row != converted_row)
+            convert(row);
+        return Geo::GeometryView{dimension, std::span<const Geo::Part>(parts.data(), parts.size()), kind};
+    }
+
+private:
+    GeometryKind kind;
+    Geo::Dimension dimension;
+    RingCorrection correction;
+    bool is_const = false;
+
+    /// The nesting of arrays above the points: the offsets from the outermost to the innermost.
+    std::optional<IColumn::OffsetsView> polygon_offsets; /// rows of a multi-polygon -> polygons
+    std::optional<IColumn::OffsetsView> ring_offsets;    /// polygons -> rings, or rows of a multi-line -> lines
+    std::optional<IColumn::OffsetsView> point_offsets;   /// rings / lines / point sets -> points
+    const Float64 * x = nullptr;
+    const Float64 * y = nullptr;
+
+    /// The row that `points` and `parts` hold now.
+    size_t converted_row = static_cast<size_t>(-1);
+    Geo::Vector<Geo::Point> points;
+    Geo::Vector<Geo::Part> parts;
+
+    void convert(size_t row);
+};
+
+
+/// Converters of a column to the owning geometry types, one geometry per row: for the code that needs the geometries
+/// as objects. They are (x, y) in case of Cartesian coordinates and (longitude, latitude) in case of spherical ones.
+/// Throw if a coordinate is NaN or infinite.
+
 struct ColumnToPointsConverter
 {
-    static VectorWithMemoryTracking<Point> convert(ColumnPtr col)
-    {
-        const auto * tuple = typeid_cast<const ColumnTuple *>(col.get());
-        const auto & tuple_columns = tuple->getColumns();
-
-        const auto * x_data = typeid_cast<const ColumnFloat64 *>(tuple_columns[0].get());
-        const auto * y_data = typeid_cast<const ColumnFloat64 *>(tuple_columns[1].get());
-
-        const auto * first_container = x_data->getData().data();
-        const auto * second_container = y_data->getData().data();
-
-        VectorWithMemoryTracking<Point> answer(col->size());
-
-        for (size_t i = 0; i < col->size(); ++i)
-        {
-            const Float64 first = first_container[i];
-            const Float64 second = second_container[i];
-
-            if (isNaN(first) || isNaN(second))
-                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Point's component must not be NaN");
-
-            if (std::isinf(first) || std::isinf(second))
-                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Point's component must not be infinite");
-
-            answer[i] = Point(first, second);
-        }
-
-        return answer;
-    }
+    static VectorWithMemoryTracking<Geo::Point> convert(ColumnPtr col);
 };
 
-
-/**
- * Class which converts Column with type Array(Tuple(Float64, Float64)) to a vector of boost multi_point type.
-*/
-template <typename Point>
 struct ColumnToMultiPointsConverter
 {
-    static VectorWithMemoryTracking<MultiPoint<Point>> convert(ColumnPtr col)
-    {
-        const IColumn::Offsets & offsets = typeid_cast<const ColumnArray &>(*col).getOffsets();
-        size_t prev_offset = 0;
-        VectorWithMemoryTracking<MultiPoint<Point>> answer;
-        answer.reserve(offsets.size());
-        auto tmp = ColumnToPointsConverter<Point>::convert(typeid_cast<const ColumnArray &>(*col).getDataPtr());
-        for (size_t offset : offsets)
-        {
-            answer.emplace_back(tmp.begin() + prev_offset, tmp.begin() + offset);
-            prev_offset = offset;
-        }
-        return answer;
-    }
+    static VectorWithMemoryTracking<Geo::MultiPoint> convert(ColumnPtr col);
 };
 
-/**
- * Class which converts Column with type Array(Tuple(Float64, Float64)) to a vector of boost linestring type.
-*/
-template <typename Point>
 struct ColumnToLineStringsConverter
 {
-    static VectorWithMemoryTracking<LineString<Point>> convert(ColumnPtr col)
-    {
-        const IColumn::Offsets & offsets = typeid_cast<const ColumnArray &>(*col).getOffsets();
-        size_t prev_offset = 0;
-        VectorWithMemoryTracking<LineString<Point>> answer;
-        answer.reserve(offsets.size());
-        auto tmp = ColumnToPointsConverter<Point>::convert(typeid_cast<const ColumnArray &>(*col).getDataPtr());
-        for (size_t offset : offsets)
-        {
-            answer.emplace_back(tmp.begin() + prev_offset, tmp.begin() + offset);
-            prev_offset = offset;
-        }
-        return answer;
-    }
+    static VectorWithMemoryTracking<Geo::LineString> convert(ColumnPtr col);
 };
 
-/**
- * Class which converts Column with type Array(Array(Tuple(Float64, Float64))) to a vector of boost multi_linestring type.
-*/
-template <typename Point>
 struct ColumnToMultiLineStringsConverter
 {
-    static VectorWithMemoryTracking<MultiLineString<Point>> convert(ColumnPtr col)
-    {
-        const IColumn::Offsets & offsets = typeid_cast<const ColumnArray &>(*col).getOffsets();
-        size_t prev_offset = 0;
-        VectorWithMemoryTracking<MultiLineString<Point>> answer(offsets.size());
-        auto all_linestrings = ColumnToLineStringsConverter<Point>::convert(typeid_cast<const ColumnArray &>(*col).getDataPtr());
-        for (size_t iter = 0; iter < offsets.size() && iter < all_linestrings.size(); ++iter)
-        {
-            for (size_t linestring_iter = prev_offset; linestring_iter < offsets[iter]; ++linestring_iter)
-                answer[iter].emplace_back(std::move(all_linestrings[linestring_iter]));
-            prev_offset = offsets[iter];
-        }
-        return answer;
-    }
+    static VectorWithMemoryTracking<Geo::MultiLineString> convert(ColumnPtr col);
 };
 
-/**
- * Class which converts Column with type Array(Tuple(Float64, Float64)) to a vector of boost ring type.
-*/
-template <typename Point>
 struct ColumnToRingsConverter
 {
-    static VectorWithMemoryTracking<Ring<Point>> convert(ColumnPtr col)
-    {
-        const IColumn::Offsets & offsets = typeid_cast<const ColumnArray &>(*col).getOffsets();
-        size_t prev_offset = 0;
-        VectorWithMemoryTracking<Ring<Point>> answer;
-        answer.reserve(offsets.size());
-        auto tmp = ColumnToPointsConverter<Point>::convert(typeid_cast<const ColumnArray &>(*col).getDataPtr());
-        for (size_t offset : offsets)
-        {
-            answer.emplace_back(tmp.begin() + prev_offset, tmp.begin() + offset);
-            prev_offset = offset;
-        }
-        return answer;
-    }
+    static VectorWithMemoryTracking<Geo::Ring> convert(ColumnPtr col);
 };
 
-/**
- * Class which converts Column with type Array(Array(Tuple(Float64, Float64))) to a vector of boost polygon type.
-*/
-template <typename Point>
 struct ColumnToPolygonsConverter
 {
-    static VectorWithMemoryTracking<Polygon<Point>> convert(ColumnPtr col)
-    {
-        const IColumn::Offsets & offsets = typeid_cast<const ColumnArray &>(*col).getOffsets();
-        VectorWithMemoryTracking<Polygon<Point>> answer(offsets.size());
-        auto all_rings = ColumnToRingsConverter<Point>::convert(typeid_cast<const ColumnArray &>(*col).getDataPtr());
-
-        size_t prev_offset = 0;
-        for (size_t iter = 0; iter < offsets.size(); ++iter)
-        {
-            const auto current_array_size = offsets[iter] - prev_offset;
-            if (current_array_size == 0)
-            {
-                answer.emplace_back();
-                continue;
-            }
-
-            answer[iter].outer() = std::move(all_rings[prev_offset]);
-            answer[iter].inners().reserve(current_array_size);
-            for (size_t inner_holes = prev_offset + 1; inner_holes < offsets[iter]; ++inner_holes)
-                answer[iter].inners().emplace_back(std::move(all_rings[inner_holes]));
-            prev_offset = offsets[iter];
-        }
-
-        return answer;
-    }
+    static VectorWithMemoryTracking<Geo::Polygon> convert(ColumnPtr col);
 };
 
-/**
- * Class which converts Column with type Array(Array(Array(Tuple(Float64, Float64)))) to a vector of boost multi_polygon type.
-*/
-template <typename Point>
 struct ColumnToMultiPolygonsConverter
 {
-    static VectorWithMemoryTracking<MultiPolygon<Point>> convert(ColumnPtr col)
-    {
-        const IColumn::Offsets & offsets = typeid_cast<const ColumnArray &>(*col).getOffsets();
-        size_t prev_offset = 0;
-        VectorWithMemoryTracking<MultiPolygon<Point>> answer(offsets.size());
-
-        auto all_polygons = ColumnToPolygonsConverter<Point>::convert(typeid_cast<const ColumnArray &>(*col).getDataPtr());
-
-        for (size_t iter = 0; iter < offsets.size() && iter < all_polygons.size(); ++iter)
-        {
-            for (size_t polygon_iter = prev_offset; polygon_iter < offsets[iter]; ++polygon_iter)
-                answer[iter].emplace_back(std::move(all_polygons[polygon_iter]));
-            prev_offset = offsets[iter];
-        }
-
-        return answer;
-    }
+    static VectorWithMemoryTracking<Geo::MultiPolygon> convert(ColumnPtr col);
 };
 
 
-/// To serialize Spherical or Cartesian point (a pair of numbers in both cases).
-template <typename Point>
+/// To serialize a point (a pair of numbers).
 class PointSerializer
 {
 public:
@@ -264,17 +185,24 @@ public:
         , second_container(second->getData())
     {}
 
-    explicit PointSerializer(size_t n)
-        : first(ColumnFloat64::create(n))
-        , second(ColumnFloat64::create(n))
-        , first_container(first->getData())
-        , second_container(second->getData())
-    {}
-
-    void add(const Point & point)
+    void add(const Geo::Point & point)
     {
-        first_container.emplace_back(point.template get<0>());
-        second_container.emplace_back(point.template get<1>());
+        first_container.push_back(point.x);
+        second_container.push_back(point.y);
+    }
+
+    void add(Geo::PointsView points)
+    {
+        const size_t old_size = first_container.size();
+        first_container.resize(old_size + points.size());
+        second_container.resize(old_size + points.size());
+        Float64 * x = first_container.data() + old_size;
+        Float64 * y = second_container.data() + old_size;
+        for (size_t i = 0; i < points.size(); ++i)
+        {
+            x[i] = points[i].x;
+            y[i] = points[i].y;
+        }
     }
 
     ColumnPtr finalize()
@@ -294,25 +222,19 @@ private:
     ColumnFloat64::Container & second_container;
 };
 
-/// Serialize Point, MultiPoint as MultiPoint
-template <typename Point>
-class MultiPointSerializer
+/// Serializes a sequence of points as an array: a `MultiPoint`, a `LineString` or a `Ring`.
+class PointSequenceSerializer
 {
 public:
-    MultiPointSerializer()
+    PointSequenceSerializer()
         : offsets(ColumnUInt64::create())
     {}
 
-    explicit MultiPointSerializer(size_t n)
-        : offsets(ColumnUInt64::create(n))
-    {}
-
-    void add(const MultiPoint<Point> & multipoint)
+    void add(Geo::PointsView points)
     {
-        size += multipoint.size();
+        size += points.size();
         offsets->insertValue(size);
-        for (const auto & point : multipoint)
-            point_serializer.add(point);
+        point_serializer.add(points);
     }
 
     ColumnPtr finalize()
@@ -322,44 +244,14 @@ public:
 
 private:
     size_t size = 0;
-    PointSerializer<Point> point_serializer;
+    PointSerializer point_serializer;
     ColumnUInt64::MutablePtr offsets;
 };
 
-/// Serialize Point, LineString as LineString
-template <typename Point>
-class LineStringSerializer
-{
-public:
-    LineStringSerializer()
-        : offsets(ColumnUInt64::create())
-    {}
+using MultiPointSerializer = PointSequenceSerializer;
+using LineStringSerializer = PointSequenceSerializer;
+using RingSerializer = PointSequenceSerializer;
 
-    explicit LineStringSerializer(size_t n)
-        : offsets(ColumnUInt64::create(n))
-    {}
-
-    void add(const LineString<Point> & ring)
-    {
-        size += ring.size();
-        offsets->insertValue(size);
-        for (const auto & point : ring)
-            point_serializer.add(point);
-    }
-
-    ColumnPtr finalize()
-    {
-        return ColumnArray::create(point_serializer.finalize(), std::move(offsets));
-    }
-
-private:
-    size_t size = 0;
-    PointSerializer<Point> point_serializer;
-    ColumnUInt64::MutablePtr offsets;
-};
-
-/// Serialize Point, MultiLineString as MultiLineString
-template <typename Point>
 class MultiLineStringSerializer
 {
 public:
@@ -367,16 +259,20 @@ public:
         : offsets(ColumnUInt64::create())
     {}
 
-    explicit MultiLineStringSerializer(size_t n)
-        : offsets(ColumnUInt64::create(n))
-    {}
-
-    void add(const MultiLineString<Point> & multilinestring)
+    void add(const Geo::MultiLineString & multilinestring)
     {
         size += multilinestring.size();
         offsets->insertValue(size);
         for (const auto & linestring : multilinestring)
             linestring_serializer.add(linestring);
+    }
+
+    void add(const Geo::FlatMultiLineString & multilinestring)
+    {
+        size += multilinestring.lineCount();
+        offsets->insertValue(size);
+        for (size_t i = 0; i < multilinestring.lineCount(); ++i)
+            linestring_serializer.add(multilinestring.line(i));
     }
 
     ColumnPtr finalize()
@@ -386,45 +282,11 @@ public:
 
 private:
     size_t size = 0;
-    LineStringSerializer<Point> linestring_serializer;
+    LineStringSerializer linestring_serializer;
     ColumnUInt64::MutablePtr offsets;
 };
 
-/// Almost the same as LineStringSerializer
-/// Serialize Point, Ring as Ring
-template <typename Point>
-class RingSerializer
-{
-public:
-    RingSerializer()
-        : offsets(ColumnUInt64::create())
-    {}
-
-    explicit RingSerializer(size_t n)
-        : offsets(ColumnUInt64::create(n))
-    {}
-
-    void add(const Ring<Point> & ring)
-    {
-        size += ring.size();
-        offsets->insertValue(size);
-        for (const auto & point : ring)
-            point_serializer.add(point);
-    }
-
-    ColumnPtr finalize()
-    {
-        return ColumnArray::create(point_serializer.finalize(), std::move(offsets));
-    }
-
-private:
-    size_t size = 0;
-    PointSerializer<Point> point_serializer;
-    ColumnUInt64::MutablePtr offsets;
-};
-
-/// Serialize Point, Ring, Polygon as Polygon
-template <typename Point>
+/// Serialize Ring, Polygon as Polygon
 class PolygonSerializer
 {
 public:
@@ -432,25 +294,32 @@ public:
         : offsets(ColumnUInt64::create())
     {}
 
-    explicit PolygonSerializer(size_t n)
-        : offsets(ColumnUInt64::create(n))
-    {}
-
-    void add(const Ring<Point> & ring)
+    void add(const Geo::Ring & ring)
     {
         size++;
         offsets->insertValue(size);
         ring_serializer.add(ring);
     }
 
-    void add(const Polygon<Point> & polygon)
+    void add(const Geo::Polygon & polygon)
     {
         /// Outer ring + all inner rings (holes).
-        size += 1 + polygon.inners().size();
+        size += 1 + polygon.inners.size();
         offsets->insertValue(size);
-        ring_serializer.add(polygon.outer());
-        for (const auto & ring : polygon.inners())
+        ring_serializer.add(polygon.outer);
+        for (const auto & ring : polygon.inners)
             ring_serializer.add(ring);
+    }
+
+    /// The polygon number `polygon` of a multi-polygon.
+    void add(const Geo::FlatMultiPolygon & multi_polygon, size_t polygon)
+    {
+        size_t ring_begin = multi_polygon.ringBegin(polygon);
+        size_t ring_end = multi_polygon.ringEnd(polygon);
+        size += ring_end - ring_begin;
+        offsets->insertValue(size);
+        for (size_t ring = ring_begin; ring < ring_end; ++ring)
+            ring_serializer.add(multi_polygon.ring(ring));
     }
 
     ColumnPtr finalize()
@@ -460,12 +329,11 @@ public:
 
 private:
     size_t size = 0;
-    RingSerializer<Point> ring_serializer;
+    RingSerializer ring_serializer;
     ColumnUInt64::MutablePtr offsets;
 };
 
-/// Serialize Point, Ring, Polygon, MultiPolygon as MultiPolygon
-template <typename Point>
+/// Serialize Ring, Polygon, MultiPolygon as MultiPolygon
 class MultiPolygonSerializer
 {
 public:
@@ -473,32 +341,34 @@ public:
         : offsets(ColumnUInt64::create())
     {}
 
-    explicit MultiPolygonSerializer(size_t n)
-        : offsets(ColumnUInt64::create(n))
-    {}
-
-    void add(const Ring<Point> & ring)
+    void add(const Geo::Ring & ring)
     {
         size++;
         offsets->insertValue(size);
         polygon_serializer.add(ring);
     }
 
-    void add(const Polygon<Point> & polygon)
+    void add(const Geo::Polygon & polygon)
     {
         size++;
         offsets->insertValue(size);
         polygon_serializer.add(polygon);
     }
 
-    void add(const MultiPolygon<Point> & multi_polygon)
+    void add(const Geo::MultiPolygon & multi_polygon)
     {
         size += multi_polygon.size();
         offsets->insertValue(size);
         for (const auto & polygon : multi_polygon)
-        {
             polygon_serializer.add(polygon);
-        }
+    }
+
+    void add(const Geo::FlatMultiPolygon & multi_polygon)
+    {
+        size += multi_polygon.polygonCount();
+        offsets->insertValue(size);
+        for (size_t polygon = 0; polygon < multi_polygon.polygonCount(); ++polygon)
+            polygon_serializer.add(multi_polygon, polygon);
     }
 
     ColumnPtr finalize()
@@ -508,7 +378,7 @@ public:
 
 private:
     size_t size = 0;
-    PolygonSerializer<Point> polygon_serializer;
+    PolygonSerializer polygon_serializer;
     ColumnUInt64::MutablePtr offsets;
 };
 
@@ -519,159 +389,22 @@ struct ConverterType
     using Type = PType;
 };
 
-/// An argument the dispatch cannot read at all raises `BAD_ARGUMENTS`, which is what the
-/// execute-time dispatch has always raised. Geometry functions no longer reach it: `geoKindOf`
-/// below classifies the same types during analysis, and `checkGeometryArgumentType` rejects the
-/// unreadable ones with `ILLEGAL_TYPE_OF_ARGUMENT` -- the code `FunctionBaseVariantAdaptor` reads
-/// as type incompatibility, so a `Variant` alternative the function refuses is skipped rather than
-/// turned into a hard analysis error. The remaining callers are `MVTEncodeGeom` and the BigQuery
-/// conversions, which dispatch without such a check.
-template <typename Point, typename F>
+/// Calls `f` with `ConverterType<Converter>` for the converter of the data type.
+template <typename F>
 static void callOnGeometryDataType(DataTypePtr type, F && f)
 {
-    const auto & factory = DataTypeFactory::instance();
-
-    /// There is no Point type, because for most of geometry functions it is useless.
-    if (factory.get("Point")->equals(*type))
-        return f(ConverterType<ColumnToPointsConverter<Point>>());
-
-    /// We should take the name into consideration to avoid ambiguity.
-    /// Because for example both MultiPoint and Ring are resolved to Array(Tuple(Point)).
-    if (factory.get("MultiPoint")->equals(*type) && type->getCustomName() && type->getCustomName()->getName() == "MultiPoint")
-        return f(ConverterType<ColumnToMultiPointsConverter<Point>>());
-
-    /// We should take the name into consideration to avoid ambiguity.
-    /// Because for example both Ring and LineString are resolved to Array(Tuple(Point)).
-    if (factory.get("LineString")->equals(*type) && type->getCustomName() && type->getCustomName()->getName() == "LineString")
-        return f(ConverterType<ColumnToLineStringsConverter<Point>>());
-
-    /// We should take the name into consideration to avoid ambiguity.
-    /// Because for example both MultiLineString and Polygon are resolved to Array(Array(Point)).
-    if (factory.get("MultiLineString")->equals(*type) && type->getCustomName() && type->getCustomName()->getName() == "MultiLineString")
-        return f(ConverterType<ColumnToMultiLineStringsConverter<Point>>());
-
-    /// For backward compatibility if we call this function not on a custom type, we will consider Array(Tuple(Point)) as type Ring.
-    if (factory.get("Ring")->equals(*type))
-        return f(ConverterType<ColumnToRingsConverter<Point>>());
-
-    if (factory.get("Polygon")->equals(*type))
-        return f(ConverterType<ColumnToPolygonsConverter<Point>>());
-    if (factory.get("MultiPolygon")->equals(*type))
-        return f(ConverterType<ColumnToMultiPolygonsConverter<Point>>());
-    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown geometry type {}", type->getName());
-}
-
-
-template <typename Point, typename F>
-static void callOnTwoGeometryDataTypes(DataTypePtr left_type, DataTypePtr right_type, F && func)
-{
-    return callOnGeometryDataType<Point>(left_type, [&](const auto & left_types)
+    switch (getGeometryKind(type))
     {
-        using LeftConverterType = std::decay_t<decltype(left_types)>;
-
-        return callOnGeometryDataType<Point>(right_type, [&](const auto & right_types)
-        {
-            using RightConverterType = std::decay_t<decltype(right_types)>;
-
-            return func(LeftConverterType(), RightConverterType());
-        });
-    });
-}
-
-/// The geometry kinds a function refuses, as a bit set. A function's accepted argument domain is
-/// `callOnGeometryDataType`'s dispatch minus these kinds, and stating it here lets the check run
-/// during analysis instead of from inside `executeImpl`.
-enum GeoKindBits : UInt32
-{
-    GeoKindPoint = 1u << 0,
-    GeoKindMultiPoint = 1u << 1,
-    GeoKindLineString = 1u << 2,
-    GeoKindMultiLineString = 1u << 3,
-    GeoKindRing = 1u << 4,
-    GeoKindPolygon = 1u << 5,
-    GeoKindMultiPolygon = 1u << 6,
-
-    /// `boost::geometry`'s areal algorithms (`union_`, `intersection`, `sym_difference`,
-    /// `intersects`, `within`) are defined for areal geometries only.
-    GeoKindNonAreal = GeoKindPoint | GeoKindMultiPoint | GeoKindLineString | GeoKindMultiLineString,
-};
-
-/// The geometry kind of a type, or 0 for a type the dispatch cannot read at all. Mirrors
-/// `callOnGeometryDataType`'s chain, but answers with a bit instead of calling a templated
-/// continuation, so the checks below cost no template instantiations: they are asking about the
-/// TYPE, and the converters only matter once there is a column to read.
-inline UInt32 geoKindOf(const DataTypePtr & type)
-{
-    const auto & factory = DataTypeFactory::instance();
-    const auto * custom_name = type->getCustomName();
-
-    if (factory.get("Point")->equals(*type))
-        return GeoKindPoint;
-    if (factory.get("MultiPoint")->equals(*type) && custom_name && custom_name->getName() == "MultiPoint")
-        return GeoKindMultiPoint;
-    if (factory.get("LineString")->equals(*type) && custom_name && custom_name->getName() == "LineString")
-        return GeoKindLineString;
-    if (factory.get("MultiLineString")->equals(*type) && custom_name && custom_name->getName() == "MultiLineString")
-        return GeoKindMultiLineString;
-    if (factory.get("Ring")->equals(*type))
-        return GeoKindRing;
-    if (factory.get("Polygon")->equals(*type))
-        return GeoKindPolygon;
-    if (factory.get("MultiPolygon")->equals(*type))
-        return GeoKindMultiPolygon;
-    return 0;
-}
-
-constexpr const char * geoKindBitName(UInt32 bit)
-{
-    switch (bit)
-    {
-        case GeoKindPoint: return "Point";
-        case GeoKindMultiPoint: return "MultiPoint";
-        case GeoKindLineString: return "LineString";
-        case GeoKindMultiLineString: return "MultiLineString";
-        case GeoKindRing: return "Ring";
-        case GeoKindPolygon: return "Polygon";
-        case GeoKindMultiPolygon: return "MultiPolygon";
-        default: return "";
+        case GeometryKind::Point: return f(ConverterType<ColumnToPointsConverter>());
+        case GeometryKind::MultiPoint: return f(ConverterType<ColumnToMultiPointsConverter>());
+        case GeometryKind::LineString: return f(ConverterType<ColumnToLineStringsConverter>());
+        case GeometryKind::MultiLineString: return f(ConverterType<ColumnToMultiLineStringsConverter>());
+        case GeometryKind::Ring: return f(ConverterType<ColumnToRingsConverter>());
+        case GeometryKind::Polygon: return f(ConverterType<ColumnToPolygonsConverter>());
+        case GeometryKind::MultiPolygon: return f(ConverterType<ColumnToMultiPolygonsConverter>());
+        case GeometryKind::Box: break;
     }
-}
-
-/// Rejects, from the argument TYPES alone, the kinds in `rejected_kinds` plus whatever
-/// `callOnGeometryDataType` itself refuses to dispatch (any non-geometry argument).
-///
-/// Call these from `getReturnTypeImpl`, so the rejection happens during analysis, uniformly with
-/// every other function. A rejection raised from `executeImpl` instead is bound to the data path
-/// rather than to the query plan, so anything that removes every row -- an empty part, a
-/// constant-false filter, primary-key or skip-index pruning, or the `input_rows_count == 0` early
-/// return that `useDefaultImplementationForNulls` takes for a `Nullable` argument -- silently
-/// suppresses it and the function answers as if the argument had been valid.
-///
-/// `message` is a runtime format string taking the function name and the offending kind name, in that order.
-inline void checkGeometryArgumentType(
-    const DataTypePtr & type,
-    const String & function_name,
-    UInt32 rejected_kinds,
-    const char * message = "",
-    int error_code = ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT)
-{
-    const UInt32 kind = geoKindOf(type);
-    if (kind == 0)
-        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Unknown geometry type {}", type->getName());
-    if ((kind & rejected_kinds) != 0)
-        throw Exception(error_code, "{}", fmt::format(fmt::runtime(message), function_name, geoKindBitName(kind)));
-}
-
-inline void checkGeometryArgumentTypes(
-    const DataTypePtr & left_type,
-    const DataTypePtr & right_type,
-    const String & function_name,
-    UInt32 rejected_kinds,
-    const char * message = "",
-    int error_code = ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT)
-{
-    checkGeometryArgumentType(left_type, function_name, rejected_kinds, message, error_code);
-    checkGeometryArgumentType(right_type, function_name, rejected_kinds, message, error_code);
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "A box is not a geometry data type");
 }
 
 }

@@ -8,7 +8,7 @@ endif()
 # CMake variables needed by libssh_version.h.cmake, update them when you update libssh
 set(libssh_VERSION_MAJOR 0)
 set(libssh_VERSION_MINOR 12)
-set(libssh_VERSION_PATCH 0)
+set(libssh_VERSION_PATCH 2)
 
 set(LIB_SOURCE_DIR "${ClickHouse_SOURCE_DIR}/contrib/libssh")
 set(LIB_BINARY_DIR "${ClickHouse_BINARY_DIR}/contrib/libssh")
@@ -90,6 +90,13 @@ set(libssh_SRCS
     ${LIB_SOURCE_DIR}/src/bind.c
     ${LIB_SOURCE_DIR}/src/bind_config.c
     ${LIB_SOURCE_DIR}/src/server.c
+
+    # SFTP (`WITH_SFTP` in config.h). The client is used by the `sftp` table function and the `SFTP` table engine.
+    # `sftpserver.c` is here only because `sftp.c` refers to it when `WITH_SERVER` is defined.
+    ${LIB_SOURCE_DIR}/src/sftp.c
+    ${LIB_SOURCE_DIR}/src/sftp_aio.c
+    ${LIB_SOURCE_DIR}/src/sftp_common.c
+    ${LIB_SOURCE_DIR}/src/sftpserver.c
 )
 
 configure_file(${LIB_SOURCE_DIR}/include/libssh/libssh_version.h.cmake ${LIB_BINARY_DIR}/include/libssh/libssh_version.h @ONLY)
