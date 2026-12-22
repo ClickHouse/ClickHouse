@@ -94,6 +94,21 @@ The function is experimental and requires the setting `allow_experimental_bm25_s
     {
         "Rank the rows matching a text-search predicate",
         R"(
+CREATE TABLE tab (
+    id UInt32,
+    body String,
+    INDEX idx(body) TYPE text(tokenizer = splitByNonAlpha, posting_list_codec = 'bitpacking', scoring = 'bm25')
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS allow_experimental_text_index_scoring = 1;
+
+INSERT INTO tab VALUES
+    (1, 'raft consensus'),
+    (2, 'the raft leader election and the raft log'),
+    (3, 'paxos is a consensus protocol'),
+    (4, 'column store');
+
 SELECT id, bm25()
 FROM tab
 WHERE hasAnyTokens(body, ['consensus', 'raft'])
@@ -102,11 +117,11 @@ LIMIT 3
 SETTINGS allow_experimental_bm25_scoring = 1;
         )",
         R"(
-┌─id─┬────bm25()─┐
-│  1 │ 2.2050254 │
-│  7 │ 2.0974927 │
-│  3 │ 1.1236567 │
-└────┴───────────┘
+┌─id─┬─────bm25()─┐
+│  1 │  1.7695363 │
+│  2 │  0.7635848 │
+│  3 │ 0.64647645 │
+└────┴────────────┘
         )"
     }
     };
