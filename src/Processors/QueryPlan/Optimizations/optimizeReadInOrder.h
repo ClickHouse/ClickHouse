@@ -1,11 +1,8 @@
 #pragma once
 
-#include <Core/SortDescription.h>
-#include <Interpreters/ActionsDAG.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
 #include <memory>
-#include <optional>
 
 namespace DB
 {
@@ -13,8 +10,6 @@ namespace DB
 class ReadFromMerge;
 class SortingStep;
 struct KeyDescription;
-struct QueryPlanOptimizationSettings;
-struct Settings;
 struct InputOrderInfo;
 using InputOrderInfoPtr = std::shared_ptr<const InputOrderInfo>;
 
@@ -41,24 +36,6 @@ InputOrderInfoPtr getInputOrderIfReadInOrderIsUseful(
     const SortingStep & sorting,
     ReadFromMerge & merge,
     const QueryPlan::Node & subtree_above_reading);
-
-/// Makes an optimized `query_plan` return its rows as a single stream sorted by `description`, if that takes no sorting:
-/// the plan reads from a source that can read in this order, in the way `optimizeReadInOrder` does it for `ORDER BY`,
-/// and the whole description is covered by the order of reading, so the streams only have to be merged.
-/// Otherwise, returns false and leaves the plan as it is, so the caller gets the order only when it is cheap.
-///
-/// The plan is also left as it is if it does per-row work above the reading (a filter that is not in `PREWHERE`,
-/// an expression with functions, `ARRAY JOIN`, a join): merging the streams in order would make this work single-threaded.
-///
-/// `sorting_expression`, if set, calculates the columns of `description` and appends them to the columns of the plan
-/// (the plan does not return them: they are removed after the merge). Without it, `description` refers to the columns
-/// of the plan.
-bool tryReadInOrderOfSortDescription(
-    QueryPlan & query_plan,
-    std::optional<ActionsDAG> sorting_expression,
-    const SortDescription & description,
-    const Settings & settings,
-    const QueryPlanOptimizationSettings & optimization_settings);
 
 }
 

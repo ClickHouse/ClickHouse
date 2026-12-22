@@ -90,8 +90,8 @@ TEST(FormatSharedInit, FilterInfoDoesNotLeakCallerContext)
     tryRegisterFunctions();
 
     auto context = getContext().context;
-    const DataTypePtr key_type = make_intrusive<DataTypeString>();
-    const DataTypePtr string_type = make_intrusive<DataTypeString>();
+    const DataTypePtr key_type = std::make_shared<DataTypeString>();
+    const DataTypePtr string_type = std::make_shared<DataTypeString>();
 
     /// `s LIKE 'a|%' ESCAPE '||'`: the escape argument is not a single character.
     ActionsDAG dag;

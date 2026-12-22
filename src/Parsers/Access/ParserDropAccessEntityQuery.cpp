@@ -1,4 +1,5 @@
-#include <Access/Common/MaskingPolicyDefs.h>
+#include <Access/IAccessStorage.h>
+#include <Access/MaskingPolicy.h>
 #include <Parsers/Access/ParserDropAccessEntityQuery.h>
 #include <Parsers/Access/ASTDropAccessEntityQuery.h>
 #include <Parsers/Access/ParserRowPolicyName.h>
@@ -6,7 +7,6 @@
 #include <Parsers/Access/ParserUserNameWithHost.h>
 #include <Parsers/Access/ASTUserNameWithHost.h>
 #include <Parsers/Access/parseUserName.h>
-#include <Parsers/Access/parseAccessStorageName.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/parseIdentifierOrStringLiteral.h>
 #include <Parsers/parseDatabaseAndTableName.h>

@@ -1,7 +1,7 @@
 #include <Databases/TablesDependencyGraph.h>
 #include <Common/logger_useful.h>
 #include <IO/WriteHelpers.h>
-#include <ranges>
+#include <boost/range/adaptor/reversed.hpp>
 
 #include <fmt/ranges.h>
 
@@ -117,25 +117,9 @@ void TablesDependencyGraph::addDependencies(const StorageID & table_id, const st
 {
     auto * table_node = addOrUpdateNode(table_id);
 
-    /// Adding a dependency removes a node from the graph if it gives the name of that node to another node.
-    std::vector<NodeSharedPtr> node_holders;
-    node_holders.reserve(dependencies.size() + 1);
-    node_holders.push_back(*nodes.find(table_node));
-    for (const auto & dependency : dependencies)
-    {
-        auto * dependency_node = addOrUpdateNode(dependency);
-        node_holders.push_back(*nodes.find(dependency_node));
-        if (!nodes.contains(table_node))
-            table_node = dependency_node; /// It has the name `table_node` had, so it's the node of `table_id` now.
-    }
-
     std::unordered_set<Node *> new_dependency_nodes;
-    for (size_t i = 1; i < node_holders.size(); ++i)
-    {
-        /// A removed node gave its name to the node of a later dependency, which is in the set.
-        if (nodes.contains(node_holders[i].get()))
-            new_dependency_nodes.emplace(node_holders[i].get());
-    }
+    for (const auto & dependency : dependencies)
+        new_dependency_nodes.emplace(addOrUpdateNode(dependency));
 
     if (table_node->dependencies == new_dependency_nodes)
         return;
@@ -414,7 +398,7 @@ void TablesDependencyGraph::removeNode(Node * node)
     chassert(it != nodes.end());
     nodes.erase(it);
 
-    setNeedRecalculateLevels();
+    nodes_sorted_by_level_lazy.clear();
 }
 
 
@@ -475,11 +459,7 @@ std::vector<StorageID> TablesDependencyGraph::getTables() const
 void TablesDependencyGraph::mergeWith(const TablesDependencyGraph & other)
 {
     for (const auto & other_node : other.nodes)
-    {
-        if (other_node->dependencies.empty() && findNode(other_node->storage_id))
-            continue;
         addDependencies(other_node->storage_id, TablesDependencyGraph::getDependencies(*other_node));
-    }
 }
 
 
@@ -586,7 +566,7 @@ bool TablesDependencyGraph::hasCyclicDependencies() const
 std::vector<StorageID> TablesDependencyGraph::getTablesWithCyclicDependencies() const
 {
     std::vector<StorageID> res;
-    for (const auto * node : getNodesSortedByLevel() | std::views::reverse)
+    for (const auto * node : getNodesSortedByLevel() | boost::adaptors::reversed)
     {
         if (node->level != CYCLIC_LEVEL)
             break;
@@ -599,7 +579,7 @@ std::vector<StorageID> TablesDependencyGraph::getTablesWithCyclicDependencies() 
 String TablesDependencyGraph::describeCyclicDependencies() const
 {
     String res;
-    for (const auto * node : getNodesSortedByLevel() | std::views::reverse)
+    for (const auto * node : getNodesSortedByLevel() | boost::adaptors::reversed)
     {
         if (node->level != CYCLIC_LEVEL)
             break;
