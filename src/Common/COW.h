@@ -97,7 +97,7 @@ private:
     COW(const COW &) noexcept {}
 
 public:
-    COW & operator=(const COW &) noexcept { return *this; }
+    COW & operator=(const COW &) noexcept { return *this; } // NOLINT(cert-oop54-cpp)
 
     [[nodiscard]] unsigned use_count() const noexcept { return ref_counter.load(std::memory_order_acquire); }
 
