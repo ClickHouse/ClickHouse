@@ -54,12 +54,15 @@ bool isSameWhereverWritten(const QueryTreeNodePtr & node)
     return true;
 }
 
-/// What a function is asked about its arguments: their types, and which of them are constants.
+/// What a function is asked about its arguments: their types, and the constants among them.
 DataTypesWithConstInfo getArgumentTypes(const FunctionNode & function_node)
 {
     DataTypesWithConstInfo argument_types;
     for (const auto & argument : function_node.getArguments().getNodes())
-        argument_types.push_back({argument->getResultType(), argument->as<ConstantNode>() != nullptr});
+    {
+        const auto * constant = argument->as<ConstantNode>();
+        argument_types.push_back({argument->getResultType(), constant != nullptr, constant ? constant->getColumn().get() : nullptr});
+    }
     return argument_types;
 }
 

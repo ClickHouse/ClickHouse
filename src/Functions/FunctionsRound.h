@@ -9,6 +9,7 @@
 #include <Core/AccurateComparison.h>
 #include <Core/callOnTypeIndex.h>
 #include <Core/DecimalFunctions.h>
+#include <Columns/ColumnConst.h>
 #include <Columns/ColumnVector.h>
 #include <Common/intExp10.h>
 #include <Interpreters/castColumn.h>
@@ -905,13 +906,25 @@ public:
         return res;
     }
 
-    /// Rounding of a native number to a constant scale cannot throw: an integer that does not fit its type wraps around
-    /// or stops at the largest multiple of the scale, and a scale beyond the digits of the type gives zero.
+    /// Rounding of a native number cannot throw: an integer that does not fit its type wraps around or stops at the
+    /// largest multiple of the scale, and a scale beyond the digits of the type gives zero. But a scale that is not
+    /// a value of `Scale` throws (see `getRoundingScales`), so the scale has to be a constant that is known to be one.
     [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
     {
-        if (arguments.empty() || arguments.size() > 2 || (arguments.size() == 2 && !arguments[1].is_const)
-            || !isNativeNumber(removeNullable(removeLowCardinality(arguments[0].type))))
+        if (arguments.empty() || arguments.size() > 2 || !isNativeNumber(removeNullable(removeLowCardinality(arguments[0].type))))
             return {};
+
+        if (arguments.size() == 2)
+        {
+            if (!arguments[1].column)
+                return {};
+
+            const Field scale = arguments[1].column->getField();
+            if ((scale.getType() != Field::Types::Int64 && scale.getType() != Field::Types::UInt64)
+                || !accurateLessOrEqual(Field(Int64(std::numeric_limits<Scale>::min())), scale)
+                || !accurateLessOrEqual(scale, Field(Int64(std::numeric_limits<Scale>::max()))))
+                return {};
+        }
         return false;
     }
 

@@ -110,6 +110,8 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE toUInt8(i) = 44 AND i = 300) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE roundToExp2(i) = 16 AND i > 100 AND i < 200) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE ceil(f) >= 3 AND toInt32(g) = 1 AND f >= 5) WHERE explain LIKE 'WHERE%';
+SELECT '-- kept: a scale that the rounding function does not accept: the query throws, when it is run';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE floor(f, 100000) = 3 AND f > 10) WHERE explain LIKE 'WHERE%';
 SELECT '-- PREWHERE, a subquery, a filter after aggregation is kept';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions PREWHERE floor(f) = 3 AND f > 10) WHERE explain LIKE 'PREWHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions PREWHERE ceil(f) >= 3 AND f >= 5) WHERE explain LIKE 'PREWHERE%';
