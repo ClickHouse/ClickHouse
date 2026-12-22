@@ -1103,6 +1103,11 @@ void StorageMergeTree::rename(const String & new_table_path, const StorageID & n
 {
     checkTableCanBeRenamed(new_table_id);
     MergeTreeData::rename(new_table_path, new_table_id);
+
+    /// Mutation entries store the old table path, and `KILL MUTATION` would miss their files in the moved directory.
+    std::lock_guard lock(currently_processing_in_background_mutex);
+    for (auto & [_, entry] : current_mutations_by_version)
+        entry.path_prefix = relative_data_path;
 }
 
 void StorageMergeTree::removeOwnFilesInDiskRootOnDrop(const DiskPtr & disk)
