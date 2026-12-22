@@ -8,11 +8,12 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # `nullable_keys128_split` (`nullable_keys128_split_void` without aggregate functions). Fewer bytes take
 # `nullable_keys128`; more bytes or more than 8 keys take `nullable_keys256`.
 
+# `a` and `c` are functions of `b`, so `optimize_group_by_function_keys` would drop them from a key that has `b`.
 function aggregation_method()
 {
     $CLICKHOUSE_CLIENT --send_logs_level=trace -q "
         SELECT $1 FROM (SELECT if(number % 10 = 0, NULL, number) AS a, number AS b, number % 7 AS c FROM numbers(1000))
-        GROUP BY ALL FORMAT Null" 2>&1 \
+        GROUP BY ALL SETTINGS optimize_group_by_function_keys = 0 FORMAT Null" 2>&1 \
         | grep -oE 'Aggregation method: [a-z_0-9]+|Exception: .*' | sort -u
 }
 
