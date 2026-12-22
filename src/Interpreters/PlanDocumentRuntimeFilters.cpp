@@ -237,9 +237,14 @@ private:
     }
 
     /// The rows of a group have one value of each key. With the key column of the filter among the keys, the filter
-    /// drops all rows of a group or none of them, so the other groups keep their values.
-    ColumnNames namesAboveAggregate(const Node & node, const ColumnNames & names, const Place & place) const
+    /// drops all rows of a group or none of them, so the other groups keep their values. A subtotal is made from the
+    /// rows of several groups, so it would get another value.
+    [[nodiscard]] ColumnNames namesAboveAggregate(const Node & node, const ColumnNames & names, const Place & place) const
     {
+        if (!node.grouping.empty())
+            throwCannotPass(node, place,
+                "This aggregation also returns subtotals, and a subtotal gets another value when the rows of a group are dropped");
+
         ColumnNames result;
         for (const auto & text : node.keys)
         {
