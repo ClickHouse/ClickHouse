@@ -970,6 +970,11 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "'is_drop_whole_replica' cannot be combined with a database, table, or ZooKeeper-path target "
             "during AST JSON deserialization");
+    /// The parser accepts `FROM TABLE` only for `SYSTEM DROP REPLICA`; `dropDatabaseReplica` ignores `table`,
+    /// so a payload with it would print `FROM TABLE` while dropping the database replica.
+    if (type == Type::DROP_DATABASE_REPLICA && table)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`SYSTEM DROP DATABASE REPLICA` cannot have a 'table' target during AST JSON deserialization");
     with_tables = r.getBool("with_tables");
     storage_policy = r.getString("storage_policy");
     volume = r.getString("volume");
