@@ -2,11 +2,11 @@
 
 #include <Common/DateLUT.h>
 #include <Parsers/IAST_fwd.h>
-#include <Storages/DataDestinationType.h>
+#include <Parsers/DataDestinationType.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/KeyDescription.h>
 #include <Interpreters/AggregateDescription.h>
-#include <Storages/TTLMode.h>
+#include <Parsers/TTLMode.h>
 
 
 namespace DB
