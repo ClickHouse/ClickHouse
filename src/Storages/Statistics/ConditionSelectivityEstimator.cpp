@@ -12,6 +12,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/TypeTree.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/convertFieldToType.h>
@@ -446,6 +447,11 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
 
                 Columns columns = prepared_set->getSetElements();
                 if (columns.size() != 1)
+                    return false;
+
+                /// The elements become ordered ranges, and an aggregate state, also in a `Variant`, can't be ordered.
+                if (anyInTypeTree(*prepared_set->getElementsTypes().front(),
+                        [](const IDataType & type) { return WhichDataType(type).isAggregateFunction(); }))
                     return false;
 
                 /// Turning the set into ranges below costs a `Field` per element, a sort, and one

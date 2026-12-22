@@ -540,11 +540,6 @@ std::optional<Float64> ColumnStatistics::estimateEqual(const Field & val) const
 
 std::optional<Float64> ColumnStatistics::estimateRange(const Range & range) const
 {
-    /// A point is checked before `empty`, which orders the bounds: a value that can't be ordered, like an aggregate state,
-    /// can still be compared for equality.
-    if (range.left_included && range.right_included && range.left == range.right)
-        return estimateEqual(range.left);
-
     if (range.empty())
         return 0;
 
