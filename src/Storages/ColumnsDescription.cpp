@@ -8,6 +8,8 @@
 #include <functional>
 #include <tuple>
 #include <unordered_map>
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnFunction.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Core/Names.h>
@@ -19,6 +21,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>
+#include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
 #include <Compression/CompressionCodecQuantized.h>
 #include <IO/ReadBuffer.h>
@@ -1595,6 +1598,166 @@ void assertInsertTimeDefaultsDoNotReferenceVirtuals(
     }
 }
 
+bool isLambda(const ActionsDAG::Node & node) { return typeid_cast<const DataTypeFunction *>(node.result_type.get()) != nullptr; }
+
+void assertNotAlwaysFailingOutputs(ActionsDAG::IntermediateExecutionResult & node_to_column, const ActionsDAG::NodeRawConstPtrs & outputs);
+
+/// Throws if a lambda body fails on empty columns. An unexpected shape skips the check, which only lets the default through.
+void assertNotAlwaysFailingLambdaBody(const IColumn & lambda_value, const String & lambda_name)
+{
+    const IColumn * data = &lambda_value;
+    if (const auto * column_const = checkAndGetColumn<ColumnConst>(data))
+        data = &column_const->getDataColumn();
+
+    const auto * column_function = checkAndGetColumn<ColumnFunction>(data);
+    chassert(column_function, "the value of a lambda is a `ColumnFunction`");
+    if (!column_function)
+        return;
+
+    const auto * function_expression = typeid_cast<const FunctionExpression *>(column_function->getFunction().get());
+    chassert(function_expression, "the function of a lambda value is a `FunctionExpression`");
+    if (!function_expression)
+        return;
+
+    const auto & lambda_body = function_expression->getActionsDAGForSemanticAnalysis();
+    const auto & lambda_outputs = lambda_body.getOutputs();
+    const auto & lambda_capture = function_expression->getCapture();
+    const auto & captured_columns = column_function->getCapturedColumns();
+    ActionsDAG::IntermediateExecutionResult body_columns;
+    for (const auto * input : lambda_body.getInputs())
+    {
+        auto it = std::ranges::find(lambda_capture.captured_names, input->result_name);
+        if (it != lambda_capture.captured_names.end())
+        {
+            const auto i = std::ranges::distance(lambda_capture.captured_names.begin(), it);
+            body_columns[input] = {captured_columns[i].column->cloneResized(0), input->result_type, input->result_name};
+            if (isLambda(*input))
+                assertNotAlwaysFailingLambdaBody(*captured_columns[i].column, input->result_name);
+        }
+        else
+        {
+            if (isLambda(*input))
+            {
+                chassert(false, "a lambda argument is never a function");
+                return;
+            }
+
+            body_columns[input] = {input->result_type->createColumn(), input->result_type, input->result_name};
+        }
+    }
+
+    try
+    {
+        assertNotAlwaysFailingOutputs(body_columns, lambda_outputs);
+    }
+    catch (Exception & e)
+    {
+        e.addMessage("in the lambda function {}, which fails whenever it runs", backQuote(lambda_name));
+        throw;
+    }
+}
+
+/// The closure of a lambda node; for a `FUNCTION` node it is built from the captured columns, which runs no body.
+/// Null (an alias or an unexpected node) skips the check of the body, which only lets the default through.
+ColumnPtr getLambdaValue(ActionsDAG::IntermediateExecutionResult & node_to_column, const ActionsDAG::Node * node)
+{
+    if (node->type == ActionsDAG::ActionType::COLUMN)
+        return node->column;
+
+    if (node->type == ActionsDAG::ActionType::FUNCTION)
+    {
+        auto evaluation_result = ActionsDAG::evaluatePartialResult(node_to_column, {node}, /*input_rows_count=*/0);
+        return std::move(evaluation_result[0].column);
+    }
+
+    if (node->type == ActionsDAG::ActionType::ALIAS)
+        return nullptr;
+
+    chassert(false, "Lambda nodes can only be of type `COLUMN`, `FUNCTION`, or `ALIAS`");
+    return nullptr;
+}
+
+/// Throws if an expression under `outputs` fails on empty columns. Unsafe functions get placeholders.
+void assertNotAlwaysFailingOutputs(ActionsDAG::IntermediateExecutionResult & node_to_column, const ActionsDAG::NodeRawConstPtrs & outputs)
+{
+    auto is_safe_function
+        = [](const IFunctionBase & function) { return function.isSuitableForConstantFolding() && function.isDeterministic(); };
+    /// An unsafe lambda makes its caller unsafe: with constant arguments, the caller runs it even without rows.
+    auto is_unsafe = [&](const ActionsDAG::Node & node)
+    {
+        if (node.type != ActionsDAG::ActionType::FUNCTION || isLambda(node))
+            return false;
+        return !is_safe_function(*node.function_base)
+            || std::ranges::any_of(
+                node.children,
+                [&](const ActionsDAG::Node * child) { return isLambda(*child) && !allNodeFunctions(*child, is_safe_function); });
+    };
+
+    auto is_cast_to_constant_type = [](const ActionsDAG::Node & node)
+    {
+        if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base || node.children.size() != 2)
+            return false;
+
+        const auto function_name = node.function_base->getName();
+        return (function_name == "CAST" || function_name == "_CAST") && node.children[1]->column;
+    };
+
+    visitNodesPostOrder(
+        outputs,
+        [&](const ActionsDAG::Node * node)
+        {
+            /// A constant folded from a non-deterministic function, such as `dictGet`, can differ at INSERT: its value is unknown.
+            if (node->type == ActionsDAG::ActionType::COLUMN && !node->is_deterministic_constant)
+            {
+                node_to_column[node] = {nullptr, node->result_type, node->result_name};
+                return;
+            }
+
+            /// A cast fails or passes by its types alone, so run it on an empty column when its value is unknown; the cast stays unknown.
+            if (is_cast_to_constant_type(*node))
+            {
+                const auto * value = node->children[0];
+                const auto * type = node->children[1];
+
+                const auto value_result = ActionsDAG::evaluatePartialResult(node_to_column, {value}, /*input_rows_count=*/0);
+
+                if (!value_result[0].column)
+                {
+                    ColumnsWithTypeAndName arguments{
+                        {value->result_type->createColumn(), value->result_type, value->result_name},
+                        {type->column, type->result_type, type->result_name}};
+
+                    std::ignore = node->function->execute(arguments, node->result_type, /*input_rows_count=*/0, /*dry_run=*/true);
+                }
+                return;
+            }
+
+            if (isLambda(*node))
+            {
+                const auto lambda_column = getLambdaValue(node_to_column, node);
+                if (lambda_column != nullptr)
+                    assertNotAlwaysFailingLambdaBody(*lambda_column, node->result_name);
+            }
+
+            if (!is_unsafe(*node))
+                return;
+
+            /// Not a lambda argument: only the function would run it.
+            ActionsDAG::NodeRawConstPtrs arguments;
+            for (const auto * child : node->children)
+                if (!isLambda(*child))
+                    arguments.push_back(child);
+            std::ignore = ActionsDAG::evaluatePartialResult(node_to_column, arguments, /*input_rows_count=*/0);
+
+            /// Unknown if the analysis folded it, as its value can change before INSERT; else an empty column.
+            ColumnPtr placeholder = node->column ? nullptr : node->result_type->createColumn();
+            node_to_column[node] = {placeholder, node->result_type, node->result_name};
+        },
+        [&](const ActionsDAG::Node * node) { return node_to_column.contains(node); });
+
+    std::ignore = ActionsDAG::evaluatePartialResult(node_to_column, outputs, /*input_rows_count=*/0);
+}
+
 std::optional<Block> validateDefaultsWithAnalyzer(
     ASTPtr default_expr_list,
     const NamesAndTypesList & all_columns,
@@ -1686,7 +1849,6 @@ std::optional<Block> validateDefaultsWithAnalyzer(
     const auto & projection_columns = query_node->getProjectionColumns();
     auto & outputs = actions.getOutputs();
 
-    // Rename/alias each output result to match the original column names in the sample output block.
     NamesWithAliases rename_pairs;
     rename_pairs.reserve(outputs.size());
 
@@ -1701,29 +1863,9 @@ std::optional<Block> validateDefaultsWithAnalyzer(
             throw Exception(ErrorCodes::THERE_IS_NO_DEFAULT_VALUE, "Unsupported default value that requires ARRAY JOIN action");
 
     /// Analysis only derives types, so a default that always fails, such as an impossible cast, passes it; running it on
-    /// empty columns finds that. An unsafe function is not run: its arguments are, and a placeholder stands for it. Query
-    /// headers are computed the same way, so a default rejected here fails every query that computes it.
+    /// empty columns finds that. An unsafe function is not run: its arguments are, and a placeholder stands for it.
     if (reject_always_failing_defaults && !context->getSettingsRef()[Setting::allow_default_expressions_that_always_fail])
     {
-        auto is_lambda
-            = [](const ActionsDAG::Node & node) { return typeid_cast<const DataTypeFunction *>(node.result_type.get()) != nullptr; };
-        auto is_safe_function
-            = [](const IFunctionBase & function) { return function.isSuitableForConstantFolding() && function.isDeterministic(); };
-        /// An unsafe lambda makes its caller unsafe: with constant arguments, the caller runs it even without rows.
-        auto is_unsafe = [&](const ActionsDAG::Node & node)
-        {
-            if (node.type != ActionsDAG::ActionType::FUNCTION || is_lambda(node))
-                return false;
-            return !is_safe_function(*node.function_base)
-                || std::ranges::any_of(
-                       node.children,
-                       [&](const ActionsDAG::Node * child)
-                       {
-                           return child->type == ActionsDAG::ActionType::FUNCTION && is_lambda(*child)
-                               && !is_safe_function(*child->function_base);
-                       });
-        };
-
         ActionsDAG::IntermediateExecutionResult node_to_column;
         for (const auto & node : actions.getNodes())
             if (node.type == ActionsDAG::ActionType::INPUT)
@@ -1746,42 +1888,21 @@ std::optional<Block> validateDefaultsWithAnalyzer(
                 {
                     try
                     {
-                        visitNodesPostOrder(
-                            {outputs[i]},
-                            [&](const ActionsDAG::Node * node)
-                            {
-                                if (!is_unsafe(*node))
-                                    return;
-
-                                /// Not a lambda argument: only the function would run it.
-                                ActionsDAG::NodeRawConstPtrs arguments;
-                                for (const auto * child : node->children)
-                                    if (!is_lambda(*child))
-                                        arguments.push_back(child);
-                                std::ignore = ActionsDAG::evaluatePartialResult(
-                                    node_to_column, arguments, /*input_rows_count=*/0, {.throw_on_error = true});
-
-                                /// The constant from the analysis, or an empty column: never a made-up value a function above could act on.
-                                ColumnPtr placeholder = node->column;
-                                if (!placeholder)
-                                    placeholder = node->result_type->createColumn();
-                                node_to_column[node] = {placeholder, node->result_type, node->result_name};
-                            },
-                            [&](const ActionsDAG::Node * node) { return node_to_column.contains(node); });
-
-                        std::ignore = ActionsDAG::evaluatePartialResult(
-                            node_to_column, {outputs[i]}, /*input_rows_count=*/0, {.throw_on_error = true});
+                        assertNotAlwaysFailingOutputs(node_to_column, {outputs[i]});
                     }
                     catch (Exception & e)
                     {
                         /// `<column>_tmp_alter<random>` is the output before the conversion to the type: report it for its column.
-                        String column = projection_columns[i].name;
-                        if (!table_column_names.contains(column))
-                            column = column.substr(0, column.rfind("_tmp_alter"));
+                        String column_name = projection_columns[i].name;
+                        if (!table_column_names.contains(column_name))
+                            column_name = column_name.substr(0, column_name.rfind("_tmp_alter"));
+                        const auto column = all_columns.tryGetByName(column_name);
+                        chassert(column, "every default belongs to a column of the table");
                         e.addMessage(
-                            "while checking that the default expression of column {} does not fail every time it is computed (the "
-                            "setting `allow_default_expressions_that_always_fail` disables the check)",
-                            backQuote(column));
+                            "in the default expression of column {}{} (it fails for any data; set "
+                            "`allow_default_expressions_that_always_fail = 1` to allow it)",
+                            backQuote(column_name),
+                            column ? " of type " + backQuote(column->type->getName()) : "");
                         throw;
                     }
                 }

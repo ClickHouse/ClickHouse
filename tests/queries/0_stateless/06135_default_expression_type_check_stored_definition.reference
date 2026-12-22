@@ -18,3 +18,4 @@ the default expression of column `b`
 the default expression of column `b`
 the default expression of column `a`
 the default expression of column `c`
+in the lambda function `x Array(Float32) -> toFloat32(x)`, which fails whenever it runs: in the default expression of column `b`

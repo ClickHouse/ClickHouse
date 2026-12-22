@@ -2396,6 +2396,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     NameSet modified_columns;
     NameSet cleared_columns;
     NameSet renamed_columns;
+    NameSet new_default_columns;
     const CodecValidationSettings codec_validation_settings(context->getSettingsRef());
     for (size_t i = 0; i < size(); ++i)
     {
@@ -2480,12 +2481,23 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 checkQuantizedCodecIsSupported(command, table, context);
             }
 
+            ColumnDescription column(column_name, command.data_type);
+
+            if (command.default_expression)
+            {
+                column.default_desc.expression = command.default_expression->clone();
+                column.default_desc.ephemeral_default = command.ephemeral_default;
+                column.default_desc.kind = command.default_kind;
+            }
+
             /// Advance the working snapshot with the exact columns apply() would materialize
             /// (flatten_nested expansion), not a synthetic top-level `n`, so a later command in the
             /// same ALTER that targets a real flattened child (e.g. RENAME COLUMN `n.b`) sees it.
-            for (auto & col : columnsAddedByAlter(all_columns, ColumnDescription(column_name, command.data_type),
-                                                  context, command.if_not_exists, share_nested))
+            for (auto & col : columnsAddedByAlter(all_columns, column, context, command.if_not_exists, share_nested))
+            {
+                new_default_columns.insert(col.name);
                 all_columns.add(std::move(col));
+            }
         }
         else if (command.type == AlterCommand::MODIFY_COLUMN)
         {
@@ -2632,6 +2644,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         column.default_desc.expression = command.default_expression->clone();
                         column.default_desc.ephemeral_default = command.ephemeral_default;
                     });
+                new_default_columns.insert(column_name);
             }
 
             modified_columns.emplace(column_name);
@@ -2658,6 +2671,10 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         auto fake_table_expression = std::make_shared<TableNode>(dummy_storage, execution_context);
                         for (const ColumnDescription & column : all_columns)
                         {
+                            /// The final check resolves new defaults against the columns that this `ALTER` leaves.
+                            if (new_default_columns.contains(column.name))
+                                continue;
+
                             if (const auto & default_expression = column.default_desc.expression)
                             {
                                 auto expression = buildQueryTree(default_expression->clone(), execution_context);
@@ -2682,7 +2699,10 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 if (command.clear)
                     cleared_columns.emplace(command.column_name);
                 if (!command.clear && !command.partition)
+                {
                     all_columns.remove(command.column_name);
+                    std::erase_if(new_default_columns, [&](const String & name) { return !all_columns.has(name); });
+                }
             }
             else if (!command.if_exists)
             {
@@ -2792,6 +2812,9 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     to_nested = false;
                 }
             }
+
+            if (new_default_columns.erase(command.column_name))
+                new_default_columns.insert(command.rename_to);
 
             if (from_nested && to_nested)
             {

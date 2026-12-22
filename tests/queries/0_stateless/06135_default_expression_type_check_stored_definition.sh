@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# https://github.com/ClickHouse/ClickHouse/issues/44150
 # A table stored with a default that always fails, before the check, keeps working; writing that default anew is rejected.
 # The stored metadata is edited, so that the staging does not depend on the setting under test.
 
@@ -61,7 +62,7 @@ DROP TABLE db.mv;
 CREATE TABLE db.copy AS db.src; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 CREATE TABLE db.clone CLONE AS db.src; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT 'copies', count() FROM system.tables WHERE database = 'db' AND name IN ('copy', 'clone');
-ATTACH TABLE db.full (v Array(Float32), b Float32 DEFAULT v) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+ATTACH TABLE db.full UUID '00000000-0000-0000-0000-000000044150' (v Array(Float32), b Float32 DEFAULT v) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 ALTER TABLE db.src MODIFY COLUMN b Float32 CODEC(ZSTD); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
 -- The setting lets such a definition through.
@@ -94,5 +95,9 @@ $CLICKHOUSE_LOCAL -q "CREATE TABLE t (v Array(Float32), a Float32) ENGINE = Merg
 # A default written as a call of `_CAST` is not the conversion of the column before it to its type.
 $CLICKHOUSE_LOCAL -q "CREATE TABLE t (v Array(Float32), a Float32 DEFAULT _CAST(toFloat32(v), 'Float32'), c DEFAULT toFloat32(v)) ENGINE = MergeTree ORDER BY tuple()" 2>&1 \
     | grep -o 'the default expression of column [^ ]*'
+
+# A failing lambda body is named before its column.
+$CLICKHOUSE_LOCAL -q "CREATE TABLE t (v Array(Array(Float32)), b Array(Float32) DEFAULT arrayMap(x -> toFloat32(x), v)) ENGINE = MergeTree ORDER BY tuple()" 2>&1 \
+    | grep -o 'in the lambda function [^,]*, which fails whenever it runs: in the default expression of column [^ ]*'
 
 rm -rf "${WORKING_DIR}"
