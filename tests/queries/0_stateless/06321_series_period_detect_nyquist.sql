@@ -26,3 +26,10 @@ SELECT seriesPeriodDetectFFT([1.35e308, -6e307, -1.5e307, -6e307]);
 SELECT seriesPeriodDetectFFT(arrayWithConstant(7, 7e-200));
 SELECT seriesPeriodDetectFFT(arrayWithConstant(100, 42e-200));
 SELECT seriesPeriodDetectFFT(arrayWithConstant(7, 7e200));
+
+-- FFT round-off of a large constant offset must not exceed a weak alternating signal.
+SELECT seriesPeriodDetectFFT(arrayFlatten(arrayWithConstant(59, [1.0, 1.0000000000000002])));
+SELECT countIf(seriesPeriodDetectFFT(arrayFlatten(arrayWithConstant(number + 2, [1.0, 1.0000000000000002]))) != 2) FROM numbers(200);
+
+-- Different integers which are equal as `Float64` are a constant series.
+SELECT seriesPeriodDetectFFT(arrayMap(x -> 9007199254740992 + x % 2, range(7)));

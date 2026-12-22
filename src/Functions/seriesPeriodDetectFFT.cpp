@@ -148,6 +148,15 @@ public:
                 value = std::scalbn(value, -exponent);
         }
 
+        /// A constant offset affects only the zero frequency, which is not used, but the FFT round-off it causes
+        /// can exceed a weak signal. Subtracting a sample is exact for close values, unlike subtracting the mean.
+        if (std::isfinite(peak))
+        {
+            const Float64 offset = src.front();
+            for (auto & value : src)
+                value -= offset;
+        }
+
         VectorWithMemoryTracking<std::complex<double>> out((len / 2) + 1);
 
         pocketfft::shape_t shape{len};
