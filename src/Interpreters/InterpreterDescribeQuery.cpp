@@ -4,7 +4,7 @@
 #include <QueryPipeline/BlockIO.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
-#include <Parsers/FunctionParameterValuesVisitor.h>
+#include <Interpreters/FunctionParameterValuesVisitor.h>
 #include <Columns/IColumn.h>
 #include <Common/typeid_cast.h>
 #include <Analyzer/Utils.h>
