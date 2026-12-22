@@ -762,7 +762,7 @@ public:
 
     ~NotFoundStubServer() { server->stop(); }
 
-    String getUrl() const { return "http://" + server_socket->address().toString(); }
+    [[nodiscard]] String getUrl() const { return "http://" + server_socket->address().toString(); }
 
 private:
     class Handler : public DB::HTTPRequestHandler
