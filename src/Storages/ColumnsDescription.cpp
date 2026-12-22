@@ -1636,6 +1636,9 @@ void assertNotAlwaysFailingLambdaBody(const IColumn & lambda_value, const String
         }
         else
         {
+            chassert(
+                lambda_capture.lambda_arguments.contains(input->result_name),
+                "an input of a lambda body is a captured column or a lambda argument");
             if (isLambda(*input))
             {
                 chassert(false, "a lambda argument is never a function");
@@ -1758,6 +1761,59 @@ void assertNotAlwaysFailingOutputs(ActionsDAG::IntermediateExecutionResult & nod
     std::ignore = ActionsDAG::evaluatePartialResult(node_to_column, outputs, /*input_rows_count=*/0);
 }
 
+/// Analysis only derives types, so a default that always fails, such as an impossible cast, passes it; running it on
+/// empty columns finds that. An unsafe function is not run: its arguments are, and a placeholder stands for it.
+void assertNoDefaultAlwaysFails(
+    const ActionsDAG & actions,
+    const NamesAndTypes & projection_columns,
+    const NameSet & table_column_names,
+    const NamesAndTypesList & all_columns)
+{
+    const auto & outputs = actions.getOutputs();
+
+    ActionsDAG::IntermediateExecutionResult node_to_column;
+    for (const auto & node : actions.getNodes())
+        if (node.type == ActionsDAG::ActionType::INPUT)
+            node_to_column[&node] = {node.result_type->createColumn(), node.result_type, node.result_name};
+
+    /// Children first, so a failure names the innermost default; keyed by the node under the aliases, which other defaults reach.
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, VectorWithMemoryTracking<size_t>> outputs_of_node;
+    for (size_t i = 0; i != outputs.size(); ++i)
+        outputs_of_node[skipAliases(outputs[i])].push_back(i);
+
+    visitNodesPostOrder(
+        outputs,
+        [&](const ActionsDAG::Node * computing_node)
+        {
+            auto it = outputs_of_node.find(computing_node);
+            if (it == outputs_of_node.end())
+                return;
+
+            for (const size_t i : it->second)
+            {
+                try
+                {
+                    assertNotAlwaysFailingOutputs(node_to_column, {outputs[i]});
+                }
+                catch (Exception & e)
+                {
+                    /// `<column>_tmp_alter<random>` is the output before the conversion to the type: report it for its column.
+                    String column_name = projection_columns[i].name;
+                    if (!table_column_names.contains(column_name))
+                        column_name = column_name.substr(0, column_name.rfind("_tmp_alter"));
+                    const auto column = all_columns.tryGetByName(column_name);
+                    chassert(column, "every default belongs to a column of the table");
+                    e.addMessage(
+                        "in the default expression of column {}{} (it fails for any data; set "
+                        "`allow_default_expressions_that_always_fail = 1` to allow it)",
+                        backQuote(column_name),
+                        column ? " of type " + backQuote(column->type->getName()) : "");
+                    throw;
+                }
+            }
+        });
+}
+
 std::optional<Block> validateDefaultsWithAnalyzer(
     ASTPtr default_expr_list,
     const NamesAndTypesList & all_columns,
@@ -1862,52 +1918,8 @@ std::optional<Block> validateDefaultsWithAnalyzer(
         if (action.type == ActionsDAG::ActionType::ARRAY_JOIN)
             throw Exception(ErrorCodes::THERE_IS_NO_DEFAULT_VALUE, "Unsupported default value that requires ARRAY JOIN action");
 
-    /// Analysis only derives types, so a default that always fails, such as an impossible cast, passes it; running it on
-    /// empty columns finds that. An unsafe function is not run: its arguments are, and a placeholder stands for it.
     if (reject_always_failing_defaults && !context->getSettingsRef()[Setting::allow_default_expressions_that_always_fail])
-    {
-        ActionsDAG::IntermediateExecutionResult node_to_column;
-        for (const auto & node : actions.getNodes())
-            if (node.type == ActionsDAG::ActionType::INPUT)
-                node_to_column[&node] = {node.result_type->createColumn(), node.result_type, node.result_name};
-
-        /// Children first, so a failure names the innermost default; keyed by the node under the aliases, which other defaults reach.
-        UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, VectorWithMemoryTracking<size_t>> outputs_of_node;
-        for (size_t i = 0; i != outputs.size(); ++i)
-            outputs_of_node[skipAliases(outputs[i])].push_back(i);
-
-        visitNodesPostOrder(
-            outputs,
-            [&](const ActionsDAG::Node * computing_node)
-            {
-                auto it = outputs_of_node.find(computing_node);
-                if (it == outputs_of_node.end())
-                    return;
-
-                for (const size_t i : it->second)
-                {
-                    try
-                    {
-                        assertNotAlwaysFailingOutputs(node_to_column, {outputs[i]});
-                    }
-                    catch (Exception & e)
-                    {
-                        /// `<column>_tmp_alter<random>` is the output before the conversion to the type: report it for its column.
-                        String column_name = projection_columns[i].name;
-                        if (!table_column_names.contains(column_name))
-                            column_name = column_name.substr(0, column_name.rfind("_tmp_alter"));
-                        const auto column = all_columns.tryGetByName(column_name);
-                        chassert(column, "every default belongs to a column of the table");
-                        e.addMessage(
-                            "in the default expression of column {}{} (it fails for any data; set "
-                            "`allow_default_expressions_that_always_fail = 1` to allow it)",
-                            backQuote(column_name),
-                            column ? " of type " + backQuote(column->type->getName()) : "");
-                        throw;
-                    }
-                }
-            });
-    }
+        assertNoDefaultAlwaysFails(actions, projection_columns, table_column_names, all_columns);
 
     Block result_block;
     for (const auto * output : outputs)

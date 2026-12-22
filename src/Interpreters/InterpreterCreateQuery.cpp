@@ -791,7 +791,7 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
     LoadingStrictnessLevel mode,
     bool is_restore_from_backup,
     bool check_defaults_over_virtual_columns,
-    bool check_always_failing_defaults)
+    bool reject_always_failing_defaults)
 {
     if (!columns_list.columns)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Column list is empty");
@@ -844,10 +844,8 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
     /// We try to avoid that validation while restoring from a backup because it might be slow or troublesome
     /// (for example, a default expression can contain dictGet() and that dictionary can access remote servers or
     /// require different users to authenticate).
-    /// Only a definition the user writes now is checked: a stored or replayed one may predate the check.
-    const bool is_new_user_definition = isFreshDefinition(mode) && !is_restore_from_backup;
     if (!default_expr_info.expr_list->children.empty()
-        && (default_expr_info.has_columns_with_default_without_type || is_new_user_definition))
+        && (default_expr_info.has_columns_with_default_without_type || (isFreshDefinition(mode) && !is_restore_from_backup)))
     {
         /// Ordinary views never evaluate column defaults over an insert block, so a default over a
         /// virtual column is inert there and must not be rejected.
@@ -859,7 +857,7 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
             column_names_and_types,
             context_,
             insert_time_default_columns,
-            /*reject_always_failing_defaults=*/is_new_user_definition && check_always_failing_defaults);
+            reject_always_failing_defaults);
     }
 
     bool skip_checks = !isFreshDefinition(mode);
@@ -1404,6 +1402,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// in Keeper (`SYSTEM DROP DATABASE REPLICA ... FROM ZKPATH ... WITH TABLES`), can arrive as a plain `CREATE`,
     /// so `mode` alone cannot tell it apart, and `isReplayedTableDefinition` checks the context too.
     const bool is_fresh_definition = !isReplayedTableDefinition(mode, create, getContext());
+    /// A stored, replayed or restored definition may predate the check of defaults that always fail.
+    const bool reject_always_failing_defaults = is_fresh_definition && !is_restore_from_backup;
 
     /// Only a fresh definition, so that a stored table with a text index keeps loading.
     auto check_text_index_allowed = [&](const IndexDescription & index_desc)
@@ -1433,7 +1433,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 mode,
                 is_restore_from_backup,
                 check_defaults_over_virtual_columns,
-                /*check_always_failing_defaults=*/is_fresh_definition && check_defaults_over_virtual_columns);
+                /*reject_always_failing_defaults=*/reject_always_failing_defaults && check_defaults_over_virtual_columns);
         }
         else if (create.columns_list->codec_declarations)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Codec declarations require a list of columns");
@@ -1618,7 +1618,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 mode,
                 is_restore_from_backup,
                 /*check_defaults_over_virtual_columns=*/true,
-                /*check_always_failing_defaults=*/is_fresh_definition);
+                reject_always_failing_defaults);
         }
 
         if (create.is_clone_as)
