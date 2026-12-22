@@ -121,6 +121,9 @@ def test_failed_start_releases_ephemeral_holders(start_cluster):
         assert int(node.count_in_log("Current component is empty")) == 0
 
         zk.set(entry_path, original_entry)
+        # Restored: the started server may remove the entry from the log as outdated, so `finally`
+        # must not try to restore it again.
+        entry_path = None
         node.start_clickhouse()
         tx(101, "BEGIN TRANSACTION")
         tx(101, "ROLLBACK")
