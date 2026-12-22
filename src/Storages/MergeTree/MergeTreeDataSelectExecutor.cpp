@@ -2727,7 +2727,8 @@ QueryPlanStepPtr MergeTreeDataSelectExecutor::readFromParts(
     PartitionIdToMaxBlockPtr max_block_numbers_to_read,
     ReadFromMergeTree::AnalysisResultPtr merge_tree_select_result_ptr,
     bool enable_parallel_reading,
-    std::shared_ptr<ParallelReadingExtension> extension_) const
+    std::shared_ptr<ParallelReadingExtension> extension_,
+    bool build_empty_step_for_distributed_read) const
 {
     /// If merge_tree_select_result_ptr != nullptr, we use analyzed result so parts will always be empty.
     if (merge_tree_select_result_ptr)
@@ -2737,7 +2738,10 @@ QueryPlanStepPtr MergeTreeDataSelectExecutor::readFromParts(
     }
     else if (!parts)
         return {};
-    else if (parts->empty())
+    /// A deserialized bucketed read still needs a step when this replica's snapshot is empty;
+    /// initializePipeline resolves it to an empty read, or to a retryable divergence error when the
+    /// coordinator pinned bucket marks to parts this replica does not have.
+    else if (parts->empty() && !build_empty_step_for_distributed_read)
         return {};
 
     std::optional<MergeTreeAllRangesCallback> all_ranges_callback;
