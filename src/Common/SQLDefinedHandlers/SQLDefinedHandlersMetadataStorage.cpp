@@ -150,7 +150,8 @@ public:
         fs::create_directories(pathFromString(root_path));
 
         auto tmp_path = getPath(file_name + ".tmp");
-        fs::remove(pathFromString(tmp_path));
+        if (fs::remove(pathFromString(tmp_path)))
+            LOG_WARNING(getLogger("SQLDefinedHandlersLocalStorage"), "Removed stale temporary file {}", tmp_path);
 
         WriteBufferFromFile out(tmp_path, data.size(), O_WRONLY | O_CREAT | O_EXCL);
         writeString(data, out);
