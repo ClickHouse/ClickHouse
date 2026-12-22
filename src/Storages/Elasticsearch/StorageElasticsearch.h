@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Columns/IColumn_fwd.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Storages/Elasticsearch/ElasticsearchSettings.h>
 #include <Storages/IStorage.h>
 #include <Common/logger_useful.h>
@@ -34,17 +34,15 @@ public:
 
     bool supportsColumnsWithDynamicStructure() const override { return true; }
 
-    bool supportsSubcolumns() const override { return true; }
-
-    void read(
-        QueryPlan & query_plan,
+    Pipe read(
         const Names & column_names,
         const StorageSnapshotPtr & storage_snapshot,
         SelectQueryInfo & query_info,
         ContextPtr context,
         QueryProcessingStage::Enum processed_stage,
         size_t max_block_size,
-        size_t num_streams) override;
+        size_t num_streams
+    ) override;
 
     const ElasticsearchSettings & getSettings() const { return *storage_settings; }
 

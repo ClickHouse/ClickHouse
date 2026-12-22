@@ -199,7 +199,7 @@ SerializationVariantElementNullMap::VariantNullMapSubcolumnCreator::VariantNullM
 
 DataTypePtr SerializationVariantElementNullMap::VariantNullMapSubcolumnCreator::create(const DB::DataTypePtr &) const
 {
-    return make_intrusive<DataTypeUInt8>();
+    return std::make_shared<DataTypeUInt8>();
 }
 
 SerializationPtr SerializationVariantElementNullMap::VariantNullMapSubcolumnCreator::create(const DB::SerializationPtr &, const DataTypePtr &) const
@@ -207,7 +207,7 @@ SerializationPtr SerializationVariantElementNullMap::VariantNullMapSubcolumnCrea
     return SerializationVariantElementNullMap::create(variant_element_name, global_variant_discriminator, num_variants);
 }
 
-ColumnPtr SerializationVariantElementNullMap::VariantNullMapSubcolumnCreator::create(const DB::ColumnPtr &, const DataTypePtr &) const
+ColumnPtr SerializationVariantElementNullMap::VariantNullMapSubcolumnCreator::create(const DB::ColumnPtr &) const
 {
     /// Iterate through discriminators and create null-map for our variant.
     auto null_map_col = ColumnUInt8::create();

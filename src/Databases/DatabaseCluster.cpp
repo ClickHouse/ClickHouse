@@ -4,7 +4,6 @@
 #include <Databases/DatabaseFactory.h>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getClusterName.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -156,7 +155,7 @@ ASTPtr DatabaseCluster::getCreateTableQueryImpl(const String & table_name, Conte
         return nullptr;
     }
 
-    auto table_storage_define = parseDatabaseEngineDefinition(database_engine_define);
+    auto table_storage_define = database_engine_define->clone();
     {
         ASTStorage * ast_storage = table_storage_define->as<ASTStorage>();
         ast_storage->engine->name = "Distributed";
@@ -190,11 +189,12 @@ void registerDatabaseCluster(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args) -> DatabasePtr
     {
-        /// A database that is loaded from stored metadata was accepted when it was created, and it must load without the setting.
-        if (isFreshDefinition(args.mode) && !args.context->getSettingsRef()[Setting::enable_database_cluster])
+        /// Startup and short `ATTACH DATABASE` reuse a stored definition that was accepted when the database was created.
+        const bool is_fresh_definition = !args.isLoadingFromExistingMetadata() && !args.create_query.attach_short_syntax;
+        if (is_fresh_definition && !args.context->getSettingsRef()[Setting::enable_database_cluster])
             throw Exception(
                 ErrorCodes::SUPPORT_IS_DISABLED,
-                "The `Cluster` database engine is disabled. Enable the setting `enable_database_cluster` to use it");
+                "`Cluster` is an experimental database engine. Enable the setting `enable_database_cluster` to use it");
 
         auto * engine_define = args.create_query.storage;
         const ASTFunction * engine = engine_define->engine;
@@ -205,7 +205,7 @@ void registerDatabaseCluster(DatabaseFactory & factory)
         /// starting; every user query, including an explicit `ATTACH DATABASE`, is validated in full.
         /// The loader flag, not `internal`, is the discriminator: wrappers such as `PARALLEL WITH` run
         /// user statements as internal ones.
-        const bool is_metadata_replay = args.is_metadata_replay && expectsExistingState(args.mode);
+        const bool is_metadata_replay = args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH;
 
         if (!engine->arguments || engine->arguments->children.size() != 2)
             throw Exception(
@@ -225,10 +225,6 @@ void registerDatabaseCluster(DatabaseFactory & factory)
         /// server from starting.
         if (!is_metadata_replay)
             args.context->getCluster(args.context->getMacros()->expand(cluster_name));
-
-        /// The same holds for the database of temporary tables, see `DatabaseRemote::tryGetLocalDatabase`.
-        if (!is_metadata_replay)
-            DatabaseCatalog::assertNotTemporaryDatabase(remote_database);
 
         auto database = std::make_shared<DatabaseCluster>(
             args.context,
@@ -260,7 +256,16 @@ void registerDatabaseCluster(DatabaseFactory & factory)
         },
         Documentation{
             .description = R"DOCS_MD(
+<ExperimentalBadge/>
+
 The `Cluster` database engine provides real-time access to the tables of a database on a cluster from the server configuration. It is the named-cluster counterpart of the [`Remote`](/engines/database-engines/remote) database engine, exactly as the [`cluster`](/sql-reference/table-functions/cluster) table function relates to the [`remote`](/sql-reference/table-functions/remote) table function.
+
+<Note>
+This database engine is experimental. To use it, set `enable_database_cluster` to 1 in your configuration files or by using the `SET` command:
+```sql
+SET enable_database_cluster=1
+```
+</Note>
 
 The list of tables and their structure are fetched from the cluster on demand, so the database always reflects its current state. Each table is exposed as a [`Distributed`](/engines/table-engines/special/distributed) storage over the named cluster, which forwards `SELECT` and `INSERT` queries to it. Connections use the per-replica settings of the cluster configuration (credentials, secure connections, compression, the inter-server secret), and the cluster definition is re-resolved on every access, so the database follows configuration reloads. When the cluster has several shards, an `INSERT` sends each row to a random shard (the proxy tables carry an implicit `rand()` sharding key, which only distributes the inserted rows and does not act as a shard-pruning key for reading); set `insert_shard_id` to pin the shard for a query.
 )DOCS_MD",

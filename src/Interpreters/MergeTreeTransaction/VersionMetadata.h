@@ -3,7 +3,7 @@
 #include <expected>
 #include <memory>
 #include <Interpreters/MergeTreeTransaction/VersionInfo.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <base/types.h>
 #include <Common/SharedMutex.h>
 #include <Common/TransactionID.h>
@@ -44,7 +44,7 @@ struct LockFingerprint
     Int32 version = -1;
     int64_t czxid = 0;
 
-    [[nodiscard]] bool hasFingerprint() const { return version >= 0 && czxid != 0; }
+    bool hasFingerprint() const { return version >= 0 && czxid != 0; }
     bool operator==(const LockFingerprint &) const = default;
 };
 

@@ -51,7 +51,6 @@ namespace DimensionalMetrics
 {
     extern MetricFamily & ObjectStorageQueueFailures;
     extern MetricFamily & ObjectStorageQueuePermanentlyFailedFiles;
-    extern MetricFamily & ObjectStorageQueueProcessedFiles;
 }
 
 namespace DB
@@ -708,15 +707,11 @@ void ObjectStorageQueueSource::FileIterator::refreshExpiringBucketLocks()
     }
 }
 
-void ObjectStorageQueueSource::FileIterator::releaseFinishedBuckets(const std::vector<size_t> & processors)
+void ObjectStorageQueueSource::FileIterator::releaseFinishedBuckets()
 {
     std::lock_guard lock(mutex);
-    for (const size_t processor : processors)
+    for (auto & [processor, holders] : bucket_holders)
     {
-        auto holders_it = bucket_holders.find(processor);
-        if (holders_it == bucket_holders.end())
-            continue;
-        auto & holders = holders_it->second;
         std::string buckets_str;
         size_t released_holders = 0;
         for (auto it = holders->begin(); it != holders->end();)
@@ -1148,24 +1143,6 @@ void ObjectStorageQueueSource::onFinish() { parser_shared_resources->finishStrea
 
 Chunk ObjectStorageQueueSource::generateImpl()
 {
-    auto reserve_file = [&]
-    {
-        if (!commit_settings.max_processed_files_before_commit
-            || progress->processed_files.fetch_add(1) < commit_settings.max_processed_files_before_commit)
-            return true;
-
-        LOG_DEBUG(log, "Number of max processed files before commit reached "
-                "(rows: {}, bytes: {}, files: {}, time: {:.3f})",
-                progress->processed_rows.load(), progress->processed_bytes.load(),
-                progress->processed_files.load(), progress->elapsed_time.elapsedSeconds());
-
-        --progress->processed_files;
-        return false;
-    };
-
-    /// In ordered mode without buckets a claimed file must be committed by this INSERT.
-    const bool reserve_before_claim = mode == ObjectStorageQueueMode::ORDERED && !file_iterator->useBucketsForProcessing();
-
     while (true)
     {
         if (is_direct_select && streaming_storage.isConsumeCancelRequested(cancel_epoch))
@@ -1174,7 +1151,7 @@ Chunk ObjectStorageQueueSource::generateImpl()
         if (isCancelled())
         {
             if (reader)
-                reader.cancel();
+                reader->cancel();
 
             /// Are there any started, but not finished files?
             if (processed_files.empty() || processed_files.back().state != FileState::Processing)
@@ -1259,14 +1236,10 @@ Chunk ObjectStorageQueueSource::generateImpl()
                 break;
             }
 
-            if (reserve_before_claim && !reserve_file())
-                break;
-
             const auto context = getContext();
             reader = StorageObjectStorageSource::createReader(
                 processor_id,
                 storage_id,
-                /* query_condition_cache_table_id */ UUIDHelpers::Nil,
                 file_iterator,
                 configuration,
                 object_storage,
@@ -1282,9 +1255,6 @@ Chunk ObjectStorageQueueSource::generateImpl()
 
             if (!reader)
             {
-                if (reserve_before_claim && commit_settings.max_processed_files_before_commit)
-                    --progress->processed_files;
-
                 LOG_TEST(log, "No reader");
                 break;
             }
@@ -1292,16 +1262,25 @@ Chunk ObjectStorageQueueSource::generateImpl()
             const auto * object_info = dynamic_cast<const ObjectStorageQueueObjectInfo *>(reader.getObjectInfo().get());
             file_metadata = object_info->file_metadata;
 
-            if (!reserve_before_claim && !reserve_file())
+            if (commit_settings.max_processed_files_before_commit)
             {
-                file_iterator->returnForRetry(reader.getObjectInfo(), file_metadata);
-                break;
+                auto old_processed_files = progress->processed_files.fetch_add(1);
+                if (old_processed_files >= commit_settings.max_processed_files_before_commit)
+                {
+                    LOG_DEBUG(log, "Number of max processed files before commit reached "
+                            "(rows: {}, bytes: {}, files: {}, time: {:.3f})",
+                            progress->processed_rows.load(), progress->processed_bytes.load(),
+                            progress->processed_files.load(), progress->elapsed_time.elapsedSeconds());
+
+                    --progress->processed_files;
+                    file_iterator->returnForRetry(reader.getObjectInfo(), file_metadata);
+                    break;
+                }
             }
 
             LOG_TEST(log, "Will process file: {}", file_metadata->getPath());
 
             processed_files.emplace_back(file_metadata);
-            ++progress->acquired_files;
 
             if (auto object_metadata = reader.getObjectInfo()->getObjectMetadata();
                 object_metadata && object_metadata->is_last_modified_known)
@@ -1393,7 +1372,7 @@ Chunk ObjectStorageQueueSource::generateImpl()
 
             auto timer = DB::CurrentThread::getProfileEvents().timer(ProfileEvents::ObjectStorageQueuePullMicroseconds);
 
-            result = reader.pull(chunk);
+            result = reader->pull(chunk);
         }
         catch (...)
         {
@@ -1739,9 +1718,6 @@ void ObjectStorageQueueSource::finalizeCommit(
 
     bool respect_post_processing_failed_paths = mode == ObjectStorageQueueMode::EXCLUSIVE;
 
-    /// Files finalized as processed by this call, for the per-table metric.
-    size_t finalized_processed_files = 0;
-
     std::exception_ptr finalize_exception;
     for (const auto & [file_state, file_metadata, exception_during_read, exception_during_read_code_, last_modified] : processed_files)
     {
@@ -1764,8 +1740,6 @@ void ObjectStorageQueueSource::finalizeCommit(
                         else
                         {
                             file_metadata->finalizeProcessed();
-
-                            ++finalized_processed_files;
 
                             if (last_modified)
                                 files_metadata->updateNewestCommittedTimestamp(last_modified, storage_id);
@@ -1852,13 +1826,6 @@ void ObjectStorageQueueSource::finalizeCommit(
                 finalize_exception = std::current_exception();
         }
     }
-
-    if (finalized_processed_files)
-        DimensionalMetrics::add(
-            DimensionalMetrics::ObjectStorageQueueProcessedFiles,
-            {storage_id.getDatabaseName(), storage_id.getTableName()},
-            static_cast<DimensionalMetrics::Value>(finalized_processed_files));
-
     if (finalize_exception)
         std::rethrow_exception(finalize_exception);
 }
@@ -1899,7 +1866,6 @@ void ObjectStorageQueueSource::commit(bool insert_succeeded, const std::string &
                 configuration->getType(),
                 object_storage,
                 getName(),
-                storage_id,
                 files_metadata->getTableMetadata(),
                 after_processing_settings);
             postProcessor.process(successful_objects, post_processing_failed_paths);

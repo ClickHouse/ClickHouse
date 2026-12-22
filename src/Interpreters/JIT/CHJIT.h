@@ -8,8 +8,6 @@
 #include <atomic>
 #include <mutex>
 
-#include <Interpreters/JIT/callJITFunction.h>
-
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Target/TargetMachine.h>
@@ -71,9 +69,8 @@ public:
     /** Compile module. In compile function client responsibility is to fill module with necessary
       * IR code, then it will be compiled by CHJIT instance.
       * Return compiled module.
-      * The SLP vectorizer takes time superlinear in the size of a basic block: code that has its vectors already can skip it.
       */
-    CompiledModule compileModule(std::function<void (llvm::Module &)> compile_function, bool slp_vectorization = true);
+    CompiledModule compileModule(std::function<void (llvm::Module &)> compile_function);
 
     /** Delete compiled module. Pointers to functions from module become invalid after this call.
       * It is client responsibility to be sure that there are no pointers to compiled module code.
@@ -94,11 +91,11 @@ private:
 
     std::unique_ptr<llvm::Module> createModuleForCompilation(llvm::LLVMContext & context);
 
-    CompiledModule compileModule(std::unique_ptr<llvm::Module> module, bool slp_vectorization);
+    CompiledModule compileModule(std::unique_ptr<llvm::Module> module);
 
     std::string getMangledName(const std::string & name_to_mangle) const;
 
-    void runOptimizationPassesOnModule(llvm::Module & module, bool slp_vectorization) const;
+    void runOptimizationPassesOnModule(llvm::Module & module) const;
 
     static std::unique_ptr<llvm::TargetMachine> getTargetMachine();
 
@@ -128,19 +125,6 @@ private:
 void resetExpressionJITInstance();
 void resetAggregatorJITInstance();
 void resetSortDescriptionJITInstance();
-
-/// Registers the targets of LLVM that the server compiles for, the host's and, with the GPU engine, NVPTX, once: the
-/// registry of LLVM is not synchronized, so a target is registered by no other means, and is looked up after this.
-void initializeLLVMTargets();
-
-void setJITFunctionTag(llvm::Function & function, UInt32 tag);
-
-/// Lets `callJITFunction` call `function` through a pointer of type `F`.
-template <typename F>
-void setJITFunctionType(llvm::Function & function)
-{
-    setJITFunctionTag(function, jitFunctionTag<F>());
-}
 
 }
 

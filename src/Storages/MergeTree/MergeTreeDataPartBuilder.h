@@ -54,20 +54,10 @@ public:
     Self & withPartFormat(MergeTreeDataPartFormat format_);
     Self & withPartFormatFromDisk();
     Self & withBytesAndRows(size_t bytes_uncompressed, size_t rows_count, UInt32 part_level);
-    /// Do not persist the version metadata of the part, because its Keeper znode may not exist.
-    /// Used only by `SharedMergeTree`.
-    Self & withoutPersistedVersionMetadata();
 
     using PartStorageAndMarkType = std::pair<MutableDataPartStoragePtr, std::optional<MarkType>>;
 
     static PartStorageAndMarkType getPartStorageAndMarkType(
-        const VolumePtr & volume_,
-        const String & root_path_,
-        const String & part_dir_,
-        const ReadSettings & read_settings);
-
-    /// The storage of an existing part directory for its removal. Loads only the manifests of a blob-list part and its projections.
-    static MutableDataPartStoragePtr getPartStorageForRemoval(
         const VolumePtr & volume_,
         const String & root_path_,
         const String & part_dir_,
@@ -98,7 +88,6 @@ private:
     ProjectionDescriptionRawPtr projection = nullptr;
 
     const PartDirIntent intent;
-    bool persist_version_metadata = true;
     const ReadSettings read_settings;
 };
 
