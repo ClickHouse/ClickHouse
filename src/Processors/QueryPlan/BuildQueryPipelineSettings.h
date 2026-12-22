@@ -4,6 +4,7 @@
 #include <Core/DistributedPlanFormats.h>
 #include <IO/Progress.h>
 #include <Interpreters/ExpressionActionsSettings.h>
+#include <Processors/QueryPlan/WorkerPayload.h>
 
 #include <cstddef>
 
@@ -42,6 +43,8 @@ struct BuildQueryPipelineSettings
     ExchangeLookupPtr exchange_lookup;
     /// The formats of the data a distributed plan task exchanges, those of the version its initiator sent; the newest outside a task.
     DistributedPlanFormats distributed_plan_formats = DBMS_DISTRIBUTED_PLAN_FORMATS;
+    /// The data that the tasks of this stage share on this worker (`IWorkerPayloadBuilder`). Null outside a distributed task.
+    WorkerPayloadsPtr worker_payloads;
 
 
     size_t max_threads;
