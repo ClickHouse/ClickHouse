@@ -3398,7 +3398,8 @@ static ActionsDAG::NodeRawConstPtrs deserializeNodeList(ReadBuffer & in, const A
 
     size_t max_node_id = id_to_node.size();
 
-    ActionsDAG::NodeRawConstPtrs nodes(num_nodes);
+    /// The count is not checked, so the list grows with the data that was read.
+    ActionsDAG::NodeRawConstPtrs nodes;
     for (size_t i = 0; i < num_nodes; ++i)
     {
         size_t node_id = 0;
@@ -3406,7 +3407,7 @@ static ActionsDAG::NodeRawConstPtrs deserializeNodeList(ReadBuffer & in, const A
         if (node_id >= max_node_id)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Node id {} is out of range, must be less than {}", node_id, max_node_id);
 
-        nodes[i] = id_to_node[node_id];
+        nodes.push_back(id_to_node[node_id]);
     }
     return nodes;
 }
