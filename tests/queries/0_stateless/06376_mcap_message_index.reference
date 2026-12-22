@@ -44,3 +44,9 @@ chunks read	7	from the message index	0	pruned	0
 chunks read	0	from the message index	0	pruned	0
 [('/imu',0),('/pose',1),('/log',2)]
 chunks read	0	from the message index	0	pruned	0
+=== count() takes the number of messages from the statistics of the file ===
+zstd: 30 chunks read	0 
+unchunked: 30 chunks read	0 
+no_summary: 30 chunks read	7 
+empty: 0 chunks read	0 
+an input without seek: 30 chunks read	7 

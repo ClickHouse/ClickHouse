@@ -48,6 +48,9 @@ private:
     /// For each channel of `reader`, whether the condition allows its messages. Zero if it is not known yet.
     VectorWithMemoryTracking<UInt8> channel_verdicts;
 
+    /// The number of messages by the statistics of the file that `read` did not return yet, for a query that only counts rows.
+    std::optional<UInt64> rows_to_count;
+
     /// The position in the current block of each channel and schema of `reader`, `not_in_block` before its first row.
     VectorWithMemoryTracking<UInt32> channel_positions;
     VectorWithMemoryTracking<UInt32> schema_positions;

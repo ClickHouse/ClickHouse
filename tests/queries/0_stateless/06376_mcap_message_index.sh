@@ -41,3 +41,13 @@ $CLICKHOUSE_LOCAL --max_threads 1 -q "
 echo "=== no index of chunks, no chunks ==="
 check "file('$DATA_DIR/no_summary.mcap', MCAP)" "topic, log_time" "log_time < '2026-01-01 00:00:00.003'"
 check "file('$DATA_DIR/unchunked.mcap', MCAP)" "topic, log_time" "log_time < '2026-01-01 00:00:00.003'"
+
+echo "=== count() takes the number of messages from the statistics of the file ==="
+for name in zstd unchunked no_summary empty; do
+    echo "$name: $($CLICKHOUSE_LOCAL -q "
+        SELECT count() FROM file('$DATA_DIR/$name.mcap', MCAP) FORMAT TSV;
+        SELECT 'chunks read', sumIf(value, event = 'MCAPReadChunks') FROM system.events FORMAT TSV" | tr '\n' ' ')"
+done
+echo "an input without seek: $(cat "$DATA_DIR/zstd.mcap" | $CLICKHOUSE_LOCAL --input-format MCAP --structure 'topic String' -q "
+    SELECT count() FROM table FORMAT TSV;
+    SELECT 'chunks read', sumIf(value, event = 'MCAPReadChunks') FROM system.events FORMAT TSV" | tr '\n' ' ')"

@@ -409,7 +409,18 @@ void MCAPBlockInputFormat::open()
 {
     reader.emplace(*in, format_settings.mcap.verify_checksums);
     if (need_only_count)
+    {
+        size_t file_size = 0;
+        if (auto * seekable = tryGetSeekableMCAPInput(*in, format_settings, file_size))
+        {
+            const MCAPSummary summary = readMCAPSummary(*seekable, file_size);
+            if (summary.statistics)
+                rows_to_count = summary.statistics->message_count;
+            else
+                seekable->seek(0, SEEK_SET);
+        }
         return;
+    }
 
     initKeyCondition();
 
@@ -446,6 +457,12 @@ Chunk MCAPBlockInputFormat::read()
 {
     if (!reader)
         open();
+
+    if (rows_to_count)
+    {
+        const UInt64 num_rows = std::exchange(*rows_to_count, 0);
+        return num_rows ? getChunkForCount(num_rows) : Chunk{};
+    }
 
     const auto & header = getPort().getHeader();
     const auto & channels = reader->getChannels();
@@ -764,6 +781,10 @@ as for the filter pushdown, the message indexes have all the messages of the
 file, and the message indexes take fewer bytes than the chunks. The checksum of
 a chunk is not verified then, because the chunk is not read. The profile event
 `MCAPReadMessageIndexes` counts the chunks that were read in this way.
+
+A query that only counts the rows, such as `SELECT count()` without a
+condition, takes the number of messages from the statistics in the summary
+section, if the file has them and the input supports seek.
 
 ## Example usage {#example-usage}
 

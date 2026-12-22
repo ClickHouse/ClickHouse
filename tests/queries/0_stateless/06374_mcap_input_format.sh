@@ -55,21 +55,22 @@ function error()
 }
 
 error "SELECT payload FROM file('$DATA_DIR/zstd.mcap', MCAP, 'payload String')"
-error "SELECT count() FROM file('$DATA_DIR/bad_crc.mcap', MCAP)"
-$CLICKHOUSE_LOCAL -q "SELECT count() FROM file('$DATA_DIR/bad_crc.mcap', MCAP) FORMAT TSV SETTINGS input_format_mcap_verify_checksums = 0"
+error "SELECT sum(length(data)) FROM file('$DATA_DIR/bad_crc.mcap', MCAP)"
+$CLICKHOUSE_LOCAL -q "SELECT count(data) FROM file('$DATA_DIR/bad_crc.mcap', MCAP) FORMAT TSV SETTINGS input_format_mcap_verify_checksums = 0"
 
 TMP_DIR="$CLICKHOUSE_TMP/${CLICKHOUSE_TEST_UNIQUE_NAME}_mcap"
 trap 'rm -rf "$TMP_DIR"' EXIT
 mkdir -p "$TMP_DIR"
 
 # The file ends inside the magic bytes, inside a chunk, before the Footer record and inside the last magic bytes.
+# The queries read the messages, because a count of rows takes only the statistics at the end of a file.
 size=$(stat -c %s "$DATA_DIR/zstd.mcap")
 for cut in 4 500 $((size - 37)) $((size - 3)); do
     head -c "$cut" "$DATA_DIR/zstd.mcap" > "$TMP_DIR/cut.mcap"
-    error "SELECT count() FROM file('$TMP_DIR/cut.mcap', MCAP, 'topic String')"
+    error "SELECT sum(length(data)) FROM file('$TMP_DIR/cut.mcap', MCAP)"
 done
 
 echo "not an MCAP file" > "$TMP_DIR/text.mcap"
-error "SELECT count() FROM file('$TMP_DIR/text.mcap', MCAP, 'topic String')"
+error "SELECT sum(length(data)) FROM file('$TMP_DIR/text.mcap', MCAP)"
 cat "$DATA_DIR/zstd.mcap" "$DATA_DIR/zstd.mcap" > "$TMP_DIR/two.mcap"
-error "SELECT count() FROM file('$TMP_DIR/two.mcap', MCAP, 'topic String')"
+error "SELECT sum(length(data)) FROM file('$TMP_DIR/two.mcap', MCAP)"
