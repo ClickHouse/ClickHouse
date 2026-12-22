@@ -9,6 +9,10 @@ SELECT (1, 2) IN (rhs), (1, 2) NOT IN (rhs) FROM (SELECT materialize(CAST(NULL A
 SELECT nullIn((1, 2), rhs), notNullIn((1, 2), rhs) FROM (SELECT materialize(CAST(NULL AS Nullable(String))) AS rhs);
 SELECT (1, 2) IN (rhs), (1, 2) NOT IN (rhs) FROM (SELECT materialize(CAST(NULL AS Nullable(String))) AS rhs) SETTINGS transform_null_in = 1;
 SELECT (1, 2) IN (rhs) FROM (SELECT materialize(toLowCardinality(CAST(NULL AS Nullable(String)))) AS rhs);
+SELECT toTypeName((1, 2) IN (rhs)), toTypeName((1, 2) NOT IN (rhs)), toTypeName(nullIn((1, 2), rhs)), toTypeName(notNullIn((1, 2), rhs)) FROM (SELECT materialize(toLowCardinality('(1,2)')) AS rhs);
+CREATE TABLE lc_result ENGINE = Memory AS SELECT (1, 2) IN (rhs) AS matched FROM (SELECT materialize(toLowCardinality(toNullable('(1,2)'))) AS rhs);
+SELECT matched, toTypeName(matched) FROM lc_result;
+DROP TABLE lc_result;
 SELECT (x, y) IN (rhs) FROM (SELECT 1 AS x, 2 AS y, materialize(CAST(NULL AS Nullable(String))) AS rhs);
 SELECT (toNullable(1), 2) IN (rhs), toTypeName((toNullable(1), 2) IN (rhs)) FROM (SELECT materialize(CAST(NULL AS Nullable(String))) AS rhs);
 

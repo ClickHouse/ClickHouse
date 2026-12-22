@@ -2803,6 +2803,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     {
                         auto proj = calculateFunctionProjectionName(node, parameters_projection_names, arguments_projection_names);
                         QueryTreeNodePtr left_argument = fn_args[0];
+                        QueryTreeNodePtr right_argument = in_second_argument;
                         const auto & left_type = in_first_argument->getResultType();
                         const auto & right_type = in_second_argument_column->getColumnType();
                         if (isString(removeNullable(removeLowCardinality(right_type)))
@@ -2812,8 +2813,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                             if (isNullableOrLowCardinalityNullable(left_type))
                                 left_text_type = makeNullable(left_text_type);
                             left_argument = castNodeToType(left_argument, left_text_type, scope);
+                            /// `IN` returns `UInt8`, not the `LowCardinality(UInt8)` of a comparison with a `LowCardinality` column.
+                            if (right_type->lowCardinality())
+                                right_argument = castNodeToType(right_argument, removeLowCardinality(right_type), scope);
                         }
-                        node = buildScalarInComparison(left_argument, in_second_argument, is_not_in, compare_nulls);
+                        node = buildScalarInComparison(left_argument, right_argument, is_not_in, compare_nulls);
                         resolveFunction(node, scope);
                         return ProjectionNames{proj};
                     }
