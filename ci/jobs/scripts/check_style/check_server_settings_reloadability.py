@@ -50,19 +50,31 @@ RESTART_REQUIRED_FILE = os.path.join(SCRIPT_DIR, "server_settings_restart_requir
 # DECLARE-shaped token inside a description is not read as a setting. Intentionally loose: the gate
 # prefers to miss a setting over flagging a bogus one, so it does not parse C++ beyond this.
 DECLARE_RE = re.compile(r"(?m)^\s*DECLARE(?:_WITH_ALIAS)?\s*\(\s*\w+\s*,\s*(\w+)\s*,")
-# A setting is obsolete - and therefore exempt - if this token appears in its declaration. Obsolete
-# settings always carry it literally in their flags; over-exempting on a stray mention is a miss,
-# which is acceptable (it never fails a PR).
-OBSOLETE_TOKEN = "SettingsTierType::OBSOLETE"
+# A setting is obsolete - and therefore exempt - if its declaration mentions OBSOLETE. Matched
+# loosely (any `OBSOLETE` word, whatever the qualifier or spacing): obsolete settings always carry
+# it, and over-exempting on a stray mention is an acceptable miss, never a false failure.
+OBSOLETE_RE = re.compile(r"\bOBSOLETE\b")
+# The settings macros: `#define LIST_OF_SERVER_SETTINGS...` up to the traits instantiation.
+MACRO_DEFINE = "#define LIST_OF_SERVER_SETTINGS"
+MACRO_END = "DECLARE_SETTINGS_TRAITS"
 
 
 def parse_settings_text(text):
-    """Return (non_obsolete_names:set, obsolete_names:set) declared in `text`."""
+    """Return (non_obsolete_names:set, obsolete_names:set) declared in `text`.
+
+    Scoped to the settings macros with block comments removed, so a DECLARE elsewhere in the file or
+    commented out is not read as a setting, and the last declaration's text does not run to end of
+    file (which would pick up an unrelated OBSOLETE token)."""
+    start = text.find(MACRO_DEFINE)
+    end = text.find(MACRO_END, start if start != -1 else 0)
+    region = text[(start if start != -1 else 0) : (end if end != -1 else len(text))]
+    region = re.sub(r"/\*.*?\*/", "", region, flags=re.S)
     non_obsolete, obsolete = set(), set()
-    matches = list(DECLARE_RE.finditer(text))
+    matches = list(DECLARE_RE.finditer(region))
     for i, m in enumerate(matches):
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-        (obsolete if OBSOLETE_TOKEN in text[m.start() : end] else non_obsolete).add(m.group(1))
+        chunk_end = matches[i + 1].start() if i + 1 < len(matches) else len(region)
+        bucket = obsolete if OBSOLETE_RE.search(region[m.start() : chunk_end]) else non_obsolete
+        bucket.add(m.group(1))
     return non_obsolete, obsolete
 
 
@@ -208,7 +220,7 @@ def _added_names_from_workspace():
     try:
         with open(SERVER_SETTINGS_CPP, encoding="utf-8") as f:
             non_obsolete, _obsolete = parse_settings_text(f.read())
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:
         return None, f"could not read {SERVER_SETTINGS_CPP}: {e}"
     if not non_obsolete:
         return None, "parsed zero server settings - the file layout changed"
@@ -219,8 +231,9 @@ def _added_names_from_workspace():
 
 
 def main(lists_only=False, added_names_file=None):
-    # `lists_only` is set by the caller when ServerSettings.cpp did not change in this PR: there are
-    # no added settings to classify, so only the list well-formedness is checked.
+    # `lists_only` is set by the caller when there is no added set to check (ServerSettings.cpp
+    # unchanged, a non-PR run, or the hook could not compute it): only the list well-formedness is
+    # checked.
     # `added_names_file`, when set, holds the names this change ADDS (one per line, possibly empty),
     # precomputed by the workflow hook. When it is None (local runs) the added set is derived from
     # the working tree and the git merge base.
