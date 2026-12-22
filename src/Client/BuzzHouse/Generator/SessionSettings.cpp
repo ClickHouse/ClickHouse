@@ -597,6 +597,7 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"optimize_distributed_group_by_sharding_key", trueOrFalseSetting},
        {"optimize_empty_string_comparisons", trueOrFalseSetting},
        {"optimize_functions_to_subcolumns", trueOrFalseSetting},
+       {"optimize_functions_to_subcolumns_on_shards", trueOrFalseSetting},
        {"optimize_group_by_constant_keys", trueOrFalseSetting},
        {"optimize_group_by_function_keys", trueOrFalseSetting},
        {"optimize_if_chain_to_multiif", trueOrFalseSetting},

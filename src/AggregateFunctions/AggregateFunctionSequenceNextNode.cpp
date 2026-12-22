@@ -90,9 +90,9 @@ struct NodeBase
         writeVarUInt(size, buf);
         buf.write(data(), size);
 
-        writeBinary(event_time, buf);
+        writeBinaryLittleEndian(event_time, buf);
         UInt64 ulong_bitset = events_bitset.to_ulong();
-        writeBinary(ulong_bitset, buf);
+        writeBinaryLittleEndian(ulong_bitset, buf);
         writeBinary(can_be_base, buf);
     }
 
@@ -107,9 +107,9 @@ struct NodeBase
         node->size = size;
         buf.readStrict(node->data(), size);
 
-        readBinary(node->event_time, buf);
+        readBinaryLittleEndian(node->event_time, buf);
         UInt64 ulong_bitset = 0;
-        readBinary(ulong_bitset, buf);
+        readBinaryLittleEndian(ulong_bitset, buf);
         node->events_bitset = ulong_bitset;
         readBinary(node->can_be_base, buf);
 
