@@ -64,6 +64,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <list>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -401,6 +402,45 @@ std::optional<ColumnWithType> traceUnionColumnIntoArm(
     if (!boundary_header->has(name))
         return std::nullopt;
     return ColumnWithType{name, boundary_header->getByName(name).type};
+}
+
+/// The union aligns its inputs by position, while the decorrelation handlers keep every input column,
+/// so a decorrelated arm is reduced to its own columns followed by the correlated columns.
+void keepUnionArmAndCorrelatedColumns(QueryPlan & arm_plan, const Block & arm_header, const CorrelatedSubquery & correlated_subquery)
+{
+    const auto decorrelated_header = arm_plan.getCurrentHeader();
+    ActionsDAG dag(decorrelated_header->getColumnsWithTypeAndName());
+
+    std::unordered_map<std::string_view, std::list<const ActionsDAG::Node *>> nodes_by_name;
+    for (const auto * output : dag.getOutputs())
+        nodes_by_name[output->result_name].push_back(output);
+
+    ActionsDAG::NodeRawConstPtrs outputs;
+    outputs.reserve(arm_header.columns() + correlated_subquery.correlated_column_identifiers.size());
+    for (const auto & column : arm_header)
+    {
+        auto it = nodes_by_name.find(column.name);
+        if (it == nodes_by_name.end() || it->second.empty())
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Column {} of UNION arm is not found after decorrelation. Arm columns: {}, decorrelated arm columns: {}",
+                column.name,
+                arm_header.dumpNames(),
+                decorrelated_header->dumpNames());
+        outputs.push_back(it->second.front());
+        it->second.pop_front();
+    }
+
+    for (const auto & correlated_column_identifier : correlated_subquery.correlated_column_identifiers)
+        outputs.push_back(&dag.findInOutputs(correlated_column_identifier));
+
+    if (outputs == dag.getOutputs())
+        return;
+
+    dag.getOutputs() = std::move(outputs);
+    auto step = std::make_unique<ExpressionStep>(decorrelated_header, std::move(dag));
+    step->setStepDescription("Keep columns of UNION arm and correlated columns");
+    arm_plan.addStep(std::move(step));
 }
 
 /// Correlated subquery is represented by implicit dependent join operator.
@@ -1189,7 +1229,9 @@ QueryPlan decorrelateQueryPlan(
         child_plans.reserve(node->children.size());
         for (auto * child : node->children)
         {
+            auto arm_header = child->step->getOutputHeader();
             auto decorrelated_child_plan = process_isolated_subplan(context, child, node->step->getOutputHeader());
+            keepUnionArmAndCorrelatedColumns(decorrelated_child_plan, *arm_header, context.correlated_subquery);
             query_plans_headers.push_back(decorrelated_child_plan.getCurrentHeader());
             child_plans.emplace_back(std::make_unique<QueryPlan>(std::move(decorrelated_child_plan)));
         }
