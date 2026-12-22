@@ -8,7 +8,7 @@
 #include <Storages/StorageSnapshot.h>
 
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/ListNode.h>
@@ -158,11 +158,6 @@ public:
 
     /// Set table expression modifiers and update the storage snapshot metadata accordingly
     void setTableExpressionModifiers(TableExpressionModifiers table_expression_modifiers_value);
-
-    [[nodiscard]] QueryTreeNodeType getNodeType() const override
-    {
-        return QueryTreeNodeType::TABLE_FUNCTION;
-    }
 
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;
 

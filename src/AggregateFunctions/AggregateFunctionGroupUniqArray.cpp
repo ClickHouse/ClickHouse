@@ -65,7 +65,7 @@ private:
 public:
     AggregateFunctionGroupUniqArray(const DataTypePtr & argument_type, const Array & parameters_, UInt64 max_elems_ = std::numeric_limits<UInt64>::max())
         : IAggregateFunctionDataHelper<AggregateFunctionGroupUniqArrayData<T>,
-          AggregateFunctionGroupUniqArray<T, LimitNumElems>>({argument_type}, parameters_, std::make_shared<DataTypeArray>(argument_type)),
+          AggregateFunctionGroupUniqArray<T, LimitNumElems>>({argument_type}, parameters_, make_intrusive<DataTypeArray>(argument_type)),
           max_elems(max_elems_) {}
 
     AggregateFunctionGroupUniqArray(const DataTypePtr & argument_type, const Array & parameters_, const DataTypePtr & result_type_, UInt64 max_elems_ = std::numeric_limits<UInt64>::max())
@@ -76,7 +76,10 @@ public:
     [[nodiscard]] String getName() const override { return "groupUniqArray"; }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
-    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     /// `final` devirtualizes the per-row call in addBatchSinglePlace (this class has subclasses).
     void ALWAYS_INLINE add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const final
@@ -208,13 +211,16 @@ class AggregateFunctionGroupUniqArrayBitmap final
 
 public:
     AggregateFunctionGroupUniqArrayBitmap(const DataTypePtr & argument_type, const Array & parameters_, UInt64 max_elems_ = std::numeric_limits<UInt64>::max())
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionGroupUniqArrayBitmap<T, LimitNumElems>>({argument_type}, parameters_, std::make_shared<DataTypeArray>(argument_type))
+        : IAggregateFunctionDataHelper<Data, AggregateFunctionGroupUniqArrayBitmap<T, LimitNumElems>>({argument_type}, parameters_, make_intrusive<DataTypeArray>(argument_type))
         , max_elems(max_elems_) {}
 
     [[nodiscard]] String getName() const override { return "groupUniqArray"; }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
-    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     void ALWAYS_INLINE add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
@@ -348,7 +354,7 @@ class AggregateFunctionGroupUniqArrayGeneric final
 
 public:
     AggregateFunctionGroupUniqArrayGeneric(const DataTypePtr & input_data_type_, const Array & parameters_, UInt64 max_elems_ = std::numeric_limits<UInt64>::max())
-        : IAggregateFunctionDataHelper<AggregateFunctionGroupUniqArrayGenericData, AggregateFunctionGroupUniqArrayGeneric<is_plain_column, LimitNumElems>>({input_data_type_}, parameters_, std::make_shared<DataTypeArray>(input_data_type_))
+        : IAggregateFunctionDataHelper<AggregateFunctionGroupUniqArrayGenericData, AggregateFunctionGroupUniqArrayGeneric<is_plain_column, LimitNumElems>>({input_data_type_}, parameters_, make_intrusive<DataTypeArray>(input_data_type_))
         , input_data_type(this->argument_types[0])
         , max_elems(max_elems_) {}
 
@@ -358,7 +364,10 @@ public:
     {
         return true;
     }
-    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override
     {
@@ -459,7 +468,7 @@ class AggregateFunctionGroupUniqArrayDate final : public AggregateFunctionGroupU
 public:
     explicit AggregateFunctionGroupUniqArrayDate(const DataTypePtr & argument_type, const Array & parameters_, UInt64 max_elems_ = std::numeric_limits<UInt64>::max())
         : AggregateFunctionGroupUniqArray<DataTypeDate::FieldType, HasLimit>(argument_type, parameters_, createResultType(), max_elems_) {}
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeArray>(std::make_shared<DataTypeDate>()); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDate>()); }
 };
 
 template <typename HasLimit>
@@ -468,7 +477,7 @@ class AggregateFunctionGroupUniqArrayDateTime final : public AggregateFunctionGr
 public:
     explicit AggregateFunctionGroupUniqArrayDateTime(const DataTypePtr & argument_type, const Array & parameters_, UInt64 max_elems_ = std::numeric_limits<UInt64>::max())
         : AggregateFunctionGroupUniqArray<DataTypeDateTime::FieldType, HasLimit>(argument_type, parameters_, createResultType(), max_elems_) {}
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeArray>(std::make_shared<DataTypeDateTime>()); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime>()); }
 };
 
 template <typename HasLimit>
@@ -477,7 +486,7 @@ class AggregateFunctionGroupUniqArrayIPv4 final : public AggregateFunctionGroupU
 public:
     explicit AggregateFunctionGroupUniqArrayIPv4(const DataTypePtr & argument_type, const Array & parameters_, UInt64 max_elems_ = std::numeric_limits<UInt64>::max())
         : AggregateFunctionGroupUniqArray<DataTypeIPv4::FieldType, HasLimit>(argument_type, parameters_, createResultType(), max_elems_) {}
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeArray>(std::make_shared<DataTypeIPv4>()); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeArray>(make_intrusive<DataTypeIPv4>()); }
 };
 
 template <typename HasLimit, typename ... TArgs>

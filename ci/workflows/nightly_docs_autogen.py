@@ -3,6 +3,7 @@ from praktika import Job, Workflow
 from ci.defs.defs import (
     BASE_BRANCH,
     DOCKERS,
+    GH_AUTH_WRITE_LAMBDA_NAME,
     SECRETS,
     ArtifactConfigs,
     ArtifactNames,
@@ -26,10 +27,13 @@ arm_release_build = next(
 # Requiring the artifact orders it after the build.
 docs_autogen_job = Job.Config(
     name="Docs autogenerate",
-    runs_on=RunnerLabels.FUNC_TESTER_ARM,
+    runs_on=RunnerLabels.ARM_MEDIUM,
     command="python3 ./ci/jobs/docs_autogen_nightly.py",
     requires=[ArtifactNames.CH_ARM_RELEASE],
     enable_gh_auth=True,
+    # Pushes the branch and opens the PR, so it needs the write-capable minter
+    # rather than the minimal-scope default.
+    gh_auth_lambda_name=GH_AUTH_WRITE_LAMBDA_NAME,
 )
 
 workflow = Workflow.Config(
@@ -48,7 +52,7 @@ workflow = Workflow.Config(
     ],
     enable_report=True,
     enable_cidb=False,
-    cron_schedules=["13 7 * * *"],  # off-peak, distinct from the other nightlies
+    cron_schedules=["0 14 * * *"],  # 09:00 EST / 10:00 EDT, distinct from the other nightlies
 )
 
 WORKFLOWS = [
