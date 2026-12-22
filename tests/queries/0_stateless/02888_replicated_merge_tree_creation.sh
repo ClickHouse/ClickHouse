@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-ordinary-database, no-fasttest, no-shared-merge-tree
+# Tags: zookeeper, no-parallel, no-ordinary-database, no-fasttest, no-shared-merge-tree, no-replicated-database
 # no-fasttest: enables fail points
 # no-shared-merge-tree: asserts the ReplicatedMergeTree layout under `replicas`, and uses an auxiliary Keeper
+# no-replicated-database: asserts the Keeper paths and replica names it passes, which that test mode rewrites
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
