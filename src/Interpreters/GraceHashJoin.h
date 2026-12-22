@@ -20,6 +20,8 @@ namespace DB
 {
 class TableJoin;
 class HashJoin;
+class GraceJoinBloomFilter;
+struct JoinBloomFilterCandidate;
 class QueryJoinSpillBudget;
 
 /**
@@ -132,6 +134,10 @@ public:
 
     void onBuildPhaseFinish() override;
 
+    void takeOverJoinBloomFilters() override;
+    /// Call before the first right block, including blocks replayed during a spill.
+    void prepareJoinBloomFilter(VectorWithMemoryTracking<JoinBloomFilterCandidate> candidates);
+
     static bool isSupported(const std::shared_ptr<TableJoin> & table_join);
 
     ISpillable * getSpillable() override { return &spillable; }
@@ -231,6 +237,8 @@ private:
     /// that bucket when several streams do it together. Guarded by `current_bucket_mutex`.
     bool bucket_started = false;
     std::shared_ptr<BucketLoad> bucket_load;
+
+    std::unique_ptr<GraceJoinBloomFilter> join_bloom_filter;
 
     InMemoryJoinPtr hash_join;
     /// The bucket in `hash_join` holds a row that is not in its hash table, see `hasRightRowsWithoutKeys`.

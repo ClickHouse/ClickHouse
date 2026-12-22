@@ -1,0 +1,232 @@
+---
+title: 'كيفية تطبيق الأبعاد بطيئة التغير (SCD من النوع 2) في ClickHouse'
+sidebarTitle: 'الأبعاد بطيئة التغير (SCD من النوع 2)'
+slug: /resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse
+description: 'احتفظ بكل إصدار من صفوف البُعد في جدول للإلحاق فقط، واكتشف التغييرات في وقت الإدراج باستخدام عرض مُجسَّد، واستعلم عن فترات الصلاحية الزمنية باستخدام دالة نافذة أو ASOF JOIN.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Modelling', 'Use Cases']
+keywords: ['SCD', 'SCD2', 'slowly changing dimension', 'history table', 'materialized view', 'ReplacingMergeTree', 'ASOF JOIN']
+---
+
+يحتفظ [البُعد بطيء التغير من النوع 2](https://en.wikipedia.org/wiki/Slowly_changing_dimension#Type_2:_add_new_row) بكل إصدار من صفوف البُعد بدلًا من الكتابة فوقها. في ClickHouse، خزّن الإصدارات في جدول للإلحاق فقط، واترك لعرض مُجسَّد مهمة تحديد ما إذا كان الصف الوارد يختلف عن الإصدار الحالي، وذلك في وقت الإدراج. ولا حاجة إلى تخزين فترات الصلاحية الزمنية أو تحديثها: بل احسبها باستخدام دالة نافذة، أو ابحث عن الإصدار الذي كان صالحًا في وقت معيّن باستخدام `ASOF JOIN`.
+
+إذا كنت تحمّل البيانات باستخدام dbt أو Fivetran، فبإمكانهما إدارة هذا النوع من الجداول نيابةً عنك: راجع [لقطات dbt](/ar/integrations/connectors/data-ingestion/etl-tools/dbt/materializations#snapshot) و[وضع الاحتفاظ بالسجل التاريخي في Fivetran](/ar/integrations/connectors/data-ingestion/etl-tools/fivetran/reference#history-mode).
+
+## الجداول والعرض المُجسَّد {#tables-and-materialized-view}
+
+```sql
+CREATE TABLE customers_input
+(
+    customer_id UInt32,
+    name String,
+    city String,
+    updated_at DateTime('UTC')
+)
+ENGINE = Null;
+
+CREATE TABLE customers_history
+(
+    customer_id UInt32,
+    name String,
+    city String,
+    version UInt32,
+    valid_from DateTime('UTC'),
+    row_hash UInt64 MATERIALIZED cityHash64(name, city)
+)
+ENGINE = ReplacingMergeTree
+ORDER BY (customer_id, version);
+
+CREATE MATERIALIZED VIEW customers_history_mv TO customers_history AS
+SELECT
+    i.customer_id AS customer_id,
+    i.name AS name,
+    i.city AS city,
+    c.last_version + 1 AS version,
+    i.updated_at AS valid_from
+FROM customers_input AS i
+LEFT JOIN
+(
+    SELECT
+        customer_id,
+        max(version) AS last_version,
+        argMax(row_hash, version) AS last_hash
+    FROM customers_history
+    WHERE customer_id IN (SELECT customer_id FROM customers_input)
+    GROUP BY customer_id
+) AS c ON i.customer_id = c.customer_id
+WHERE c.last_version = 0 OR c.last_hash != cityHash64(i.name, i.city)
+SETTINGS join_use_nulls = 0;
+```
+
+آلية العمل:
+
+* تُدرَج البيانات في كل عملية تحميل في `customers_input`. يستخدم هذا الجدول المحرك [`Null`](/ar/reference/engines/table-engines/special/null)، لذا لا تُخزَّن الصفوف فيه، بل تمر فقط عبر العرض المُجسَّد.
+* يحتفظ `customers_history` بصف واحد لكل إصدار من العميل. أما `row_hash` فهو تجزئة للسمات التي تريد تتبّع تغييراتها.
+* لكل كتلة مُدرَجة، يبحث العرض عن أحدث إصدار لكل مفتاح وارد. يُعيد `LEFT JOIN` القيم الافتراضية للمفتاح الذي لا سجل له، لذا فإن `last_version = 0` يعني أن المفتاح جديد. يحتفظ العرض بصفوف المفاتيح الجديدة وبالصفوف التي تختلف تجزئتها عن تجزئة أحدث إصدار، ويمنحها الرقم `last_version + 1`. أما الصفوف التي لم تتغير فتُستبعَد.
+* داخل العرض المُجسَّد، يمثّل الجدول المصدر الكتلة المُدرَجة، [وكذلك في الاستعلامات الفرعية](/ar/concepts/features/materialized-views/incremental-materialized-view#using-source-table-in-filters-and-joins-in-materialized-views). ولذلك يقصر الشرط `customer_id IN (SELECT customer_id FROM customers_input)` عملية البحث على مفاتيح الكتلة، ويُستخدَم المفتاح الأساسي لـ `customers_history` لقراءة سجل هذه المفاتيح فقط بدلًا من قراءة الجدول بأكمله.
+* يُثبّت `SETTINGS join_use_nulls = 0` سلوك `LEFT JOIN` الذي يعتمد عليه العرض. فبدونه، يتخطى الإدراج من session مضبوطة على [`join_use_nulls = 1`](/ar/reference/settings/session-settings/join#join_use_nulls) المفاتيح الجديدة دون أي تنبيه، لأن قيمة `last_version` تصبح حينئذٍ `NULL` بالنسبة إليها.
+* يُبقي [`ReplacingMergeTree`](/ar/reference/engines/table-engines/mergetree-family/replacingmergetree) مع مفتاح الفرز `(customer_id, version)` صفًا واحدًا على الأكثر لكل إصدار من المفتاح بعد عمليات الدمج.
+
+يُؤخذ `valid_from` من وقت التغيير الذي يوفّره المصدر. وإذا لم يوفّر المصدر هذا الوقت، فاستخدم `now() AS valid_from` في العرض لتسجيل وقت التحميل.
+
+## تحميل البيانات {#load-data}
+
+تُنشئ عملية التحميل الأولى الإصدار 1 من كل عميل:
+
+```sql
+INSERT INTO customers_input VALUES
+    (1, 'Alice', 'Berlin', '2026-01-01 00:00:00'),
+    (2, 'Bob', 'Paris', '2026-01-01 00:00:00');
+
+SELECT * FROM customers_history ORDER BY customer_id, version;
+```
+
+```text
+   ┌─customer_id─┬─name──┬─city───┬─version─┬──────────valid_from─┐
+1. │           1 │ Alice │ Berlin │       1 │ 2026-01-01 00:00:00 │
+2. │           2 │ Bob   │ Paris  │       1 │ 2026-01-01 00:00:00 │
+   └─────────────┴───────┴────────┴─────────┴─────────────────────┘
+```
+
+إعادة تحميل السمات نفسها لا تضيف أي شيء:
+
+```sql
+INSERT INTO customers_input VALUES
+    (1, 'Alice', 'Berlin', '2026-02-01 00:00:00'),
+    (2, 'Bob', 'Paris', '2026-02-01 00:00:00');
+
+SELECT count() FROM customers_history;
+```
+
+```text
+   ┌─count()─┐
+1. │       2 │
+   └─────────┘
+```
+
+تُضيف عملية تحميل تتضمن عميلاً واحداً تغيّرت بياناته، وعميلاً آخر لم تتغيّر بياناته، وعميلاً جديداً، صفّين:
+
+```sql
+INSERT INTO customers_input VALUES
+    (1, 'Alice', 'Madrid', '2026-03-01 00:00:00'),
+    (2, 'Bob', 'Paris', '2026-03-01 00:00:00'),
+    (3, 'Carol', 'Rome', '2026-03-01 00:00:00');
+
+SELECT * FROM customers_history ORDER BY customer_id, version;
+```
+
+```text
+   ┌─customer_id─┬─name──┬─city───┬─version─┬──────────valid_from─┐
+1. │           1 │ Alice │ Berlin │       1 │ 2026-01-01 00:00:00 │
+2. │           1 │ Alice │ Madrid │       2 │ 2026-03-01 00:00:00 │
+3. │           2 │ Bob   │ Paris  │       1 │ 2026-01-01 00:00:00 │
+4. │           3 │ Carol │ Rome   │       1 │ 2026-03-01 00:00:00 │
+   └─────────────┴───────┴────────┴─────────┴─────────────────────┘
+```
+
+القيمة التي تعود إلى حالة سابقة تُعَدّ إصدارًا جديدًا، لأن العرض لا يقارن إلا بأحدث إصدار فقط:
+
+```sql
+INSERT INTO customers_input VALUES
+    (1, 'Alice', 'Berlin', '2026-04-01 00:00:00');
+
+SELECT * FROM customers_history ORDER BY customer_id, version;
+```
+
+```text
+   ┌─customer_id─┬─name──┬─city───┬─version─┬──────────valid_from─┐
+1. │           1 │ Alice │ Berlin │       1 │ 2026-01-01 00:00:00 │
+2. │           1 │ Alice │ Madrid │       2 │ 2026-03-01 00:00:00 │
+3. │           1 │ Alice │ Berlin │       3 │ 2026-04-01 00:00:00 │
+4. │           2 │ Bob   │ Paris  │       1 │ 2026-01-01 00:00:00 │
+5. │           3 │ Carol │ Rome   │       1 │ 2026-03-01 00:00:00 │
+   └─────────────┴───────┴────────┴─────────┴─────────────────────┘
+```
+
+## الاستعلام عن السجل {#query-the-history}
+
+الحالة الراهنة هي أحدث إصدار لكل مفتاح:
+
+```sql
+SELECT customer_id, name, city, version, valid_from
+FROM customers_history
+ORDER BY customer_id, version DESC
+LIMIT 1 BY customer_id;
+```
+
+```text
+   ┌─customer_id─┬─name──┬─city───┬─version─┬──────────valid_from─┐
+1. │           1 │ Alice │ Berlin │       3 │ 2026-04-01 00:00:00 │
+2. │           2 │ Bob   │ Paris  │       1 │ 2026-01-01 00:00:00 │
+3. │           3 │ Carol │ Rome   │       1 │ 2026-03-01 00:00:00 │
+   └─────────────┴───────┴────────┴─────────┴─────────────────────┘
+```
+
+نهاية الفاصل الزمني للصلاحية هي بداية الإصدار التالي. تحسبها دالة النافذة [`lead`](/ar/reference/functions/window-functions/lead) في وقت تنفيذ الاستعلام، أما الإصدار الحالي فلا نهاية له:
+
+```sql
+SELECT
+    customer_id,
+    name,
+    city,
+    version,
+    valid_from,
+    lead(toNullable(valid_from)) OVER (PARTITION BY customer_id ORDER BY version) AS valid_to
+FROM customers_history
+ORDER BY customer_id, version;
+```
+
+```text
+   ┌─customer_id─┬─name──┬─city───┬─version─┬──────────valid_from─┬────────────valid_to─┐
+1. │           1 │ Alice │ Berlin │       1 │ 2026-01-01 00:00:00 │ 2026-03-01 00:00:00 │
+2. │           1 │ Alice │ Madrid │       2 │ 2026-03-01 00:00:00 │ 2026-04-01 00:00:00 │
+3. │           1 │ Alice │ Berlin │       3 │ 2026-04-01 00:00:00 │                ᴺᵁᴸᴸ │
+4. │           2 │ Bob   │ Paris  │       1 │ 2026-01-01 00:00:00 │                ᴺᵁᴸᴸ │
+5. │           3 │ Carol │ Rome   │       1 │ 2026-03-01 00:00:00 │                ᴺᵁᴸᴸ │
+   └─────────────┴───────┴────────┴─────────┴─────────────────────┴─────────────────────┘
+```
+
+لربط الحقائق بإصدار البُعد الذي كان ساريًا وقت وقوع الحقيقة، استخدم [`ASOF JOIN`](/ar/reference/statements/select/join#asof-join-usage). ولا يتطلب ذلك سوى العمود `valid_from`، الذي يجب أن تختلف قيمته في كل إصدار من إصدارات المفتاح (راجع [القيود](#limitations)):
+
+```sql
+CREATE TABLE orders
+(
+    order_id UInt32,
+    customer_id UInt32,
+    ordered_at DateTime('UTC')
+)
+ENGINE = MergeTree
+ORDER BY order_id;
+
+INSERT INTO orders VALUES
+    (101, 1, '2026-01-15 10:00:00'),
+    (102, 1, '2026-03-10 12:30:00'),
+    (103, 1, '2026-04-20 09:15:00'),
+    (104, 3, '2026-03-05 18:45:00');
+
+SELECT o.order_id, o.ordered_at, c.name, c.city, c.version
+FROM orders AS o
+ASOF LEFT JOIN customers_history AS c
+    ON o.customer_id = c.customer_id AND o.ordered_at >= c.valid_from
+ORDER BY o.order_id;
+```
+
+```text
+   ┌─order_id─┬──────────ordered_at─┬─name──┬─city───┬─version─┐
+1. │      101 │ 2026-01-15 10:00:00 │ Alice │ Berlin │       1 │
+2. │      102 │ 2026-03-10 12:30:00 │ Alice │ Madrid │       2 │
+3. │      103 │ 2026-04-20 09:15:00 │ Alice │ Berlin │       3 │
+4. │      104 │ 2026-03-05 18:45:00 │ Carol │ Rome   │       1 │
+   └──────────┴─────────────────────┴───────┴────────┴─────────┘
+```
+
+## القيود {#limitations}
+
+* **كاتب واحد في كل مرة.** يقرأ العرض الجدول `customers_history` ثم يكتب فيه، ولا تُقفل عمليات الإدراج بعضها بعضًا. لذا قد تقرأ عمليتا تحميل متزامنتان للمفتاح نفسه أحدث إصدار ذاته، وتخزّن كلتاهما الرقم التالي. عندئذٍ يحتفظ `ReplacingMergeTree` بالصف المُدرَج أخيرًا فقط (بعد الدمج، أو فورًا عند استخدام `FINAL`)، فيضيع أحد التغييرين. لذا نفّذ عمليات تحميل البُعد الواحد واحدةً تلو الأخرى.
+* **صف واحد لكل مفتاح في عملية الإدراج.** تُقارَن جميع صفوف المفتاح نفسه ضمن عملية إدراج واحدة بالإصدار المخزَّن ذاته، فتحصل على الرقم نفسه، ولا يُحتفظ إلا بآخرها. إذا كانت الدفعة قد تحتوي على عدة تغييرات للمفتاح نفسه، فأرسلها في عمليات إدراج منفصلة، بدءًا بالأقدم.
+* **يجب أن تصل التغييرات بالترتيب.** يُلحق العرض البيانات بعد أحدث إصدار مخزَّن، لذا فإن أي صف يصل متأخرًا بقيمة `updated_at` أقدم يصبح هو الإصدار الأحدث.
+* **يجب ألا يتشارك إصداران من المفتاح نفسه القيمة ذاتها في `valid_from`.** مع النوع `DateTime`، يحدث ذلك عندما يتغير المفتاح مرتين خلال ثانية واحدة. عندئذٍ يمنح استعلام الفواصل الزمنية الإصدار الأقدم فاصلًا زمنيًا فارغًا، لكن `ASOF JOIN` لا يقارن سوى `valid_from`، وقد يُرجع أيًّا من الإصدارين. إذا كان المصدر قد يرسل تغييرات كهذه، فخزّن `updated_at` و`valid_from` بالنوع `DateTime64` وبدقة المصدر نفسها، أو نفّذ الربط باستخدام استعلام فرعي يحتفظ بأحدث إصدار فقط لكل قيمة `valid_from`: `(SELECT * FROM customers_history ORDER BY version DESC LIMIT 1 BY customer_id, valid_from) AS c`.
+* **تُذكر السمات المتتبَّعة في موضعين**: في `row_hash` وفي عبارة `WHERE` الخاصة بالعرض. احرص على تطابق التعبيرين عند إضافة سمة.
+* **لا تُسجَّل عمليات الحذف.** يحتفظ المفتاح الذي يختفي من المصدر بآخر إصدار له. لتتبّع عمليات الحذف، اجعل المصدر يرسل صفًا يتضمن عمودًا مؤشِّرًا، وأدرج هذا العمود في التجزئة.
+* **تُنفّذ كل عملية إدراج بحثًا** في `customers_history` عن مفاتيح الكتلة المُدرَجة. لذا يُفضَّل إجراء عدد قليل من عمليات التحميل الكبيرة بدلًا من عمليات إدراج صغيرة كثيرة.

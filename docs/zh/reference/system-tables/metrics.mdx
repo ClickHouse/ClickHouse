@@ -50,6 +50,14 @@ Aggregator 线程池中正在执行任务的线程数。
 
 Aggregator 线程池中处于排队或运行状态的作业数量。
 
+### AICallResultCacheBytes {#aicallresultcachebytes}
+
+AI 调用结果缓存的总大小 (以字节为单位)
+
+### AICallResultCacheCells {#aicallresultcachecells}
+
+AI 调用结果缓存中的条目总数
+
 ### AIRequestThreads {#airequestthreads}
 
 AI 请求线程池中的线程数。
@@ -113,6 +121,10 @@ AsynchronousInsert 线程池中处于排队或活跃状态的作业数量。
 ### 已附加的复制表 {#attachedreplicatedtable}
 
 处于活动状态的复制表。
+
+### AttachedSharedTable {#attachedsharedtable}
+
+活跃的 SharedMergeTree 表。
 
 ### AttachedTable {#attachedtable}
 
@@ -614,6 +626,10 @@ S3ObjectStorage 的 &#39;plain&#95;rewritable&#39; 内存映射中的文件条�
 
 当前 AZ 中已注册的分布式缓存服务器数量
 
+### DistrCacheServerClientsSlowingDown {#distrcacheserverclientsslowingdown}
+
+截至最近一次卡滞请求扫描时，降速窗口处于开启状态的分布式缓存客户端数量
+
 ### DistrCacheServerCommittedTemporaryFiles {#distrcacheservercommittedtemporaryfiles}
 
 当前分布式缓存服务器进程所拥有的已提交临时 File 数量
@@ -628,11 +644,15 @@ S3ObjectStorage 的 &#39;plain&#95;rewritable&#39; 内存映射中的文件条�
 
 ### DistrCacheServerRegistryConnections {#distrcacheserverregistryconnections}
 
-分布式缓存 到 ClickHouse 服务器的活跃连接数 (未因达到限制而被标记为已取消)
+分布式缓存服务器 registry 中列出的客户端连接数，包括已标记为待关闭的连接
 
 ### DistrCacheServerS3CachedClients {#distrcacheservers3cachedclients}
 
 分布式缓存中 S3 已缓存客户端的数量
+
+### DistrCacheServerStuckRequests {#distrcacheserverstuckrequests}
+
+截至最近一次卡滞请求扫描时，在传输中的分布式缓存服务器请求中，满足以下任一条件的请求数量：至少 `distributed_cache_stuck_request_no_progress_timeout_ms` 内没有任何进度；或运行时间已超过 `distributed_cache_max_request_processing_time_ms`，且未在一个扫描时间间隔内自行结束
 
 ### DistrCacheSharedLimitCount {#distrcachesharedlimitcount}
 
@@ -765,6 +785,18 @@ ZooKeeper 中持有的临时节点数。
 ### FiberStacks {#fiberstacks}
 
 当前已分配的 纤程栈数量 (fiber 用于与远程副本进行异步通信) 。
+
+### FilesystemCacheCleanupHelperThreads {#filesystemcachecleanuphelperthreads}
+
+文件系统缓存后台清理所用的辅助线程数。后台清理会从缓存元数据和磁盘中删除不含 File 段的键，并删除启动时发现的空键目录
+
+### FilesystemCacheCleanupHelperThreadsActive {#filesystemcachecleanuphelperthreadsactive}
+
+文件系统缓存后台清理中正在执行任务的辅助线程数
+
+### FilesystemCacheCleanupHelperThreadsScheduled {#filesystemcachecleanuphelperthreadsscheduled}
+
+文件系统缓存后台清理中辅助线程上已排队或活跃的作业数量
 
 ### FilesystemCacheDelayedCleanupElements {#filesystemcachedelayedcleanupelements}
 
@@ -956,7 +988,7 @@ IcebergCatalog 线程池中处于排队中或正在运行状态的作业数量�
 
 ### IcebergCompactionCleanupTasks {#icebergcompactioncleanuptasks}
 
-用于清理被 Iceberg 合并整理取代的数据文件的后台任务数，包括已调度的任务以及仍被 Iceberg 表保留的任务。
+已启用后台清理任务的 Iceberg 表数量。该后台任务由 `enable_cleanup_old_data_files_compaction` 启用，负责使这些表的过期快照失效，并删除仅被这些快照引用的文件。
 
 ### IcebergCompactionMerge {#icebergcompactionmerge}
 
@@ -1105,10 +1137,6 @@ IO 写入线程池中排队或正在运行的作业数量。
 ### KafkaConsumersWithAssignment {#kafkaconsumerswithassignment}
 
 已分配分区的活跃 Kafka 消费者数量。
-
-### KafkaLibrdkafkaThreads {#kafkalibrdkafkathreads}
-
-活跃 librdkafka 线程数
 
 ### KafkaProducers {#kafkaproducers}
 
@@ -1449,6 +1477,30 @@ AzureObjectStorage 线程池中处于排队或活动状态的作业数量。
 ### ObjectStorageExclusiveLeases {#objectstorageexclusiveleases}
 
 该服务器当前在对象存储中持有的排他租约数量 (例如 Iceberg 表合并整理操作所持有的租约) 。
+
+### ObjectStorageGCSThreads {#objectstoragegcsthreads}
+
+GCSObjectStorage 线程池中的线程数。
+
+### ObjectStorageGCSThreadsActive {#objectstoragegcsthreadsactive}
+
+GCSObjectStorage 线程池中正在执行任务的线程数。
+
+### ObjectStorageGCSThreadsScheduled {#objectstoragegcsthreadsscheduled}
+
+GCSObjectStorage 线程池中排队中或正在执行的作业数量。
+
+### ObjectStorageParallelListingThreads {#objectstorageparallellistingthreads}
+
+对象存储并行列出线程池中的线程数。
+
+### ObjectStorageParallelListingThreadsActive {#objectstorageparallellistingthreadsactive}
+
+对象存储并行列出线程池中正在运行任务的线程数。
+
+### ObjectStorageParallelListingThreadsScheduled {#objectstorageparallellistingthreadsscheduled}
+
+对象存储并行列出线程池中排队中或活跃的作业数量。
 
 ### ObjectStorageQueueMetadataCacheSizeBytes {#objectstoragequeuemetadatacachesizebytes}
 
@@ -1930,6 +1982,18 @@ Shared Catalog 中本地删除或分离队列里的表数量。
 
 Keeper 中存储了多少条损坏且已废弃的 parts 记录
 
+### SharedMergeTreeCacheHintsThreads {#sharedmergetreecachehintsthreads}
+
+表启动时，用于填充 SharedMergeTree parts 磁盘元数据缓存的线程池中的线程数。
+
+### SharedMergeTreeCacheHintsThreadsActive {#sharedmergetreecachehintsthreadsactive}
+
+SharedMergeTree 元数据缓存提示线程池中正在执行任务的线程数。
+
+### SharedMergeTreeCacheHintsThreadsScheduled {#sharedmergetreecachehintsthreadsscheduled}
+
+SharedMergeTree 元数据缓存提示线程池中排队中或活跃的作业数量。
+
 ### SharedMergeTreeCondemnedPartsInKeeper {#sharedmergetreecondemnedpartsinkeeper}
 
 Keeper 中存储的废弃 parts 记录数量
@@ -1973,6 +2037,10 @@ Keeper 中所有 SharedMergeTree 表已注册的最大分区数
 ### SharedMergeTreeOutdatedPartsInKeeper {#sharedmergetreeoutdatedpartsinkeeper}
 
 Keeper 中存储的过期 parts 记录数
+
+### SharedMergeTreePartsUpdateLeaderLocksHeld {#sharedmergetreepartsupdateleaderlocksheld}
+
+此副本已持有或正在获取的 parts 更新 leader 锁，该副本担任 leader 的每个 SharedMergeTree 表各对应一个
 
 ### SharedMergeTreeThreads {#sharedmergetreethreads}
 
@@ -2018,6 +2086,18 @@ StartupSystemTables 线程池中正在执行任务的线程数。
 
 StartupSystemTables 线程池中处于排队中或正在运行状态的作业数量。
 
+### StatelessWorkerDiscoveryClientThreads {#statelessworkerdiscoveryclientthreads}
+
+线程池中的线程数，该线程池负责向无状态工作线程发现服务发送租用请求。
+
+### StatelessWorkerDiscoveryClientThreadsActive {#statelessworkerdiscoveryclientthreadsactive}
+
+负责向无状态工作线程发现服务发送租用请求的线程池中，正在执行请求的线程数。
+
+### StatelessWorkerDiscoveryClientThreadsScheduled {#statelessworkerdiscoveryclientthreadsscheduled}
+
+发往无状态工作线程发现服务的租用请求中，处于排队或运行状态的请求数。
+
 ### StatelessWorkerDiscoveryDyingWorkers {#statelessworkerdiscoverydyingworkers}
 
 已被逐出并等待移除的 无状态工作线程 数量,由 无状态工作线程 discovery 服务跟踪。
@@ -2041,6 +2121,18 @@ StartupSystemTables 线程池中处于排队中或正在运行状态的作业数
 ### StatelessWorkerInUse {#statelessworkerinuse}
 
 当前正在运行的查询所占用的无状态工作线程数。
+
+### StatelessWorkerProbeThreads {#statelessworkerprobethreads}
+
+线程池中的线程数，该线程池用于检查新租用的无状态工作节点是否可访问。
+
+### StatelessWorkerProbeThreadsActive {#statelessworkerprobethreadsactive}
+
+线程池中正在执行检查的线程数。该线程池用于检查新租用的无状态工作节点是否可访问。
+
+### StatelessWorkerProbeThreadsScheduled {#statelessworkerprobethreadsscheduled}
+
+针对新租用的无状态工作节点、处于排队或运行中状态的可达性检查数量。
 
 ### StatelessWorkerServerActiveTasks {#statelessworkerserveractivetasks}
 
@@ -2214,9 +2306,25 @@ system.replicas 线程池中正在执行任务的线程数。
 
 TCP 服务器的连接数 (使用原生接口的客户端) ，也包括服务器之间的分布式查询连接
 
+### TCPServerThreads {#tcpserverthreads}
+
+线程池中的线程数，该线程池负责处理基于 TCP 的监听器的连接，包括原生、HTTP、MySQL、PostgreSQL、服务端间、Keeper 以及其他基于 `TCPServer` 构建的服务端。
+
+### TCPServerThreadsActive {#tcpserverthreadsactive}
+
+基于 TCP 的监听器线程池中正在为连接提供服务的线程数。
+
+### TCPServerThreadsScheduled {#tcpserverthreadsscheduled}
+
+基于 TCP 的监听器线程池中处于排队或活跃状态的作业数量。每个作业处理一个连接；如果监听器在作业启动前就已停止，该作业会立即结束。
+
 ### 外部聚合产生的临时 File 数量 {#temporaryfilesforaggregation}
 
 外部聚合产生的临时 File 数量
+
+### TemporaryFilesForBackupPacks {#temporaryfilesforbackuppacks}
+
+RESTORE 下载的打包式备份中包含打包对象的临时 File 数量
 
 ### TemporaryFilesForDistinct {#temporaryfilesfordistinct}
 
@@ -2225,6 +2333,10 @@ TCP 服务器的连接数 (使用原生接口的客户端) ，也包括服务器
 ### TemporaryFilesForJoin {#temporaryfilesforjoin}
 
 JOIN 期间创建的临时 File 数量
+
+### TemporaryFilesForLimitBy {#temporaryfilesforlimitby}
+
+外部 LIMIT BY 创建的临时 File 数量
 
 ### TemporaryFilesForMerge {#temporaryfilesformerge}
 
@@ -2357,6 +2469,14 @@ UNIQUE KEY 索引缓存总大小 (字节)
 ### UniqueKeyIndexCacheEntries {#uniquekeyindexcacheentries}
 
 缓存的 UNIQUE KEY 索引块总数
+
+### UniqueKeySSTReaderCacheBytes {#uniquekeysstreadercachebytes}
+
+UNIQUE KEY SST 读取器缓存的总大小 (以字节为单位)
+
+### UniqueKeySSTReaderCacheEntries {#uniquekeysstreadercacheentries}
+
+已缓存的 UNIQUE KEY SST 读取器总数
 
 ### VectorSimilarityIndexCacheBytes {#vectorsimilarityindexcachebytes}
 

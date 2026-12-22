@@ -108,7 +108,7 @@ public:
 
     bool supportParallelJoin() const override;
     size_t getMaxBuildThreads() const override;
-    bool resizeProbeSideToMaxStreams() const override;
+    size_t getProbeStreamsCutoff() const override;
     bool supportParallelNonJoinedBlocksProcessing() const override;
     bool isParallelNonJoinedProcessingEnabled() const override;
 
@@ -132,6 +132,7 @@ public:
     bool preservesLeftBlockOrder() const override { return keep_left_block_order; }
     bool canPreserveLeftBlockOrder() const override;
     void keepLeftPipelineInOrder() override;
+    void allowLeftRowsReordering() override;
 
     void onBuildPhaseFinish() override;
     void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override;
@@ -146,6 +147,9 @@ public:
     /// produce a runtime filter valid for the whole right table.
     bool hasPostBuildPhase() const override;
     void runPostBuildPhase() override;
+
+    /// An order-preserving join can spill to `MergeJoin`, so the build streams keep their filters.
+    void takeOverJoinBloomFilters() override;
 
     void setEnableLazyColumnsIndexing(bool value) override;
 

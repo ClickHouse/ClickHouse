@@ -61,9 +61,9 @@ WHERE initial_query_id = (
     WHERE type = 'QueryFinish' AND is_initial_query = 1 AND current_database = currentDatabase()
       AND has(tables, currentDatabase() || '.rf_probe')
       AND Settings['enable_join_runtime_filters'] = '1'
-      AND event_date >= yesterday() AND event_time > now() - INTERVAL 1 HOUR
+      AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE
     ORDER BY event_time DESC LIMIT 1)
-  AND type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 1 HOUR;
+  AND type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE;
 
 SELECT 'no filter built', sumIf(ProfileEvents['RuntimeFiltersCreated'], is_initial_query = 0) = 0
 FROM system.query_log
@@ -72,9 +72,9 @@ WHERE initial_query_id = (
     WHERE type = 'QueryFinish' AND is_initial_query = 1 AND current_database = currentDatabase()
       AND has(tables, currentDatabase() || '.rf_probe')
       AND Settings['enable_join_runtime_filters'] = '0'
-      AND event_date >= yesterday() AND event_time > now() - INTERVAL 1 HOUR
+      AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE
     ORDER BY event_time DESC LIMIT 1)
-  AND type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 1 HOUR;
+  AND type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE;
 
 DROP TABLE rf_probe SYNC;
 DROP TABLE rf_build SYNC;

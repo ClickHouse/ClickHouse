@@ -37,6 +37,8 @@ O codec, seu empacotamento e seu conjunto de dependências são experimentais. A
 
 Arrays de Time/Time64, incluindo arrays aninhados e folhas anuláveis, e LowCardinality(Time), incluindo valores anuláveis, também usam buffers diretos. O aninhamento, as unidades de duração e as representações de nulos permanecem inalterados. LowCardinality(Time64) continua sem suporte no Core em Rust.
 
+Colunas LowCardinality numéricas e Bool, incluindo `LowCardinality(Nullable(T))` e seus wrappers SimpleAggregateFunction, também usam buffers diretos. `query_np`, `query_df` e suas variantes de streaming retornam os mesmos dtypes e tipos de célula que o codec Python para essas colunas. A saída estendida do Pandas para inteiros anuláveis usa os dtypes de inteiros anuláveis.
+
 Para colunas diretas anuláveis de data e de data e hora e seus wrappers SimpleAggregateFunction de nível único, `query_df` e `query_df_stream` correspondem aos dtypes do codec Python. A saída estendida mantém os fusos horários declarados em blocos totalmente NULL. Com a saída estendida, Date e Date32 usam unidades de segundos, enquanto DateTime e DateTime64 mantêm a precisão declarada, incluindo todos os nove dígitos fracionários para DateTime64(9). A saída não estendida segue a inferência de dtype de cada versão do Pandas, incluindo dtype object para blocos totalmente NULL. Se um fuso horário nomeado colocar um valor em nanossegundos fora do intervalo do Pandas, essa coluna mantém a conversão de objetos e o comportamento de intervalo anteriores. Wrappers SimpleAggregateFunction aninhados mantêm o comportamento de dtype existente.
 
 Para essas colunas, os campos de objeto de `query_np` e `query_np_stream` contêm células `numpy.datetime64` em vez de células `date` ou `datetime` do Python, com `None` para NULL do SQL. Date e Date32 usam unidades de dias. DateTime e DateTime64 mantêm a precisão declarada. Valores com fuso nomeado usam ticks UTC sem metadados de fuso horário, assim como o codec Python. Isso preserva os nanossegundos sem exigir o Pandas. Use `query_df` se precisar de timestamps com fuso horário. Valores Date32 no ano 0000 também funcionam na saída do NumPy e do Pandas. Colunas LowCardinality e datas ou datas e horas anuláveis aninhadas em contêineres mantêm seus caminhos de conversão existentes.
@@ -104,6 +106,8 @@ pip install --upgrade clickhouse-connect-core
 Correções e melhorias de desempenho no codec compilado são publicadas como lançamentos do `clickhouse-connect-core` e podem ser obtidas com um upgrade para uma wheel do core compatível. Alterações na integração Rust do driver exigem um upgrade do `clickhouse-connect`.
 
 O suporte do Rust a consultas Python de linhas e colunas em fusos horários do ambiente diferentes de UTC requer `clickhouse-connect>=1.11.0` e `clickhouse-connect-core>=0.2.3`. Faça o upgrade de ambos os pacotes para habilitá-lo. Versões compatíveis mais antigas do core mantêm o fallback existente para Python no modo `rust` e a rejeição no modo `rust_strict`.
+
+O suporte do Rust a escalares NumPy `datetime64` em inserts de linhas com `DateTime` e `DateTime64` requer `clickhouse-connect>=1.14.0` e `clickhouse-connect-core>=0.2.4`. Faça o upgrade de ambos os pacotes para habilitá-lo. Com um core mais antigo, esses inserts lançam um erro nos modos `rust` e `rust_strict`. O codec Python os aceita com qualquer core.
 
 ## Diferenças de comportamento conhecidas {#known-behavior-differences}
 
