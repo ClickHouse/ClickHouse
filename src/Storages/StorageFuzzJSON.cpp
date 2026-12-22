@@ -416,7 +416,9 @@ void fuzzJSONObject(
 
     if (next_node->key)
     {
-        writeDoubleQuoted(*next_node->key, out);
+        FormatSettings format_settings;
+        format_settings.json.escape_forward_slashes = false;
+        writeJSONString(*next_node->key, out, format_settings);
         out << fuzzJSONStructure(config, rnd, ":");
     }
 
