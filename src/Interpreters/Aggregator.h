@@ -998,8 +998,7 @@ private:
         return bucket_top_k_extremum_inverted ? ~key : key;
     }
 
-    /// Fills `keys[i]` with the `Extremum` key of `column`, a column of the rank's argument or result, at `rows[i]`, or at
-    /// `i` when `rows` is null. A NULL has the key 0.
+    /// Fills `keys[i]` with the `Extremum` key of `column` at `rows[i]`, or at `i` when `rows` is null. A NULL has the key 0.
     void fillExtremumRankKeys(const IColumn & column, const UInt32 * rows, size_t size, UInt64 * keys) const;
 
     MutableColumnPtr createBucketTopKRankScratch() const;

@@ -4124,9 +4124,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         }
     };
 
-    /// The key 0 of a NULL `Nullable` extremum is also the key of the type's extreme value, which ranks before the NULL,
-    /// and the heap keeps the first-seen cells on ties. So the NULL ranks, at most `bucket_top_k` of them, are offered
-    /// after the scan.
+    /// A NULL has the key 0, like the type's extreme value that ranks before it, and the heap keeps the first-seen cell on a tie.
     const bool defer_null_ranks
         = finalized_rank && bucket_top_k_rank == BucketTopKRank::Extremum && bucket_top_k_extremum_nullable;
     VectorWithMemoryTracking<Candidate> null_ranks;

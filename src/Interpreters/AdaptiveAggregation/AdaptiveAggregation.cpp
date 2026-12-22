@@ -98,7 +98,6 @@ void Aggregator::addExtremumRanksToBins(const Columns & columns, AdaptiveAggrega
     size_t slot = 0;
     if (adaptive_row_selection)
         slot = adaptive_row_selection->aggregate_slots[params.bucket_top_k_rank_index].value_or(0);
-    /// A NULL row adds the key 0, which raises no bin.
     auto & keys = adaptive.extremum_keys;
     keys.resize(total);
     fillExtremumRankKeys(column, misses.slotRows(slot), total, keys.data());
