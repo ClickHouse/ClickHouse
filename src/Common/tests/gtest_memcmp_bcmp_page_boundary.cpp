@@ -39,6 +39,7 @@ using CompareFunction = int (*)(const void *, const void *, size_t);
 
 /// Called through volatile pointers so that the compiler cannot replace the calls with its builtins.
 int (* volatile libc_memcmp)(const void *, const void *, size_t) = &memcmp;
+/// NOLINTNEXTLINE(bugprone-unsafe-functions,cert-msc24-c,cert-msc33-c) `bcmp` itself is under test
 int (* volatile libc_bcmp)(const void *, const void *, size_t) = &bcmp;
 
 struct Implementation
@@ -190,6 +191,7 @@ TEST_P(MemcmpBcmpPageBoundary, FirstDifferenceWins)
 {
     GuardedPage page_a;
     GuardedPage page_b;
+    /// NOLINTNEXTLINE(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp) a fixed seed keeps failures reproducible
     std::mt19937_64 rng(42);
     for (size_t n = 2; n <= max_len; ++n)
     {
