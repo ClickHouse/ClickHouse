@@ -27,8 +27,8 @@ public:
         if (column_node->getColumnName() == "__grouping_set")
             return;
 
-        const auto * source_table = column_node->getColumnSource()->as<TableNode>();
-        if (!source_table || source_table->getStorageID() != storage_id)
+        const auto * source_table_node = column_node->getColumnSource()->as<TableNode>();
+        if (!source_table_node || source_table_node->getStorageID() != storage_id)
             return;
 
         /// Note that arguments of the "indexHint" function need to be checked for SELECT privilege

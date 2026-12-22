@@ -727,6 +727,7 @@ bool transplantAnalysisToAllReads(
                 getLogger("AutoParallelReplicas"),
                 "The replicas plan reads {} {} time(s) and the single-node plan {} time(s); "
                 "not transplanting index analysis. Skipping optimization",
+                /// NOLINT(storage-live-name): a read step of the plan, not a storage
                 reads_of_table.front()->getStorageID().getNameForLogs(),
                 reads_of_table.size(),
                 single_node_it == single_node_reads_by_table.end() ? 0 : single_node_it->second.size());

@@ -204,6 +204,7 @@ getJoin(const ColumnsWithTypeAndName & arguments, ContextPtr context)
     context->checkAccess(AccessType::SHOW_TABLES, storage_id);
     auto table = DatabaseCatalog::instance().getTable(storage_id, std::const_pointer_cast<Context>(context));
     StorageID found_storage_id = storage_id;
+    /// NOLINT(storage-live-name): only the UUID, which a rename does not change
     found_storage_id.uuid = table->getStorageID().uuid;
     auto storage_join = castStorage<StorageJoin>(table, DeferredTable::Load);
     if (!storage_join)

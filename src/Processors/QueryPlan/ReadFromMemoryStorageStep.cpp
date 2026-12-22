@@ -1275,6 +1275,7 @@ MemorySourceFilterPtr ReadFromMemoryStorageStep::makeSourceFilter(const NamesAnd
     /// they see, like the top-K filter above (e.g. `PREWHERE rowNumberInBlock() = 1` would match
     /// a different row).
     const auto & settings = context->getSettingsRef();
+    /// NOLINT(storage-live-name): only the UUID, which a rename does not change
     const UUID table_uuid = storage->getStorageID().uuid;
     if (settings[Setting::use_query_condition_cache] && table_uuid != UUIDHelpers::Nil && !delay_read_for_global_sub_queries
         && !filters_depend_on_row_set
