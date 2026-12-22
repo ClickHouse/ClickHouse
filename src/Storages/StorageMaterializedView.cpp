@@ -669,6 +669,11 @@ void StorageMaterializedView::readImpl(
         /// materialized view.
         removeNonCommonColumns(target_header, mv_header);
 
+        /// A remote target returns constants as full columns.
+        for (auto & column : mv_header)
+            if (!isColumnConst(*target_header.getByName(column.name).column))
+                column.column = column.column->convertToFullColumnIfConst();
+
         if (!blocksHaveEqualStructure(mv_header, target_header))
         {
             auto converting_actions = ActionsDAG::makeConvertingActions(target_header.getColumnsWithTypeAndName(),
