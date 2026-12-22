@@ -111,4 +111,19 @@ point_mismatches=$($CLICKHOUSE_CLIENT --ignore-error --query "
 " 2>&1 >/dev/null | grep -c 'oracle mismatch')
 echo "floats with a decimal point: oracle mismatches $point_mismatches"
 
+# `Point` and `Polygon` are custom names of tuples and arrays of Float64: their zeros are compared up to the sign too.
+$CLICKHOUSE_CLIENT --query "
+    CREATE TABLE t_negative_zero_geo (p Point, g Polygon) ENGINE = Memory;
+    INSERT INTO t_negative_zero_geo VALUES ((-0., 0.), [[(-0., 1.), (1., 0.)]]), ((0., 0.), [[(0., 1.), (1., 0.)]]), ((1., 1.), [[(1., 1.)]]);
+"
+geo_rounds=$(for _ in $(seq 1 15); do echo "SELECT DISTINCT p FROM t_negative_zero_geo; SELECT DISTINCT g FROM t_negative_zero_geo;"; done)
+geo_mismatches=$($CLICKHOUSE_CLIENT --ignore-error --query "
+    SET send_logs_level = 'none';
+    SET max_threads = 1, optimize_group_by_function_keys = 0;
+    SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1, ast_fuzzer_oracles = 'DistinctViaGroupBy,TLPDistinct';
+    $geo_rounds
+" 2>&1 >/dev/null | grep -c 'oracle mismatch')
+echo "points and polygons: oracle mismatches $geo_mismatches"
+$CLICKHOUSE_CLIENT --query "DROP TABLE t_negative_zero_geo"
+
 $CLICKHOUSE_CLIENT --query "DROP TABLE t_negative_zero; DROP TABLE t_negative_zero_long"

@@ -103,8 +103,14 @@ public:
     /// on any error and on a statement that is not a `DROP`, never throws.
     static bool executeTeardownStatement(const std::string & sql, const ContextMutablePtr & base_context);
 
-    /// The types of the columns of the result of `sql`, from `DESCRIBE`. Empty on any error, never throws.
+    /// The types of the columns of the result of `sql`, from `DESCRIBE`, as `structuralTypeName`. Empty on any
+    /// error, never throws.
     static std::vector<std::string> resultColumnTypes(const std::string & sql, const ContextMutablePtr & base_context);
+
+    /// The name of the type `type_name` by its structure: a custom name (`Point`, `Polygon`, ...) is replaced by the
+    /// types it is made of, through Nullable, LowCardinality, Array, Tuple (without element names) and Map, so that
+    /// a float in it shows. Any other type keeps its name. The name itself if it does not parse.
+    static std::string structuralTypeName(const std::string & type_name);
 
     /// Re-execution stability guard: re-runs `reference_sql` once with the same shape/overlay and
     /// returns true iff it reproduces `previous`. False => the read is unstable => the oracle

@@ -139,7 +139,12 @@ ContextMutablePtr makeFixtureContext(const ContextMutablePtr & caller)
              "default_table_engine", "default_temporary_table_engine",
              /// The parts a seed INSERT makes: a probe may count on them.
              "max_block_size", "max_insert_block_size", "min_insert_block_size_rows", "min_insert_block_size_bytes",
-             "max_insert_threads", "max_threads"})
+             "max_insert_threads", "max_threads",
+             /// A fixture reads only what it wrote itself. With parallel replicas or a distributed plan, a profile
+             /// sends its reads to other sessions, which run with the settings profile of the user again (a
+             /// `limit`, ...), not with the settings of the fixture.
+             "allow_experimental_parallel_reading_from_replicas", "parallel_replicas_for_non_replicated_merge_tree",
+             "max_parallel_replicas", "automatic_parallel_replicas_mode", "make_distributed_plan"})
         settings.setDefaultValue(name);
     /// The fixture drops the tables it made, whatever their size.
     settings[Setting::max_table_size_to_drop] = 0;

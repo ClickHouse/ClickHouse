@@ -1,6 +1,12 @@
 #include <Interpreters/QueryOracles/OracleExec.h>
 #include <Interpreters/QueryOracles/OracleSettings.h>
 
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/IInterpreter.h>
 #include <Interpreters/InterpreterFactory.h>
@@ -88,6 +94,44 @@ ThreadGroupSwitcher switchToThreadGroupOf(const ContextPtr & oracle_context)
     return ThreadGroupSwitcher(ThreadGroup::createForQuery(oracle_context), ThreadName::AST_FUZZER, /*allow_existing_group=*/ true);
 }
 
+}
+
+namespace
+{
+
+std::string structuralName(const DataTypePtr & type)
+{
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
+        return "Nullable(" + structuralName(nullable->getNestedType()) + ")";
+    if (const auto * low_cardinality = typeid_cast<const DataTypeLowCardinality *>(type.get()))
+        return "LowCardinality(" + structuralName(low_cardinality->getDictionaryType()) + ")";
+    if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
+        return "Array(" + structuralName(array->getNestedType()) + ")";
+    if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
+        return "Map(" + structuralName(map->getKeyType()) + ", " + structuralName(map->getValueType()) + ")";
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
+    {
+        std::string name = "Tuple(";
+        for (size_t i = 0; i < tuple->getElements().size(); ++i)
+            name += (i ? ", " : "") + structuralName(tuple->getElements()[i]);
+        return name + ")";
+    }
+    return type->getName();
+}
+
+}
+
+std::string OracleExec::structuralTypeName(const std::string & type_name)
+{
+    try
+    {
+        return structuralName(DataTypeFactory::instance().get(type_name));
+    }
+    catch (...)
+    {
+        /// Ok: the name as it is.
+        return type_name;
+    }
 }
 
 ScopedOracleReadObserver::ScopedOracleReadObserver(OracleReadObserver observer_)
@@ -317,7 +361,7 @@ std::vector<std::string> OracleExec::resultColumnTypes(const std::string & sql, 
             const size_t tab = row.find('\t');
             if (tab == std::string::npos)
                 return {};
-            types.push_back(row.substr(tab + 1));
+            types.push_back(structuralTypeName(row.substr(tab + 1)));
         }
     }
     catch (...)

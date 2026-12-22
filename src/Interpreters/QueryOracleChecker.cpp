@@ -4850,20 +4850,32 @@ bool QueryOracleChecker::checkLightweightUpdate(const ASTSelectQuery &, const Co
                 OracleCompare::diffSummary(*lw0_opt, *seed_opt)),
             context, &fixture);
 
-    /// Arm 3: materialization is a no-op on the applied result.
+    /// Arm 3: OPTIMIZE FINAL applies the patches to the base parts. Until now a merge must not apply them (the
+    /// reads above see them as separate patches); from now it must, so that the base parts alone hold the update.
+    if (!fixture.execute("ALTER TABLE " + a + " MODIFY SETTING apply_patches_on_merge = 1"))
+        return true;
     if (!fixture.execute("OPTIMIZE TABLE " + a + " FINAL"))
-        return false;
-    auto lw1_post_opt = OracleExec::executeRows("SELECT id, v FROM " + a, fixture.context(), ResultShape::SortedBag, apply1);
-    if (!lw1_post_opt)
-        return false;
-    if (!OracleCompare::equal(*lw1_opt, *lw1_post_opt))
-        raiseOracleMismatch(
-            fmt::format(
-                "lightweight update oracle mismatch (materialization changed result)!\n"
-                "apply_patch_parts=1 before OPTIMIZE FINAL ({} rows) vs after ({} rows) on {}\n{}",
-                lw1_opt->size(), lw1_post_opt->size(), a,
-                OracleCompare::diffSummary(*lw1_opt, *lw1_post_opt)),
-            context, &fixture);
+        return true;
+    /// A patch part left means that this merge did not apply it: then the arm says nothing.
+    const auto patch_parts = OracleExec::executeScalar(
+        "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = '" + a
+            + "' AND active AND startsWith(name, 'patch-')",
+        fixture.context());
+    if (!patch_parts || *patch_parts != Field(UInt64(0)))
+        return true;
+    for (const auto & [apply, name] : {std::pair{apply1, "1"}, std::pair{apply0, "0"}})
+    {
+        auto post_opt = OracleExec::executeRows("SELECT id, v FROM " + a, fixture.context(), ResultShape::SortedBag, apply);
+        if (!post_opt)
+            return true;
+        if (!OracleCompare::equal(*heavy_opt, *post_opt))
+            raiseOracleMismatch(
+                fmt::format(
+                    "lightweight update oracle mismatch (materialization)!\n"
+                    "ALTER UPDATE ({} rows) vs apply_patch_parts={} after OPTIMIZE FINAL applied the patches ({} rows) on {}/{}\n{}",
+                    heavy_opt->size(), name, post_opt->size(), b, a, OracleCompare::diffSummary(*heavy_opt, *post_opt)),
+                context, &fixture);
+    }
 
     LOG_TRACE(logger, "lightweight update oracle passed");
     return true;

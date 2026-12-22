@@ -84,3 +84,11 @@ TEST(OracleCompareZeroSign, OtherValuesAndUnknownTypes)
     EXPECT_TRUE(equalUpToZeroSign({"-0"}, {"0"}, {}));
     EXPECT_FALSE(equalUpToZeroSign({"['x,-0,y']"}, {"['x,0,y']"}, {}));
 }
+
+/// The structural names of `Point` and `Polygon` (see `OracleExec::structuralTypeName`) hold floats.
+TEST(OracleCompareZeroSign, PointsAndPolygons)
+{
+    EXPECT_TRUE(equalUpToZeroSign({"(-0,0)"}, {"(0,0)"}, {"Tuple(Float64, Float64)"}));
+    EXPECT_TRUE(equalUpToZeroSign({"[[(-0,1),(1,-0)]]"}, {"[[(0,1),(1,0)]]"}, {"Array(Array(Tuple(Float64, Float64)))"}));
+    EXPECT_FALSE(equalUpToZeroSign({"(-1,0)"}, {"(1,0)"}, {"Tuple(Float64, Float64)"}));
+}
