@@ -324,6 +324,14 @@ void skipRowImpl(ReadBuffer & istr, const FormatSettings & format_settings)
 
 }
 
+void CSVFormatReader::skipRow()
+{
+    if (format_settings.csv.allow_single_quotes)
+        skipRowImpl<true>(*buf, format_settings);
+    else
+        skipRowImpl<false>(*buf, format_settings);
+}
+
 size_t CSVFormatReader::skipRows(size_t max_rows)
 {
     /// With `skip_trailing_empty_lines`, the empty lines at the end of the data are not rows, and where the end is
