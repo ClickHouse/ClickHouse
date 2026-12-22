@@ -7140,7 +7140,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     if (skip_index_reader && top_k_primary_key_column_position)
         skip_index_reader->setTopKPrimaryKeyPruning(*top_k_primary_key_column_position, top_k_filter_info->threshold_tracker);
 
-    /// A part opened before the JOIN runtime filters arrived is pruned by its tasks that start after they do.
+    /// A part opened before the JOIN runtime filters arrived is pruned once they do, also by its tasks already reading it.
     if (skip_index_reader && runtime_filter_lookup && !runtime_pruning_filter_ids.empty())
     {
         skip_index_reader->setRuntimeFiltersReadyCheck(

@@ -796,10 +796,12 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
         ActionsDAG::NodeRawConstPtrs all_filter_conditions;
         auto & descriptors = join_step->getJoinOperator().shared_runtime_filter_descriptors;
         const size_t first_descriptor = descriptors.size();
+        ColumnsWithTypeAndName probe_keys_with_filter;
         for (size_t i = 0; i < join_keys_build_side.size(); ++i)
         {
             if (skip_key[i])
                 continue;
+            probe_keys_with_filter.push_back(join_keys_probe_side[i]);
 
             auto id = make_id(i);
 
@@ -831,7 +833,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
         if (added.size() > 1
             && std::ranges::any_of(
                 added, [](const auto & descriptor) { return descriptor.stream_bloom_filter_bytes_if_left_to_join != 0; }))
-            estimatePassRatios(*node.children[0], *node.children[1], join_keys_probe_side, added, optimization_settings);
+            estimatePassRatios(*node.children[0], *node.children[1], probe_keys_with_filter, added, optimization_settings);
 
         if (all_filter_conditions.size() == 1)
         {
