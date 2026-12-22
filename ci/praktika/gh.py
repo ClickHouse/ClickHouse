@@ -2298,8 +2298,8 @@ class GH:
                 # Blank line so the table isn't parsed as continuation
                 # of the badge paragraph or the preceding bullet list.
                 body += "\n"
-                # A job is shown in the row of its first failed test; a status
-                # other than FAIL is named next to the test. Past the first
+                # A job is shown in the row of its notes or of its first failed
+                # test; a status other than FAIL is named next to the test. Past the first
                 # failed tests of a job, one row counts the others.
                 body += "|Job|Test|Details|\n"
                 body += "|:--|:--|:--|\n"
@@ -2311,19 +2311,21 @@ class GH:
                     more = len(job.failed_results[SUMMARY_TESTS_PER_JOB:]) + job.not_shown
                     if more:
                         rows.append((f"[+{more} more]({job_url(job)})", "", "", ""))
-                    for i, (test, status, info, comment) in enumerate(rows):
+                    job_cell = f"[{job.name}]({job_url(job)})"
+                    if job.failed_results:
+                        # The job's own status, and its notes, such as a known issue, in a row of their own.
+                        if job.status != Result.Status.FAIL:
+                            job_cell += f" `{job.status}`"
+                        notes = " ".join(x for x in (job.info or "", job.comment or "") if x)
+                        if notes:
+                            body += f"|{job_cell}||{notes}|\n"
+                            job_cell = ""
+                    for test, status, info, comment in rows:
                         if status and status != Result.Status.FAIL:
                             test = f"{test} `{status}`".strip()
                         details = " ".join(x for x in (info, comment) if x)
-                        job_cell = ""
-                        if i == 0:
-                            job_cell = f"[{job.name}]({job_url(job)})"
-                            # The job's own status and notes, such as a known issue, when its tests fill the row.
-                            if job.failed_results:
-                                if job.status != Result.Status.FAIL:
-                                    job_cell += f" `{job.status}`"
-                                details = " ".join(x for x in (job.info or "", job.comment or "", details) if x)
                         body += f"|{job_cell}|{test}|{details}|\n"
+                        job_cell = ""
                 if len(shown) > SUMMARY_JOBS:
                     body += f"|+{len(shown) - SUMMARY_JOBS} more jobs|||\n"
             if dropped:

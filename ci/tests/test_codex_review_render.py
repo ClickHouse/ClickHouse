@@ -132,7 +132,7 @@ def test_ci_summary_counts_and_job_notes():
     dropped = [summary(name=f"Dropped {i}", status="DROPPED") for i in range(12)]
     text = summary(name="PR", status=Result.Status.FAIL, failed_results=[errored, *failed, skipped, *dropped]).to_markdown(1, "abc", "PR", "")
     assert " · 12 failed · 12 dropped\n" in text
-    assert "|[Integration tests](" in text and ") `ERROR`|test_x|ISSUE EXISTS|" in text
+    assert "|[Integration tests](" in text and ") `ERROR`||ISSUE EXISTS|\n||test_x||\n" in text
     assert "|+3 more jobs|||" in text
     skip_only = summary(name="PR", status=Result.Status.OK, failed_results=[skipped]).to_markdown(1, "abc", "PR", "")
     assert "failed" not in skip_only and "CIDB timeout" in skip_only
@@ -184,6 +184,12 @@ def test_approval_needs_the_only_verdict_to_be_approve(tmp_path):
     assert approves(f"<pre>\n```\n</pre>\n\n{approve}")
     example = "\t```\n\t##### Final Verdict\n\tStatus: ✅ Approve\n\t```\n"
     assert not approves(f"##### Final Verdict\n\nStatus: ❌ Block\n\n- Fix it:\n\n{example}")
-    assert not approves(f"{approve}\nThe earlier ⚠️ Request changes is addressed.\n")
+    assert approves(f"{approve}\nThe earlier ⚠️ Request changes is addressed; ❌ Block size is checked.\n")
+    assert not approves(f"{approve}\n> Status: ❌ Block\n")
+    assert not approves(f"##### Summary\n\nA.\n\n```\n{approve}```\n")
+    quoted = f"##### Final Verdict\n\nStatus: ❌ Block\n\n1. Fix it:\n\n   > {approve.replace(chr(10), chr(10) + '   > ')}"
+    assert not approves(quoted) and job._review_verdicts(quoted) == [job.VERDICT_BLOCK]
+    text = job._render_review(f"##### Final Verdict\n\nStatus: ✅ Approve\n\nThe earlier Status: ❌ Block is fixed.\n", INFO)
+    assert 'alt="Approved"' not in text
     sections = "##### Summary\n\nA.\n\n---\n\n```yaml\na: 1\n---\nb: 2\n```\n\n---\n\n" + approve
     assert "a: 1\n---\nb: 2" in job._render_review(sections, INFO) and "\n---\n\n" not in job._render_review(sections, INFO)

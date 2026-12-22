@@ -350,6 +350,9 @@ def _render_review(text, info):
     the findings table with severity badges, the actions required before merge, then the other sections and a
     prompt to fix the findings, collapsed, and a footer with the reviewed commit."""
     verdicts = _review_verdicts(text)
+    # The badge shows an approval only when the job records one.
+    if verdicts == [VERDICT_APPROVE] and not _approves(text):
+        verdicts = []
     sections = {}
     title = "Summary"
     lines = text.splitlines()
@@ -448,11 +451,26 @@ def _strip_quote_markers(line, depth=None):
     return line, removed
 
 
+def _strip_container(line, container):
+    """`line` without the prefix of `container`, a list of quote markers (`None`) and list item indents from the
+    outside in, or `None` if the line is not in it."""
+    for indent in container:
+        if indent is None:
+            line, removed = _strip_quote_markers(line, 1)
+            if not removed:
+                return None
+        elif line.strip() and len(line) - len(line.lstrip(" ")) < indent:
+            return None
+        else:
+            line = line[indent:]
+    return line
+
+
 def _unfenced(lines):
     """For each of `lines`, whether it is Markdown outside a code block, whose lines are literal text. As in GFM, a
-    fenced block belongs to the quote and the list item it opens in and ends with them, and a line indented by four
-    spaces more than its list item is code unless it continues a paragraph. A `<pre>` or comment HTML block is
-    literal too."""
+    fenced block belongs to the quotes and the list item it opens in and ends with them, and a line indented by
+    four spaces more than its list item is code unless it continues a paragraph. A `<pre>` or comment HTML block
+    is literal too."""
     flags, fence, item, paragraph = [], None, (0, 0), False
     for line in lines:
         line = line.expandtabs(4)
@@ -461,11 +479,10 @@ def _unfenced(lines):
             flags.append(False)
             continue
         if fence:
-            kind, length, depth, indent = fence
-            body, removed = _strip_quote_markers(line, depth)
-            spaces = len(body) - len(body.lstrip(" "))
-            if removed == depth and (not body.strip() or spaces >= indent + (4 if kind == "indented" else 0)):
-                if kind != "indented" and re.fullmatch(rf" {{0,3}}{re.escape(kind)}{{{length},}}\s*", body[indent:]):
+            kind, length, container = fence
+            body = _strip_container(line, container)
+            if body is not None and (kind != "indented" or not body.strip() or body.startswith("    ")):
+                if kind != "indented" and re.fullmatch(rf" {{0,3}}{re.escape(kind)}{{{length},}}\s*", body):
                     fence = None
                 flags.append(False)
                 continue
@@ -476,7 +493,8 @@ def _unfenced(lines):
             item, paragraph = (depth, marker.end()), False
         elif item[0] != depth or (body.strip() and len(body) - len(body.lstrip(" ")) < item[1]):
             item = (depth, 0)
-        rest = body[item[1]:]
+        rest, inner = _strip_quote_markers(body[item[1]:])
+        container = [None] * depth + [item[1]] + [None] * inner
         opener = _FENCE_OPEN_RE.match(rest)
         html = re.match(r" {0,3}<(?:(!--)|(pre|script|style|textarea)(?:[\s>]|$))", rest, re.IGNORECASE)
         if html and not opener:
@@ -487,11 +505,12 @@ def _unfenced(lines):
             continue
         if opener:
             mark = opener.group(1) or opener.group(2)
-            fence = (mark[0], len(mark), depth, item[1])
+            fence = (mark[0], len(mark), container)
         elif rest.startswith("    ") and rest.strip() and not paragraph:
-            fence = ("indented", 0, depth, item[1])
+            fence = ("indented", 0, container)
         flags.append(not fence)
-        paragraph = bool(rest.strip()) and not fence and not re.match(r" {0,3}#{1,6}(\s|$)", rest)
+        # A paragraph goes on to the next line, unless this one is blank, code, a heading or a thematic break.
+        paragraph = bool(rest.strip()) and not fence and not re.match(r" {0,3}(#{1,6}(\s|$)|([-*_])( *\3){2,} *$)", rest)
     return flags
 
 
@@ -504,34 +523,44 @@ def _review_verdicts(text, skip_code=True):
     if skip_code:
         lines = text.splitlines()
         text = "\n".join(line if outside else "" for line, outside in zip(lines, _unfenced(lines)))
-    # A rationale can mention "Final Verdict" or quote a `Status:` line, so match whole lines only.
-    headings = list(re.finditer(r"^\W*Final Verdict\W*$", text, re.MULTILINE))
+    # A rationale can mention "Final Verdict" or quote a `Status:` line, so match whole lines only, not in a quote.
+    headings = list(re.finditer(r"^ {0,3}[#*_ ]*Final Verdict\W*$", text, re.MULTILINE))
     if not headings:
         print(f"WARNING: No Final Verdict in {REVIEW_FILE}")
         return []
-
-    def find_verdicts(text):
-        text = text.replace("*", "")
-        return [verdict for verdict, pattern in _VERDICT_PATTERNS.items() if re.search(pattern, text)]
-
     section = text[headings[-1].end():]
-    status = re.search(rf"^\W*{STATUS_PREFIX}(.*)", section, re.MULTILINE)
-    verdicts = find_verdicts(status.group(1)) if status else []
+    status = re.search(rf"^ {{0,3}}[*_ ]*{STATUS_PREFIX}(.*)", section, re.MULTILINE)
+    verdicts = _find_verdicts(status.group(1)) if status else []
     if not verdicts:
-        verdicts = find_verdicts(section)
+        verdicts = _find_verdicts(section)
     return verdicts
 
 
+def _find_verdicts(text):
+    text = text.replace("*", "")
+    return [verdict for verdict, pattern in _VERDICT_PATTERNS.items() if re.search(pattern, text)]
+
+
+def _approves(text):
+    """True if the summary `text` states `✅ Approve` as its only verdict, both when code blocks are skipped and
+    when they are read, and no `Status:` line, even in an example, states another: a misread code block can only
+    withhold an approval."""
+    other_statuses = [
+        verdict
+        for line in re.findall(rf"^.*{STATUS_PREFIX}.*$", text, re.MULTILINE)
+        for verdict in _find_verdicts(line)
+        if verdict != VERDICT_APPROVE
+    ]
+    return not other_statuses and _review_verdicts(text) == _review_verdicts(text, skip_code=False) == [VERDICT_APPROVE]
+
+
 def _review_approves():
-    """True if the summary in REVIEW_FILE states `✅ Approve` and mentions no other verdict. No verdict, or more
-    than one (such as the template's list of all statuses), is not an approval."""
+    """True if the summary in REVIEW_FILE is an approval, see `_approves`. No verdict, or more than one (such as
+    the template's list of all statuses), is not an approval."""
     with open(REVIEW_FILE, encoding="utf-8") as f:
         text = f.read()
-    # Any other verdict, even in an example, withholds the approval, so it never depends on finding the code blocks.
-    others = [v for v, p in _VERDICT_PATTERNS.items() if v != VERDICT_APPROVE and re.search(p, text.replace("*", ""))]
-    verdicts = _review_verdicts(text, skip_code=False)
-    if others or verdicts != [VERDICT_APPROVE]:
-        print(f"Final Verdict in {REVIEW_FILE} is not an approval, found verdicts: {verdicts}, others: {others}")
+    if not _approves(text):
+        print(f"Final Verdict in {REVIEW_FILE} is not an approval, found verdicts: {_review_verdicts(text)}")
         return False
     return True
 
