@@ -480,3 +480,7 @@ SELECT arrayLevenshteinDistanceWeighted([nan, 0.], [nan, -0.], [1., 2.], [4., 8.
 SELECT arrayLevenshteinDistanceWeighted([0., 1.], [-0., 1.], [1., 2.], [4., 8.]);
 SELECT arrayLevenshteinDistanceWeighted([toFloat32(nan), 0.], [toFloat32(nan), -0.], [1, 2], [4, 8]);
 SELECT arrayLevenshteinDistance([nan, 0.], [nan, -0.]), arrayLevenshteinDistance([0., 1.], [-0., 1.]);
+
+-- Matching the last equal element can cost more than inserting or deleting it.
+SELECT arrayLevenshteinDistanceWeighted([0], [0, 0], [1], [3, 1]), arraySimilarity([0], [0, 0], [1], [3, 1]);
+SELECT arrayLevenshteinDistanceWeighted(['a', 'a'], ['b', 'a'], [3., 1.], [1., 1.]);
