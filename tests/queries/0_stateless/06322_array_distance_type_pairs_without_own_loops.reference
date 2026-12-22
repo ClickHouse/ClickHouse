@@ -1,0 +1,27 @@
+UInt8	UInt16	Float64	columns	120	120
+UInt8	UInt16	Float64	constants	20	20	20
+UInt8	BFloat16	Float32	columns	120	120
+UInt8	BFloat16	Float32	constants	20	20	20
+UInt32	Int32	Float64	columns	120	120
+UInt32	Int32	Float64	constants	20	20	20
+UInt64	UInt32	Float64	columns	120	120
+UInt64	UInt32	Float64	constants	20	20	20
+Int8	Int64	Float64	columns	120	120
+Int8	Int64	Float64	constants	20	20	20
+Int8	BFloat16	Float32	columns	120	120
+Int8	BFloat16	Float32	constants	20	20	20
+Int16	Float32	Float32	columns	120	120
+Int16	Float32	Float32	constants	20	20	20
+Int16	Float64	Float64	columns	120	120
+Int16	Float64	Float64	constants	20	20	20
+BFloat16	UInt16	Float32	columns	120	120
+BFloat16	UInt16	Float32	constants	20	20	20
+BFloat16	Int32	Float64	columns	120	120
+BFloat16	Int32	Float64	constants	20	20	20
+Float32	UInt32	Float64	columns	120	120
+Float32	UInt32	Float64	constants	20	20	20
+Float64	Int16	Float64	columns	120	120
+Float64	Int16	Float64	constants	20	20	20
+SIZES_OF_ARRAYS_DONT_MATCH
+SIZES_OF_ARRAYS_DONT_MATCH
+SIZES_OF_ARRAYS_DONT_MATCH

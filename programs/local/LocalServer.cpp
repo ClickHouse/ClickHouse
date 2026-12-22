@@ -108,7 +108,7 @@
 #include <Server/waitServersToFinish.h>
 #include <Server/TCPHandlerFactory.h>
 #include <Server/TCPServer.h>
-#include <Server/ServerType.h>
+#include <Common/ServerType.h>
 #include <Poco/Net/HTTPServerParams.h>
 
 #include <algorithm>
