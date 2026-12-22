@@ -4,7 +4,10 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Common/StringUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
+
+#include <optional>
 
 namespace DB
 {
@@ -22,28 +25,58 @@ static void renameLowerCasedColumns(QueryPlan & plan, const Block & header, cons
         return;
 
     const auto & plan_header = *plan.getCurrentHeader();
-    UnorderedMapWithMemoryTracking<std::string_view, std::string_view> plan_name_to_expected;
-    for (const auto & elem : header)
+
+    /// Match each `header` element to a plan column: the exact name first, then the lower-cased name, counting
+    /// occurrences so repeated names read distinct plan columns, like `adaptBlockStructure` does for a remote shard.
+    UnorderedMapWithMemoryTracking<std::string_view, VectorWithMemoryTracking<size_t>> plan_positions_by_name;
+    for (size_t i = 0; i < plan_header.columns(); ++i)
+        plan_positions_by_name[plan_header.getByPosition(i).name].push_back(i);
+
+    VectorWithMemoryTracking<std::optional<size_t>> source_positions;
+    source_positions.reserve(header.columns());
+    bool any_rename = false;
     {
-        if (plan_header.findByName(elem.name))
-            continue;
-        auto lower_cased_name = toLowerCopyASCII(elem.name);
-        if (lower_cased_name == elem.name)
-            continue;
-        if (const auto * column = plan_header.findByName(lower_cased_name))
-            plan_name_to_expected.emplace(column->name, elem.name);
+        UnorderedMapWithMemoryTracking<std::string_view, size_t> occurrences;
+        for (const auto & elem : header)
+        {
+            auto it = plan_positions_by_name.find(elem.name);
+            String lower_cased_name;
+            if (it == plan_positions_by_name.end())
+            {
+                lower_cased_name = toLowerCopyASCII(elem.name);
+                it = plan_positions_by_name.find(lower_cased_name);
+            }
+            if (it == plan_positions_by_name.end())
+            {
+                source_positions.emplace_back();
+                continue;
+            }
+            const size_t occurrence = occurrences[it->first]++;
+            const size_t position = it->second[std::min(occurrence, it->second.size() - 1)];
+            source_positions.emplace_back(position);
+            if (plan_header.getByPosition(position).name != elem.name)
+                any_rename = true;
+        }
     }
 
-    if (plan_name_to_expected.empty())
+    if (!any_rename)
         return;
 
     ActionsDAG rename_dag(plan_header.getColumnsWithTypeAndName());
-    for (auto & output : rename_dag.getOutputs())
+    const auto original_outputs = rename_dag.getOutputs();
+    ActionsDAG::NodeRawConstPtrs new_outputs;
+    new_outputs.reserve(header.columns());
+    for (size_t i = 0; i < header.columns(); ++i)
     {
-        auto it = plan_name_to_expected.find(output->result_name);
-        if (it != plan_name_to_expected.end())
-            output = &rename_dag.addAlias(*output, String(it->second));
+        if (!source_positions[i])
+            continue;
+        const auto * node = original_outputs[*source_positions[i]];
+        const auto & expected_name = header.getByPosition(i).name;
+        if (node->result_name != expected_name)
+            node = &rename_dag.addAlias(*node, expected_name);
+        new_outputs.push_back(node);
     }
+    rename_dag.getOutputs() = std::move(new_outputs);
 
     plan.addStep(std::make_unique<ExpressionStep>(plan.getCurrentHeader(), std::move(rename_dag)));
 }

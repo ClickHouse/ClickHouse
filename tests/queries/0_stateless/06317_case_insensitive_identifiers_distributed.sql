@@ -92,7 +92,8 @@ INSERT INTO t_dst_dist SELECT id, username FROM t_src_dist SETTINGS parallel_dis
 SELECT count() FROM t_dst;
 
 SELECT '-- the shard lower-cases result names and literals in them; the initiator maps them back by name';
--- Run each both with and without `prefer_localhost_replica` to cover the remote shard and the local-plan shard.
+-- `remote('127.0.0.2', ...)` is a remote shard whichever `prefer_localhost_replica` is; the local-plan
+-- shard (`cluster(...)` with `prefer_localhost_replica = 1`) is covered by the block further below.
 SET prefer_localhost_replica = 0;
 SELECT s FROM cluster('test_shard_localhost', view(SELECT TOSTRING(number) AS s FROM numbers(2))) ORDER BY s;
 SELECT * FROM remote('127.0.0.2', currentDatabase(), 'lowt') ORDER BY id FORMAT TSVWithNames;
@@ -105,6 +106,41 @@ SELECT toString(id), concat(name, 'ABC') FROM remote('127.0.0.2', currentDatabas
 SELECT toString(id), count() FROM remote('127.0.0.{1,2}', currentDatabase(), 'lowt') GROUP BY id ORDER BY id;
 SET prefer_localhost_replica = 0;
 
+SELECT '-- the local-plan shard (cluster + prefer_localhost_replica = 1) maps lower-cased names back';
+-- A local plan stands in for the shard and lower-cases its result names; the names are mapped back
+-- per header element, so a name present in both cases (`Id` from `*` and `id`) is not lost.
+SET prefer_localhost_replica = 1;
+SELECT * FROM cluster('test_shard_localhost', currentDatabase(), t_base) ORDER BY Id FORMAT TSVWithNames;
+SELECT toString(Id) FROM cluster('test_shard_localhost', currentDatabase(), t_base) ORDER BY Id FORMAT TSVWithNames;
+SELECT Id, * FROM cluster('test_shard_localhost', currentDatabase(), t_base) ORDER BY 1 FORMAT TSVWithNames;
+SELECT *, id FROM cluster('test_shard_localhost', currentDatabase(), t_base) ORDER BY 1 FORMAT TSVWithNames;
+SET prefer_localhost_replica = 0;
+
+SELECT '-- a JSON dynamic path keeps its written spelling through a shard';
+-- The shard text carries the path inside one quoted part (`j.Abc`); the shard reads it as written, not lower-cased.
+CREATE TABLE tj (id UInt32, j JSON) ENGINE = MergeTree ORDER BY id SETTINGS enable_json_type = 1;
+INSERT INTO tj VALUES (1, '{"Abc" : 1, "abc" : 2}');
+CREATE TABLE tj2 (id UInt32, j JSON) ENGINE = MergeTree ORDER BY id SETTINGS enable_json_type = 1;
+INSERT INTO tj2 VALUES (1, '{"Abc" : 1}');
+CREATE TABLE dj AS tj ENGINE = Distributed('test_shard_localhost', currentDatabase(), tj);
+CREATE VIEW vj AS SELECT j.Abc AS a FROM dj;
+-- remote shard: each dynamic path reads its own value (1 and 2), not the lower-cased one.
+SELECT j.Abc FROM remote('127.0.0.2', currentDatabase(), tj);
+SELECT j.abc FROM remote('127.0.0.2', currentDatabase(), tj);
+-- two shards with a WHERE on the path: both rows match `Abc = 1`.
+SELECT count() FROM remote('127.0.0.{1,2}', currentDatabase(), tj) WHERE j.Abc = 1;
+-- local-plan shard over a table that has only `Abc`: reads 1, not NULL for the lower-cased `abc`.
+SELECT j.Abc FROM cluster('test_shard_localhost', currentDatabase(), tj2) SETTINGS prefer_localhost_replica = 1;
+-- stored view over a Distributed table: the path inside the view body reads as written through the shard.
+SELECT * FROM vj;
+-- a typed dynamic path also keeps its written type name through a shard.
+SELECT j.Abc.:Int64 FROM cluster('test_shard_localhost', currentDatabase(), tj2);
+SELECT j.abc FROM cluster('test_shard_localhost', currentDatabase(), tj) SETTINGS prefer_localhost_replica = 1;
+
+DROP VIEW vj;
+DROP TABLE dj;
+DROP TABLE tj2;
+DROP TABLE tj;
 DROP TABLE t_dst_dist;
 DROP TABLE t_dst;
 DROP TABLE t_src_dist;

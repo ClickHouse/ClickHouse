@@ -63,3 +63,24 @@ toString(id)	concat(name, \'ABC\')
 2	AABC
 1	2
 2	2
+-- the local-plan shard (cluster + prefer_localhost_replica = 1) maps lower-cased names back
+Id	UserName
+1	alice
+2	bob
+toString(id)
+1
+2
+id	Id	UserName
+1	1	alice
+2	2	bob
+Id	UserName	id
+1	alice	1
+2	bob	2
+-- a JSON dynamic path keeps its written spelling through a shard
+1
+2
+2
+1
+1
+1
+2
