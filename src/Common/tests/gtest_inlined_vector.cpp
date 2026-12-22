@@ -291,7 +291,7 @@ struct ExplicitCopy
     char padding[12] = {};
 
     explicit ExplicitCopy(int value_) : value(value_) {}
-    explicit ExplicitCopy(const ExplicitCopy &) = default;
+    explicit ExplicitCopy(const ExplicitCopy &) = default; /// NOLINT(google-explicit-constructor)
     ExplicitCopy(ExplicitCopy &&) = default;
     template <typename U>
     requires std::is_same_v<std::remove_cvref_t<U>, ExplicitCopy>
