@@ -497,7 +497,7 @@ void optimizeTreeSecondPass(
     {
         rerun_filter_push_down(/*rewrite_regardless_of_settings=*/join_runtime_filters_were_added);
         if (join_runtime_filters_were_added)
-            traverseQueryPlan(stack, root, [](auto & frame_node) { markRuntimeFiltersCheckingProbedRows(frame_node); });
+            traverseQueryPlan(stack, root, snapshots, [](auto & frame_node) { markRuntimeFiltersCheckingProbedRows(frame_node); });
 
         /// After the `__applyFilter` conjuncts settled, register them on the reading steps
         /// (both the read-time index analysis and seal-gated reading consume them).
@@ -588,7 +588,7 @@ void optimizeTreeSecondPass(
     snapshots.check();
 
     /// After PREWHERE optimization, so the conditions it moves into a stream read reach its read rounds as written.
-    traverseQueryPlan(stack, root, [&](auto &)
+    traverseQueryPlan(stack, root, snapshots, [&](auto &)
     {
         processAndOptimizeTextIndexFunctions(
             stack,
@@ -599,6 +599,7 @@ void optimizeTreeSecondPass(
             extra_settings,
             /*stream_reads=*/ true);
     });
+    snapshots.check();
 
     /// Lazy materialization for plans with joins works on the join expressions, so it runs while the joins
     /// are still logical. That is after PREWHERE optimization, which needs a filter right above the read,
@@ -1254,7 +1255,8 @@ void optimizeTreeSecondPass(
     /// A distributed plan gets exchange steps later. The reads of a plan without `query_plan_optimize_primary_key` have
     /// no index conditions: the pass runs on that plan again when it replaces the single-node plan and gets its analysis.
     if (!optimization_settings.make_distributed_plan && optimization_settings.query_plan_optimize_primary_key)
-        traverseQueryPlan(stack, root, [&](auto & frame_node) { useConcatForReadInOrderOfSinglePart(frame_node); });
+        traverseQueryPlan(stack, root, snapshots, [&](auto & frame_node) { useConcatForReadInOrderOfSinglePart(frame_node); });
+    snapshots.check();
 
     /// After every pass that merges, splits or moves expression steps.
     disableCompilationOverAtMostOneRow(root);
