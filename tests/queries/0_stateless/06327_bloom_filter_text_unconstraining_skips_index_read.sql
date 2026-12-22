@@ -34,7 +34,8 @@ INSERT INTO tok_read SELECT s, x FROM plain_read;
 SET use_skip_indexes = 1, use_uncompressed_cache = 0, use_query_condition_cache = 0, max_rows_to_read = 0;
 
 -- `EXPLAIN indexes = 1` runs the index analysis at planning and reads no data, so the compressed bytes it
--- reads are those of the skip indexes.
+-- reads are those of the skip indexes. A server with an index uncompressed cache serves a granule read before
+-- from that cache instead, so its hits count as reads too.
 SELECT count() FROM (EXPLAIN indexes = 1 SELECT count() FROM tok_read WHERE multiSearchAny(s, ['google']))
 SETTINGS log_comment = 'index_read_oracle_1_multi_search_any' FORMAT Null;
 SELECT count() FROM (EXPLAIN indexes = 1 SELECT count() FROM tok_read WHERE s LIKE '%goog%')
@@ -53,7 +54,7 @@ SETTINGS log_comment = 'index_read_oracle_7_or_false' FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 
 SELECT 'index read';
-SELECT log_comment, max(ProfileEvents['ReadCompressedBytes'] > 0) AS index_read
+SELECT log_comment, max(ProfileEvents['ReadCompressedBytes'] > 0 OR ProfileEvents['UncompressedCacheHits'] > 0) AS index_read
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'index\\_read\\_oracle\\_%'
 GROUP BY log_comment
@@ -123,7 +124,9 @@ SETTINGS max_threads = 1, enable_parallel_replicas = 0, use_columns_cache = 0, f
 SYSTEM FLUSH LOGS query_log;
 SELECT
     sumIf(ProfileEvents['ReadCompressedBytes'], log_comment = 'read_time_oracle_with_index')
-        = sumIf(ProfileEvents['ReadCompressedBytes'], log_comment = 'read_time_oracle_without_index') AS same_bytes,
+        = sumIf(ProfileEvents['ReadCompressedBytes'], log_comment = 'read_time_oracle_without_index')
+    AND sumIf(ProfileEvents['UncompressedCacheHits'], log_comment = 'read_time_oracle_with_index')
+        = sumIf(ProfileEvents['UncompressedCacheHits'], log_comment = 'read_time_oracle_without_index') AS same_reads,
     sumIf(ProfileEvents['ReadCompressedBytes'], log_comment = 'read_time_oracle_without_index') > 0 AS data_read,
     sumIf(ProfileEvents['ReadPoolRangeRefinerDroppedMarks'], log_comment = 'read_time_oracle_control_has_token') > 0 AS applied_at_read_time
 FROM system.query_log
