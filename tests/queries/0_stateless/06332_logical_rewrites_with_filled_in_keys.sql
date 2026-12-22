@@ -32,6 +32,26 @@ SELECT '-- a comparison that is derived from the chain makes it the key `x = y A
 SELECT a.x, b.y, a.x = b.y AND b.y = 1 AS c, count() FROM values('x UInt64', 1) AS a CROSS JOIN values('y UInt64', 1) AS b GROUP BY GROUPING SETS ((a.x, b.y), (a.x = b.y AND b.y = 1 AND a.x = 1)) ORDER BY ALL SETTINGS optimize_and_compare_chain = 1, optimize_redundant_comparisons = 0;
 SELECT a.x, b.y, a.x = b.y AND b.y = 1 AS c, count() FROM values('x UInt64', 1) AS a CROSS JOIN values('y UInt64', 1) AS b GROUP BY GROUPING SETS ((a.x, b.y), (a.x = b.y AND b.y = 1 AND a.x = 1)) ORDER BY ALL SETTINGS optimize_and_compare_chain = 0, optimize_redundant_comparisons = 0;
 
+SELECT '-- the derived comparison makes the expression around the chain a key, GROUPING SETS';
+SELECT a.x, b.y, (a.x = b.y AND b.y = 1) + 10 AS c, count() FROM values('x UInt64', 1) AS a CROSS JOIN values('y UInt64', 1) AS b GROUP BY GROUPING SETS ((a.x, b.y), ((a.x = b.y AND b.y = 1 AND a.x = 1) + 10)) ORDER BY ALL SETTINGS optimize_and_compare_chain = 1, optimize_redundant_comparisons = 0;
+SELECT a.x, b.y, (a.x = b.y AND b.y = 1) + 10 AS c, count() FROM values('x UInt64', 1) AS a CROSS JOIN values('y UInt64', 1) AS b GROUP BY GROUPING SETS ((a.x, b.y), ((a.x = b.y AND b.y = 1 AND a.x = 1) + 10)) ORDER BY ALL SETTINGS optimize_and_compare_chain = 0, optimize_redundant_comparisons = 0;
+SELECT '-- the chain is written both in SELECT and as a key: both get the derived comparison or none, GROUPING SETS';
+SELECT a.x, b.y, a.x = b.y AND b.y = 1 AS c, count() FROM values('x UInt64', 1) AS a CROSS JOIN values('y UInt64', 1) AS b GROUP BY GROUPING SETS ((a.x, b.y), (a.x = b.y AND b.y = 1)) ORDER BY ALL SETTINGS optimize_and_compare_chain = 1, optimize_redundant_comparisons = 0;
+SELECT a.x, b.y, a.x = b.y AND b.y = 1 AS c, count() FROM values('x UInt64', 1) AS a CROSS JOIN values('y UInt64', 1) AS b GROUP BY GROUPING SETS ((a.x, b.y), (a.x = b.y AND b.y = 1)) ORDER BY ALL SETTINGS optimize_and_compare_chain = 0, optimize_redundant_comparisons = 0;
+SELECT '-- the derived comparison makes the expression the one that WITH FILL fills in';
+SELECT (a.x = b.y AND b.y = 1) + 10 AS c, count() FROM values('x UInt64', 1) AS a CROSS JOIN values('y UInt64', 1) AS b GROUP BY a.x, b.y ORDER BY ((a.x = b.y AND b.y = 1 AND a.x = 1) + 10) WITH FILL FROM 10 TO 13 SETTINGS optimize_and_compare_chain = 1, optimize_redundant_comparisons = 0;
+SELECT (a.x = b.y AND b.y = 1) + 10 AS c, count() FROM values('x UInt64', 1) AS a CROSS JOIN values('y UInt64', 1) AS b GROUP BY a.x, b.y ORDER BY ((a.x = b.y AND b.y = 1 AND a.x = 1) + 10) WITH FILL FROM 10 TO 13 SETTINGS optimize_and_compare_chain = 0, optimize_redundant_comparisons = 0;
+SELECT '-- the same, ROLLUP and WITH TOTALS';
+SELECT a.x, b.y, (a.x = b.y AND b.y = 1) + 10 AS c, count() FROM values('x UInt64', 1) AS a CROSS JOIN values('y UInt64', 1) AS b GROUP BY ROLLUP (a.x, b.y, (a.x = b.y AND b.y = 1 AND a.x = 1) + 10) ORDER BY ALL SETTINGS optimize_and_compare_chain = 1, optimize_redundant_comparisons = 0;
+SELECT a.x, b.y, (a.x = b.y AND b.y = 1) + 10 AS c, count() FROM values('x UInt64', 1) AS a CROSS JOIN values('y UInt64', 1) AS b GROUP BY ROLLUP (a.x, b.y, (a.x = b.y AND b.y = 1 AND a.x = 1) + 10) ORDER BY ALL SETTINGS optimize_and_compare_chain = 0, optimize_redundant_comparisons = 0;
+SELECT a.x, b.y, (a.x = b.y AND b.y = 1) + 10 AS c, count() FROM values('x UInt64', 1) AS a CROSS JOIN values('y UInt64', 1) AS b GROUP BY a.x, b.y, (a.x = b.y AND b.y = 1 AND a.x = 1) + 10 WITH TOTALS ORDER BY ALL SETTINGS optimize_and_compare_chain = 1, optimize_redundant_comparisons = 0;
+SELECT a.x, b.y, (a.x = b.y AND b.y = 1) + 10 AS c, count() FROM values('x UInt64', 1) AS a CROSS JOIN values('y UInt64', 1) AS b GROUP BY a.x, b.y, (a.x = b.y AND b.y = 1 AND a.x = 1) + 10 WITH TOTALS ORDER BY ALL SETTINGS optimize_and_compare_chain = 0, optimize_redundant_comparisons = 0;
+
+SELECT '-- without an `and` in the keys nothing can become equal to a key: the derived hint is added to HAVING';
+SELECT countIf(explain LIKE '%indexHint(%') FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT x, y, count() FROM t_filled_in_keys GROUP BY GROUPING SETS ((x, y), (x, y, id)) HAVING x < y AND y < 3 SETTINGS optimize_and_compare_chain = 1);
+SELECT '-- with one it is not';
+SELECT countIf(explain LIKE '%indexHint(%') FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT x, y, count() FROM t_filled_in_keys GROUP BY GROUPING SETS ((x, y), (x, y, x = 1 AND y = 1)) HAVING x < y AND y < 3 SETTINGS optimize_and_compare_chain = 1);
+
 SELECT '-- the filter of such a query is still rewritten: it is evaluated before the keys are filled in';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT x, count() FROM t_filled_in_keys WHERE x = 1 AND y = 1 AND x = 1 GROUP BY GROUPING SETS ((x, y), (x = 1 AND y = 1)) SETTINGS optimize_and_compare_chain = 1) WHERE explain LIKE 'WHERE%';
 SELECT '-- and so is a query whose keys are not filled in';

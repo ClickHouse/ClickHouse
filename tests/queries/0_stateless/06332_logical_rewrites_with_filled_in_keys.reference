@@ -49,6 +49,42 @@
 1	1	1	1
 0	0	0	1
 1	1	1	1
+-- the derived comparison makes the expression around the chain a key, GROUPING SETS
+0	0	10	1
+1	1	11	1
+0	0	10	1
+1	1	11	1
+-- the chain is written both in SELECT and as a key: both get the derived comparison or none, GROUPING SETS
+0	0	1	1
+1	1	0	1
+0	0	1	1
+1	1	0	1
+-- the derived comparison makes the expression the one that WITH FILL fills in
+0	0
+11	1
+0	0
+0	0
+11	1
+0	0
+-- the same, ROLLUP and WITH TOTALS
+0	0	10	1
+1	0	10	1
+1	1	11	1
+1	1	11	1
+0	0	10	1
+1	0	10	1
+1	1	11	1
+1	1	11	1
+1	1	11	1
+
+0	0	10	1
+1	1	11	1
+
+0	0	10	1
+-- without an `and` in the keys nothing can become equal to a key: the derived hint is added to HAVING
+1
+-- with one it is not
+0
 -- the filter of such a query is still rewritten: it is evaluated before the keys are filled in
 WHERE (__table1.x = 1) AND (__table1.y = 1)
 -- and so is a query whose keys are not filled in

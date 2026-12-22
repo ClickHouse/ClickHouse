@@ -158,6 +158,30 @@ static UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodesReadin
     return copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ false);
 }
 
+/// Does an expression that the query fills in have an `and` function, also inside a subquery? The expressions are
+/// the `GROUP BY` keys (for `ROLLUP`, `CUBE`, `GROUPING SETS` and `WITH TOTALS`) and the ones of `ORDER BY ... WITH FILL`.
+static bool filledInExpressionsHaveAnd(QueryNode & query_node)
+{
+    QueryTreeNodes nodes_to_process = getGroupByKeys(query_node);
+    for (const auto & sort_node : query_node.getOrderBy().getNodes())
+        if (const auto & sort = sort_node->as<const SortNode &>(); sort.withFill())
+            nodes_to_process.push_back(sort.getExpression());
+
+    while (!nodes_to_process.empty())
+    {
+        const auto current = std::move(nodes_to_process.back());
+        nodes_to_process.pop_back();
+
+        if (const auto * function_node = current->as<FunctionNode>(); function_node && function_node->getFunctionName() == "and")
+            return true;
+
+        for (const auto & child : current->getChildren())
+            if (child)
+                nodes_to_process.push_back(child);
+    }
+    return false;
+}
+
 
 static QueryTreeNodePtr findEqualsFunction(const QueryTreeNodes & nodes)
 {
@@ -2057,8 +2081,9 @@ public:
     /// Per enclosing query: the nodes that are kept as they are, since a rewrite can make an expression equal to a key.
     VectorWithMemoryTracking<UnorderedSetWithMemoryTracking<const IQueryTreeNode *>> nodes_keeping_redundant_equals;
 
-    /// Per enclosing query: the GROUP BY keys, if ROLLUP, CUBE, GROUPING SETS or WITH TOTALS fill them in.
-    VectorWithMemoryTracking<QueryTreeNodes> filled_in_group_by_keys;
+    /// Per enclosing query: whether the nodes above include an expression that is filled in and has an `and` function,
+    /// see `filledInExpressionsHaveAnd`.
+    VectorWithMemoryTracking<bool> filled_in_expressions_have_and;
 
     [[nodiscard]] bool isKeptAsWritten(const QueryTreeNodePtr & node) const
     {
@@ -2159,7 +2184,7 @@ public:
         if (auto * query_node = node->as<QueryNode>())
         {
             nodes_keeping_redundant_equals.push_back(collectNodesReadingFilledInKeys(*query_node));
-            filled_in_group_by_keys.push_back(nodes_keeping_redundant_equals.back().empty() ? QueryTreeNodes{} : getGroupByKeys(*query_node));
+            filled_in_expressions_have_and.push_back(!nodes_keeping_redundant_equals.back().empty() && filledInExpressionsHaveAnd(*query_node));
         }
 
         if (auto * join_node = node->as<JoinNode>())
@@ -2179,25 +2204,15 @@ public:
             if (function_node && function_node->getFunctionName() == "and" && getSettings()[Setting::optimize_and_compare_chain]
                 && !chainReadsGroupByKey(*function_node, node))
             {
-                /// A derived comparison can make the chain equal to a filled-in key: `x = y AND y = 1` with `x = 1`
-                /// added to it is the key `x = y AND y = 1 AND x = 1`. Then the chain is left as it is written.
-                /// The keys that WITH FILL fills in are not listed, so there the chain is not touched at all.
-                const bool is_kept_as_written = isKeptAsWritten(node);
-                static const QueryTreeNodes no_keys;
-                const auto & keys = filled_in_group_by_keys.empty() ? no_keys : filled_in_group_by_keys.back();
-                if (!is_kept_as_written || !keys.empty())
-                {
-                    const size_t arguments_size_before = function_node->getArguments().getNodes().size();
-                    const auto function_before = function_node->getFunctionOrThrow();
+                /// A derived comparison is appended to the chain, and it can make an expression equal to a filled-in one,
+                /// or not equal to it anymore: `x = y AND y = 1` with `x = 1` added to it is the key
+                /// `x = y AND y = 1 AND x = 1`, and so is an expression around the chain. An expression that is equal to
+                /// a filled-in one reads the filled-in value, so this changes the result. It needs a filled-in expression
+                /// with an `and`: an expression with a chain is not equal to one without. So if there is one, the chains
+                /// of the clauses after aggregation, the keys among them, are left as they are written. Otherwise the
+                /// derivation is done: the hints it adds to HAVING are pushed below the aggregation.
+                if (!isKeptAsWritten(node) || !filled_in_expressions_have_and.back())
                     tryOptimizeAndCompareChain(node);
-                    if (is_kept_as_written && function_node->getArguments().getNodes().size() > arguments_size_before
-                        && isGroupByKeyAfterAggregation(node, keys))
-                    {
-                        function_node->getArguments().getNodes().resize(arguments_size_before);
-                        function_node->resolveAsFunction(function_before);
-                        and_nodes_before_compare_chain.erase(node);
-                    }
-                }
             }
         }
     }
@@ -2239,7 +2254,7 @@ public:
         if (node->getNodeType() == QueryTreeNodeType::QUERY)
         {
             nodes_keeping_redundant_equals.pop_back();
-            filled_in_group_by_keys.pop_back();
+            filled_in_expressions_have_and.pop_back();
         }
 
         /// A node with a single reference is not reached again, so it needs no entry.
