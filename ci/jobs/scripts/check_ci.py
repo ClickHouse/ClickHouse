@@ -184,10 +184,11 @@ Test output:
     def create_gh_issue_on_fuzzer_or_stress_finding(
         cls, result, job_name, *, repo, report_url
     ):
-        title, failure_reason = result.name, ""
+        title, default, failure_reason = result.name, None, ""
         if "Unit tests" in job_name:
-            # The name may be the job or the summary row `AllTests`: it matches any failure
             title, default = cls.extract_unit_test_failure(result)
+        # Without a stack trace id, the name also matches unrelated failures
+        if "(STID: " not in result.name:
             print(cls.repr_result(result))
             failure_reason = cls.ask_failure_reason(
                 result,
