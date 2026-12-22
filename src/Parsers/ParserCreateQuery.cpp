@@ -4226,7 +4226,7 @@ Attaches a table, a view or a dictionary, for example, when moving a database to
 
 ```sql
 ATTACH TABLE|DICTIONARY|DATABASE [IF NOT EXISTS] [db.]name [ON CLUSTER cluster] ...
-ATTACH [MATERIALIZED] VIEW [IF NOT EXISTS] [db.]name ...
+ATTACH [MATERIALIZED] VIEW [IF NOT EXISTS] [db.]name [ON CLUSTER cluster] ...
 ```
 
 The query does not create data on disk, but assumes that data is already in the appropriate places, and just adds information about the specified table, view, dictionary or database to the server. After executing the `ATTACH` query, the server will know about the existence of the table, view, dictionary or database.
@@ -4239,10 +4239,10 @@ If a table was previously detached ([DETACH](/reference/statements/detach) query
 
 ```sql
 ATTACH TABLE [IF NOT EXISTS] [db.]name [ON CLUSTER cluster]
-ATTACH [MATERIALIZED] VIEW [IF NOT EXISTS] [db.]name
+ATTACH [MATERIALIZED] VIEW [IF NOT EXISTS] [db.]name [ON CLUSTER cluster]
 ```
 
-The shorthand takes the definition from stored metadata, which is read on the node that runs the query. The view spellings are therefore local only: use `ATTACH TABLE` to re-attach a detached view on a cluster or in a `Replicated` database.
+Since version 27.1, `ATTACH VIEW name` and `ATTACH MATERIALIZED VIEW name` re-attach a detached view the same way. Like `ATTACH TABLE name`, they need the `CREATE TABLE` grant.
 
 This query is used when starting the server. The server stores table metadata as files with `ATTACH` queries, which it simply runs at launch (with the exception of some system tables, which are explicitly created on the server).
 
@@ -4353,7 +4353,7 @@ ATTACH DATABASE [IF NOT EXISTS] name [ENGINE=<database engine>] [ON CLUSTER clus
         .syntax = R"(
 ATTACH TABLE|VIEW|DICTIONARY|DATABASE [IF NOT EXISTS] [db.]name [ON CLUSTER cluster] ...
 ATTACH TABLE [IF NOT EXISTS] [db.]name [ON CLUSTER cluster]
-ATTACH [MATERIALIZED] VIEW [IF NOT EXISTS] [db.]name
+ATTACH [MATERIALIZED] VIEW [IF NOT EXISTS] [db.]name [ON CLUSTER cluster]
 ATTACH TABLE name FROM 'path/to/data/' (col1 Type1, ...)
 ATTACH TABLE name UUID '<uuid>' (col1 Type1, ...)
 ATTACH TABLE [db.]name AS [NOT] REPLICATED

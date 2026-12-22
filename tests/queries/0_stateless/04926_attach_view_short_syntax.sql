@@ -1,6 +1,3 @@
--- Tags: no-replicated-database
--- no-replicated-database: the short ATTACH VIEW is rejected in a Replicated database.
-
 CREATE TABLE t (k UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t VALUES (1);
 
@@ -42,14 +39,25 @@ SELECT formatQuery('ATTACH MATERIALIZED VIEW mv');
 SELECT formatQuery('ATTACH VIEW v ON CLUSTER test_shard_localhost');
 
 DETACH VIEW v;
-ATTACH VIEW v ON CLUSTER test_shard_localhost; -- { serverError INCORRECT_QUERY }
-ATTACH MATERIALIZED VIEW v ON CLUSTER test_shard_localhost; -- { serverError INCORRECT_QUERY }
-SET distributed_ddl_entry_format_version = 2;
-ATTACH VIEW v ON CLUSTER test_shard_localhost; -- { serverError INCORRECT_QUERY }
-SET distributed_ddl_entry_format_version = DEFAULT;
 ATTACH TABLE v;
 SELECT * FROM v;
 
+CREATE MATERIALIZED VIEW rmv REFRESH EVERY 1 YEAR APPEND ENGINE = MergeTree ORDER BY k EMPTY AS SELECT k FROM t;
+DETACH VIEW rmv;
+ATTACH MATERIALIZED VIEW rmv;
+SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = 'rmv';
+SELECT count() FROM system.view_refreshes WHERE database = currentDatabase() AND view = 'rmv';
+
+CREATE TABLE dst (k UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE MATERIALIZED VIEW mv_to TO dst AS SELECT k FROM t;
+DETACH VIEW mv_to;
+ATTACH MATERIALIZED VIEW mv_to;
+INSERT INTO t VALUES (2);
+SELECT * FROM dst;
+
+DROP VIEW mv_to;
+DROP VIEW rmv;
 DROP VIEW v;
 DROP VIEW mv;
+DROP TABLE dst;
 DROP TABLE t;

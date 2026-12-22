@@ -6,3 +6,6 @@ MaterializedView
 ATTACH MATERIALIZED VIEW mv
 ATTACH VIEW v ON CLUSTER test_shard_localhost
 1
+MaterializedView
+1
+2
