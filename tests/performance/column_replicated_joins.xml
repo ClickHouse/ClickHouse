@@ -25,13 +25,14 @@
     <query>SELECT count(), max(a.Title) FROM (SELECT WatchID, Title FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID &lt; 10000) AS a RIGHT JOIN (SELECT WatchID FROM hits_10m_single WHERE CounterID &lt; 10000) AS b ON a.WatchID = b.WatchID FORMAT Null</query>
     <query>SELECT count(), max(b.URL) FROM numbers(10) AS a CROSS JOIN (SELECT URL FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID &lt; 100) AS b FORMAT Null</query>
 
-    <!-- Both sides replicated: grace hash keeps them replicated through its buckets, and parallel hash scatters them
-         with their indexes shared. -->
-    <query>SELECT count(), max(a.Title) FROM (SELECT URL, Title FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID &lt; 1000) AS a INNER JOIN (SELECT URL, Title FROM hits_10m_single ARRAY JOIN range(2) AS r2 WHERE CounterID &lt; 100) AS b ON a.URL = b.URL FORMAT Null SETTINGS join_algorithm = 'grace_hash', grace_hash_join_initial_buckets = 4</query>
-    <query>SELECT count(), max(a.Title) FROM (SELECT URL, Title FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID &lt; 1000) AS a INNER JOIN (SELECT URL, Title FROM hits_10m_single ARRAY JOIN range(2) AS r2 WHERE CounterID &lt; 100) AS b ON a.URL = b.URL FORMAT Null SETTINGS join_algorithm = 'parallel_hash'</query>
+    <!-- Grace hash keeps both sides replicated in its buckets. Parallel hash scatters them with
+         their indexes shared. Deduplicate URLs before the right `ARRAY JOIN` so each matching
+         left row has exactly two matches. -->
+    <query>SELECT count(), max(a.Title) FROM (SELECT URL, Title FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID &lt; 1000) AS a INNER JOIN (SELECT URL FROM (SELECT DISTINCT URL FROM hits_10m_single WHERE CounterID &lt; 100) ARRAY JOIN range(2) AS r2) AS b ON a.URL = b.URL FORMAT Null SETTINGS join_algorithm = 'grace_hash', grace_hash_join_initial_buckets = 4</query>
+    <query>SELECT count(), max(a.Title) FROM (SELECT URL, Title FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID &lt; 1000) AS a INNER JOIN (SELECT URL FROM (SELECT DISTINCT URL FROM hits_10m_single WHERE CounterID &lt; 100) ARRAY JOIN range(2) AS r2) AS b ON a.URL = b.URL FORMAT Null SETTINGS join_algorithm = 'parallel_hash'</query>
 
     <!-- A runtime filter is built from the values of a replicated right side and probed once per value of the left. -->
-    <query>SELECT count() FROM (SELECT URL FROM hits_10m_single ARRAY JOIN range(4) AS r) AS a INNER JOIN (SELECT URL FROM hits_10m_single ARRAY JOIN range(2) AS r2 WHERE CounterID &lt; 1000) AS b ON a.URL = b.URL FORMAT Null</query>
+    <query>SELECT count() FROM (SELECT URL FROM hits_10m_single ARRAY JOIN range(4) AS r) AS a INNER JOIN (SELECT URL FROM (SELECT DISTINCT URL FROM hits_10m_single WHERE CounterID &lt; 1000) ARRAY JOIN range(2) AS r2) AS b ON a.URL = b.URL FORMAT Null</query>
 
     <!-- A direct join looks up each value of a replicated key once in the dictionary. -->
     <query>SELECT count(), max(d.v) FROM (SELECT URL FROM hits_10m_single ARRAY JOIN range(4) AS r) AS a INNER JOIN replicated_url_dict AS d ON a.URL = d.URL FORMAT Null SETTINGS join_algorithm = 'direct'</query>
