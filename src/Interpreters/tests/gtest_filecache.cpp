@@ -397,6 +397,21 @@ static void increasePriority(const HolderPtr & holder)
         it->increasePriority();
 }
 
+/// A promotion skips its downgrade walk when a writer holds or waits for the priority guard, e.g. the
+/// background maintenance task of the cache; the hit is then repeated, as the next read of the segment would do.
+static void increasePriorityWhenGuardIsFree(const HolderPtr & holder)
+{
+    for (size_t attempt = 0; attempt < 1000; ++attempt)
+    {
+        const auto skipped_before = ProfileEvents::global_counters[ProfileEvents::FilesystemCacheSkippedBusyPriorityLock];
+        increasePriority(holder);
+        if (ProfileEvents::global_counters[ProfileEvents::FilesystemCacheSkippedBusyPriorityLock] == skipped_before)
+            return;
+        sleepForMilliseconds(1);
+    }
+    ADD_FAILURE() << "The promotion was skipped because the priority guard stayed busy";
+}
+
 [[maybe_unused]] static void increasePriority(const HolderPtr & holder, size_t pos)
 {
     FileSegments::iterator it = holder->begin();
@@ -3546,7 +3561,7 @@ TEST_F(FileCacheTest, EvictionMetricsTryIncreasePriority)
 
     /// Promote C: protected full → downgrade A (releasable) → probationary has no
     /// room (C holds its slot with a Moving flag) → D (releasable) is evicted.
-    increasePriority(holderC);
+    increasePriorityWhenGuardIsFree(holderC);
 
     EXPECT_GT(sum_dim("filesystem_cache_evictions_total") - evictions_before, 0.0)
         << "Promotion-induced probationary eviction must be counted in the metric";
@@ -4925,7 +4940,7 @@ TEST_F(FileCacheTest, SLRUPromotionSkippedWhilePriorityGuardIsBusy)
     assertProbationary(cache->dumpQueue(), { Range(50, 59) });
 
     /// With the guard free the same hit downgrades [0, 9] and promotes.
-    hit(50, 10);
+    increasePriorityWhenGuardIsFree(cache->getOrSet(key, 50, 10, file_size, {}, 0, user));
     assertProtected(cache->dumpQueue(), { Range(10, 29), Range(30, 49), Range(50, 59) });
     assertProbationary(cache->dumpQueue(), { Range(0, 9) });
 }
