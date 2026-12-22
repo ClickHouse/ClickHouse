@@ -183,3 +183,14 @@ INSERT INTO t_named_direct_read VALUES ('HELLO', 'zzz'), ('WORLD', 'hello');
 SELECT 'the column and not the expression', groupArray(s) FROM t_named_direct_read WHERE hasToken(`lower(s)`, 'hello') AND NOT hasToken(lower(s), 'hello');
 SELECT 'the expression and the column', groupArray(s) FROM t_named_direct_read WHERE hasToken(lower(s), 'hello') AND hasToken(`lower(s)`, 'zzz');
 DROP TABLE t_named_direct_read;
+
+-- a multi-column index serves a filter on one of its columns
+DROP TABLE IF EXISTS t_named_multi_column;
+CREATE TABLE t_named_multi_column (`lower(s)` String, t String, INDEX i (`lower(s)`, t) TYPE tokenbf_v1(256, 2, 0) GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_named_multi_column VALUES ('zzz', 'b');
+SELECT 'multi-column index, the column', count() FROM t_named_multi_column WHERE `lower(s)` = 'zzz' SETTINGS force_data_skipping_indices = 'i';
+SELECT 'multi-column index, the other column', count() FROM t_named_multi_column WHERE t = 'b' SETTINGS force_data_skipping_indices = 'i';
+SELECT 'multi-column index, both columns', count() FROM t_named_multi_column WHERE `lower(s)` = 'zzz' AND t = 'b' SETTINGS force_data_skipping_indices = 'i';
+SELECT 'multi-column index, IN', count() FROM t_named_multi_column WHERE t IN ('b', 'c') SETTINGS force_data_skipping_indices = 'i';
+DROP TABLE t_named_multi_column;

@@ -97,9 +97,12 @@ public:
 /// Index analysis finds the nodes of a key by name, and a column can have the name of an expression, e.g. `lower(s)`.
 /// True if a node of `expression` has the name of a node of the key but is another expression, e.g. the column `lower(s)`.
 /// Some conditions also make the name of a key node from a node of the expression, e.g. `mapKeys(m)` from `m['key']`.
-/// For them (`derived_names`) an expression that does not read all columns of the key is a collision too.
+/// For them an expression that does not read all columns of the key nodes it uses (`derived_key_nodes`) is a collision too.
 bool hasKeyNameCollision(
-    const ActionsDAG::Node & expression, const ActionsDAG & key_dag, const ContextPtr & context, bool derived_names = false);
+    const ActionsDAG::Node & expression,
+    const ActionsDAG & key_dag,
+    const ContextPtr & context,
+    const ActionsDAG::NodeRawConstPtrs & derived_key_nodes = {});
 
 /// Whether the node is `CAST`, `_CAST`, `toNullable` or `toLowCardinality` whose conversion never changes
 /// a non-NULL value: `LowCardinality` or `Nullable` added or dropped, at any depth of `Array`.

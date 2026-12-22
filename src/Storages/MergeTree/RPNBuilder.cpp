@@ -261,7 +261,11 @@ static bool hasNameOfOtherKeyNode(const ActionsDAG::Node & node, const ActionsDA
     return false;
 }
 
-bool hasKeyNameCollision(const ActionsDAG::Node & expression, const ActionsDAG & key_dag, const ContextPtr & context, bool derived_names)
+bool hasKeyNameCollision(
+    const ActionsDAG::Node & expression,
+    const ActionsDAG & key_dag,
+    const ContextPtr & context,
+    const ActionsDAG::NodeRawConstPtrs & derived_key_nodes)
 {
     const auto nodes = getNodes(expression);
 
@@ -275,17 +279,17 @@ bool hasKeyNameCollision(const ActionsDAG::Node & expression, const ActionsDAG &
         return false;
 
     /// a derived name is the name of an expression of the columns that the node reads
-    if (derived_names)
+    if (!derived_key_nodes.empty())
     {
         const auto columns = getInputNames(expression);
-        auto is_read = [&](const ActionsDAG::Node * column)
+        auto is_read = [&](const String & column)
         {
             /// a subcolumn `c.x` is a read of the column `c`
-            const auto subcolumn_prefix = column->result_name + ".";
-            return columns.contains(column->result_name)
-                || std::ranges::any_of(columns, [&](const auto & name) { return name.starts_with(subcolumn_prefix); });
+            return columns.contains(column)
+                || std::ranges::any_of(columns, [&](const auto & name) { return name.starts_with(column + "."); });
         };
-        if (!columns.empty() && !std::ranges::all_of(key_dag.getInputs(), is_read))
+        auto reads_all_columns = [&](const auto * key_node) { return std::ranges::all_of(getInputNames(*key_node), is_read); };
+        if (!columns.empty() && !std::ranges::all_of(derived_key_nodes, reads_all_columns))
             return true;
     }
 

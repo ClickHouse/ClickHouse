@@ -37,3 +37,7 @@ normalized name	1
 normalized name, the expression	1
 the column and not the expression	['WORLD']
 the expression and the column	['HELLO']
+multi-column index, the column	1
+multi-column index, the other column	1
+multi-column index, both columns	1
+multi-column index, IN	1

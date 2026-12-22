@@ -809,7 +809,8 @@ bool MergeTreeIndexConditionText::hasSearchPatterns() const
 bool MergeTreeIndexConditionText::traverseAtomNode(const RPNBuilderTreeNode & node, RPNElement & out) const
 {
     /// the condition finds the column of the index by name
-    if (hasKeyNameCollision(*node.getDAGNode(), index_expression->getActionsDAG(), getContext(), /*derived_names=*/ true))
+    const auto & index_dag = index_expression->getActionsDAG();
+    if (hasKeyNameCollision(*node.getDAGNode(), index_dag, getContext(), /*derived_key_nodes=*/ index_dag.getOutputs()))
         return false;
 
     {
