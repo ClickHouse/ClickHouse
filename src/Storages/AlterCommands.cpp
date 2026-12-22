@@ -1479,9 +1479,10 @@ void AlterCommand::apply(
                 /// getFieldFromIndexArgumentAST interprets as string literals. Visiting
                 /// them would rewrite e.g. `hnsw` to the new column name when a column
                 /// sharing that name is renamed. Only rename inside the indexed expression.
-                const auto & declaration = index.definition_ast->as<const ASTIndexDeclaration &>();
+                /// The names are replaced inside the definition, so it is copied first if another holder shares it.
+                const auto & declaration = IAST::mutateInPlace(index.definition_ast).as<const ASTIndexDeclaration &>();
                 if (ASTPtr expression = declaration.getExpression())
-                    rename_in(expression, rename_data);
+                    rename_in_place(expression, rename_data);
             }
             else
             {
