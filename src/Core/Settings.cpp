@@ -2576,6 +2576,50 @@ Possible values:
 )", 0, \
         {"26.11", 64, 64, "The setting was backported to 26.10 and is recorded there."}, \
         {"26.10", 0, 64, "New setting to skip loading statistics when the primary key leaves only a small read."}) \
+    DECLARE(Bool, use_smt_solver, true, R"(
+Ask an SMT solver ([Z3](https://github.com/Z3Prover/z3)) whether the filter of a read from a `MergeTree` table can be true for any row, and read nothing if the solver proves that it cannot.
+
+The solver sees what the analysis of indexes and of comparisons with constants does not: comparisons of columns with each other and arithmetic on them. For example, `x < y AND y < z AND z < x` and `a + b = 1 AND c = a AND c - b = 0` are never true, and neither is `NOT (n > x) AND NOT (n <= x)`, also for a `Nullable` column. The solver is told about the columns of the native integer types of up to 64 bits, comparisons, `AND`, `OR`, `NOT`, `IS NULL`, addition, subtraction and multiplication by a constant, with the overflow of the type of the result. Everything else in a filter is a value that nothing is known about. A filter with a function that is not deterministic is not analyzed.
+
+A question to the solver takes a fraction of a millisecond, about as long as reading tens of thousands of rows. So the solver is asked:
+- only about a read that is large enough (`smt_solver_min_rows_to_read`);
+- only about a filter that is small enough (`smt_solver_max_filter_nodes`) and that uses some integer value in two places, as otherwise its conditions have nothing in common that could make them contradict each other;
+- once for a read, and it stops after a limited number of steps (`smt_solver_max_steps`).
+
+A read for which the solver has an answer is shown by `EXPLAIN indexes = 1` in a row `SMTSolver`, and the profile events `SMTSolverChecks`, `SMTSolverUnsatisfiableFilters`, `SMTSolverLimitReached` and `SMTSolverMicroseconds` count the questions. The setting has no effect in a build without Z3 (see `USE_Z3` in `system.build_options`).
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
+)", 0, \
+        {"27.1", false, true, "New setting to ask an SMT solver whether the filter of a large read can be true."}) \
+    DECLARE(UInt64, smt_solver_min_rows_to_read, 10000000, R"(
+The minimum number of rows that a read from a `MergeTree` table has to select after the analysis of indexes for the SMT solver to be asked about its filter (see `use_smt_solver`).
+
+The time of a question to the solver does not depend on the size of the table, so it matters only for a small read. With the default value it is about one percent of the CPU time of the cheapest read of that size.
+
+Possible values:
+
+- 0 — Ask the solver about every read with a filter.
+- Positive integer — The number of rows.
+)", 0, \
+        {"27.1", 10000000, 10000000, "New setting, a threshold of `use_smt_solver`."}) \
+    DECLARE(UInt64, smt_solver_max_filter_nodes, 500, R"(
+The maximum number of nodes (columns, constants and functions) in the filter of a read for the SMT solver to be asked about it (see `use_smt_solver`). A larger filter is not analyzed.
+)", 0, \
+        {"27.1", 500, 500, "New setting, a threshold of `use_smt_solver`."}) \
+    DECLARE(UInt64, smt_solver_max_steps, 10000, R"(
+The limit of the resource counter of the SMT solver for one filter, the `rlimit` of Z3 (see `use_smt_solver`). The solver gives up when it is reached, and the read goes on as usual.
+
+The counter grows with the steps of the solver, so, unlike a timeout, it gives the same answer for a filter on any machine and under any load. The default value is about a millisecond of work.
+
+Possible values:
+
+- 0 — Do not ask the solver.
+- Positive integer — The limit.
+)", 0, \
+        {"27.1", 10000, 10000, "New setting, a threshold of `use_smt_solver`."}) \
     DECLARE(Bool, use_statistics_for_min_max_aggregation, true, R"(
 Answer `min`, `max` and `count` aggregations from per-part column statistics instead of reading data.
 

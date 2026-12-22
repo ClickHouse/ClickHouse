@@ -43,6 +43,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/StorageProxy.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/FilterSatisfiability.h>
 #include <Interpreters/extractStringValueFilters.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
@@ -452,6 +453,10 @@ namespace Setting
     extern const SettingsUInt64 max_number_of_partitions_for_independent_window;
     extern const SettingsInt64 max_partitions_to_read;
     extern const SettingsUInt64 min_marks_per_part_to_load_statistics;
+    extern const SettingsUInt64 smt_solver_max_filter_nodes;
+    extern const SettingsUInt64 smt_solver_max_steps;
+    extern const SettingsUInt64 smt_solver_min_rows_to_read;
+    extern const SettingsBool use_smt_solver;
     extern const SettingsUInt64 max_rows_to_read;
     extern const SettingsUInt64 max_rows_to_read_leaf;
     extern const SettingsMaxThreads max_final_threads;
@@ -4993,6 +4998,32 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
             .description = "Selects all granules that intersect by PK values with the previous skip indexes selection",
             .num_parts_after = result.parts_with_ranges.size(),
             .num_granules_after = sum_marks});
+    }
+
+    /// A filter can be one that no row passes while no index sees it: `x < y AND y < z AND z < x`.
+    /// An SMT solver can prove it. A question to the solver takes a fraction of a millisecond, about as long as
+    /// reading tens of thousands of rows, so it is asked only about a read that is much larger, and once for all
+    /// the analyses of the step.
+    if (settings[Setting::use_smt_solver] && query_info_.filter_actions_dag && !result.parts_with_ranges.empty()
+        && sum_rows >= settings[Setting::smt_solver_min_rows_to_read])
+    {
+        if (!indexes->is_filter_never_true)
+            indexes->is_filter_never_true = isFilterNeverTrue(
+                *query_info_.filter_actions_dag,
+                {.max_nodes = settings[Setting::smt_solver_max_filter_nodes], .max_steps = settings[Setting::smt_solver_max_steps]});
+
+        if (*indexes->is_filter_never_true)
+        {
+            result.parts_with_ranges.clear();
+            sum_ranges = 0;
+            sum_marks = 0;
+            sum_rows = 0;
+            result.index_stats.emplace_back(ReadFromMergeTree::IndexStat{
+                .type = ReadFromMergeTree::IndexType::SMTSolver,
+                .description = "The filter is never true",
+                .num_parts_after = 0,
+                .num_granules_after = 0});
+        }
     }
 
     result.total_parts = total_parts;

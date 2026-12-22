@@ -2176,6 +2176,8 @@ class SettingsRandomizer:
         "use_statistics": lambda: random.random() > 0.05,
         # Tables in tests are small, so with a non-zero threshold statistics are mostly not used.
         "min_marks_per_part_to_load_statistics": lambda: 0 if random.random() < 0.5 else random.choice([1, 16, 64, 256]),
+        # Tables in tests are small, so with the default threshold the SMT solver is never asked.
+        "smt_solver_min_rows_to_read": lambda: 0 if random.random() < 0.5 else 10000000,
         # Columns cache settings - randomize with 0.5 probability each
         "use_columns_cache": lambda: random.randint(0, 1),
         "enable_reads_from_columns_cache": lambda: random.randint(0, 1),

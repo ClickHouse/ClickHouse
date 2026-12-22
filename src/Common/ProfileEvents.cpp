@@ -636,6 +636,10 @@
     M(ReplicaPartialShutdown, "How many times Replicated table has to deinitialize its state due to session expiration in ZooKeeper. The state is reinitialized every time when ZooKeeper is available again.", ValueType::Number) \
     \
     M(IndexAnalysisRounds, "Number of times index analysis was performed within the query.", ValueType::Number) \
+    M(SMTSolverChecks, "Number of filters that the SMT solver was asked about during index analysis (see the setting `use_smt_solver`).", ValueType::Number) \
+    M(SMTSolverUnsatisfiableFilters, "Number of filters that the SMT solver has proved to be never true, so that nothing was read.", ValueType::Number) \
+    M(SMTSolverLimitReached, "Number of filters that the SMT solver gave up on because it reached the limit of steps (see the setting `smt_solver_max_steps`).", ValueType::Number) \
+    M(SMTSolverMicroseconds, "Time spent on the questions to the SMT solver, with the wait for a free solver.", ValueType::Microseconds) \
     M(UniqueKeyIndexCacheLookupMicroseconds, "Wall-clock time inside `UniqueKeyIndexCache::Lookup` + `UniqueKeyIndexCache::Insert` (ClickHouse-side `CacheBase` adapter for the RocksDB block cache).", ValueType::Microseconds) \
     M(UniqueKeyIndexCacheHits, "Number of times an entry has been found in the UNIQUE KEY index cache, so we didn't have to load an SST block.", ValueType::Number) \
     M(UniqueKeyIndexCacheMisses, "Number of times an entry has not been found in the UNIQUE KEY index cache, so we had to load an SST block from disk.", ValueType::Number) \

@@ -29,6 +29,8 @@ enum class PlanIndexType : uint8_t
     PrimaryKeyExpand,
     Statistics,
     NonIntersectingSplit,
+    /// Not an index: the filter is proved to be never true, see `isFilterNeverTrue`.
+    SMTSolver,
 };
 
 /// What one replica contributed, when the analysis was distributed.

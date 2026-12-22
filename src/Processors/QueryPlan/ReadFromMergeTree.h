@@ -358,6 +358,8 @@ public:
         bool use_skip_indexes_for_disjunctions;
         bool use_skip_indexes_if_final_exact_mode;
         bool use_skip_indexes_on_data_read;
+        /// The answer of the SMT solver about the filter, once it is asked: it is the same for every index analysis of the step.
+        std::optional<bool> is_filter_never_true;
         std::optional<std::unordered_set<String>> part_values; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- returned by `MergeTreeDataSelectExecutor::filterPartsByVirtualColumns`
     };
 
