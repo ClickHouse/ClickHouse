@@ -345,3 +345,24 @@ is not compatible with the output format JSONCompact
 is not compatible with the output format JSONColumnsWithMetadata
 --- JSONEachPacketString accepts JSON with a non-UTF-8 named Tuple element and a String element
 JSON (validating buffer installed) accepted: OK
+--- X-ClickHouse-Summary matches the final progress packet (framed SELECT)
+last packet: progress
+result_rows: OK
+result_bytes: OK
+memory_usage: OK
+memory_usage present: OK
+final result_rows: 3
+--- X-ClickHouse-Summary matches the final progress packet (framed INSERT)
+last packet: progress
+result_rows: OK
+result_bytes: OK
+memory_usage: OK
+memory_usage present: OK
+final result_rows: 10
+--- X-ClickHouse-Summary matches the final progress packet (framed query rewritten into an internal query)
+last packet: progress
+result_rows: OK
+result_bytes: OK
+memory_usage: OK
+memory_usage present: OK
+final result_rows: 1

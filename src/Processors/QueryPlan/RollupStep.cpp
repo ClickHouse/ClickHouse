@@ -20,6 +20,7 @@ namespace QueryPlanSerializationSetting
 {
     extern const QueryPlanSerializationSettingsBool enable_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
+    extern const QueryPlanSerializationSettingsBool enable_nullable_fixed_and_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsNonZeroUInt64 max_block_size;
     extern const QueryPlanSerializationSettingsFloat min_hit_rate_to_use_consecutive_keys_optimization;
     extern const QueryPlanSerializationSettingsBool serialize_string_in_memory_with_zero_byte;
@@ -60,6 +61,11 @@ RollupStep::RollupStep(const SharedHeader & input_header_, Aggregator::Params pa
     , final(final_)
     , use_nulls(use_nulls_)
 {
+    /// The adaptive aggregation still runs in the `AggregatingStep` before this step, which aggregates the
+    /// rows. This step only merges the resulting states into the `ROLLUP` levels (see
+    /// `GroupByModifierTransform::merge`), and its aggregates carry no argument names, which the adaptive
+    /// setup in the `Aggregator` constructor needs. So the switch is off for this step's own aggregator only.
+    params.enable_adaptive_aggregator = false;
 }
 
 ProcessorPtr addGroupingSetForTotals(SharedHeader header, const Names & keys, bool use_nulls, const BuildQueryPipelineSettings & settings, UInt64 grouping_set_number);
@@ -94,7 +100,8 @@ void RollupStep::serializeSettings(QueryPlanSerializationSettings & settings, UI
     /// `Aggregator::Params` from them, like `MergingAggregatedStep` does.
     settings[QueryPlanSerializationSetting::max_block_size] = params.max_block_size;
     settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization] = params.min_hit_rate_to_use_consecutive_keys_optimization;
-    settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte] = params.serialize_string_with_zero_byte;
+    /// Always `false`, for every peer: see `AggregatingStep::serializeSettings`.
+    settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte] = false;
     /// Every version that can read a `Rollup` step also knows this setting name (see the gate in
     /// `serialize`), so unlike `AggregatingStep` no old-peer narrowing applies.
     settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation] = params.enable_packed_string_keys;
@@ -107,6 +114,10 @@ void RollupStep::serializeSettings(QueryPlanSerializationSettings & settings, UI
         && version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FIXED_AND_PACKED_STRING_KEYS_SETTING
         && aggregationCanUseFixedAndPackedStringKeys(*input_headers.front(), params.keys, {}))
         settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation] = true;
+    if (params.enable_fixed_and_packed_string_keys && params.enable_nullable_fixed_and_packed_string_keys
+        && version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_NULLABLE_FIXED_AND_PACKED_STRING_KEYS_SETTING
+        && aggregationCanUseFixedAndPackedStringKeysWithNullableKey(*input_headers.front(), params.keys, {}))
+        settings[QueryPlanSerializationSetting::enable_nullable_fixed_and_packed_string_keys_in_aggregation] = true;
 }
 
 void RollupStep::serialize(Serialization & ctx) const
@@ -135,7 +146,7 @@ void RollupStep::serialize(Serialization & ctx) const
     /// The planner builds the rollup aggregates without argument names (the transform only merges
     /// states, so the argument columns do not exist in its input), which the generic
     /// `serializeAggregateDescriptions` rejects.
-    serializeAggregateDescriptionsWithoutArguments(params.aggregates, ctx.out, ctx.for_cache_key, ctx.input_header);
+    serializeAggregateDescriptionsWithoutArguments(params.aggregates, ctx.out, ctx.data_type_encoding_version, ctx.for_cache_key, ctx.input_header);
 }
 
 QueryPlanStepPtr RollupStep::deserialize(Deserialization & ctx)
@@ -165,6 +176,7 @@ QueryPlanStepPtr RollupStep::deserialize(Deserialization & ctx)
 
     AggregateDescriptions aggregates;
     deserializeAggregateDescriptionsWithoutArguments(aggregates, ctx.in, ctx.max_type_complexity);
+    checkDeserializedGroupByModifierInput(keys, aggregates, final, *ctx.input_headers.front());
 
     const auto & query_settings = ctx.context->getSettingsRef();
 
@@ -175,7 +187,6 @@ QueryPlanStepPtr RollupStep::deserialize(Deserialization & ctx)
         query_settings[Setting::max_threads],
         ctx.settings[QueryPlanSerializationSetting::max_block_size],
         ctx.settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization],
-        ctx.settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte],
         ctx.settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation],
         ctx.settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation]);
 
@@ -184,6 +195,8 @@ QueryPlanStepPtr RollupStep::deserialize(Deserialization & ctx)
     /// columns and the non-final output would be built over the wrong column type. The writer's
     /// planner-built params carry `only_merge = false` as well.
     params.only_merge = false;
+    params.enable_nullable_fixed_and_packed_string_keys
+        = ctx.settings[QueryPlanSerializationSetting::enable_nullable_fixed_and_packed_string_keys_in_aggregation];
 
     return std::make_unique<RollupStep>(ctx.input_headers.front(), std::move(params), final, use_nulls);
 }

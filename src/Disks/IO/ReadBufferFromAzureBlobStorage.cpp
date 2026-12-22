@@ -80,10 +80,12 @@ ReadBufferFromAzureBlobStorage::ReadBufferFromAzureBlobStorage(
     BlobStorageLogWriterPtr blob_storage_log_,
     String container_for_logging_,
     String expected_etag_,
-    std::optional<size_t> file_size_)
+    std::optional<size_t> file_size_,
+    String version_id_)
     : ReadBufferFromFileBase()
     , blob_container_client(blob_container_client_)
     , path(path_)
+    , version_id(std::move(version_id_))
     , max_single_read_retries(max_single_read_retries_)
     , max_single_download_retries(max_single_download_retries_)
     , read_settings(read_settings_)
@@ -175,6 +177,10 @@ bool ReadBufferFromAzureBlobStorage::nextImpl()
 
     if (!initialized)
         initialize(/* attempt */ 0);
+
+    /// An initialized reader without a stream has already buffered all the data.
+    if (!data_stream)
+        return false;
 
     /// Without a right bound, the data ends at the size of the blob that the last response advertised.
     auto end_of_data = [this] { return read_until_position.value_or(blob_size_from_response); };
@@ -280,6 +286,11 @@ bool ReadBufferFromAzureBlobStorage::nextImpl()
         }
     }
 
+    offset += bytes_read;
+
+    /// The stream owns the HTTP session; release it at the end of the data, not of a response that ended before it.
+    if (static_cast<size_t>(offset) >= end_of_data())
+        data_stream.reset();
 
     if (bytes_read == 0)
         return false;
@@ -289,8 +300,6 @@ bool ReadBufferFromAzureBlobStorage::nextImpl()
         BufferBase::set(data_ptr, bytes_read, 0);
     else
         BufferBase::setPaddedStorage(tmp_buffer, 0, bytes_read, 0);
-
-    offset += bytes_read;
 
     return true;
 }
@@ -535,7 +544,7 @@ std::optional<size_t> ReadBufferFromAzureBlobStorage::tryGetFileSize()
 
 std::optional<RemoteFileMetadata> ReadBufferFromAzureBlobStorage::getRemoteFileMetadata() const
 {
-    const auto properties = blob_container_client->GetBlobClient(path).GetProperties().Value;
+    const auto properties = getBlobClient().GetProperties().Value;
     const auto last_modification_time = std::chrono::duration_cast<std::chrono::seconds>(
         static_cast<std::chrono::system_clock::time_point>(properties.LastModified).time_since_epoch())
         .count();
@@ -548,7 +557,7 @@ const AzureBlobStorage::BlobClient & ReadBufferFromAzureBlobStorage::getBlobClie
 {
     std::call_once(blob_client_created, [this]
     {
-        blob_client = std::make_unique<Azure::Storage::Blobs::BlobClient>(blob_container_client->GetBlobClient(path));
+        blob_client = std::make_unique<Azure::Storage::Blobs::BlobClient>(blob_container_client->GetBlobClient(path, version_id));
     });
     return *blob_client;
 }

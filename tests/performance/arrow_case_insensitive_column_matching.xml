@@ -1,0 +1,40 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <input_format_arrow_case_insensitive_column_matching>1</input_format_arrow_case_insensitive_column_matching>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>format</name>
+            <values>
+                <value>Arrow</value>
+                <value>Vortex</value>
+            </values>
+        </substitution>
+        <!-- The names of the file, the same names in lower case, names absent from the file. -->
+        <substitution>
+            <name>name_prefix</name>
+            <values>
+                <value>C</value>
+                <value>c</value>
+                <value>D</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <fill_query><![CDATA[
+        INSERT INTO FUNCTION file('test_arrow_case_insensitive_{format}_{{_partition_id}}.{format}', {format})
+        PARTITION BY C1
+        SELECT * FROM format(CSV,
+            arrayStringConcat(arrayMap(i -> concat('C', i, ' Int32'), range(1, 3001)), ', '),
+            arrayStringConcat(arrayMap(k -> arrayStringConcat(arrayMap(i -> if(i = 1, k, i), range(1, 3001)), ','), range(1, 11)), '\n'))
+        SETTINGS engine_file_truncate_on_insert = 1
+    ]]></fill_query>
+
+    <query><![CDATA[
+        SELECT * FROM file('test_arrow_case_insensitive_{format}_*.{format}', {format},
+            arrayStringConcat(arrayMap(i -> concat('{name_prefix}', i, ' Int32'), range(1, 3001)), ', '))
+        FORMAT Null
+    ]]></query>
+</test>

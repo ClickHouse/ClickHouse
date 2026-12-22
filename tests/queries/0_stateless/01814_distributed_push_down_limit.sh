@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # Tags: distributed
+# Random settings limits: aggregation_in_order_max_block_bytes=(1048576, None)
 
 # shellcheck disable=SC2206
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+
+
+# Disable force_primary_key_reverse_order: Tests aggregation-in-order optimization sensitive to sort direction
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
 
 # -- NOTE: this test cannot use 'current_database = $CLICKHOUSE_DATABASE',
 # -- because it does not propagated via remote queries,
