@@ -559,10 +559,10 @@ TEST(DeleteBitmapStoreTest, AVersionWhoseOnlyHolderLeftThePartSetIsRejected)
 
 #ifdef DEBUG_OR_SANITIZER_BUILD
 
-TEST(DeleteBitmapStoreDeathTest, ABitmapWhoseTargetLeftThePartSetIsALogicalError)
+namespace
 {
-    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
-
+void readABitmapWhoseTargetLeftThePartSet()
+{
     TableFixture tbl;
     DeleteBitmapStore store{*tbl.table, /*cache=*/nullptr};
 
@@ -570,7 +570,18 @@ TEST(DeleteBitmapStoreDeathTest, ABitmapWhoseTargetLeftThePartSetIsALogicalError
     const auto vanished = tbl.partInfo("all_1_1_0");
     store.registerStagedBitmaps(holder->info, {vanished});
 
-    EXPECT_DEATH(store.readBitmap(vanished, UNBOUNDED_CSN), "are indexed, but the part is in neither Active nor Outdated");
+    store.readBitmap(vanished, UNBOUNDED_CSN);
+}
+}
+
+TEST(DeleteBitmapStoreDeathTest, ABitmapWhoseTargetLeftThePartSetIsALogicalError)
+{
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+
+    /// The whole setup runs in the child, which the "threadsafe" style starts anew to run only this test. In this
+    /// process, a death test that ran before may have left a configuration of the global context in which the table
+    /// cannot create its disks (such as disks of a type that needs Keeper).
+    EXPECT_DEATH(readABitmapWhoseTargetLeftThePartSet(), "are indexed, but the part is in neither Active nor Outdated");
 }
 
 #endif
