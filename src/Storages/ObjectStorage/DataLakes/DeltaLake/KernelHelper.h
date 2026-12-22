@@ -5,6 +5,7 @@
 #include <Core/Types.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelObjectStorage.h>
 
 #include <string>
 #include <utility>
@@ -53,6 +54,12 @@ public:
     /// with object storage layer.
     [[nodiscard]] virtual ::ExclusiveEngineBuilder * createBuilder() const = 0;
 
+    [[nodiscard]] ::ExclusiveEngineBuilder * createReadBuilder(ObjectMetadataCachePtr metadata_cache = {}) const;
+
+    void readThroughObjectStorage(DB::ObjectStoragePtr object_storage) { read_object_storage = std::move(object_storage); }
+
+    [[nodiscard]] bool readsThroughObjectStorage() const { return read_object_storage != nullptr; }
+
     /// Make the table location ready for a brand-new table; the local helper creates the root directory, object stores (S3/Azure) default to a no-op.
     virtual void prepareForTableCreation() const {}
 
@@ -64,13 +71,19 @@ public:
     /// `ExpiredToken` recovery path — the kernel's Rust object_store can't refresh on its
     /// own, and vended creds are static in the C++ client until this callback fires.
     virtual bool refreshCredentials() { return false; }
+
+protected:
+    [[nodiscard]] virtual std::string getTableDirectoryKey() const { return getDataPath(); }
+
+private:
+    DB::ObjectStoragePtr read_object_storage;
 };
 
 using KernelHelperPtr = std::shared_ptr<IKernelHelper>;
 
-/// Builds a kernel engine for the table of `helper`. Every engine runs on one task executor shared by the
-/// whole process, so the number of kernel threads does not grow with the number of tables.
-[[nodiscard]] ::SharedExternEngine * buildEngine(const IKernelHelper & helper);
+/// Builds a kernel engine from `builder`, which it consumes. Every engine built here runs on one task executor
+/// shared by the whole process, so the number of kernel threads does not grow with the number of tables.
+[[nodiscard]] ::SharedExternEngine * buildEngine(::ExclusiveEngineBuilder * builder);
 
 /// Releases the process's reference to the shared task executor. Call it after the tables are shut down:
 /// engines that are still alive keep the executor running, and the last of them to be freed stops it.
