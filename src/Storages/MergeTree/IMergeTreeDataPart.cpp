@@ -4401,7 +4401,7 @@ const String IMergeTreeDataPart::NOT_YET_WRITTEN_COLUMN_SUBSTREAM_PLACEHOLDER = 
 std::unordered_map<String, size_t> IMergeTreeDataPart::getStreamCounts(const Checksums & source_part_checksums, const Names & column_names) const
 {
     std::unordered_map<String, size_t> stream_counts;
-    const auto & columns_substreams = getColumnsSubstreams();
+    const auto & substreams_of_columns = getColumnsSubstreams();
 
     for (const auto & column_name : column_names)
     {
@@ -4410,7 +4410,7 @@ std::unordered_map<String, size_t> IMergeTreeDataPart::getStreamCounts(const Che
         /// for columns with a data-dependent dynamic structure (Dynamic, JSON) a state-less
         /// enumerateStreams is incomplete: it stops after `dynamic_structure` and never reports
         /// data-dependent substreams like `variant_discr`.
-        const auto * recorded_substreams = columns_substreams.tryGetColumnSubstreams(column_name);
+        const auto * recorded_substreams = substreams_of_columns.tryGetColumnSubstreams(column_name);
 
         /// A not-yet-written column in a new part carries only a single placeholder substream
         /// (see getColumnsForNewDataPart). It has no real streams on disk yet, so we fall back

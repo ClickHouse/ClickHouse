@@ -1140,15 +1140,19 @@ NameSet MergeTreeReaderWide::getStreamsOfDroppedColumns() const
         return {};
 
     /// The same streams as the mutation removes: those that no other column of the part uses.
+    /// A borrowed part has no `IMergeTreeDataPart` (see `getDataPart`), then its streams are read as before.
     auto data_part = data_part_info_for_read->getDataPart();
+    if (!data_part)
+        return {};
+
     const auto & checksums = data_part_info_for_read->getChecksums();
     auto stream_counts = data_part->getStreamCounts(checksums, data_part->getColumns().getNames());
 
-    NameSet streams;
+    NameSet dropped_streams;
     for (const auto & [stream_name, count] : data_part->getStreamCounts(checksums, dropped_columns))
         if (count == stream_counts[stream_name])
-            streams.insert(stream_name);
-    return streams;
+            dropped_streams.insert(stream_name);
+    return dropped_streams;
 }
 
 std::optional<String> MergeTreeReaderWide::getStreamName(

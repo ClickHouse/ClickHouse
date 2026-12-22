@@ -146,3 +146,24 @@ SELECT 'json path, pending', `n.x.y.z` FROM t_clear_nested_json_path;
 SELECT 'json path and cleared member, pending', `n.x.y`, `n.x.y.z` FROM t_clear_nested_json_path;
 
 DROP TABLE t_clear_nested_json_path;
+
+-- A dropped member added again as a scalar is not a member of the group: it is read as a missing column.
+DROP TABLE IF EXISTS t_readd_nested_as_scalar;
+CREATE TABLE t_readd_nested_as_scalar (id UInt64, `n.a` Array(String), `n.d` Array(String))
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+INSERT INTO t_readd_nested_as_scalar VALUES (1, ['a', 'b'], ['old1', 'old2']);
+
+SYSTEM STOP MERGES t_readd_nested_as_scalar;
+ALTER TABLE t_readd_nested_as_scalar DROP COLUMN `n.d` SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_readd_nested_as_scalar ADD COLUMN `n.d` String;
+
+SELECT 'as scalar, while the drop is pending', `n.a`, `n.d` FROM t_readd_nested_as_scalar;
+SELECT 'as scalar, alone', `n.d` FROM t_readd_nested_as_scalar;
+
+SYSTEM START MERGES t_readd_nested_as_scalar;
+ALTER TABLE t_readd_nested_as_scalar DELETE WHERE 0 SETTINGS mutations_sync = 2;
+
+SELECT 'as scalar, after it materialized', `n.a`, `n.d` FROM t_readd_nested_as_scalar;
+
+DROP TABLE t_readd_nested_as_scalar;

@@ -23,3 +23,6 @@ size first	2	['a','b']
 size last	['a','b']	2
 json path, pending	[7]
 json path and cleared member, pending	[(0,0)]	[7]
+as scalar, while the drop is pending	['a','b']	
+as scalar, alone	
+as scalar, after it materialized	['a','b']	

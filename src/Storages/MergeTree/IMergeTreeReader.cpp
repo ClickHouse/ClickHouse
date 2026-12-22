@@ -791,6 +791,16 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
     std::optional<String> nested_leaf_in_part;
     auto name_pair = getStorageAndSubcolumnNameInPart(required_column, &nested_leaf_in_part);
     const bool requested_as_nested = isNested(required_column.getTypeInStorage());
+
+    /// A column `a.x` added again with a type that is not an array is not a member of `Nested`. While the `DROP` of the
+    /// old `a.x` is pending, that one must not be read as the subcolumn `x` of `a`: the column is missing from the part.
+    if (!requested_as_nested && !name_pair.second.empty()
+        && isColumnDroppedByPendingMutation(Nested::concatenateName(name_pair.first, name_pair.second)))
+    {
+        NameAndTypePair missed_column{Nested::concatenateName(name_pair.first, name_pair.second), required_column.type};
+        return {missed_column, IDataType::getSerialization(missed_column)};
+    }
+
     auto column_in_part = tryGetColumnInPart(name_pair.first, name_pair.second, requested_as_nested, nested_leaf_in_part);
 
     const auto & infos = data_part_info_for_read->getSerializationInfos();
