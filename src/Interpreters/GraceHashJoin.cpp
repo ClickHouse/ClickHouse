@@ -1155,7 +1155,12 @@ bool GraceHashJoin::hasRightRowsWithoutKeys(const Block & block) const
     return false;
 }
 
-void GraceHashJoin::noteRightRowsWithoutKeys(const Block & block)
+bool GraceHashJoin::needsScatterHash() const
+{
+    return bucket_scatter_hash.load(std::memory_order_relaxed) != mixed_scatter_hashes;
+}
+
+void GraceHashJoin::noteRightRowsWithoutKeys(const Block & block, const std::optional<UInt32> * scatter_hash)
 {
     if (block.rows() == 0)
         return;
@@ -1165,7 +1170,7 @@ void GraceHashJoin::noteRightRowsWithoutKeys(const Block & block)
     UInt64 state = bucket_scatter_hash.load(std::memory_order_relaxed);
     if (state == mixed_scatter_hashes)
         return;
-    const auto block_hash = JoinCommon::oneScatterHash(right_key_names, block);
+    const auto block_hash = scatter_hash ? *scatter_hash : JoinCommon::oneScatterHash(right_key_names, block);
     const UInt64 block_state = block_hash ? *block_hash : mixed_scatter_hashes;
     while (state != block_state && state != mixed_scatter_hashes
            && !bucket_scatter_hash.compare_exchange_weak(
@@ -1264,12 +1269,22 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
         {
             Block block;
             bool has_leftover = false;
+            /// `JoinCommon::oneScatterHash` of `block`.
+            std::optional<UInt32> scatter_hash;
         };
         VectorWithMemoryTracking<KeptShare> kept_shares;
         Blocks group;
         size_t group_rows = 0;
         bool group_has_leftover = false;
+        std::optional<UInt32> group_scatter_hash;
         size_t max_block_rows = 0;
+        const auto add_group_scatter_hash = [&](const std::optional<UInt32> & scatter_hash)
+        {
+            if (group.empty())
+                group_scatter_hash = scatter_hash;
+            else if (group_scatter_hash != scatter_hash)
+                group_scatter_hash.reset();
+        };
         auto flush_group = [&]
         {
             /// `concatenateBlocks` cannot insert a replicated column into a full one, and the shares of two blocks may differ in that.
@@ -1278,7 +1293,7 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
                     for (auto & share : group)
                         share.getByPosition(i).column = share.getByPosition(i).column->convertToFullColumnIfReplicated();
             if (!group.empty())
-                kept_shares.push_back({concatenateBlocks(group), group_has_leftover});
+                kept_shares.push_back({concatenateBlocks(group), group_has_leftover, group_scatter_hash});
             group.clear();
             group_rows = 0;
             group_has_leftover = false;
@@ -1288,10 +1303,12 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
             if (!block.rows())
                 return;
             max_block_rows = std::max(max_block_rows, block.rows());
-            Blocks blocks = JoinCommon::scatterBlockByHash(right_key_names, std::move(block), buckets_snapshot.size());
+            JoinCommon::ShardHash shard_hash{.shard = bucket_index, .hash = {}};
+            Blocks blocks = JoinCommon::scatterBlockByHash(right_key_names, std::move(block), buckets_snapshot.size(), &shard_hash);
             flushBlocksToBuckets<JoinTableSide::Right>(blocks, buckets_snapshot, bucket_index);
             if (!blocks[bucket_index].rows())
                 return;
+            add_group_scatter_hash(shard_hash.hash);
             group_rows += blocks[bucket_index].rows();
             group.emplace_back(std::move(blocks[bucket_index]));
             group_has_leftover |= is_leftover;
@@ -1318,6 +1335,7 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
         /// A last share alone would keep its whole dictionary.
         if (group.size() == 1 && !kept_shares.empty())
         {
+            add_group_scatter_hash(kept_shares.back().scatter_hash);
             group.insert(group.begin(), std::move(kept_shares.back().block));
             group_has_leftover |= kept_shares.back().has_leftover;
             kept_shares.pop_back();
@@ -1328,7 +1346,7 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
         for (auto & share : kept_shares)
         {
             auto kept = std::move(share);
-            noteRightRowsWithoutKeys(kept.block);
+            noteRightRowsWithoutKeys(kept.block, &kept.scatter_hash);
             /// After its one split a block goes in whatever its size.
             const JoinBuildContext kept_context = kept.has_leftover && context.joinChecksLimits() ? context : stored_context;
             addToInMemoryJoin(kept.block, kept_context, HashJoin::SpillCheck::CountOnly);
@@ -1413,20 +1431,26 @@ void GraceHashJoin::addBlockToJoinImpl(
     size_t bucket_index = current_bucket->idx;
     const bool parallel_load = source == RightBlockSource::ParallelBucketFile;
     Block current_block;
+    /// The scatter hash of `current_block`, set by the scatter that made it.
+    std::optional<JoinCommon::ShardHash> scattered;
+    const auto scatter = [&](Block && from, const Buckets & to)
+    {
+        scattered.reset();
+        if (needsScatterHash())
+            scattered.emplace(JoinCommon::ShardHash{.shard = bucket_index, .hash = {}});
+        Blocks blocks = JoinCommon::scatterBlockByHash(right_key_names, std::move(from), to.size(), scattered ? &*scattered : nullptr);
+        flushBlocksToBuckets<JoinTableSide::Right>(blocks, to, bucket_index);
+        return std::move(blocks[bucket_index]);
+    };
+    const auto note_current_block = [&] { noteRightRowsWithoutKeys(current_block, scattered ? &scattered->hash : nullptr); };
 
     /// The bucket count only grows. While it is still the initial one, every row in the file of a bucket was scattered there by
     /// this count, so all rows of a block read back from the file stay in the bucket. A split after the snapshot reroutes the
     /// block below, under the lock.
     if (source != RightBlockSource::Input && buckets_snapshot.size() == initial_num_buckets)
-    {
         current_block = std::move(block);
-    }
     else
-    {
-        Blocks blocks = JoinCommon::scatterBlockByHash(right_key_names, std::move(block), buckets_snapshot.size());
-        flushBlocksToBuckets<JoinTableSide::Right>(blocks, buckets_snapshot, bucket_index);
-        current_block = std::move(blocks[bucket_index]);
-    }
+        current_block = scatter(std::move(block), buckets_snapshot);
 
     if (current_block.rows() == 0)
         return;
@@ -1447,7 +1471,7 @@ void GraceHashJoin::addBlockToJoinImpl(
         {
             /// Record the rows that are added here as well: a later block that takes the path below must not mistake the
             /// bucket for one that no split can separate.
-            noteRightRowsWithoutKeys(current_block);
+            note_current_block();
             const auto spill_check
                 = inMemoryRowsCanSplit() && buckets_snapshot.size() * 2 <= max_num_buckets && (!spill_budget || splitCanMakeRoom())
                 ? HashJoin::SpillCheck::RefuseIfNoRoom
@@ -1482,9 +1506,7 @@ void GraceHashJoin::addBlockToJoinImpl(
             if (block_added)
                 return;
             LOG_TRACE(log, "mismatch buckets size. previous:{}, current:{}", buckets_snapshot.size(), current_buckets.size());
-            Blocks blocks = JoinCommon::scatterBlockByHash(right_key_names, std::move(current_block), current_buckets.size());
-            flushBlocksToBuckets<JoinTableSide::Right>(blocks, current_buckets, bucket_index);
-            current_block = std::move(blocks[bucket_index]);
+            current_block = scatter(std::move(current_block), current_buckets);
         }
 
         if (taken_block)
@@ -1499,7 +1521,7 @@ void GraceHashJoin::addBlockToJoinImpl(
             return;
         }
 
-        noteRightRowsWithoutKeys(current_block);
+        note_current_block();
         /// Only let the store refuse a block if the bucket can split. `CountOnly` still charges stored bytes to the spill budget.
         const bool can_split
             = inMemoryRowsCanSplit() && current_buckets.size() * 2 <= max_num_buckets && (!spill_budget || splitCanMakeRoom());

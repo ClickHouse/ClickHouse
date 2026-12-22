@@ -18,6 +18,7 @@
 #include <exception>
 #include <limits>
 #include <mutex>
+#include <optional>
 
 namespace DB
 {
@@ -223,8 +224,10 @@ private:
     /// the newest rows, but it never counts one key twice. Caller holds `hash_join_mutex`, or `load_mutex` during a parallel load.
     bool inMemoryRowsCanSplit() const;
     /// Sets `hash_join_has_rows_without_keys` if `block` has a row without a key, and updates `bucket_scatter_hash`. Call it for
-    /// each block before `hash_join` takes it.
-    void noteRightRowsWithoutKeys(const Block & block);
+    /// each block before `hash_join` takes it. `scatter_hash` is `JoinCommon::oneScatterHash` of `block`, if its scatter set it.
+    void noteRightRowsWithoutKeys(const Block & block, const std::optional<UInt32> * scatter_hash = nullptr);
+    /// Whether `noteRightRowsWithoutKeys` still reads the scatter hash of a block.
+    bool needsScatterHash() const;
 
     /// Whether the bucket in memory must split: a split can separate its rows and helps, and the spill budget is exhausted or,
     /// in legacy mode, the size limits are crossed.
