@@ -54,4 +54,11 @@ check access $CLICKHOUSE_CLIENT --user "${USER_NAME}" --query "
 $CLICKHOUSE_CLIENT --user "${USER_NAME}" --query "SELECT a FROM merge(${CLICKHOUSE_DATABASE}, '^t_') WHERE _table IN (SELECT 't_ok')"
 $CLICKHOUSE_CLIENT --query "SELECT count() FROM merge(currentDatabase(), '^m_(a|b)\$') WHERE _table IN (SELECT 'm_b')"
 
-$CLICKHOUSE_CLIENT --query "DROP USER ${USER_NAME}"
+$CLICKHOUSE_CLIENT --query "
+DROP TABLE m_a;
+DROP TABLE m_b;
+DROP TABLE m_src;
+DROP TABLE t_ok;
+DROP TABLE t_part;
+DROP USER ${USER_NAME};
+"
