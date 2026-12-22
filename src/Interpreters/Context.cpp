@@ -57,7 +57,7 @@
 #include <Databases/DatabaseReplicatedSettings.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/Context_fwd.h>
-#include <Server/ServerType.h>
+#include <Common/ServerType.h>
 #include <Storages/FileLog/DirectoryWatchReactor.h>
 #include <Storages/MarkCache.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyIndexCache.h>
@@ -169,7 +169,7 @@
 #include <Common/HTTPHeaderFilter.h>
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/SystemLog.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Analyzer/Utils.h>
@@ -186,7 +186,7 @@
 #include <filesystem>
 #include <Storages/StorageView.h>
 #include <Parsers/ASTFunction.h>
-#include <Parsers/FunctionParameterValuesVisitor.h>
+#include <Interpreters/FunctionParameterValuesVisitor.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <base/defines.h>
 
@@ -528,6 +528,7 @@ namespace FailPoints
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int DATABASE_ACCESS_DENIED;
 #if USE_GPU
     extern const int GPU_ERROR;
 #endif
@@ -2870,6 +2871,11 @@ RowPolicyFilterPtr Context::getRowPolicyFilter(const String & database, const St
     return getAccess()->getRowPolicyFilter(database, table_name, filter_type);
 }
 
+bool Context::hasRestrictingRowPolicyFilter(RowPolicyFilterType filter_type) const
+{
+    return getAccess()->hasRestrictingRowPolicyFilter(filter_type);
+}
+
 
 std::shared_ptr<const EnabledQuota> Context::getQuota() const
 {
@@ -3607,6 +3613,22 @@ std::shared_ptr<const DistributedPlanLocalObject> Context::getDistributedPlanLoc
     return distributed_plan_local_object;
 }
 
+void Context::shareDistributedPlanLocalObject(const Context & from)
+{
+    if (from.distributed_plan_local_object)
+        distributed_plan_local_object = from.distributed_plan_local_object;
+}
+
+void Context::forkDistributedPlanLocalObject()
+{
+    if (!distributed_plan_local_object)
+        return;
+    auto own = std::make_shared<DistributedPlanLocalObject>();
+    if (const auto entry = distributed_plan_local_object->get())
+        own->add(entry->kind, entry->name);
+    distributed_plan_local_object = std::move(own);
+}
+
 void Context::addQueryFactoriesInfo(QueryLogFactories factory_type, const String & created_object) const
 {
     if (suppress_query_factories_info)
@@ -3676,13 +3698,6 @@ static bool findIdentifier(const ASTFunction * function)
     return false;
 }
 
-/// Substituting the parameters and analyzing the body report parts of the definition in their errors.
-static void checkAccessToParameterizedView(const Context & context, const String & database_name, const String & table_name, const StorageID & view_id)
-{
-    if (!context.getAccess()->getAccessRightsWithImplicit()->isGranted(AccessType::SHOW_TABLES, database_name, table_name))
-        context.checkAccess(AccessType::SELECT, view_id);
-}
-
 StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const ASTSelectQuery * select_query_hint)
 {
     ASTFunction * function = assert_cast<ASTFunction *>(table_expression.get());
@@ -3697,7 +3712,8 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
     {
         if (table.get()->isView() && table->as<StorageView>() && table->as<StorageView>()->isParameterizedView())
         {
-            checkAccessToParameterizedView(*this, database_name, table_name, table->getStorageID());
+            /// Substituting the parameters and analyzing the body report parts of the definition in their errors.
+            getAccess()->checkAnyAccessToTable(database_name, table_name);
             auto view_metadata = table->getInMemoryMetadataPtr(getQueryContext(), false);
             auto query = view_metadata->getSelectQuery().inner_query->clone();
             NameToNameMap parameterized_view_values = analyzeFunctionParamValues(table_expression, getQueryContext());
@@ -3995,7 +4011,7 @@ StoragePtr Context::buildParameterizedViewStorage(const String & database_name, 
     if (!storage_view || !storage_view->isParameterizedView())
         return nullptr;
 
-    checkAccessToParameterizedView(*this, database_name, table_name, original_view->getStorageID());
+    getAccess()->checkAnyAccessToTable(database_name, table_name);
 
     auto original_view_metadata = original_view->getInMemoryMetadataPtr(getQueryContext(), false);
     auto query = original_view_metadata->getSelectQuery().inner_query->clone();
@@ -4384,10 +4400,11 @@ void Context::checkSettingsConstraintsForSettingsReset(const std::vector<String>
         *settings, after_reset->getSettingsRef(), names, source);
 }
 
-void Context::clampSettingsConstraintsForSettingsReset(std::vector<String> & names, SettingsChanges & clamped_changes, SettingSource source)
+void Context::clampSettingsConstraintsForSettingsReset(
+    std::vector<String> & names, SettingsChanges & clamped_changes, std::vector<String> & unchanged_names, SettingSource source)
 {
     SharedLockGuard lock(mutex);
-    getSettingsConstraintsAndCurrentProfilesWithLock()->constraints.clampResetToDefault(*settings, names, clamped_changes, source);
+    getSettingsConstraintsAndCurrentProfilesWithLock()->constraints.clampResetToDefault(*settings, names, clamped_changes, unchanged_names, source);
 }
 
 void Context::checkSettingsConstraintsForSettingsReset(
@@ -4448,20 +4465,20 @@ void Context::clampToSettingsConstraints(SettingsChanges & changes, SettingSourc
     clampToSettingsConstraintsWithLock(changes, source);
 }
 
-SettingsChanges Context::applyNestedQuerySettingsClamped(const SettingsChanges & changes, const std::vector<String> & default_settings)
+NestedQuerySettings Context::applyNestedQuerySettingsClamped(const SettingsChanges & changes, const std::vector<String> & default_settings)
 {
     /// Clamping the whole clause as a batch would check every change against the settings as they were
     /// before the clause - so `SETTINGS use_query_cache = 1, use_query_cache = 0` could resolve differently
     /// from the last-wins reading the clause has everywhere else. `clampToSettingsConstraintsRejectingInvalidChanges`
     /// keeps a change that does not change the value, so clamping one change at a time does not lose the batch's
     /// `compatibility` marker: `SETTINGS use_variant_as_common_type = 1, compatibility = '25.12'` keeps the `1`.
-    SettingsChanges effective_changes;
+    NestedQuerySettings effective;
     for (const auto & change : changes)
     {
         SettingsChanges single_change{change};
         clampToSettingsConstraintsRejectingInvalidChanges(single_change, SettingSource::QUERY);
         applySettingsChanges(single_change);
-        effective_changes.insert(effective_changes.end(), single_change.begin(), single_change.end());
+        effective.changes.insert(effective.changes.end(), single_change.begin(), single_change.end());
     }
 
     if (!default_settings.empty())
@@ -4471,12 +4488,18 @@ SettingsChanges Context::applyNestedQuerySettingsClamped(const SettingsChanges &
         reportObsoleteSettingsReset(default_settings);
         auto allowed_resets = default_settings;
         SettingsChanges clamped_resets;
-        clampSettingsConstraintsForSettingsReset(allowed_resets, clamped_resets, SettingSource::QUERY);
+        std::vector<String> unchanged_resets;
+        clampSettingsConstraintsForSettingsReset(allowed_resets, clamped_resets, unchanged_resets, SettingSource::QUERY);
         resetSettingsToDefaultValue(allowed_resets);
         applySettingsChanges(clamped_resets);
+
+        for (const auto & name : default_settings)
+            if (std::ranges::contains(allowed_resets, name) || std::ranges::contains(unchanged_resets, name))
+                effective.default_settings.push_back(name);
+        effective.changes.insert(effective.changes.end(), clamped_resets.begin(), clamped_resets.end());
     }
 
-    return effective_changes;
+    return effective;
 }
 
 void Context::clampToSettingsConstraintsRejectingInvalidChanges(SettingsChanges & changes, SettingSource source)
@@ -4582,6 +4605,12 @@ void Context::setCurrentDatabaseWithLock(const String & name, const std::lock_gu
     if (name.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Database name cannot be empty");
 
+    /// The database of temporary tables holds the temporary tables of all sessions, and nothing is resolved inside it
+    /// by a name (see `resolveStorageIDImpl`). With it as the current database, an unqualified name would be
+    /// resolved inside it, so it is never the current database: neither by `USE`, nor by the `database` setting,
+    /// nor by the default database of a user.
+    DatabaseCatalog::assertNotTemporaryDatabase(name);
+
     current_database = name;
     mirrorCurrentDatabaseIntoSetting(name);
     need_recalculate_access = true;
@@ -4589,6 +4618,7 @@ void Context::setCurrentDatabaseWithLock(const String & name, const std::lock_gu
 
 void Context::setCurrentDatabase(const String & name)
 {
+    DatabaseCatalog::assertNotTemporaryDatabase(name);
     DatabaseCatalog::instance().assertDatabaseExists(name);
 
     std::lock_guard lock(mutex);
@@ -5369,17 +5399,6 @@ std::shared_ptr<const BackupsInMemoryHolder> Context::getBackupsInMemory() const
 {
     return const_cast<Context *>(this)->getBackupsInMemory();
 }
-
-void Context::setStreamingCursor(std::shared_ptr<StreamingCursor> cursor)
-{
-    streaming_cursor = std::move(cursor);
-}
-
-std::shared_ptr<StreamingCursor> Context::getStreamingCursor() const
-{
-    return streaming_cursor;
-}
-
 
 void Context::setProgressCallback(ProgressCallback callback)
 {
@@ -6642,7 +6661,7 @@ void Context::updateQueryResultCacheConfiguration(const Poco::Util::AbstractConf
     size_t size = config.getUInt64("query_cache.max_size_in_bytes", DEFAULT_QUERY_RESULT_CACHE_MAX_SIZE);
     size_t max_entries = config.getUInt64("query_cache.max_entries", DEFAULT_QUERY_RESULT_CACHE_MAX_ENTRIES);
     size_t max_entry_size_in_bytes = config.getUInt64("query_cache.max_entry_size_in_bytes", DEFAULT_QUERY_RESULT_CACHE_MAX_ENTRY_SIZE_IN_BYTES);
-    size_t max_entry_size_in_rows = config.getUInt64("query_cache.max_entry_rows_in_rows", DEFAULT_QUERY_RESULT_CACHE_MAX_ENTRY_SIZE_IN_ROWS);
+    size_t max_entry_size_in_rows = config.getUInt64("query_cache.max_entry_size_in_rows", DEFAULT_QUERY_RESULT_CACHE_MAX_ENTRY_SIZE_IN_ROWS);
     if (size > max_cache_size)
     {
         size = max_cache_size;
@@ -9183,6 +9202,13 @@ StoragePolicySelectorPtr Context::getStoragePolicySelector(std::lock_guard<std::
 
 void Context::updateStorageConfiguration(const Poco::Util::AbstractConfiguration & config)
 {
+    /// Before the disks: their reload merges the endpoint settings of the new config.
+    {
+        std::lock_guard lock(shared->mutex);
+        if (shared->storage_s3_settings)
+            shared->storage_s3_settings->loadFromConfig(config, /* config_prefix */"s3", getSettingsRef());
+    }
+
     {
         std::lock_guard lock(shared->storage_policies_mutex);
         Strings disks_to_reinit;
@@ -9209,12 +9235,6 @@ void Context::updateStorageConfiguration(const Poco::Util::AbstractConfiguration
             LOG_INFO(shared->log, "Initializing disks: ({}) for all tables", fmt::join(disks_to_reinit, ", "));
             DatabaseCatalog::instance().triggerReloadDisksTask(disks_to_reinit);
         }
-    }
-
-    {
-        std::lock_guard lock(shared->mutex);
-        if (shared->storage_s3_settings)
-            shared->storage_s3_settings->loadFromConfig(config, /* config_prefix */"s3", getSettingsRef());
     }
 
     {
@@ -10051,6 +10071,18 @@ StorageID Context::resolveStorageIDImpl(StorageID storage_id, StorageNamespace w
 
     if (!storage_id.database_name.empty())
     {
+        /// A temporary table is resolved below, by its name alone, to the table of this session, and it gets its UUID there.
+        /// So this is a name as it was written in a query, and the database of temporary tables holds the tables
+        /// of all sessions: nothing is resolved inside it. `DatabaseCatalog::getTableImpl` refuses such a name as well,
+        /// but not every caller goes there (some ask the database object directly).
+        if (storage_id.database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+        {
+            if (exception)
+                exception->emplace(Exception(ErrorCodes::DATABASE_ACCESS_DENIED,
+                    "Direct access to `{}` database is not allowed", DatabaseCatalog::TEMPORARY_DATABASE));
+            return StorageID::createEmpty();
+        }
+
         if (in_specified_database)
             return storage_id;     /// NOTE There is no guarantees that table actually exists in database.
         if (exception)

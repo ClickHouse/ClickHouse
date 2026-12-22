@@ -829,6 +829,17 @@ static void skipEmptyColumnsOnInsert(
     infos.setMissingColumns(std::move(mc));
 }
 
+/// The part writers expect a column to be sparse only if its serialization is sparse.
+static void removeSparseColumnsNotSerializedAsSparse(Block & block, const NamesAndTypesList & columns, const SerializationInfoByName & infos)
+{
+    for (const auto & [column_name, _] : columns)
+    {
+        auto & column = block.getByName(column_name);
+        if (!ISerialization::hasKind(infos.getKindStack(column_name), ISerialization::Kind::SPARSE))
+            column.column = recursiveRemoveSparse(column.column);
+    }
+}
+
 
 MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPart(
     BlockWithPartition & block,
@@ -1042,7 +1053,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         part_name = new_part_info.getPartNameV1();
 
     std::string temp_prefix = "tmp_insert_";
-    const auto & temp_postfix = data.getPostfixForTempInsertName();
+    const auto & temp_postfix = data.getPostfixForTempPartName();
     if (!temp_postfix.empty())
         temp_prefix += temp_postfix + "_";
 
@@ -1138,13 +1149,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     infos.add(block);
 
     skipEmptyColumnsOnInsert(columns, block, infos, metadata_snapshot, data_settings, new_data_part->info.isPatch());
-
-    for (const auto & [column_name, _] : columns)
-    {
-        auto & column = block.getByName(column_name);
-        if (!ISerialization::hasKind(infos.getKindStack(column_name), ISerialization::Kind::SPARSE))
-            column.column = recursiveRemoveSparse(column.column);
-    }
+    removeSparseColumnsNotSerializedAsSparse(block, columns, infos);
 
     new_data_part->setColumns(columns, infos, metadata_snapshot->getMetadataVersion());
 
@@ -1266,7 +1271,13 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
             Block projection_block;
             {
                 ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergeTreeDataWriterProjectionsCalculationMicroseconds);
-                projection_block = projection.calculate(block, 0, *metadata_snapshot, context, perm_ptr);
+                Block projection_input;
+                for (const auto & name : projection.required_columns)
+                    ProjectionDescription::insertRequiredColumn(projection_input, block, name, metadata_snapshot->getColumns());
+                /// Preserve the row count so `calculateByQuery` checks missing inputs even when none of them are in the block.
+                if (projection_input.columns() == 0)
+                    projection_input.setRowsWithoutColumns(block.rows());
+                projection_block = projection.calculate(projection_input, 0, *metadata_snapshot, context, perm_ptr);
                 LOG_DEBUG(
                     log, "Spent {} ms calculating projection {} for the part {}", watch.elapsed() / 1000, projection.name, new_data_part->name);
             }
@@ -1382,6 +1393,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeProjectionPartImpl(
     };
     SerializationInfoByName infos(columns, settings);
     infos.add(block);
+    removeSparseColumnsNotSerializedAsSparse(block, columns, infos);
 
     new_data_part->setColumns(columns, infos, metadata_snapshot->getMetadataVersion());
 

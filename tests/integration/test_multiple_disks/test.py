@@ -744,7 +744,7 @@ def test_background_move(start_cluster, name, engine):
         first_part = None
         for i in range(5):
             data = []  # 5MB in total
-            for _ in range(5):
+            for _ in range(6 if i == 0 else 5):
                 data.append(get_random_string(1024 * 1024))  # 1MB row
             # small jbod size is 40MB, so lets insert 5MB batch 5 times
             node1.query_with_retry(
@@ -761,7 +761,7 @@ def test_background_move(start_cluster, name, engine):
 
         retry = 20
         i = 0
-        # multiple moves can be assigned in parallel so we can move later parts before the oldest
+        # the first part is the largest, so it is one of the parts moved to bring jbod1 back to move_factor
         # we need to wait explicitly until the oldest part is moved
         while get_disk_for_part(node1, name, first_part) != "external" and i < retry:
             time.sleep(0.5)
@@ -845,7 +845,7 @@ def test_start_stop_moves(start_cluster, name, engine):
         first_part = None
         for i in range(5):
             data = []  # 5MB in total
-            for _ in range(5):
+            for _ in range(6 if i == 0 else 5):
                 data.append(get_random_string(1024 * 1024))  # 1MB row
             # jbod size is 40MB, so lets insert 5MB batch 7 times
             node1.query_with_retry(
@@ -876,7 +876,7 @@ def test_start_stop_moves(start_cluster, name, engine):
 
         node1.query(f"SYSTEM START MOVES {name}")
 
-        # multiple moves can be assigned in parallel so we can move later parts before the oldest
+        # the first part is the largest, so it is one of the parts moved to bring jbod1 back to move_factor
         # we need to wait explicitly until the oldest part is moved
         retry = 60
         i = 0
@@ -890,6 +890,84 @@ def test_start_stop_moves(start_cluster, name, engine):
         node1.query(f"SYSTEM START MERGES {name}")
     finally:
         node1.query_with_retry(f"DROP TABLE IF EXISTS {name} SYNC")
+
+
+def test_background_moves_stop_at_move_factor(start_cluster):
+    tables = ["moves_up_to_factor_1", "moves_up_to_factor_2"]
+    table_list = ", ".join(f"'{t}'" for t in tables)
+    try:
+        for table in tables:
+            node1.query(
+                f"""
+                CREATE TABLE {table} (s String CODEC(NONE)) ENGINE = MergeTree ORDER BY tuple()
+                SETTINGS storage_policy = 'moving_jbod_with_external'
+            """
+            )
+            node1.query(f"SYSTEM STOP MERGES {table}")
+            node1.query(f"SYSTEM STOP MOVES {table}")
+
+        def jbod1_unreserved():
+            return int(
+                node1.query(
+                    "SELECT unreserved_space FROM system.disks WHERE name = 'jbod1'"
+                )
+            )
+
+        # move_factor of moving_jbod_with_external, computed as MergeTreePartsMover does.
+        required = int(
+            int(
+                node1.query("SELECT total_space FROM system.disks WHERE name = 'jbod1'")
+            )
+            * 0.7
+        )
+        part_bytes = 1024 * 1024
+        assert (
+            jbod1_unreserved() > required
+        ), "jbod1 must start above the move_factor threshold"
+
+        # Leave a deficit of about 4 parts, so that each table alone holds enough parts to cover it.
+        i = 0
+        while jbod1_unreserved() >= required - 4 * part_bytes:
+            assert i < 40, "inserts do not fill jbod1"
+            node1.query(
+                f"INSERT INTO {tables[i % 2]} SELECT randomString(1024) FROM numbers(1024)"
+            )
+            i += 1
+        deficit = required - jbod1_unreserved()
+        assert (
+            node1.query(
+                f"SELECT count() FROM system.parts WHERE table IN ({table_list}) AND active AND disk_name != 'jbod1'"
+            )
+            == "0\n"
+        )
+
+        for table in tables:
+            node1.query(f"SYSTEM START MOVES {table}")
+
+        # Done when the deficit is closed and no move task is pending or running.
+        assert_eq_with_retry(
+            node1,
+            f"SELECT (SELECT unreserved_space FROM system.disks WHERE name = 'jbod1') >= {required}"
+            " AND (SELECT value FROM system.metrics WHERE metric = 'BackgroundMovePoolTask') = 0",
+            "1",
+            retry_count=300,
+            sleep_time=0.1,
+        )
+
+        moved, max_part = map(
+            int,
+            node1.query(
+                f"SELECT sumIf(bytes_on_disk, disk_name = 'external'), max(bytes_on_disk) FROM system.parts"
+                f" WHERE table IN ({table_list}) AND active"
+            ).split(),
+        )
+        # One selection takes the fewest largest parts covering the deficit, so it exceeds it by less than one part.
+        assert (
+            moved < deficit + max_part
+        ), f"moved {moved} bytes for a deficit of {deficit} bytes"
+    finally:
+        for table in tables:
+            node1.query(f"DROP TABLE IF EXISTS {table} SYNC")
 
 
 def get_path_for_part_from_part_log(node, table, part_name):
