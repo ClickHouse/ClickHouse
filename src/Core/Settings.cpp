@@ -11979,6 +11979,13 @@ The setting is required by every query that creates a table with such an engine 
 The tables that already exist do not need the setting: they are loaded at the startup of the server, and they are attached by `ATTACH TABLE` without a definition.
 )", EXPERIMENTAL, \
         {"27.1", false, false, "New setting to enable the experimental `SimpleReplicatedMergeTree` table engines."}) \
+    DECLARE(Bool, enable_distributed_merge_tree, false, R"(
+Allows using the experimental `DistributedMergeTree` family of table engines: tables whose replicas observe one common set of data parts in ClickHouse Keeper, while every part is stored only by some of the replicas.
+
+The setting is required by every query that creates a table with such an engine from a definition that is given to the query: `CREATE`, `RESTORE`, and `ATTACH` with a full definition of the table. Without the setting, such a query throws an exception with the `SUPPORT_IS_DISABLED` code.
+The tables that already exist do not need the setting.
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New setting to enable the experimental `DistributedMergeTree` table engines."}) \
     DECLARE(Bool, replace_replicated_merge_tree_with_simple_replicated_merge_tree, false, R"(
 Create the tables of the `Replicated*MergeTree` family of table engines with the corresponding experimental `SimpleReplicated*MergeTree` table engine: `ReplicatedMergeTree` is replaced with `SimpleReplicatedMergeTree`, `ReplicatedReplacingMergeTree` is replaced with `SimpleReplicatedReplacingMergeTree`, and so on. The arguments of the table engine remain the same. The setting affects only `CREATE` queries, the existing tables are not changed. The engines of the inner tables of `TimeSeries` tables are not replaced.
 

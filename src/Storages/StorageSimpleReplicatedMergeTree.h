@@ -128,9 +128,20 @@ namespace DB
   * The writing replica also removes the old parts and the data of a dropped table while the replicas on read-only disks use them.
   * A protection would need the storage to have an owner that is known to all replicas, and it is not a part of this rudimentary support.
   */
-class StorageSimpleReplicatedMergeTree final : public MergeTreeData
+class StorageSimpleReplicatedMergeTree : public MergeTreeData
 {
 public:
+    /// Where the replicas that have a part of the common set are recorded in Keeper.
+    enum class PartReplicasLayout : uint8_t
+    {
+        /// The names of the replicas are in the value of the node of the part. The node is rewritten by every replica that obtains the part.
+        InValue,
+        /// Every replica that has the part has a child node of the node of the part, `replica:{replica}`.
+        /// The value of the node of the part does not have the names, and the replicas that obtain a part do not conflict with each other.
+        /// It is the layout of `DistributedMergeTree`, where a part is on a few replicas of many.
+        InChildNodes,
+    };
+
     StorageSimpleReplicatedMergeTree(
         const TableZnodeInfo & zookeeper_info_,
         LoadingStrictnessLevel mode,
@@ -141,7 +152,8 @@ public:
         const String & date_column_name,
         const MergingParams & merging_params_,
         std::unique_ptr<MergeTreeSettings> settings_,
-        bool need_check_structure);
+        bool need_check_structure,
+        PartReplicasLayout part_replicas_layout_ = PartReplicasLayout::InValue);
 
     ~StorageSimpleReplicatedMergeTree() override;
 
@@ -272,7 +284,7 @@ public:
     DataValidationTasksPtr getCheckTaskList(const CheckTaskFilter & check_task_filter, ContextPtr query_context) override;
     std::optional<CheckResult> checkDataNext(DataValidationTasksPtr & check_task_list) override;
 
-private:
+protected:
     friend class SimpleReplicatedMergeTreeSink;
     friend class SimpleReplicatedMergeMutateTask;
     friend class SimpleReplicatedMergePredicate;
@@ -392,6 +404,8 @@ private:
         std::unordered_set<String> parts_in_partitions;
         bool mutations = true;
         bool metadata = true;
+        /// The set of the replicas that are working (only for `DistributedMergeTree`, see `syncReplicasWithKeeper`).
+        bool replicas = true;
 
         /// A watch is identified by its callback, so the same callback is used for all watches of the same node:
         /// otherwise the repeated requests would add more and more watches.
@@ -399,6 +413,7 @@ private:
         std::unordered_map<String, Coordination::WatchCallbackPtr> parts_watches;
         Coordination::WatchCallbackPtr mutations_watch;
         Coordination::WatchCallbackPtr metadata_watch;
+        Coordination::WatchCallbackPtr replicas_watch;
     };
 
     /// What to do to obtain a part of the common set.
@@ -437,6 +452,19 @@ private:
         bool is_stored_as_existing_part = false;
     };
 
+    /// The entry of a part of the common set as it is in Keeper.
+    struct PartEntryInKeeper
+    {
+        /// With the replicas that have the part, wherever they are recorded, see `PartReplicasLayout`.
+        PartEntry entry;
+        /// The version of the node of the part: it is changed when the value is changed.
+        Int32 version = -1;
+        /// The names of the child nodes of the node of the part (only with `PartReplicasLayout::InChildNodes`).
+        /// The node of a part is removed along with them, and it cannot be removed if a child node has appeared in the meantime:
+        /// so a transaction that removes the node knows exactly which replicas are registered for the part.
+        Strings children;
+    };
+
     using PartsInPartition = std::map<MergeTreePartInfo, String>;
 
     /// The parameters of the table in Keeper.
@@ -445,6 +473,7 @@ private:
     const String zookeeper_path;
     const String replica_name;
     const String replica_path;
+    const PartReplicasLayout part_replicas_layout;
 
     MergeTreeDataWriter writer;
     MergeTreeDataMergerMutator merger_mutator;
@@ -603,7 +632,14 @@ private:
     String getPartPath(const MergeTreePartInfo & info, const String & part_name) const;
     String getPartitionPath(const String & partition_id) const;
     String getEndpointName() const;
+    /// The same for another replica of the table.
+    String getEndpointNameOfReplica(const String & replica) const;
+    /// The value of the `host` node of this replica, see `ReplicatedMergeTreeAddress`.
+    String getAddressOfThisReplica() const;
     Strings getActiveReplicas(const zkutil::ZooKeeperPtr & zookeeper) const;
+
+    /// The node of a `DistributedMergeTree` table with the ephemeral nodes of the replicas that are working.
+    static constexpr auto ACTIVE_REPLICAS_NODE = "active_replicas";
 
     /// Create the nodes of the table if they do not exist, and the nodes of the replica.
     /// If the table already exists, check that its structure is the same.
@@ -632,7 +668,10 @@ private:
     /// Throws `INCOMPATIBLE_COLUMNS` if the replica has applied the latest version of the metadata in Keeper,
     /// but its local structure is different, for example, if the table is attached with a different definition.
     void checkLocalStructureIsTheSameAsInKeeper(const zkutil::ZooKeeperPtr & zookeeper);
-    void activateReplica(const zkutil::ZooKeeperPtr & zookeeper);
+    /// Tells that the replica is working: creates its ephemeral nodes.
+    virtual void activateReplica(const zkutil::ZooKeeperPtr & zookeeper);
+    /// Removes the ephemeral nodes of the replica if the session is still alive.
+    virtual void deactivateReplica();
     void partialShutdown();
 
     void syncTask();
@@ -675,6 +714,38 @@ private:
     /// Check the local parts after the start of the table.
     void checkPartsOnStart(const zkutil::ZooKeeperPtr & zookeeper);
 
+    /// --- The points where `DistributedMergeTree` differs: a replica of it has only some of the parts of the common set. ---
+
+    /// Whether the replica has to obtain a part of the common set that it does not have, as far as it can tell without the entry
+    /// of the part. Requires `state_mutex`.
+    virtual bool shouldObtainPart(const MergeTreePartInfo & /*info*/, const String & /*part_name*/) { return true; }
+    /// The same when the entry of the part is read from Keeper. If it returns false, the replica forgets about the part
+    /// until `shouldObtainPart` tells otherwise.
+    virtual bool shouldObtainPartByEntry(const MergeTreePartInfo & /*info*/, const String & /*part_name*/, const PartEntryInKeeper & /*entry*/) { return true; }
+    /// Updates what the replica knows about the other replicas. It is called by `syncWithKeeper` before the parts are compared
+    /// with the common set, if `ChangesInKeeper::replicas` is set.
+    virtual void syncReplicasWithKeeper(const zkutil::ZooKeeperPtr & /*zookeeper*/) {}
+    /// It is called at the end of `syncWithKeeper`.
+    virtual void onSyncedWithKeeper(const zkutil::ZooKeeperPtr & /*zookeeper*/) {}
+    /// Whether the result of a merge or of a mutation is produced by one replica, and the other replicas fetch it.
+    /// Otherwise every replica that has the source parts produces the part by itself.
+    virtual bool isPartProducedByOneReplica() const { return false; }
+    /// If `isPartProducedByOneReplica`: makes this replica the one that produces the part. Returns false if another replica
+    /// is producing it (`reason` is why). It is undone by `stopProducingPart`.
+    virtual bool tryStartProducingPart(
+        const zkutil::ZooKeeperPtr & /*zookeeper*/, const MergeTreePartInfo & /*info*/, const String & /*part_name*/, String & /*reason*/) { return true; }
+    virtual void stopProducingPart(const String & /*part_name*/) {}
+    /// Whether a part of the common set can be replaced with the result of a merge or of a mutation.
+    /// In `DistributedMergeTree` a part is not merged until enough replicas store it: the merge would make
+    /// the replicas that are obtaining the part obtain nothing.
+    virtual bool canReplaceSourcePart(const MergeTreePartInfo & /*info*/, const PartEntryInKeeper & /*entry*/) const { return true; }
+    /// Whether the mutation is applied to the parts that this replica does not have and does not obtain,
+    /// for a query that waits for the mutation. It is called without `state_mutex`.
+    virtual bool isMutationAppliedToPartsOfOtherReplicas(Int64 /*version*/) { return true; }
+    /// A source part of a merge that this replica does not have, to be read from another replica.
+    /// Returns nullptr if the source parts of a merge must be on this replica.
+    virtual DataPartPtr tryGetSourcePartOfAnotherReplica(const PartEntry & /*entry*/, const String & /*source_part_name*/) { return nullptr; }
+
     /// --- Operations with the common set of parts in memory. They require `state_mutex`. ---
 
     void addCommonPart(const String & part_name);
@@ -695,6 +766,35 @@ private:
     static bool containsPart(const MergeTreePartInfo & common_info, const MergeTreePartInfo & info);
 
     /// --- Entries of parts in Keeper ---
+
+    /// The name of the child node of the node of a part that tells that the replica has the part (`PartReplicasLayout::InChildNodes`).
+    static String getReplicaNodeName(const String & replica);
+    /// The replica of a child node of the node of a part, if it is a node of a replica.
+    static std::optional<String> tryGetReplicaOfNodeName(const String & node_name);
+
+    /// Reads the entry of a part. Returns false if there is no such node.
+    bool tryReadPartEntry(const zkutil::ZooKeeperPtr & zookeeper, const String & path, PartEntryInKeeper & res) const;
+    /// The same for many parts. An element is empty if there is no such node.
+    std::vector<std::optional<PartEntryInKeeper>> tryReadPartEntries(const zkutil::ZooKeeperPtr & zookeeper, const Strings & paths) const;
+
+    /// The value of the node of a part.
+    String getPartEntryValue(const PartEntry & entry) const;
+    /// Adds the requests that create the node of a part with the replicas of `entry` registered for it.
+    void addCreatePartRequests(Coordination::Requests & ops, const String & path, const PartEntry & entry) const;
+    /// How many requests `addCreatePartRequests` adds for an entry with this number of replicas.
+    size_t getNumberOfCreatePartRequests(size_t num_replicas) const;
+    /// Adds the requests that replace the entry `current` (as it was read from Keeper) with `new_entry`. The transaction fails
+    /// if the value of the node was changed in the meantime, or if a registration that it changes was changed.
+    /// Returns false if there is nothing to change.
+    bool addUpdatePartRequests(Coordination::Requests & ops, const String & path, const PartEntryInKeeper & current, const PartEntry & new_entry) const;
+    /// Adds the requests that remove the node of a part if it is as it was read from Keeper: the value is not changed,
+    /// and no replica has registered itself for the part or has removed its registration in the meantime.
+    void addRemovePartRequests(Coordination::Requests & ops, const String & path, const PartEntryInKeeper & current) const;
+    /// Adds the request that removes the node of a part whatever its state is.
+    void addRemovePartRequestWithoutChecks(const zkutil::ZooKeeperPtr & zookeeper, Coordination::Requests & ops, const String & path) const;
+    /// Whether a transaction with the requests above has failed because the node of the part was changed or removed
+    /// by another replica in the meantime, so the entry has to be read again.
+    static bool isPartEntryConflict(Coordination::Error code);
 
     /// The value for `PartEntry::part_header`.
     static String getPartHeader(const DataPartPtr & part);
@@ -747,7 +847,8 @@ private:
     /// removes the part from its working set and keeps a copy of it in the `detached` directory, see `processDropMarkers`.
     /// The blocks of the part for deduplication are removed after that, as `DROP PART` does it, see `removeBlocksOfRemovedParts`.
     /// Returns false if the node of the part was changed in the meantime (`version` is its version).
-    bool removeLostInsertedPart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, Int32 version);
+    bool removeLostInsertedPart(
+        const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, const PartEntryInKeeper & current);
 
     /// --- Block numbers ---
 
@@ -844,7 +945,7 @@ private:
     /// --- Merges and mutations ---
 
     /// Selects parts to merge and adds the merge to the common set of parts. Returns the name of the part to produce.
-    std::expected<String, SelectMergeFailure> selectAndAssignMerge(
+    virtual std::expected<String, SelectMergeFailure> selectAndAssignMerge(
         const zkutil::ZooKeeperPtr & zookeeper,
         const StorageMetadataPtr & metadata_snapshot,
         bool aggressive,
@@ -854,6 +955,11 @@ private:
         const Names & deduplicate_by_columns,
         bool cleanup,
         bool optimize_skip_merged_partitions);
+
+    /// Adds the merge of the source parts of `entry` into the part `new_part_name` to the common set of parts.
+    /// `mutations_version` is the version of the `mutations` node that the parts were selected with.
+    std::expected<String, SelectMergeFailure> assignMerge(
+        const zkutil::ZooKeeperPtr & zookeeper, PartEntry entry, const MergeTreePartInfo & new_part_info, const String & new_part_name, Int32 mutations_version);
 
     /// Selects a part to mutate and adds the mutation of the part to the common set of parts. Returns the name of the part to produce.
     std::optional<String> selectAndAssignMutation(const zkutil::ZooKeeperPtr & zookeeper);

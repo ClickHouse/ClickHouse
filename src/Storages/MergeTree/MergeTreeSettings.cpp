@@ -2330,6 +2330,79 @@ A vertical merge always checkpoints once its key columns are merged. After that,
 only when this much time has passed since its previous checkpoint.
 )", EXPERIMENTAL, \
         {"26.11", 60, 60, "New setting for durable merge checkpoints"}) \
+    DECLARE(UInt64, distributed_replicas_per_part, 3, R"(
+Only for `DistributedMergeTree`. The minimum number of replicas that store a data part.
+A replica of a `DistributedMergeTree` table has only some of the parts of the table: a part is stored by the replica that has written it
+and by the replicas that are chosen by the placement of parts, until that many replicas have it.
+The replicas that do not store parts (see `distributed_store_parts`) do not count.
+
+The value must be the same on all replicas of a table.
+)", EXPERIMENTAL, \
+        {"27.1", 3, 3, "New setting for the experimental `DistributedMergeTree` table engine"}) \
+    DECLARE(UInt64, distributed_availability_zones_per_part, 1, R"(
+Only for `DistributedMergeTree`. The minimum number of availability zones of the replicas that store a data part.
+For example, with `distributed_replicas_per_part = 3` and `distributed_availability_zones_per_part = 2` a part is stored
+by at least three replicas, and they are in at least two availability zones.
+The availability zone of a replica is set by `distributed_availability_zone`.
+
+The value must be the same on all replicas of a table.
+)", EXPERIMENTAL, \
+        {"27.1", 1, 1, "New setting for the experimental `DistributedMergeTree` table engine"}) \
+    DECLARE(UInt64, distributed_shared_disks_per_part, 1, R"(
+Only for `DistributedMergeTree`. A data part that is on at least that many shared disks (see `distributed_shared_disks`)
+does not have to be stored by `distributed_replicas_per_part` replicas: every replica reads it from a shared disk.
+For example, the value 2 with two disks in different buckets requires a part to be in both buckets.
+Zero: the shared disks do not count, and the number of replicas is always required.
+
+The value must be the same on all replicas of a table.
+)", EXPERIMENTAL, \
+        {"27.1", 1, 1, "New setting for the experimental `DistributedMergeTree` table engine"}) \
+    DECLARE(String, distributed_shared_disks, "", R"(
+Only for `DistributedMergeTree`. The names of the disks of the storage policy of the table, separated by commas,
+that are shared between the replicas: a disk with the same name on another replica is the same storage (the same bucket and path),
+so a part that one replica has written to such a disk can be read by every replica directly.
+The configuration of these disks must be the same on all replicas.
+)", EXPERIMENTAL, \
+        {"27.1", "", "", "New setting for the experimental `DistributedMergeTree` table engine"}) \
+    DECLARE(Bool, distributed_store_parts, true, R"(
+Only for `DistributedMergeTree`. Whether the replica stores data parts.
+A replica with the value `false` is a stateless compute replica: it observes the common set of parts and processes queries,
+reading the parts from the replicas that store them (or asking those replicas to process their parts),
+but the placement of parts never chooses it. A part that such a replica has written by an `INSERT` is kept by it
+only until the replicas that store parts have obtained it.
+)", EXPERIMENTAL, \
+        {"27.1", true, true, "New setting for the experimental `DistributedMergeTree` table engine"}) \
+    DECLARE(String, distributed_availability_zone, "", R"(
+Only for `DistributedMergeTree`. The availability zone of the replica for `distributed_availability_zones_per_part`.
+If it is empty, the availability zone of the server is used (the `placement` section of the server configuration).
+)", EXPERIMENTAL, \
+        {"27.1", "", "", "New setting for the experimental `DistributedMergeTree` table engine"}) \
+    DECLARE(String, distributed_placement_key, "part", R"(
+Only for `DistributedMergeTree`. What decides which replicas store a data part:
+- `part`: the partition and the first block number of the part. The parts are spread over all replicas evenly,
+  so a query is processed by many replicas, and a merge reads most of its source parts from other replicas.
+- `partition`: the partition. All parts of a partition are stored by the same replicas: the merges read their source parts locally,
+  and a query that needs one partition is processed by one replica.
+- `table`: nothing. All parts of the table are stored by the same replicas, and the other replicas only process queries.
+
+See also `distributed_placement_groups`. The value must be the same on all replicas of a table.
+)", EXPERIMENTAL, \
+        {"27.1", "part", "part", "New setting for the experimental `DistributedMergeTree` table engine"}) \
+    DECLARE(UInt64, distributed_placement_groups, 0, R"(
+Only for `DistributedMergeTree`. If it is not zero, the parts of the table are divided into that many groups
+by a hash of `distributed_placement_key`, and all parts of a group are stored by the same replicas.
+It bounds the number of replicas that a query has to ask: no more than one replica for every group.
+Zero: every value of the key is placed on its own.
+
+The value must be the same on all replicas of a table.
+)", EXPERIMENTAL, \
+        {"27.1", 0, 0, "New setting for the experimental `DistributedMergeTree` table engine"}) \
+    DECLARE(Seconds, distributed_inactive_replica_timeout, 300, R"(
+Only for `DistributedMergeTree`. A replica that is not working for longer than that many seconds does not count
+as a replica that stores its parts: the other replicas obtain these parts to satisfy `distributed_replicas_per_part`.
+A replica that is restarted within this time keeps its parts, and nothing is copied.
+)", EXPERIMENTAL, \
+        {"27.1", 300, 300, "New setting for the experimental `DistributedMergeTree` table engine"}) \
     DECLARE(UInt64, enable_vertical_merge_algorithm, 1, R"(
 Allows eligible background merges to use the vertical merge algorithm. Vertical merges process columns separately to reduce peak memory usage for wide tables, potentially at the cost of merge speed. Setting this to `0` forces horizontal merges; a non-zero value only permits vertical merges—the part format, table engine, `TTL` operation, and `vertical_merge_algorithm_min_*` thresholds still determine whether it is selected.
 )", 0) \

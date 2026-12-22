@@ -27,7 +27,7 @@ namespace DB
             return {CurrentMetrics::AttachedDictionary};
         }
         /// NOLINT(storage-cast): runs under the database lock, and attach and detach must count a proxy alike.
-        if (typeid_cast<StorageReplicatedMergeTree *>(storage.get()) || typeid_cast<StorageSimpleReplicatedMergeTree *>(storage.get()))
+        if (typeid_cast<StorageReplicatedMergeTree *>(storage.get()) || dynamic_cast<StorageSimpleReplicatedMergeTree *>(storage.get()))
         {
             return {CurrentMetrics::AttachedTable, CurrentMetrics::AttachedReplicatedTable};
         }

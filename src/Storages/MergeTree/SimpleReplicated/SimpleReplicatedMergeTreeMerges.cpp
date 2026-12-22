@@ -355,8 +355,13 @@ std::expected<String, SelectMergeFailure> StorageSimpleReplicatedMergeTree::sele
     for (const auto & part : future_part->parts)
         entry.source_parts.push_back(part->name);
 
-    const String & new_part_name = future_part->name;
-    const String new_partition_id = future_part->part_info.getPartitionId();
+    return assignMerge(zookeeper, std::move(entry), future_part->part_info, future_part->name, mutations_version);
+}
+
+std::expected<String, SelectMergeFailure> StorageSimpleReplicatedMergeTree::assignMerge(
+    const zkutil::ZooKeeperPtr & zookeeper, PartEntry entry, const MergeTreePartInfo & new_part_info, const String & new_part_name, Int32 mutations_version)
+{
+    const String new_partition_id = new_part_info.getPartitionId();
 
     /// Replace the source parts with the result part in the common set of parts.
     /// It fails if some of the source parts was changed, replaced or removed by another replica.
@@ -364,7 +369,7 @@ std::expected<String, SelectMergeFailure> StorageSimpleReplicatedMergeTree::sele
     auto code = Coordination::Error::ZNONODE;
     if (prepareReplacementOfSourceParts(zookeeper, new_partition_id, entry, ops))
     {
-        ops.emplace_back(zkutil::makeCreateRequest(getPartPath(new_partition_id, new_part_name), entry.toString(), zkutil::CreateMode::Persistent));
+        addCreatePartRequests(ops, getPartPath(new_partition_id, new_part_name), entry);
         /// All mutations with versions less than the data versions of the parts must be known,
         /// otherwise the parts with different sets of applied mutations could be merged.
         ops.emplace_back(zkutil::makeCheckRequest(zkutil::joinZooKeeperPath(zookeeper_path, "mutations"), mutations_version));
@@ -400,11 +405,15 @@ std::expected<String, SelectMergeFailure> StorageSimpleReplicatedMergeTree::sele
             removeCommonPart(source_part_name);
         addCommonPart(new_part_name);
 
-        MissingPart missing_part;
-        missing_part.info = future_part->part_info;
-        missing_part.first_seen_time = time(nullptr);
-        missing_part.rows_missing_since = missing_part.first_seen_time;
-        missing_parts.emplace(new_part_name, std::move(missing_part));
+        /// A replica of `DistributedMergeTree` has only some of the parts.
+        if (shouldObtainPart(new_part_info, new_part_name))
+        {
+            MissingPart missing_part;
+            missing_part.info = new_part_info;
+            missing_part.first_seen_time = time(nullptr);
+            missing_part.rows_missing_since = missing_part.first_seen_time;
+            missing_parts.emplace(new_part_name, std::move(missing_part));
+        }
     }
 
     return new_part_name;
@@ -524,7 +533,7 @@ std::optional<String> StorageSimpleReplicatedMergeTree::selectAndAssignMutation(
     auto code = Coordination::Error::ZNONODE;
     if (prepareReplacementOfSourceParts(zookeeper, partition_id, entry, ops))
     {
-        ops.emplace_back(zkutil::makeCreateRequest(getPartPath(partition_id, new_part_name), entry.toString(), zkutil::CreateMode::Persistent));
+        addCreatePartRequests(ops, getPartPath(partition_id, new_part_name), entry);
         /// The mutations that this replica knows must be exactly the mutations that exist: the result part gets the version
         /// of the last of them, so no mutation with a lesser version can be applied to it later. In particular, the replica could
         /// have created a mutation without knowing about a mutation that was created by another replica just before it.
@@ -624,6 +633,22 @@ void StorageSimpleReplicatedMergeTree::waitForPart(const String & part_name, Con
             if (part_state.is_postponed)
                 reason = fmt::format(" ({})", part_state.last_exception);
         }
+        else if (isPartProducedByOneReplica())
+        {
+            /// This replica does not store the part: the part is waited for until another replica has produced it.
+            const auto common_info = MergeTreePartInfo::fromPartName(common_part_name, format_version);
+            lock.unlock();
+
+            PartEntryInKeeper common_entry;
+            const bool is_produced = tryReadPartEntry(getZooKeeper(), getPartPath(common_info, common_part_name), common_entry)
+                && common_entry.entry.isProduced();
+
+            lock.lock();
+            if (is_produced)
+                return;
+
+            reason = " (the replica does not store the part, and another replica has not produced it yet)";
+        }
 
         if (watch.elapsedMilliseconds() >= timeout_ms)
         {
@@ -684,8 +709,8 @@ void StorageSimpleReplicatedMergeTree::waitForPartsOnReplicas(const Strings & pa
             if (containing_part.empty())
                 continue;
 
-            String data;
-            if (!zookeeper->tryGet(zkutil::joinZooKeeperPath(partition_path, containing_part), data))
+            PartEntryInKeeper containing;
+            if (!tryReadPartEntry(zookeeper, zkutil::joinZooKeeperPath(partition_path, containing_part), containing))
             {
                 /// It was replaced just now, look again.
                 unfinished_replicas.insert(replicas.begin(), replicas.end());
@@ -693,9 +718,8 @@ void StorageSimpleReplicatedMergeTree::waitForPartsOnReplicas(const Strings & pa
             }
 
             /// For a marker of a removed range: the replicas that have removed the parts.
-            auto entry = PartEntry::parse(data);
             for (const auto & replica : replicas)
-                if (!entry.hasReplica(replica))
+                if (!containing.entry.hasReplica(replica))
                     unfinished_replicas.insert(replica);
         }
 
@@ -825,9 +849,14 @@ bool StorageSimpleReplicatedMergeTree::optimize(
 
     if (!partition && final)
     {
+        /// The partitions of the common set of parts: a replica of `DistributedMergeTree` has only some of the parts.
         NameSet partition_ids;
-        for (const auto & part : getDataPartsVectorForInternalUsage())
-            partition_ids.insert(part->info.getPartitionId());
+        {
+            std::lock_guard lock(state_mutex);
+            for (const auto & [partition_id, parts] : common_parts)
+                if (std::ranges::any_of(parts, [](const auto & elem) { return !isDropMarker(elem.first); }))
+                    partition_ids.insert(partition_id);
+        }
 
         for (const auto & partition_id : partition_ids)
         {

@@ -621,7 +621,16 @@ void StorageSimpleReplicatedMergeTree::waitForMutation(Int64 version, size_t mut
                 throw Exception(ErrorCodes::UNFINISHED, "Mutation {} was killed", mutation_id);
 
             if (isMutationDoneOnReplica(version))
-                break;
+            {
+                /// A replica of `DistributedMergeTree` has only some of the parts, and its queries read the other parts
+                /// from the replicas that have them.
+                lock.unlock();
+                const bool is_applied_to_other_parts = isMutationAppliedToPartsOfOtherReplicas(version);
+                lock.lock();
+
+                if (is_applied_to_other_parts)
+                    break;
+            }
 
             /// The mutations are applied in the order of their versions, so the mutation cannot be done while an earlier mutation fails.
             for (auto it = mutations.begin(); it != mutations.end() && it->first <= version; ++it)

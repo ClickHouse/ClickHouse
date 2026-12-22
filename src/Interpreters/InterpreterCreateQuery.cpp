@@ -5247,7 +5247,9 @@ void InterpreterCreateQuery::convertMergeTreeTableIfPossible(ASTCreateQuery & cr
             "Table engine conversion is supported only for MergeTree family engines");
 
     String engine_name = create.storage->engine->name;
-    const bool is_simple_replicated = engine_name.starts_with("SimpleReplicated");
+    /// The engines of the `DistributedMergeTree` family are replicated in the same way.
+    const bool is_simple_replicated = engine_name.starts_with("SimpleReplicated")
+        || (engine_name.starts_with("Distributed") && engine_name.ends_with("MergeTree"));
     if (engine_name.starts_with("Replicated") || is_simple_replicated)
     {
         if (to_replicated)
@@ -5255,7 +5257,7 @@ void InterpreterCreateQuery::convertMergeTreeTableIfPossible(ASTCreateQuery & cr
 
         if (is_simple_replicated)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "Table engine conversion is not supported for the engines of the SimpleReplicatedMergeTree family");
+                "Table engine conversion is not supported for the engines of the SimpleReplicatedMergeTree and DistributedMergeTree families");
     }
     else if (!to_replicated)
        throw Exception(ErrorCodes::INCORRECT_QUERY, "Can not attach table as not replicated, table is already not replicated");

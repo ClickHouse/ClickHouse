@@ -252,8 +252,10 @@ void SimpleReplicatedMergeMutateTask::prepare()
         for (const auto & part : task.source_parts)
         {
             ttl_infos.update(part->ttl_infos);
+            /// A source part that is read from another replica (in `DistributedMergeTree`) is not on a disk of the table.
             auto disk_name = part->getDataPartStorage().getDiskName();
-            max_volume_index = std::max(max_volume_index, storage.getStoragePolicy()->getVolumeIndexByDiskName(disk_name));
+            if (auto volume_index = storage.getStoragePolicy()->tryGetVolumeIndexByDiskName(disk_name))
+                max_volume_index = std::max(max_volume_index, *volume_index);
         }
 
         reserved_space = storage.balancedReservation(

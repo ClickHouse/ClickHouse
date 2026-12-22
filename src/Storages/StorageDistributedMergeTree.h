@@ -1,0 +1,262 @@
+#pragma once
+
+#include <Storages/MergeTree/Distributed/DistributedMergeTreePlacement.h>
+#include <Storages/StorageSimpleReplicatedMergeTree.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+
+
+namespace DB
+{
+
+class DistributedMergeTreeRemoteIOService;
+
+/** The table engine `DistributedMergeTree`: a `MergeTree` table whose replicas observe one common set of data parts,
+  * while every part is stored only by some of the replicas.
+  *
+  * It is `SimpleReplicatedMergeTree` with another notion of a replica. A replica of `SimpleReplicatedMergeTree` has a copy
+  * of all data, which is impractical for a large number of replicas. A replica of `DistributedMergeTree` is a server
+  * that observes the common set of parts in Keeper and has some of the parts:
+  *
+  * - the replicas that have a part are recorded by the child nodes of the node of the part,
+  *   `{table_path}/parts/{partition_id}/{part_name}/replica:{replica}`, see `PartReplicasLayout::InChildNodes`.
+  *   A part that is on a storage that is shared between the replicas is recorded in the same way,
+  *   by the node `disk:{disk_name}`;
+  *
+  * - how many replicas have to store a part is set by the settings of the table: `distributed_replicas_per_part`,
+  *   `distributed_availability_zones_per_part`, `distributed_shared_disks_per_part`. Which replicas store a part
+  *   is decided by rendezvous hashing, see `DistributedMergeTreePlacement`: a replica that is chosen for a part
+  *   fetches the part, and the other replicas do not. A replica can be declared as not storing parts at all
+  *   (`distributed_store_parts = 0`): it observes the common set of parts and processes queries;
+  *
+  * - a replica reads the parts that it does not have from the replicas that have them, by the remote IO,
+  *   see `DistributedMergeTreeRemoteIO.h`: such a part is opened as an ordinary data part on a read-only disk
+  *   that requests the files from another replica. The part is not in the working set of the replica.
+  *
+  * The working replicas have ephemeral nodes in `{table_path}/active_replicas/{replica}` with their addresses,
+  * their availability zones and whether they store parts, so a replica finds out about the other replicas by one listing.
+  */
+class StorageDistributedMergeTree final : public StorageSimpleReplicatedMergeTree
+{
+public:
+    StorageDistributedMergeTree(
+        const TableZnodeInfo & zookeeper_info_,
+        LoadingStrictnessLevel mode,
+        const StorageID & table_id_,
+        const String & relative_data_path_,
+        const StorageInMemoryMetadata & metadata_,
+        ContextMutablePtr context_,
+        const String & date_column_name,
+        const MergingParams & merging_params_,
+        std::unique_ptr<MergeTreeSettings> settings_,
+        bool need_check_structure);
+
+    ~StorageDistributedMergeTree() override;
+
+    std::string getName() const override { return "Distributed" + merging_params.getModeName() + "MergeTree"; }
+
+    void startup() override;
+    void shutdown(bool is_drop) override;
+
+    void read(
+        QueryPlan & query_plan,
+        const Names & column_names,
+        const StorageSnapshotPtr & storage_snapshot,
+        SelectQueryInfo & query_info,
+        ContextPtr context,
+        QueryProcessingStage::Enum processed_stage,
+        size_t max_block_size,
+        size_t num_streams) override;
+
+    /// The replica has only some of the parts, so it does not know the number of rows of the table without reading the parts:
+    /// `totalRows` is the number of rows that this replica has.
+    bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr) const override { return false; }
+
+private:
+    using Replica = DistributedMergeTreeReplica;
+    using Placement = DistributedMergeTreePlacement;
+
+    struct ReplicaState
+    {
+        Replica replica;
+        /// The moment when the replica was found not working (in milliseconds of the monotonic clock), zero if it is working.
+        /// A replica that does not work for a short time still counts as a replica that stores its parts.
+        UInt64 inactive_since_ms = 0;
+    };
+
+    /// What the replica knows about the replicas of the table. It is immutable: a new one is made when something changes.
+    struct Replicas
+    {
+        /// It is changed when the set of replicas or their properties change: what was decided about the placement
+        /// of the parts with another generation is decided again.
+        UInt64 generation = 0;
+        MapWithMemoryTracking<String, ReplicaState> replicas;
+        /// The replicas that can obtain a part: the working replicas that store parts. The pointers are to `replicas`.
+        /// A replica that does not work for a short time is not one of them, but it counts as a replica that stores its parts,
+        /// see `tryGetStoring`: its parts are not copied, and the new parts are stored by the working replicas.
+        Placement::Replicas candidates;
+
+        /// A replica that stores parts, working or not working for a short time.
+        const Replica * tryGetStoring(const String & name) const;
+        /// A replica that is working.
+        const Replica * tryGetActive(const String & name) const;
+    };
+
+    using ReplicasPtr = std::shared_ptr<const Replicas>;
+
+    /// --- The replicas of the table ---
+
+    void activateReplica(const zkutil::ZooKeeperPtr & zookeeper) override;
+    void deactivateReplica() override;
+    void syncReplicasWithKeeper(const zkutil::ZooKeeperPtr & zookeeper) override;
+
+    String getActiveReplicasPath() const;
+    /// How this replica describes itself for the other replicas.
+    Replica getThisReplica() const;
+    ReplicasPtr getReplicas() const;
+
+    /// --- The placement of parts ---
+
+    bool shouldObtainPart(const MergeTreePartInfo & info, const String & part_name) override;
+    bool shouldObtainPartByEntry(const MergeTreePartInfo & info, const String & part_name, const PartEntryInKeeper & entry) override;
+    void onSyncedWithKeeper(const zkutil::ZooKeeperPtr & zookeeper) override;
+
+    DistributedMergeTreePlacementRule getPlacementRule() const;
+    UInt64 getPlacementHash(const MergeTreePartInfo & info) const;
+    /// The replicas that store parts and have the part according to its entry, except for this replica.
+    Placement::Replicas getOtherStoringHolders(const Replicas & replicas, const PartEntry & entry) const;
+
+    /// Whether the part is stored as reliably as the settings of the table require, or as reliably as it is possible
+    /// with the replicas that the table has. `with_this_replica`: this replica counts if it has the part.
+    bool isStoredReliably(const Replicas & replicas_snapshot, const MergeTreePartInfo & info, const PartEntry & entry, bool with_this_replica) const;
+
+    /// The periodic work of the replica that is specific to the engine.
+    void placementTask();
+    /// Removes the local parts that the replica does not have to keep:
+    /// - a part that is replaced in the common set by a part that this replica does not store, when the latter is stored reliably
+    ///   by other replicas. Until then the replica keeps the part: it is read by the queries and by the merge that produces the result;
+    /// - if the replica does not store parts: a part that it has written, when the part is stored reliably by other replicas.
+    /// Returns true if there are parts that will be removed later.
+    bool removeUnneededLocalParts(const zkutil::ZooKeeperPtr & zookeeper);
+    /// Forgets the replicas that do not work for too long. Returns true if a replica is forgotten.
+    bool hasExpiredInactiveReplicas() const;
+
+    /// --- Reading the parts of other replicas ---
+
+    /// A part to read from another replica.
+    struct RemotePartToRead
+    {
+        String name;
+        /// The replicas that have it.
+        Strings replicas;
+    };
+
+    /// The parts that a query has to read: the parts of the common set, or the parts they are made of if a merge or a mutation
+    /// is not finished yet. `local_parts` are the parts of the snapshot of the query.
+    /// Returns nothing if the common set of parts in memory is obsolete, then `partitions_to_sync` has to be synchronized.
+    struct PartsToRead
+    {
+        DataPartsVector local;
+        VectorWithMemoryTracking<RemotePartToRead> remote;
+    };
+    std::optional<PartsToRead> tryChoosePartsToRead(
+        const zkutil::ZooKeeperPtr & zookeeper, const DataPartsVector & local_parts, NameSet & partitions_to_sync);
+    PartsToRead choosePartsToRead(const DataPartsVector & local_parts);
+
+    /// The entries of the parts of the common set that the replica does not have. They are cached for a short time.
+    VectorWithMemoryTracking<std::optional<PartEntry>> getEntriesOfRemoteParts(
+        const zkutil::ZooKeeperPtr & zookeeper, const VectorWithMemoryTracking<std::pair<MergeTreePartInfo, String>> & parts);
+
+    /// Opens a part of another replica: the result is a data part on a disk that reads the files from that replica.
+    DataPartPtr getRemotePart(const RemotePartToRead & part);
+    DataPartPtr openRemotePart(const Replica & replica, const String & part_name) const;
+
+    /// --- Merges and mutations ---
+
+    /// The result of a merge or of a mutation is produced by one replica: the one that has created the ephemeral node `lock`
+    /// in the node of the part. The other replicas that store the part fetch it.
+    bool isPartProducedByOneReplica() const override { return true; }
+    bool tryStartProducingPart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, String & reason) override;
+    void stopProducingPart(const String & part_name) override;
+    DataPartPtr tryGetSourcePartOfAnotherReplica(const PartEntry & entry, const String & source_part_name) override;
+    bool canReplaceSourcePart(const MergeTreePartInfo & info, const PartEntryInKeeper & entry) const override;
+    bool isMutationAppliedToPartsOfOtherReplicas(Int64 version) override;
+
+    /// The parts to merge are selected by what is recorded in Keeper about the parts, not by the local parts:
+    /// the replica has only some of the parts, and the parts that are adjacent in the common set are usually on different replicas.
+    /// The merges of a partition are assigned by one replica, see `isMergeSelectorOfPartition`.
+    std::expected<String, SelectMergeFailure> selectAndAssignMerge(
+        const zkutil::ZooKeeperPtr & zookeeper,
+        const StorageMetadataPtr & metadata_snapshot,
+        bool aggressive,
+        const String & partition_id,
+        bool final,
+        bool deduplicate,
+        const Names & deduplicate_by_columns,
+        bool cleanup,
+        bool optimize_skip_merged_partitions) override;
+
+    /// Whether this replica is the one that assigns the merges of the partition in background: the working replica
+    /// with the highest score for the partition. So the replicas do not select the same parts at the same time.
+    bool isMergeSelectorOfPartition(const Replicas & replicas_snapshot, const String & partition_id) const;
+
+    /// What the replica that assigns merges knows about a part of the common set.
+    struct MergeCandidate
+    {
+        UInt64 rows = 0;
+        UInt64 bytes_on_disk = 0;
+        time_t create_time = 0;
+        /// The part is produced and it is stored reliably.
+        bool can_be_merged = false;
+        UInt64 checked_ms = 0;
+    };
+
+    /// Reads the entries of the parts that are not known yet, and of the parts that could not be merged the last time.
+    void updateMergeCandidates(
+        const zkutil::ZooKeeperPtr & zookeeper, const Replicas & replicas_snapshot,
+        const VectorWithMemoryTracking<std::pair<MergeTreePartInfo, String>> & parts);
+
+    std::mutex merge_candidates_mutex;
+    UnorderedMapWithMemoryTracking<String, MergeCandidate> merge_candidates TSA_GUARDED_BY(merge_candidates_mutex);
+
+    std::mutex production_mutex;
+    MapWithMemoryTracking<String, zkutil::EphemeralNodeHolderPtr> production_locks TSA_GUARDED_BY(production_mutex);
+
+    zkutil::EphemeralNodeHolderPtr active_replica_node;
+
+    mutable std::mutex replicas_mutex;
+    ReplicasPtr replicas TSA_GUARDED_BY(replicas_mutex);
+
+    /// What is decided about the placement of the parts that the replica does not have, for the generation of `replicas`.
+    std::mutex placement_mutex;
+    UInt64 placement_generation TSA_GUARDED_BY(placement_mutex) = 0;
+    /// Whether the replica can be chosen for the part, see `Placement::canBeHolder`.
+    UnorderedMapWithMemoryTracking<String, bool> can_be_holder TSA_GUARDED_BY(placement_mutex);
+    /// The parts that the replica could be chosen for, but enough replicas have them.
+    UnorderedSetWithMemoryTracking<String> parts_with_enough_holders TSA_GUARDED_BY(placement_mutex);
+
+    BackgroundSchedulePoolTaskHolder placement_task;
+    UInt64 last_placement_refresh_ms = 0;
+
+    std::shared_ptr<DistributedMergeTreeRemoteIOService> remote_io_endpoint;
+
+    struct RemotePart
+    {
+        DataPartPtr part;
+        String replica;
+        UInt64 last_used_ms = 0;
+    };
+
+    struct CachedEntry
+    {
+        PartEntry entry;
+        UInt64 loaded_ms = 0;
+    };
+
+    std::mutex remote_parts_mutex;
+    MapWithMemoryTracking<String, RemotePart> remote_parts TSA_GUARDED_BY(remote_parts_mutex);
+    UnorderedMapWithMemoryTracking<String, CachedEntry> entries_of_remote_parts TSA_GUARDED_BY(remote_parts_mutex);
+};
+
+}

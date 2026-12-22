@@ -7,6 +7,7 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMergeTree.h>
 #include <Storages/StorageReplicatedMergeTree.h>
+#include <Storages/StorageDistributedMergeTree.h>
 #include <Storages/StorageSimpleReplicatedMergeTree.h>
 #include <Storages/TableZnodeInfo.h>
 
@@ -59,6 +60,7 @@ namespace Setting
 {
     extern const SettingsBool allow_deprecated_syntax_for_merge_tree;
     extern const SettingsBool allow_reserved_column_names;
+    extern const SettingsBool enable_distributed_merge_tree;
     extern const SettingsBool enable_simple_replicated_merge_tree;
     extern const SettingsBool enable_unique_key;
     extern const SettingsBool allow_suspicious_primary_key;
@@ -237,6 +239,13 @@ static bool isSimpleReplicated(const String & engine_name)
     return engine_name.starts_with("SimpleReplicated") && engine_name.ends_with("MergeTree");
 }
 
+/// Returns whether this is a table engine of the `DistributedMergeTree` family: it has the same arguments as a Replicated one.
+/// The `Distributed` table engine itself is not one of them.
+static bool isDistributedMergeTree(const String & engine_name)
+{
+    return engine_name.starts_with("Distributed") && engine_name.ends_with("MergeTree");
+}
+
 /// A refresh of a materialized view creates the target table again from its stored definition: the query has a parent table.
 /// `CREATE OR REPLACE` creates the table with a copy of the context of the query, and the copy does not have the parent table.
 static bool isCreatedAgainByRefresh(const ContextPtr & context)
@@ -247,12 +256,14 @@ static bool isCreatedAgainByRefresh(const ContextPtr & context)
     return context->hasQueryContext() && context->getQueryContext()->getParentTable();
 }
 
-/// Returns the part of the name of a table engine between "Replicated" or "SimpleReplicated" (if any) and "MergeTree".
+/// Returns the part of the name of a table engine between "Replicated", "SimpleReplicated" or "Distributed" (if any) and "MergeTree".
 static std::string_view getNamePart(const String & engine_name)
 {
     std::string_view name_part = engine_name;
     if (name_part.starts_with("SimpleReplicated"))
         name_part.remove_prefix(strlen("SimpleReplicated"));
+    else if (isDistributedMergeTree(engine_name))
+        name_part.remove_prefix(strlen("Distributed"));
     else if (name_part.starts_with("Replicated"))
         name_part.remove_prefix(strlen("Replicated"));
 
@@ -277,7 +288,7 @@ static TableZnodeInfo extractZooKeeperPathAndReplicaNameFromEngineArgs(
     bool validate_substitutions,
     bool validate_injected_defaults)
 {
-    chassert(isReplicated(engine_name) || isSimpleReplicated(engine_name));
+    chassert(isReplicated(engine_name) || isSimpleReplicated(engine_name) || isDistributedMergeTree(engine_name));
 
     bool is_extended_storage_def = engine_args.empty() || isExtendedStorageDef(query);
 
@@ -390,7 +401,7 @@ std::optional<TableZnodeInfo> extractZnodeInfoFromReplicatedTableDef(
         return {};
 
     const String & engine_name = query.storage->engine->name;
-    if (!isReplicated(engine_name) && !isSimpleReplicated(engine_name))
+    if (!isReplicated(engine_name) && !isSimpleReplicated(engine_name) && !isDistributedMergeTree(engine_name))
         return {};
 
     ASTs engine_args;
@@ -587,7 +598,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     const Settings & local_settings = args.getLocalContext()->getSettingsRef();
 
     const bool simple_replicated = isSimpleReplicated(args.engine_name);
-    const bool replicated = isReplicated(args.engine_name) || simple_replicated;
+    const bool distributed = isDistributedMergeTree(args.engine_name);
+    const bool replicated = isReplicated(args.engine_name) || simple_replicated || distributed;
     std::string_view name_part = getNamePart(args.engine_name);
 
     /// Fresh definitions only, as for the other experimental features: a table that already exists is loaded without the setting.
@@ -599,6 +611,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         && !local_settings[Setting::enable_simple_replicated_merge_tree])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "The table engine {} is experimental. Set `enable_simple_replicated_merge_tree` setting to enable it", args.engine_name);
+
+    if (distributed && isFreshDefinition(args.mode) && !isCreatedAgainByRefresh(args.getLocalContext())
+        && !local_settings[Setting::enable_distributed_merge_tree])
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "The table engine {} is experimental. Set `enable_distributed_merge_tree` setting to enable it", args.engine_name);
 
     MergeTreeData::MergingParams merging_params;
     merging_params.mode = MergeTreeData::MergingParams::Ordinary;
@@ -1460,6 +1477,21 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         bool need_check_table_structure = true;
         if (auto txn = args.getLocalContext()->getZooKeeperMetadataTransaction())
             need_check_table_structure = txn->isInitialQuery();
+
+        if (distributed)
+        {
+            return std::make_shared<StorageDistributedMergeTree>(
+                zookeeper_info,
+                args.mode,
+                args.table_id,
+                args.relative_data_path,
+                metadata,
+                context,
+                date_column_name,
+                merging_params,
+                std::move(storage_settings),
+                need_check_table_structure);
+        }
 
         if (simple_replicated)
         {
@@ -5253,6 +5285,87 @@ or on the internals of `ReplicatedMergeTree`, such as its nodes in ClickHouse Ke
         .description = "The version of the VersionedCollapsingMergeTree engine that is replicated in the same way as SimpleReplicatedMergeTree.",
         .syntax = "ENGINE = SimpleReplicatedVersionedCollapsingMergeTree('zoo_path', 'replica_name', sign, version) ORDER BY expr",
         .related = {"VersionedCollapsingMergeTree", "SimpleReplicatedMergeTree"}});
+
+    factory.registerStorage("DistributedMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
+        .description = R"DOCS_MD(
+# DistributedMergeTree table engine
+
+This engine is experimental. Set `enable_distributed_merge_tree = 1` to create tables with it.
+
+A `DistributedMergeTree` table is a `MergeTree` table with many replicas, where a replica is a server that observes the set of data parts of the table
+and has only some of the parts. It is `SimpleReplicatedMergeTree` with another notion of a replica: the set of data parts in ClickHouse Keeper
+is common for all replicas, but a part is stored by a few replicas (or on a storage that is shared between the replicas) instead of all of them.
+
+```sql
+CREATE TABLE t (key UInt64, value String)
+ENGINE = DistributedMergeTree('/clickhouse/tables/t', '{replica}')
+ORDER BY key
+SETTINGS distributed_replicas_per_part = 3, distributed_availability_zones_per_part = 2
+```
+
+## Where the parts are {#where-the-parts-are}
+
+The replicas that have a part are recorded in ClickHouse Keeper by the child nodes of the node of the part:
+`{table_path}/parts/{partition_id}/{part_name}/replica:{replica}`. A part that is on a shared disk has the child node `disk:{disk_name}`.
+
+A part is stored by the replica that has written it and by the replicas that are chosen for it, until the rule of the table is satisfied:
+
+- `distributed_replicas_per_part` - the minimum number of replicas that store a part;
+- `distributed_availability_zones_per_part` - the minimum number of availability zones of these replicas (`distributed_availability_zone` is the zone of a replica);
+- `distributed_shared_disks_per_part` - a part that is on that many shared disks (`distributed_shared_disks`) does not need the replicas.
+
+The replicas are chosen by rendezvous hashing of `distributed_placement_key`: `part` spreads the parts over all replicas, `partition` keeps
+the parts of a partition together, `table` keeps all parts on the same replicas. `distributed_placement_groups` bounds the number of different
+sets of replicas, and so the number of replicas that a query has to ask.
+
+A replica with `distributed_store_parts = 0` does not store parts: it is a stateless compute replica that observes the set of parts and processes queries.
+A part that it has written is kept by it only until the replicas that store parts have obtained it.
+
+A replica that stops working keeps counting as a replica that stores its parts for `distributed_inactive_replica_timeout` seconds. After that
+the other replicas obtain its parts.
+
+## Reading {#reading}
+
+A replica reads the parts that it does not have from the replicas that have them: a part of another replica is opened as an ordinary data part
+whose files are requested from that replica by the interserver HTTP server (the remote IO).
+)DOCS_MD",
+        .syntax = "ENGINE = DistributedMergeTree('zoo_path', 'replica_name') ORDER BY expr",
+        .related = {"SimpleReplicatedMergeTree", "ReplicatedMergeTree", "MergeTree"}});
+
+    factory.registerStorage("DistributedCollapsingMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
+        .description = "The version of the CollapsingMergeTree engine whose replicas store only some of the data parts, as in DistributedMergeTree.",
+        .syntax = "ENGINE = DistributedCollapsingMergeTree('zoo_path', 'replica_name', sign) ORDER BY expr",
+        .related = {"CollapsingMergeTree", "DistributedMergeTree"}});
+
+    factory.registerStorage("DistributedReplacingMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
+        .description = "The version of the ReplacingMergeTree engine whose replicas store only some of the data parts, as in DistributedMergeTree.",
+        .syntax = "ENGINE = DistributedReplacingMergeTree('zoo_path', 'replica_name'[, ver [, is_deleted]]) ORDER BY expr",
+        .related = {"ReplacingMergeTree", "DistributedMergeTree"}});
+
+    factory.registerStorage("DistributedAggregatingMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
+        .description = "The version of the AggregatingMergeTree engine whose replicas store only some of the data parts, as in DistributedMergeTree.",
+        .syntax = "ENGINE = DistributedAggregatingMergeTree('zoo_path', 'replica_name') ORDER BY expr",
+        .related = {"AggregatingMergeTree", "DistributedMergeTree"}});
+
+    factory.registerStorage("DistributedSummingMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
+        .description = "The version of the SummingMergeTree engine whose replicas store only some of the data parts, as in DistributedMergeTree.",
+        .syntax = "ENGINE = DistributedSummingMergeTree('zoo_path', 'replica_name'[, columns]) ORDER BY expr",
+        .related = {"SummingMergeTree", "DistributedMergeTree"}});
+
+    factory.registerStorage("DistributedCoalescingMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
+        .description = "The version of the CoalescingMergeTree engine whose replicas store only some of the data parts, as in DistributedMergeTree.",
+        .syntax = "ENGINE = DistributedCoalescingMergeTree('zoo_path', 'replica_name'[, columns]) ORDER BY expr",
+        .related = {"CoalescingMergeTree", "DistributedMergeTree"}});
+
+    factory.registerStorage("DistributedGraphiteMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
+        .description = "The version of the GraphiteMergeTree engine whose replicas store only some of the data parts, as in DistributedMergeTree.",
+        .syntax = "ENGINE = DistributedGraphiteMergeTree('zoo_path', 'replica_name', config_section) ORDER BY expr",
+        .related = {"GraphiteMergeTree", "DistributedMergeTree"}});
+
+    factory.registerStorage("DistributedVersionedCollapsingMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
+        .description = "The version of the VersionedCollapsingMergeTree engine whose replicas store only some of the data parts, as in DistributedMergeTree.",
+        .syntax = "ENGINE = DistributedVersionedCollapsingMergeTree('zoo_path', 'replica_name', sign, version) ORDER BY expr",
+        .related = {"VersionedCollapsingMergeTree", "DistributedMergeTree"}});
 }
 
 }

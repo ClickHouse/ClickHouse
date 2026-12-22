@@ -63,7 +63,7 @@ const char * SimpleReplicatedPartEntry::typeToString(Type type)
     }
 }
 
-String SimpleReplicatedPartEntry::toString() const
+String SimpleReplicatedPartEntry::toString(bool with_replicas) const
 {
     WriteBufferFromOwnString out;
 
@@ -89,10 +89,14 @@ String SimpleReplicatedPartEntry::toString() const
     out << "block ids: ";
     writeStrings(out, block_ids);
 
+    out << "rows: " << rows << "\n"
+        << "bytes on disk: " << bytes_on_disk << "\n"
+        << "bytes uncompressed: " << bytes_uncompressed << "\n";
+
     out << "part header: " << part_header << "\n";
 
     out << "replicas: ";
-    writeStrings(out, replicas);
+    writeStrings(out, with_replicas ? replicas : Strings{});
 
     out << "replicas with sources: ";
     writeStrings(out, replicas_with_sources);
@@ -160,6 +164,10 @@ SimpleReplicatedPartEntry SimpleReplicatedPartEntry::parse(const String & str)
 
     in >> "block ids: ";
     res.block_ids = readStrings(in);
+
+    in >> "rows: " >> res.rows >> "\n";
+    in >> "bytes on disk: " >> res.bytes_on_disk >> "\n";
+    in >> "bytes uncompressed: " >> res.bytes_uncompressed >> "\n";
 
     in >> "part header: " >> res.part_header >> "\n";
 
@@ -346,8 +354,16 @@ void SimpleReplicatedPartEntry::setReplicasWithSources(const std::vector<SimpleR
     };
 
     oldest_rows_time = 0;
+    rows = 0;
+    bytes_on_disk = 0;
+    bytes_uncompressed = 0;
     for (const auto & source_entry : source_entries)
+    {
         update_min_time(oldest_rows_time, source_entry.getOldestRowsTime());
+        rows += source_entry.rows;
+        bytes_on_disk += source_entry.bytes_on_disk;
+        bytes_uncompressed += source_entry.bytes_uncompressed;
+    }
 
     /// For every source part: the replicas that have all its rows.
     std::vector<Strings> replicas_with_data;

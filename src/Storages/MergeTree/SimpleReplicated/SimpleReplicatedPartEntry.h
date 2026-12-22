@@ -78,6 +78,13 @@ struct SimpleReplicatedPartEntry
     /// The identifiers of the blocks for deduplication that were registered along with the part (for `Insert`).
     Strings block_ids;
 
+    /// The size of the part as it was known when the entry was created: the exact size of a part that was written as a whole,
+    /// and the total size of the source parts for `Merge` and `Mutate` (the result can be smaller).
+    /// A replica of `DistributedMergeTree` selects the parts to merge by these sizes: it does not have most of the parts.
+    UInt64 rows = 0;
+    UInt64 bytes_on_disk = 0;
+    UInt64 bytes_uncompressed = 0;
+
     /// The hash of the columns and the checksums of the part, see `ReplicatedMergeTreePartHeader`.
     /// It is empty while no replica has produced the part: for a merge or a mutation that is assigned but not finished.
     /// The first replica that finishes it writes the value, and the other replicas compare their results with it.
@@ -85,7 +92,13 @@ struct SimpleReplicatedPartEntry
 
     /// The replicas that have the part.
     /// For `Drop`: the replicas that have removed the parts covered by the entry.
+    /// In `DistributedMergeTree` the names are not a part of the value: every replica has a child node of the node of the part,
+    /// and the code that reads the entry from Keeper fills the field, see `StorageSimpleReplicatedMergeTree::tryReadPartEntries`.
     Strings replicas;
+
+    /// The shared disks that have the part (only in `DistributedMergeTree`): every replica can read the part from such a disk.
+    /// They are not a part of the value either: every disk has a child node of the node of the part.
+    Strings shared_disks;
 
     /// The replicas that had the data of all source parts at the moment when the entry was created (for `Merge` and `Mutate`):
     /// every source part was either on the replica or was itself made of the parts that were on the replica.
@@ -111,7 +124,8 @@ struct SimpleReplicatedPartEntry
     };
     std::vector<ReplicaWithSomeSources> replicas_with_some_sources;
 
-    [[nodiscard]] String toString() const;
+    /// Without `with_replicas` the names of the replicas that have the part are not written, see `replicas`.
+    [[nodiscard]] String toString(bool with_replicas = true) const;
     static SimpleReplicatedPartEntry parse(const String & str);
 
     [[nodiscard]] bool hasReplica(const String & replica) const;
@@ -150,12 +164,12 @@ struct SimpleReplicatedPartEntry
     /// the other source parts. Returns false if nothing is changed.
     bool removeReplicaWithSourcePart(const String & replica, const String & part_name, MergeTreeDataFormatVersion format_version);
 
-    /// Fills `replicas_with_sources`, `replicas_with_some_sources` and `oldest_rows_time` of an entry that replaces
+    /// Fills `replicas_with_sources`, `replicas_with_some_sources`, `oldest_rows_time` and the size of an entry that replaces
     /// the parts `source_entries` (they correspond to `source_parts`) in the common set.
     void setReplicasWithSources(const std::vector<SimpleReplicatedPartEntry> & source_entries);
 
-    /// Whether some replica has the part, so it can be fetched.
-    [[nodiscard]] bool isProduced() const { return type != Type::Drop && !part_header.empty() && !replicas.empty(); }
+    /// Whether some replica has the part, so it can be fetched, or the part is on a shared disk.
+    [[nodiscard]] bool isProduced() const { return type != Type::Drop && !part_header.empty() && (!replicas.empty() || !shared_disks.empty()); }
 
     [[nodiscard]] static const char * typeToString(Type type);
 };
