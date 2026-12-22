@@ -692,51 +692,14 @@ namespace QueryPlanFormat
 
     using PerPlanColumnMaps = UnorderedMapWithMemoryTracking<const QueryPlan *, PrettyColumnNameMap>;
 
-    static void buildPrettyNamesForNode(
+    static void buildPrettyNamesForOneNode(
         const QueryPlan::Node * node,
         PrettyColumnNameMap & pretty_names,
         PrettyRuntimeFilterNameMap & runtime_filter_names,
         PrettySetNameMap & subquery_set_names,
-        PerPlanColumnMaps & per_plan_columns,
-        bool only_built_child_plans,
         CancellationBudget & budget,
-        FragmentWalk * fragment_walk = nullptr)
+        const FragmentWalk * fragment_walk)
     {
-        for (auto it = node->children.rbegin(); it != node->children.rend(); ++it)
-            buildPrettyNamesForNode(
-                *it, pretty_names, runtime_filter_names, subquery_set_names, per_plan_columns, only_built_child_plans, budget, fragment_walk);
-
-        /// Continue into the fragment that sends to a receive step, so that the fragments are walked in the order of the
-        /// plan before the cut, as plain `EXPLAIN` walks it, and in the same naming scope.
-        if (fragment_walk)
-        {
-            if (auto it = fragment_walk->inputs.find(node->step.get()); it != fragment_walk->inputs.end())
-            {
-                const auto * sending_plan = it->second;
-                if (fragment_walk->visited.insert(sending_plan).second && sending_plan->getRootNode())
-                    buildPrettyNamesForNode(
-                        sending_plan->getRootNode(), pretty_names, runtime_filter_names, subquery_set_names, per_plan_columns,
-                        only_built_child_plans, budget, fragment_walk);
-            }
-        }
-
-        for (auto * child_plan :
-            only_built_child_plans ? node->step->getBuiltChildPlans() : node->step->getChildPlans(/*for_explain=*/ true))
-        {
-            if (child_plan && child_plan->getRootNode())
-            {
-                /// A child plan is a separate naming scope. Build its column names into their own map so
-                /// the parent sees the child's output columns as leaves (trimmed identifiers) rather than
-                /// the child's internal expressions; otherwise nested plans compound the rendering, e.g.
-                /// `materialize(materialize(...))`. Runtime-filter and subquery-set names are global ids,
-                /// so they stay shared across the whole tree.
-                auto & child_columns = per_plan_columns[child_plan];
-                buildPrettyNamesForNode(
-                    child_plan->getRootNode(), child_columns, runtime_filter_names, subquery_set_names, per_plan_columns,
-                    only_built_child_plans, budget, fragment_walk);
-            }
-        }
-
         const auto & step = node->step;
         const auto & step_name = step->getName();
 
@@ -848,6 +811,85 @@ namespace QueryPlanFormat
                         budget);
                 }
             }
+        }
+    }
+
+    /// Names children and child plans before the node itself, so every node sees its inputs as
+    /// already-rendered names. Iterative, because plan depth is not bounded by the query text.
+    static void buildPrettyNamesForNode(
+        const QueryPlan::Node * root,
+        PrettyColumnNameMap & root_columns,
+        PrettyRuntimeFilterNameMap & runtime_filter_names,
+        PrettySetNameMap & subquery_set_names,
+        PerPlanColumnMaps & per_plan_columns,
+        bool only_built_child_plans,
+        CancellationBudget & budget,
+        FragmentWalk * fragment_walk = nullptr)
+    {
+        struct Frame
+        {
+            const QueryPlan::Node * node;
+            PrettyColumnNameMap * columns;
+            size_t children_taken = 0;
+            bool sending_fragment_taken = false;
+            bool child_plans_taken = false;
+        };
+
+        VectorWithMemoryTracking<Frame> stack;
+        stack.push_back({root, &root_columns});
+
+        while (!stack.empty())
+        {
+            const auto * node = stack.back().node;
+            auto * columns = stack.back().columns;
+
+            /// One child per iteration, last to first, matching the order each name is first defined in.
+            if (stack.back().children_taken < node->children.size())
+            {
+                const auto * child = node->children[node->children.size() - 1 - stack.back().children_taken];
+                ++stack.back().children_taken;
+                stack.push_back({child, columns});
+                continue;
+            }
+
+            /// Continue into the fragment that sends to a receive step, so that the fragments are walked in the order of the
+            /// plan before the cut, as plain `EXPLAIN` walks it, and in the same naming scope.
+            if (!stack.back().sending_fragment_taken)
+            {
+                stack.back().sending_fragment_taken = true;
+                if (fragment_walk)
+                {
+                    if (auto it = fragment_walk->inputs.find(node->step.get()); it != fragment_walk->inputs.end())
+                    {
+                        const auto * sending_plan = it->second;
+                        if (fragment_walk->visited.insert(sending_plan).second && sending_plan->getRootNode())
+                        {
+                            stack.push_back({sending_plan->getRootNode(), columns});
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            if (!stack.back().child_plans_taken)
+            {
+                stack.back().child_plans_taken = true;
+                /// A child plan is a separate naming scope. Build its column names into their own map so
+                /// the parent sees the child's output columns as leaves (trimmed identifiers) rather than
+                /// the child's internal expressions; otherwise nested plans compound the rendering, e.g.
+                /// `materialize(materialize(...))`. Runtime-filter and subquery-set names are global ids,
+                /// so they stay shared across the whole tree.
+                auto child_plans
+                    = only_built_child_plans ? node->step->getBuiltChildPlans() : node->step->getChildPlans(/*for_explain=*/ true);
+                /// Pushed back to front so they come off the stack front to back.
+                for (auto it = child_plans.rbegin(); it != child_plans.rend(); ++it)
+                    if (*it && (*it)->getRootNode())
+                        stack.push_back({(*it)->getRootNode(), &per_plan_columns[*it]});
+                continue;
+            }
+
+            stack.pop_back();
+            buildPrettyNamesForOneNode(node, *columns, runtime_filter_names, subquery_set_names, budget, fragment_walk);
         }
     }
 
