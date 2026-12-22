@@ -44,6 +44,11 @@ public:
         return join->joinBlock(block);
     }
 
+    VectorWithMemoryTracking<JoinColumnSource> getResultSources(const Block & result_header) const override
+    {
+        return join->getResultSources(result_header);
+    }
+
     const Block & getTotals() const override
     {
         return join->getTotals();

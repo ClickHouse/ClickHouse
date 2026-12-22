@@ -700,22 +700,39 @@ void createMissedColumns(Block & block)
 }
 
 /// Append totals from right to left block, correct types if needed
-void joinTotals(Block left_totals, Block right_totals, const TableJoin & table_join, Block & out_block)
+void joinTotals(
+    Block left_totals,
+    Block right_totals,
+    const TableJoin & table_join,
+    const VectorWithMemoryTracking<JoinColumnSource> & sources,
+    Block & out_block)
 {
+    if (sources.size() != out_block.columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The totals of a join have {} sources for the columns [{}]", sources.size(), out_block.dumpNames());
+
     if (table_join.forceNullableLeft())
         JoinCommon::convertColumnsToNullable(left_totals);
 
     if (table_join.forceNullableRight())
         JoinCommon::convertColumnsToNullable(right_totals);
 
-    for (auto & col : out_block)
+    for (size_t i = 0; i < out_block.columns(); ++i)
     {
-        if (const auto * left_col = left_totals.findByName(col.name))
-            col = *left_col;
-        else if (const auto * right_col = right_totals.findByName(col.name))
-            col = *right_col;
-        else
+        auto & col = out_block.getByPosition(i);
+        const auto & totals = sources[i].side == JoinTableSide::Left ? left_totals : right_totals;
+
+        /// An input without totals has an empty block.
+        if (totals.empty())
+        {
             col.column = col.type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst();
+        }
+        else
+        {
+            const auto & source = totals.getByPosition(sources[i].position);
+            col.column = source.column;
+            col.type = source.type;
+        }
 
         col.column = totalsColumnToSingleRow(col.column, col.type);
     }

@@ -64,6 +64,7 @@ public:
     std::string getName() const override;
     std::string getAlgorithm() const override;
     const TableJoin & getTableJoin() const override { return *table_join; }
+    VectorWithMemoryTracking<JoinColumnSource> getResultSources(const Block & result_header) const override;
     bool anyTakeLastRow() const override { return any_take_last_row; }
 
     /// A join executed by shards spills by shards: each shard has its own join, which collects the right

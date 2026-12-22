@@ -973,6 +973,36 @@ bool HashJoin::canRemoveColumnsFromLeftBlock() const
     return canRemoveColumnsFromLeftBlock(*table_join);
 }
 
+/// The left columns, the added columns, the right key of an `ASOF` join, and the other required right keys.
+VectorWithMemoryTracking<JoinColumnSource> HashJoin::getResultSources(const Block & result_header) const
+{
+    VectorWithMemoryTracking<JoinColumnSource> sources;
+    sources.reserve(result_header.columns());
+
+    const bool removes_left_columns = canRemoveColumnsFromLeftBlock();
+    for (size_t position = 0; position < is_left_column_of_result.size(); ++position)
+        if (!removes_left_columns || is_left_column_of_result[position])
+            sources.push_back({JoinTableSide::Left, position});
+
+    for (size_t position : columns_to_add_positions)
+        sources.push_back({JoinTableSide::Right, position});
+
+    const auto asof_key = rightAsofKey();
+    if (asof_key)
+        sources.push_back({JoinTableSide::Right, *asof_key});
+
+    for (size_t position : required_right_keys_positions)
+        if (position != asof_key)
+            sources.push_back({JoinTableSide::Right, position});
+
+    if (sources.size() != result_header.columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The result [{}] of a hash join has {} columns, expected {}",
+            result_header.dumpNames(), result_header.columns(), sources.size());
+
+    return sources;
+}
+
 void HashJoin::initRightBlockStructure(Block & saved_block_sample, VectorWithMemoryTracking<size_t> & saved_columns_positions)
 {
     bool multiple_disjuncts = !table_join->oneDisjunct();

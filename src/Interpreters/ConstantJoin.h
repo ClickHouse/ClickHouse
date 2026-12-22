@@ -32,6 +32,10 @@ public:
 
     std::string getAlgorithm() const override { return "CONSTANT"; }
     const TableJoin & getTableJoin() const override { return *table_join; }
+    VectorWithMemoryTracking<JoinColumnSource> getResultSources(const Block & result_header) const override
+    {
+        return getConcatenatedResultSources(result_header, right_sample_block.columns());
+    }
     bool anyTakeLastRow() const override { return any_take_last_row; }
     bool getPredicateValue() const { return constant_predicate_value; }
 

@@ -126,6 +126,8 @@ private:
     JoinPtr join;
     SetSpillables set_spillables;
     bool on_totals;
+    /// The source of each column of the output. Set when `on_totals`.
+    VectorWithMemoryTracking<JoinColumnSource> totals_sources;
     /// Whether this transform emits non-joined rows itself once all probe streams have drained.
     /// False when separate `NonJoinedBlocksTransform` processors own the emission.
     bool emit_non_joined;

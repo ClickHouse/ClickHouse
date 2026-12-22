@@ -99,6 +99,7 @@ public:
 
     std::string getAlgorithm() const override { return toString(JoinAlgorithm::GRACE_HASH); }
     const TableJoin & getTableJoin() const override { return *table_join; }
+    VectorWithMemoryTracking<JoinColumnSource> getResultSources(const Block & result_header) const override;
     bool anyTakeLastRow() const override { return any_take_last_row; }
 
     void initialize(const Block & sample_block) override;

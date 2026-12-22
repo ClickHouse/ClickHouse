@@ -258,6 +258,8 @@ public:
 
     const TableJoin & getTableJoin() const override { return *table_join; }
 
+    VectorWithMemoryTracking<JoinColumnSource> getResultSources(const Block & result_header) const override;
+
     bool isCloneSupported() const override
     {
         return getTotals().empty() && getTotalRowCount() == 0;

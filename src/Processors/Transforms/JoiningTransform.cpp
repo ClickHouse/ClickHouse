@@ -70,6 +70,9 @@ JoiningTransform::JoiningTransform(
     if (const auto & actions = join->getTableJoin().getMixedJoinExpression())
         set_spillables.add(actions->getActionsDAG());
 
+    if (on_totals)
+        totals_sources = join->getResultSources(outputs.front().getHeader());
+
     if (!join->isFilled())
         build_finished_input = &inputs.emplace_back(Block(), this); // Wait for FillingRightJoinSideTransform
 }
@@ -315,7 +318,7 @@ void JoiningTransform::transform(Chunk & chunk)
             return;
 
         res = outputs.front().getHeader().cloneEmpty();
-        JoinCommon::joinTotals(left_totals, right_totals, join->getTableJoin(), res);
+        JoinCommon::joinTotals(left_totals, right_totals, join->getTableJoin(), totals_sources, res);
     }
     else if (has_virtual_row)
     {

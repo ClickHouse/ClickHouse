@@ -651,6 +651,12 @@ JoinResultPtr SpillingHashJoin::joinBlock(Block block)
     return chosen_join->joinBlock(std::move(block));
 }
 
+/// The join that takes over returns the columns of `hash_join`, which made the header of the plan.
+VectorWithMemoryTracking<JoinColumnSource> SpillingHashJoin::getResultSources(const Block & result_header) const
+{
+    return hash_join->getResultSources(result_header);
+}
+
 void SpillingHashJoin::setTotals(const Block & block)
 {
     std::lock_guard lock(totals_mutex);

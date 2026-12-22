@@ -7,6 +7,7 @@
 #include <Core/Block.h>
 #include <Core/Block_fwd.h>
 #include <Core/Joins.h>
+#include <Interpreters/BoundJoinPredicate.h>
 #include <Interpreters/HashJoin/ScatteredBlock.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 #include <Common/Exception.h>
@@ -219,6 +220,13 @@ public:
     /// Join the block with data from left hand of JOIN to the right hand data (that was previously built by calls to addBlockToJoin).
     /// Could be called from different threads in parallel.
     virtual JoinResultPtr joinBlock(Block block) = 0;
+
+    /// For each column of `result_header`, the column of the left header or of the right header that it holds.
+    /// `result_header` is what `joinBlock` returns for the left header of the join specification.
+    [[nodiscard]] virtual VectorWithMemoryTracking<JoinColumnSource> getResultSources(const Block & result_header) const;
+
+    /// The sources of a result that has every column of the left header and then every column of the right header.
+    static VectorWithMemoryTracking<JoinColumnSource> getConcatenatedResultSources(const Block & result_header, size_t right_columns);
 
     /** Set/Get totals for right table
       * Keep "totals" (separate part of dataset, see WITH TOTALS) to use later.

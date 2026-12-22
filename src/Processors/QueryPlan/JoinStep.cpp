@@ -99,19 +99,32 @@ VectorWithMemoryTracking<std::pair<String, String>> describeJoinActions(const Jo
     return description;
 }
 
-/// The position in `block` of each column that the join returns. The names of the two input headers are unique
-/// together, so the name of a column in its header finds it in `block`.
-VectorWithMemoryTracking<size_t> getPermutationForOutputs(const Block & block, const JoinSpec & spec)
+/// The position of each column that the join returns in the result of the algorithm, whose columns are `sources`.
+VectorWithMemoryTracking<size_t> getPermutationForOutputs(const VectorWithMemoryTracking<JoinColumnSource> & sources, const JoinSpec & spec)
 {
+    std::array<VectorWithMemoryTracking<std::optional<size_t>>, 2> result_positions;
+    result_positions[0].resize(spec.left_header->columns());
+    result_positions[1].resize(spec.right_header->columns());
+    for (size_t i = 0; i < sources.size(); ++i)
+    {
+        auto & result_position = result_positions[sources[i].inputIndex()].at(sources[i].position);
+        if (!result_position)
+            result_position = i;
+    }
+
     VectorWithMemoryTracking<size_t> permutation;
     permutation.reserve(spec.outputs.size());
     for (const auto & output : spec.outputs)
     {
-        const auto & header = output.side == JoinTableSide::Left ? *spec.left_header : *spec.right_header;
-        permutation.push_back(block.getPositionByName(header.getByPosition(output.position).name));
+        const auto result_position = result_positions[output.inputIndex()][output.position];
+        if (!result_position)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "The join algorithm does not return column {} of the {} input, which the join returns",
+                output.position, output.side == JoinTableSide::Left ? "left" : "right");
+        permutation.push_back(*result_position);
     }
 
-    bool is_trivial = permutation.size() == block.columns();
+    bool is_trivial = permutation.size() == sources.size();
     for (size_t position = 0; is_trivial && position < permutation.size(); ++position)
         is_trivial = permutation[position] == position;
     if (is_trivial)
@@ -675,7 +688,7 @@ void JoinStep::updateOutputHeader()
 
 VectorWithMemoryTracking<size_t> JoinStep::getOutputPermutation(const Block & algorithm_header) const
 {
-    return getPermutationForOutputs(algorithm_header, *join_spec);
+    return getPermutationForOutputs(join->getResultSources(algorithm_header), *join_spec);
 }
 
 static ITransformingStep::Traits getStorageJoinTraits()

@@ -33,6 +33,10 @@ public:
 
     [[nodiscard]] std::string getAlgorithm() const override { return "PASTE"; }
     [[nodiscard]] const TableJoin & getTableJoin() const override { return *table_join; }
+    [[nodiscard]] VectorWithMemoryTracking<JoinColumnSource> getResultSources(const Block & result_header) const override
+    {
+        return getConcatenatedResultSources(result_header, right_sample_header->columns());
+    }
 
     /// The left and right blocks are concatenated side by side by row position.
     [[nodiscard]] bool preservesLeftBlockOrder() const override { return true; }

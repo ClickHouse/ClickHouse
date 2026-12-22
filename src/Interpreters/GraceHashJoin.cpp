@@ -590,6 +590,13 @@ JoinResultPtr GraceHashJoin::joinBlock(Block block)
     return res;
 }
 
+/// Each bucket is joined by a `HashJoin` of one structure.
+VectorWithMemoryTracking<JoinColumnSource> GraceHashJoin::getResultSources(const Block & result_header) const
+{
+    std::lock_guard lock(hash_join_mutex);
+    return hash_join->getResultSources(result_header);
+}
+
 void GraceHashJoin::setTotals(const Block & block)
 {
     std::lock_guard lock(totals_mutex);

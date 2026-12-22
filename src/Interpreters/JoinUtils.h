@@ -166,7 +166,13 @@ void checkTypesOfKeys(const Block & block_left, const Names & key_names_left, co
                       const Block & block_right, const Names & key_names_right, const String & condition_name_right);
 
 void createMissedColumns(Block & block);
-void joinTotals(Block left_totals, Block right_totals, const TableJoin & table_join, Block & out_block);
+/// `sources[i]` is the column of the left or of the right totals that column `i` of `out_block` holds.
+void joinTotals(
+    Block left_totals,
+    Block right_totals,
+    const TableJoin & table_join,
+    const VectorWithMemoryTracking<JoinColumnSource> & sources,
+    Block & out_block);
 
 /// The single row of a totals column: `arrayJoin` in the totals expression can leave more or fewer rows than one.
 /// An empty column that is not constant gets the default of `type` where it differs from the column zero (an `Enum`'s smallest value).
