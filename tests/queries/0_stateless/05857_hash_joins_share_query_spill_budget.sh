@@ -71,4 +71,5 @@ $CLICKHOUSE_CLIENT -q "
     ORDER BY event_time_microseconds
 "
 
+$CLICKHOUSE_CLIENT -q "DROP TABLE t0, t1, t2, t3, t4, t5, t6"
 $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${USER}"
