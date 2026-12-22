@@ -29,6 +29,7 @@
 namespace DB
 {
 
+class MergeTreeLeaderElection;
 class PreparedSetsCache;
 using PreparedSetsCachePtr = std::shared_ptr<PreparedSetsCache>;
 
@@ -67,6 +68,9 @@ public:
 
     bool supportsTransactions() const override { return support_transaction; }
 
+    /// A table with `leader_election` keeps using the policy it started with, see `LeaderElectionState::storage_policy`.
+    StoragePolicyPtr getStoragePolicy() const override;
+
     void read(
         QueryPlan & query_plan,
         const Names & column_names,
@@ -84,6 +88,8 @@ public:
     MutationCounters getMutationCounters() const override;
 
     SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & /*metadata_snapshot*/, ContextPtr context, bool async_insert) override;
+
+    void checkInsertIsAllowed(ContextPtr context) const override;
 
     /** Perform the next step in combining the parts.
       */
@@ -111,7 +117,39 @@ public:
     void drop() override;
     void truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr, TableExclusiveLockHolder &) override;
 
+    /// Under `leader_election`, table data lives on shared object storage that is
+    /// not owned exclusively by this node. After this storage's own `drop()` skips
+    /// cleanup, `DatabaseCatalog::dropTableFinally` must also skip its per-disk
+    /// recursive removal — otherwise the second node to drop the table retries
+    /// forever against keys the first node already deleted.
+    bool dropSkipsDataDirectoryCleanup() const override;
+
+    /// `MergeTreeData::rename` moves the data directory on every disk in the storage policy.
+    /// Under `leader_election`, the data directory is shared between nodes and the lease
+    /// path is captured at startup — neither the followers' lease path nor their in-memory
+    /// `relative_data_path` would be updated, so we refuse the rename rather than diverge.
+    void rename(const String & new_table_path, const StorageID & new_table_id) override;
+
+    /// The rejection lives here, not only in `rename`, because the default `Atomic` database
+    /// reaches a rename through `checkTableCanBeRenamed` + `renameInMemory` and never calls
+    /// `StorageMergeTree::rename` (only the on-disk/`Ordinary` path does). Overriding this hook
+    /// makes the `leader_election` rejection cover both paths.
+    void checkTableCanBeRenamed(const StorageID & new_name) const override;
+
+    /// `RENAME DATABASE` carries this table along via `renameInMemory` without ever calling
+    /// `checkTableCanBeRenamed` (and the generic check cannot be reused there — see
+    /// `IStorage::checkTableCanBeRenamedByDatabaseRename`). Reject the database-level rename too,
+    /// for the same reason as a table rename: the shared lease path is captured at startup and
+    /// there is no protocol to broadcast a new path to followers.
+    void checkTableCanBeRenamedByDatabaseRename(const String & new_database_name) const override;
+
     void alter(const AlterCommands & commands, ContextPtr context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard) override;
+
+    /// Reject metadata-mutating ALTERs under `leader_election` before the generic
+    /// `MergeTreeData` checks (which can fail with confusing errors like
+    /// "cannot modify primary key type" on a follower that has no business
+    /// running the ALTER in the first place).
+    void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
 
     ActionLock getActionLock(StorageActionBlockType action_type) override;
 
@@ -144,12 +182,13 @@ private:
 
     MergeTreeDataWriter writer;
     MergeTreeDataMergerMutator merger_mutator;
+
+    /// For block numbers. It is declared here to take the place of the padding before `cleanup_thread`.
+    SimpleIncrement increment;
+
     MergeTreeCleanupThread cleanup_thread;
 
     std::unique_ptr<MergeTreeDeduplicationLog> deduplication_log;
-
-    /// For block numbers.
-    SimpleIncrement increment;
 
     /// For clearOldBrokenDetachedParts
     AtomicStopwatch time_after_previous_cleanup_broken_detached_parts;
@@ -162,6 +201,8 @@ private:
     /// Parts that currently participate in merge or mutation.
     /// This set have to be used with `currently_processing_in_background_mutex`.
     DataParts currently_merging_mutating_parts;
+    /// Incremented under `currently_processing_in_background_mutex` each time parts stop being merged or mutated.
+    UInt64 finished_background_operations = 0;
 
     /// currently mutating parts with future version
     std::map<DataPartPtr, Int64> currently_mutating_part_future_versions;
@@ -219,7 +260,54 @@ private:
     std::map<Int64, PreparedSetsCachePtr::weak_type> mutation_prepared_sets_cache;
     PlainLightweightUpdatesSync lightweight_updates_sync;
 
+    /// The two pointers below are declared before the one-byte members that follow (`support_transaction` and the
+    /// flags after it), so that those share one word.
+    std::shared_ptr<MergeTreeLeaderElection> leader_election_ptr;
+
+    /// The state that only a table with `leader_election` has. The constructor of such a table allocates it, before
+    /// `leader_election_ptr`, so a table without `leader_election` pays one pointer for it: there is a
+    /// `StorageMergeTree` for every `MergeTree` table of the server.
+    struct LeaderElectionState
+    {
+        /// The storage policy of the table: `getStoragePolicy` returns it instead of looking up the current one in
+        /// the context. Set once in the constructor of the table, before anything runs concurrently, and never
+        /// changed afterwards: such a table requires every disk of its policy to be shared, and that is validated
+        /// only for the policy it starts with. A configuration reload may add volumes and disks to a policy
+        /// (`StoragePolicy::checkCompatibleWith`), e.g. a local one, and parts reserved or moved there would be
+        /// invisible to the next leader. A changed policy takes effect, and is validated, when the table is
+        /// attached again.
+        StoragePolicyPtr storage_policy;
+
+        /// Held while this instance is NOT the leader. The cancellation causes
+        /// `MergeTreeDataMergerMutator::merges_blocker` to report active — any in-flight
+        /// merge task aborts at the next check, and no new tasks can be scheduled.
+        /// Released when leadership is acquired.
+        ActionLock follower_merges_cancellation;
+    };
+    std::unique_ptr<LeaderElectionState> leader_election_state;
+
     const bool support_transaction;
+
+    void assertCanCommitTransaction() const override;
+
+    bool hasLeaderElection() const override;
+
+    /// Under `leader_election`, only the lease-holding leader may mutate shared object storage
+    /// (repair/detach/remove
+    /// parts, persist removal TIDs). During construction and while a follower the lease is not
+    /// held, so these maintenance writes are deferred and re-run by the leadership-acquisition
+    /// callback as the single writer. Keyed on the persisted setting rather than
+    /// `leader_election_ptr` so the very first load is
+    /// read-only on a follower.
+    bool mayMutateSharedStorage() const override;
+
+    /// Under `leader_election`, temporary part directories are created under the shared
+    /// `relative_data_path` by every participating server process, while their names are derived
+    /// from process-local counters or deterministic part names (`tmp_insert_*`, `tmp_merge_*`).
+    /// Scope them with a stable per-node token so in-flight temporary work of two
+    /// processes cannot collide during failover. Empty (no postfix) when `leader_election` is
+    /// disabled.
+    std::string getPostfixForTempPartName() const override;
 
     void loadMutations();
     /// Reads a `mutation_*.txt` entry, reporting an entry that the owner of a shared directory removed meanwhile.
@@ -262,6 +350,11 @@ private:
     /// leave an orphan copy behind whenever the removal is still refused, and every retry of the
     /// statement would add another `_tryN` directory next to it.
     void clonePartsToDetached(const DataPartsVector & parts, ContextPtr query_context);
+
+    /// A fast path for `clonePartsToDetached`, like `checkPartsCanBeRemovedNonTransactionally` is for the
+    /// removal: since the clone runs after the removal is committed, a clone that cannot pick a free name
+    /// in `detached/` would leave the parts neither in the table nor in `detached/`. Find that out first.
+    static void checkPartsCanBeClonedToDetached(const DataPartsVector & parts);
 
     /// Make part state outdated and queue it to remove without timeout
     /// If force, then stop merges and block them until part state became outdated. Throw exception if part doesn't exists
@@ -488,6 +581,14 @@ private:
     /// the commit, which merely rejects a concurrent write that a rolled-back commit would have
     /// allowed: conservative, and never a write to a read-only table.
     std::atomic<bool> readonly_commit_in_flight {false};
+
+    /// Whether destructive background cleanup (`clearOldParts*`, `clearOldMutations`, ...)
+    /// is currently allowed. When `leader_election` is off this is always true. When on,
+    /// the cleanup thread is started/stopped by the leadership callbacks, but a stalled
+    /// heartbeat can delay the loss callback past the freshness threshold while another
+    /// node legitimately takes over. `isLeader()` includes that freshness check, so the
+    /// cleanup iteration re-checks it to fail closed even when the stop callback is delayed.
+    bool canRunDestructiveCleanup() const override;
 
     friend class MergeTreeSink;
     friend class MergeTreeSinkPatch;

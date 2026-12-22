@@ -27,6 +27,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -442,6 +443,52 @@ TEST(DeleteBitmapStoreTest, AVersionLandingBelowACachedUnionIsStillRead)
     EXPECT_EQ(all->cardinality(), 4u);
 }
 
+TEST(DeleteBitmapStoreTest, AReadReadsOnlyTheVersionsAboveTheLongestCachedUnion)
+{
+    TableFixture tbl;
+    auto cache = std::make_shared<DeleteBitmapCache>(
+        "SLRU", CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes=*/ 64 << 20,
+        /*size_ratio=*/ 0.5);
+    DeleteBitmapStore store{*tbl.table, cache};
+
+    const auto target = tbl.addPart("all_1_1_0", /*first_id=*/ 0, /*rows=*/ 2000);
+    const auto target_name = target->info.getPartNameV1();
+
+    std::vector<std::pair<UInt64, DataPartPtr>> holders;
+    auto hold = [&](UInt64 version)
+    {
+        const auto holder = tbl.addPart(fmt::format("all_{0}_{0}_0", version * 10), /*first_id=*/ 100 * version, /*rows=*/ 1);
+        writeCarried(partStorage(*holder), version, target_name, bitmapWithRow(version));
+        store.loadPart(holder->info, holder->getDataPartStorage());
+        holders.emplace_back(version, holder);
+    };
+
+    hold(3);
+    hold(7);
+    /// Caches the union of 3 and 7, then the union of 3, 7 and 9.
+    ASSERT_EQ(store.readBitmap(target->info, UNBOUNDED_CSN).first->cardinality(), 2u);
+    hold(9);
+    ASSERT_EQ(store.readBitmap(target->info, UNBOUNDED_CSN).first->cardinality(), 3u);
+
+    hold(12);
+    hold(15);
+
+    /// Rewrite the cached versions on disk to kill other rows: a read that re-reads them returns those rows.
+    /// Starting from the shorter cached union would re-read 9.
+    for (const auto & [version, holder] : std::span(holders).first(3))
+    {
+        const DeleteBitmapFileOps::BitmapFile file{version, target_name};
+        partStorage(*holder).removeFile(file.fileName());
+        writeCarried(partStorage(*holder), version, target_name, bitmapWithRow(1000 + version));
+    }
+
+    const auto [all, newest] = store.readBitmap(target->info, UNBOUNDED_CSN);
+    EXPECT_EQ(newest, 15u);
+    for (const UInt64 row : {3, 7, 9, 12, 15})
+        EXPECT_TRUE(all->contains(row)) << row;
+    EXPECT_EQ(all->cardinality(), 5u);
+}
+
 TEST(DeleteBitmapStoreTest, AReadBelowEveryVersionSeesNoKills)
 {
     TableFixture tbl;
@@ -569,7 +616,7 @@ void retire(TableFixture & tbl, DeleteBitmapStore & store, DataPartPtr & part)
         tbl.table->removePartsFromWorkingSet(
             NO_TRANSACTION_RAW, {part}, /*clear_without_timeout=*/ true, lock);
     }
-    store.dropPart(*part);
+    store.dropParts({part}, tbl.table->readLockParts());
     part.reset();
     tbl.table->grabOldParts(/*force=*/ true);
 }
@@ -837,4 +884,95 @@ TEST(DeleteBitmapStoreTest, AnUnpublishedCarrierDoesNotUnpinTheSource)
     store.registerLinks(merged->info, {{target->info, version}});
 
     EXPECT_TRUE(isPinned(store, *tbl.table, *source));
+}
+
+namespace
+{
+
+/// A part that holds the only delete bitmap of `target`.
+DataPartPtr addHolderOf(const TableFixture & tbl, DeleteBitmapStore & store, const IMergeTreeDataPart & target)
+{
+    auto holder = tbl.addPart("all_2_2_0", /*first_id=*/ 100, /*rows=*/ 1);
+    DeleteBitmapFileOps::stageBitmap(
+        partStorage(*holder), {0, target.info.getPartNameV1()}, bitmapWithRow(1));
+    store.loadPart(holder->info, holder->getDataPartStorage());
+    return holder;
+}
+
+}
+
+/// No reader: the target is removed outside a transaction and nothing holds it.
+TEST(DeleteBitmapStoreTest, AnOutdatedTargetNoReaderSeesNeitherPinsItsHolderNorIsCarried)
+{
+    TableFixture tbl;
+    DeleteBitmapStore store{*tbl.table, /*cache=*/nullptr};
+
+    auto target = tbl.addPart("all_1_1_0", /*first_id=*/ 0, /*rows=*/ 4);
+    const auto holder = addHolderOf(tbl, store, *target);
+    outdate(tbl, target);
+    target.reset();
+
+    EXPECT_FALSE(isPinned(store, *tbl.table, *holder));
+    EXPECT_TRUE(store.selectCarriedBitmaps({holder->info}).empty());
+}
+
+/// A reader by ownership alone: the same removal, but `target` stays held, as by a query that took the part before.
+TEST(DeleteBitmapStoreTest, AnOutdatedTargetAReaderHoldsPinsItsHolderAndIsCarried)
+{
+    TableFixture tbl;
+    DeleteBitmapStore store{*tbl.table, /*cache=*/nullptr};
+
+    const auto target = tbl.addPart("all_1_1_0", /*first_id=*/ 0, /*rows=*/ 4);
+    const auto holder = addHolderOf(tbl, store, *target);
+    outdate(tbl, target);
+
+    EXPECT_TRUE(isPinned(store, *tbl.table, *holder));
+    EXPECT_EQ(store.selectCarriedBitmaps({holder->info}).size(), 1);
+}
+
+/// A reader by transaction alone: nothing holds the target, and with no removal recorded it counts as visible to
+/// running transactions. A removal that a running transaction predates needs a transaction manager.
+TEST(DeleteBitmapStoreTest, AnOutdatedTargetWithNoRemovalRecordedPinsItsHolderAndIsCarried)
+{
+    TableFixture tbl;
+    DeleteBitmapStore store{*tbl.table, /*cache=*/nullptr};
+
+    auto target = tbl.addPart("all_1_1_0", /*first_id=*/ 0, /*rows=*/ 4);
+    const auto holder = addHolderOf(tbl, store, *target);
+    {
+        auto lock = tbl.table->lockParts();
+        tbl.table->outdateRemovedPartsLocally({target}, lock);
+    }
+    target.reset();
+
+    EXPECT_TRUE(isPinned(store, *tbl.table, *holder));
+    EXPECT_EQ(store.selectCarriedBitmaps({holder->info}).size(), 1);
+}
+
+/// Red if the cached bitmaps of a dropped part stay, or those of a part that was not dropped go.
+TEST(DeleteBitmapStoreTest, DroppingPartsTakesEveryCachedVersionOfThosePartsOnly)
+{
+    TableFixture tbl;
+    auto cache = std::make_shared<DeleteBitmapCache>(
+        "SLRU", CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes=*/ 64 << 20,
+        /*size_ratio=*/ 0.5);
+    DeleteBitmapStore store{*tbl.table, cache};
+
+    const auto first = tbl.addPart("all_1_1_0", /*first_id=*/ 0, /*rows=*/ 1);
+    const auto second = tbl.addPart("all_2_2_0", /*first_id=*/ 100, /*rows=*/ 1);
+    const auto survivor = tbl.addPart("all_3_3_0", /*first_id=*/ 200, /*rows=*/ 1);
+
+    auto key = [](const DataPartPtr & part, BitmapVersion version)
+    {
+        return DeleteBitmapCache::makeKey(part->getDeleteBitmapCacheIdentity(), version);
+    };
+    for (const auto & cached : {key(first, 7), key(first, 12), key(second, 7), key(survivor, 7)})
+        cache->getOrSet(cached, [] { return std::make_shared<DeleteBitmap>(); });
+
+    store.dropParts({first, second}, tbl.table->readLockParts());
+
+    EXPECT_EQ(cache->get(key(first, 7)), nullptr);
+    EXPECT_EQ(cache->get(key(first, 12)), nullptr);
+    EXPECT_EQ(cache->get(key(second, 7)), nullptr);
+    EXPECT_NE(cache->get(key(survivor, 7)), nullptr);
 }
