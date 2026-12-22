@@ -1868,6 +1868,9 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
         return {};
     }
+    else if (create.isView())
+        throw Exception(
+            ErrorCodes::INCORRECT_QUERY, "SELECT query is not specified for {}", create.is_materialized_view ? "MaterializedView" : "View");
     else if (!create.storage || !create.storage->engine)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected application state. CREATE query is missing either its storage or engine.");
     /// We can have queries like "CREATE TABLE <table> ENGINE=<engine>" if <engine>

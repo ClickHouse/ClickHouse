@@ -1,0 +1,9 @@
+=== RESTORE
+=== clickhouse_json
+SELECT query is not specified for View. (INCORRECT_QUERY)
+SELECT query is not specified for MaterializedView. (INCORRECT_QUERY)
+SELECT query is not specified for MaterializedView. (INCORRECT_QUERY)
+dst
+mv
+src
+v
