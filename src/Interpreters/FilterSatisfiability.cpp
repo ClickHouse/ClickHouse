@@ -665,6 +665,8 @@ bool isFilterNeverTrue(const ActionsDAG & filter_dag, const FilterSatisfiability
 
         solver.push();
         {
+            /// The expressions that the translator holds belong to the context. They are gone before the instance
+            /// is returned to the pool: another thread uses it from then on, and it can be destroyed there.
             Translator translator(solver_instance.context, solver);
             solver.add(translator.getCondition(*outputs.front()));
         }
