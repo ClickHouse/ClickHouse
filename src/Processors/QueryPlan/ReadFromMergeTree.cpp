@@ -102,6 +102,7 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Common/CurrentThread.h>
 #include <Common/DateLUT.h>
+#include <Common/FailPoint.h>
 #include <Common/JSONBuilder.h>
 #include <Common/Logger.h>
 #include <Common/SipHash.h>
@@ -543,6 +544,13 @@ namespace ErrorCodes
     extern const int UNKNOWN_TABLE;
 }
 
+namespace FailPoints
+{
+    /// Simulates a replica whose local parts snapshot became empty (parts merged away or dropped)
+    /// between the coordinator planning a distributed read and this replica deserializing it.
+    extern const char distributed_plan_read_empty_snapshot_on_deserialize[];
+}
+
 static bool checkAllPartsOnRemoteFS(const RangesInDataParts & parts)
 {
     for (const auto & part : parts)
@@ -667,7 +675,11 @@ std::shared_ptr<QueryIdHolder> ReadFromMergeTree::AnalysisResult::checkLimits(
         && data_settings_[MergeTreeSetting::min_marks_to_honor_max_concurrent_queries] > 0
         && selected_marks >= data_settings_[MergeTreeSetting::min_marks_to_honor_max_concurrent_queries])
     {
-        auto query_id = context_.getCurrentQueryId();
+        /// The limit counts whole queries: `initial_query_id` is shared by every fragment and secondary
+        /// query of one client query, and is empty only when the client itself sent a secondary query.
+        auto query_id = context_.getInitialQueryId();
+        if (query_id.empty())
+            query_id = context_.getCurrentQueryId();
         if (!query_id.empty())
             return data_.getQueryIdHolder(query_id, data_settings_[MergeTreeSetting::max_concurrent_queries]);
     }
@@ -8957,8 +8969,15 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     if (query_info.prewhere_info)
         checkFilterInputsMatchTable(query_info.prewhere_info->prewhere_actions, *storage_snapshot, table_id);
 
+    RangesInDataPartsPtr parts_for_read = snapshot_data.parts;
+    /// Test hook: pretend this replica's snapshot lost its parts after the coordinator planned the read.
+    fiu_do_on(FailPoints::distributed_plan_read_empty_snapshot_on_deserialize,
+    {
+        parts_for_read = std::make_shared<const RangesInDataParts>();
+    });
+
     auto step = executor.readFromParts(
-        snapshot_data.parts,
+        parts_for_read,
         snapshot_data.mutations_snapshot,
         column_names,
         storage_snapshot,
@@ -8973,12 +8992,13 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
         /// replica number from client_info. This path is only reached for a plan that will actually be
         /// executed (see the ctx.skipping short-circuit above), so the callbacks are always present.
         enable_parallel_reading,
-        /*extension*/ nullptr);
+        /*extension*/ nullptr,
+        /*build_empty_step_for_distributed_read*/ distributed_read_bucket_count > 0);
 
     /// `readFromParts` builds no step when the local snapshot has no parts. `MergeTreeDataSelectExecutor::read`
     /// turns that into an empty plan, so rebuild it as an empty read here too: the caller dereferences the step,
-    /// and the `allow_query_condition_cache` bit only matters for a read that exists. A bucketed read keeps
-    /// failing below, because its exchange contract has not been checked against an empty replica.
+    /// and the `allow_query_condition_cache` bit only matters for a read that exists. A bucketed read always
+    /// gets a step, so `initializePipeline` checks its buckets against this replica's empty snapshot.
     if (!step && !distributed_read_bucket_count)
         return std::make_unique<ReadNothingStep>(ctx.output_header);
 
