@@ -181,7 +181,8 @@ def main():
         read_until(master, debug_log_fd, lambda o: "Elapsed:" in o or "Code:" in o, TIMEOUT_SECONDS)
         drain(master, debug_log_fd, 1.0)
 
-        # An INSERT whose inline data fails to parse: the message of the error quotes the value, so it is not recorded either.
+        # An INSERT whose inline data fails to parse: the message of the error quotes the value, so it
+        # is not recorded either.
         os.write(master, b"INSERT INTO FUNCTION null('s UInt8') VALUES ('" + FAILED_DATA.encode() + b"')\n")
         read_until(master, debug_log_fd, lambda o: "Code:" in o, TIMEOUT_SECONDS)
         drain(master, debug_log_fd, 1.0)

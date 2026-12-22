@@ -6619,7 +6619,8 @@ String ClientBase::errorMessageForAIContext(const String & message, int code, co
             "Code: {}. ({}) The text of the error is not shown, because the query has secret parts it may quote.",
             code,
             ErrorCodes::getName(code));
-    /// The same for the inline data of an INSERT, which `queryTextForAIContext` leaves out: an error of parsing it quotes its values.
+    /// The same for the inline data of an INSERT, which `queryTextForAIContext` leaves out: an error of
+    /// such a query can quote it, as a value that fails to parse.
     if (parsed_query && getInsertData(parsed_query))
         return fmt::format(
             "Code: {}. ({}) The text of the error is not shown, because it may quote the inline data of the INSERT.",
