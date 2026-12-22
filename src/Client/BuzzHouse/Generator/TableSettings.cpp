@@ -198,6 +198,8 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          },
          {},
          false)},
+    {"exclude_materialize_statistics_on_merge",
+     CHSetting([](RandomGenerator & rg, FuzzConfig &) { return settingCombinations(rg, {"c0", "c1", "c2", "c3", "c4"}); }, {}, false)},
     {"execute_merges_on_single_replica_time_threshold", highRangeSetting},
     {"finished_mutations_to_keep", rowsRangeSetting},
     {"force_read_through_cache_for_merges", trueOrFalseSetting},
@@ -347,6 +349,11 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
     {"max_row_mask_update_coalescing_commands", rowsRangeSetting},
     {"max_row_mask_update_coalescing_key_bytes", bytesRangeSetting},
     {"max_row_mask_update_coalescing_keys", rowsRangeSetting},
+    {"max_shared_typed_paths_to_store_separately_in_compact_parts",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 1024)); },
+         {"0", "1", "2", "8", "1024"},
+         false)},
     {"max_suspicious_broken_parts", highRangeSetting},
     {"max_suspicious_broken_parts_bytes", bytesRangeSetting},
     {"max_table_size_bytes_compressed", bytesRangeSetting},
@@ -1976,6 +1983,11 @@ void loadFuzzerTableSettings(const FuzzConfig & fc, const bool has_cloud_feature
         logTableSettings.erase(entry);
         replicatedDatabaseSettings.erase(entry);
         allDatabaseSettings.erase(entry);
+    }
+    if (fc.remote_servers.size() < 2)
+    {
+        /// On a single server a table rarely has another replica that merges, so `always_fetch_merged_part` only stops its merges
+        mergeTreeTableSettings.erase("always_fetch_merged_part");
     }
     /// The MergeTree settings `ProjectionDescription::getProjectionFromAST` accepts in `WITH SETTINGS`, for both forms
     static const std::vector<String> projection_setting_names

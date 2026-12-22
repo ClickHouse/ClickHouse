@@ -103,6 +103,18 @@ void CorrelatedSubtrees::assertEmpty(std::string_view reason) const
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Correlated subqueries {} are not supported", reason);
 }
 
+bool correlatedSubqueryInputIsAlwaysBuffered(const ContextPtr & context)
+{
+    auto buffers = [](const Settings & settings_to_check)
+    {
+        return settings_to_check[Setting::correlated_subqueries_use_in_memory_buffer]
+            && settings_to_check[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT
+            && !settings_to_check[Setting::make_distributed_plan];
+    };
+    return buffers(context->getSettingsRef())
+        && (!context->hasQueryContext() || buffers(context->getQueryContext()->getSettingsRef()));
+}
+
 namespace
 {
 
@@ -426,15 +438,7 @@ bool referencedInputUsesInMemoryBuffer(const DecorrelationContext & context)
 /// (`rand`) or fail for a source that cannot be cloned.
 bool referencedInputAlwaysUsesInMemoryBuffer(const DecorrelationContext & context)
 {
-    auto buffers = [](const Settings & settings_to_check)
-    {
-        return settings_to_check[Setting::correlated_subqueries_use_in_memory_buffer]
-            && settings_to_check[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT
-            && !settings_to_check[Setting::make_distributed_plan];
-    };
-    const auto top_level_context = context.planner_context->getQueryContext();
-    return buffers(top_level_context->getSettingsRef())
-        && (!top_level_context->hasQueryContext() || buffers(top_level_context->getQueryContext()->getSettingsRef()));
+    return correlatedSubqueryInputIsAlwaysBuffered(context.planner_context->getQueryContext());
 }
 
 /// The distinct values of the correlated columns in the outer plan (the domain of the correlated subquery),
@@ -729,6 +733,20 @@ void fillEmptyGroupAfterResultJoin(QueryPlan & query_plan, const CorrelatedSubqu
     auto step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(dag));
     step->setStepDescription("Fill the count of the empty correlated group");
     query_plan.addStep(std::move(step));
+}
+
+QueryPlan decorrelateQueryPlan(DecorrelationContext & context, QueryPlan::Node * node);
+
+/// An equality above a step that keeps a number of rows per evaluation (`LIMIT`, `OFFSET`) does not
+/// constrain the rows the step chooses from, so its equivalences must not be used below the step.
+QueryPlan decorrelateRowLimitingStepInput(DecorrelationContext & context, QueryPlan::Node * input)
+{
+    DecorrelationScope input_scope;
+    input_scope.identifiers_used_outside_equalities = context.scope_stack.back().identifiers_used_outside_equalities;
+    context.scope_stack.push_back(std::move(input_scope));
+    auto decorrelated_input = decorrelateQueryPlan(context, input);
+    context.scope_stack.pop_back();
+    return decorrelated_input;
 }
 
 QueryPlan decorrelateQueryPlan(
@@ -1325,27 +1343,24 @@ QueryPlan decorrelateQueryPlan(
         /// The correlated columns are hidden keys: the user's `max_rows_to_group_by` would count groups over all
         /// outer rows at once instead of within one evaluation of the subquery.
         /// Without user keys one evaluation has exactly one group, so the limit can never be exceeded there and is
-        /// dropped: a `LATERAL` subquery without `GROUP BY` must not throw or be truncated because of the outer rows.
+        /// dropped: a correlated subquery without `GROUP BY` must not throw or be truncated because of the outer rows.
         /// With a user `GROUP BY` the limit is not enforced per correlated-key partition. With `throw` it bounds the
         /// total number of groups of all evaluations, which can only throw earlier than a per-evaluation limit and
         /// never changes the result. `any` / `break` would silently drop groups of unrelated outer rows, so they are
         /// rejected.
-        if (context.correlated_subquery.kind == CorrelatedSubqueryKind::LATERAL_JOIN)
+        if (original_aggregator_params.keys.empty())
         {
-            if (original_aggregator_params.keys.empty())
-            {
-                new_aggregator_params.max_rows_to_group_by = 0;
-                new_aggregator_params.group_by_overflow_mode = OverflowMode::THROW;
-            }
-            else if (original_aggregator_params.max_rows_to_group_by != 0
-                && original_aggregator_params.group_by_overflow_mode != OverflowMode::THROW)
-            {
-                throw Exception(
-                    ErrorCodes::NOT_IMPLEMENTED,
-                    "`group_by_overflow_mode` other than `throw` with a nonzero `max_rows_to_group_by` is not supported "
-                    "for a `LATERAL` subquery with `GROUP BY`, because the limit cannot be applied within one evaluation "
-                    "of the subquery");
-            }
+            new_aggregator_params.max_rows_to_group_by = 0;
+            new_aggregator_params.group_by_overflow_mode = OverflowMode::THROW;
+        }
+        else if (original_aggregator_params.max_rows_to_group_by != 0
+            && original_aggregator_params.group_by_overflow_mode != OverflowMode::THROW)
+        {
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "`group_by_overflow_mode` other than `throw` with a nonzero `max_rows_to_group_by` is not supported "
+                "for `GROUP BY` in a correlated subquery, because the limit cannot be applied within one evaluation "
+                "of the subquery");
         }
 
         auto result_step = std::make_unique<AggregatingStep>(
@@ -1420,7 +1435,7 @@ QueryPlan decorrelateQueryPlan(
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Correlated subquery decorrelation does not support LIMIT ... WITH TIES");
 
-        auto decorrelated_query_plan = decorrelateQueryPlan(context, node->children.front());
+        auto decorrelated_query_plan = decorrelateRowLimitingStepInput(context, node->children.front());
         auto input_header = decorrelated_query_plan.getCurrentHeader();
 
         /// Convert `LIMIT N OFFSET M` into `LIMIT N OFFSET M BY correlated_columns`.
@@ -1446,7 +1461,7 @@ QueryPlan decorrelateQueryPlan(
     }
     if (auto * offset_step = typeid_cast<OffsetStep *>(node->step.get()))
     {
-        auto decorrelated_query_plan = decorrelateQueryPlan(context, node->children.front());
+        auto decorrelated_query_plan = decorrelateRowLimitingStepInput(context, node->children.front());
         auto input_header = decorrelated_query_plan.getCurrentHeader();
 
         /// A bare `OFFSET M` (without `LIMIT`) becomes `LIMIT <unbounded> OFFSET M BY correlated_columns`,
