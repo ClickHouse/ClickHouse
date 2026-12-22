@@ -29,8 +29,12 @@ $CLICKHOUSE_LOCAL -q "
     CREATE TABLE pts_proj_alias (id UInt32, geom Geometry, PROJECTION p (SELECT ST_AsMVT('l')(geom) AS tile))
         ENGINE = MergeTree ORDER BY id;
     INSERT INTO pts_proj_alias VALUES (1, (1., 2.)::Point::Geometry);
-    BACKUP TABLE pts, TABLE v, TABLE mv, TABLE mv_nested, TABLE mv_apply, TABLE pts_proj, TABLE pts_proj_key, TABLE pts_proj_alias
-        TO File('${dir}/backup/') FORMAT Null;
+    CREATE TABLE pts_proj_with (id UInt32, geom Geometry, PROJECTION p (WITH ST_AsMVT('l')(geom) AS tile SELECT id, tile GROUP BY id))
+        ENGINE = MergeTree ORDER BY id;
+    INSERT INTO pts_proj_with SELECT * FROM pts_proj_alias;
+    BACKUP TABLE pts, TABLE v, TABLE mv, TABLE mv_nested, TABLE mv_apply, TABLE pts_proj, TABLE pts_proj_key, TABLE pts_proj_alias,
+        TABLE pts_proj_with TO File('${dir}/backup/') FORMAT Null;
+    DROP TABLE pts_proj_with;
     DROP TABLE pts_proj_alias;
     DROP TABLE pts_proj_key;
     DROP TABLE pts_proj;
@@ -40,11 +44,14 @@ $CLICKHOUSE_LOCAL -q "
     DROP TABLE v;
     DROP TABLE pts" "${local_args[@]}"
 
-for table in pts v mv mv_nested mv_apply pts_proj pts_proj_key pts_proj_alias; do
+for table in pts v mv mv_nested mv_apply pts_proj pts_proj_key pts_proj_alias pts_proj_with; do
     $CLICKHOUSE_LOCAL --param_metadata="${dir}/backup/metadata/default/${table}.sql" --param_copy="${dir}/${table}.sql" -q "
         SET engine_file_truncate_on_insert = 1;
         INSERT INTO FUNCTION file({copy:String}, 'RawBLOB')
-            SELECT replaceAll(replaceAll(replaceAll(raw_blob, 'readWKBPoint(', 'ST_PointFromWKB('), 'lower(s)', 'LCASE(s)'), 'MVTEncode(', 'ST_AsMVT(')
+            SELECT replaceAll(replaceAll(replaceAll(raw_blob,
+                'readWKBPoint(', 'ST_PointFromWKB('),
+                'lower(s)', 'LCASE(s)'),
+                'MVTEncode(', 'ST_AsMVT(')
             FROM file({metadata:String}, 'RawBLOB');
         INSERT INTO FUNCTION file({metadata:String}, 'RawBLOB') SELECT * FROM file({copy:String}, 'RawBLOB')"
 done
@@ -57,9 +64,9 @@ $CLICKHOUSE_LOCAL -q "
     SELECT id, q FROM v" "${local_args[@]}"
 
 # Without an alias the column of the view or the projection is named after the old function name, which the restored `SELECT`
-# no longer produces, also when the column comes from a subquery or a matcher. An aggregate of a projection keeps that name
+# no longer produces, also when the column comes from a subquery or a matcher. A column of a projection keeps that name
 # even with an alias.
-for table in mv mv_nested mv_apply pts_proj pts_proj_key pts_proj_alias; do
+for table in mv mv_nested mv_apply pts_proj pts_proj_key pts_proj_alias pts_proj_with; do
     $CLICKHOUSE_LOCAL -q "RESTORE TABLE ${table} FROM File('${dir}/backup/') FORMAT Null" "${local_args[@]}" 2>&1 \
         | grep -o -m1 'CANNOT_RESTORE_TABLE'
 done

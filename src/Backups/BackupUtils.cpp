@@ -226,20 +226,21 @@ AccessRightsElements getRequiredAccessToBackup(
 /// Whether normalizing the function names renames a column of a `SELECT` of a view or a projection: an expression without
 /// an alias, such as `ST_PointFromWKB(wkb)`, is named after its text, and the stored columns keep the old names.
 /// Every `SELECT` in the query is checked, since the columns of a subquery can reach the view through `*` or by name.
-/// The keys of an aggregate projection are stored as columns too, also when they are not selected, and its aggregates
-/// are stored under the name of the expression even when it has an alias, so an alias does not help in a projection.
+/// The keys of an aggregate projection are stored as columns too, also when they are not selected.
+/// The columns of a projection are stored under the name of the expression even when it has an alias, also when the
+/// expression is defined in `WITH`, so in a projection an alias does not help.
 /// The whole text of an expression is compared, since the name of a matcher such as
 /// `COLUMNS('wkb') APPLY (x -> ST_PointFromWKB(x))` leaves out its transformers, while the columns it expands to are named after them.
 static bool normalizationRenamesSelectColumns(const IAST & ast)
 {
     ASTs column_lists;
-    bool alias_keeps_name = true;
+    bool skip_aliased_columns = true;
     if (const auto * select_query = ast.as<ASTSelectQuery>())
         column_lists = {select_query->select()};
     else if (const auto * projection_query = ast.as<ASTProjectionSelectQuery>())
     {
-        column_lists = {projection_query->select(), projection_query->groupBy()};
-        alias_keeps_name = false;
+        column_lists = {projection_query->with(), projection_query->select(), projection_query->groupBy()};
+        skip_aliased_columns = false;
     }
 
     for (const auto & column_list : column_lists)
@@ -249,7 +250,7 @@ static bool normalizationRenamesSelectColumns(const IAST & ast)
 
         for (const auto & expression : column_list->children)
         {
-            if (alias_keeps_name && !expression->tryGetAlias().empty())
+            if (skip_aliased_columns && !expression->tryGetAlias().empty())
                 continue;
 
             auto normalized_expression = expression->clone();
