@@ -143,7 +143,8 @@ class CreateIssue:
             # pytest case
             test_name = UserPrompt.get_string(
                 "\nEnter the test name. Must be full match with the failed test or omiting parameters or test function name for broader matching",
-                validator=lambda x: result.name.startswith(x),
+                validator=lambda x: x
+                in (result.name, result.name.split("[")[0], result.name.split("::")[0]),
                 default=result.name,
             )
         ci_report_line = (
@@ -184,8 +185,8 @@ Test output:
         cls, result, job_name, *, repo, report_url
     ):
         title, failure_reason = result.name, ""
-        if "Unit tests" in job_name and result.name == job_name:
-            # The job failed as a whole: the job name alone matches any failure of it
+        if "Unit tests" in job_name:
+            # The name may be the job or the summary row `AllTests`: it matches any failure
             title, default = cls.extract_unit_test_failure(result)
             print(cls.repr_result(result))
             failure_reason = cls.ask_failure_reason(
@@ -219,6 +220,8 @@ Test output:
     @classmethod
     def get_skip_reason(cls, job_result, test_result) -> str:
         """Why only an infrastructure issue fits the failure, or an empty string."""
+        if "OOM" in test_result.name:
+            return "cannot handle OOM errors"
         if "Unit" in job_result.name:
             return ""
         if job_result.is_error() or test_result.is_error() or job_result.is_dropped():
@@ -234,8 +237,6 @@ Test output:
             return "job type is not supported yet"
         if "Stress" in job_result.name and "Server died" not in test_result.name:
             return ""
-        if "OOM" in test_result.name:
-            return "cannot handle OOM errors"
         if (
             any(key in job_result.name for key in ("Buzz", "AST", "La Casa"))
             and job_result.results
@@ -297,21 +298,6 @@ Test output:
         )
         # Only one flag is supported for now
         ci_failure_flags = [ci_failure_flags] if ci_failure_flags else []
-        menu = [
-            ("Block: Block merge until issue is resolved", "block"),
-            (
-                "Rerun: Retry failed job once, block merge if retry also fails "
-                "(CI does not retry yet, so it works as Ignore)",
-                "rerun",
-            ),
-            (
-                "Ignore: Allow merge regardless of this failure (use for known non-critical issues)",
-                "ignore",
-            ),
-        ]
-        required_ci_action = UserPrompt.select_from_menu(
-            menu, question="Select the CI action to take when this failure is detected"
-        )
         job_pattern = UserPrompt.get_string(
             f"Enter SQL LIKE pattern to match job names affected by this failure.\n"
             f"Current job: '{job_name}'\n"
@@ -331,12 +317,13 @@ Test output:
             "Enter a concise, descriptive title for this infrastructure issue",
             validator=lambda x: len(x.strip()) > 10,
         )
+        # CI has no other action yet: https://github.com/ClickHouse/ClickHouse/issues/144862
         body = f"""\
 Failure reason: {failure_reason}
 
 Failure flags: {', '.join(ci_failure_flags)}
 
-Required CI action: {required_ci_action[1]}
+Required CI action: ignore
 
 Job pattern: {job_pattern}
 Test pattern: {test_pattern}

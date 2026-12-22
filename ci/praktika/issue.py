@@ -115,9 +115,6 @@ class Issue:
     def is_infrastructure(self):
         return "infrastructure" in self.labels
 
-    def blocks_merge(self):
-        return self.is_infrastructure() and self.ci_action.lower() == "block"
-
     def has_failure_reason(self):
         return bool(self.failure_reason)
 
@@ -151,6 +148,11 @@ class Issue:
             "test_pattern": r"Test pattern:\s*([^\n]*)",
             "job_pattern": r"Job pattern:\s*([^\n]*)",
         }
+
+        # The copied test output is not a source of fields
+        body = re.split(
+            r"^Test output", body, maxsplit=1, flags=re.IGNORECASE | re.MULTILINE
+        )[0]
 
         for field_name, pattern in patterns.items():
             match = re.search(pattern, body, re.IGNORECASE)
@@ -226,8 +228,8 @@ class Issue:
         Returns:
             True if the result was marked with this issue, False otherwise
         """
-        # Skip if result is OK or already marked. A blocking issue marks it anyway.
-        if result.is_ok() or (result.has_label("issue") and not self.blocks_merge()):
+        # Skip if result is OK or already marked
+        if result.is_ok() or result.has_label("issue"):
             return False
 
         # Recursively check sub-results first.
@@ -330,8 +332,6 @@ class Issue:
             f"  Marking '{result.name}' as infrastructure issue (issue: #{self.number})"
         )
         result.set_label(Result.Label.ISSUE, link=self.url)
-        if self.blocks_merge():
-            result.set_label(Result.Label.BLOCKER)
         return True
 
     @classmethod

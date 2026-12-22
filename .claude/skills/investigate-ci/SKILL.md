@@ -195,9 +195,7 @@ last ~8 hours**, and routes each by whether it also carries the **`infrastructur
   `retry_ok`) is a label on the result; `Test pattern:` matches the test name; and `Job pattern:`
   matches the **job** name. The patterns are SQL `LIKE` patterns with `%` as the only wildcard
   (`Issue.matches_like_pattern`): the fragments must occur in order, and the name must start and end
-  as the pattern does. A bare `%`, like an empty field, is no constraint. An issue with
-  `CI action: block` also puts the `blocker` label on the failure, even on one that another issue
-  already matched: it is known, but it still blocks the merge. Examples:
+  as the pattern does. A bare `%`, like an empty field, is no constraint. Examples:
   [#87123](https://github.com/ClickHouse/ClickHouse/issues/87123) (`Job pattern: Unit%`),
   [#91410](https://github.com/ClickHouse/ClickHouse/issues/91410),
   [#92089](https://github.com/ClickHouse/ClickHouse/issues/92089) (`Job pattern: Stateless tests (amd_msan%`,
