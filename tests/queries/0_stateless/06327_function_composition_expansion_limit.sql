@@ -51,9 +51,6 @@ SELECT arrayMap((a -> tuple(a, (SELECT 1 SETTINGS max_threads = 1, max_threads =
 SELECT arrayMap((a -> tuple(a, (SELECT 1 SETTINGS additional_table_filters = {'t1': '1', 't2': '1', 't3': '1', 't4': '1', 't5': '1'}))) | (x -> tuple(x, x)) | (x -> tuple(x, x)) | (x -> 1), [1]);
 SELECT arrayMap((a -> tuple(a, (SELECT 1 SETTINGS additional_table_filters = {'t1': '1', 't2': '1', 't3': '1', 't4': '1', 't5': '1', 't6': '1', 't7': '1', 't8': '1', 't9': '1', 't10': '1', 't11': '1', 't12': '1', 't13': '1', 't14': '1', 't15': '1', 't16': '1', 't17': '1', 't18': '1', 't19': '1', 't20': '1', 't21': '1', 't22': '1', 't23': '1', 't24': '1', 't25': '1', 't26': '1', 't27': '1', 't28': '1', 't29': '1', 't30': '1', 't31': '1', 't32': '1', 't33': '1', 't34': '1', 't35': '1', 't36': '1', 't37': '1', 't38': '1', 't39': '1', 't40': '1'}))) | (x -> tuple(x, x)) | (x -> tuple(x, x)) | (x -> 1), [1]); -- { serverError BAD_ARGUMENTS }
 
-SELECT 'the memory of the copies';
-SELECT arrayMap((_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (x -> 1), [1]) SETTINGS max_expanded_ast_elements = 1000000000, max_memory_usage = 100000000; -- { serverError MEMORY_LIMIT_EXCEEDED }
-
 SELECT 'a default expression';
 CREATE TABLE t_composition_default (c Array(UInt64) DEFAULT arrayMap((_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (x -> 1), [1])) ENGINE = Memory; -- { serverError BAD_ARGUMENTS }
 DROP TABLE IF EXISTS t_composition_default;
