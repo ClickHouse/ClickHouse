@@ -100,7 +100,7 @@ void WindowAggregationStep::transformPipeline(QueryPipelineBuilder & pipeline, c
 {
     const auto rows_header = std::make_shared<Block>(AssignPanesTransform::transformHeader(*input_headers.front()));
     const auto panes_header = std::make_shared<Block>(PaneAggregationTransform::transformHeader(params));
-    const auto keys_counter = std::make_shared<KeysCounter>(params.max_rows_to_group_by);
+    const auto window_keys_counter = std::make_shared<KeysCounter>(params.max_rows_to_group_by);
 
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
@@ -109,14 +109,15 @@ void WindowAggregationStep::transformPipeline(QueryPipelineBuilder & pipeline, c
 
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<PaneAggregationTransform>(header, panes_header, params, grid, keys_counter);
+        const auto pane_keys_counter = std::make_shared<KeysCounter>(params.max_rows_to_group_by);
+        return std::make_shared<PaneAggregationTransform>(header, panes_header, params, grid, pane_keys_counter);
     });
 
     scatterByKeys(pipeline, params.keys, partitions);
 
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<WindowAggregationTransform>(header, getOutputHeader(), params, grid, keys_counter);
+        return std::make_shared<WindowAggregationTransform>(header, getOutputHeader(), params, grid, window_keys_counter);
     });
 }
 

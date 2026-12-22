@@ -86,7 +86,21 @@ INSERT INTO t_tumble_aggregation_keys SELECT toDateTime('2020-01-01 00:00:10', '
 
 SELECT k, count() FROM t_tumble_aggregation_keys STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE GROUP BY k LIMIT 1 SETTINGS max_rows_to_group_by = 1, max_threads = 1; -- { serverError TOO_MANY_ROWS }
 
+-- A key that several partitions have is one key for max_rows_to_group_by, also when several threads read the table.
+-- The rows of the future are filtered out: they close the window and bring no key.
+CREATE TABLE t_tumble_aggregation_same_key (ts DateTime('UTC'), p UInt8, k UInt64)
+ENGINE = MergeTree PARTITION BY p ORDER BY tuple()
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+
+INSERT INTO t_tumble_aggregation_same_key VALUES
+    ('2020-01-01 00:00:10', 0, 1), ('2020-01-01 00:00:20', 1, 1), ('2030-01-01 00:00:00', 0, 0), ('2030-01-01 00:00:00', 1, 0);
+
+SELECT windowStart(), k, count()
+FROM t_tumble_aggregation_same_key STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE WHERE ts < '2025-01-01 00:00:00' GROUP BY k LIMIT 1
+SETTINGS max_threads = 2, max_rows_to_group_by = 1;
+
 DROP TABLE t_tumble_aggregation;
 DROP TABLE t_tumble_aggregation_late;
 DROP TABLE t_tumble_aggregation_late_keys;
 DROP TABLE t_tumble_aggregation_keys;
+DROP TABLE t_tumble_aggregation_same_key;
