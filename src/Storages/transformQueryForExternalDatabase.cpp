@@ -604,12 +604,10 @@ bool fieldRequiresClickHouseOnlySyntax(const Field & field)
     }
 }
 
-/// Returns true if `node` references a column of UUID type, including when that reference
-/// is nested inside a tuple or another expression (e.g. the row comparison
-/// `(uuid_col, x) < (...)`). ClickHouse and external databases (e.g. PostgreSQL) sort UUIDs
-/// differently, so range comparisons involving a UUID column cannot be pushed down without
-/// silently dropping rows.
-bool containsUUIDColumn(const ASTPtr & node, const NamesAndTypesList & available_columns)
+/// Returns true if `node` references a column whose type (with `LowCardinality` / `Nullable` unwrapped)
+/// satisfies `predicate`, including when the reference is nested inside a tuple or another expression.
+template <typename Predicate>
+bool containsColumnOfType(const ASTPtr & node, const NamesAndTypesList & available_columns, const Predicate & predicate)
 {
     /// The depth of the AST is user-controlled: fail with TOO_DEEP_RECURSION instead of exhausting the stack.
     checkStackSize();
@@ -619,15 +617,30 @@ bool containsUUIDColumn(const ASTPtr & node, const NamesAndTypesList & available
         for (const auto & column : available_columns)
             if (column.name == identifier->name())
                 /// Unwrap LowCardinality / Nullable so e.g. LowCardinality(UUID) is recognised too.
-                return WhichDataType(removeLowCardinalityAndNullable(column.type)).isUUID();
+                return predicate(WhichDataType(removeLowCardinalityAndNullable(column.type)));
         return false;
     }
 
     for (const auto & child : node->children)
-        if (containsUUIDColumn(child, available_columns))
+        if (containsColumnOfType(child, available_columns, predicate))
             return true;
 
     return false;
+}
+
+/// Returns true if `node` references a column of UUID type, including when that reference
+/// is nested inside a tuple or another expression (e.g. the row comparison
+/// `(uuid_col, x) < (...)`). ClickHouse and external databases (e.g. PostgreSQL) sort UUIDs
+/// differently, so range comparisons involving a UUID column cannot be pushed down without
+/// silently dropping rows.
+bool containsUUIDColumn(const ASTPtr & node, const NamesAndTypesList & available_columns)
+{
+    return containsColumnOfType(node, available_columns, [](const WhichDataType & type) { return type.isUUID(); });
+}
+
+bool containsFloatColumn(const ASTPtr & node, const NamesAndTypesList & available_columns)
+{
+    return containsColumnOfType(node, available_columns, [](const WhichDataType & type) { return type.isFloat(); });
 }
 
 /// Returns true if the AST node is a tuple: either an `ASTLiteral` holding a `Tuple` field
@@ -925,6 +938,15 @@ bool isCompatible(
                 if (containsUUIDColumn(argument, available_columns))
                     return false;
         }
+
+        /// PostgreSQL orders `NaN` above every other value, so `NaN > 1` is true there, while in ClickHouse any
+        /// ordered comparison with `NaN` is false. Without `NOT` PostgreSQL only returns extra rows, which ClickHouse
+        /// removes, but under `NOT` it drops a row that ClickHouse keeps, e.g. `NOT (f > 1)` for `f = NaN`. Such
+        /// a predicate over a floating-point column is applied locally instead.
+        if (negated && literal_escaping_style == LiteralEscapingStyle::PostgreSQL
+            && (name == "less" || name == "greater" || name == "lessOrEquals" || name == "greaterOrEquals")
+            && containsFloatColumn(node, available_columns))
+            return false;
 
         /// A tuple with zero or one elements is represented by a function tuple(x) and is not compatible,
         /// but a normal tuple with more than one element is represented as a parenthesized expression (x, y) and is perfectly compatible.
