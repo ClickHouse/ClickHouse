@@ -1,6 +1,7 @@
 #include <Storages/StorageLogSettings.h>
 #include <Core/BaseSettings.h>
 #include <Disks/DiskFromAST.h>
+#include <Disks/IDisk.h>
 #include <Disks/StoragePolicy.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -12,9 +13,10 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int INVALID_SETTING_VALUE;
+    extern const int TABLE_ALREADY_EXISTS;
 }
 
-String getDiskName(ASTStorage & storage_def, ContextPtr context)
+static String getDiskName(ASTStorage & storage_def, ContextPtr context)
 {
     if (storage_def.settings)
     {
@@ -49,6 +51,17 @@ String getDiskName(ASTStorage & storage_def, ContextPtr context)
     }
 
     return "default";
+}
+
+DiskPtr StorageLogSettings::getDisk(const StorageFactory::Arguments & args)
+{
+    auto disk = args.getDisk(getDiskName(*args.storage_def, args.getContext()));
+
+    /// `InterpreterCreateQuery` checks only the default path. Check the selected disk before `FileChecker` loads `sizes.json`.
+    if (!expectsExistingState(args.mode) && !args.relative_data_path.empty() && disk->existsDirectory(args.relative_data_path))
+        throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Directory for table data {} already exists on disk {}", args.relative_data_path, disk->getName());
+
+    return disk;
 }
 
 bool StorageLogSettings::hasBuiltin(std::string_view name)
