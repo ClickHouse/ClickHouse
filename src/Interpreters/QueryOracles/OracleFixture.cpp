@@ -136,7 +136,10 @@ ContextMutablePtr makeFixtureContext(const ContextMutablePtr & caller)
              "do_not_merge_across_partitions_select_final", "optimize_on_insert", "insert_deduplicate",
              "async_insert", "wait_for_async_insert", "lightweight_delete_mode",
              "session_timezone", "dialect", "allow_experimental_analyzer", "flatten_nested",
-             "default_table_engine", "default_temporary_table_engine"})
+             "default_table_engine", "default_temporary_table_engine",
+             /// The parts a seed INSERT makes: a probe may count on them.
+             "max_block_size", "max_insert_block_size", "min_insert_block_size_rows", "min_insert_block_size_bytes",
+             "max_insert_threads", "max_threads"})
         settings.setDefaultValue(name);
     /// The fixture drops the tables it made, whatever their size.
     settings[Setting::max_table_size_to_drop] = 0;

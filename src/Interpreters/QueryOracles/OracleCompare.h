@@ -27,10 +27,11 @@ public:
     /// first (GROUP BY makes a key `0`), so two forms of a query that agree can show different
     /// representatives: `SELECT DISTINCT x` shows `-0` where `GROUP BY x`, a partition of the rows or
     /// another plan shows `0`.
-    /// Only the values of a column whose type can hold a float (`column_types`, asked for only when
-    /// the rows differ) are normalized, and in them nothing inside a quoted string, with the quoting
-    /// and escaping of the serializer: a String `-0`, also one in an array, is not a zero. If the types
-    /// are unknown every column is, outside quoted strings.
+    /// Only the values of a column whose type is or contains a float (`column_types`, asked for only
+    /// when the rows differ) are normalized, and in them nothing inside a quoted string, with the quoting
+    /// and escaping of the serializer: a String `-0`, also one in an array, is not a zero. A Dynamic,
+    /// Variant, JSON, Object or Enum column is never normalized, since its text can hold an unquoted
+    /// String. If the types are unknown every column is, outside quoted strings.
     /// One pass over each row.
     static bool equalUpToZeroSign(
         const Rows & a, const Rows & b, const ColumnTypesProvider & column_types, ResultShape shape = ResultShape::SortedBag);

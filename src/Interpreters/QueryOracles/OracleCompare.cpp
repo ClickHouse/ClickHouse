@@ -51,10 +51,27 @@ std::string normalizeZeroSign(std::string_view field)
     return normalized;
 }
 
-/// Whether a column of type `type` can hold a float, so that its text can show a `-0`.
+/// Whether the values of a column of type `type` can show a float `-0`: the type is or contains Float32, Float64
+/// or BFloat16 (a whole type name, not a part of an identifier), and nothing whose text has unquoted strings or
+/// labels. A `Dynamic`, `Variant`, `JSON` or `Object` writes a String alternative without quotes and an `Enum` its
+/// labels: there a `-0` may be a String, so such a column is compared as it is (a `-0` against a `0` in a float
+/// inside it is reported, which can only be a false mismatch, never a hidden one).
 bool mayHoldFloat(std::string_view type)
 {
-    return type.contains("Float") || type.contains("Dynamic") || type.contains("JSON") || type.contains("Object");
+    for (const std::string_view opaque : {"Dynamic", "Variant", "JSON", "Object", "Enum"})
+        if (type.contains(opaque))
+            return false;
+    auto is_identifier_char = [](char c) { return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+    for (const std::string_view name : {"Float32", "Float64", "BFloat16"})
+    {
+        for (size_t pos = type.find(name); pos != std::string_view::npos; pos = type.find(name, pos + 1))
+        {
+            const size_t end = pos + name.size();
+            if ((pos == 0 || !is_identifier_char(type[pos - 1])) && (end == type.size() || !is_identifier_char(type[end])))
+                return true;
+        }
+    }
+    return false;
 }
 
 /// A canonical form of `row` (a TabSeparated row) for the comparison up to the sign of zero: each field

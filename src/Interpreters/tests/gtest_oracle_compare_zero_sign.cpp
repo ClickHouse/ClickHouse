@@ -59,6 +59,21 @@ TEST(OracleCompareZeroSign, StringsAreNotNormalized)
     EXPECT_FALSE(equalUpToZeroSign({"a\\',-0\t-0"}, {"a\\',0\t-0"}, {"String", "Float64"}));
 }
 
+/// A Dynamic, a Variant or an Enum writes a String alternative or a label without quotes:
+/// `SELECT CAST('-0', 'Dynamic')` is `-0`. Their columns are compared as they are.
+TEST(OracleCompareZeroSign, OpaqueTypesAreNotNormalized)
+{
+    EXPECT_FALSE(equalUpToZeroSign({"-0"}, {"0"}, {"Dynamic"}));
+    EXPECT_FALSE(equalUpToZeroSign({"-0"}, {"0"}, {"Variant(Float64, String)"}));
+    EXPECT_FALSE(equalUpToZeroSign({"-0"}, {"0"}, {"Nullable(Variant(Float64, String))"}));
+    EXPECT_FALSE(equalUpToZeroSign({"-0"}, {"0"}, {"Enum8('Float64' = 1, '-0' = 2, '0' = 3)"}));
+    EXPECT_FALSE(equalUpToZeroSign({"{\"a\":-0}"}, {"{\"a\":0}"}, {"JSON"}));
+    /// A name that only contains the name of a float type is not one.
+    EXPECT_FALSE(equalUpToZeroSign({"(-0)"}, {"(0)"}, {"Tuple(MyFloat64x String)"}));
+    EXPECT_TRUE(equalUpToZeroSign({"-0"}, {"0"}, {"LowCardinality(Nullable(Float32))"}));
+    EXPECT_TRUE(equalUpToZeroSign({"[-0]"}, {"[0]"}, {"Array(BFloat16)"}));
+}
+
 /// Other values keep their sign, and the types are only a filter: without them every column is normalized,
 /// still outside quoted strings.
 TEST(OracleCompareZeroSign, OtherValuesAndUnknownTypes)

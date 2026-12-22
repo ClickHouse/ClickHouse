@@ -55,7 +55,8 @@ $CLICKHOUSE_CLIENT --query "
 
 # A settings profile that changes the TabSeparated output (CRLF line ends, NULL, decimals, booleans) and
 # the meaning of queries (ANY joins taking the last row, NULLs of joins and of IN, the columns of `*`,
-# bare UNION).
+# bare UNION), a `limit`, which also applies to the session in which a dictionary reads its source, and small
+# insert blocks, which split the seed of a fixture into many parts that a merge may change under a probe.
 profile="profile_05969_${CLICKHOUSE_DATABASE}"
 user="user_05969_${CLICKHOUSE_DATABASE}"
 $CLICKHOUSE_CLIENT --query "
@@ -64,15 +65,17 @@ $CLICKHOUSE_CLIENT --query "
     CREATE SETTINGS PROFILE $profile SETTINGS output_format_tsv_crlf_end_of_line = 1, format_tsv_null_representation = 'NULL',
         output_format_decimal_trailing_zeros = 1, bool_true_representation = 'yes', bool_false_representation = 'no',
         join_default_strictness = 'ANY', join_any_take_last_row = 1, join_use_nulls = 1, transform_null_in = 1,
-        asterisk_include_materialized_columns = 1, union_default_mode = 'DISTINCT';
+        asterisk_include_materialized_columns = 1, union_default_mode = 'DISTINCT', limit = 10,
+        max_block_size = 50, min_insert_block_size_rows = 50, min_insert_block_size_bytes = 0;
     CREATE USER $user IDENTIFIED WITH no_password SETTINGS PROFILE $profile;
     GRANT SELECT, INSERT, ALTER, CREATE TABLE, DROP TABLE ON ${CLICKHOUSE_DATABASE}.* TO $user;
+    GRANT CREATE DICTIONARY, DROP DICTIONARY, dictGet ON ${CLICKHOUSE_DATABASE}.* TO $user;
     GRANT TABLE ENGINE ON MergeTree TO $user;
     GRANT SELECT ON system.* TO $user;
 "
 
-# Whether the materialized-column, the correlated-subquery and the join-order probes each created a table
-# in this database.
+# Whether the materialized-column, the correlated-subquery, the join-order, the dictGet and the lightweight-update
+# probes each created a table in this database.
 profile_probes()
 {
     $CLICKHOUSE_CLIENT --query "
@@ -80,6 +83,8 @@ profile_probes()
         SELECT countIf(startsWith(query, 'CREATE TABLE __oracle_fx_matcol_')) > 0
             AND countIf(startsWith(query, 'CREATE TABLE __oracle_fx_corrsub_')) > 0
             AND countIf(startsWith(query, 'CREATE TABLE __oracle_fx_joinorder_')) > 0
+            AND countIf(startsWith(query, 'CREATE TABLE __oracle_fx_dict_')) > 0
+            AND countIf(startsWith(query, 'CREATE TABLE __oracle_fx_lwupdate_')) > 0
         FROM system.query_log
         WHERE event_date >= yesterday() AND type = 'QueryFinish' AND is_internal AND current_database = currentDatabase()"
 }
@@ -89,7 +94,7 @@ for _ in $(seq 1 10)
 do
     batch_mismatches=$($CLICKHOUSE_CLIENT --user "$user" --ignore-error --query "
         SET send_logs_level = 'none';
-        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1, ast_fuzzer_oracles = 'MaterializedColumn,SequenceFunnel,Cardinality,PivotContainment,CorrelatedSubquery,JoinOrderSweep';
+        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1, ast_fuzzer_oracles = 'MaterializedColumn,SequenceFunnel,Cardinality,PivotContainment,CorrelatedSubquery,JoinOrderSweep,DictGet,LightweightUpdate';
         $rounds
     " 2>&1 >/dev/null | grep -c 'oracle mismatch')
     profile_mismatches=$((profile_mismatches + batch_mismatches))

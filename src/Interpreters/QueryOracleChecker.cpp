@@ -1240,14 +1240,16 @@ bool referencesUnscreenedDefinitionAnywhere(const ASTPtr & ast, const ContextPtr
                 /// query the oracle rewrites, so it must pass the same screens as the outer AST — the
                 /// outer AST only names the view/column, so checking it alone cannot compensate. A
                 /// view `SELECT x FROM t SETTINGS max_threads = 4`, an arbitrary-match join, a nested
-                /// thread setting, or a WITH TOTALS modifier hidden in a definition would otherwise
-                /// survive expansion and defeat the corresponding guard.
+                /// thread setting, a WITH TOTALS modifier or a window function (whose ties another plan
+                /// numbers differently) hidden in a definition would otherwise survive expansion and
+                /// defeat the corresponding guard.
                 for (const auto & definition : definitions)
                     if (hasNonDeterministicFunctionsImpl(definition, context)
                         || hasNonDeterministicJoinAnywhere(definition, context->getSettingsRef()[Setting::join_default_strictness])
                         || hasNonStrippableInlineSettings(definition)
                         || hasNestedThreadSettings(definition, nullptr)
                         || hasGroupByTotalsModifierAnywhere(definition)
+                        || hasWindowFunctionAnywhere(definition)
                         || referencesSystemDatabaseAnywhere(definition, context->getCurrentDatabase())
                         || referencesNonDeterministicEngineAnywhere(definition, context)
                         || hasRowLimitInDistributedPlan(definition, context)
@@ -4631,8 +4633,12 @@ bool QueryOracleChecker::checkDictGetVsJoin(const ASTSelectQuery &, const Contex
 
     const String dict = "__oracle_dict_" + src.substr(std::string_view("__oracle_fx_").size());
     if (!fixture.createAuxiliary(
+            /// The source reads in a session of its own, with the settings profile of the user: the settings
+            /// of the dictionary keep it from truncating the load.
             "CREATE DICTIONARY " + dict + " (id UInt64, val Int64 DEFAULT -1) PRIMARY KEY id "
-            "SOURCE(CLICKHOUSE(TABLE '" + src + "' DB currentDatabase())) LAYOUT(HASHED()) LIFETIME(0)",
+            "SOURCE(CLICKHOUSE(TABLE '" + src + "' DB currentDatabase())) LAYOUT(HASHED()) LIFETIME(0) "
+            "SETTINGS(limit = 0, offset = 0, max_rows_to_read = 0, max_bytes_to_read = 0, max_result_rows = 0, "
+            "max_result_bytes = 0, read_overflow_mode = 'throw', result_overflow_mode = 'throw')",
             "DROP DICTIONARY IF EXISTS " + dict))
         return false;
 
@@ -4652,6 +4658,14 @@ bool QueryOracleChecker::checkDictGetVsJoin(const ASTSelectQuery &, const Contex
         "ALL LEFT JOIN " + src + " AS s ON n.k = s.id GROUP BY k",
         fixture.context(), ResultShape::SortedBag, {{"join_use_nulls", Field(UInt64(1))}});
     if (!dict_opt || !join_opt)
+        return false;
+
+    /// Anything else of the profile of the user that changes what the source reads (a row policy, a setting the
+    /// dictionary does not name) makes the dictionary hold other rows than the table: then the probe says nothing.
+    const auto loaded = OracleExec::executeScalar(
+        "SELECT element_count FROM system.dictionaries WHERE database = currentDatabase() AND name = '" + dict + "'",
+        fixture.context());
+    if (!loaded || *loaded != Field(UInt64(50)))
         return false;
 
     if (!OracleCompare::equal(*dict_opt, *join_opt))
@@ -4778,8 +4792,9 @@ bool QueryOracleChecker::checkLightweightUpdate(const ASTSelectQuery &, const Co
     const String a = fixture.allocName("a");
     const String b = fixture.allocName("b");
     /// Lightweight updates require the materialized _block_number / _block_offset columns.
+    /// A merge must not apply the patches to the base parts while the probe reads them as separate patches.
     if (!fixture.execute("CREATE TABLE " + a + " (id UInt32, v Int64) ENGINE = MergeTree ORDER BY id "
-                         "SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1"))
+                         "SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, apply_patches_on_merge = 0"))
         return false;
     if (!fixture.execute("CREATE TABLE " + b + " (id UInt32, v Int64) ENGINE = MergeTree ORDER BY id"))
         return false;
