@@ -1096,7 +1096,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         part_name = new_part_info.getPartNameV1();
 
     std::string temp_prefix = "tmp_insert_";
-    const auto & temp_postfix = data.getPostfixForTempInsertName();
+    const auto & temp_postfix = data.getPostfixForTempPartName();
     if (!temp_postfix.empty())
         temp_prefix += temp_postfix + "_";
 
@@ -1314,7 +1314,13 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
             Block projection_block;
             {
                 ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergeTreeDataWriterProjectionsCalculationMicroseconds);
-                projection_block = projection.calculate(block, 0, *metadata_snapshot, context, perm_ptr);
+                Block projection_input;
+                for (const auto & name : projection.required_columns)
+                    ProjectionDescription::insertRequiredColumn(projection_input, block, name, metadata_snapshot->getColumns());
+                /// Preserve the row count so `calculateByQuery` checks missing inputs even when none of them are in the block.
+                if (projection_input.columns() == 0)
+                    projection_input.setRowsWithoutColumns(block.rows());
+                projection_block = projection.calculate(projection_input, 0, *metadata_snapshot, context, perm_ptr);
                 LOG_DEBUG(
                     log, "Spent {} ms calculating projection {} for the part {}", watch.elapsed() / 1000, projection.name, new_data_part->name);
             }
