@@ -12,9 +12,12 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 table_uuid=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 
 # An `Atomic` database accepts `ATTACH TABLE` with a full definition only together with a `UUID`.
+# The server refuses such an `ATTACH`, so it runs in clickhouse-local.
 for query in "CREATE TABLE t_leader_election_replicated" "ATTACH TABLE t_leader_election_replicated UUID '$table_uuid'"
 do
-    $CLICKHOUSE_CLIENT -q "
+    client=$CLICKHOUSE_CLIENT
+    [[ $query == ATTACH* ]] && client=$CLICKHOUSE_LOCAL
+    $client -q "
         $query (x UInt64)
         ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/t_leader_election_replicated', 'r1')
         ORDER BY x
