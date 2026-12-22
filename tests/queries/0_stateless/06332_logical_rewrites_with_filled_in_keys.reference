@@ -108,6 +108,9 @@
 2	1	1
 0	0	1
 2	1	1
+-- but the ON expression of a join inside it is still brought to the form with a null-safe key, which an ASOF join needs
+0	0	1
+2	1	1
 -- a subquery of the filter, and a subquery of a query without filled-in keys, are still rewritten
 WHERE __table1.x IN (
     WHERE __table1.number IN (1, 2)

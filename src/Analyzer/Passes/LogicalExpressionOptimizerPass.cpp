@@ -2094,7 +2094,8 @@ public:
 
     /// The number of the subqueries around the node that are in a clause that is kept as it is written, see
     /// `nodes_keeping_redundant_equals`. Such a subquery is kept whole: a rewrite inside it changes the expression
-    /// around it, which could then be equal to a filled-in key, or not equal to it anymore.
+    /// around it, which could then be equal to a filled-in key, or not equal to it anymore. Only the ON expressions
+    /// of its joins are still brought to the form that the joins need.
     size_t kept_subquery_depth = 0;
 
     [[nodiscard]] bool isKeptAsWritten(const QueryTreeNodePtr & node) const
@@ -2210,8 +2211,10 @@ public:
 
         if (auto * join_node = node->as<JoinNode>())
         {
-            /// Operator <=> is not supported outside of JOIN ON section
-            if (mode == Mode::JOIN_ON_AND_COMPARE_CHAIN && join_node->hasJoinExpression() && kept_subquery_depth == 0)
+            /// Operator <=> is not supported outside of JOIN ON section.
+            /// It is done in a kept subquery as well: a join needs it to find its keys in
+            /// `a = b OR (isNull(a) AND isNull(b))`, and an ASOF join refuses the condition as it is written.
+            if (mode == Mode::JOIN_ON_AND_COMPARE_CHAIN && join_node->hasJoinExpression())
             {
                 JoinOnLogicalExpressionOptimizerVisitor join_on_visitor(*join_node, getContext());
                 join_on_visitor.visit(join_node->getJoinExpression());
