@@ -268,6 +268,15 @@ namespace
         return nullptr;
     }
 
+    /// As in Iceberg Java, a spec is unpartitioned if it has no field, or only fields with the `void` transform.
+    bool isUnpartitioned(const Poco::JSON::Array::Ptr & spec_fields)
+    {
+        for (UInt32 i = 0; i < spec_fields->size(); ++i)
+            if (Poco::toLower(spec_fields->getObject(i)->getValue<String>(f_partition_transform)) != "void")
+                return false;
+        return true;
+    }
+
     /// The position in the partition record of each field of `spec_fields`, matched by field id, nullopt if absent.
     /// Empty if the record is in the order of the spec or has no field ids, so its values are taken by position.
     std::vector<std::optional<size_t>> getPartitionValuePositions(
@@ -680,6 +689,7 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
         std::make_shared<const PartitionSpecification>(std::move(partition_key.partition_specification)),
         std::move(partition_key.key_description),
         partition_spec_fields_count,
+        isUnpartitioned(partition_specification),
         std::move(partition_value_positions),
         partition_record_fields_count,
         total_rows,
@@ -708,6 +718,7 @@ ManifestFileIterator::ManifestFileIterator(
     std::shared_ptr<const PartitionSpecification> common_partition_specification_,
     std::optional<DB::KeyDescription> partition_key_description_,
     size_t partition_spec_fields_count_,
+    bool has_unpartitioned_spec_,
     std::vector<std::optional<size_t>> partition_value_positions_,
     size_t partition_record_fields_count_,
     size_t total_rows_,
@@ -732,6 +743,7 @@ ManifestFileIterator::ManifestFileIterator(
     , partition_key_description(
           partition_key_description_ ? std::make_shared<const DB::KeyDescription>(std::move(*partition_key_description_)) : nullptr)
     , partition_spec_fields_count(partition_spec_fields_count_)
+    , has_unpartitioned_spec(has_unpartitioned_spec_)
     , partition_value_positions(std::move(partition_value_positions_))
     , partition_record_fields_count(partition_record_fields_count_)
     , table_snapshot_schema_id(table_snapshot_schema_id_)

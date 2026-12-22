@@ -206,6 +206,14 @@ PositionDeletesByDataFile groupPositionDeletesByDataFile(
     return result;
 }
 
+std::span<const ProcessedManifestFileEntryPtr> defineGlobalEqualityDeletesSpan(
+    const ProcessedManifestFileEntryPtr & data_object, const std::vector<ProcessedManifestFileEntryPtr> & global_equality_deletes)
+{
+    const auto first_newer = std::ranges::upper_bound(
+        global_equality_deletes, data_object->sequence_number, {}, &ProcessedManifestFileEntry::sequence_number);
+    return {first_newer, global_equality_deletes.end()};
+}
+
 static String dumpPartitionSpecification(const PartitionSpecification & partition_specification)
 {
     if (partition_specification.empty())
