@@ -10,14 +10,9 @@
 #include <azure/core/http/http.hpp>
 #include <azure/core/io/body_stream.hpp>
 
-#include <Poco/Net/HTTPRequestHandler.h>
-#include <Poco/Net/HTTPRequestHandlerFactory.h>
 #include <Server/tests/TestHTTPServer.h>
 #include <Poco/Net/HTTPServerParams.h>
-#include <Poco/Net/HTTPServerRequest.h>
-#include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/Net/ServerSocket.h>
-#include <Poco/StreamCopier.h>
 
 #include <fmt/format.h>
 
@@ -31,7 +26,7 @@ struct CapturedRequest
     std::string body;
 };
 
-class CapturingRequestHandler : public Poco::Net::HTTPRequestHandler
+class CapturingRequestHandler : public DB::HTTPRequestHandler
 {
     CapturedRequest & captured;
 
@@ -41,27 +36,26 @@ public:
     {
     }
 
-    void handleRequest(Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response) override
+    void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
     {
         captured.has_content_length = request.hasContentLength();
         captured.content_length = request.hasContentLength() ? request.getContentLength64() : -1;
-        captured.body.clear();
-        Poco::StreamCopier::copyToString(request.stream(), captured.body);
+        captured.body = DB::readRequestBody(request);
 
         response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
         response.setContentType("application/json");
         response.setContentLength(2);
-        response.send() << "{}";
+        DB::sendResponse(response, "{}");
     }
 };
 
-class CapturingRequestHandlerFactory : public Poco::Net::HTTPRequestHandlerFactory
+class CapturingRequestHandlerFactory : public DB::HTTPRequestHandlerFactory
 {
     CapturedRequest & captured;
 
-    Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
+    std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
     {
-        return new CapturingRequestHandler(captured);
+        return std::make_unique<CapturingRequestHandler>(captured);
     }
 
 public:
@@ -81,7 +75,7 @@ TEST(PocoAzureHTTPClient, SetsContentLengthFromBodyStream)
     CapturedRequest captured;
     Poco::Net::ServerSocket server_socket(Poco::Net::SocketAddress("127.0.0.1", 0));
     DB::TestHTTPServer server(
-        new CapturingRequestHandlerFactory(captured), server_socket, new Poco::Net::HTTPServerParams);
+        std::make_shared<CapturingRequestHandlerFactory>(captured), server_socket, new Poco::Net::HTTPServerParams);
     server.start();
 
     DB::RemoteHostFilter remote_host_filter;
