@@ -1604,7 +1604,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     /// The parser cannot distinguish the single element array constructor `ARRAY[x]` from subscripting
     /// a column named `ARRAY`, and parses it as a subscript. If there is no such column, it is the constructor.
     /// Only the bracket syntax is rewritten, not an explicit `arrayElement(array, x)` call.
-    if (function_name == "arrayElement"
+    if (equalsCaseInsensitive(function_name, "arrayElement")
         && function_node_ptr->isOperator()
         && !function_node_ptr->isWindowCall()
         && function_node_ptr->getParameters().getNodes().empty()
@@ -1647,13 +1647,12 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     QueryTreeNodePtr lambda_expression_untyped;
     if (!function_node_ptr->isWindowCall())
     {
-        auto function_lookup_result = tryResolveIdentifier({getIdentifierOfFunctionName(function_name, scope), IdentifierLookupContext::FUNCTION}, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions });
+        auto function_lookup_result = tryResolveIdentifier({Identifier{function_name}, IdentifierLookupContext::FUNCTION}, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions });
         lambda_expression_untyped = function_lookup_result.resolved_identifier;
     }
 
-    /// `enable_case_insensitive_syntax`: a call name that is not registered as written and does not
-    /// name a scoped lambda is replaced by the registered spelling matched ignoring case, so that the rest
-    /// of resolution and the result name use it.
+    /// `enable_case_insensitive_syntax`: the name arrives lower-cased; replace it by the registered
+    /// spelling matched ignoring case, so the rest of resolution and the result name use it.
     if (!lambda_expression_untyped && scope.isCaseInsensitiveSyntaxEnabled())
     {
         auto registered_name = getRegisteredFunctionName(function_name, function_node_ptr->isWindowCall(), scope);
@@ -2223,7 +2222,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         {
             auto is_builtin_function = [&](const String & name)
             {
-                return !tryResolveIdentifier({getIdentifierOfFunctionName(name, scope), IdentifierLookupContext::FUNCTION}, scope).resolved_identifier
+                return !tryResolveIdentifier({Identifier{name}, IdentifierLookupContext::FUNCTION}, scope).resolved_identifier
                     && !UserDefinedSQLFunctionFactory::instance().tryGet(name)
                     && !UserDefinedExecutableFunctionFactory::has(name, scope.context);
             };

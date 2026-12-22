@@ -256,9 +256,6 @@ private:
     /// or `function_name` itself when it is registered as written or nothing matches.
     String getRegisteredFunctionName(const String & function_name, bool is_window_call, const IdentifierResolveScope & scope) const;
 
-    /// The identifier to look up a lambda by the name of a called function.
-    Identifier getIdentifierOfFunctionName(const String & function_name, const IdentifierResolveScope & scope) const;
-
     /// A `USING` key from one side of JOIN. Sets `real_name` if the column is named differently from the key (`enable_case_insensitive_syntax`).
     QueryTreeNodePtr tryResolveJoinUsingKey(
         const IdentifierLookup & identifier_lookup,

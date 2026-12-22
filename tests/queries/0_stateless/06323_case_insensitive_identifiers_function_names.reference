@@ -32,7 +32,7 @@ abs(-1)	if(1, 2, 3)
 -- the names are matched ignoring case with the setting on
 toString(1)	toString(1)	toString(1)
 1	1	1
-ABS(-1)	IF(1, 2, 3)
+abs(-1)	if(1, 2, 3)
 1	2
 4	2	5	5
 5	0
@@ -67,4 +67,16 @@ UInt64	UInt64	UInt64	UInt64
 1	2
 -- an identifier that names a function as an argument of a higher-order function
 ['1','2']	[1]	[1]
--- not registered in a factory, stays exact
+-- operators, literals and other syntax that builds a function node without an explicit call
+1	1	1	0	1	2	1	1	2026	1	1	1
+[1]	1
+-- a lambda alias spelled like a keyword or like a registered function, matched ignoring case
+2	2
+2	2
+-- the APPLY column transformer function name
+1
+-- a view inside remote resolves on the shard after the builder lower-cases its function names
+0
+1
+-- not registered in a factory
+1	2

@@ -1,7 +1,7 @@
 -- `enable_case_insensitive_syntax`: names of ordinary, aggregate (with combinators) and window
 -- functions are matched ignoring case, in calls and where an identifier names a function. A name
 -- registered as written keeps its meaning and result name. A lambda alias and a column named like a
--- function win ignoring case; the `untuple` construct stays exact.
+-- function win ignoring case.
 
 SELECT '-- registered spellings, setting off: the twins of the case-insensitive lines below';
 SET enable_case_insensitive_syntax = 0;
@@ -73,6 +73,20 @@ SELECT TOSTRING(number % 2) AS k, count() FROM numbers(4) GROUP BY TOSTRING(numb
 SELECT '-- an identifier that names a function as an argument of a higher-order function';
 SELECT arrayMap(TOSTRING, [1, 2]), arrayFilter(ISNOTNULL, [1, NULL]), arrayMap(LENGTHUTF8 | isnotnull, ['ab']);
 
-SELECT '-- not registered in a factory, stays exact';
+SELECT '-- operators, literals and other syntax that builds a function node without an explicit call';
+SELECT 1 != 2, 1 <= 2, (1, 2).1, NOT 1, 1 IS NOT NULL, CASE WHEN 1 THEN 2 ELSE 3 END, 1 NOT IN (2, 3), CAST(1 AS UInt8), EXTRACT(YEAR FROM toDate('2026-01-01')), INTERVAL 1 DAY, 'a' NOT LIKE 'b', 1 BETWEEN 0 AND 2;
+SELECT ARRAY[1], [1, 2][1];
+
+SELECT '-- a lambda alias spelled like a keyword or like a registered function, matched ignoring case';
+WITH x -> x + 1 AS MyLambda SELECT MyLambda(1), MYLAMBDA(1);
+WITH x -> x + 1 AS ToString SELECT TOSTRING(1), toString(1);
+
+SELECT '-- the APPLY column transformer function name';
+SELECT * APPLY TOSTRING FROM (SELECT 1 AS a);
+
+SELECT '-- a view inside remote resolves on the shard after the builder lower-cases its function names';
+SELECT s FROM remote('127.0.0.2', view(SELECT toString(number) AS s FROM numbers(2))) ORDER BY s;
+
+SELECT '-- not registered in a factory';
 SELECT NoSuchFunction(1); -- { serverError UNKNOWN_FUNCTION }
-SELECT UNTUPLE((1, 2)); -- { serverError UNKNOWN_FUNCTION }
+SELECT UNTUPLE((1, 2));

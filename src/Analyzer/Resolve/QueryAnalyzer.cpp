@@ -1864,14 +1864,6 @@ String QueryAnalyzer::getRegisteredFunctionName(const String & function_name, bo
     return function_name;
 }
 
-Identifier QueryAnalyzer::getIdentifierOfFunctionName(const String & function_name, const IdentifierResolveScope & scope) const
-{
-    /// A lambda is found by its alias, which is lower-cased.
-    if (scope.isCaseInsensitiveSyntaxEnabled())
-        return Identifier{toLowerCopyASCII(function_name)};
-    return Identifier{function_name};
-}
-
 QueryTreeNodePtr QueryAnalyzer::tryResolveJoinUsingKey(
     const IdentifierLookup & identifier_lookup,
     const TableExpressionNodePtr & join_side,

@@ -867,7 +867,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
         }
         else
         {
-            auto function_node = std::make_shared<FunctionNode>(function->name);
+            auto function_node = std::make_shared<FunctionNode>(lowerName(function->name, state));
             function_node->setNullsAction(function->getNullsAction());
             function_node->markAsOperator(function->isOperator());
 
@@ -1397,7 +1397,7 @@ ColumnTransformersNodes QueryTreeBuilder::buildColumnTransformers(const ASTPtr &
             }
             else
             {
-                auto function_node = std::make_shared<FunctionNode>(apply_transformer->func_name);
+                auto function_node = std::make_shared<FunctionNode>(lowerName(apply_transformer->func_name, state));
                 if (apply_transformer->parameters)
                     function_node->getParametersNode() = buildExpressionList(apply_transformer->parameters, context, state);
 
