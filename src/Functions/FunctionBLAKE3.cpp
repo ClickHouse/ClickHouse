@@ -51,8 +51,7 @@ struct ImplBLAKE3
         hasher.final(result);
     }
 
-    /// Hash all rows of a column at once, see BLAKE3MultiBuffer below. Fewer rows than this are hashed one by one:
-    /// a group of lanes costs about as much as hashing 3 or 4 short rows.
+    /// A group of lanes costs about as much as hashing 3 or 4 short rows one by one.
     static constexpr size_t min_rows_per_group = 4;
     static void executeStrings(const UInt8 * data, const IColumn::Offset * offsets, size_t rows, UInt8 * out);
     static void executeFixed(const UInt8 * data, size_t row_size, size_t rows, UInt8 * out);
@@ -60,7 +59,6 @@ struct ImplBLAKE3
 
 #if BLAKE3_MULTI_BUFFER
 /// BLAKE3 of many inputs of at most one chunk (1024 bytes) at once, one input per 32-bit lane: 16 with AVX-512, 8 with AVX2.
-/// Every lane has its own number of blocks, last block length and flags, and keeps its chaining value after its last block.
 /// For an input of one chunk the chaining value after the last block (with the ROOT flag) is the hash.
 #    if defined(__AVX2__)
 #        define DECLARE_BLAKE3_TARGET_CODE(...) \
@@ -133,9 +131,8 @@ ALWAYS_INLINE void compressRound(V (&v)[16], const V (&m)[16])
     g(v[3], v[4], v[9], v[14], m[s[14]], m[s[15]]);
 }
 
-/// The 64-byte block at `offset` of an input of `size` bytes as 16 words, padded with zeros.
-/// A last block shorter than 64 bytes is read whole and masked: the columns allow reading
-/// up to 63 bytes after the end of the data (see PaddedSpan).
+/// The 64-byte block at `offset` as 16 words, padded with zeros. A shorter last block is read whole and masked:
+/// the columns allow reading up to 63 bytes after the end of the data (see PaddedSpan).
 ALWAYS_INLINE inline void loadBlock(const UInt8 * input, size_t size, size_t offset, UInt32x16 & block)
 {
     if (size <= offset)
@@ -206,8 +203,7 @@ ALWAYS_INLINE void hashGroup(const UInt8 * const * inputs, const UInt32 * sizes,
 }
 
 /// `get_row(i)` returns the data and size of row i. Rows longer than one chunk are hashed one by one.
-/// A group runs as many blocks as its longest row, so the other rows are grouped by their number of blocks:
-/// otherwise one long row among short ones would keep most lanes idle.
+/// A group runs as many blocks as its longest row, so the other rows are grouped by their number of blocks.
 template <typename Lanes, typename GetRow>
 ALWAYS_INLINE void hashRows(size_t rows, GetRow && get_row, UInt8 * out)
 {
@@ -236,8 +232,7 @@ ALWAYS_INLINE void hashRows(size_t rows, GetRow && get_row, UInt8 * out)
         }
     }
 
-    /// The remaining rows, fewest blocks first, so that rows of similar length share a group.
-    /// Empty rows fill the lanes of the last group.
+    /// The remaining rows, fewest blocks first; empty rows fill the free lanes of the last group.
     const UInt8 * group_inputs[Lanes::count];
     UInt32 group_sizes[Lanes::count];
     UInt8 * group_outputs[Lanes::count];
@@ -263,7 +258,6 @@ ALWAYS_INLINE void hashRows(size_t rows, GetRow && get_row, UInt8 * out)
         }
         if (lanes == 0)
             break;
-        /// The last group, if it is too small for the lanes.
         if (lanes < ImplBLAKE3::min_rows_per_group)
         {
             for (size_t k = 0; k < lanes; ++k)
@@ -316,8 +310,7 @@ struct Lanes8
     static constexpr size_t count = 8;
     using Vector = UInt32x8;
 
-    /// Row i becomes column i. Each step shuffles pairs of vectors: 32-bit words, then pairs of words within each
-    /// 128-bit half (`vpunpck*dq`, `vpunpck*qdq`), then the halves (`vperm2i128`).
+    /// Row i becomes column i: shuffles of 32-bit words, then of pairs of words within each 128-bit half, then of the halves.
     static void transpose(Vector (&rows)[8])
     {
         Vector words[8];
@@ -386,9 +379,8 @@ struct Lanes16
     static constexpr size_t count = 16;
     using Vector = UInt32x16;
 
-    /// Row i becomes column i, as `transpose_vecs_512` of the BLAKE3 reference implementation. Each step shuffles
-    /// pairs of vectors: 32-bit words, then pairs of words within each 128-bit lane (`vpunpck*dq`, `vpunpck*qdq`),
-    /// then 128-bit lanes twice (`vshufi32x4`).
+    /// Row i becomes column i, as `transpose_vecs_512` of the BLAKE3 reference implementation: shuffles of 32-bit words,
+    /// then of pairs of words within each 128-bit lane, then of 128-bit lanes twice.
     static void transpose(Vector (&rows)[16])
     {
         Vector words[16];
