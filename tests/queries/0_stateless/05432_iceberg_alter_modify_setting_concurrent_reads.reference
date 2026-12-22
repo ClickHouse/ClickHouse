@@ -1,3 +1,3 @@
-iceberg_compaction_delay_bias = 20
-iceberg_compaction_max_rows_to_merge = 20
+iceberg_compaction_delay_bias = 10
+iceberg_compaction_max_rows_to_merge = 10
 1
