@@ -131,10 +131,8 @@ FROM (SELECT trimLeft(explain) AS explain FROM (EXPLAIN pretty = 0, description 
 SETTINGS parallel_replicas_for_non_replicated_merge_tree = 0;
 SELECT count(), sum(k), sum(v) FROM m_pbm SETTINGS parallel_replicas_for_non_replicated_merge_tree = 0;
 
--- The reads of a union which reads one table twice cannot be coordinated: the coordinator drives every read
--- of a shipped fragment and cannot tell the two announcements of that table apart. Here the second branch
--- reads a table the `Merge` matches, so the expansion is what would create the duplicate - and the `Merge`
--- read is left as it is instead.
+-- The second branch reads a table the `Merge` matches, so the expansion reads that table twice: each read is
+-- coordinated as its own stream.
 SELECT '-- a union which reads a child of the Merge again';
 SELECT
     countIf(explain LIKE '%ReadFromParallelReplicas%') > 0 AS has_remote_read,

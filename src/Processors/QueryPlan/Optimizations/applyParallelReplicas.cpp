@@ -1,6 +1,8 @@
 #include <functional>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/thread_local_rng.h>
 #include <memory>
 #include <optional>
 #include <Columns/ColumnConst.h>
@@ -71,8 +73,8 @@ constexpr std::string_view fragment_dummy_result_name = "__parallel_replicas_fra
 
 /// Plan-wide collector of the MergeTree reads to distribute (defined below; used by buildPlanFragment).
 /// A `MergeTree` read the pass would distribute, and the table it reads. A `Merge` read contributes one
-/// entry per underlying table while `consider_merges` is set - all sharing that one node - which is what the
-/// duplicate check of a union needs in order to judge a plan before any `Merge` is expanded.
+/// entry per underlying table while `consider_merges` is set - all sharing that one node - so a plan is
+/// judged before any `Merge` is expanded.
 struct ReadToDistribute
 {
     QueryPlan::Node * node;
@@ -132,6 +134,10 @@ bool mergeTreeReadCanBeShipped(const ReadFromMergeTree & read)
     /// is planted above it, and a join whose broadcast side reads it is not lifted into one - while the other
     /// subtrees of the query can still be distributed.
     if (mergetree_data.getStorageID().database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+        return false;
+
+    /// A replica would take the end of such a name for the suffix of a read of another table.
+    if (ReadFromMergeTree::findParallelReplicasReadSuffix(mergetree_data.getStorageID().table_name) != std::string_view::npos)
         return false;
 
     /// A read through `mergeTreeProjection` reads the parts of a projection, but it is serialized as a read of the
@@ -838,8 +844,11 @@ public:
         if (!split_step)
             return;
 
+        /// The suffixes of the reads must be the same in the shipped fragment and in the local one, see `prepareFragment`.
+        const UInt64 fragment_id = thread_local_rng();
+
         // build plan fragment
-        auto [plan_fragment, context] = buildPlanFragment(current_node);
+        auto [plan_fragment, context] = buildPlanFragment(current_node, fragment_id);
 
         /// The fragment is serialized and shipped to the replicas. An `IN` set is shipped as its values if it is already
         /// built with them, and otherwise as its subquery plan, so a referenced set with neither makes the whole
@@ -856,7 +865,7 @@ public:
         {
             auto local_plan_fragment
                 = std::make_unique<QueryPlan>(QueryPlan::extractSubplan(current_node->children.front(), nodes, query_plan));
-            prepareFragment(*local_plan_fragment);
+            prepareFragment(*local_plan_fragment, fragment_id);
             return local_plan_fragment;
         };
 
@@ -868,7 +877,7 @@ public:
     }
 
 private:
-    std::pair<QueryPlanPtr, ContextPtr> buildPlanFragment(QueryPlan::Node * split_node)
+    std::pair<QueryPlanPtr, ContextPtr> buildPlanFragment(QueryPlan::Node * split_node, UInt64 fragment_id)
     {
         /// The split marker is a unary pass-through; the fragment to distribute is the subtree below
         /// it. Clone it structurally: `QueryPlan::addStep` can only replay a linear chain and would
@@ -876,12 +885,12 @@ private:
         /// copy leaves out the steps that build the sets of subqueries: every replica builds them from the plans that the
         /// fragment carries, see `QueryPlan::serializeSets`.
         auto plan_fragment = std::make_unique<QueryPlan>(QueryPlan::cloneSubtreeForShipping(split_node->children.front(), query_plan));
-        auto context = prepareFragment(*plan_fragment);
+        auto context = prepareFragment(*plan_fragment, fragment_id);
         return {std::move(plan_fragment), context};
     }
 
     /// Returns the context of the coordinated reads.
-    static ContextPtr prepareFragment(QueryPlan & plan_fragment)
+    static ContextPtr prepareFragment(QueryPlan & plan_fragment, UInt64 fragment_id)
     {
         /// A fragment's result travels back from the replicas as a Block, whose row count is the size of
         /// its first column, so a fragment with no output columns cannot report how many rows it produced.
@@ -898,10 +907,22 @@ private:
         ContextPtr context;
         /// Mark only the coordinated reads (collectReadsToDistribute follows a join's coordinated side) so they
         /// are deserialized in parallel-reading mode; the other side stays unmarked and is broadcast.
-        for (const auto & read : collectReadsToDistribute(plan_fragment.getRootNode()))
+        const auto reads = collectReadsToDistribute(plan_fragment.getRootNode());
+        UnorderedMapWithMemoryTracking<StorageID, size_t, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual>
+            reads_of_table;
+        for (const auto & read : reads)
+            ++reads_of_table[read.storage_id];
+
+        /// The coordinator keeps a stream per table, so the reads of a table which the fragment reads more than once,
+        /// e.g. in two branches of a `UNION ALL`, get distinct suffixes. The shipped table name ends with the suffix, so
+        /// it starts with the random `fragment_id`: an older replica must fail to find a table of that name, not read one.
+        size_t read_number = 0;
+        for (const auto & read : reads)
         {
             auto * read_step = typeid_cast<ReadFromMergeTree *>(read.node->step.get());
             read_step->enableParallelReadingFromReplicasForSerialization();
+            if (reads_of_table.at(read.storage_id) > 1)
+                read_step->setParallelReplicasReadSuffix(fragment_id, read_number++);
             context = read_step->getContext();
         }
 
@@ -913,10 +934,7 @@ private:
 /// Plan-wide collector of the MergeTree reads to distribute. Unlike findReadingSteps (the
 /// view-expansion helper), this descends into every UnionStep -- including one at the plan root (a
 /// top-level UNION ALL) -- so all of its branches ship as a single fragment. For a JOIN it follows the
-/// single parallelized side. A union whose branches read the same table more than once is rejected (its
-/// reads are left local): the parallel-replicas coordinator drives every read of a shipped fragment and
-/// cannot distinguish duplicate announcements for one table, so such a union must not become a single
-/// distributed fragment (mirrors StorageView::getUnderlyingMergeTreeStorageForParallelReplicas).
+/// single parallelized side.
 static VectorWithMemoryTracking<ReadToDistribute> collectReadsToDistribute(QueryPlan::Node * node, bool consider_merges)
 {
     if (!node)
@@ -962,12 +980,6 @@ static VectorWithMemoryTracking<ReadToDistribute> collectReadsToDistribute(Query
             auto child_reads = collectReadsToDistribute(child, consider_merges);
             reads.insert(reads.end(), child_reads.begin(), child_reads.end());
         }
-
-        UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> seen;
-        for (const auto & read : reads)
-            if (!seen.insert(read.storage_id).second)
-                return {};
-
         return reads;
     }
 
@@ -1059,10 +1071,8 @@ static void insertParallelReplicasSplit(QueryPlan & query_plan, QueryPlan::Nodes
 
     /// Ask first whether anything would be distributed once the `Merge` reads are expanded into unions of
     /// the reads of their underlying tables. The answer is not a property of one read: a `FULL`/`CROSS` join
-    /// yields nothing, and a union is rejected outright when two of its branches read the same table - which
-    /// the expansion itself can cause, by turning a `Merge` into a union of the very tables a sibling branch
-    /// reads. Deciding up front is what keeps a query which is not distributed on the plan it would have
-    /// without the feature, instead of on a union nothing distributes.
+    /// yields nothing. Deciding up front is what keeps a query which is not distributed on the plan it would
+    /// have without the feature, instead of on a union nothing distributes.
     if (collectReadsToDistribute(root, /*consider_merges=*/ true).empty())
         return;
 
