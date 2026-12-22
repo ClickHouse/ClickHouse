@@ -29,7 +29,8 @@ public:
     UInt64 calculateTotalSizeOnDisk() const override;
 
     /// Returns path to place detached part in or nullopt if we don't need to detach part (if it already exists and has the same content)
-    std::optional<String> getRelativePathForPrefix(LoggerPtr log, const String & prefix, bool detached, bool broken) const override;
+    std::optional<String> getRelativePathForPrefix(LoggerPtr log, const String & prefix, bool detached, bool broken,
+                                                   const NameTakenChecker & name_taken_anywhere) const override;
 
     /// Returns true if detached part already exists and has the same content (compares checksums.txt and the list of files)
     bool looksLikeBrokenDetachedPartHasTheSameContent(const String & detached_part_path, std::optional<String> & original_checksums_content,
@@ -79,6 +80,10 @@ public:
     /// to know whether the archive must be rebuilt/excluded from hardlinks.
     bool hasSkipIndicesPackedArchive() const;
 
+    /// True iff skp_idx.packed has a newer format version than this server reads. Its skip indices
+    /// are not used and cannot be kept up to date, so a mutated part must not inherit the archive.
+    bool hasUnsupportedSkipIndicesPackedArchive() const;
+
     /// Copy the named virtual files from this storage's skp_idx.packed archive into @target so
     /// the writer can ship a complete archive after also writing fresh recalc'd entries. Used by
     /// mutations to preserve surviving in-archive indices that aren't being recomputed when the
@@ -117,6 +122,7 @@ public:
         const String & path_in_backup,
         const BackupSettings & backup_settings,
         bool make_temporary_hard_links,
+        const std::shared_ptr<const void> & files_holder,
         BackupEntries & backup_entries,
         TemporaryFilesOnDisks * temp_dirs,
         bool is_projection_part,
@@ -173,6 +179,7 @@ public:
 
     SyncGuardPtr getDirectorySyncGuard() const override;
     bool hasActiveTransaction() const override;
+    bool hasSharedTransaction() const override { return has_shared_transaction; }
 
     bool isCaseInsensitive() const override;
 
@@ -196,6 +203,10 @@ protected:
     /// there skp_idx.packed is a virtual member of data.packed rather than a standalone disk file,
     /// so the disk-probe default always misses.
     virtual std::shared_ptr<const PackedFilesReader> getSkipIndicesPackedReader() const;
+
+    /// Reads the index of a skp_idx.packed archive. Returns nullopt for an archive written in a newer
+    /// format version: its skip indices are not used, while the part itself stays readable.
+    static std::optional<PackedFilesIO::Index> readSkipIndicesPackedIndex(ReadBuffer & in, const String & archive_path);
 
     /// Cheap pre-filtered lookup for the file-read overlay: returns the archive reader only when
     /// @name is a "skp_idx_..." substream that the archive actually contains, else nullptr. The
@@ -245,6 +256,8 @@ protected:
     mutable std::mutex skip_indices_packed_mutex;
     mutable bool skip_indices_packed_probed TSA_GUARDED_BY(skip_indices_packed_mutex) = false;
     mutable std::shared_ptr<const PackedFilesReader> skip_indices_packed_reader TSA_GUARDED_BY(skip_indices_packed_mutex);
+    /// The archive exists but has an unsupported format version; the reader then has an empty index.
+    mutable bool skip_indices_packed_unsupported TSA_GUARDED_BY(skip_indices_packed_mutex) = false;
 
     template <typename Op>
     void executeWriteOperation(Op && op)

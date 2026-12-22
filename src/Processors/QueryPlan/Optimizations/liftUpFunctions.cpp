@@ -1,4 +1,5 @@
 #include <Interpreters/ActionsDAG.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
@@ -33,7 +34,7 @@ namespace DB::QueryPlanOptimizations
 /// This is ok for DAG, but may introduce a bug in a SotringStep cause columns are selected by name.
 static bool areNodesConvertableToBlock(const ActionsDAG::NodeRawConstPtrs & nodes)
 {
-    std::unordered_set<std::string_view> names;
+    UnorderedSetWithMemoryTracking<std::string_view> names;
     for (const auto & node : nodes)
     {
         if (!names.emplace(node->result_name).second)
@@ -86,9 +87,14 @@ size_t tryExecuteFunctionsAfterSorting(QueryPlan::Node * parent_node, QueryPlan:
     /// the sort here prevents the two optimizations from moving the same nodes in opposite
     /// directions forever. The rest of the DAG is still lifted, preserving the previous behavior
     /// for unsupported overloads and mixed expressions.
-    std::unordered_set<const ActionsDAG::Node *> volume_reducing_functions;
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> volume_reducing_functions;
     if (settings.push_down_volume_reducing_functions)
-        volume_reducing_functions = collectVolumeReducingFunctionsToKeepBelow(expression);
+    {
+        ActionsDAG::NodeRawConstPtrs sort_column_nodes;
+        for (const auto & sort_column : sort_columns)
+            sort_column_nodes.push_back(expression.tryFindInOutputs(sort_column));
+        volume_reducing_functions = collectVolumeReducingFunctionsToKeepBelow(expression, sort_column_nodes, /*is_filter=*/ false);
+    }
     auto [needed_for_sorting, unneeded_for_sorting, _]
         = expression.splitActionsBySortingDescription(sort_columns, std::move(volume_reducing_functions));
 

@@ -77,11 +77,7 @@ public:
     DeleteBitmap & operator=(DeleteBitmap &&) noexcept;
 
     /// True if `row` is set.
-    bool contains(UInt64 row) const;
-
-    /// Build a per-row keep mask (1=keep, 0=deleted) for rows [`begin`, `begin` + `n`) into `out_keep`;
-    /// returns the number kept. Caller sizes `out_keep` to `n`.
-    size_t buildKeepFilterRange(UInt64 begin, size_t n, UInt8 * out_keep) const;
+    [[nodiscard]] bool contains(UInt64 row) const;
 
     /// Zero `filter[row - begin]` for every set row in [`begin`, `begin` + `n`); returns how many rows that is.
     size_t clearInFilter(UInt64 begin, size_t n, UInt8 * filter) const;
@@ -96,22 +92,23 @@ public:
     void subtract(const DeleteBitmap & other);
 
     /// Number of set bits.
-    size_t cardinality() const;
+    [[nodiscard]] size_t cardinality() const;
     /// True if no bits are set.
-    bool empty() const;
+    [[nodiscard]] bool empty() const;
 
-    /// |bitmap ∩ [begin, end)|, computed as `rank(end-1) - rank(begin-1)`.
-    /// O(log N) per `rank` on bitset containers, O(log K) on array containers.
-    size_t rangeCardinality(UInt64 begin, UInt64 end) const;
+    /// |bitmap ∩ [begin, end)|. In 32-bit mode reads only the containers the range covers, not the ones before it.
+    [[nodiscard]] size_t rangeCardinality(UInt64 begin, UInt64 end) const;
 
     /// All set row indices in ascending order. O(cardinality).
-    std::vector<UInt64> toVector() const;
-    IColumn::Permutation toPermutation() const;
+    [[nodiscard]] std::vector<UInt64> toVector() const;
+    /// Call `visit` on every set row in ascending order, without materializing them.
+    void forEach(const std::function<void(UInt64)> & visit) const;
+    [[nodiscard]] IColumn::Permutation toPermutation() const;
 
     /// Portable-serialized size + a small entry overhead. Stable proxy for
     /// the on-disk `.rbm` cost; empty bitmap returns a small non-zero constant
     /// so cache weighting works.
-    size_t memoryUsage() const;
+    [[nodiscard]] size_t memoryUsage() const;
 
     /// Serialize to the on-disk format.
     void serialize(WriteBuffer & out) const;
@@ -165,8 +162,24 @@ private:
     /// this file.
     std::variant<R32Ptr, R64Ptr> bitmap;
 
-    bool is64Bit() const;
+    [[nodiscard]] bool is64Bit() const;
     void upgradeTo64();
+};
+
+/// Counts a `DeleteBitmap`'s set rows before a given row below `rows_count`, from per-container counts taken once.
+/// Borrows the bitmap.
+class DeleteBitmapPrefixCounts
+{
+public:
+    DeleteBitmapPrefixCounts(const DeleteBitmap & bitmap_, UInt64 rows_count);
+
+    /// |bitmap ∩ [0, `row`)|, for `row` < `rows_count`.
+    [[nodiscard]] UInt64 countBefore(UInt64 row) const;
+
+private:
+    const DeleteBitmap & bitmap;
+    /// Set rows before each container, so a lookup reads only the container holding `row`; empty for an empty bitmap.
+    std::vector<UInt64> before_container;
 };
 
 /// Result of a tolerant, non-throwing `.rbm` parse for inspection tooling

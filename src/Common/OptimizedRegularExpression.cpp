@@ -63,7 +63,10 @@ const char * skipNameCapturingGroup(const char * pos, size_t offset, const char 
         {
             return pos + offset;
         }
-        if (('0' <= cur && cur <= '9') || ('a' <= cur && cur <= 'z') || ('A' <= cur && cur <= 'Z'))
+        /// re2 accepts Unicode letters, digits, marks and connector punctuation in a group name (`IsValidCaptureName`),
+        /// that is `[0-9A-Za-z_]` in ASCII. Take every byte of a multi-byte UTF-8 character as well: re2 validates the name.
+        if (('0' <= cur && cur <= '9') || ('a' <= cur && cur <= 'z') || ('A' <= cur && cur <= 'Z') || cur == '_'
+            || static_cast<unsigned char>(cur) >= 0x80)
             offset ++;
         else
             return pos;
@@ -247,7 +250,8 @@ const char * analyzeImpl(
     bool & is_trivial,
     bool & has_capture,
     Literals & global_alternatives,
-    const char * last_posix_close)
+    const char * last_posix_close,
+    bool has_case_insensitive_flag = false)
 {
     checkStackSize();
 
@@ -263,12 +267,11 @@ const char * analyzeImpl(
     const char * end = regexp.data() + regexp.size();
     bool is_first_call = begin == regexp.data();
     int depth = 0;
-    is_trivial = true;
+    is_trivial = !has_case_insensitive_flag;
     has_capture = false;
     bool is_prefix = true;
     required_substring.clear();
     bool has_alternative_on_depth_0 = false;
-    bool has_case_insensitive_flag = false;
 
     /// Substring with is_prefix.
     using Substring = std::pair<std::string, bool>;
@@ -281,8 +284,11 @@ const char * analyzeImpl(
 
     auto finish_cur_alternatives = [&]()
     {
-        if (cur_alternatives.empty())
+        if (cur_alternatives.empty() || has_case_insensitive_flag)
+        {
+            cur_alternatives.clear();
             return;
+        }
 
         if (global_alternatives.empty())
         {
@@ -417,6 +423,7 @@ const char * analyzeImpl(
                 if (!in_square_braces)
                 {
                     bool is_non_capturing_group = false;
+                    bool group_has_case_insensitive_flag = has_case_insensitive_flag;
 
                     /// it means flag negation
                     /// there are various possible flags
@@ -429,12 +436,13 @@ const char * analyzeImpl(
                     if (pos + 2 < end && pos[1] == '?' && (is_flag_char(pos[2]) || pos[2] == ')'))
                     {
                         size_t offset = 2;
+                        bool seen_i = false;
                         for (; pos + offset < end; ++offset)
                         {
                             if (pos[offset] == 'i')
                             {
                                 /// Actually it can be negated case-insensitive flag. But we don't care.
-                                has_case_insensitive_flag = true;
+                                seen_i = true;
                             }
                             else if (!is_flag_char(pos[offset]))
                                 break;
@@ -445,6 +453,8 @@ const char * analyzeImpl(
                         /// if this group only contains flags, we have nothing to do.
                         if (*pos == ')')
                         {
+                            if (seen_i)
+                                has_case_insensitive_flag = true;
                             /// A flag group captures nothing - RE2 counts no capture group for
                             /// `(?i)` - and `extract` returns the whole match for such a pattern.
                             ++pos;
@@ -454,7 +464,11 @@ const char * analyzeImpl(
                         /// `(?flags:regex)` sets the flags for the group it opens, and captures
                         /// nothing either.
                         if (*pos == ':')
+                        {
                             is_non_capturing_group = true;
+                            if (seen_i)
+                                group_has_case_insensitive_flag = true;
+                        }
                     }
                     /// (?:regex) means non-capturing parentheses group
                     else if (pos + 2 < end && pos[1] == '?' && pos[2] == ':')
@@ -472,7 +486,14 @@ const char * analyzeImpl(
                     bool group_has_capture = false;
                     Literals group_alters;
                     pos = analyzeImpl(
-                        regexp, pos + 1, group_required_substr, group_is_trival, group_has_capture, group_alters, last_posix_close);
+                        regexp,
+                        pos + 1,
+                        group_required_substr,
+                        group_is_trival,
+                        group_has_capture,
+                        group_alters,
+                        last_posix_close,
+                        group_has_case_insensitive_flag);
                     /// pos should be ')', if not, then it is not a valid regular expression
                     if (pos == end)
                         return pos;
@@ -626,36 +647,49 @@ finish:
     }
     else if (!trivial_substrings.empty())
     {
-        required_substring.literal = trivial_substrings.front().first;
-        /// trivial string means the whole regex is a simple string literal, so the prefix and suffix should be true.
-        required_substring.prefix = true;
-        required_substring.suffix = true;
+        if (!has_case_insensitive_flag)
+        {
+            required_substring.literal = trivial_substrings.front().first;
+            /// trivial string means the whole regex is a simple string literal, so the prefix and suffix should be true.
+            required_substring.prefix = true;
+            required_substring.suffix = true;
+        }
     }
 
     /// if it is xxx|xxx|xxx, we should call the next xxx|xxx recursively and collect the result.
     if (has_alternative_on_depth_0)
     {
         /// compare the quality of required substring and alternatives and choose the better one.
-        if (global_alternatives.empty() || shortest_literal_length(global_alternatives) < required_substring.literal.size())
-            global_alternatives = {required_substring};
+        if (!has_case_insensitive_flag)
+        {
+            if (global_alternatives.empty() || shortest_literal_length(global_alternatives) < required_substring.literal.size())
+                global_alternatives = {required_substring};
+        }
         /// this two vals are useless, xxx|xxx cannot be trivial nor prefix.
         Literals next_alternatives;
         bool next_is_trivial = true;
         bool next_has_capture = false;
-        pos = analyzeImpl(regexp, pos, required_substring, next_is_trivial, next_has_capture, next_alternatives, last_posix_close);
+        pos = analyzeImpl(
+            regexp, pos, required_substring, next_is_trivial, next_has_capture, next_alternatives, last_posix_close, has_case_insensitive_flag);
 
         /// has_capture is true when all alternatives have captures
         has_capture &= next_has_capture;
         /// For xxx|xxx|xxx, we only combine the alternatives and return a empty required_substring.
-        if (next_alternatives.empty() || shortest_literal_length(next_alternatives) < required_substring.literal.size())
+        if (!has_case_insensitive_flag)
         {
-            global_alternatives.push_back(required_substring);
-        }
-        else
-        {
-            global_alternatives.insert(global_alternatives.end(), next_alternatives.begin(), next_alternatives.end());
+            if (next_alternatives.empty() || shortest_literal_length(next_alternatives) < required_substring.literal.size())
+                global_alternatives.push_back(required_substring);
+            else
+                global_alternatives.insert(global_alternatives.end(), next_alternatives.begin(), next_alternatives.end());
         }
         required_substring.clear();
+    }
+
+    if (has_case_insensitive_flag)
+    {
+        is_trivial = false;
+        required_substring.clear();
+        global_alternatives.clear();
     }
 
     return pos;
@@ -674,6 +708,9 @@ namespace DB
 RegexpAnalysisResult OptimizedRegularExpression::analyze(std::string_view regexp_)
 try
 {
+    if (regexp_.size() > max_pattern_size)
+        return {};
+
     RegexpAnalysisResult r;
     Literals alternative_literals;
     Literal required_literal;
@@ -706,6 +743,11 @@ OptimizedRegularExpression::OptimizedRegularExpression(const std::string & regex
     /// Just three following options are supported
     if (options & (~(RE_CASELESS | RE_NO_CAPTURE | RE_DOT_NL)))
         throw DB::Exception(DB::ErrorCodes::CANNOT_COMPILE_REGEXP, "OptimizedRegularExpression: Unsupported option.");
+
+    if (regexp_.size() > max_pattern_size)
+        throw DB::Exception(DB::ErrorCodes::CANNOT_COMPILE_REGEXP,
+            "OptimizedRegularExpression: the regular expression is too large: {} bytes, the maximum is {} bytes",
+            regexp_.size(), max_pattern_size);
 
     RegexpAnalysisResult result = analyze(regexp_);
     required_substring = result.required_substring;

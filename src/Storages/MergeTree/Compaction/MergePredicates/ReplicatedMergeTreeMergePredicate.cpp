@@ -48,7 +48,7 @@ std::expected<void, PreformattedMessage> ReplicatedMergeTreeBaseMergePredicate::
     return MergeCore::canUsePartInMerges(part->name, part->info);
 }
 
-PartsRange ReplicatedMergeTreeBaseMergePredicate::getPatchesToApplyOnMerge(PartsRangeView range) const
+PartsRange ReplicatedMergeTreeBaseMergePredicate::getPatchesToApplyOnMerge(const PartsRange & range) const
 {
     std::lock_guard lock(queue.state_mutex);
     return MergeCore::getPatchesToApplyOnMerge(range);
@@ -87,7 +87,7 @@ ReplicatedMergeTreeZooKeeperMergePredicate::ReplicatedMergeTreeZooKeeperMergePre
     }
 
     /// Load current quorum status.
-    auto quorum_status_future = zookeeper->asyncTryGet(fs::path(queue.zookeeper_path) / "quorum" / "status");
+    auto quorum_status_future = zookeeper->asyncTryGet(zkutil::joinZooKeeperPath(queue.zookeeper_path, "quorum", "status"));
     committing_blocks = std::make_shared<CommittingBlocks>(getCommittingBlocks(zookeeper, queue.zookeeper_path, partition_ids_hint, /*with_data=*/ false));
 
     std::tie(merges_version, std::ignore) = queue_.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::MERGE_PREDICATE);

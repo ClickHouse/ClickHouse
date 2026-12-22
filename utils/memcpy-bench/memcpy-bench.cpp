@@ -24,7 +24,7 @@
 /// Include them one by one so we can test different implementations
 #define SZ_USE_HASWELL 1
 #define SZ_USE_SKYLAKE 1
-#define SZ_USE_ICE 1
+#define SZ_USE_ICELAKE 1
 #include <stringzilla/memory.h>
 
 template <typename F, typename MemcpyImpl>
@@ -308,7 +308,6 @@ static void * memcpySSE2Unrolled8(void * __restrict destination, const void * __
 }
 
 
-//static __attribute__((__always_inline__, __target__("sse2")))
 __attribute__((__always_inline__)) inline void
 memcpy_my_medium_sse(uint8_t * __restrict & dst, const uint8_t * __restrict & src, size_t & size)
 {
