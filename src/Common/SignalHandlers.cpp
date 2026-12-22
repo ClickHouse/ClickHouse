@@ -554,10 +554,12 @@ void SignalListener::run()
     while (true)
     {
         {
+#if defined(OS_LINUX)
             /// A daemon's process-directed signals are delivered to this thread only, and only while it waits for a record.
             std::optional<BlockSignalsScope> take_process_signals;
             if (daemon)
                 take_process_signals.emplace(processDirectedHandledSignals(), SIG_UNBLOCK);
+#endif
             if (in.eof())
                 break;
         }
