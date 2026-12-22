@@ -7,6 +7,8 @@ right all, join_use_nulls	3	4087504466343196125
 right all, join_use_nulls	3	4087504466343196125
 right any	4	9090770747825170505
 right any	4	9090770747825170505
+right any partial_merge first	4	9090770747825170505
+right any partial_merge first	4	9090770747825170505
 using, join_use_nulls	2	11704923313775044537
 using, join_use_nulls	2	11704923313775044537
 left filter	2	898345049879992803
@@ -63,6 +65,7 @@ left semi	0
 right anti	0
 left anti	0
 partial_merge first	0
+partial_merge first right any	1
 hash after full_sorting_merge	1
 hash after full_sorting_merge	1
 memory right side	1

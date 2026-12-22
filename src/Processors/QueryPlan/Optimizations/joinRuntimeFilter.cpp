@@ -18,6 +18,7 @@
 #include <Interpreters/FullSortingMergeJoin.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/JoinUtils.h>
+#include <Interpreters/MergeJoin.h>
 #include <Interpreters/SplitBlockBloomFilter.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -298,10 +299,12 @@ static bool runsFullSortingMerge(const JoinSettings & join_settings, const JoinO
 {
     for (auto algorithm : join_settings.join_algorithms)
     {
-        /// Passed over for a plan step: `direct` needs a key-value right side, `inequality` an inequality `ON` condition
-        /// and `grace_hash` a spill threshold, see `JoinCommon::canBeExecutedByEnabledAlgorithm`.
+        /// Passed over for a plan step: `direct` needs a key-value right side, `inequality` an inequality `ON` condition,
+        /// `grace_hash` a spill threshold and `partial_merge` a kind and strictness it supports, see
+        /// `JoinCommon::canBeExecutedByEnabledAlgorithm`.
         if (algorithm == JoinAlgorithm::DIRECT || algorithm == JoinAlgorithm::INEQUALITY
-            || (algorithm == JoinAlgorithm::GRACE_HASH && !join_settings.canRunGraceHash()))
+            || (algorithm == JoinAlgorithm::GRACE_HASH && !join_settings.canRunGraceHash())
+            || (algorithm == JoinAlgorithm::PARTIAL_MERGE && !MergeJoin::isSupported(join_operator.kind, join_operator.strictness)))
             continue;
         if (algorithm != JoinAlgorithm::FULL_SORTING_MERGE && algorithm != JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE)
             return false;
