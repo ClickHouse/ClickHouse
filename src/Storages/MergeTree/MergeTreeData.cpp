@@ -10349,8 +10349,9 @@ bool MergeTreeData::renameTempPartAndReplaceImpl(
         has_lightweight_delete_parts.store(true);
 
     /// Under `leader_election` the publish of a part with data that replaces other parts (the result of a merge)
-    /// is final: see `Transaction::undoPublishedRenames`.
-    if (out_transaction.publish_fence_epoch && part->rows_count != 0 && !hierarchy.covered_parts.empty())
+    /// is final, and so is the publish of an empty result of a merge: see `Transaction::undoPublishedRenames`.
+    if (out_transaction.publish_fence_epoch && !hierarchy.covered_parts.empty()
+        && (part->rows_count != 0 || out_transaction.publishes_result_of_replaced_parts))
         out_transaction.publish_replaces_parts = true;
 
     /// All checks are passed. Now we can rename the part on disk.
@@ -15827,6 +15828,11 @@ void MergeTreeData::Transaction::undoPublishedRenames()
     /// replaces, so leaving it published is correct, and this node reads
     /// it from the storage like any other leader would (see `abandonPublishedParts`).
     ///
+    /// An empty result of a merge (all the rows have expired or cancelled each other) is not renamed back either.
+    /// It has no rows to lose, but it is what keeps the rows of the parts that it replaces removed: the leader
+    /// that adopted it may have removed only some of those parts when a late rename takes the empty part away,
+    /// and the rest of them would be loaded as active again.
+    ///
     /// The disk keeps the same rule for the reversal that it makes on its own. When the transaction that renames
     /// a part to its final name fails in the middle (the request may have reached the storage although it has
     /// reported a failure), the disk neither takes the rename back nor removes the blobs of the part, whatever the
@@ -15859,7 +15865,7 @@ void MergeTreeData::Transaction::undoPublishedRenames()
         if (std::ranges::all_of(published_parts_pending_commit, is_at_recorded_source))
             published_parts_pending_commit.clear();
         else
-            abandonPublishedParts("a part with data that replaces other parts is not renamed back once it is published");
+            abandonPublishedParts("the result of a merge, or a part with data that replaces other parts, is not renamed back once it is published");
         return;
     }
 
