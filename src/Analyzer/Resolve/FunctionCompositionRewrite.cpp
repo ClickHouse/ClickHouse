@@ -317,7 +317,7 @@ void collectNamesBoundAtQueryLevel(const QueryTreeNodePtr & node, BoundNames & b
 /// decided lexically: it needs the catalog, which is not available in this rewrite. So a name
 /// that is not bound by any of the constructs above is conservatively treated as referenced,
 /// and the composition fails cleanly instead of substituting into the subquery.
-bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & name, BoundNames bound_names);
+bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & name, const BoundNames & bound_names);
 
 /// Whether a subquery the join tree selects from references the name from the outside. A column
 /// such a subquery exposes is bound at the level of the query that selects from it
@@ -354,7 +354,45 @@ bool joinTreeSubqueryReferencesIdentifier(const QueryTreeNodePtr & node, const S
     }
 }
 
-bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & name, BoundNames bound_names)
+/// The rest of a join tree, with the names of the query level bound: the `ON` and `USING` expressions,
+/// the `ARRAY JOIN` expressions, table functions and table identifiers. The subqueries it selects from
+/// are checked by `joinTreeSubqueryReferencesIdentifier`.
+bool joinTreeExpressionsReferenceIdentifier(const QueryTreeNodePtr & node, const String & name, const BoundNames & bound_names)
+{
+    if (!node)
+        return false;
+
+    switch (node->getNodeType())
+    {
+        case QueryTreeNodeType::QUERY:
+        case QueryTreeNodeType::UNION:
+            return false;
+        case QueryTreeNodeType::JOIN:
+        {
+            const auto & join_node = node->as<JoinNode &>();
+            return joinTreeExpressionsReferenceIdentifier(join_node.getLeftTableExpressionNode(), name, bound_names)
+                || joinTreeExpressionsReferenceIdentifier(join_node.getRightTableExpressionNode(), name, bound_names)
+                || subqueryReferencesIdentifier(join_node.getJoinExpression(), name, bound_names);
+        }
+        case QueryTreeNodeType::CROSS_JOIN:
+        {
+            for (const auto & table_expression : node->as<CrossJoinNode &>().getTableExpressions())
+                if (joinTreeExpressionsReferenceIdentifier(table_expression, name, bound_names))
+                    return true;
+            return false;
+        }
+        case QueryTreeNodeType::ARRAY_JOIN:
+        {
+            const auto & array_join_node = node->as<ArrayJoinNode &>();
+            return joinTreeExpressionsReferenceIdentifier(array_join_node.getTableExpressionNode(), name, bound_names)
+                || subqueryReferencesIdentifier(array_join_node.getJoinExpressionsNode(), name, bound_names);
+        }
+        default:
+            return subqueryReferencesIdentifier(node, name, bound_names);
+    }
+}
+
+bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & name, const BoundNames & bound_names)
 {
     if (!node)
         return false;
@@ -383,14 +421,25 @@ bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & 
         case QueryTreeNodeType::QUERY:
         case QueryTreeNodeType::UNION:
         {
-            if (const auto * query_node = node->as<QueryNode>();
-                query_node && joinTreeSubqueryReferencesIdentifier(query_node->getJoinTreeNode(), name, bound_names))
+            const auto * query_node = node->as<QueryNode>();
+            const QueryTreeNodePtr join_tree = query_node ? query_node->getJoinTreeNode() : nullptr;
+            if (joinTreeSubqueryReferencesIdentifier(join_tree, name, bound_names))
                 return true;
 
-            collectNamesBoundAtQueryLevel(node, bound_names, true /*is_root*/);
-            if (bound_names.expressions.contains(name))
+            BoundNames level_bound_names = bound_names;
+            collectNamesBoundAtQueryLevel(node, level_bound_names, true /*is_root*/);
+            if (level_bound_names.expressions.contains(name))
                 return false;
-            break;
+
+            for (const auto & child : node->getChildren())
+            {
+                bool referenced = (join_tree && child == join_tree)
+                    ? joinTreeExpressionsReferenceIdentifier(child, name, level_bound_names)
+                    : subqueryReferencesIdentifier(child, name, level_bound_names);
+                if (referenced)
+                    return true;
+            }
+            return false;
         }
         default:
             break;
