@@ -105,6 +105,8 @@ struct PlaceholderCollector
 
     void collect(const QueryTreeNodePtr & node, NameSet & bound_names)
     {
+        checkStackSize();
+
         if (!node)
             return;
 
