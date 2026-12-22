@@ -6134,8 +6134,6 @@ This query setting overwrites its server setting equivalent, see [max_table_size
     DECLARE(UInt64, max_partition_size_to_drop, default_max_size_to_drop, R"(
 Restriction on dropping partitions in query time. The value `0` means that you can drop partitions without any restrictions.
 
-In a `Replicated` database, only the initiator checks the limit, against its own data.
-
 Cloud default value: 1 TB.
 
 <Note>

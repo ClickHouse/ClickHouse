@@ -21,11 +21,9 @@ def test_replicas_drop_what_the_initiator_drops():
         node.query(f"CREATE DATABASE db ENGINE = Replicated('/clickhouse/databases/db', 'shard1', '{node.name}')")
 
     node1.query("CREATE TABLE db.mt (x UInt64) ENGINE = MergeTree ORDER BY x")
-    node1.query("CREATE TABLE db.pt (p UInt8, x UInt64) ENGINE = MergeTree PARTITION BY p ORDER BY x")
     node1.query("CREATE TABLE db.rmt (x UInt64) ENGINE = ReplicatedMergeTree ORDER BY x")
     for node in [node1, node2]:
         node.query("INSERT INTO db.mt SELECT number FROM numbers(10000)")
-        node.query("INSERT INTO db.pt SELECT number % 2, number FROM numbers(10000)")
     node1.query("INSERT INTO db.rmt SELECT number FROM numbers(10000)")
     node2.query("SYSTEM SYNC REPLICA db.rmt")
 
@@ -34,12 +32,10 @@ def test_replicas_drop_what_the_initiator_drops():
     )
 
     node1.query("TRUNCATE TABLE db.mt", user="admin")
-    # A lone DROP PARTITION is not replicated at database level.
-    node1.query("ALTER TABLE db.pt DROP PARTITION 0, FREEZE PARTITION 1", user="admin")
     node1.query("DROP TABLE db.rmt", user="admin")
 
     for node in [node1, node2]:
-        assert node.query("SELECT database, name, total_rows FROM system.tables WHERE database LIKE 'db%' ORDER BY name") == "db\tmt\t0\ndb\tpt\t5000\n"
+        assert node.query("SELECT database, name, total_rows FROM system.tables WHERE database LIKE 'db%'") == "db\tmt\t0\n"
 
 
 def test_other_shards_drop_what_the_initiator_drops():

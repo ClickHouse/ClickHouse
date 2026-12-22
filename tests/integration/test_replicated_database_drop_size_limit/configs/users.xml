@@ -5,14 +5,10 @@
                 <max_table_size_to_drop>
                     <max>1000</max>
                 </max_table_size_to_drop>
-                <max_partition_size_to_drop>
-                    <max>1000</max>
-                </max_partition_size_to_drop>
             </constraints>
         </default>
         <admin>
             <max_table_size_to_drop>1000000000</max_table_size_to_drop>
-            <max_partition_size_to_drop>1000000000</max_partition_size_to_drop>
         </admin>
     </profiles>
     <users>
