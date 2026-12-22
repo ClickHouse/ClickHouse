@@ -6807,6 +6807,22 @@ Possible values:
 
 - true, false
 )", 0)                                                                                                                                         \
+    DECLARE(Bool, optimize_map_alias_pushdown, false, R"(
+Push constant-key lookups and membership checks through table `ALIAS` columns of type `Map`
+and inline `map` and `mapUpdate` calls built from constants and columns of the current table.
+Only supported scalar key types are pushed down: `String`, `FixedString`, integers, `Bool`, `Enum`,
+`Date`, `Date32`, `DateTime`, `Time`, `UUID`, `IPv4`, `IPv6`, and `LowCardinality` wrappers over them.
+A `String` literal can probe a `LowCardinality(String)` key. Map inputs may differ in dictionary encoding
+for `String` keys. Other key types must match exactly.
+Inside `ALIAS` columns, the optimization can simplify key-only `mapFilter` predicates, value-only
+`mapApply` transformations, `mapUpdate`, `map`, `if`, `multiIf` and nested aliases. For inline
+expressions, only `map` and `mapUpdate` calls on constants and stored columns without implicit conversions in map
+constructors are simplified. For example, a lookup of `'service'` in
+`mapUpdate(attrs, map('service', service_name))` can read `service_name` directly.
+Column privileges are preserved on the original referenced columns or queried aliases. Eliminating
+unused expressions inside `ALIAS` columns can suppress exceptions they would otherwise raise.
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "Push constant-key Map lookups into ALIAS column expressions."}) \
     DECLARE(Bool, optimize_append_index, false, R"(
 Use [constraints](/reference/statements/create/table#constraints) in order to append index condition. The default is `false`.
 

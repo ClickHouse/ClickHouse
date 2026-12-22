@@ -366,6 +366,95 @@ SELECT m.values FROM tab; -- same as mapValues(m)
 └──────────┘
 ```
 
+## Query a promoted map key {#query-a-promoted-map-key}
+
+If you frequently filter on one key, store its value in a sorting key column.
+An `ALIAS` can expose that column and the remaining attributes as one map.
+
+```sql
+CREATE TABLE events
+(
+    service String,
+    raw Map(LowCardinality(String), String),
+    attrs Map(LowCardinality(String), String)
+        ALIAS mapUpdate(raw, map('service', service))
+)
+ENGINE = MergeTree ORDER BY service;
+
+INSERT INTO events VALUES
+    ('api', map('region', 'eu', 'email', 'user@example.com')),
+    ('web', map());
+
+SET optimize_map_alias_pushdown = 1;
+
+SELECT count() FROM events WHERE attrs['service'] = 'api';
+```
+
+The query returns `1`. The stored `service` value takes precedence over any entry with that name in `raw`.
+With the experimental setting enabled, ClickHouse can use the primary index for this predicate.
+The inline expression `mapUpdate(raw, map('service', service))['service']` can use the same
+optimization. It requires access to both input columns. Selecting `attrs` requires access to the alias.
+
+### Filter keys by role {#filter-map-keys-by-role}
+
+A SQL function can keep the visibility rule separate from the table definition.
+This example hides `email` unless the reader has the `pii_reader` role enabled.
+
+```sql
+CREATE ROLE pii_reader;
+CREATE FUNCTION canReadAttribute AS k ->
+    k != 'email' OR has(enabledRoles(), 'pii_reader');
+
+ALTER TABLE events ADD COLUMN visible Map(LowCardinality(String), String)
+    ALIAS mapFilter((k, v) -> canReadAttribute(k), attrs);
+```
+
+Grant restricted readers `SELECT(visible)` on `events` and keep `raw` and `attrs` inaccessible
+to them through all grants. The alias does not restrict other ways of reading the data.
+This rule exposes new keys by default. Use an explicit allowlist if new keys should be private.
+Keep result caching disabled for these queries if a cached result could outlive a change in permissions.
+
+### Read an allowlist from a dictionary {#map-dictionary-allowlist}
+
+To change the public keys without altering the table, store them in a dictionary.
+This example runs in the `default` database. The `pii_reader` role can read all keys.
+Other readers see only the keys listed under `public`.
+
+```sql
+CREATE TABLE policies (policy String, allowed Array(String)) ENGINE = MergeTree ORDER BY policy;
+INSERT INTO policies VALUES ('public', ['service', 'region']);
+
+CREATE DICTIONARY allowed_attributes (policy String, allowed Array(String))
+PRIMARY KEY policy
+SOURCE(CLICKHOUSE(DB 'default' TABLE 'policies'))
+LAYOUT(COMPLEX_KEY_HASHED())
+LIFETIME(60);
+
+ALTER TABLE events ADD COLUMN by_policy Map(LowCardinality(String), String)
+    ALIAS mapFilter((k, v) ->
+        has(enabledRoles(), 'pii_reader')
+        OR has(dictGet('default.allowed_attributes', 'allowed', 'public'), k), attrs);
+```
+
+Readers of `by_policy` need the `dictGet` privilege on the dictionary, so its contents must be
+safe for them to inspect. A missing `public` entry returns an empty array. Each server refreshes
+its dictionary independently. A failed refresh can leave the previous list in use.
+
+### Mask a value while keeping its key {#map-mask-value}
+
+Use `mapApply` to replace the value of `email` while preserving the other entries.
+
+```sql
+ALTER TABLE events ADD COLUMN masked Map(LowCardinality(String), String)
+    ALIAS mapApply((k, v) -> (k, if(k = 'email', '***', v)), attrs);
+
+SELECT masked['email'] FROM events WHERE masked['service'] = 'api';
+```
+
+This returns `***`. Filtering and masking work with the optimization disabled.
+A lookup of a hidden or absent key returns the value type's default. Use `mapContainsKey`
+to distinguish a missing key from a visible key whose value is the default.
+
 ## Bucketed Map Serialization in MergeTree {#bucketed-map-serialization}
 
 By default, a `Map` column in MergeTree is stored as a single `Array(Tuple(K, V))` stream.

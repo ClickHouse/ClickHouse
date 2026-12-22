@@ -32,7 +32,8 @@ public:
             return;
 
         /// Note that arguments of the "indexHint" function need to be checked for SELECT privilege
-        selected_columns.insert(column_node->getColumnName());
+        for (const auto & name : column_node->getAccessCheckColumnNames())
+            selected_columns.insert(name);
     }
 
     [[nodiscard]] bool isAliasColumn(const QueryTreeNodePtr & node) const
