@@ -50,6 +50,15 @@ static String formattedASTNormalized(const ASTPtr & ast)
     return ast_normalized->formatIgnoringRedundantParentheses();
 }
 
+/// Keeper can keep a function alias as an older version wrote it, while the local definitions have it normalized.
+static String formattedDefinitionsNormalized(const String & definitions, IParser && parser)
+{
+    if (definitions.empty())
+        return "";
+    ASTPtr ast = parseQuery(parser, definitions, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+    return formattedASTNormalized(ast);
+}
+
 ReplicatedMergeTreeTableMetadata::ReplicatedMergeTreeTableMetadata(const MergeTreeData & data, const StorageMetadataPtr & metadata_snapshot)
 {
     if (data.format_version < MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
@@ -439,21 +448,24 @@ bool ReplicatedMergeTreeTableMetadata::checkEquals(
     /// Implicit indices are stripped from Keeper metadata during `parseAndNormalize`,
     /// so at this point `from_zk.skip_indices` only contains explicit indices.
     constexpr bool escape_index_filenames = true; /// It doesn't matter here, as we compare parsed strings
-    String parsed_zk_skip_indices = IndicesDescription::parse(from_zk.skip_indices, columns, escape_index_filenames, context).allToString();
+    String parsed_zk_skip_indices = IndicesDescription::parse(
+        formattedDefinitionsNormalized(from_zk.skip_indices, ParserIndexDeclarationList()), columns, escape_index_filenames, context).allToString();
     if (skip_indices != parsed_zk_skip_indices)
     {
         handleTableMetadataMismatch(table_name_for_error_message, "skip indexes", from_zk.skip_indices, parsed_zk_skip_indices, skip_indices, strict_check, logger);
         is_equal = false;
     }
 
-    String parsed_zk_projections = ProjectionsDescription::parse(from_zk.projections, columns, nullptr, context).toString();
+    String parsed_zk_projections = ProjectionsDescription::parse(
+        formattedDefinitionsNormalized(from_zk.projections, ParserProjectionDeclarationList()), columns, nullptr, context).toString();
     if (projections != parsed_zk_projections)
     {
         handleTableMetadataMismatch(table_name_for_error_message, "projections", from_zk.projections, parsed_zk_projections, projections, strict_check, logger);
         is_equal = false;
     }
 
-    String parsed_zk_constraints = ConstraintsDescription::parse(from_zk.constraints).toString();
+    String parsed_zk_constraints = ConstraintsDescription::parse(
+        formattedDefinitionsNormalized(from_zk.constraints, ParserConstraintDeclarationList())).toString();
     if (constraints != parsed_zk_constraints)
     {
         handleTableMetadataMismatch(table_name_for_error_message, "constraints", from_zk.constraints, parsed_zk_constraints, constraints, strict_check, logger);
