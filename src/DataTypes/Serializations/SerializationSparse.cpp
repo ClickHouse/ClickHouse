@@ -269,17 +269,6 @@ ColumnPtr SerializationSparse::SubcolumnCreator::create(const ColumnPtr & prev, 
     return ColumnSparse::create(prev, offsets, size);
 }
 
-ColumnPtr SerializationSparse::NullMapSubcolumnCreator::create(const ColumnPtr & /* prev */, const DataTypePtr &) const
-{
-    auto null_map_col = ColumnUInt8::create();
-    auto & null_map_data = null_map_col->getData();
-    null_map_data.resize_fill(size, static_cast<UInt8>(1));
-    const auto & offsets_data = assert_cast<const ColumnUInt64 &>(*offsets).getData();
-    for (UInt64 offset : offsets_data)
-        null_map_data[offset] = 0;
-    return null_map_col;
-}
-
 void SerializationSparse::enumerateStreams(
     EnumerateStreamsSettings & settings, const StreamCallback & callback, const SubstreamData & data) const
 {
@@ -298,11 +287,23 @@ void SerializationSparse::enumerateStreams(
     {
         const auto * type_nullable = data.type ? &assert_cast<const DataTypeNullable &>(*data.type) : nullptr;
         settings.path.back() = Substream::SparseNullMap;
-        settings.path.back().creator = std::make_shared<NullMapSubcolumnCreator>(offsets_data.column, column_size);
         auto null_map_data = SubstreamData(sparse_null_map)
                                  .withType(type_nullable ? make_intrusive<DataTypeUInt8>() : nullptr)
-                                 .withColumn(nullptr) /// subcolumn will be created in NullMapSubcolumnCreator based on offsets
                                  .withSerializationInfo(data.serialization_info);
+
+        /// The null map is a terminal stream. Build it from the sparse offsets only when requested.
+        if (offsets_data.column)
+        {
+            null_map_data.withLazyColumnCreator([offsets = offsets_data.column, column_size]() -> ColumnPtr
+            {
+                auto null_map = ColumnUInt8::create(column_size, static_cast<UInt8>(1));
+                auto & flags = null_map->getData();
+                for (UInt64 offset : assert_cast<const ColumnUInt64 &>(*offsets).getData())
+                    flags[offset] = 0;
+                return null_map;
+            });
+        }
+
         settings.path.back().data = null_map_data;
         callback(settings.path);
     }
