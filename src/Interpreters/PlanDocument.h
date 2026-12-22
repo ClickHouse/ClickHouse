@@ -23,7 +23,8 @@ namespace DB
 ///
 /// A node can be an input of more than one node. Its rows are then made one time, and each of those nodes gets all
 /// of them. The plan must have a join with these nodes below its two inputs: only a join reads the saved rows after
-/// all of them are saved.
+/// all of them are saved. The node must be the right input of that join, with only `project` nodes between them, so
+/// that nothing stops before all rows are saved.
 ///
 /// The right side of an `IN` can be the rows of another plan of the document. The node with the `IN` names the root
 /// node of that plan in its field `sets`, and its condition has the id of that node in the place of a subquery:

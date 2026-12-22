@@ -30,9 +30,6 @@ public:
 
     void onFinish() override;
 
-protected:
-    Status prepareOnOutputFinished() override;
-
 private:
     ChunkBufferPtr chunk_buffer;
     VectorWithMemoryTracking<size_t> columns_to_save_indices;

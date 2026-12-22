@@ -532,7 +532,7 @@ private:
             for (const auto & path_of_reader : shared.paths_of_readers)
             {
                 const size_t join = firstJoinAboveBoth(path_of_reader, join_path, node);
-                checkAllRowsAreSavedBelow(join, node);
+                checkNodeIsRightInputOf(join, node);
                 joins_that_wait_for_saved_rows.insert(join);
             }
             return std::move(shared.plan);
@@ -552,18 +552,23 @@ private:
     }
 
     /// The walk is at the use of `shared_node` that saves its rows, below the right input of `join`. The join starts
-    /// its left input, which reads the saved rows, when its right input ends. A `limit` node between them would end
-    /// the right input with a part of the rows not saved.
-    void checkAllRowsAreSavedBelow(size_t join, const Node & shared_node) const
+    /// its left input, which reads the saved rows, when its right input ends. All rows must be saved at that time, so
+    /// the node must be the right input of the join, with only `project` nodes between them, as in the plan that the
+    /// planner makes for a correlated subquery. Another node between them can stop before the end of its input, as a
+    /// `limit` does, and the left input would then read a part of the rows.
+    void checkNodeIsRightInputOf(size_t join, const Node & shared_node) const
     {
-        for (auto position = std::ranges::find(nodes_of_walk, join); position != nodes_of_walk.end(); ++position)
+        const auto position_of_join = std::ranges::find(nodes_of_walk, join);
+        chassert(position_of_join != nodes_of_walk.end());
+        for (auto position = std::next(position_of_join); position != nodes_of_walk.end(); ++position)
         {
-            const auto & node_above = document.nodes[*position];
-            if (node_above.kind == NodeKind::Limit)
+            const auto & node_between = document.nodes[*position];
+            if (node_between.kind != NodeKind::Project)
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "Plan document: the node '{}' is an input of more than one node, and the limit node '{}' above it stops "
-                    "before it reads all rows. A node below the left input of the join node '{}' reads the saved rows of "
-                    "'{}', so all of them must be saved", shared_node.id, node_above.id, document.nodes[join].id, shared_node.id);
+                    "Plan document: the node '{}' is an input of more than one node, and the node '{}' is between it and "
+                    "the right input of the join node '{}'. Only `project` nodes can be there: a node below the left input "
+                    "of the join reads the saved rows of '{}', and another node can stop before all of them are saved",
+                    shared_node.id, node_between.id, document.nodes[join].id, shared_node.id);
         }
     }
 

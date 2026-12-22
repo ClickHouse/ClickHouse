@@ -1,5 +1,6 @@
 -- A node of a plan document that is an input of more than one node makes its rows one time. One use saves the rows,
--- and each other use reads the saved rows. A use that reads them must not get a part of the rows.
+-- and each other use reads the saved rows. A use that reads them must not get a part of the rows, so the node must be
+-- the right input of the join above both uses, with only `project` nodes between them.
 
 DROP TABLE IF EXISTS t_doc_shared;
 DROP TABLE IF EXISTS t_doc_shared_empty;
