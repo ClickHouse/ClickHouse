@@ -456,7 +456,7 @@ SELECT parseTimeDeltaOrNull('11s+22min'), parseTimeDeltaOrNull('invalid')
             )"
         }
     };
-    FunctionDocumentation::IntroducedIn introduced_in_or_null = {26, 8};
+    FunctionDocumentation::IntroducedIn introduced_in_or_null = {27, 1};
     FunctionDocumentation documentation_or_null = {
         description_or_null, syntax_or_null, arguments, {}, returned_value_or_null, examples_or_null, introduced_in_or_null, category};
 
@@ -483,7 +483,7 @@ SELECT parseTimeDeltaOrZero('11s+22min'), parseTimeDeltaOrZero('invalid')
             )"
         }
     };
-    FunctionDocumentation::IntroducedIn introduced_in_or_zero = {26, 8};
+    FunctionDocumentation::IntroducedIn introduced_in_or_zero = {27, 1};
     FunctionDocumentation documentation_or_zero = {
         description_or_zero, syntax_or_zero, arguments, {}, returned_value_or_zero, examples_or_zero, introduced_in_or_zero, category};
 
