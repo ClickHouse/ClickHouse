@@ -247,7 +247,7 @@ DatabaseReplicated::DatabaseReplicated(
     if (!db_settings[DatabaseReplicatedSetting::collection_name].value.empty())
         fillClusterAuthInfo(db_settings[DatabaseReplicatedSetting::collection_name].value, context_, loading_from_existing_metadata);
 
-    replica_group_name = context_->getConfigRef().getString("replica_group_name", "");
+    replica_group_name = context_->getConfigRefSlow().getString("replica_group_name", "");
 
     if (!replica_group_name.empty() && database_name.starts_with(DatabaseReplicated::ALL_GROUPS_CLUSTER_PREFIX))
     {
@@ -1502,7 +1502,7 @@ void DatabaseReplicated::checkTableEngine(const ASTCreateQuery & query, ASTStora
     info.expanded_other = false;
     query_context->getMacros()->expand(maybe_replica, info);
     bool maybe_replica_macros = info.expanded_other;
-    bool enable_functional_tests_helper = getContext()->getConfigRef().has("_functional_tests_helper_database_replicated_replace_args_macros");
+    bool enable_functional_tests_helper = getContext()->getConfigRefSlow().has("_functional_tests_helper_database_replicated_replace_args_macros");
 
     if (maybe_shard_macros && maybe_replica_macros)
         return;
@@ -1760,8 +1760,12 @@ BlockIO DatabaseReplicated::tryEnqueueReplicatedDDL(const ASTPtr & query, Contex
     if (!flags.internal && query_context->isDDLOrOnClusterInternal())
         throw Exception(ErrorCodes::INCORRECT_QUERY, "It's not initial query. ON CLUSTER is not allowed for Replicated database.");
 
-    /// The replicas have only these rights on named collections, see `DDLWorker::processTask`.
-    if (!flags.internal)
+    /// The replicas have only these rights on named collections, see `DDLWorker::processTask`. A query of `RESTORE` is
+    /// internal, but it creates what the user restores, so it is checked too: here, on the database that enqueues it, after
+    /// the restore replaced what it replaces by `Null`. `RestorerFromBackup::checkAccessForObjectsFoundInBackup` checks
+    /// the same rights before the restore, but the database can be replaced by a `Replicated` one after that check.
+    /// On a host of `RESTORE ... ON CLUSTER` these are the rights that the initiator checked, given to the host for the replay.
+    if (!flags.internal || flags.distributed_backup_restore)
         query_context->checkAccess(getNamedCollectionsOfQuery(query).getRights());
 
     checkQueryValid(query, query_context);
@@ -3066,9 +3070,13 @@ void DatabaseReplicated::detachTablePermanently(ContextPtr local_context, const 
     if (txn && !is_recovering)
         txn->addOp(zkutil::makeSetRequest(replica_path + "/digest", toString(new_digest), -1));
 
-    DatabaseAtomic::detachTablePermanently(local_context, table_name);
+    if (txn && !local_context->isInternalSubquery())
+        txn->commit();      /// Commit point (a sort of) for Replicated database
+    /// Before the local detach: writing the detached flag can fail after the table has left the tables map.
     tables_metadata_digest = new_digest;
-    assertDigestInTransactionOrInline(local_context, txn);
+
+    DatabaseAtomic::detachTablePermanently(local_context, table_name);
+    assertDigest(local_context);
 }
 
 void DatabaseReplicated::removeDetachedPermanentlyFlag(ContextPtr local_context, const String & table_name, const String & table_metadata_path, bool attach)
