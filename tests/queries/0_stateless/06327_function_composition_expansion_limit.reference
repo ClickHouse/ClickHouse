@@ -16,5 +16,9 @@ member access on an argument
 the names in identifiers and lambda arguments
 [1]
 [1]
+the names in matchers and the settings of subqueries
+[1]
+[1]
+[1]
 the memory of the copies
 a default expression

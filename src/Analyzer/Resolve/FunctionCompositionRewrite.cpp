@@ -1,12 +1,15 @@
 #include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 
 #include <Analyzer/ArrayJoinNode.h>
+#include <Analyzer/ColumnTransformers.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/LambdaNode.h>
+#include <Analyzer/MatcherNode.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/UnionNode.h>
 
 #include <Parsers/ASTFunction.h>
@@ -51,14 +54,55 @@ String placeholderName(size_t placeholder_number)
     return "_" + std::to_string(placeholder_number);
 }
 
-/// A copy of an identifier or of the arguments of a lambda copies all their names, so every name counts as a node.
+/// A copy of a node also copies the names and settings that it holds besides its children, so each of them counts as a node.
 size_t countNodeWithNames(const IQueryTreeNode & node)
 {
-    if (const auto * identifier_node = node.as<IdentifierNode>())
-        return std::max<size_t>(1, identifier_node->getIdentifier().getPartsSize());
-    if (const auto * arguments_node = node.as<LambdaArgumentsNode>())
-        return std::max<size_t>(1, arguments_node->getNames().size());
-    return 1;
+    size_t names = 0;
+    switch (node.getNodeType())
+    {
+        case QueryTreeNodeType::IDENTIFIER:
+            names = node.as<IdentifierNode &>().getIdentifier().getPartsSize();
+            break;
+        case QueryTreeNodeType::LAMBDA_ARGS:
+            names = node.as<LambdaArgumentsNode &>().getNames().size();
+            break;
+        case QueryTreeNodeType::MATCHER:
+        {
+            const auto & matcher_node = node.as<MatcherNode &>();
+            names = matcher_node.getQualifiedIdentifier().getPartsSize();
+            /// The matcher also keeps the full name of each of its column identifiers in a set.
+            for (const auto & identifier : matcher_node.getColumnsIdentifiers())
+                names += identifier.getPartsSize() + 1;
+            break;
+        }
+        case QueryTreeNodeType::TRANSFORMER:
+            if (const auto * except_node = node.as<ExceptColumnTransformerNode>())
+                names = except_node->getExceptColumnNames().size();
+            else if (const auto * replace_node = node.as<ReplaceColumnTransformerNode>())
+                names = replace_node->getReplacementsNames().size();
+            break;
+        case QueryTreeNodeType::QUERY:
+        {
+            const auto & query_node = node.as<QueryNode &>();
+            names = query_node.getSettingsChanges().size() + query_node.getDefaultSettings().size()
+                + query_node.getQueryParameters().size() + query_node.getProjectionColumns().size()
+                + query_node.getProjectionAliasesToOverride().size();
+            break;
+        }
+        case QueryTreeNodeType::UNION:
+        {
+            const auto & union_node = node.as<UnionNode &>();
+            names = union_node.getSettingsChanges().size() + union_node.getDefaultSettings().size()
+                + union_node.getQueryParameters().size() + union_node.getRecursiveCTEKeyColumns().size();
+            break;
+        }
+        case QueryTreeNodeType::TABLE_FUNCTION:
+            names = node.as<TableFunctionNode &>().getSettingsChanges().size();
+            break;
+        default:
+            break;
+    }
+    return std::max<size_t>(1, names);
 }
 
 /// The number of nodes reachable through `getChildren`, counted up to `max_tree_size + 1`.
