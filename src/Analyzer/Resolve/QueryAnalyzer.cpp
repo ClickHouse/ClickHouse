@@ -1321,7 +1321,7 @@ void QueryAnalyzer::expandGroupByAll(QueryNode & query_tree_node_typed)
 
     for (auto & node : projection_list.getNodes())
     {
-        /// A constant SELECT expression is a key, as in the explicit `GROUP BY`; a constant argument of a larger expression is not.
+        /// A constant SELECT expression is a key; a constant argument of a larger expression is not.
         if (node->getNodeType() == QueryTreeNodeType::CONSTANT)
             group_by_nodes.push_back(node);
         else
