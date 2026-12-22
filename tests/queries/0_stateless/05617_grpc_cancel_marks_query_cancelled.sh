@@ -57,4 +57,6 @@ with grpc.insecure_channel(f"localhost:{os.environ.get('CLICKHOUSE_PORT_GRPC', '
         results = list(stub.ExecuteQueryWithStreamIO(requests(), timeout=300))
         exceptions = [result.exception.code for result in results if result.HasField("exception")]
         print(f"{case}:", f"exception {exceptions[0]}" if exceptions else "cancelled" if results[-1].cancelled else "finished")
+
+    query("DROP TABLE t")
 EOF
