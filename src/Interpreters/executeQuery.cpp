@@ -21,6 +21,7 @@
 #include <Common/Stopwatch.h>
 #include <Common/checkStackSize.h>
 #include <Common/scope_guard_safe.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <Interpreters/normalizeDivision.h>
 #include <Interpreters/AsynchronousInsertQueue.h>
@@ -303,6 +304,7 @@ namespace ErrorCodes
     extern const int ABORTED;
     extern const int FAULT_INJECTED;
     extern const int QUERY_IS_PROHIBITED;
+    extern const int DATABASE_ALREADY_EXISTS;
 }
 
 namespace FailPoints
@@ -4310,6 +4312,47 @@ static bool isDatabaseNameFree(const String & name, const ContextPtr & context)
         && !disk->existsDirectory(pathToGenericString(DatabaseCatalog::getDataDirPath(name)));
 }
 
+/// The UUIDs of the copies of the fuzzed statements that run now, in all sessions.
+struct RunningFuzzedCopies
+{
+    std::mutex mutex;
+    UnorderedSetWithMemoryTracking<UUID> uuids TSA_GUARDED_BY(mutex);
+};
+
+static RunningFuzzedCopies & getRunningFuzzedCopies()
+{
+    static RunningFuzzedCopies running;
+    return running;
+}
+
+static void setFuzzedCopiesRunning(const VectorWithMemoryTracking<FuzzedCopy> & copies, bool is_running)
+{
+    auto & running = getRunningFuzzedCopies();
+    std::lock_guard lock(running.mutex);
+    for (const auto & copy : copies)
+    {
+        if (is_running)
+            running.uuids.insert(copy.uuid);
+        else
+            running.uuids.erase(copy.uuid);
+    }
+}
+
+void checkNameOfFuzzedDatabaseCopy(const String & database_name, const UUID & uuid, const ContextPtr & context)
+{
+    if (uuid == UUIDHelpers::Nil)
+        return;
+    {
+        auto & running = getRunningFuzzedCopies();
+        std::lock_guard lock(running.mutex);
+        if (!running.uuids.contains(uuid))
+            return;
+    }
+    if (!isDatabaseNameFree(database_name, context))
+        throw Exception(ErrorCodes::DATABASE_ALREADY_EXISTS,
+            "The AST fuzzer does not create database {}: a database of this name is detached or left files behind", database_name);
+}
+
 /// Nothing else drops the databases and tables the fuzzer creates, so each one gets a UUID chosen here, to be found and dropped
 /// right after its statement. The statements of `PARALLEL WITH` and `EXECUTE AS` run as internal queries, which are not fuzzed
 /// on their own. A temporary table goes with the fuzzed query's session, and an `ATTACH` without a definition brings back an
@@ -4677,6 +4720,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
                 /// `~$_3` lambda destructors (#105741). The callbacks are never invoked
                 /// by `executeASTFuzzerQueries` itself, so destroying them earlier loses
                 /// nothing.
+                SCOPE_EXIT(setFuzzedCopiesRunning(*created_copies, false));
+                setFuzzedCopiesRunning(*created_copies, true);
                 auto result = executeQuery(fuzzed_query, fuzz_context, QueryFlags{.internal = true});
 
                 if (result.second.pipeline.initialized())
