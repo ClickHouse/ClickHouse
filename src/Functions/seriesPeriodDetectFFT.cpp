@@ -132,29 +132,34 @@ public:
 
         VectorWithMemoryTracking<Float64> src;
         src.reserve(len);
-        double peak = 0;
+        double min = std::numeric_limits<double>::infinity();
+        double max = -std::numeric_limits<double>::infinity();
         for (size_t i = start; i < end; ++i)
         {
             src.push_back(static_cast<Float64>(src_vec[i]));
-            peak = std::max(peak, std::abs(src.back()));
+            min = std::min(min, src.back());
+            max = std::max(max, src.back());
         }
 
-        /// Scale extreme inputs by a common power of two before FFT butterflies can overflow
-        /// or the Nyquist adjustment can underflow. Only relative amplitudes matter.
-        if (peak > 0 && std::isfinite(peak) && (peak > 0x1p500 || peak < 0x1p-500))
+        if (std::isfinite(min) && std::isfinite(max))
         {
-            const int exponent = std::ilogb(peak);
-            for (auto & value : src)
-                value = std::scalbn(value, -exponent);
-        }
+            /// A constant offset affects only the zero frequency, which is not used, but the FFT round-off it causes
+            /// can exceed a weak signal. The value of the range closest to zero is subtracted: it does not increase any
+            /// magnitude, so an outlier cannot make the small samples lose precision.
+            const double offset = std::clamp(0.0, min, max);
+            if (offset != 0)
+                for (auto & value : src)
+                    value -= offset;
 
-        /// A constant offset affects only the zero frequency, which is not used, but the FFT round-off it causes
-        /// can exceed a weak signal. Subtracting a sample is exact for close values, unlike subtracting the mean.
-        if (std::isfinite(peak))
-        {
-            const Float64 offset = src.front();
-            for (auto & value : src)
-                value -= offset;
+            /// Scale extreme inputs by a common power of two before FFT butterflies can overflow
+            /// or the Nyquist adjustment can underflow. Only relative amplitudes matter.
+            const double peak = std::max(max - offset, offset - min);
+            if (peak > 0 && (peak > 0x1p500 || peak < 0x1p-500))
+            {
+                const int exponent = std::ilogb(peak);
+                for (auto & value : src)
+                    value = std::scalbn(value, -exponent);
+            }
         }
 
         VectorWithMemoryTracking<std::complex<double>> out((len / 2) + 1);

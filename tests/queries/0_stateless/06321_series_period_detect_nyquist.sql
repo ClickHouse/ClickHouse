@@ -31,5 +31,6 @@ SELECT seriesPeriodDetectFFT(arrayWithConstant(7, 7e200));
 SELECT seriesPeriodDetectFFT(arrayFlatten(arrayWithConstant(59, [1.0, 1.0000000000000002])));
 SELECT countIf(seriesPeriodDetectFFT(arrayFlatten(arrayWithConstant(number + 2, [1.0, 1.0000000000000002]))) != 2) FROM numbers(200);
 
--- Different integers which are equal as `Float64` are a constant series.
-SELECT seriesPeriodDetectFFT(arrayMap(x -> 9007199254740992 + x % 2, range(7)));
+-- Removing the offset must not round away small samples next to a large outlier, wherever it is.
+WITH arrayConcat([18014398509481984.0, 0., -1., 0.], arrayFlatten(arrayWithConstant(63, [1., 0., -1., 0.]))) AS a
+SELECT seriesPeriodDetectFFT(a), seriesPeriodDetectFFT(arrayRotateLeft(a, 1));
