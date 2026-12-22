@@ -316,8 +316,8 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
         input_of_new_position.emplace(new_position[position], input);
     }
 
-    /// passing columns the dag has to read now
-    ActionsDAG::NodeRawConstPtrs read_now;
+    /// whether the dag has to read a column that passes by
+    bool reads_passing_column = false;
     MapWithMemoryTracking<std::pair<const ActionsDAG::Node *, String>, const ActionsDAG::Node *> subcolumn_inputs;
 
     size_t output_position = outputs.size();
@@ -355,8 +355,7 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
             {
                 new_position_of_input.emplace(subcolumn_input, subcolumn_position);
                 input_of_new_position.emplace(subcolumn_position, subcolumn_input);
-                if (passes_by_in_new_header[subcolumn_position])
-                    read_now.push_back(subcolumn_input);
+                reads_passing_column |= passes_by_in_new_header[subcolumn_position];
             }
 
             subcolumn_inputs.emplace(std::pair{input, subcolumn}, subcolumn_input);
@@ -400,8 +399,30 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
         *tracked_output = *new_tracked_output;
     }
 
-    /// a column that used to pass by must stay in the header
-    new_outputs.append_range(read_now);
+    /// A column that used to pass by must stay in the header, at its place among the columns that pass by:
+    /// the step above keeps its positions when this step replaces no output. So the expression reads and
+    /// returns each of these columns, in their order.
+    if (reads_passing_column)
+    {
+        for (size_t position = 0; position < input_header.columns(); ++position)
+        {
+            if (replaced.contains(position) || !header_columns.passesThrough(position))
+                continue;
+
+            const size_t position_in_new_header = new_position[position];
+            const auto it = input_of_new_position.find(position_in_new_header);
+            const auto * input = it == input_of_new_position.end() ? nullptr : it->second;
+            if (!input)
+            {
+                const auto & column = new_input_header.getByPosition(position_in_new_header);
+                input = &dag.addInput(column.name, column.type);
+                new_position_of_input.emplace(input, position_in_new_header);
+                inputs.insert(input);
+            }
+            new_outputs.push_back(input);
+        }
+    }
+
     dag.getOutputs() = std::move(new_outputs);
     dag.removeUnusedActions(inputs);
 
