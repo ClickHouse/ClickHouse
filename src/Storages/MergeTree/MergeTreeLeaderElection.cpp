@@ -165,6 +165,12 @@ void MergeTreeLeaderElection::stepDownFromEpoch(UInt64 epoch) noexcept
     }
 }
 
+void MergeTreeLeaderElection::onStorageRollbackAbandoned(UInt64 epoch) noexcept
+{
+    abandoned_storage_rollbacks.fetch_add(1, std::memory_order_acq_rel);
+    stepDownFromEpoch(epoch);
+}
+
 bool MergeTreeLeaderElection::isStepDownRequested() const
 {
     const UInt64 requested = step_down_epoch.load(std::memory_order_acquire);
