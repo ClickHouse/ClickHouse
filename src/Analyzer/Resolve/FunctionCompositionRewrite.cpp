@@ -439,7 +439,6 @@ void collectUsedNames(const QueryTreeNodePtr & node, NameSet & used_names)
 /// becomes the corresponding `tupleElement` chain over the replacement.
 void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const QueryTreeNodePtr & replacement)
 {
-    /// A member access becomes a `tupleElement` chain as deep as its parts, which no parser limit bounds.
     checkStackSize();
 
     if (!node)
