@@ -164,7 +164,8 @@ bool canMoveOutOfAggregateFunction(std::string_view lower_aggregate_function_nam
     /// Integer arithmetic wraps around on overflow, so moved out of `min` or `max` it must overflow for no value of its argument.
     /// `sum` and `avg` add up an integer of at most 64 bits in a 64-bit integer, and a wider one in its own type: `sum(x) * c`
     /// wraps around like `sum(x * c)` only in the same width. `avg(x) * c` is the mean of `x * c` unless the sum of `x` overflows,
-    /// which needs the sum of `x * c` to overflow too, except for `c = -1` (2^63 against -2^63), but not the sum of `x + c`.
+    /// which, in the same width, needs the sum of `x * c` to overflow too, except for `c = -1` (2^63 against -2^63), but not the
+    /// sum of `x + c`.
     const auto result_type = removeNullable(removeLowCardinality(arithmetic_function_node.getResultType()));
     const auto argument_type = removeNullable(removeLowCardinality(
         arithmetic_function_arguments_nodes[right_argument_constant_node ? 0 : 1]->getResultType()));
@@ -177,7 +178,8 @@ bool canMoveOutOfAggregateFunction(std::string_view lower_aggregate_function_nam
         }
         else if (lower_aggregate_function_name == "avg")
         {
-            if (arithmetic_function_name != "multiply" || !isNativeInteger(result_type)
+            if (arithmetic_function_name != "multiply"
+                || !((isNativeInteger(argument_type) && isNativeInteger(result_type)) || argument_type->equals(*result_type))
                 || constant_node->getValue() == Field(Int64(-1))
                 || !fitsResultType(arithmetic_function_node, constant_node->getValue()))
                 return false;
