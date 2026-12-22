@@ -11,6 +11,8 @@
 #include <Common/typeid_cast.h>
 #include <base/arithmeticOverflow.h>
 
+#include <array>
+
 
 namespace DB
 {
@@ -875,6 +877,28 @@ void IWeightsUpdater::addToBatch(
 
 /// Gradient computers
 
+namespace
+{
+
+/// The feature values of one row: on the stack for up to 64 features, otherwise in a vector.
+class RowValues
+{
+public:
+    explicit RowValues(size_t size) // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+        : heap_values(size > stack_size ? size : 0)
+    {
+    }
+
+    [[nodiscard]] Float64 * data() { return heap_values.empty() ? stack_values.data() : heap_values.data(); }
+
+private:
+    static constexpr size_t stack_size = 64;
+    std::array<Float64, stack_size> stack_values;
+    VectorWithMemoryTracking<Float64> heap_values;
+};
+
+}
+
 void LogisticRegression::predict(
     ColumnVector<Float64>::Container & container,
     const ColumnsWithTypeAndName & arguments,
@@ -922,7 +946,8 @@ void LogisticRegression::compute(
 {
     Float64 derivative = bias;
 
-    VectorWithMemoryTracking<Float64> values(weights.size());
+    RowValues row_values(weights.size());
+    Float64 * const values = row_values.data();
 
     for (size_t i = 0; i < weights.size(); ++i)
     {
@@ -997,7 +1022,8 @@ void LinearRegression::compute(
 {
     Float64 derivative = (target - bias);
 
-    VectorWithMemoryTracking<Float64> values(weights.size());
+    RowValues row_values(weights.size());
+    Float64 * const values = row_values.data();
 
 
     for (size_t i = 0; i < weights.size(); ++i)
