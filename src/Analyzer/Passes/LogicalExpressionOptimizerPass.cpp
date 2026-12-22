@@ -2298,7 +2298,9 @@ private:
             }
 
             /// Both sides are non-constant (or the constant is NULL-valued) — keep as-is.
-            if (!constant)
+            /// Same when both sides are constant: the comparison may parse a `String` side as the other's type
+            /// (e.g. `[10] >= '[5]'` compares arrays), which the conversion to the expression type does not follow.
+            if (!constant || expression->as<ConstantNode>())
             {
                 all_operands.emplace_back(argument_index, argument);
                 ++argument_index;
