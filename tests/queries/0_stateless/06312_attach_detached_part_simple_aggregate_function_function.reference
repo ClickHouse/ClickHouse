@@ -5,3 +5,5 @@
 1	20
 1	10
 0
+SimpleAggregateFunction(sum, UInt64)
+30

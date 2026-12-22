@@ -13915,10 +13915,24 @@ void MergeTreeData::removeTemporaryPart(const MutableDataPartPtr & part) const
     part->remove();
 }
 
+namespace
+{
+
+struct ColumnReadFromPart
+{
+    String name;
+    /// Null for a marker.
+    DataTypePtr type;
+    /// The marker of a column skipped on insert, null for a stored column.
+    const SerializationInfoByName::MissingColumnInfo * marker = nullptr;
+};
+
+}
+
 /// The column of `part` that a reader applying `conversions` reads for the table column `column_name`, as resolved in
-/// `MergeTreeBlockReadUtils.cpp`: a stored column, or the marker of a column skipped on insert, whose type is null if
-/// the marker records none. Nothing if the reader reads no column of the part for it.
-static std::optional<NameAndTypePair> tryGetColumnReadFromPart(
+/// `MergeTreeBlockReadUtils.cpp`: a stored column, or the marker of a column skipped on insert. Nothing if the reader
+/// reads no column of the part for it.
+static std::optional<ColumnReadFromPart> tryGetColumnReadFromPart(
     const IMergeTreeDataPart & part, const AlterConversions & conversions, const String & column_name, bool share_nested)
 {
     auto name_in_part = conversions.isColumnRenamed(column_name) ? conversions.getColumnOldName(column_name) : column_name;
@@ -13926,14 +13940,14 @@ static std::optional<NameAndTypePair> tryGetColumnReadFromPart(
         return {};
 
     if (auto column_in_part = part.getColumnsDescription().tryGetPhysical(name_in_part))
-        return NameAndTypePair{name_in_part, column_in_part->type};
+        return ColumnReadFromPart{.name = name_in_part, .type = column_in_part->type};
 
     /// A marker is invalidated by a drop of the name the table has now as well.
-    const auto * missing = part.getSerializationInfos().getMissingColumnInfo(name_in_part);
-    if (!missing || conversions.isColumnDropped(column_name, share_nested))
+    const auto * marker = part.getSerializationInfos().getMissingColumnInfo(name_in_part);
+    if (!marker || conversions.isColumnDropped(column_name, share_nested))
         return {};
 
-    return NameAndTypePair{name_in_part, missing->type_name.empty() ? nullptr : DataTypeFactory::instance().get(missing->type_name)};
+    return ColumnReadFromPart{.name = name_in_part, .type = nullptr, .marker = marker};
 }
 
 MergeTreeData::MutationsSnapshotPtr MergeTreeData::getMutationsSnapshotForParts(const DataPartsVector & parts, const StorageMetadataPtr & metadata_snapshot) const
@@ -14126,10 +14140,17 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(
             for (const auto & table_column : columns_to_check)
             {
                 auto column_in_part = tryGetColumnReadFromPart(*part, conversions, table_column.name, share_nested);
-                if (column_in_part && column_in_part->type && !haveSameSimpleAggregateFunctions(column_in_part->type, table_column.type))
+                if (!column_in_part)
+                    continue;
+
+                auto type_in_part = column_in_part->type;
+                if (column_in_part->marker && !column_in_part->marker->type_name.empty())
+                    type_in_part = DataTypeFactory::instance().get(column_in_part->marker->type_name);
+
+                if (type_in_part && !haveSameSimpleAggregateFunctions(type_in_part, table_column.type))
                     throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
                         "Cannot attach part {}: column {} is {} in the part and column {} is {} in the table",
-                        part->name, backQuote(column_in_part->name), column_in_part->type->getName(),
+                        part->name, backQuote(column_in_part->name), type_in_part->getName(),
                         backQuote(table_column.name), table_column.type->getName());
             }
         }

@@ -360,6 +360,9 @@ Such a part stays in `detached`.
 
 This also refuses a part of the same table that was detached after the function changed, if no merge has rewritten the part since.
 An `ALTER TABLE ... MODIFY COLUMN` of an earlier version changes the function this way, and so does a change through a plain type.
+A transfer through a table with the plain type has the same result.
+For example, `ATTACH PARTITION ... FROM` a `sum` table into a `UInt64` table and `MOVE PARTITION ... TO TABLE` a `max` table are both allowed.
+The moved part still records `sum`.
 To attach such a part, change the column to the plain type first.
 `SYSTEM RESTORE REPLICA` still attaches all active parts of the table.
 

@@ -10,6 +10,9 @@ DROP TABLE IF EXISTS dst_sum;
 DROP TABLE IF EXISTS own_replicated;
 DROP TABLE IF EXISTS own_plain;
 DROP TABLE IF EXISTS src_skipped;
+DROP TABLE IF EXISTS via_src;
+DROP TABLE IF EXISTS via_plain;
+DROP TABLE IF EXISTS via_dst;
 
 CREATE TABLE src_sum (k UInt8, s SimpleAggregateFunction(sum, UInt64))
 ENGINE = ReplicatedAggregatingMergeTree('/clickhouse/{database}/{shard}/tables/src_sum', '{replica}') ORDER BY k;
@@ -68,9 +71,27 @@ SELECT count() FROM system.parts_columns WHERE database = currentDatabase() AND 
 ALTER TABLE dst_sum FETCH PARTITION tuple() FROM '/clickhouse/{database}/{shard}/tables/src_skipped';
 ALTER TABLE dst_sum ATTACH PARTITION tuple(); -- { serverError INCOMPATIBLE_COLUMNS }
 
+-- Both transfers through a table with the plain type are allowed, and the part still records `sum`,
+-- so the `max` table refuses it after it is detached, until the column is changed to the plain type.
+CREATE TABLE via_src (k UInt8, s SimpleAggregateFunction(sum, UInt64)) ENGINE = AggregatingMergeTree ORDER BY k;
+CREATE TABLE via_plain (k UInt8, s UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE via_dst (k UInt8, s SimpleAggregateFunction(max, UInt64)) ENGINE = AggregatingMergeTree ORDER BY k;
+INSERT INTO via_src VALUES (1, 10), (1, 20);
+ALTER TABLE via_plain ATTACH PARTITION tuple() FROM via_src;
+ALTER TABLE via_plain MOVE PARTITION tuple() TO TABLE via_dst;
+SELECT type FROM system.parts_columns WHERE database = currentDatabase() AND table = 'via_dst' AND active AND column = 's';
+ALTER TABLE via_dst DETACH PARTITION tuple();
+ALTER TABLE via_dst ATTACH PARTITION tuple(); -- { serverError INCOMPATIBLE_COLUMNS }
+ALTER TABLE via_dst MODIFY COLUMN s UInt64;
+ALTER TABLE via_dst ATTACH PARTITION tuple();
+SELECT sum(s) FROM via_dst;
+
 DROP TABLE src_sum;
 DROP TABLE dst_max;
 DROP TABLE dst_sum;
 DROP TABLE own_replicated;
 DROP TABLE own_plain;
 DROP TABLE src_skipped;
+DROP TABLE via_src;
+DROP TABLE via_plain;
+DROP TABLE via_dst;
