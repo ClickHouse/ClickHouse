@@ -2013,16 +2013,20 @@ static BoundJoinPredicate bindJoinPredicate(
     return predicate;
 }
 
+/// The binding by node of a join input must be a column of this name. The lookup by name of the column is valid only then.
+static void checkBoundPosition(size_t bound_position, const String & name, const Block & header)
+{
+    if (bound_position >= header.columns() || header.getByPosition(bound_position).name != name)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Join input {} is bound to position {} of the header [{}]", name, bound_position, header.dumpNames());
+}
+
 /// The join reads a column as its name finds it: the first of the name in its header. Returns that position. It is not
 /// `bound_position`, the position by node, only for two outputs of one name, such as two equal casts of one column.
 static size_t getPositionThatNameFinds(size_t bound_position, const String & name, const Block & header)
 {
-    const size_t found_position = header.getPositionByName(name);
-    if (found_position != bound_position && std::ranges::count(header.getNames(), name) == 1)
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "Join input {} is bound to position {}, and its name finds position {} of the header [{}]",
-            name, bound_position, found_position, header.dumpNames());
-    return found_position;
+    checkBoundPosition(bound_position, name, header);
+    return header.getPositionByName(name);
 }
 
 /// The same for an input of a predicate, whose name must be in one header only.
@@ -2047,9 +2051,11 @@ static JoinColumnSource getColumnThatNameFinds(
 static JoinColumnSource getColumnThatHashJoinFinds(
     JoinColumnSource bound, const String & name, const Block & left_header, const Block & right_header)
 {
-    if (left_header.has(name) && right_header.has(name))
-        return {JoinTableSide::Right, right_header.getPositionByName(name)};
-    return getColumnThatNameFinds(bound, name, left_header, right_header);
+    if (!left_header.has(name) || !right_header.has(name))
+        return getColumnThatNameFinds(bound, name, left_header, right_header);
+
+    checkBoundPosition(bound.position, name, bound.side == JoinTableSide::Left ? left_header : right_header);
+    return {JoinTableSide::Right, right_header.getPositionByName(name)};
 }
 
 using FindColumnByName = JoinColumnSource (*)(JoinColumnSource, const String &, const Block &, const Block &);

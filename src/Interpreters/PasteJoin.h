@@ -23,6 +23,9 @@ public:
         : table_join(table_join_)
         , right_sample_header(right_sample_block_)
     {
+        if (!isPaste(table_join->kind()))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "PasteJoin expects PASTE JOIN, got {}", toString(table_join->kind()));
+
         LOG_TRACE(getLogger("PasteJoin"), "Will use paste join");
     }
 
