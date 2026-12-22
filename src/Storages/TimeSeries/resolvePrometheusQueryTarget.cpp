@@ -56,6 +56,10 @@ namespace
     /// so such a key puts all the samples of a series on one shard, while a key of `metric_name` or of the whole `tags` may not.
     bool isShardingKeyOfLabelValues(const ActionsDAG & sharding_key)
     {
+        /// A key of `metric_name` or of the whole `tags` may not put a series on one shard: `metric_name` is not in `tags`,
+        /// and `tags` is routed before the sink drops empty-valued tags, so the same series can hash differently.
+        /// Only a key extracting at least one label value by name qualifies.
+        bool saw_label_value = false;
         for (const auto & node : sharding_key.getNodes())
         {
             if (node.type == ActionsDAG::ActionType::INPUT && node.result_name != TimeSeriesColumnNames::Tags)
@@ -71,9 +75,10 @@ namespace
                     && label->column->getDataColumn().getDataAt(0) != std::string_view{TimeSeriesTagNames::MetricName};
                 if (!is_label_value)
                     return false;
+                saw_label_value = true;
             }
         }
-        return true;
+        return saw_label_value;
     }
 }
 
