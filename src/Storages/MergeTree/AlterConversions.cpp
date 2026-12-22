@@ -380,10 +380,6 @@ NameSet AlterConversions::getColumnsInvalidatingIndexes() const
 
 static bool containsColumnOrNestedParent(const NameSet & columns, const std::string & name, bool share_nested_offsets)
 {
-    /// Exact names only: a Nested column under such a name is a column of the table.
-    if (is_patch_part && isPatchPartSystemColumn(name))
-        return false;
-
     /// Check exact match (e.g. DROP COLUMN `n.s`)
     if (columns.contains(name))
         return true;
@@ -403,11 +399,19 @@ static bool containsColumnOrNestedParent(const NameSet & columns, const std::str
 
 bool AlterConversions::isColumnDropped(const std::string & name, bool share_nested_offsets) const
 {
+    /// Exact names only: a Nested column under such a name is a column of the table.
+    if (is_patch_part && isPatchPartSystemColumn(name))
+        return false;
+
     return containsColumnOrNestedParent(dropped_columns, name, share_nested_offsets);
 }
 
 bool AlterConversions::isColumnRemoved(const std::string & name, bool share_nested_offsets) const
 {
+    /// Exact names only: a Nested column under such a name is a column of the table.
+    if (is_patch_part && isPatchPartSystemColumn(name))
+        return false;
+
     return containsColumnOrNestedParent(removed_columns, name, share_nested_offsets);
 }
 
