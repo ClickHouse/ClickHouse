@@ -196,6 +196,7 @@ public:
         UInt16 year;
         UInt8 month;
         UInt8 day_of_month;
+        UInt8 day_of_week;
 
         /// Total number of days in current month. Actually we can use separate table that is independent of time zone.
         /// But due to alignment, this field is totally zero cost.
@@ -361,6 +362,16 @@ private:
         chassert(biased <= day_of_week_biased_max);
         const UInt32 fraction = static_cast<UInt32>(UInt64{biased} * day_of_week_reciprocal + day_of_week_addend);
         return static_cast<UInt8>(fraction >> 29);
+    }
+
+    /// Finding a timestamp's local day already reads the same table entry.
+    template <typename DateOrTime>
+    [[nodiscard]] UInt8 dayOfWeekInRange(LUTIndex i) const
+    {
+        if constexpr (std::is_integral_v<DateOrTime>)
+            return lut[i].day_of_week;
+        else
+            return dayOfWeekFromDayIndex(i.toUnderType());
     }
 
     /// Day number (ExtendedDayNum, counted from the Unix epoch) corresponding to a day index (counted from DATE_LUT_MIN_YEAR).
@@ -716,9 +727,9 @@ public:
 
         const LUTIndex i = toLUTIndex(v);
         if constexpr (std::is_unsigned_v<DateOrTime> || std::is_same_v<DateOrTime, DayNum>)
-            return saturated(lut[i - (dayOfWeekFromDayIndex(i.toUnderType()) - 1)].date);
+            return saturated(lut[i - (dayOfWeekInRange<DateOrTime>(i) - 1)].date);
         else
-            return lut[i - (dayOfWeekFromDayIndex(i.toUnderType()) - 1)].date;
+            return lut[i - (dayOfWeekInRange<DateOrTime>(i) - 1)].date;
     }
 
     /// For `Date32`, subtract the days since Monday directly, even outside the lookup table.
@@ -741,9 +752,9 @@ public:
 
         const LUTIndex i = toLUTIndex(v);
         if constexpr (std::is_unsigned_v<DateOrTime> || std::is_same_v<DateOrTime, DayNum>)
-            return toDayNum(LUTIndexWithSaturation(i - (dayOfWeekFromDayIndex(i.toUnderType()) - 1)));
+            return toDayNum(LUTIndexWithSaturation(i - (dayOfWeekInRange<DateOrTime>(i) - 1)));
         else
-            return toDayNum(LUTIndex(i - (dayOfWeekFromDayIndex(i.toUnderType()) - 1)));
+            return toDayNum(LUTIndex(i - (dayOfWeekInRange<DateOrTime>(i) - 1)));
     }
 
     /// Round up to the last day of week.
@@ -759,9 +770,9 @@ public:
 
         const LUTIndex i = toLUTIndex(v);
         if constexpr (std::is_unsigned_v<DateOrTime> || std::is_same_v<DateOrTime, DayNum>)
-            return saturated(lut[i + (7 - dayOfWeekFromDayIndex(i.toUnderType()))].date);
+            return saturated(lut[i + (7 - dayOfWeekInRange<DateOrTime>(i))].date);
         else
-            return lut[i + (7 - dayOfWeekFromDayIndex(i.toUnderType()))].date;
+            return lut[i + (7 - dayOfWeekInRange<DateOrTime>(i))].date;
     }
 
     [[nodiscard]] ExtendedDayNum toLastDayNumOfWeek(ExtendedDayNum d) const
@@ -781,9 +792,9 @@ public:
 
         const LUTIndex i = toLUTIndex(v);
         if constexpr (std::is_unsigned_v<DateOrTime> || std::is_same_v<DateOrTime, DayNum>)
-            return toDayNum(LUTIndexWithSaturation(i + (7 - dayOfWeekFromDayIndex(i.toUnderType()))));
+            return toDayNum(LUTIndexWithSaturation(i + (7 - dayOfWeekInRange<DateOrTime>(i))));
         else
-            return toDayNum(LUTIndex(i + (7 - dayOfWeekFromDayIndex(i.toUnderType()))));
+            return toDayNum(LUTIndex(i + (7 - dayOfWeekInRange<DateOrTime>(i))));
     }
 
     /// Round down to start of month.
@@ -1238,9 +1249,9 @@ public:
             if (unlikely(isOutOfLUTRange(v)))
                 return dayOfWeekFromDayIndex(outOfRangeDayIndex(v));
             if constexpr (std::is_same_v<DateOrTime, Time>)
-                return dayOfWeekFromDayIndex(findIndexInRange(v).toUnderType());
+                return lut[findIndexInRange(v)].day_of_week;
         }
-        return dayOfWeekFromDayIndex(toLUTIndex(v).toUnderType());
+        return dayOfWeekInRange<DateOrTime>(toLUTIndex(v));
     }
 
     /// `Date32` already gives us a day number, so we can skip the lookup table.
@@ -1341,15 +1352,9 @@ public:
     template <typename DateOrTime>
     [[nodiscard]] LUTIndex toFirstDayNumOfISOYearIndex(DateOrTime v) const
     {
-        const LUTIndex i = toLUTIndex(v);
-        auto iso_year = toISOYear(i);
-
-        const auto first_day_of_year = years_lut[iso_year - DATE_LUT_MIN_YEAR];
-        auto first_day_of_week_of_year = dayOfWeekFromDayIndex(first_day_of_year.toUnderType());
-
-        return LUTIndex{first_day_of_week_of_year <= 4
-            ? first_day_of_year + (1 - first_day_of_week_of_year)
-            : first_day_of_year + (8 - first_day_of_week_of_year)};
+        /// ISO week one contains the fourth day of the year. The table starts on a Monday.
+        const UInt32 january_fourth = years_lut[toISOYear(toLUTIndex(v)) - DATE_LUT_MIN_YEAR].toUnderType() + 3;
+        return LUTIndex{january_fourth / 7 * 7};
     }
 
     template <typename DateOrTime>

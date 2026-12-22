@@ -11,4 +11,7 @@
 
     <query>SELECT count() FROM numbers(50000000) WHERE NOT ignore(toDateTime('2017-01-01 00:00:00') + number % 100000000 AS t, toString(t, 'UTC'))</query>
     <query>SELECT count() FROM numbers(10000000) WHERE NOT ignore(fromUnixTimestamp64Milli(1483228800123 + toInt64(number) * 1001) AS t, toString(t))</query>
+
+    <!-- 2017-01-01 belongs to the previous ISO year, while 2018-01-01 starts week one. -->
+    <query>SELECT count() FROM numbers(20000000) WHERE NOT ignore(toStartOfISOYear(toDate('2017-07-01') + 365 * (intHash64(number) % 2)))</query>
 </test>

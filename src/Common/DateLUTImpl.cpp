@@ -260,13 +260,14 @@ DateLUTImpl::DateLUTImpl(std::string_view time_zone_) // NOLINT(cppcoreguideline
         values.year = static_cast<UInt16>(year);
         values.month = static_cast<UInt8>(month);
         values.day_of_month = static_cast<UInt8>(day_of_month);
+        values.day_of_week = dayOfWeekFromDayIndex(i);
         values.days_in_month = static_cast<UInt8>(days_in_month);
         values.date = start_of_day;
 
         chassert(values.year >= DATE_LUT_MIN_YEAR && values.year <= DATE_LUT_MAX_YEAR + 1);
         chassert(values.month >= 1 && values.month <= 12);
         chassert(values.day_of_month >= 1 && values.day_of_month <= 31);
-        chassert(getDayOfWeek(lut_start + i) == dayOfWeekFromDayIndex(i));
+        chassert(getDayOfWeek(lut_start + i) == values.day_of_week);
 
         if (offset_is_whole_number_of_hours_during_epoch && start_of_day > 0 && start_of_day % 3600)
             offset_is_whole_number_of_hours_during_epoch = false;
@@ -396,6 +397,7 @@ DateLUTImpl::Values DateLUTImpl::valuesForOutOfRangeDayIndex(Int64 day_index) co
     values.year = static_cast<UInt16>(date.year());
     values.month = static_cast<UInt8>(date.month());
     values.day_of_month = static_cast<UInt8>(date.day());
+    values.day_of_week = dayOfWeekFromDayIndex(day_index);
     values.date = std::chrono::system_clock::to_time_t(lookupTz(*cctz_time_zone, date));
 
     const cctz::civil_month month(date);
