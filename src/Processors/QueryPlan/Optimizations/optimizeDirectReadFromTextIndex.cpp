@@ -1357,6 +1357,13 @@ void processAndOptimizeTextIndexFunctions(
             continue;
         }
 
+        /// The read step builds its new header from names, so the names connect the filter to that header.
+        if (read_from_merge_tree_step && filter_step && it == walk_begin && !filter_step->readsByNames())
+        {
+            update_source_columns(filter_step->getExpression());
+            continue;
+        }
+
         if (read_from_merge_tree_step && filter_step && it == walk_begin)
         {
             /// The rewrite edits a copy: the step gets it only when something changed.
@@ -1385,16 +1392,18 @@ void processAndOptimizeTextIndexFunctions(
         if (!is_rewritten)
             continue;
 
+        /// The rewrite keeps the inputs and the places of the outputs, so each input reads the same column.
         const SharedHeader & input_header = step->getInputHeaders().front();
         QueryPlanStepPtr new_step;
         if (filter_step)
         {
-            auto new_filter_step = std::make_unique<FilterStep>(input_header, std::move(dag), filter_step->getFilterColumnName(), filter_step->removesFilterColumn());
+            auto new_filter_step = std::make_unique<FilterStep>(
+                input_header, BoundActions{std::move(dag), filter_step->getInputPositions()}, filter_step->getFilterOutput(), filter_step->removesFilterColumn());
             new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
             new_step = std::move(new_filter_step);
         }
         else
-            new_step = std::make_unique<ExpressionStep>(input_header, std::move(dag));
+            new_step = std::make_unique<ExpressionStep>(input_header, BoundActions{std::move(dag), expression_step->getInputPositions()});
         new_step->setStepDescription(*step);
         node->step = std::move(new_step);
     }

@@ -3,6 +3,7 @@
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Processors/QueryPlan/BoundActions.h>
 
 #include <optional>
 
@@ -24,15 +25,26 @@ bool canBeMovedToTheFrontOfAndChain(const ActionsDAG::Node * node);
 class FilterStep : public ITransformingStep
 {
 public:
+    /// For an expression that has no binding: each input reads the column that the rule of names gives,
+    /// and the filter column is the first output of its name.
     FilterStep(
         const SharedHeader & input_header_,
         ActionsDAG actions_dag_,
         String filter_column_name_,
         bool remove_filter_column_);
 
+    /// For an expression of another step, or a part of it: the caller says which column each input reads,
+    /// and which output is the filter column.
+    FilterStep(
+        const SharedHeader & input_header_,
+        BoundActions actions_,
+        size_t filter_output_,
+        bool remove_filter_column_);
+
     FilterStep(const FilterStep & other)
         : ITransformingStep(other)
-        , actions_dag(other.actions_dag.clone())
+        , actions(other.actions.clone())
+        , filter_output(other.filter_output)
         , filter_column_name(other.filter_column_name)
         , remove_filter_column(other.remove_filter_column)
         , condition(other.condition)
@@ -46,30 +58,41 @@ public:
     void describeActions(JSONBuilder::JSONMap & map) const override;
     void describeActions(FormatSettings & settings) const override;
 
-    [[nodiscard]] const ActionsDAG & getExpression() const { return actions_dag; }
+    [[nodiscard]] const ActionsDAG & getExpression() const { return actions.dag; }
+    /// The column of the input header that each input of the expression reads.
+    [[nodiscard]] const InputPositions & getInputPositions() const { return actions.input_positions; }
+    [[nodiscard]] const BoundActions & getBoundExpression() const { return actions; }
+
+    /// Whether the rule of names connects each input to the column that it reads.
+    [[nodiscard]] bool readsByNames() const { return actions.followsNames(*input_headers.front()); }
 
     /// Gives the expression away. The step has no expression after that, so the caller replaces or unlinks it.
-    [[nodiscard]] ActionsDAG takeExpression() { return std::move(actions_dag); }
+    [[nodiscard]] BoundActions takeExpression() { return std::move(actions); }
 
-    /// Installs another expression over another child. The name of the filter column stays.
-    void replaceExpression(SharedHeader input_header_, ActionsDAG actions_dag_);
+    /// Gives the expression away for an `ExpressionStep` that replaces a filter that passes every row:
+    /// the filter column is not an output if the step removes it. The caller removes the unused actions.
+    [[nodiscard]] BoundActions takeExpressionWithoutFilter();
+
+    /// Installs another expression over another child.
+    void replaceExpression(SharedHeader input_header_, BoundActions actions_, size_t filter_output_);
 
     /// Installs an expression that the caller made from a copy of the current one.
-    /// The edit kept the inputs, their order and the name of the filter column.
-    void replaceExpressionKeepingInputs(ActionsDAG actions_dag_);
+    /// The edit kept the inputs and their order, so each input reads the same column.
+    void replaceExpressionKeepingInputs(ActionsDAG actions_dag_, size_t filter_output_);
 
     /// The splits of `ActionsDAG` that move conjuncts of the predicate out, for a filter below the child.
-    /// The remainder stays in the step and keeps every input. The step is unchanged when nothing is split.
+    /// The remainder stays in the step, with every input and with the filter column at its place.
+    /// The step is unchanged when nothing is split.
     template <typename... Args>
     auto splitActionsForFilterPushDown(Args &&... args)
     {
-        return actions_dag.splitActionsForFilterPushDown(filter_column_name, remove_filter_column, std::forward<Args>(args)...);
+        return actions.dag.splitActionsForFilterPushDown(filter_output, remove_filter_column, std::forward<Args>(args)...);
     }
 
     template <typename... Args>
     auto splitActionsForJOINFilterPushDown(Args &&... args)
     {
-        return actions_dag.splitActionsForJOINFilterPushDown(filter_column_name, remove_filter_column, std::forward<Args>(args)...);
+        return actions.dag.splitActionsForJOINFilterPushDown(filter_output, remove_filter_column, std::forward<Args>(args)...);
     }
 
     /// Makes the filter column a constant again after a pushdown took the constant part of the predicate away:
@@ -78,6 +101,10 @@ public:
 
     /// Makes the filter column a full column after a pushdown left a constant, when the steps above expect a full one.
     void materializeFilterColumn();
+
+    /// The index of the filter column in the outputs of the expression.
+    [[nodiscard]] size_t getFilterOutput() const { return filter_output; }
+    [[nodiscard]] const ActionsDAG::Node & getFilterNode() const { return *actions.dag.getOutputs()[filter_output]; }
     [[nodiscard]] const String & getFilterColumnName() const { return filter_column_name; }
     [[nodiscard]] bool removesFilterColumn() const { return remove_filter_column; }
 
@@ -106,7 +133,7 @@ public:
 
     [[nodiscard]] QueryPlanStepPtr clone() const override;
 
-    [[nodiscard]] bool hasCorrelatedExpressions() const override { return actions_dag.hasCorrelatedColumns(); }
+    [[nodiscard]] bool hasCorrelatedExpressions() const override { return actions.dag.hasCorrelatedColumns(); }
     /// Reads the correlated columns from the decorrelated child and returns every column of this child.
     void decorrelate(SharedHeader decorrelated_input_header);
 
@@ -120,8 +147,10 @@ public:
     [[nodiscard]] UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const override;
 
     [[nodiscard]] VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & needed) const override;
-    ReplacedColumns
-    replaceColumnsWithSubcolumns(const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced) override;
+    ReplacedColumns replaceColumnsWithSubcolumns(
+        const ColumnsToSubcolumns & needed,
+        const VectorWithMemoryTracking<ReplacedColumns> & replaced,
+        const SharedHeaders & new_input_headers) override;
 
     [[nodiscard]] bool supportsDataflowStatisticsCollection() const override { return true; }
 
@@ -151,6 +180,9 @@ public:
         bool remove_filter_column,
         const Block & input_header);
 
+    /// The same for this step.
+    [[nodiscard]] VectorWithMemoryTracking<std::optional<size_t>> mapOutputsToInputs() const;
+
 private:
     void updateOutputHeader() override;
 
@@ -174,14 +206,17 @@ private:
         /// reads it any more.
         bool remove_filter_column = false;
 
+        /// The index of the filter column in the DAG outputs that remain.
+        size_t filter_output = 0;
+
         /// Whether the output header changes.
         bool changes_output_header = false;
 
         /// The DAG outputs that remain, in their order.
         [[nodiscard]] ActionsDAG::NodeRawConstPtrs neededDAGOutputs(const ActionsDAG::NodeRawConstPtrs & outputs) const;
 
-        /// The part of the pruning that concerns the outputs: the outputs that remain, and the filter column flag.
-        void applyToOutputs(ActionsDAG & dag, bool & remove_filter_column_) const;
+        /// The part of the pruning that concerns the outputs: the outputs that remain, and the filter column.
+        void applyToOutputs(ActionsDAG & dag, size_t & filter_output_, bool & remove_filter_column_) const;
 
         /// The positions of the input header nothing needs any more: the columns neither read nor passed on.
         [[nodiscard]] VectorWithMemoryTracking<size_t> unneededInputPositions() const;
@@ -190,16 +225,40 @@ private:
         [[nodiscard]] FilterDAGOutputPruningResult toResult(bool removed_any_action) const;
     };
 
+    /// `header_columns` says which input of `dag` reads each column of `input_header`.
     static UnneededColumnsPlan analyzeUnneededColumns(
         const ActionsDAG & dag,
-        const String & filter_column_name,
+        size_t filter_output,
         bool remove_filter_column,
         const Block & input_header,
+        const HeaderColumnsToInputs & header_columns,
         const VectorWithMemoryTracking<size_t> & unneeded_output_positions);
 
     [[nodiscard]] UnneededColumnsPlan analyzeUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const;
 
-    ActionsDAG actions_dag;
+    static VectorWithMemoryTracking<std::optional<size_t>> mapOutputsToInputs(
+        const ActionsDAG & dag, size_t filter_output, bool remove_filter_column, const HeaderColumnsToInputs & header_columns);
+
+    /// The arguments of the constructor for an expression without a binding, in the form of the other constructor.
+    struct BoundPredicate
+    {
+        BoundActions actions;
+        size_t filter_output = 0;
+    };
+
+    static BoundPredicate bindByNames(ActionsDAG dag, const String & filter_column_name, bool remove_filter_column, const Block & input_header);
+
+    FilterStep(const SharedHeader & input_header_, BoundPredicate predicate, bool remove_filter_column_);
+
+    static Block transformHeader(const Block & input_header, const BoundActions & actions, size_t filter_output, bool remove_filter_column);
+
+    /// Throws unless a reader that has only the expression, the name of the filter column and the header finds the
+    /// stored positions and the filter column: the execution and the serialized plan use the names.
+    void checkReadByNames() const;
+
+    BoundActions actions;
+    /// The index of the filter column in the outputs of the expression, before the step removes it.
+    size_t filter_output;
     String filter_column_name;
     bool remove_filter_column;
 

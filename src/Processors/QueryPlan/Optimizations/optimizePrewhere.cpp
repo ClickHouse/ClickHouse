@@ -428,6 +428,10 @@ bool optimizePrewhere(
     if (typeid_cast<ReadFromMerge *>(child_node->step.get()))
         return false;
 
+    /// The source builds its new header from names, so the names connect the rest of the filter to that header.
+    if (!filter_step->readsByNames())
+        return false;
+
     const auto & storage_snapshot = source_step_with_filter->getStorageSnapshot();
     const auto & storage = storage_snapshot->storage;
     if (!storage.canMoveConditionsToPrewhere())
@@ -460,7 +464,7 @@ bool optimizePrewhere(
     const auto & queried_columns = source_step_with_filter->requiredSourceColumns();
 
     /// Statistics are only used to reorder conditions, so skip if there is just one.
-    const auto & filter_root_node = filter_step->getExpression().findInOutputs(filter_step->getFilterColumnName());
+    const auto & filter_root_node = filter_step->getFilterNode();
     const bool has_multiple_conditions = filter_root_node.type == ActionsDAG::ActionType::FUNCTION
         && filter_root_node.function_base && filter_root_node.function_base->getName() == "and";
 
@@ -631,7 +635,7 @@ bool optimizePrewhere(
         for (const auto & column : ActionsDAG::cloneSubDAG(conditions, false).getRequiredColumns())
             condition_inputs.emplace_back(nullptr, column.type, column.name);
 
-        const auto & filter_column_name = filter_step->getFilterColumnName();
+        const size_t filter_output = filter_step->getFilterOutput();
         const bool removes_filter = filter_step->removesFilterColumn();
         auto pushed = filter_step->splitActionsForFilterPushDown(conditions, condition_inputs);
         if (!pushed)
@@ -642,21 +646,28 @@ bool optimizePrewhere(
         prewhere_info->remove_prewhere_column = pushed->remove_filter;
         prewhere_info->prewhere_actions = std::move(pushed->dag);
 
-        remaining_expr = filter_step->takeExpression();
-        fully_moved_to_prewhere = pushed->is_filter_const_after_push_down || !remaining_expr.tryFindInOutputs(filter_column_name);
+        fully_moved_to_prewhere = pushed->is_filter_const_after_push_down;
 
         /// a kept filter column stays a full column for the steps above
         if (!fully_moved_to_prewhere && !removes_filter
-            && !isColumnConst(*filter_step->getOutputHeader()->getByName(filter_column_name).column)
-            && isColumnConst(*remaining_expr.updateHeader(*filter_step->getInputHeaders().front()).getByName(filter_column_name).column))
-            remaining_expr.addOrReplaceInOutputs(remaining_expr.materializeNode(remaining_expr.findInOutputs(filter_column_name), false));
+            && !isColumnConst(*filter_step->getOutputHeader()->getByPosition(filter_output).column)
+            && isColumnConst(*filter_step->getBoundExpression().updateHeader(*filter_step->getInputHeaders().front()).getByPosition(filter_output).column))
+            filter_step->materializeFilterColumn();
+
+        if (fully_moved_to_prewhere)
+        {
+            remaining_expr = filter_step->takeExpressionWithoutFilter().dag;
+            remaining_expr.removeUnusedActions(false);
+        }
+        else
+            remaining_expr = filter_step->takeExpression().dag;
     }
     else
     {
         remaining_expr = splitAndFillPrewhereInfo(
             prewhere_info,
             fully_moved_to_prewhere && filter_step->removesFilterColumn(),
-            filter_step->takeExpression(),
+            filter_step->takeExpression().dag,
             filter_step->getFilterColumnName(),
             optimize_result.prewhere_nodes,
             optimize_result.prewhere_nodes_list);
@@ -777,7 +788,11 @@ bool tryMoveFilterToPrewhere(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
     if (dag.hasArrayJoin() || isSensitiveToEvaluationCount(dag))
         return false;
 
-    const auto & condition = dag.findInOutputs(filter_step.getFilterColumnName());
+    /// The source builds its new header from names, so the names connect the rest of the filter to that header.
+    if (!filter_step.readsByNames())
+        return false;
+
+    const auto & condition = filter_step.getFilterNode();
     if (const auto supported_columns = storage.supportedPrewhereColumns())
         for (const auto * input : ActionsDAG::cloneSubDAG({&condition}, false).getInputs())
             if (!prewhereSupportedColumnsContain(*supported_columns,
@@ -786,7 +801,7 @@ bool tryMoveFilterToPrewhere(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
 
     auto prewhere_info = std::make_shared<PrewhereInfo>();
     auto remaining_expression = splitAndFillPrewhereInfo(
-        prewhere_info, filter_step.removesFilterColumn(), filter_step.takeExpression(), filter_step.getFilterColumnName(), {&condition}, {&condition});
+        prewhere_info, filter_step.removesFilterColumn(), filter_step.takeExpression().dag, filter_step.getFilterColumnName(), {&condition}, {&condition});
     source->updatePrewhereInfo(prewhere_info);
 
     auto expression_step = std::make_unique<ExpressionStep>(source->getOutputHeader(), std::move(remaining_expression));

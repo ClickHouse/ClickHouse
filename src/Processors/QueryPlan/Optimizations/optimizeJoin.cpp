@@ -517,7 +517,7 @@ static bool canFlattenThroughExpression(const ActionsDAG & dag, bool merge_expre
 /// so the expression stays a relation of the graph.
 static bool readsOnlyHeaderColumns(const ExpressionStep & expression_step)
 {
-    return tryMapHeaderColumnsToInputs(expression_step.getExpression().getInputs(), *expression_step.getInputHeaders().front()).has_value();
+    return std::ranges::all_of(expression_step.getInputPositions(), [](const auto & position) { return position.has_value(); });
 }
 
 /// Throws unless `outputs` has one node for each column of `header`, with the name of the column.
@@ -534,7 +534,7 @@ static void checkGraphOutputsMatchHeader(std::span<const ActionsDAG::Node * cons
 }
 
 /// Appends the expression of a step above the top join of `graph`. An input of the expression takes the output
-/// of the join at the position that `ActionsDAG::updateHeader` gives it. The outputs follow the header of the
+/// of the join at the position that the input reads. The outputs follow the header of the
 /// step: the outputs of the expression, then the columns of the join that the expression does not read.
 static void appendExpressionToGraph(QueryGraphBuilder & graph, ExpressionStep & expression_step)
 {
@@ -545,7 +545,7 @@ static void appendExpressionToGraph(QueryGraphBuilder & graph, ExpressionStep & 
 
     const auto & expression = expression_step.getExpression();
     const auto & inputs = expression.getInputs();
-    const auto header_columns = mapHeaderColumnsToInputs(inputs, input_header);
+    const auto header_columns = expression_step.getBoundExpression().headerColumns(input_header.columns());
 
     ActionsDAG::NodeMapping substitutions;
     auto outputs = expression.getOutputs();
@@ -557,7 +557,7 @@ static void appendExpressionToGraph(QueryGraphBuilder & graph, ExpressionStep & 
             substitutions.emplace(inputs[header_columns.read_by[position]], join_outputs[position]);
     }
 
-    dag.splice(expression_step.takeExpression(), substitutions, std::move(outputs));
+    dag.splice(expression_step.takeExpression().dag, substitutions, std::move(outputs));
 }
 
 static size_t addChildQueryGraph(
@@ -791,7 +791,7 @@ static VectorWithMemoryTracking<size_t> getLeafPositions(const QueryPlan::Node &
 
     /// The expression returns its inputs first, then the other columns of the header.
     const auto & inputs = expression_step->getExpression().getInputs();
-    const auto header_columns = mapHeaderColumnsToInputs(inputs, leaf_header);
+    const auto header_columns = expression_step->getBoundExpression().headerColumns(leaf_header.columns());
     size_t next_passing_position = inputs.size();
     for (size_t position = 0; position < leaf_header.columns(); ++position)
         positions[header_columns.passesThrough(position) ? next_passing_position++ : header_columns.read_by[position]] = position;

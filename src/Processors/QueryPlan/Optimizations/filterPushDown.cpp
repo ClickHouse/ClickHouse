@@ -144,7 +144,8 @@ bool isFilterColumnConst(const FilterStep & filter)
     if (filter.removesFilterColumn())
         return false;
 
-    return filter.getOutputHeader()->getByName(filter.getFilterColumnName()).column->isConst();
+    /// The outputs of the expression are the first columns of the output header.
+    return filter.getOutputHeader()->getByPosition(filter.getFilterOutput()).column->isConst();
 }
 
 void materializeFilterColumnIfNeededAfterPushDown(FilterStep & filter, const bool was_filter_const_before, const bool is_filter_const_after)
@@ -171,7 +172,6 @@ static std::optional<ActionsDAG::ActionsForFilterPushDown> splitFilter(
     auto & child = child_node->step;
 
     auto * filter = assert_cast<FilterStep *>(parent.get());
-    const auto & filter_column_name = filter->getFilterColumnName();
     const bool removes_filter = filter->removesFilterColumn();
 
     const auto & all_inputs = child->getInputHeaders()[child_idx]->getColumnsWithTypeAndName();
@@ -181,7 +181,7 @@ static std::optional<ActionsDAG::ActionsForFilterPushDown> splitFilter(
     /// Capture the original constant column value before push-down modifies the expression DAG.
     ColumnPtr original_filter_const_column;
     if (is_filter_column_const_before)
-        original_filter_const_column = filter->getOutputHeader()->getByName(filter_column_name).column;
+        original_filter_const_column = filter->getOutputHeader()->getByPosition(filter->getFilterOutput()).column;
 
     auto result = filter->splitActionsForFilterPushDown(available_inputs, all_inputs, allow_deterministic_functions, index_hints);
     if (result)
@@ -205,9 +205,9 @@ static std::optional<ActionsDAG::ActionsForFilterPushDown> splitFilter(
             /// causing a "Block structure mismatch" exception.
             if (!is_filter_column_const_before && !is_filter_const_after && !removes_filter)
             {
-                auto test_header = filter->getExpression().updateHeader(*filter->getInputHeaders().front());
-                const auto * filter_col = test_header.findByName(filter_column_name);
-                if (filter_col && filter_col->column && isColumnConst(*filter_col->column))
+                auto test_header = filter->getBoundExpression().updateHeader(*filter->getInputHeaders().front());
+                const auto & filter_col = test_header.getByPosition(filter->getFilterOutput());
+                if (filter_col.column && isColumnConst(*filter_col.column))
                     is_filter_const_after = true;
             }
 
@@ -230,13 +230,6 @@ static size_t addNewFilterStepOrThrow(
     auto & child = child_node->step;
 
     auto * filter = assert_cast<FilterStep *>(parent.get());
-    const auto & filter_column_name = filter->getFilterColumnName();
-
-    const auto * filter_node = filter->getExpression().tryFindInOutputs(filter_column_name);
-    if (update_parent_filter && !filter_node && !filter->removesFilterColumn())
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-                        "Filter column {} was removed from ActionsDAG but it is needed in result. DAG:\n{}",
-                        filter_column_name, filter->getExpression().dumpDAG());
 
     /// Add new Filter step before Child.
     /// Expression/Filter -> Child -> Something
@@ -258,9 +251,7 @@ static size_t addNewFilterStepOrThrow(
     {
         /// The filter returns the columns of the join input in the order of its own inputs.
         const auto & pushed_filter = assert_cast<const FilterStep &>(*node.step);
-        const auto origins = FilterStep::mapOutputsToInputs(
-            pushed_filter.getExpression(), pushed_filter.getFilterColumnName(), pushed_filter.removesFilterColumn(),
-            *pushed_filter.getInputHeaders().front());
+        const auto origins = pushed_filter.mapOutputsToInputs();
 
         VectorWithMemoryTracking<size_t> old_positions;
         old_positions.reserve(origins.size());
@@ -279,11 +270,14 @@ static size_t addNewFilterStepOrThrow(
 
     if (update_parent_filter)
     {
-        if (!filter_node || split_filter.is_filter_const_after_push_down)
+        if (split_filter.is_filter_const_after_push_down)
         {
             /// This means that all predicates of filter were pushed down.
             /// Replace current actions to expression, as we don't need to filter anything.
-            auto new_step = std::make_unique<ExpressionStep>(child->getOutputHeader(), filter->takeExpression());
+            auto actions = filter->takeExpressionWithoutFilter();
+            if (filter->removesFilterColumn())
+                actions.dag.removeUnusedActions(false);
+            auto new_step = std::make_unique<ExpressionStep>(child->getOutputHeader(), std::move(actions));
             new_step->setStepDescription(*filter);
             parent = std::move(new_step);
         }
@@ -1213,7 +1207,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
     /// Capture the original constant column value before push-down modifies the expression DAG.
     ColumnPtr original_filter_const_column;
     if (is_filter_column_const_before)
-        original_filter_const_column = filter->getOutputHeader()->getByName(filter->getFilterColumnName()).column;
+        original_filter_const_column = filter->getOutputHeader()->getByPosition(filter->getFilterOutput()).column;
 
     /// With no input given only the conjuncts that read no column are evaluated, so FALSE means no row passes.
     const bool filter_is_always_false
@@ -1454,22 +1448,14 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
 
     if (updated_steps > 0)
     {
-        const auto & filter_column_name = filter->getFilterColumnName();
-        const auto & filter_expression = filter->getExpression();
-
-        const auto * filter_node = filter_expression.tryFindInOutputs(filter_column_name);
-        if (!filter_node && !filter->removesFilterColumn())
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                        "Filter column {} was removed from ActionsDAG but it is needed in result. DAG:\n{}",
-                        filter_column_name, filter_expression.dumpDAG());
-
-
-        /// Filter column was replaced to constant.
-        if (!filter_node || join_filter_push_down_actions.is_filter_const_after_all_push_downs)
+        if (join_filter_push_down_actions.is_filter_const_after_all_push_downs)
         {
             /// This means that all predicates of filter were pushed down.
             /// Replace current actions to expression, as we don't need to filter anything.
-            auto expression_step = std::make_unique<ExpressionStep>(child->getOutputHeader(), filter->takeExpression());
+            auto actions = filter->takeExpressionWithoutFilter();
+            if (filter->removesFilterColumn())
+                actions.dag.removeUnusedActions(false);
+            auto expression_step = std::make_unique<ExpressionStep>(child->getOutputHeader(), std::move(actions));
             expression_step->setStepDescription(*filter);
             parent = std::move(expression_step);
             filter = nullptr;
@@ -1699,8 +1685,8 @@ static size_t tryPushDownOverIntersectOrExceptStep(QueryPlan::Node * parent_node
 
         auto new_filter = std::make_unique<FilterStep>(
             filter_node.children.front()->step->getOutputHeader(),
-            filter->getExpression().clone(),
-            filter->getFilterColumnName(),
+            filter->getBoundExpression().clone(),
+            filter->getFilterOutput(),
             filter->removesFilterColumn());
         new_filter->setOptimizeConstantColumnsAfterFilter(filter->getOptimizeConstantColumnsAfterFilter());
         filter_node.step = std::move(new_filter);
@@ -1838,8 +1824,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
             if (aggregating && aggregating->isGroupByUseNulls())
                 return 0;
 
-            const auto & actions = filter->getExpression();
-            const auto & filter_node = actions.findInOutputs(filter->getFilterColumnName());
+            const auto & filter_node = filter->getFilterNode();
 
             NameSet index_hint_inputs;
             auto identifiers_in_predicate = findIdentifiersOfNode(&filter_node, index_hint_inputs);
@@ -2077,8 +2062,8 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
 
             auto new_filter = std::make_unique<FilterStep>(
                 filter_node.children.front()->step->getOutputHeader(),
-                filter->getExpression().clone(),
-                filter->getFilterColumnName(),
+                filter->getBoundExpression().clone(),
+                filter->getFilterOutput(),
                 filter->removesFilterColumn());
             new_filter->setOptimizeConstantColumnsAfterFilter(filter->getOptimizeConstantColumnsAfterFilter());
             filter_node.step = std::move(new_filter);
@@ -2113,9 +2098,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
         /// reason the other way round. So a conjunct they miss stays above unless it cannot fix any column,
         /// even one outside the sorting key; one that cannot - a join runtime filter, which the splice
         /// never carries, or a range - still prunes here.
-        const auto * condition = filter->getExpression().tryFindInOutputs(filter->getFilterColumnName());
-        if (!condition)
-            return 0;
+        const auto * condition = &filter->getFilterNode();
 
         const auto missed = parallel_replicas_local_plan->conjunctsTheReplicasMiss(*condition);
         ActionsDAG::NodeRawConstPtrs to_push;

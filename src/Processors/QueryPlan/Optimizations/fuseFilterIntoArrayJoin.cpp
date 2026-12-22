@@ -41,7 +41,7 @@ size_t tryFuseFilterIntoArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Node
 
     NameSet joined_set(joined_columns.begin(), joined_columns.end());
 
-    const auto * whole_filter_node = &expression.findInOutputs(filter->getFilterColumnName());
+    const auto * whole_filter_node = &filter->getFilterNode();
     const auto required = ActionsDAG::cloneSubDAG({whole_filter_node}, false).getRequiredColumnsNames();
     NameSet required_set(required.begin(), required.end());
     ColumnsWithTypeAndName all_inputs;
@@ -49,14 +49,9 @@ size_t tryFuseFilterIntoArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Node
         if (required_set.contains(column.name))
             all_inputs.push_back(column);
 
-    /// Split on a clone so bailing out leaves the real filter untouched.
-    auto residual = expression.clone();
-    auto split = residual.splitActionsForFilterPushDown(
-        filter->getFilterColumnName(),
-        filter->removesFilterColumn(),
-        required,
-        all_inputs,
-        /*allow_non_deterministic_functions=*/false);
+    /// Split on a copy so bailing out leaves the real filter untouched.
+    FilterStep residual(*filter);
+    auto split = residual.splitActionsForFilterPushDown(required, all_inputs, /*allow_non_deterministic_functions=*/false);
     if (!split)
         return 0;
 
@@ -66,9 +61,8 @@ size_t tryFuseFilterIntoArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Node
     if (!anyReachableNode({filter_node}, [&](const auto * node) { return node->type == ActionsDAG::ActionType::INPUT && joined_set.contains(node->result_name); }))
         return 0;
 
-    /// Fully fused iff nothing is left to filter above: the residual filter column was removed, or it
-    /// collapsed to a constant.
-    const bool fully_fused = !residual.tryFindInOutputs(filter->getFilterColumnName()) || split->is_filter_const_after_push_down;
+    /// Fully fused iff nothing is left to filter above.
+    const bool fully_fused = split->is_filter_const_after_push_down;
 
     /// the conjuncts that stay above take the place of the filter column: only the filter may read it (totals skip the fused ones)
     auto reads_whole_filter = [&](const auto & node) { return std::ranges::contains(node.children, whole_filter_node); };
@@ -110,9 +104,16 @@ size_t tryFuseFilterIntoArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Node
     const auto & array_join_output = child_node->step->getOutputHeader();
     QueryPlanStepPtr residual_step;
     if (fully_fused)
-        residual_step = std::make_unique<ExpressionStep>(array_join_output, std::move(residual));
+    {
+        auto residual_actions = residual.takeExpressionWithoutFilter();
+        residual_actions.dag.removeUnusedActions(false);
+        residual_step = std::make_unique<ExpressionStep>(array_join_output, std::move(residual_actions));
+    }
     else
-        residual_step = std::make_unique<FilterStep>(array_join_output, std::move(residual), filter->getFilterColumnName(), filter->removesFilterColumn());
+    {
+        const size_t filter_output = residual.getFilterOutput();
+        residual_step = std::make_unique<FilterStep>(array_join_output, residual.takeExpression(), filter_output, filter->removesFilterColumn());
+    }
     residual_step->setStepDescription(*filter);
     parent = std::move(residual_step);
 

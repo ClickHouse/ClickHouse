@@ -10,6 +10,7 @@
 #include <Columns/ColumnConst.h>
 #include <DataTypes/NestedUtils.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/IProcessor.h>
 #include <Processors/Port.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
@@ -71,27 +72,32 @@ IQueryPlanStep::PrunedInput IQueryPlanStep::PrunedInput::unchanged(const SharedH
 }
 
 bool IQueryPlanStep::alignInputsWithPrunedChild(
-    ActionsDAG & dag, const VectorWithMemoryTracking<InputColumnUsage> & usages, const Block & old_header, const PrunedInput & pruned)
+    BoundActions & actions, const VectorWithMemoryTracking<InputColumnUsage> & usages, const Block & old_header, const PrunedInput & pruned)
 {
+    auto & dag = actions.dag;
+
     VectorWithMemoryTracking<bool> kept(old_header.columns(), true);
     for (size_t position : pruned.dropped_positions)
         kept.at(position) = false;
 
-    const auto header_columns = mapHeaderColumnsToInputs(dag.getInputs(), old_header);
+    const auto header_columns = actions.headerColumns(old_header.columns());
 
-    /// Inputs are paired with header columns by name, in order, so a new input consumes the first column of its name that
-    /// no input reads. A column that passes through before it would be consumed in its place.
+    /// While a reader finds the inputs by names, a new input consumes the first column of its name that no input
+    /// reads. A column that passes through before it would be consumed in its place.
     UnorderedSetWithMemoryTracking<std::string_view> passthrough_names;
-    const auto consume = [&](ColumnsWithTypeAndName & to_consume, const ColumnWithTypeAndName & column)
+    VectorWithMemoryTracking<std::pair<size_t, ColumnWithTypeAndName>> to_consume;
+    const auto consume = [&](size_t new_position, const ColumnWithTypeAndName & column)
     {
         if (passthrough_names.contains(column.name))
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Cannot consume column {}: a column of the same name passes through before it", column.name);
-        to_consume.push_back(column);
+        to_consume.emplace_back(new_position, column);
     };
 
+    /// The kept columns keep their order, so the position of each one in the new header is the count of kept columns before it.
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> new_position_of_input;
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> kept_inputs;
-    ColumnsWithTypeAndName to_consume;
+    size_t new_position = 0;
     for (size_t position = 0; position < old_header.columns(); ++position)
     {
         const auto usage = usages.at(position);
@@ -104,30 +110,48 @@ bool IQueryPlanStep::alignInputsWithPrunedChild(
         }
 
         if (!header_columns.passesThrough(position))
-            kept_inputs.insert(dag.getInputs()[header_columns.read_by[position]]);
+        {
+            const auto * input = dag.getInputs()[header_columns.read_by[position]];
+            kept_inputs.insert(input);
+            new_position_of_input.emplace(input, new_position);
+        }
         else if (usage == InputColumnUsage::PassesThroughDropped)
-            consume(to_consume, old_header.getByPosition(position));
+            consume(new_position, old_header.getByPosition(position));
         else
             passthrough_names.insert(old_header.getByPosition(position).name);
+
+        ++new_position;
     }
 
-    const size_t kept_count = old_header.columns() - pruned.dropped_positions.size();
-    for (size_t position = kept_count; position < pruned.header->columns(); ++position)
-        consume(to_consume, pruned.header->getByPosition(position));
+    for (size_t position = new_position; position < pruned.header->columns(); ++position)
+        consume(position, pruned.header->getByPosition(position));
 
     bool changed = dag.removeUnusedActions(kept_inputs);
-    for (const auto & column : to_consume)
-        dag.addInput(column.name, column.type);
 
+    InputPositions input_positions;
+    input_positions.reserve(dag.getInputs().size() + to_consume.size());
+    for (const auto * input : dag.getInputs())
+    {
+        const auto it = new_position_of_input.find(input);
+        input_positions.push_back(it == new_position_of_input.end() ? std::nullopt : std::optional<size_t>(it->second));
+    }
+
+    for (const auto & [position, column] : to_consume)
+    {
+        dag.addInput(column.name, column.type);
+        input_positions.push_back(position);
+    }
+
+    actions.input_positions = std::move(input_positions);
     return changed || !to_consume.empty();
 }
 
-void IQueryPlanStep::readDecorrelatedChild(ActionsDAG & dag, const Block & decorrelated_header)
+void IQueryPlanStep::readDecorrelatedChild(BoundActions & actions, const Block & decorrelated_header)
 {
-    dag.decorrelate();
-    dag.appendInputsForUnusedColumns(decorrelated_header);
+    actions.dag.decorrelate();
+    actions.input_positions = actions.dag.appendInputsForUnusedColumns(decorrelated_header);
     for (const auto & column : decorrelated_header)
-        dag.tryRestoreColumn(column.name);
+        actions.dag.tryRestoreColumn(column.name);
 }
 
 namespace
@@ -150,8 +174,9 @@ std::optional<std::pair<const ActionsDAG::Node *, String>> tryGetSubcolumnOfInpu
 }
 
 IQueryPlanStep::ColumnsToSubcolumns
-IQueryPlanStep::getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block & input_header, const ColumnsToSubcolumns & needed)
+IQueryPlanStep::getSubcolumnsNeededOfInputs(const BoundActions & actions, const Block & input_header, const ColumnsToSubcolumns & needed)
 {
+    const auto & dag = actions.dag;
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, NameOrderedSet> subcolumns;
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> needed_whole;
 
@@ -160,7 +185,7 @@ IQueryPlanStep::getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block 
     const auto has_free_names = [&](const String & output, const NameOrderedSet & output_subcolumns)
     {
         if (names.empty())
-            names = dag.updateHeader(input_header).getNames() | std::ranges::to<NameSet>();
+            names = actions.updateHeader(input_header).getNames() | std::ranges::to<NameSet>();
 
         return std::ranges::all_of(output_subcolumns, [&](const auto & subcolumn)
         {
@@ -190,7 +215,7 @@ IQueryPlanStep::getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block 
 
     /// the output header is the dag outputs, then the columns that pass by
     ColumnsToSubcolumns result;
-    const auto header_columns = mapHeaderColumnsToInputs(dag.getInputs(), input_header);
+    const auto header_columns = actions.headerColumns(input_header.columns());
     size_t output_position = outputs.size();
     for (size_t position = 0; position < input_header.columns(); ++position)
     {
@@ -211,22 +236,90 @@ IQueryPlanStep::getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block 
 }
 
 IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
-    ActionsDAG & dag, const Block & input_header, const ColumnsToSubcolumns & needed, const ReplacedColumns & replaced)
+    BoundActions & actions,
+    const Block & input_header,
+    const Block & new_input_header,
+    const ColumnsToSubcolumns & needed,
+    const ReplacedColumns & replaced,
+    size_t * tracked_output)
 {
-    if (replaced.empty())
-        return {};
+    auto & dag = actions.dag;
+
+    /// The child keeps the order of the columns of one name. So the columns of a name that stay are the new
+    /// columns of that name, in order. The column of a replacement has a name of its own in the new header,
+    /// or it is the one column of that name that stays, which the child returns already.
+    UnorderedMapWithMemoryTracking<std::string_view, VectorWithMemoryTracking<size_t>> new_positions_by_name;
+    for (size_t position = 0; position < new_input_header.columns(); ++position)
+        new_positions_by_name[new_input_header.getByPosition(position).name].push_back(position);
+
+    UnorderedSetWithMemoryTracking<std::string_view> replacement_names;
+    for (const auto & columns : replaced | std::views::values)
+        for (const auto & name : columns | std::views::values)
+            replacement_names.insert(name);
+
+    const auto throw_unexpected_header = [&]
+    {
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The child returns the header [{}] in place of [{}] after it replaced columns with subcolumns, and the step cannot find its columns there",
+            new_input_header.dumpNames(), input_header.dumpNames());
+    };
+
+    VectorWithMemoryTracking<size_t> new_position(input_header.columns());
+    UnorderedMapWithMemoryTracking<std::string_view, size_t> columns_that_stay;
+    for (size_t position = 0; position < input_header.columns(); ++position)
+    {
+        if (replaced.contains(position))
+            continue;
+
+        const auto & name = input_header.getByPosition(position).name;
+        const auto it = new_positions_by_name.find(name);
+        size_t & occurrence = columns_that_stay[name];
+        if (it == new_positions_by_name.end() || occurrence >= it->second.size())
+            throw_unexpected_header();
+        new_position[position] = it->second[occurrence++];
+    }
+
+    for (const auto & [name, positions] : new_positions_by_name)
+    {
+        const auto it = columns_that_stay.find(name);
+        const size_t stay = it == columns_that_stay.end() ? 0 : it->second;
+        if (replacement_names.contains(name) ? (positions.size() != 1) : (positions.size() != stay))
+            throw_unexpected_header();
+    }
 
     /// outputs with their positions in the output header
     VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, size_t>> outputs;
     for (const auto * output : dag.getOutputs())
         outputs.emplace_back(output, outputs.size());
 
-    /// inputs that stay, and passing columns the dag has to read now
+    const auto header_columns = actions.headerColumns(input_header.columns());
+
+    /// The inputs that stay, and the column of the new header that each input of the result reads.
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> inputs;
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> new_position_of_input;
+    UnorderedMapWithMemoryTracking<size_t, const ActionsDAG::Node *> input_of_new_position;
+    VectorWithMemoryTracking<bool> passes_by_in_new_header(new_input_header.columns(), false);
+    for (size_t position = 0; position < input_header.columns(); ++position)
+    {
+        if (replaced.contains(position))
+            continue;
+
+        if (header_columns.passesThrough(position))
+        {
+            passes_by_in_new_header[new_position[position]] = true;
+            continue;
+        }
+
+        const auto * input = dag.getInputs()[header_columns.read_by[position]];
+        inputs.insert(input);
+        new_position_of_input.emplace(input, new_position[position]);
+        input_of_new_position.emplace(new_position[position], input);
+    }
+
+    /// passing columns the dag has to read now
     ActionsDAG::NodeRawConstPtrs read_now;
     MapWithMemoryTracking<std::pair<const ActionsDAG::Node *, String>, const ActionsDAG::Node *> subcolumn_inputs;
 
-    const auto header_columns = mapHeaderColumnsToInputs(dag.getInputs(), input_header);
     size_t output_position = outputs.size();
     for (size_t position = 0; position < input_header.columns(); ++position)
     {
@@ -237,8 +330,6 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
         if (it == replaced.end())
         {
             output_position += passes_by;
-            if (input)
-                inputs.insert(input);
             continue;
         }
 
@@ -251,12 +342,22 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
 
         for (const auto & [subcolumn, name] : it->second)
         {
-            /// the expression may read the subcolumn already
-            const auto existing = std::ranges::find(dag.getInputs(), name, &ActionsDAG::Node::result_name);
-            const bool is_read = existing != dag.getInputs().end();
-            const auto * subcolumn_input = is_read ? *existing : &dag.addInput(name, column.type->getSubcolumnType(subcolumn));
-            if (!is_read && input_header.has(name))
-                read_now.push_back(subcolumn_input);
+            const auto positions = new_positions_by_name.find(name);
+            if (positions == new_positions_by_name.end())
+                throw_unexpected_header();
+            const size_t subcolumn_position = positions->second.front();
+
+            /// the expression may read the subcolumn already, one input reads each column
+            const auto existing = input_of_new_position.find(subcolumn_position);
+            const bool is_read = existing != input_of_new_position.end();
+            const auto * subcolumn_input = is_read ? existing->second : &dag.addInput(name, column.type->getSubcolumnType(subcolumn));
+            if (!is_read)
+            {
+                new_position_of_input.emplace(subcolumn_input, subcolumn_position);
+                input_of_new_position.emplace(subcolumn_position, subcolumn_input);
+                if (passes_by_in_new_header[subcolumn_position])
+                    read_now.push_back(subcolumn_input);
+            }
 
             subcolumn_inputs.emplace(std::pair{input, subcolumn}, subcolumn_input);
             inputs.insert(subcolumn_input);
@@ -270,11 +371,14 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
 
     ReplacedColumns result;
     ActionsDAG::NodeRawConstPtrs new_outputs;
+    std::optional<size_t> new_tracked_output;
     for (const auto & [output, position] : outputs)
     {
         const auto * source = output->getWithoutAlias();
         if (source->type != ActionsDAG::ActionType::INPUT || inputs.contains(source))
         {
+            if (tracked_output && *tracked_output == position)
+                new_tracked_output = new_outputs.size();
             new_outputs.push_back(output);
             continue;
         }
@@ -289,15 +393,32 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
         }
     }
 
+    if (tracked_output)
+    {
+        if (!new_tracked_output)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Output {} of an expression was replaced with subcolumns, but it must stay whole", *tracked_output);
+        *tracked_output = *new_tracked_output;
+    }
+
     /// a column that used to pass by must stay in the header
     new_outputs.append_range(read_now);
     dag.getOutputs() = std::move(new_outputs);
     dag.removeUnusedActions(inputs);
+
+    InputPositions input_positions;
+    input_positions.reserve(dag.getInputs().size());
+    for (const auto * input : dag.getInputs())
+    {
+        const auto it = new_position_of_input.find(input);
+        input_positions.push_back(it == new_position_of_input.end() ? std::nullopt : std::optional<size_t>(it->second));
+    }
+    actions.input_positions = std::move(input_positions);
+
     return result;
 }
 
 IQueryPlanStep::ReplacedColumns IQueryPlanStep::replaceColumnsWithSubcolumns(
-    const ColumnsToSubcolumns & /*needed*/, const VectorWithMemoryTracking<ReplacedColumns> & replaced)
+    const ColumnsToSubcolumns & /*needed*/, const VectorWithMemoryTracking<ReplacedColumns> & replaced, const SharedHeaders & /*new_input_headers*/)
 {
     return replaced.empty() ? ReplacedColumns{} : replaced.front();
 }

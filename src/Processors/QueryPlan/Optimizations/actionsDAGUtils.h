@@ -2,6 +2,7 @@
 
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ActionsDAGTraversal.h>
+#include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 
 #include <limits>
@@ -170,32 +171,11 @@ std::optional<UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const Act
 /// monotonic can depend on them, so a caller that has a node has no reason to pass nothing.
 ColumnsWithTypeAndName getFunctionArgumentColumns(const ActionsDAG::Node & node);
 
-/// What each column of a header is to a DAG's inputs: one entry per header column, in header order,
-/// holding the position in `inputs` of the input reading it, or `passes_through` when no input reads it
-/// and the column goes past the DAG untouched.
-///
-/// Names can repeat in both, so the n-th input named `x` reads the n-th header column named `x`, which
-/// is the rule `ActionsDAG::updateHeader` follows to build the block a step runs on. A caller holding
-/// some of the inputs can therefore ask where exactly those read from, which
-/// `ActionsDAG::matchInputPositionsToHeader` cannot answer: it returns a plain list of the positions
-/// something reads, with no way back to which input reads which.
-struct HeaderColumnsToInputs
-{
-    static constexpr size_t passes_through = std::numeric_limits<size_t>::max();
-
-    VectorWithMemoryTracking<size_t> read_by;
-
-    [[nodiscard]] size_t size() const { return read_by.size(); }
-    [[nodiscard]] bool passesThrough(size_t header_position) const { return read_by[header_position] == passes_through; }
-};
-
+/// `HeaderColumnsToInputs` for inputs that have no binding: the n-th input named `x` reads the n-th header
+/// column named `x`, which is the rule of `ActionsDAG::bindInputsByNames`.
 HeaderColumnsToInputs mapHeaderColumnsToInputs(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header);
 /// Returns nothing when the header has no column for one of the inputs.
 std::optional<HeaderColumnsToInputs> tryMapHeaderColumnsToInputs(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header);
-
-/// Makes `dag` read the columns of `input_header` that pass through, returns them in their order after its
-/// outputs, and returns `node` under `name` after them.
-void appendOutputAfterPassThroughColumns(ActionsDAG & dag, const Block & input_header, const ActionsDAG::Node & node, const String & name);
 
 bool isInjectiveFunction(const ActionsDAG::Node * node);
 

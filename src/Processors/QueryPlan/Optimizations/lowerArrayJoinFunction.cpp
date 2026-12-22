@@ -56,10 +56,21 @@ size_t tryLowerArrayJoinFunction(QueryPlan::Node * parent_node, QueryPlan::Nodes
     auto * child_node = parent_node->children.front();
     bool is_left = unpadArrayJoinArgument(extracted->before, extracted->array_join_column_name);
 
+    /// ARRAY JOIN returns the columns of its input in their order, so `after` reads what `before` returns.
+    const auto & bound_expression = expression_step ? expression_step->getBoundExpression() : filter_step->getBoundExpression();
+    auto parts = tryBindSplit(
+        bound_expression,
+        *parent->getInputHeaders().front(),
+        ActionsDAG::SplitResult{
+            std::move(extracted->before), std::move(extracted->after), {},
+            std::move(extracted->before_input_origins), std::move(extracted->after_input_origins)});
+    if (!parts)
+        return 0;
+
     /// Expression/Filter(after) -> ArrayJoin -> Expression(before) -> child
     auto & before_node = nodes.emplace_back();
     before_node.children.push_back(child_node);
-    before_node.step = std::make_unique<ExpressionStep>(child_node->step->getOutputHeader(), std::move(extracted->before));
+    before_node.step = std::make_unique<ExpressionStep>(child_node->step->getOutputHeader(), std::move(parts->first));
     before_node.step->setStepDescription("Before ARRAY JOIN");
 
     auto & array_join_node = nodes.emplace_back();
@@ -76,13 +87,14 @@ size_t tryLowerArrayJoinFunction(QueryPlan::Node * parent_node, QueryPlan::Nodes
     QueryPlanStepPtr after_step;
     if (filter_step)
     {
+        /// The outputs of `after` are the outputs of the whole expression.
         auto after_filter_step = std::make_unique<FilterStep>(
-            array_join_output, std::move(extracted->after), filter_step->getFilterColumnName(), filter_step->removesFilterColumn());
+            array_join_output, std::move(parts->second), filter_step->getFilterOutput(), filter_step->removesFilterColumn());
         after_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
         after_step = std::move(after_filter_step);
     }
     else
-        after_step = std::make_unique<ExpressionStep>(array_join_output, std::move(extracted->after));
+        after_step = std::make_unique<ExpressionStep>(array_join_output, std::move(parts->second));
     after_step->setStepDescription(*parent);
 
     parent = std::move(after_step);

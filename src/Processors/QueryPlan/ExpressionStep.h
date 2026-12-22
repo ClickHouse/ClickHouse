@@ -3,6 +3,7 @@
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Processors/QueryPlan/BoundActions.h>
 
 namespace DB
 {
@@ -14,14 +15,17 @@ class JoiningTransform;
 class ExpressionStep : public ITransformingStep
 {
 public:
+    /// For an expression that has no binding: each input reads the column that the rule of names gives.
     explicit ExpressionStep(SharedHeader input_header_, ActionsDAG actions_dag_);
+    /// For an expression of another step, or a part of it: the caller says which column each input reads.
+    ExpressionStep(SharedHeader input_header_, BoundActions actions_);
 
-    /// `output_header_` must be the header that `actions_dag_` computes from `input_header_`.
-    ExpressionStep(SharedHeader input_header_, ActionsDAG actions_dag_, SharedHeader output_header_);
+    /// `output_header_` must be the header that `actions_` computes from `input_header_`.
+    ExpressionStep(SharedHeader input_header_, BoundActions actions_, SharedHeader output_header_);
 
     ExpressionStep(const ExpressionStep & other)
         : ITransformingStep(other)
-        , actions_dag(other.actions_dag.clone())
+        , actions(other.actions.clone())
         , can_compile_expressions(other.can_compile_expressions)
     {}
 
@@ -31,13 +35,19 @@ public:
 
     void describeActions(FormatSettings & settings) const override;
 
-    [[nodiscard]] const ActionsDAG & getExpression() const { return actions_dag; }
+    [[nodiscard]] const ActionsDAG & getExpression() const { return actions.dag; }
+    /// The column of the input header that each input of the expression reads.
+    [[nodiscard]] const InputPositions & getInputPositions() const { return actions.input_positions; }
+    [[nodiscard]] const BoundActions & getBoundExpression() const { return actions; }
+
+    /// Whether the rule of names connects each input to the column that it reads.
+    [[nodiscard]] bool readsByNames() const { return actions.followsNames(*input_headers.front()); }
 
     /// Gives the expression away. The step has no expression after that, so the caller replaces or unlinks it.
-    [[nodiscard]] ActionsDAG takeExpression() { return std::move(actions_dag); }
+    [[nodiscard]] BoundActions takeExpression() { return std::move(actions); }
 
     /// Installs another expression over another child.
-    void replaceExpression(SharedHeader input_header_, ActionsDAG actions_dag_);
+    void replaceExpression(SharedHeader input_header_, BoundActions actions_);
 
     void disableCompilation() { can_compile_expressions = false; }
 
@@ -50,7 +60,7 @@ public:
 
     [[nodiscard]] QueryPlanStepPtr clone() const override;
 
-    [[nodiscard]] bool hasCorrelatedExpressions() const override { return actions_dag.hasCorrelatedColumns(); }
+    [[nodiscard]] bool hasCorrelatedExpressions() const override { return actions.dag.hasCorrelatedColumns(); }
     /// Reads the correlated columns from the decorrelated child and returns every column of this child.
     void decorrelate(SharedHeader decorrelated_input_header);
 
@@ -66,8 +76,10 @@ public:
     [[nodiscard]] UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const override;
 
     [[nodiscard]] VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & needed) const override;
-    ReplacedColumns
-    replaceColumnsWithSubcolumns(const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced) override;
+    ReplacedColumns replaceColumnsWithSubcolumns(
+        const ColumnsToSubcolumns & needed,
+        const VectorWithMemoryTracking<ReplacedColumns> & replaced,
+        const SharedHeaders & new_input_headers) override;
 
 private:
     void updateOutputHeader() override;
@@ -94,7 +106,7 @@ private:
 
     [[nodiscard]] UnneededColumnsPlan analyzeUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const;
 
-    ActionsDAG actions_dag;
+    BoundActions actions;
     bool can_compile_expressions = true;
 };
 

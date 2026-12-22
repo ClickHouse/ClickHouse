@@ -81,13 +81,22 @@ const ActionsDAG * tryGetStepActions(const IQueryPlanStep * step)
     return nullptr;
 }
 
-/// Gives a step that owns an `ActionsDAG` other actions over another child.
-void replaceStepActions(IQueryPlanStep & step, SharedHeader input_header, ActionsDAG actions)
+/// Gives a step that owns an `ActionsDAG` other actions over another child. The names of `input_header` are
+/// unique, so they say which column each input reads. `filter_output` is the filter column of a `FilterStep`.
+void replaceStepActions(IQueryPlanStep & step, SharedHeader input_header, ActionsDAG actions, size_t filter_output)
 {
+    auto bound_actions = BoundActions::bindByNames(std::move(actions), *input_header);
     if (auto * expression = typeid_cast<ExpressionStep *>(&step))
-        expression->replaceExpression(std::move(input_header), std::move(actions));
+        expression->replaceExpression(std::move(input_header), std::move(bound_actions));
     else
-        typeid_cast<FilterStep &>(step).replaceExpression(std::move(input_header), std::move(actions));
+        typeid_cast<FilterStep &>(step).replaceExpression(std::move(input_header), std::move(bound_actions), filter_output);
+}
+
+/// The index of the filter column of a `FilterStep` in the outputs of its expression. Zero for another step.
+size_t getFilterOutputOfStep(const IQueryPlanStep & step)
+{
+    const auto * filter = typeid_cast<const FilterStep *>(&step);
+    return filter ? filter->getFilterOutput() : 0;
 }
 
 /// Find actions below a chain of one-input, header-preserving steps. `SortingStep` itself owns no
@@ -499,10 +508,7 @@ size_t tryPushDownVolumeReducingFunction(QueryPlan::Node * parent_node, QueryPla
     NameSet child_filter_inputs;
     if (child_filter)
     {
-        const auto * filter_column = child_actions->tryFindInOutputs(child_filter->getFilterColumnName());
-        if (!filter_column)
-            return 0;
-        child_filter_inputs = collectInputsNeededByNode(filter_column);
+        child_filter_inputs = collectInputsNeededByNode(&child_filter->getFilterNode());
     }
 
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> functions_to_split;
@@ -686,8 +692,15 @@ size_t tryPushDownVolumeReducingFunction(QueryPlan::Node * parent_node, QueryPla
     /// the child's output. A column that stays in use (a `Filter` reading it in its condition) is
     /// still produced below the child, it just does not leave the child anymore.
     std::optional<ActionsDAG> pruned_child_actions;
+    /// The filter column of the child keeps its place among the outputs that stay.
+    size_t pruned_child_filter_output = getFilterOutputOfStep(*child_node->step);
     if (child_actions)
     {
+        const auto & child_outputs = child_actions->getOutputs();
+        pruned_child_filter_output -= std::ranges::count_if(
+            child_outputs.begin(), child_outputs.begin() + pruned_child_filter_output,
+            [&](const auto * output) { return columns_to_stop_surfacing.contains(output->result_name); });
+
         auto pruned = child_actions->clone();
         pruned.removeFromOutputs(columns_to_stop_surfacing);
         pruned.removeUnusedActions(/*allow_remove_inputs=*/false, /*allow_constant_folding=*/false);
@@ -741,10 +754,11 @@ size_t tryPushDownVolumeReducingFunction(QueryPlan::Node * parent_node, QueryPla
     pushed_node.step->setStepDescription(std::move(description), settings.max_step_description_length);
 
     if (pruned_child_actions)
-        replaceStepActions(*child_node->step, pushed_node.step->getOutputHeader(), std::move(*pruned_child_actions));
+        replaceStepActions(*child_node->step, pushed_node.step->getOutputHeader(), std::move(*pruned_child_actions), pruned_child_filter_output);
     else
         child_node->step->updateInputHeader(pushed_node.step->getOutputHeader());
-    replaceStepActions(*parent_node->step, child_node->step->getOutputHeader(), std::move(split_result.second));
+    /// The outputs of the second part of the split are the outputs of the parent.
+    replaceStepActions(*parent_node->step, child_node->step->getOutputHeader(), std::move(split_result.second), getFilterOutputOfStep(*parent_node->step));
 
     return 3;
 }

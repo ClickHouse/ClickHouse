@@ -526,6 +526,13 @@ bool optimizeVectorSearchWithVectorIndexSecondPass(QueryPlan::Node & /*root*/, S
         /// predicate that reads it would be left without its input and the query would fail with
         /// `NOT_FOUND_COLUMN_IN_BLOCK`. Detect it by pruning a copy of the step's DAG the same way the rebuild
         /// does and checking whether the vector column survives among the required inputs.
+        /// The read step builds its new header from names, so the names must connect the steps above it to their inputs.
+        if (optimize_plan
+            && !(expression_step->readsByNames()
+                && (!filter_step || filter_step->readsByNames())
+                && (!prewhere_expression_step || prewhere_expression_step->readsByNames())))
+            optimize_plan = false;
+
         std::optional<ActionsDAG> pruned_filter_expression;
         if (optimize_plan && filter_or_prewhere_node)
         {
@@ -579,10 +586,12 @@ bool optimizeVectorSearchWithVectorIndexSecondPass(QueryPlan::Node & /*root*/, S
         }
 
         /// Nothing below declines, so the step gives its expression to the step that replaces it.
-        ActionsDAG rewritten_expression = expression_step->takeExpression();
+        auto rewritten_actions = expression_step->takeExpression();
 
         if (optimize_plan)
         {
+            auto & rewritten_expression = rewritten_actions.dag;
+
             /// Remove the physical vector column from ReadFromMergeTreeStep, add virtual "_distance" column
             read_from_mergetree_step->replaceVectorColumnWithDistanceColumn(search_column);
 
@@ -646,8 +655,11 @@ bool optimizeVectorSearchWithVectorIndexSecondPass(QueryPlan::Node & /*root*/, S
         }
 
         /// Update the node with new Step
-        auto new_step = std::make_unique<ExpressionStep>(
-            filter_or_prewhere_node ? filter_or_prewhere_node->step.get()->getOutputHeader() : read_from_mergetree_step->getOutputHeader(), std::move(rewritten_expression));
+        const auto & new_input_header
+            = filter_or_prewhere_node ? filter_or_prewhere_node->step.get()->getOutputHeader() : read_from_mergetree_step->getOutputHeader();
+        if (optimize_plan)
+            rewritten_actions = BoundActions::bindByNames(std::move(rewritten_actions.dag), *new_input_header);
+        auto new_step = std::make_unique<ExpressionStep>(new_input_header, std::move(rewritten_actions));
         new_step->setStepDescription(*expression_node->step);
         expression_node->step = std::move(new_step);
 

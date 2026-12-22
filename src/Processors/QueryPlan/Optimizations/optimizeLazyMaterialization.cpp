@@ -43,30 +43,27 @@ using StepStack = VectorWithMemoryTracking<IQueryPlanStep *>;
 static constexpr auto global_row_index_name = "__global_row_index";
 
 /// Returns two vectors of total size equal to the number of columns in the header.
-/// The first vector (size of `inputs.size()`) contains positions of the inputs in the header.
+/// The first vector (one element per input) contains the positions that the inputs of the step read in the header.
 /// The second vector contains other positions (sorted).
-static std::pair<VectorWithMemoryTracking<size_t>, VectorWithMemoryTracking<size_t>> mapInputsToHeaderPositions(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header)
+static std::pair<VectorWithMemoryTracking<size_t>, VectorWithMemoryTracking<size_t>> mapInputsToHeaderPositions(const BoundActions & actions, const Block & header)
 {
-    UnorderedMapWithMemoryTracking<std::string, ListWithMemoryTracking<size_t>> name_to_position;
-    for (size_t i = 0; i < header.columns(); ++i)
-        name_to_position[header.getByPosition(i).name].push_back(i);
+    const auto & inputs = actions.dag.getInputs();
 
     VectorWithMemoryTracking<size_t> positions;
     positions.reserve(inputs.size());
-    for (const auto * input : inputs)
+    for (size_t i = 0; i < inputs.size(); ++i)
     {
-        auto & lst = name_to_position[input->result_name];
-        if (lst.empty())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown identifier: '{}'", input->result_name);
+        if (!actions.input_positions[i])
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown identifier: '{}'", inputs[i]->result_name);
 
-        positions.push_back(lst.front());
-        lst.pop_front();
+        positions.push_back(*actions.input_positions[i]);
     }
 
+    const auto header_columns = actions.headerColumns(header.columns());
     VectorWithMemoryTracking<size_t> non_mapped;
     for (size_t i = 0; i < header.columns(); ++i)
-        for (auto idx : name_to_position[header.getByPosition(i).name])
-            non_mapped.push_back(idx);
+        if (header_columns.passesThrough(i))
+            non_mapped.push_back(i);
 
     return {std::move(positions), std::move(non_mapped)};
 }
@@ -83,8 +80,9 @@ struct PlanStepWithRequiredDAGPositions
 /// Returns a boolean mask which indicate if the header column is required.
 /// The required_output_positions is the same mask for the output header.
 /// The number of DAG outputs may differ from required_output_positions.size().
-static VectorWithMemoryTracking<bool> getRequiredHeaderPositions(const ActionsDAG & dag, const Block & header, VectorWithMemoryTracking<bool> required_output_positions)
+static VectorWithMemoryTracking<bool> getRequiredHeaderPositions(const BoundActions & actions, const Block & header, VectorWithMemoryTracking<bool> required_output_positions)
 {
+    const auto & dag = actions.dag;
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> required_nodes;
     StackWithMemoryTracking<const ActionsDAG::Node *> stack;
 
@@ -111,7 +109,7 @@ static VectorWithMemoryTracking<bool> getRequiredHeaderPositions(const ActionsDA
     }
 
     const auto & inputs = dag.getInputs();
-    const auto [header_positions, non_mapped] = mapInputsToHeaderPositions(inputs, header);
+    const auto [header_positions, non_mapped] = mapInputsToHeaderPositions(actions, header);
     for (size_t i = 0; i < inputs.size(); ++i)
         if (required_nodes.contains(inputs[i]))
             required_input_positions[header_positions[i]] = true;
@@ -128,16 +126,7 @@ static VectorWithMemoryTracking<bool> getRequiredHeaderPositions(const ActionsDA
 /// Add filter column to required_output_positions.
 static void updateRequiredColumnsForFilterDAG(VectorWithMemoryTracking<bool> & required_output_positions, const FilterStep & filter_step)
 {
-    const auto & expression = filter_step.getExpression();
-    const auto & name = filter_step.getFilterColumnName();
-    const auto & outputs = expression.getOutputs();
-
-    size_t i = 0;
-    for (; i < outputs.size(); ++i)
-    {
-        if (outputs[i]->result_name == name)
-            break;
-    }
+    const size_t i = filter_step.getFilterOutput();
 
     if (filter_step.removesFilterColumn())
     {
@@ -318,7 +307,7 @@ static SplitExpressionStepResult splitExpressionStep(const ExpressionStep & expr
     chassert(header.columns() == required_inputs.size());
     chassert(outputs.size() == required_outputs.size());
 
-    const auto [header_positions, non_mapped] = mapInputsToHeaderPositions(inputs, header);
+    const auto [header_positions, non_mapped] = mapInputsToHeaderPositions(expression_step.getBoundExpression(), header);
 
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> split_nodes;
     for (size_t i = 0; i < inputs.size(); ++i)
@@ -379,7 +368,7 @@ static SplitFilterResult splitFilterStep(const FilterStep & filter_step, const V
     if (outputs.size() != required_outputs.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Outputs size does not match required outputs size");
 
-    const auto [header_positions, non_mapped] = mapInputsToHeaderPositions(inputs, header);
+    const auto [header_positions, non_mapped] = mapInputsToHeaderPositions(filter_step.getBoundExpression(), header);
 
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> split_nodes;
     for (size_t i = 0; i < inputs.size(); ++i)
@@ -408,15 +397,7 @@ static SplitFilterResult splitFilterStep(const FilterStep & filter_step, const V
 
     if (filter_step.removesFilterColumn())
     {
-        const auto & node = expression.findInOutputs(name);
-        for (size_t i = 0; i < outputs.size(); ++i)
-        {
-            if (outputs[i] == &node)
-            {
-                new_required_inputs.erase(new_required_inputs.begin() + i);
-                break;
-            }
-        }
+        new_required_inputs.erase(new_required_inputs.begin() + filter_step.getFilterOutput());
 
         /// The filter column is computed and consumed by the main half; in the lazy half it can
         /// only be a dangling input pass-through, and the column does not exist downstream of the
@@ -688,7 +669,7 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
             markMainOutputsAsRequired(expr, required_columns, array_joined_columns);
             /// The number of DAG outputs can be less than the number of columns in the header.
             step_to_split.required_positions.insert(step_to_split.required_positions.end(), required_columns.begin(), required_columns.begin() + expr.getOutputs().size());
-            required_columns = getRequiredHeaderPositions(expr, *expr_step->getInputHeaders().front() , std::move(required_columns));
+            required_columns = getRequiredHeaderPositions(expr_step->getBoundExpression(), *expr_step->getInputHeaders().front() , std::move(required_columns));
         }
         else if (const auto * filter_step = typeid_cast<FilterStep *>(step))
         {
@@ -700,7 +681,7 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
             updateRequiredColumnsForFilterDAG(required_columns, *filter_step);
             markMainOutputsAsRequired(expr, required_columns, array_joined_columns);
             step_to_split.required_positions.insert(step_to_split.required_positions.end(), required_columns.begin(), required_columns.begin() + expr.getOutputs().size());
-            required_columns = getRequiredHeaderPositions(expr, *filter_step->getInputHeaders().front(), std::move(required_columns));
+            required_columns = getRequiredHeaderPositions(filter_step->getBoundExpression(), *filter_step->getInputHeaders().front(), std::move(required_columns));
             has_filter = true;
         }
         else if (const auto * array_join_step = typeid_cast<ArrayJoinStep *>(step))

@@ -21,6 +21,7 @@ namespace DB
 {
 
 class ActionsDAG;
+struct BoundActions;
 
 class QueryPipelineBuilder;
 using QueryPipelineBuilderPtr = std::unique_ptr<QueryPipelineBuilder>;
@@ -233,8 +234,11 @@ public:
 
     /// replaced is what each child really replaced, returns what this step replaced in its own output
     /// by default passes on the only child's answer, for steps that keep the header as is
-    virtual ReplacedColumns
-    replaceColumnsWithSubcolumns(const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced);
+    /// new_input_headers are the headers of the children after their replacement
+    virtual ReplacedColumns replaceColumnsWithSubcolumns(
+        const ColumnsToSubcolumns & needed,
+        const VectorWithMemoryTracking<ReplacedColumns> & replaced,
+        const SharedHeaders & new_input_headers);
 
     /// Different Steps have different stages of execution.
     /// For example JoinStep has build and probe stages.
@@ -254,24 +258,32 @@ public:
     [[nodiscard]] virtual StepAnalyzer makeAnalyzer() const;
 
 protected:
-    /// For a step with one child and one expression: brings the inputs of `dag`, whose outputs are pruned
+    /// For a step with one child and one expression: brings the inputs of `actions`, whose outputs are pruned
     /// already, in line with the child's new header. An input reading a column the child keeps stays, also
     /// where nothing needs it any more, and one reading a column the child dropped goes. A column the child
     /// keeps or appends that the step neither reads nor passes on is consumed by a new input, so that it
-    /// stops here. `usages` says what each column of `old_header` is to the step. Returns whether anything
-    /// changed.
+    /// stops here. `usages` says what each column of `old_header` is to the step. The positions of `actions`
+    /// are for `pruned.header` afterwards. Returns whether anything changed.
     static bool alignInputsWithPrunedChild(
-        ActionsDAG & dag, const VectorWithMemoryTracking<InputColumnUsage> & usages, const Block & old_header, const PrunedInput & pruned);
+        BoundActions & actions, const VectorWithMemoryTracking<InputColumnUsage> & usages, const Block & old_header, const PrunedInput & pruned);
 
-    /// For a step with one child and one expression: turns the placeholders of the correlated columns in `dag`
+    /// For a step with one child and one expression: turns the placeholders of the correlated columns in `actions`
     /// into inputs, and makes the step read and return every column of the decorrelated child.
-    static void readDecorrelatedChild(ActionsDAG & dag, const Block & decorrelated_header);
+    /// The step read by names before, and each input reads the column that the rule of names gives afterwards.
+    static void readDecorrelatedChild(BoundActions & actions, const Block & decorrelated_header);
 
-    /// the two methods above for a step with one dag, an input goes as subcolumns if only getSubcolumn reads it
+    /// the two methods above for a step with one expression, an input goes as subcolumns if only getSubcolumn reads it
     static ColumnsToSubcolumns
-    getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block & input_header, const ColumnsToSubcolumns & needed);
-    static ReplacedColumns
-    readSubcolumnsOfInputs(ActionsDAG & dag, const Block & input_header, const ColumnsToSubcolumns & needed, const ReplacedColumns & replaced);
+    getSubcolumnsNeededOfInputs(const BoundActions & actions, const Block & input_header, const ColumnsToSubcolumns & needed);
+    /// The positions of `actions` are for `new_input_header` afterwards.
+    /// `tracked_output` is the index of an output that stays whole; it gets the index of this output afterwards.
+    static ReplacedColumns readSubcolumnsOfInputs(
+        BoundActions & actions,
+        const Block & input_header,
+        const Block & new_input_header,
+        const ColumnsToSubcolumns & needed,
+        const ReplacedColumns & replaced,
+        size_t * tracked_output = nullptr);
 
     virtual void updateOutputHeader() = 0;
 

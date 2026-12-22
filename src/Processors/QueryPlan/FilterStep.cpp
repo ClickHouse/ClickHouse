@@ -42,6 +42,8 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <IO/ReadHelpers.h>
 
+#include <tuple>
+
 namespace DB
 {
 
@@ -53,6 +55,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
 }
@@ -74,9 +77,10 @@ static ITransformingStep::Traits getTraits()
 
 FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(
     const ActionsDAG & dag,
-    const String & filter_column_name,
+    size_t filter_output,
     bool remove_filter_column,
     const Block & input_header,
+    const HeaderColumnsToInputs & header_columns,
     const VectorWithMemoryTracking<size_t> & unneeded_output_positions)
 {
     UnneededColumnsPlan plan;
@@ -87,26 +91,10 @@ FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(
 
     /// The pre-erase output header (from ActionsDAG::updateHeader) is:
     /// [DAG output 0, ..., DAG output N-1, pass-through input 0, ...]
-    /// When remove_filter_column is true, then the first column named filter_column_name is
+    /// When remove_filter_column is true, then the filter column is
     /// erased from the block, shifting subsequent positions by -1.
     /// Map the caller's positions (into the final output header) back to the pre-erase layout.
-
-    /// Find the filter column's position in the pre-erase header.
-    size_t filter_col_pre_erase_pos = std::numeric_limits<size_t>::max();
-    for (size_t i = 0; i < old_dag_outputs_size; ++i)
-    {
-        if (old_outputs[i]->result_name == filter_column_name)
-        {
-            filter_col_pre_erase_pos = i;
-            break;
-        }
-    }
-    if (filter_col_pre_erase_pos == std::numeric_limits<size_t>::max())
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "Filter column {} not found in DAG outputs: [{}]",
-            filter_column_name,
-            fmt::join(dag.getNames(), ", "));
+    const size_t filter_col_pre_erase_pos = filter_output;
 
     /// Map positions from the final (post-erase) header to the pre-erase header. The mapping depends on
     /// the incoming value of the flag, not on the value the pruning settles on. An erased filter column is not
@@ -127,6 +115,8 @@ FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(
 
     /// The filter column is needed to filter, whether or not anyone reads it.
     std::erase(unneeded_dag_indices, filter_col_pre_erase_pos);
+    plan.filter_output = filter_col_pre_erase_pos
+        - (std::ranges::lower_bound(unneeded_dag_indices, filter_col_pre_erase_pos) - unneeded_dag_indices.begin());
     plan.unneeded_dag_positions = std::move(unneeded_dag_indices);
 
     plan.changes_output_header = !plan.unneeded_dag_positions.empty() || remove_filter_column != plan.remove_filter_column;
@@ -142,8 +132,6 @@ FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(
     const auto is_folded_constant = [](const ActionsDAG::Node * node) { return node->column && !node->children.empty(); };
     const auto surviving_nodes = findReachableNodes(roots, is_folded_constant);
 
-    /// One entry per column of the input header: the input reading it, or nothing when it passes by.
-    const auto header_columns = mapHeaderColumnsToInputs(dag.getInputs(), input_header);
     plan.input_columns.resize(header_columns.size());
 
     /// The pass-through columns follow the DAG outputs in the pre-erase header, in their order, so one walk over
@@ -232,10 +220,26 @@ FilterDAGOutputPruningResult FilterStep::UnneededColumnsPlan::toResult(bool remo
     return result;
 }
 
-void FilterStep::UnneededColumnsPlan::applyToOutputs(ActionsDAG & dag, bool & remove_filter_column_) const
+void FilterStep::UnneededColumnsPlan::applyToOutputs(ActionsDAG & dag, size_t & filter_output_, bool & remove_filter_column_) const
 {
     dag.getOutputs() = neededDAGOutputs(dag.getOutputs());
+    filter_output_ = filter_output;
     remove_filter_column_ = remove_filter_column;
+}
+
+/// For a filter that is not a step: the filter column is the first output of its name.
+static size_t findFilterOutput(const ActionsDAG & dag, const String & filter_column_name)
+{
+    const auto & outputs = dag.getOutputs();
+    const auto it = std::ranges::find(outputs, filter_column_name, &ActionsDAG::Node::result_name);
+    if (it == outputs.end())
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Filter column {} not found in DAG outputs: [{}]",
+            filter_column_name,
+            fmt::join(dag.getNames(), ", "));
+
+    return it - outputs.begin();
 }
 
 FilterDAGOutputPruningResult FilterStep::pruneDAGOutputsByPosition(
@@ -245,9 +249,11 @@ FilterDAGOutputPruningResult FilterStep::pruneDAGOutputsByPosition(
     const Block & input_header,
     const VectorWithMemoryTracking<size_t> & unneeded_output_positions)
 {
-    const auto plan = analyzeUnneededColumns(dag, filter_column_name, remove_filter_column, input_header, unneeded_output_positions);
+    size_t filter_output = findFilterOutput(dag, filter_column_name);
+    const auto plan = analyzeUnneededColumns(
+        dag, filter_output, remove_filter_column, input_header, mapHeaderColumnsToInputs(dag.getInputs(), input_header), unneeded_output_positions);
 
-    plan.applyToOutputs(dag, remove_filter_column);
+    plan.applyToOutputs(dag, filter_output, remove_filter_column);
     const bool removed_any_action = dag.removeUnusedActions();
     return plan.toResult(removed_any_action);
 }
@@ -259,34 +265,32 @@ VectorWithMemoryTracking<size_t> FilterStep::getUnneededInputPositions(
     const Block & input_header,
     const VectorWithMemoryTracking<size_t> & unneeded_output_positions)
 {
-    return analyzeUnneededColumns(dag, filter_column_name, remove_filter_column, input_header, unneeded_output_positions)
+    return analyzeUnneededColumns(
+        dag, findFilterOutput(dag, filter_column_name), remove_filter_column, input_header,
+        mapHeaderColumnsToInputs(dag.getInputs(), input_header), unneeded_output_positions)
         .unneededInputPositions();
 }
 
 VectorWithMemoryTracking<std::optional<size_t>> FilterStep::mapOutputsToInputs(
-    const ActionsDAG & dag, const String & filter_column_name, bool remove_filter_column, const Block & input_header)
+    const ActionsDAG & dag, size_t filter_output, bool remove_filter_column, const HeaderColumnsToInputs & header_columns)
 {
     const auto & inputs = dag.getInputs();
-    const auto header_columns = mapHeaderColumnsToInputs(inputs, input_header);
 
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> header_position_of_input;
     for (size_t position = 0; position < header_columns.size(); ++position)
         if (!header_columns.passesThrough(position))
             header_position_of_input.emplace(inputs[header_columns.read_by[position]], position);
 
-    /// The output header is the outputs of the DAG, without the first filter column if it is removed, then the columns
+    /// The output header is the outputs of the DAG, without the filter column if it is removed, then the columns
     /// the filter passes through, in their order.
     VectorWithMemoryTracking<std::optional<size_t>> result;
-    bool filter_column_erased = !remove_filter_column;
-    for (const auto * output : dag.getOutputs())
+    const auto & outputs = dag.getOutputs();
+    for (size_t index = 0; index < outputs.size(); ++index)
     {
-        if (!filter_column_erased && output->result_name == filter_column_name)
-        {
-            filter_column_erased = true;
+        if (remove_filter_column && index == filter_output)
             continue;
-        }
 
-        const auto it = header_position_of_input.find(output);
+        const auto it = header_position_of_input.find(outputs[index]);
         result.push_back(it == header_position_of_input.end() ? std::nullopt : std::optional<size_t>(it->second));
     }
 
@@ -295,6 +299,20 @@ VectorWithMemoryTracking<std::optional<size_t>> FilterStep::mapOutputsToInputs(
             result.push_back(position);
 
     return result;
+}
+
+VectorWithMemoryTracking<std::optional<size_t>> FilterStep::mapOutputsToInputs(
+    const ActionsDAG & dag, const String & filter_column_name, bool remove_filter_column, const Block & input_header)
+{
+    /// The filter column may be no output here: nothing is removed from the outputs then.
+    const auto & outputs = dag.getOutputs();
+    const size_t filter_output = std::ranges::find(outputs, filter_column_name, &ActionsDAG::Node::result_name) - outputs.begin();
+    return mapOutputsToInputs(dag, filter_output, remove_filter_column, mapHeaderColumnsToInputs(dag.getInputs(), input_header));
+}
+
+VectorWithMemoryTracking<std::optional<size_t>> FilterStep::mapOutputsToInputs() const
+{
+    return mapOutputsToInputs(actions.dag, filter_output, remove_filter_column, actions.headerColumns(input_headers.front()->columns()));
 }
 
 static bool isTrivialSubtree(const ActionsDAG::Node * node)
@@ -746,21 +764,68 @@ static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters
     return res;
 }
 
+FilterStep::BoundPredicate FilterStep::bindByNames(
+    ActionsDAG dag, const String & filter_column_name, bool remove_filter_column, const Block & input_header)
+{
+    const auto & outputs = dag.getOutputs();
+    const auto it = std::ranges::find(outputs, filter_column_name, &ActionsDAG::Node::result_name);
+    if (it == outputs.end())
+    {
+        /// Throws when no column has the name, or when the column of the name cannot be a filter.
+        FilterTransform::transformHeader(input_header, &dag, filter_column_name, remove_filter_column);
+        /// The column passes through the expression. This throws: the filter column must be an output.
+        std::ignore = dag.findInOutputs(filter_column_name);
+    }
+
+    const size_t filter_output = it - outputs.begin();
+    return {BoundActions::bindByNames(std::move(dag), input_header), filter_output};
+}
+
+Block FilterStep::transformHeader(const Block & input_header, const BoundActions & actions, size_t filter_output, bool remove_filter_column)
+{
+    if (filter_output >= actions.dag.getOutputs().size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The filter column is output {} of an expression with {} outputs", filter_output, actions.dag.getOutputs().size());
+
+    Block result = actions.updateHeader(input_header);
+
+    const auto & filter_column = result.getByPosition(filter_output);
+    if (!FilterTransform::canUseType(filter_column.type))
+        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER,
+            "Illegal type {} of column {} for filter. Must be native integer or float type",
+            filter_column.type->getName(), filter_column.name);
+
+    if (remove_filter_column)
+        result.erase(filter_output);
+
+    return result;
+}
+
 FilterStep::FilterStep(
     const SharedHeader & input_header_,
     ActionsDAG actions_dag_,
     String filter_column_name_,
     bool remove_filter_column_)
+    : FilterStep(input_header_, bindByNames(std::move(actions_dag_), filter_column_name_, remove_filter_column_, *input_header_), remove_filter_column_)
+{
+}
+
+FilterStep::FilterStep(
+    const SharedHeader & input_header_,
+    BoundActions actions_,
+    size_t filter_output_,
+    bool remove_filter_column_)
+    : FilterStep(input_header_, BoundPredicate{std::move(actions_), filter_output_}, remove_filter_column_)
+{
+}
+
+FilterStep::FilterStep(const SharedHeader & input_header_, BoundPredicate predicate, bool remove_filter_column_)
     : ITransformingStep(
         input_header_,
-        std::make_shared<const Block>(FilterTransform::transformHeader(
-            *input_header_,
-            &actions_dag_,
-            filter_column_name_,
-            remove_filter_column_)),
+        std::make_shared<const Block>(transformHeader(*input_header_, predicate.actions, predicate.filter_output, remove_filter_column_)),
         getTraits())
-    , actions_dag(std::move(actions_dag_))
-    , filter_column_name(std::move(filter_column_name_))
+    , actions(std::move(predicate.actions))
+    , filter_output(predicate.filter_output)
     , remove_filter_column(remove_filter_column_)
 {
     /// Fold a `materialize`-wrapped constant predicate away (#78166), such as the one `tryMergeExpressions` drags
@@ -769,13 +834,28 @@ FilterStep::FilterStep(
     /// nobody reads it. Doing it here covers every way a filter step comes to be, in particular the fresh steps
     /// `tryPushDownFilter` creates. The output header does not change: a kept column stays, and the constant is
     /// removed.
-    actions_dag.foldFilterPredicateThroughMaterialize(filter_column_name, remove_filter_column, *input_header_);
+    actions.dag.foldFilterPredicateThroughMaterialize(filter_output, remove_filter_column, *input_header_);
 
-    actions_dag.removeAliasesForFilter(filter_column_name);
+    actions.dag.removeAliasesForFilter(getFilterNode());
     /// Removing aliases may result in unneeded ALIAS node in DAG.
     /// This should not be an issue by itself,
     /// but it might trigger an issue with duplicated names in Block after plan optimizations.
-    actions_dag.removeUnusedActions(false, false);
+    actions.dag.removeUnusedActions(false, false);
+
+    filter_column_name = getFilterNode().result_name;
+    checkReadByNames();
+}
+
+void FilterStep::checkReadByNames() const
+{
+    actions.checkReadByNames(*input_headers.front());
+
+    const auto & outputs = actions.dag.getOutputs();
+    const size_t first_output_of_name = std::ranges::find(outputs, filter_column_name, &ActionsDAG::Node::result_name) - outputs.begin();
+    if (first_output_of_name != filter_output)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The filter column {} is output {} of the expression, but the name finds output {} of [{}]",
+            filter_column_name, filter_output, first_output_of_name, fmt::join(actions.dag.getNames(), ", "));
 }
 
 void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
@@ -790,11 +870,11 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
     /// Splitting AND filter condition to steps under the setting, which is enabled with merge_filters optimization.
     /// This is needed to support short-circuit properly.
     /// The atoms are reordered only with short-circuit evaluation, like the arguments of `and`.
-    if (settings.enable_multiple_filters_transforms_for_and_chain && !actions_dag.hasStatefulFunctions())
+    if (settings.enable_multiple_filters_transforms_for_and_chain && !actions.dag.hasStatefulFunctions())
     {
         const auto & actions_settings = settings.getActionsSettings();
         and_atoms = splitAndChainIntoMultipleFilters(
-            actions_dag,
+            actions.dag,
             filter_column_name,
             getAndChainSplitMode(
                 actions_settings.short_circuit_function_evaluation, actions_settings.short_circuit_function_evaluation_reorder_arguments));
@@ -823,7 +903,7 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
         });
     }
 
-    auto expression = std::make_shared<ExpressionActions>(std::move(actions_dag), settings.getActionsSettings());
+    auto expression = std::make_shared<ExpressionActions>(std::move(actions.dag), settings.getActionsSettings());
 
     auto transformed_header = std::make_shared<const Block>(expression->getActionsDAG().updateHeader(pipeline.getHeader()));
     pipeline.addSimpleTransform([&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type)
@@ -889,10 +969,10 @@ void FilterStep::describeActions(FormatSettings & settings) const
 {
     const String & prefix = settings.detail_prefix;
 
-    auto cloned_dag = actions_dag.clone();
+    auto cloned_dag = actions.dag.clone();
 
     VectorWithMemoryTracking<ActionsAndName> and_atoms;
-    if (!settings.pretty && !actions_dag.hasStatefulFunctions())
+    if (!settings.pretty && !actions.dag.hasStatefulFunctions())
         and_atoms = splitAndChainIntoMultipleFilters(cloned_dag, filter_column_name, andChainSplitModeForDescription());
 
     for (auto & and_atom : and_atoms)
@@ -931,10 +1011,10 @@ void FilterStep::describeActions(FormatSettings & settings) const
 
 void FilterStep::describeActions(JSONBuilder::JSONMap & map) const
 {
-    auto cloned_dag = actions_dag.clone();
+    auto cloned_dag = actions.dag.clone();
 
     VectorWithMemoryTracking<ActionsAndName> and_atoms;
-    if (!actions_dag.hasStatefulFunctions())
+    if (!actions.dag.hasStatefulFunctions())
         and_atoms = splitAndChainIntoMultipleFilters(cloned_dag, filter_column_name, andChainSplitModeForDescription());
 
     for (auto & and_atom : and_atoms)
@@ -947,13 +1027,14 @@ void FilterStep::describeActions(JSONBuilder::JSONMap & map) const
     map.add("Filter Column", filter_column_name);
     map.add("Removes Filter", remove_filter_column);
 
-    auto expression = std::make_shared<ExpressionActions>(actions_dag.clone());
+    auto expression = std::make_shared<ExpressionActions>(actions.dag.clone());
     map.add("Expression", expression->toTree());
 }
 
 void FilterStep::updateOutputHeader()
 {
-    output_header = std::make_shared<const Block>(FilterTransform::transformHeader(*input_headers.front(), &actions_dag, filter_column_name, remove_filter_column));
+    checkReadByNames();
+    output_header = std::make_shared<const Block>(transformHeader(*input_headers.front(), actions, filter_output, remove_filter_column));
 
     if (!getDataStreamTraits().preserves_sorting)
         return;
@@ -984,6 +1065,9 @@ bool FilterStep::canUseType(const DataTypePtr & filter_type)
 
 void FilterStep::serialize(Serialization & ctx) const
 {
+    /// The format has no positions and no output index: the reader finds the columns by names.
+    checkReadByNames();
+
     UInt8 flags = 0;
     if (remove_filter_column)
         flags |= 1;
@@ -1009,13 +1093,13 @@ void FilterStep::serialize(Serialization & ctx) const
     /// unlike an output index it does not move when the two builds order their outputs differently.
     if (ctx.for_cache_key)
         writeIntBinary(
-            actions_dag.getOutputIdentity(
+            actions.dag.getOutputIdentity(
                 filter_column_name, ctx.input_header, ctx.registry.for_autopr_plan_matching, ctx.registry.folded_constants),
             ctx.out);
     else
         writeStringBinary(filter_column_name, ctx.out);
 
-    actions_dag.serialize(ctx.out, ctx.actions_dag_version, ctx.registry, ctx.input_header);
+    actions.dag.serialize(ctx.out, ctx.actions_dag_version, ctx.registry, ctx.input_header);
 
     if (serialize_condition)
     {
@@ -1065,10 +1149,12 @@ FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(const VectorW
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Output header is not set in FilterStep");
 
     chassert(
-        actions_dag.getInputs().size() <= getInputHeaders().at(0)->columns()
+        actions.dag.getInputs().size() <= getInputHeaders().at(0)->columns()
         && "There cannot be more DAG inputs than columns in the input header");
 
-    return analyzeUnneededColumns(actions_dag, filter_column_name, remove_filter_column, *input_headers.front(), unneeded_output_positions);
+    const auto & input_header = *input_headers.front();
+    return analyzeUnneededColumns(
+        actions.dag, filter_output, remove_filter_column, input_header, actions.headerColumns(input_header.columns()), unneeded_output_positions);
 }
 
 FilterStep::UnneededInputPositions FilterStep::getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const
@@ -1077,12 +1163,6 @@ FilterStep::UnneededInputPositions FilterStep::getUnneededColumns(const VectorWi
 }
 
 /// the dag header still has the filter column, so positions after it are off by one when the step removes it
-
-static size_t getFilterColumnPosition(const ActionsDAG & dag, const String & filter_column_name)
-{
-    const auto & outputs = dag.getOutputs();
-    return std::ranges::find(outputs, filter_column_name, &ActionsDAG::Node::result_name) - outputs.begin();
-}
 
 /// needed in dag header positions, minus the filter column since the filter reads it whole
 static IQueryPlanStep::ColumnsToSubcolumns
@@ -1098,21 +1178,25 @@ getSubcolumnsNeededOfExpression(const IQueryPlanStep::ColumnsToSubcolumns & need
 
 VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> FilterStep::getNeededSubcolumns(const ColumnsToSubcolumns & needed) const
 {
-    const size_t filter_column = getFilterColumnPosition(actions_dag, filter_column_name);
     return {getSubcolumnsNeededOfInputs(
-        actions_dag, *input_headers.front(), getSubcolumnsNeededOfExpression(needed, filter_column, remove_filter_column))};
+        actions, *input_headers.front(), getSubcolumnsNeededOfExpression(needed, filter_output, remove_filter_column))};
 }
 
 IQueryPlanStep::ReplacedColumns FilterStep::replaceColumnsWithSubcolumns(
-    const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced)
+    const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced, const SharedHeaders & new_input_headers)
 {
-    const size_t filter_column = getFilterColumnPosition(actions_dag, filter_column_name);
+    if (replaced.front().empty())
+        return {};
+
+    const size_t old_filter_output = filter_output;
     auto replaced_in_expression = readSubcolumnsOfInputs(
-        actions_dag, *input_headers.front(), getSubcolumnsNeededOfExpression(needed, filter_column, remove_filter_column), replaced.front());
+        actions, *input_headers.front(), *new_input_headers.front(),
+        getSubcolumnsNeededOfExpression(needed, old_filter_output, remove_filter_column), replaced.front(), &filter_output);
+    updateInputHeader(new_input_headers.front());
 
     ReplacedColumns result;
     for (auto & [position, columns] : replaced_in_expression)
-        result.emplace(position - (remove_filter_column && position > filter_column), std::move(columns));
+        result.emplace(position - (remove_filter_column && position > old_filter_output), std::move(columns));
 
     return result;
 }
@@ -1124,12 +1208,12 @@ FilterStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneede
     const auto & pruned = inputs.at(0);
     const auto input_header = input_headers.front();
 
-    plan.applyToOutputs(actions_dag, remove_filter_column);
+    plan.applyToOutputs(actions.dag, filter_output, remove_filter_column);
 
     RemoveUnusedColumnsResult result;
     result.dropped_output_positions = plan.dropped_output_positions;
 
-    const bool dag_changed = alignInputsWithPrunedChild(actions_dag, plan.input_columns, *input_header, pruned);
+    const bool dag_changed = alignInputsWithPrunedChild(actions, plan.input_columns, *input_header, pruned);
     result.step_changed = plan.changes_output_header || dag_changed
         || !blocksHaveEqualStructure(*input_header, *pruned.header);
 
@@ -1149,15 +1233,29 @@ std::optional<bool> FilterStep::combineOptimizeConstantColumnsAfterFilter(std::o
     return *lhs && *rhs;
 }
 
-void FilterStep::replaceExpression(SharedHeader input_header_, ActionsDAG actions_dag_)
+BoundActions FilterStep::takeExpressionWithoutFilter()
 {
-    actions_dag = std::move(actions_dag_);
+    if (remove_filter_column)
+    {
+        auto & outputs = actions.dag.getOutputs();
+        outputs.erase(outputs.begin() + filter_output);
+    }
+
+    return std::move(actions);
+}
+
+void FilterStep::replaceExpression(SharedHeader input_header_, BoundActions actions_, size_t filter_output_)
+{
+    chassert(filter_output_ < actions_.dag.getOutputs().size());
+    actions = std::move(actions_);
+    filter_output = filter_output_;
+    filter_column_name = getFilterNode().result_name;
     updateInputHeader(std::move(input_header_));
 }
 
-void FilterStep::replaceExpressionKeepingInputs(ActionsDAG actions_dag_)
+void FilterStep::replaceExpressionKeepingInputs(ActionsDAG actions_dag_, size_t filter_output_)
 {
-    const auto & old_inputs = actions_dag.getInputs();
+    const auto & old_inputs = actions.dag.getInputs();
     const auto & new_inputs = actions_dag_.getInputs();
     const bool same_inputs = std::ranges::equal(old_inputs, new_inputs, [](const auto * lhs, const auto * rhs)
     {
@@ -1169,14 +1267,17 @@ void FilterStep::replaceExpressionKeepingInputs(ActionsDAG actions_dag_)
             fmt::join(new_inputs | std::views::transform(&ActionsDAG::Node::result_name), ", "),
             fmt::join(old_inputs | std::views::transform(&ActionsDAG::Node::result_name), ", "));
 
-    actions_dag = std::move(actions_dag_);
+    chassert(filter_output_ < actions_dag_.getOutputs().size());
+    actions.dag = std::move(actions_dag_);
+    filter_output = filter_output_;
+    filter_column_name = getFilterNode().result_name;
     updateOutputHeader();
 }
 
 bool FilterStep::constifyFilterColumn(const ColumnPtr & original_const_column)
 {
-    auto * filter_node = const_cast<ActionsDAG::Node *>(actions_dag.tryFindInOutputs(filter_column_name));
-    if (!filter_node || filter_node->type == ActionsDAG::ActionType::INPUT)
+    auto * filter_node = const_cast<ActionsDAG::Node *>(&getFilterNode());
+    if (filter_node->type == ActionsDAG::ActionType::INPUT)
         return false;
 
     ActionsDAG::Node const_node;
@@ -1191,20 +1292,23 @@ bool FilterStep::constifyFilterColumn(const ColumnPtr & original_const_column)
 
 void FilterStep::materializeFilterColumn()
 {
-    const auto & filter_node = actions_dag.findInOutputs(filter_column_name);
-    const auto & non_const_filter_node = actions_dag.materializeNode(filter_node, false);
-    actions_dag.addOrReplaceInOutputs(non_const_filter_node);
+    /// Each output that returns the filter column returns the full column.
+    const auto * filter_node = &getFilterNode();
+    const auto * full_node = &actions.dag.materializeNode(*filter_node, false);
+    for (auto & output : actions.dag.getOutputs())
+        if (output == filter_node)
+            output = full_node;
 }
 
 void FilterStep::decorrelate(SharedHeader decorrelated_input_header)
 {
-    readDecorrelatedChild(actions_dag, *decorrelated_input_header);
+    readDecorrelatedChild(actions, *decorrelated_input_header);
     updateInputHeader(std::move(decorrelated_input_header));
 }
 
 void FilterStep::appendOutputAfterPassThroughColumns(const ActionsDAG::Node & node, const String & name)
 {
-    DB::appendOutputAfterPassThroughColumns(actions_dag, *input_headers.front(), node, name);
+    DB::appendOutputAfterPassThroughColumns(actions, *input_headers.front(), node, name);
     updateOutputHeader();
 }
 

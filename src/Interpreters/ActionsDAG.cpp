@@ -1400,9 +1400,8 @@ size_t ActionsDAG::removeNodes(const UnorderedSetWithMemoryTracking<const Node *
 }
 
 
-void ActionsDAG::removeAliasesForFilter(const std::string & filter_name)
+void ActionsDAG::removeAliasesForFilter(const Node & filter_node)
 {
-    const auto & filter_node = findInOutputs(filter_name);
     std::stack<Node *> stack;
     stack.push(const_cast<Node *>(&filter_node));
 
@@ -1790,17 +1789,11 @@ EquivalenceClasses buildStructuralEquivalenceClasses(const ActionsDAG & dag)
 
 }
 
-void ActionsDAG::foldFilterPredicateThroughMaterialize(
-    std::string & filter_column_name, bool & remove_filter_column, const Block & input_header)
+void ActionsDAG::foldFilterPredicateThroughMaterialize(size_t & filter_output, bool & remove_filter_column, const Block & input_header)
 {
-    if (filter_column_name.empty())
-        return;
-
-    const auto it = std::ranges::find_if(outputs, [&](const Node * output) { return output->result_name == filter_column_name; });
-    if (it == outputs.end())
-        return;
-
+    const auto it = outputs.begin() + filter_output;
     const Node * filter_node = *it;
+    const auto & filter_column_name = filter_node->result_name;
 
     /// A prior optimizer pass may already have folded this filter. Replacing an
     /// existing const output with another const output makes the pass report a
@@ -1835,9 +1828,8 @@ void ActionsDAG::foldFilterPredicateThroughMaterialize(
 
     const Node & new_const = addColumn(
         std::move(folded->column), filter_node->result_type, folded_name, folded->deterministic, folded->masked_secret);
+    filter_output = outputs.size();
     outputs.push_back(&new_const);
-
-    filter_column_name = std::move(folded_name);
     remove_filter_column = true;
 }
 
@@ -2149,34 +2141,57 @@ static ColumnWithTypeAndName executeActionForPartialResult(
 
 Block ActionsDAG::updateHeader(const Block & header) const
 {
+    return updateHeader(header, bindInputsByNames(header));
+}
+
+ActionsDAG::InputPositions ActionsDAG::bindInputsByNames(const NodeRawConstPtrs & inputs, const Block & header)
+{
+    using inline_vector = absl::InlinedVector<size_t, 7>; // 64B, holding max 7 size_t elements inlined
+    AbslFlatHashMap<std::string_view, inline_vector> inputs_by_name;
+    inputs_by_name.reserve(inputs.size());
+
+    /// From the last to the first, so that the back of each list is the next input of the name.
+    for (size_t index = inputs.size(); index != 0; --index)
+        inputs_by_name[inputs[index - 1]->result_name].emplace_back(index - 1);
+
+    InputPositions input_positions(inputs.size());
+    for (size_t position = 0; position < header.columns(); ++position)
+    {
+        auto it = inputs_by_name.find(header.getByPosition(position).name);
+        if (it == inputs_by_name.end() || it->second.empty())
+            continue;
+
+        input_positions[it->second.back()] = position;
+        it->second.pop_back();
+    }
+
+    return input_positions;
+}
+
+Block ActionsDAG::updateHeader(const Block & header, const InputPositions & input_positions) const
+{
+    if (input_positions.size() != inputs.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "There are {} positions for the {} inputs of the DAG", input_positions.size(), inputs.size());
+
     IntermediateExecutionResult node_to_column;
     node_to_column.reserve(nodes.size());
-    std::vector<UInt8> is_input_position(header.columns());
-    size_t num_input_positions = 0;
-
+    VectorWithMemoryTracking<bool> is_read(header.columns(), false);
+    size_t num_read_positions = 0;
+    for (size_t index = 0; index < inputs.size(); ++index)
     {
-        using inline_vector = absl::InlinedVector<size_t, 7>; // 64B, holding max 7 size_t elements inlined
-        AbslFlatHashMap<std::string_view, inline_vector> input_positions;
-        input_positions.reserve(inputs.size());
+        if (!input_positions[index])
+            continue;
 
-        /// We insert from last to first in the inlinedVector so it's easier to pop_back matches later
-        for (size_t pos = inputs.size(); pos != 0; pos--)
-            input_positions[inputs[pos - 1]->result_name].emplace_back(pos - 1);
+        const size_t position = *input_positions[index];
+        if (position >= header.columns() || is_read[position])
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Input {} of the DAG cannot read position {} of the header [{}]",
+                inputs[index]->result_name, position, header.dumpNames());
 
-        for (size_t pos = 0; pos < header.columns(); ++pos)
-        {
-            const auto & col = header.getByPosition(pos);
-            auto it = input_positions.find(col.name);
-            if (it != input_positions.end() && !it->second.empty())
-            {
-                is_input_position[pos] = 1;
-                ++num_input_positions;
-
-                auto & v = it->second;
-                node_to_column[inputs[v.back()]] = col;
-                v.pop_back();
-            }
-        }
+        is_read[position] = true;
+        ++num_read_positions;
+        node_to_column[inputs[index]] = header.getByPosition(position);
     }
 
     ColumnsWithTypeAndName result_columns;
@@ -2193,15 +2208,13 @@ Block ActionsDAG::updateHeader(const Block & header) const
     }
 
     Block res;
-    res.reserve(result_columns.size() + header.columns() - num_input_positions);
-    for (auto & col : result_columns)
-        res.insert(std::move(col));
+    res.reserve(result_columns.size() + header.columns() - num_read_positions);
+    for (auto & column : result_columns)
+        res.insert(std::move(column));
 
-    for (size_t i = 0; i < header.columns(); i++)
-    {
-        if (!is_input_position[i])
-            res.insert(header.data[i]);
-    }
+    for (size_t position = 0; position < header.columns(); ++position)
+        if (!is_read[position])
+            res.insert(header.getByPosition(position));
 
     return res;
 }
@@ -2524,13 +2537,15 @@ void ActionsDAG::project(const NamesWithAliases & projection, const UnorderedSet
     removeUnusedActions(keep_inputs);
 }
 
-void ActionsDAG::appendInputsForUnusedColumns(const Block & sample_block)
+ActionsDAG::InputPositions ActionsDAG::appendInputsForUnusedColumns(const Block & sample_block)
 {
     std::unordered_map<std::string_view, std::list<size_t>> names_map;
     size_t num_columns = sample_block.columns();
     for (size_t pos = 0; pos < num_columns; ++pos)
         names_map[sample_block.getByPosition(pos).name].push_back(pos);
 
+    InputPositions input_positions;
+    input_positions.reserve(num_columns);
     for (const auto * input : inputs)
     {
         auto & positions = names_map[input->result_name];
@@ -2538,6 +2553,7 @@ void ActionsDAG::appendInputsForUnusedColumns(const Block & sample_block)
             throw Exception(ErrorCodes::NOT_FOUND_COLUMN_IN_BLOCK,
                             "Not found column {} in block {}", input->result_name, sample_block.dumpStructure());
 
+        input_positions.push_back(positions.front());
         positions.pop_front();
     }
 
@@ -2554,7 +2570,10 @@ void ActionsDAG::appendInputsForUnusedColumns(const Block & sample_block)
     {
         const auto & col = sample_block.getByPosition(pos);
         addInput(col.name, col.type);
+        input_positions.push_back(pos);
     }
+
+    return input_positions;
 }
 
 bool ActionsDAG::tryRestoreColumn(const std::string & column_name)
@@ -3680,15 +3699,24 @@ ActionsDAG::SplitResult ActionsDAG::split(const UnorderedSetWithMemoryTracking<c
     NodeRawConstPtrs second_inputs;
     NodeRawConstPtrs first_inputs;
 
-    for (const auto * input_node : inputs)
+    VectorWithMemoryTracking<size_t> first_input_origins;
+    VectorWithMemoryTracking<SplitResult::SecondInputOrigin> second_input_origins;
+    /// For an input that both parts read: the output of the first part that returns it.
+    UnorderedMapWithMemoryTracking<const Node *, size_t> first_output_of_input;
+
+    for (size_t index = 0; index < inputs.size(); ++index)
     {
-        const auto & cur = data[input_node];
+        const auto & cur = data[inputs[index]];
         if (cur.to_first)
         {
             first_inputs.push_back(cur.to_first);
+            first_input_origins.push_back(index);
 
             if (cur.to_second)
+            {
+                first_output_of_input.emplace(inputs[index], first_outputs.size());
                 first_outputs.push_back(cur.to_first);
+            }
         }
     }
 
@@ -3721,14 +3749,21 @@ ActionsDAG::SplitResult ActionsDAG::split(const UnorderedSetWithMemoryTracking<c
         }
 
         second_inputs.push_back(cur.to_second);
+        second_input_origins.push_back({.is_first_output = true, .index = first_outputs.size()});
         first_outputs.push_back(cur.to_first);
     }
 
-    for (const auto * input_node : inputs)
+    for (size_t index = 0; index < inputs.size(); ++index)
     {
-        const auto & cur = data[input_node];
-        if (cur.to_second)
-            second_inputs.push_back(cur.to_second);
+        const auto & cur = data[inputs[index]];
+        if (!cur.to_second)
+            continue;
+
+        second_inputs.push_back(cur.to_second);
+        if (const auto it = first_output_of_input.find(inputs[index]); it != first_output_of_input.end())
+            second_input_origins.push_back({.is_first_output = true, .index = it->second});
+        else
+            second_input_origins.push_back({.is_first_output = false, .index = index});
     }
 
     ActionsDAG first_actions;
@@ -3748,7 +3783,9 @@ ActionsDAG::SplitResult ActionsDAG::split(const UnorderedSetWithMemoryTracking<c
             split_nodes_mapping[node] = data[node].to_first;
     }
 
-    return {std::move(first_actions), std::move(second_actions), std::move(split_nodes_mapping)};
+    return {
+        std::move(first_actions), std::move(second_actions), std::move(split_nodes_mapping),
+        std::move(first_input_origins), std::move(second_input_origins)};
 }
 
 std::optional<ActionsDAG::SplitArrayJoinResult> ActionsDAG::extractFirstArrayJoin() const
@@ -3783,6 +3820,8 @@ std::optional<ActionsDAG::SplitArrayJoinResult> ActionsDAG::extractFirstArrayJoi
             name = fmt::format("{}_{}", aj_before->result_name, i);
         after.addInput(name, array_join->result_type);
     }
+    /// This input reads the output that is appended below.
+    const bool reads_appended_output = !used;
 
     /// The step gets the array under the join's name. Erase the node by hand, removeUnusedActions keeps array joins.
     const Node * arg_out = arg_before->result_name == name ? arg_before : &before.addAlias(*arg_before, name);
@@ -3797,10 +3836,14 @@ std::optional<ActionsDAG::SplitArrayJoinResult> ActionsDAG::extractFirstArrayJoi
     }
     if (!replaced)
         before.outputs.push_back(arg_out);
+    if (reads_appended_output)
+        split_res.second_input_origins.push_back({.is_first_output = true, .index = before.outputs.size() - 1});
     before.nodes.remove_if([&](const Node & node) { return &node == aj_before; });
     before.removeUnusedActions(/*allow_remove_inputs=*/false);
 
-    return SplitArrayJoinResult{std::move(before), std::move(after), name};
+    return SplitArrayJoinResult{
+        std::move(before), std::move(after), name,
+        std::move(split_res.first_input_origins), std::move(split_res.second_input_origins)};
 }
 
 ActionsDAG::SplitResult ActionsDAG::splitActionsBeforeArrayJoin(const Names & array_joined_columns) const
@@ -4190,19 +4233,14 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::createActionsFor
 }
 
 std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::splitActionsForFilterPushDown(
-    const std::string & filter_name,
+    size_t filter_output,
     bool removes_filter,
     const Names & available_inputs,
     const ColumnsWithTypeAndName & all_inputs,
     bool allow_non_deterministic_functions,
     PushDownIndexHints index_hints)
 {
-    Node * predicate = const_cast<Node *>(tryFindInOutputs(filter_name));
-    if (!predicate)
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "Output nodes for ActionsDAG do not contain filter column name {}. DAG:\n{}",
-            filter_name,
-            dumpDAG());
+    Node * predicate = const_cast<Node *>(outputs.at(filter_output));
 
     /// If condition is constant let's do nothing.
     /// It means there is nothing to push down or optimization was already applied.
@@ -4246,17 +4284,12 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::splitActionsForF
 }
 
 std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::splitActionsForFilterPushDown(
-    const std::string & filter_name,
+    size_t filter_output,
     bool removes_filter,
     const NodeRawConstPtrs & conjunctions_to_push,
     const ColumnsWithTypeAndName & all_inputs)
 {
-    Node * predicate = const_cast<Node *>(tryFindInOutputs(filter_name));
-    if (!predicate)
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "Output nodes for ActionsDAG do not contain filter column name {}. DAG:\n{}",
-            filter_name,
-            dumpDAG());
+    Node * predicate = const_cast<Node *>(outputs.at(filter_output));
 
     if (predicate->type == ActionType::COLUMN || conjunctions_to_push.empty())
         return {};
@@ -4325,7 +4358,7 @@ static void skipNullKeysBeforeThrowingAtoms(ActionsDAG & filter, const NameSet &
 }
 
 ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPushDown(
-    const std::string & filter_name,
+    size_t filter_output,
     bool removes_filter,
     const Names & left_stream_available_columns_to_push_down,
     const Block & left_stream_header,
@@ -4341,12 +4374,7 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     bool keep_runtime_filters_out_of_right_stream,
     bool filter_is_always_false)
 {
-    Node * predicate = const_cast<Node *>(tryFindInOutputs(filter_name));
-    if (!predicate)
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "Output nodes for ActionsDAG do not contain filter column name {}. DAG:\n{}",
-            filter_name,
-            dumpDAG());
+    Node * predicate = const_cast<Node *>(outputs.at(filter_output));
 
     /// If condition is constant let's do nothing.
     /// It means there is nothing to push down or optimization was already applied.
@@ -4773,21 +4801,9 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
 
 bool ActionsDAG::removeUnusedConjunctions(NodeRawConstPtrs rejected_conjunctions, Node * predicate, bool removes_filter)
 {
-    bool is_filter_const = false;
-    if (rejected_conjunctions.empty())
-    {
-        /// The whole predicate was split.
-        if (removes_filter)
-        {
-            /// Like `FilterStep`, remove only the first output of the filter column's name.
-            outputs.erase(std::ranges::find(outputs, predicate));
-        }
-
-        /// An output of that name may remain: the filter column itself (e.g. used in SELECT) or a passed-through column.
-        /// Callers resolve the filter column by name, so they then turn the FilterStep into a non-filtering ExpressionStep.
-        is_filter_const = tryFindInOutputs(predicate->result_name) != nullptr;
-    }
-    else
+    /// When the whole predicate was split, it stays an output: the caller knows whether its filter removes it.
+    const bool is_whole_predicate_split = rejected_conjunctions.empty();
+    if (!is_whole_predicate_split)
     {
         /// Predicate is conjunction, where both allowed and rejected sets are not empty.
 
@@ -4871,7 +4887,7 @@ bool ActionsDAG::removeUnusedConjunctions(NodeRawConstPtrs rejected_conjunctions
 
     removeUnusedActions(used_inputs);
 
-    return is_filter_const;
+    return is_whole_predicate_split;
 }
 namespace
 {

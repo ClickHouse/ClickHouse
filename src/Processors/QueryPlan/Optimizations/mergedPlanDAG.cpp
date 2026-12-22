@@ -167,6 +167,22 @@ std::optional<VectorWithMemoryTracking<size_t>> getInputPositions(const ActionsD
     return positions;
 }
 
+/// The positions that a step keeps for the inputs of its expression.
+/// Nothing when an input has no column: the step is a source then.
+std::optional<VectorWithMemoryTracking<size_t>> getInputPositions(const InputPositions & input_positions)
+{
+    VectorWithMemoryTracking<size_t> positions;
+    positions.reserve(input_positions.size());
+    for (const auto & position : input_positions)
+    {
+        if (!position)
+            return {};
+        positions.push_back(*position);
+    }
+
+    return positions;
+}
+
 /// Merges a step's expressions on top of what the subtree below produces. Input `i` of `step_dag` reads the
 /// output below at `input_positions[i]`. The outputs become the ones of the step, then the columns below that
 /// the step does not read, which is the header that `ActionsDAG::updateHeader` builds.
@@ -450,7 +466,7 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
         auto built = std::move(children.front());
 
         ActionsDAG::NodeMapping clone_mapping;
-        const auto input_positions = getInputPositions(step_dag, *step->getInputHeaders().front());
+        const auto input_positions = getInputPositions(expression_step->getInputPositions());
         if (!input_positions || !mergeAndTrack(built, step_dag, *input_positions, clone_mapping))
             return {};
 
@@ -518,17 +534,13 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
         auto built = std::move(children.front());
 
         ActionsDAG::NodeMapping clone_mapping;
-        const auto input_positions = getInputPositions(step_dag, *step->getInputHeaders().front());
+        const auto input_positions = getInputPositions(filter_step->getInputPositions());
         if (!input_positions || !mergeAndTrack(built, step_dag, *input_positions, clone_mapping))
             return {};
 
-        /// FilterStep erases the first output of that name from its header, so find it the same way.
+        /// The outputs of the step are the first outputs of the merged expression.
         auto & dag_outputs = built.dag.expression_actions.getActionsDAG()->getOutputs();
-        const auto filter_it = std::ranges::find_if(
-            dag_outputs, [&](const auto * output) { return output->result_name == filter_step->getFilterColumnName(); });
-
-        if (filter_it == dag_outputs.end())
-            return {};
+        const auto filter_it = dag_outputs.begin() + filter_step->getFilterOutput();
 
         built.dag.filter_nodes.push_back(*filter_it);
         if (filter_step->removesFilterColumn())

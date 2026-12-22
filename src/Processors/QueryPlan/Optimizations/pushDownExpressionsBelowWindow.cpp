@@ -409,12 +409,13 @@ void tryPushDownExpressionsBelowWindow(QueryPlan::Node & parent, QueryPlan::Node
     for (auto it = chain.rbegin(); it != chain.rend(); ++it)
         (*it)->step->updateInputHeader((*it)->children.front()->step->getOutputHeader());
 
-    /// The second part has the outputs of the parent and reads what the chain returns now.
+    /// The second part has the outputs of the parent and unique input names, so the names say which column each input reads.
     const auto & window_output_header = window_node->step->getOutputHeader();
+    auto parent_part = BoundActions::bindByNames(std::move(split_result.second), *window_output_header);
     if (expression_step)
-        expression_step->replaceExpression(window_output_header, std::move(split_result.second));
+        expression_step->replaceExpression(window_output_header, std::move(parent_part));
     else
-        filter_step->replaceExpression(window_output_header, std::move(split_result.second));
+        filter_step->replaceExpression(window_output_header, std::move(parent_part), filter_step->getFilterOutput());
 
     tryMergeExpressions(&pushed_node, nodes, settings);
 }

@@ -753,6 +753,17 @@ QueryPlan decorrelateRowLimitingStepInput(DecorrelationContext & context, QueryP
     return decorrelated_input;
 }
 
+/// The decorrelation gives a step more input columns and connects its inputs to them by names.
+/// The planner built the step, so the step reads by names already.
+template <typename Step>
+void checkStepReadsByNames(const Step & step)
+{
+    if (!step.readsByNames())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Cannot decorrelate step {}: its inputs do not read the header [{}] by names. DAG:\n{}",
+            step.getName(), step.getInputHeaders().front()->dumpNames(), step.getExpression().dumpDAG());
+}
+
 QueryPlan decorrelateQueryPlan(
     DecorrelationContext & context,
     QueryPlan::Node * node
@@ -1012,6 +1023,8 @@ QueryPlan decorrelateQueryPlan(
 
     if (auto * expression_step = typeid_cast<ExpressionStep *>(node->step.get()))
     {
+        checkStepReadsByNames(*expression_step);
+
         /// Any correlated placeholder use in a projection expression is a use.
         collectIdentifiersUsedOutsideEqualities(
             expression_step->getExpression(), {}, context.scope_stack.back().identifiers_used_outside_equalities);
@@ -1043,8 +1056,10 @@ QueryPlan decorrelateQueryPlan(
     }
     if (auto * filter_step = typeid_cast<FilterStep *>(node->step.get()))
     {
+        checkStepReadsByNames(*filter_step);
+
         const auto & dag = filter_step->getExpression();
-        auto * predicate = const_cast<ActionsDAG::Node *>(dag.tryFindInOutputs(filter_step->getFilterColumnName()));
+        auto * predicate = const_cast<ActionsDAG::Node *>(&filter_step->getFilterNode());
         auto conjuncts_list = getConjunctsList(predicate);
         std::unordered_set<const ActionsDAG::Node *> recorded_equality_nodes;
         for (const auto * conjunct : conjuncts_list)
