@@ -4,10 +4,12 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableNode.h>
 #include <Client/ConnectionPool.h>
+#include <Client/ConnectionPoolWithFailover.h>
 #include <Core/Settings.h>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
+#include <IO/ConnectionTimeouts.h>
 #include <IO/WriteBufferFromString.h>
 #include <Parsers/IAST.h>
 #include <Planner/Utils.h>
@@ -26,6 +28,7 @@
 #include <Storages/StorageDummy.h>
 #include <Storages/buildQueryTreeForShard.h>
 #include <Storages/removeGroupingFunctionSpecializations.h>
+#include <Common/NetException.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 
@@ -224,7 +227,7 @@ MergeTreeData::DataPartsVector StorageDistributedMergeTree::getPartsToProcessFor
 }
 
 VectorWithMemoryTracking<StorageDistributedMergeTree::ReplicaToAsk> StorageDistributedMergeTree::chooseReplicasToAsk(
-    const Replicas & replicas_snapshot, const VectorWithMemoryTracking<RemotePartToRead> & parts) const
+    const Replicas & replicas_snapshot, const VectorWithMemoryTracking<RemotePartToRead> & parts, const NameSet & unreachable_replicas) const
 {
     /// The working replicas that have the parts, and the parts of each.
     MapWithMemoryTracking<String, VectorWithMemoryTracking<size_t>> parts_of_replicas;
@@ -234,7 +237,7 @@ VectorWithMemoryTracking<StorageDistributedMergeTree::ReplicaToAsk> StorageDistr
         bool has_replica = false;
         for (const auto & name : parts[i].replicas)
         {
-            if (replicas_snapshot.tryGetActive(name))
+            if (replicas_snapshot.tryGetActive(name) && !unreachable_replicas.contains(name))
             {
                 parts_of_replicas[name].push_back(i);
                 has_replica = true;
@@ -243,8 +246,9 @@ VectorWithMemoryTracking<StorageDistributedMergeTree::ReplicaToAsk> StorageDistr
 
         if (!has_replica)
             throw Exception(ErrorCodes::NO_REPLICA_HAS_PART,
-                "No working replica has the part {} of the table {}: it is registered on the replicas [{}]",
-                parts[i].name, getStorageID().getNameForLogs(), fmt::join(parts[i].replicas, ", "));
+                "No working replica has the part {} of the table {}: it is registered on the replicas [{}]{}",
+                parts[i].name, getStorageID().getNameForLogs(), fmt::join(parts[i].replicas, ", "),
+                unreachable_replicas.empty() ? "" : fmt::format(", and there is no connection to the replicas [{}]", fmt::join(unreachable_replicas, ", ")));
     }
 
     /// The replica that has the most of the remaining parts is taken, until every part has a replica.
@@ -298,7 +302,6 @@ void StorageDistributedMergeTree::readOnReplicas(
 {
     const auto & settings = local_context->getSettingsRef();
     const auto replicas_snapshot = getReplicas();
-    const auto replicas_to_ask = chooseReplicasToAsk(*replicas_snapshot, parts_to_read.remote);
 
     /// The query of this replica for its own parts, and the header of the results.
     const auto this_table_id = getStorageID();
@@ -339,7 +342,7 @@ void StorageDistributedMergeTree::readOnReplicas(
         plans.push_back(createLocalPlan(to_query_ast(query_tree->clone()), *header, context_for_local_parts, processed_stage, 0, 0));
     }
 
-    if (!replicas_to_ask.empty())
+    if (!parts_to_read.remote.empty())
     {
         /// The user and the password for the other replicas.
         String user = "default";
@@ -364,6 +367,72 @@ void StorageDistributedMergeTree::readOnReplicas(
             cluster_secret = String(std::string_view(address.cluster_secret));
         }
 
+        /// The connections are established before the query is sent. A replica that has stopped is in the list of working
+        /// replicas until its session in Keeper expires: when there is no connection to a replica, the replicas are chosen
+        /// again without it, so its parts are processed by the other replicas that have them.
+        struct ConnectionToReplica
+        {
+            ConnectionPoolWithFailoverPtr pool;
+            IConnectionPool::Entry entry;
+        };
+
+        const auto timeouts = ConnectionTimeouts::getTCPTimeoutsWithFailover(settings);
+
+        VectorWithMemoryTracking<ReplicaToAsk> replicas_to_ask;
+        VectorWithMemoryTracking<ConnectionToReplica> connections;
+        NameSet unreachable_replicas;
+
+        while (true)
+        {
+            replicas_to_ask = chooseReplicasToAsk(*replicas_snapshot, parts_to_read.remote, unreachable_replicas);
+            connections.clear();
+            connections.reserve(replicas_to_ask.size());
+
+            for (const auto & replica_to_ask : replicas_to_ask)
+            {
+                const ReplicatedMergeTreeAddress address(replica_to_ask.replica->address);
+
+                auto pool = ConnectionPoolFactory::instance().get(
+                    static_cast<unsigned>(settings[Setting::distributed_connections_pool_size]),
+                    address.host,
+                    address.queries_port,
+                    address.database,
+                    user,
+                    password,
+                    "notchunked",
+                    "notchunked",
+                    /*quota_key=*/ "",
+                    cluster_name,
+                    cluster_secret,
+                    "server",
+                    Protocol::Compression::Enable,
+                    Protocol::Secure::Disable,
+                    /*bind_host=*/ "",
+                    Priority{1});
+
+                try
+                {
+                    auto entry = pool->get(timeouts, settings);
+
+                    /// The connection refers to its pool, and the pool is kept by the query.
+                    connections.push_back(ConnectionToReplica{
+                        .pool = std::make_shared<ConnectionPoolWithFailover>(ConnectionPoolPtrs{pool}, LoadBalancing::IN_ORDER),
+                        .entry = std::move(entry)});
+                }
+                catch (const NetException & e)
+                {
+                    LOG_INFO(log, "There is no connection to the replica {}, the other replicas that have its parts will process them: {}",
+                        replica_to_ask.replica->name, e.message());
+
+                    unreachable_replicas.insert(replica_to_ask.replica->name);
+                    break;
+                }
+            }
+
+            if (connections.size() == replicas_to_ask.size())
+                break;
+        }
+
         const Scalars scalars = local_context->hasQueryContext() ? local_context->getQueryContext()->getScalars() : Scalars{};
         const Tables external_tables = local_context->getExternalTables();
 
@@ -376,8 +445,9 @@ void StorageDistributedMergeTree::readOnReplicas(
         MapWithMemoryTracking<String, String> queries_by_table;
 
         Pipes pipes;
-        for (const auto & replica_to_ask : replicas_to_ask)
+        for (size_t i = 0; i < replicas_to_ask.size(); ++i)
         {
+            const auto & replica_to_ask = replicas_to_ask[i];
             const ReplicatedMergeTreeAddress address(replica_to_ask.replica->address);
             const StorageID table_id_of_replica(address.database, address.table);
 
@@ -394,26 +464,12 @@ void StorageDistributedMergeTree::readOnReplicas(
             context_for_replica->setSetting(
                 "distributed_merge_tree_parts_to_read", setting_prefix + boost::algorithm::join(replica_to_ask.parts, String(1, PARTS_SEPARATOR)));
 
-            auto pool = ConnectionPoolFactory::instance().get(
-                static_cast<unsigned>(settings[Setting::distributed_connections_pool_size]),
-                address.host,
-                address.queries_port,
-                address.database,
-                user,
-                password,
-                "notchunked",
-                "notchunked",
-                /*quota_key=*/ "",
-                cluster_name,
-                cluster_secret,
-                "server",
-                Protocol::Compression::Enable,
-                Protocol::Secure::Disable,
-                /*bind_host=*/ "",
-                Priority{1});
+            ConnectionPoolEntries entries;
+            entries.push_back(std::move(connections[i].entry));
 
             auto executor = std::make_shared<RemoteQueryExecutor>(
-                pool, it->second, header, context_for_replica, /*throttler=*/ nullptr, scalars, external_tables, processed_stage);
+                std::move(entries), it->second, header, context_for_replica, /*throttler=*/ nullptr, scalars, external_tables, processed_stage,
+                /*query_plan_=*/ nullptr, /*extension_=*/ std::nullopt, connections[i].pool);
             executor->setLogger(log.load());
 
             LOG_TRACE(log, "The replica {} processes {} parts of the query", replica_to_ask.replica->name, replica_to_ask.parts.size());
