@@ -47,6 +47,10 @@ SELECT '-- a comparison that throws is not hidden by a constant, also if it is o
 SELECT count() FROM t_or_chain WHERE x > 5 OR x <= 5 OR x > 'abc'; -- { serverError TYPE_MISMATCH }
 SELECT count() FROM t_or_chain WHERE f > 'abc' OR x > 5 OR x <= 5; -- { serverError CANNOT_PARSE_NUMBER }
 
+SELECT '-- the argument of a lambda over an empty array is a Nothing, and so is the chain with it: it is kept';
+SELECT arrayMap(x -> or(toUInt8(number) > 255, x), []) FROM numbers(1);
+SELECT arrayMap(x -> or(toUInt8(number) > 255, x, toUInt8(number) <= 255), []) FROM numbers(1);
+SELECT arrayMap(x -> (toUInt8(number) > 255 OR toUInt8(number) = 0 OR x), [1, 0]) FROM numbers(2);
 SELECT '-- a String is compared with a FixedString after padding: these chains are kept';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_or_chain WHERE s < toFixedString('a', 2) OR s >= 'a\0') WHERE explain LIKE 'WHERE%';
 SELECT count() FROM values('s String', ('a')) WHERE s < toFixedString('a', 2) OR s >= 'a\0';

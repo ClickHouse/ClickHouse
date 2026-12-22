@@ -3051,6 +3051,11 @@ private:
         if (!getSettings()[Setting::optimize_redundant_comparisons] || function_node.getResultType()->isNullable())
             return;
 
+        /// An operand of the type `Nothing`, such as the argument of a lambda over an empty array, makes the chain
+        /// a `Nothing` as well. It holds no value: neither a constant nor a chain without an operand has this type.
+        if (isNothing(function_node.getResultType()))
+            return;
+
         /// With filled-in keys the chain is kept as it is outside of filters: with other operands it could become
         /// equal to a key and read the filled-in value instead of computing its own.
         if (!nodes_keeping_redundant_equals.empty() && nodes_keeping_redundant_equals.back().contains(node.get()))

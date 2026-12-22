@@ -30,6 +30,11 @@ WHERE ((rand() % 9) < 3) OR ((rand() % 9) < 7)
 -- kept without the setting
 WHERE (__table1.x < 3) OR (__table1.x < 7)
 -- a comparison that throws is not hidden by a constant, also if it is of a type that is not analyzed
+-- the argument of a lambda over an empty array is a Nothing, and so is the chain with it: it is kept
+[]
+[]
+[1,1]
+[1,0]
 -- a String is compared with a FixedString after padding: these chains are kept
 WHERE (__table1.s < _CAST(\'a\\0\', \'FixedString(2)\')) OR (__table1.s >= \'a\\0\')
 0
