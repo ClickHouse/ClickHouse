@@ -15,7 +15,7 @@
 #include "Poco/SAX/SAXException.h"
 #include "Poco/SAX/Locator.h"
 #include <typeinfo>
-#include <sstream>
+#include <string>
 
 
 namespace Poco {
@@ -122,16 +122,16 @@ void SAXParseException::rethrow() const
 
 std::string SAXParseException::buildMessage(const std::string& msg, const XMLString& publicId, const XMLString& systemId, int lineNumber, int columnNumber)
 {
-	std::ostringstream result;
-	if (!msg.empty()) result << msg << " ";
-	result << "in ";
+	std::string result;
+	if (!msg.empty()) result.append(msg).append(" ");
+	result.append("in ");
 	if (!systemId.empty())
-		result << "'" << fromXMLString(systemId) << "', ";
+		result.append("'").append(fromXMLString(systemId)).append("', ");
 	else if (!publicId.empty())
-		result << "'" << fromXMLString(publicId) << "', ";
+		result.append("'").append(fromXMLString(publicId)).append("', ");
 	if (lineNumber > 0)
-		result << "line " << lineNumber << " column " << columnNumber;
-	return result.str();
+		result.append("line ").append(std::to_string(lineNumber)).append(" column ").append(std::to_string(columnNumber));
+	return result;
 }
 
 

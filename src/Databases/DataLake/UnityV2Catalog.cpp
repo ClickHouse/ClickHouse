@@ -18,7 +18,6 @@
 #include <IO/Operators.h>
 #include <IO/WriteHelpers.h>
 #include <IO/parseURI.h>
-#include <sstream>
 #include <Core/NamesAndTypes.h>
 #include <Core/UUID.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaSchemaJSON.h>
@@ -323,7 +322,7 @@ bool UnityV2Catalog::empty() const
     auto all_schemas = getSchemas("");
     for (const auto & schema : all_schemas)
     {
-        if (!getTablesForSchema(schema, 1).empty())
+        if (!getTablesForSchemaIfExists(schema, 1).empty())
             return false;
     }
     return true;
@@ -335,7 +334,7 @@ CatalogTables UnityV2Catalog::getTables() const
     auto all_schemas = getSchemas("");
     for (const auto & schema : all_schemas)
     {
-        auto schema_tables = getTablesForSchema(schema);
+        auto schema_tables = getTablesForSchemaIfExists(schema);
         result.insert(result.end(), schema_tables.begin(), schema_tables.end());
     }
     return result;
@@ -349,7 +348,7 @@ DataLake::ICatalog::Namespaces UnityV2Catalog::getNamespaces() const
 
 CatalogTables UnityV2Catalog::listTablesInNamespaceDirect(const std::string & namespace_name) const
 {
-    return getTablesForSchema(namespace_name);
+    return getTablesForSchemaIfExists(namespace_name);
 }
 
 bool UnityV2Catalog::existsTable(const std::string & schema_name, const std::string & table_name) const
@@ -375,20 +374,47 @@ bool UnityV2Catalog::existsTable(const std::string & schema_name, const std::str
     }
 }
 
-void UnityV2Catalog::checkNamespaceExists(const std::string & schema_name) const
+bool UnityV2Catalog::schemaExists(const std::string & schema_name) const
 {
     try
     {
-        getJSONRequest(std::filesystem::path{SCHEMAS_ENDPOINT} / fmt::format("{}.{}", warehouse, schema_name));
+        (void)getJSONRequest(std::filesystem::path{SCHEMAS_ENDPOINT} / fmt::format("{}.{}", warehouse, schema_name));
+        return true;
     }
     catch (const DB::HTTPException & e)
     {
         if (e.getHTTPStatus() == Poco::Net::HTTPResponse::HTTP_NOT_FOUND)
-            throw DB::Exception(
-                DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
-                "DeltaLake catalog `{}` has no schema `{}` (or the catalog itself does not exist)",
-                warehouse, schema_name);
+            return false;
         throw;
+    }
+}
+
+void UnityV2Catalog::checkNamespaceExists(const std::string & schema_name) const
+{
+    if (!schemaExists(schema_name))
+        throw DB::Exception(
+            DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+            "DeltaLake catalog `{}` has no schema `{}` (or the catalog itself does not exist)",
+            warehouse, schema_name);
+}
+
+CatalogTables UnityV2Catalog::getTablesForSchemaIfExists(const std::string & schema, size_t limit) const
+{
+    try
+    {
+        return getTablesForSchema(schema, limit);
+    }
+    catch (const DB::HTTPException & e)
+    {
+        /// Another client may drop a schema between it being listed and its tables being listed, and
+        /// in a shared catalog that must not fail the whole `SHOW TABLES` / `system.tables`. A 404 does
+        /// not say what is missing (see `existsTable`), so probe the schema: if it is still there, the
+        /// 404 means something else and keeps propagating.
+        if (e.getHTTPStatus() != Poco::Net::HTTPResponse::HTTP_NOT_FOUND || schemaExists(schema))
+            throw;
+
+        LOG_DEBUG(log, "Unity schema {}.{} disappeared while listing its tables: {}", warehouse, schema, e.displayText());
+        return {};
     }
 }
 
@@ -418,15 +444,13 @@ void UnityV2Catalog::createTable(
 
     LOG_DEBUG(log, "Creating table {}.{}.{} at `{}` in Unity catalog", warehouse, namespace_name, table_name, table_location);
 
-    std::ostringstream body_str; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    body_str.exceptions(std::ios::failbit);
-    body->stringify(body_str);
+    String body_str = body->stringify();
 
     try
     {
         auto response = postJSONRequest(
             TABLES_ENDPOINT,
-            [body_serialized = body_str.str()](DB::WriteBuffer & out) { DB::writeString(body_serialized, out); });
+            [body_serialized = std::move(body_str)](DB::WriteBuffer & out) { DB::writeString(body_serialized, out); });
         LOG_TEST(log, "Unity createTable response: {}", response.second);
     }
     catch (...)
@@ -764,11 +788,7 @@ std::shared_ptr<IStorageCredentials> UnityV2Catalog::getDeltaCredentials(
     request_body.set("table_id", table_id);
     request_body.set("operation", operation);
 
-    std::ostringstream request_body_str; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    request_body_str.exceptions(std::ios::failbit);
-    request_body.stringify(request_body_str);
-
-    auto callback = [body_serialized = request_body_str.str()](DB::WriteBuffer & out) { DB::writeString(body_serialized, out); };
+    auto callback = [body_serialized = request_body.stringify()](DB::WriteBuffer & out) { DB::writeString(body_serialized, out); };
 
     auto [json, _] = postJSONRequest(TEMPORARY_CREDENTIALS_ENDPOINT, callback);
     const Poco::JSON::Object::Ptr & response = json.extract<Poco::JSON::Object::Ptr>();

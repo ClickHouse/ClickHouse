@@ -14,7 +14,7 @@ namespace DB::PrometheusQueryToSQL
 
 SQLQueryPiece fromEvaluationTime(const PrometheusQueryTree::Node * node, ConverterContext & context)
 {
-    auto node_range = context.node_range_getter.get(node);
+    auto node_range = context.node_range_getter.getEvaluationRange(node);
     if (node_range.empty())
         return SQLQueryPiece{node, ResultType::SCALAR, StoreMethod::EMPTY};
 
