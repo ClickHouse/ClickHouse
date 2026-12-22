@@ -10,6 +10,13 @@ Chunk IdleMarker::create(const Block & header)
     return chunk;
 }
 
+Chunk ActiveMarker::create(const Block & header)
+{
+    Chunk chunk(header.cloneEmptyColumns(), 0);
+    chunk.getChunkInfos().add(std::make_shared<ActiveMarker>());
+    return chunk;
+}
+
 Chunk WatermarkMarker::create(const Block & header, Field watermark_)
 {
     auto marker = std::make_shared<WatermarkMarker>();
@@ -23,7 +30,8 @@ Chunk WatermarkMarker::create(const Block & header, Field watermark_)
 bool isMarker(const Chunk & chunk)
 {
     return chunk.getChunkInfos().has<WatermarkMarker>()
-        || chunk.getChunkInfos().has<IdleMarker>();
+        || chunk.getChunkInfos().has<IdleMarker>()
+        || chunk.getChunkInfos().has<ActiveMarker>();
 }
 
 }

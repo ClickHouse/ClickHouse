@@ -50,9 +50,7 @@ void CalibrateWatermarksProcessor::handleInputUpdate(InputPort * input, InputSta
 {
     if (input->isFinished())
     {
-        if (finished_inputs.insert(input).second)
-            mergeInputStates();
-
+        finished_inputs.insert(input);
         return;
     }
 
@@ -61,15 +59,21 @@ void CalibrateWatermarksProcessor::handleInputUpdate(InputPort * input, InputSta
 
     Chunk chunk = input->pull(/*set_not_needed=*/true);
 
+    if (input->isFinished())
+        finished_inputs.insert(input);
+
     if (chunk.getChunkInfos().has<IdleMarker>())
     {
         input_state.idle = true;
         mergeInputStates();
     }
-    else if (auto marker = chunk.getChunkInfos().get<WatermarkMarker>())
+    else if (chunk.getChunkInfos().has<ActiveMarker>())
     {
         input_state.idle = false;
-
+        mergeInputStates();
+    }
+    else if (auto marker = chunk.getChunkInfos().get<WatermarkMarker>())
+    {
         if (marker->watermark > input_state.watermark)
             input_state.watermark = marker->watermark;
 
@@ -124,44 +128,53 @@ void CalibrateWatermarksProcessor::broadcastMarker(const Chunk & marker)
 
 void CalibrateWatermarksProcessor::mergeInputStates()
 {
-    /// All inputs finished is pipeline shutdown, not idleness.
-    if (finished_inputs.size() == inputs_state.size())
-        return;
-
-    Field min_watermark;
+    Field min_active_watermark;
+    Field max_idle_watermark;
     bool all_idle = true;
     for (const auto & [input, input_state] : inputs_state)
     {
         if (input_state.idle)
-            continue;
-
-        if (all_idle || input_state.watermark < min_watermark)
-            min_watermark = input_state.watermark;
-
-        all_idle = false;
-    }
-
-    if (all_idle)
-    {
-        if (!std::exchange(emitted_idle, true))
         {
-            LOG_TEST(log, "Broadcasting idle marker");
-            broadcastMarker(IdleMarker::create(outputs.front().getHeader()));
+            if (input_state.watermark > max_idle_watermark)
+                max_idle_watermark = input_state.watermark;
+        }
+        else
+        {
+            if (all_idle || input_state.watermark < min_active_watermark)
+                min_active_watermark = input_state.watermark;
+
+            all_idle = false;
         }
     }
-    else if (min_watermark > last_emitted_watermark)
+
+    const auto & header = outputs.front().getHeader();
+    const auto & watermark = all_idle ? max_idle_watermark : min_active_watermark;
+
+    if (!all_idle && std::exchange(emitted_idle, false))
     {
-        last_emitted_watermark = min_watermark;
-        emitted_idle = false;
-        LOG_TEST(log, "Broadcasting watermark: {}", min_watermark);
-        broadcastMarker(WatermarkMarker::create(outputs.front().getHeader(), min_watermark));
+        LOG_TEST(log, "Broadcasting active marker");
+        broadcastMarker(ActiveMarker::create(header));
+    }
+
+    if (watermark > last_emitted_watermark)
+    {
+        last_emitted_watermark = watermark;
+        LOG_TEST(log, "Broadcasting watermark: {}", watermark);
+        broadcastMarker(WatermarkMarker::create(header, watermark));
+    }
+
+    if (all_idle && !std::exchange(emitted_idle, true))
+    {
+        LOG_TEST(log, "Broadcasting idle marker");
+        broadcastMarker(IdleMarker::create(header));
     }
 }
 
-CalibrateWatermarksProcessor::CalibrateWatermarksProcessor(SharedHeader header, size_t num_inputs, size_t num_outputs, Field initial_watermark)
+CalibrateWatermarksProcessor::CalibrateWatermarksProcessor(SharedHeader header, size_t num_inputs, size_t num_outputs, Field initial_watermark, bool initial_idle)
     : IProcessor(InputPorts(num_inputs, header), OutputPorts(num_outputs, header))
     , log(getLogger("CalibrateWatermarks"))
     , last_emitted_watermark(std::move(initial_watermark))
+    , emitted_idle(initial_idle)
 {
     if (num_inputs == 0 || num_outputs == 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "CalibrateWatermarksProcessor requires at least one input and one output");
@@ -176,8 +189,12 @@ CalibrateWatermarksProcessor::CalibrateWatermarksProcessor(SharedHeader header, 
 IProcessor::Status CalibrateWatermarksProcessor::prepare(const UpdatedInputPorts & updated_input_ports, const UpdatedOutputPorts & updated_output_ports)
 {
     if (std::exchange(initialized, true) == false)
+    {
         for (auto & port : inputs)
             port.setNeeded();
+
+        mergeInputStates();
+    }
 
     for (auto * input : updated_input_ports)
         handleInputUpdate(input, inputs_state.at(input));

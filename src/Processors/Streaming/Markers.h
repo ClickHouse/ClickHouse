@@ -13,6 +13,11 @@ struct IdleMarker : public ChunkInfoCloneable<IdleMarker>
     static Chunk create(const Block & header);
 };
 
+struct ActiveMarker : public ChunkInfoCloneable<ActiveMarker>
+{
+    static Chunk create(const Block & header);
+};
+
 struct WatermarkMarker : public ChunkInfoCloneable<WatermarkMarker>
 {
     Field watermark;
