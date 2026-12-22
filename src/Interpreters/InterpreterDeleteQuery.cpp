@@ -224,6 +224,8 @@ BlockIO InterpreterDeleteQuery::execute()
                 visitor.substituteDatabaseInTableFunctions(*mutable_delete_query.predicate);
             if (mutable_delete_query.partition)
                 visitor.substituteDatabaseInTableFunctions(*mutable_delete_query.partition);
+            if (mutable_delete_query.partitions)
+                visitor.substituteDatabaseInTableFunctions(*mutable_delete_query.partitions);
 
             DDLQueryOnClusterParams params;
             params.access_to_check.emplace_back(AccessType::ALTER_DELETE, table_id.database_name, table_id.table_name);

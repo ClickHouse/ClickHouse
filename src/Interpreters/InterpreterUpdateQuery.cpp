@@ -155,6 +155,10 @@ BlockIO InterpreterUpdateQuery::execute()
                 visitor.substituteDatabaseInTableFunctions(*update_query.predicate);
             if (update_query.assignments)
                 visitor.substituteDatabaseInTableFunctions(*update_query.assignments);
+            if (update_query.partition)
+                visitor.substituteDatabaseInTableFunctions(*update_query.partition);
+            if (update_query.partitions)
+                visitor.substituteDatabaseInTableFunctions(*update_query.partitions);
         }
 
         DDLQueryOnClusterParams params;
