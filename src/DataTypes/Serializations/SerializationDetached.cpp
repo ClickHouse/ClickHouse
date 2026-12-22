@@ -76,7 +76,7 @@ void SerializationDetached::deserializeBinaryBulk(
     readVarUInt(bytes, istr);
     /// The size comes from the other server. Allocate at most `DEFAULT_MAX_STRING_SIZE` in advance,
     /// so a normal BLOB is allocated once; a larger one grows with the bytes that really arrive.
-    blob.resize(0);
+    blob.clear();
     blob.reserve(std::min<size_t>(DEFAULT_MAX_STRING_SIZE, bytes));
     while (blob.size() < bytes)
     {

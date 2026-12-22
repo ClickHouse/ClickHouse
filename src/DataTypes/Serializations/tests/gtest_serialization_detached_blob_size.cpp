@@ -24,7 +24,7 @@ namespace DB::ErrorCodes
 
 /// `SerializationDetached::deserializeBinaryBulk` reads a size and then that many bytes.
 /// The size comes from the other server, so it must not be trusted:
-/// the memory for the BLOB must grow with the bytes that really arrive.
+/// at most `DEFAULT_MAX_STRING_SIZE` is allocated before the bytes really arrive.
 
 namespace
 {
@@ -90,7 +90,6 @@ void runCase(const Case & c)
         if (c.expected_error_code == 0)
             out.write(NEXT_VALUE.data(), NEXT_VALUE.size());
     }
-    const size_t stream_size = data.size();
     SmallBufferReader in(std::move(data), c.reader_step);
 
     auto column = ColumnBLOB::create(ColumnUInt64::create());
@@ -108,11 +107,9 @@ void runCase(const Case & c)
 
     EXPECT_EQ(error_code, c.expected_error_code);
 
-    /// At most `DEFAULT_MAX_STRING_SIZE` of the declared size is allocated in advance; above that,
-    /// the memory follows the bytes that arrived, not the size that was declared.
+    /// At most `DEFAULT_MAX_STRING_SIZE` is allocated in advance, whatever size is declared.
     const auto & blob = column->getBLOB();
-    const size_t reserved = std::min<size_t>(DEFAULT_MAX_STRING_SIZE, c.declared_size);
-    EXPECT_LE(blob.allocated_bytes(), std::max<size_t>(roundUpToPowerOfTwoOrZero(reserved), 2 * stream_size + 4096));
+    EXPECT_LE(blob.allocated_bytes(), roundUpToPowerOfTwoOrZero(std::min<size_t>(c.declared_size, DEFAULT_MAX_STRING_SIZE)));
 
     if (c.expected_error_code == 0)
     {
