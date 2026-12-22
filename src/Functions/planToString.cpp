@@ -376,6 +376,9 @@ public:
 
     void render()
     {
+        if (const auto shape_hash = plan.at(PlanJSONKeys::shape_hash); !shape_hash.isNull())
+            out << "Shape hash: " << shape_hash.text() << "\n\n";
+
         renderNode(plan.at(PlanJSONKeys::root).unsignedNumber(), "", /*is_root=*/ true, /*is_last=*/ true);
     }
 

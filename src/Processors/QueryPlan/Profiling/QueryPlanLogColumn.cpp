@@ -11,6 +11,7 @@
 #include <Processors/QueryPlan/Profiling/Capture/CapturedPlan.h>
 #include <Processors/QueryPlan/Profiling/Render/PlanJSONKeys.h>
 #include <Processors/QueryPlan/Profiling/PlanStatisticsLayout.h>
+#include <Processors/QueryPlan/QueryPlanShapeHash.h>
 
 #include <fmt/format.h>
 
@@ -43,6 +44,8 @@ constexpr std::string_view type_template =
     "Tuple("
         "Version UInt32, "
         "Root UInt64, "
+        /// See `hashQueryPlanShape`, as `formatQueryPlanShapeHash` writes it. `NULL` when the plan was not hashed.
+        "ShapeHash Nullable(String), "
         "ExecutionTimeNs Nullable(UInt64), "
         "MaxThreads Nullable(UInt64), "
         /// Only when the work intervals were collected.
@@ -310,6 +313,8 @@ public:
         PlanValue root;
         root.set(PlanJSONKeys::version, QueryPlanLogColumn::VERSION);
         root.set(PlanJSONKeys::root, captured.root_id);
+        if (captured.shape_hash)
+            root.set(PlanJSONKeys::shape_hash, formatQueryPlanShapeHash(*captured.shape_hash));
         if (captured.execution_time_ns)
             root.set(PlanJSONKeys::execution_time_ns, *captured.execution_time_ns);
         if (captured.max_threads)

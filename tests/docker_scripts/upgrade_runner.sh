@@ -714,6 +714,52 @@ fi
 [ -s /test_output/undropped_row_policy_errors.txt ] || rm -f /test_output/undropped_row_policy_errors.txt
 [ -s /test_output/unreadable_row_policy_tables.txt ] || rm -f /test_output/unreadable_row_policy_tables.txt
 
+# The new server refuses to load a table whose dynamic disk uses `include`, `from_env` or `from_zk`
+# (https://github.com/ClickHouse/ClickHouse/pull/139731), and the previous release's
+# `05495_custom_disk_identity_across_credentials_setting` never drops its `t_named`, `t_named_2` and `t_unnamed` on
+# such a disk. Detach them permanently through the old server, which in a `Replicated` database also removes them
+# from Keeper. They are found in the metadata files, because `system.tables` hides the arguments of a disk.
+# The previous release 26.12 or newer has no 05495.
+if previous_release_at_most 26.11 "the permanent detach of the leftover tables of 05495"
+then
+    echo "Detach permanently the leftover tables of 05495, whose dynamic disk the new server refuses"
+    dynamic_disk_tables=$(find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 \
+        \( -name t_named.sql -o -name t_named_2.sql -o -name t_unnamed.sql \) \
+        -exec grep -lsE "common_key_prefix_for_azure( = |, )'from_env PATH'" {} + \
+        | sed 's|^/var/lib/clickhouse/metadata/||' | paste -sd ' ') ||:
+    if [ -n "$dynamic_disk_tables" ]
+    then
+        encoded_dynamic_disk_tables=$(timeout 1m clickhouse-client --param_files="$dynamic_disk_tables" --query "
+            SELECT
+                base64Encode(decodeURLComponent(splitByChar('/', file)[1])),
+                base64Encode(decodeURLComponent(replaceRegexpOne(splitByChar('/', file)[2], '\\\\.sql\$', '')))
+            FROM (SELECT arrayJoin(splitByChar(' ', {files:String})) AS file)
+            FORMAT TSV" 2>> /test_output/undetached_dynamic_disk_tables.txt) ||:
+
+        while IFS=$'\t' read -r encoded_database encoded_table
+        do
+            [ -n "$encoded_database" ] || continue
+            timeout 5m clickhouse-client \
+                --param_database="$(base64 -d <<< "$encoded_database")" \
+                --param_table="$(base64 -d <<< "$encoded_table")" \
+                --query "DETACH TABLE {database:Identifier}.{table:Identifier} PERMANENTLY" \
+                2>> /test_output/undetached_dynamic_disk_tables.txt ||:
+        done <<< "$encoded_dynamic_disk_tables"
+
+        for dynamic_disk_table in $dynamic_disk_tables
+        do
+            [ -e "/var/lib/clickhouse/metadata/$dynamic_disk_table.detached" ] \
+                || echo "$dynamic_disk_table is not detached permanently" >> /test_output/undetached_dynamic_disk_tables.txt
+        done
+    fi
+
+    if [ -s /test_output/undetached_dynamic_disk_tables.txt ]
+    then
+        printf "Cannot detach permanently the leftover tables of 05495 (see undetached_dynamic_disk_tables.txt)$FAIL%s\n" "$(head_escaped /test_output/undetached_dynamic_disk_tables.txt)" >> /test_output/test_results.tsv
+    fi
+    [ -s /test_output/undetached_dynamic_disk_tables.txt ] || rm -f /test_output/undetached_dynamic_disk_tables.txt
+fi
+
 # The errors that the previous release logs after this restart are the reference of the error scan at the end, so
 # this restart comes after every step that changes the state the upgraded server loads. Only the mutation below is
 # submitted after it, because a restart lifts its `SYSTEM STOP MERGES`. 60 s, as for the upgraded server.
@@ -911,28 +957,7 @@ echo "<clickhouse>
 
 cat /etc/clickhouse-server/users.d/compatibility.xml
 
-# List of allowed reasons why the server cannot start up
-# ADD ENTRIES HERE ONLY IF YOU ARE CERTAIN THEY DO NOT INTRODUCE BACKWARD-INCOMPATIBLE CHANGES
-# 1. The substitutions `include`, `from_env` and `from_zk` have been removed from dynamic disks in a
-#    backward-incompatible manner (https://github.com/ClickHouse/ClickHouse/pull/139731): a table whose stored
-#    definition uses one of them is refused when the metadata is loaded. The previous release's tests of these
-#    substitutions leave such tables behind: `05495_custom_disk_identity_across_credentials_setting` never drops its
-#    `t_named` and `t_unnamed`, and `--fake-drop` keeps the tables of the other ones. Remove the entry when the
-#    previous release is 26.12 or newer: its tests do not create such tables.
-check_allow_list() {
-    local log="/var/log/clickhouse-server/clickhouse-server.log"
-    if [ -f "$log" ] && rg -q --text \
-        -e "Caught exception while loading metadata: .*not supported in the configuration of a dynamic disk" \
-        "$log"
-    then
-        # cleanup errors
-        echo -e "Found allow-listed error in logs. Suppressing failure"$OK > /test_output/test_results.tsv
-        # Finishing tests because following checks would fail
-        exit 0
-    fi
-}
-
-start_server || check_allow_list || (echo "Failed to start server" && exit 1)
+start_server || (echo "Failed to start server" && exit 1)
 
 clickhouse-client --receive_timeout 30 --query "SELECT 'Server successfully started', 'OK', NULL, ''" >> /test_output/test_results.tsv \
     || (rg --text "<Error>.*Application" /var/log/clickhouse-server/clickhouse-server.log > /test_output/application_errors.txt \

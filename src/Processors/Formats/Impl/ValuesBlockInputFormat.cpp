@@ -689,9 +689,11 @@ namespace
             size_t src_tuple_size = tuple_value.size();
             size_t dst_tuple_size = element_types.size();
 
+            /// Do not leave it to `convertFieldToType`: an element that is not convertible can make the whole value NULL before that.
             if (src_tuple_size != dst_tuple_size)
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "Bad size of tuple. Expected size: {}, actual size: {}.",
-                    src_tuple_size, dst_tuple_size);
+                throw Exception(ErrorCodes::TYPE_MISMATCH,
+                    "Bad size of tuple in IN or VALUES section. Expected size: {}, actual size: {}",
+                    dst_tuple_size, src_tuple_size);
 
             const auto * source_tuple = typeid_cast<const DataTypeTuple *>(source);
             if (source_tuple && source_tuple->getElements().size() != src_tuple_size)
@@ -769,8 +771,9 @@ namespace
             size_t dst_tuple_size = type_tuple.getElements().size();
 
             if (src_tuple_size != dst_tuple_size)
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "Bad size of tuple. Expected size: {}, actual size: {}.",
-                    src_tuple_size, dst_tuple_size);
+                throw Exception(ErrorCodes::TYPE_MISMATCH,
+                    "Bad size of tuple in IN or VALUES section. Expected size: {}, actual size: {}",
+                    dst_tuple_size, src_tuple_size);
 
             for (size_t i = 0; i < src_tuple_size; ++i)
             {

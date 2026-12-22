@@ -347,25 +347,27 @@ static void checkTokenRowsInPart(const TokenPostingsInfo & info, size_t part_row
     }
 }
 
-/// A segment holds distinct row ids of its closed row range and no more row ids than the token has.
-static UInt64 getMaxSegmentCardinality(const TokenPostingsInfo & info, size_t segment_idx)
+UInt64 TokenPostingsInfo::getMaxSegmentCardinality(size_t segment_idx) const
 {
-    const auto & range = info.ranges[segment_idx];
+    /// `deserializeTokenInfo` checked that the range is not inverted.
+    const auto & range = ranges[segment_idx];
     chassert(range.begin <= range.end);
-    return std::min<UInt64>(info.cardinality, range.end - range.begin + 1);
+    return std::min<UInt64>(cardinality, range.end - range.begin + 1);
 }
 
 /// The row range of a segment is written as its first and its last row id, so a decoded segment must start and end at them.
 /// Together with the order of the row ids, which the decoders verify, this keeps every row id inside the range.
-static void checkSegmentRowRange(const TokenPostingsInfo & info, size_t segment_idx, UInt64 cardinality, UInt64 first_row_id, UInt64 last_row_id)
+/// The count matters for the lazy cursor, which takes it from the segment header, while the eager readers count the distinct
+/// row ids they decode.
+void TokenPostingsInfo::checkSegmentRowRange(size_t segment_idx, UInt64 segment_cardinality, UInt64 first_row_id, UInt64 last_row_id) const
 {
-    const auto & range = info.ranges[segment_idx];
+    const auto & range = ranges[segment_idx];
 
-    if (cardinality == 0 || first_row_id != range.begin || last_row_id != range.end)
+    if (segment_cardinality == 0 || first_row_id != range.begin || last_row_id != range.end || segment_cardinality > getMaxSegmentCardinality(segment_idx))
     {
         throw Exception(ErrorCodes::CORRUPTED_DATA,
             "Corrupted data in text index: posting list segment {} has {} row ids from {} to {} while its row range is [{}, {}]",
-            segment_idx, cardinality, first_row_id, last_row_id, range.begin, range.end);
+            segment_idx, segment_cardinality, first_row_id, last_row_id, range.begin, range.end);
     }
 }
 
@@ -454,10 +456,10 @@ PostingListPtr PostingsSerialization::deserializeToBitmap(ReadBuffer & istr, con
     }
     else
     {
-        resolveCodec(info.header).decode(istr, getMaxSegmentCardinality(info, segment_idx), *postings, postings_scoring, raw_data_buffer);
+        resolveCodec(info.header).decode(istr, info.getMaxSegmentCardinality(segment_idx), *postings, postings_scoring, raw_data_buffer);
     }
 
-    checkSegmentRowRange(info, segment_idx, postings->cardinality(), postings->minimum(), postings->maximum());
+    info.checkSegmentRowRange(segment_idx, postings->cardinality(), postings->minimum(), postings->maximum());
     return postings;
 }
 
@@ -474,7 +476,7 @@ void PostingsSerialization::deserializeToArray(ReadBuffer & istr, const TokenPos
     else
     {
         const auto & codec = resolveCodec(info.header);
-        const UInt64 max_cardinality = getMaxSegmentCardinality(info, segment_idx);
+        const UInt64 max_cardinality = info.getMaxSegmentCardinality(segment_idx);
 
         if (weights && postings_scoring != TextIndexScoringKind::None)
         {
@@ -492,7 +494,7 @@ void PostingsSerialization::deserializeToArray(ReadBuffer & istr, const TokenPos
     }
 
     size_t cardinality = row_ids.size() - old_size;
-    checkSegmentRowRange(info, segment_idx, cardinality, cardinality ? row_ids[old_size] : 0, cardinality ? row_ids.back() : 0);
+    info.checkSegmentRowRange(segment_idx, cardinality, cardinality ? row_ids[old_size] : 0, cardinality ? row_ids.back() : 0);
 }
 
 
@@ -1371,7 +1373,11 @@ PostingListPtr MergeTreeIndexGranuleText::readPostingsBlock(
 
     auto hash = TextIndexPostingsCache::hash(index_id_for_caches, token_info.offsets[block_idx], static_cast<UInt8>(TextIndexPostingsCacheKind::Roaring));
     auto cell = condition_text.postingsCache()->getOrSet(hash, load_postings);
-    return std::get<PostingListPtr>(cell->value);
+    auto postings = std::get<PostingListPtr>(cell->value);
+
+    /// `deserializeToBitmap` checked the segment against the range of the token that built it, maybe another one.
+    token_info.checkSegmentRowRange(block_idx, postings->cardinality(), postings->minimum(), postings->maximum());
+    return postings;
 }
 
 void MergeTreeIndexGranuleText::analyzePostings(PostingsSerialization & postings_serialization, MergeTreeIndexDeserializationState & state)

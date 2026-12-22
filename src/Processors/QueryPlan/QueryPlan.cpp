@@ -268,6 +268,23 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
     if (effective_settings.make_distributed_plan)
         convertToDistributed(effective_settings);
 
+    /// Read while the `ActionsDAG`s are still in the steps: building the pipeline below moves them
+    /// into the `ExpressionActions`, and the shape hash is derived from them. Only over the child
+    /// plans the steps already hold: asking a step to build one would make capturing the plan change
+    /// the work the query does. If this throws, the plan is not captured, and the query runs on.
+    if (log_capture)
+    {
+        try
+        {
+            log_capture->captureShapeHash(*this);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+            log_capture = nullptr;
+        }
+    }
+
     struct Frame
     {
         Node * node = {};
@@ -1201,7 +1218,9 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
             }
         }
 
-        auto context = CurrentThread::tryGetQueryContext();
+        ContextPtr context = optimization_settings.distributed_plan_query_context.lock();
+        if (!context)
+            context = CurrentThread::tryGetQueryContext();
         chassert(context);
         /// The query's single decision on where the plan runs. Every consumer below derives from it,
         /// directly or from `task_to_host_map` being null, so none of them re-reads the setting from
@@ -1223,7 +1242,8 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
 
         /// Make plan stub that reads from the executor that executes the distributed plan
         Pipe run_distributed_plan(std::make_shared<ReadFromDistributedPlanSource>(
-            result_header, unique_query_id, std::move(distributed_plan), task_to_host_map, cancellation, context->getProcessListElement()));
+            result_header, unique_query_id, std::move(distributed_plan), task_to_host_map, context, cancellation,
+            context->getProcessListElement()));
         Pipes pipes;
         pipes.emplace_back(std::move(run_distributed_plan));
 

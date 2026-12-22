@@ -77,6 +77,8 @@ struct CapturedPlan
 {
     /// Id of the root node
     UInt64 root_id = 0;
+    /// See `hashQueryPlanShape`.
+    std::optional<UInt64> shape_hash;
     /// Execution totals
     std::optional<UInt64> execution_time_ns;
     std::optional<UInt64> max_threads;
