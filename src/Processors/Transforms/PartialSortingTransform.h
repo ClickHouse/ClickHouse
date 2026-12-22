@@ -95,7 +95,7 @@ private:
     const bool input_rows_info;
 };
 
-/// Rows of the block that `PartialSortingTransform` sorts; it keeps at most `limit` of them.
+/// Rows of the block that `PartialSortingTransform` sorts; it keeps the first `limit` of them.
 class ChunkInfoSortInputRows : public ChunkInfoCloneable<ChunkInfoSortInputRows>
 {
 public:

@@ -439,8 +439,11 @@ bool MergeSortingTransform::loweredThresholdRemergeDue(size_t bytes_for_remerge)
     /// The merge holds up to 3x its result: its columns grow to twice their bytes as they are filled, and a
     /// reallocation keeps the old buffer too. Without the lowering the sort then holds at least
     /// `max_bytes_before_remerge`, or the chunks and one block at a spill.
-    /// A spill waits for the larger of the two byte limits that are set, when the query memory allows.
-    const size_t spill_bytes_limit = std::max(min_bytes_in_block_before_external_sort, max_bytes_in_block_before_external_sort);
+    /// A spill waits for `min_bytes_before_external_sort` and the query memory ratio when the minimum is set, and for
+    /// `max_bytes_before_external_sort` otherwise.
+    const size_t spill_bytes_limit = min_bytes_in_block_before_external_sort
+        ? min_bytes_in_block_before_external_sort
+        : max_bytes_in_block_before_external_sort;
     const double held_next = spill_bytes_limit && spill_bytes_limit < max_bytes_before_remerge
         ? static_cast<double>(spill_bytes_limit) + spillBlockBytes()
         : static_cast<double>(max_bytes_before_remerge);
