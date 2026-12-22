@@ -410,12 +410,9 @@ public:
         IColumn & to,
         Arena * arena) const override
     {
-        /// Avoid repeatedly copying the two result arrays as they grow. Only reserve for a fresh column
-        /// and when we know the exact size: overlapping chunks may contain many duplicate timestamps.
         if (to.empty())
         {
-            /// Allow one partition of overshoot beyond the adaptive merge target of 4 MiB. Larger batches
-            /// can peak higher if the full result is allocated before any states are destroyed.
+            /// Reserved before any state is freed: allow one partition of overshoot beyond the adaptive merge target of 4 MiB.
             static constexpr size_t max_samples = (8 << 20) / (sizeof(TimestampType) + sizeof(ValueType));
             size_t num_samples = 0;
             for (size_t i = row_begin; i < row_end; ++i)
@@ -426,8 +423,7 @@ public:
                 num_samples += *size;
             }
 
-            /// Reserving before any states are freed only pays off when the usual power-of-two
-            /// growth leaves plenty of slack. Both element widths are powers of two.
+            /// Pays off only when power-of-two growth leaves plenty of slack; both element widths are powers of two.
             if (std::bit_ceil(num_samples) < num_samples + num_samples / 2)
                 return Base::insertResultIntoBatch(row_begin, row_end, places, place_offset, to, arena);
 
