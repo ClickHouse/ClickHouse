@@ -35,11 +35,6 @@ namespace CurrentMetrics
 namespace DB
 {
 
-namespace CoordinationSetting
-{
-    extern const CoordinationSettingsUInt64 read_prefetch_batch_size;
-}
-
 namespace ErrorCodes
 {
     extern const int CORRUPTED_DATA;
@@ -48,6 +43,7 @@ namespace ErrorCodes
 
 namespace CoordinationSetting
 {
+    extern const CoordinationSettingsUInt64 read_prefetch_batch_size;
     extern const CoordinationSettingsUInt64 snapshot_load_threads;
 }
 

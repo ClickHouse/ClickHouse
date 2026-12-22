@@ -854,18 +854,18 @@ TEST_P(CoordinationTest, SnapshotableHashMapPrefetchLookups)
         const auto content_before = snapshot(table);
 
         for (const auto & key : probe_keys)
-            EXPECT_TRUE(table.find(key, table.hash(key)) == table.find(key)) << key;
+            EXPECT_TRUE(table.find(key, table.hashKey(key)) == table.find(key)) << key;
 
         for (const auto & key : probe_keys)
-            table.prefetchCell(table.hash(key));
+            table.prefetchCell(table.hashKey(key));
         for (const auto & key : probe_keys)
-            table.prefetchCellTargets(table.hash(key));
+            table.prefetchCellTargets(table.hashKey(key));
         /// A stage can also run without the previous one.
         for (const auto & key : probe_keys)
-            table.prefetchCellTargets(table.hash(key));
+            table.prefetchCellTargets(table.hashKey(key));
 
         for (const auto & key : probe_keys)
-            EXPECT_TRUE(table.find(key, table.hash(key)) == table.find(key)) << key;
+            EXPECT_TRUE(table.find(key, table.hashKey(key)) == table.find(key)) << key;
 
         EXPECT_EQ(table.size(), size_before);
         EXPECT_EQ(table.listSize(), list_size_before);
@@ -882,7 +882,7 @@ TEST_P(CoordinationTest, SnapshotableHashMapPrefetchLookups)
     EXPECT_EQ(map.size(), keys.size() + 1);
     check_round(map);
     for (const auto & key : keys)
-        EXPECT_TRUE(map.find(key, map.hash(key)) != map.end());
+        EXPECT_TRUE(map.find(key, map.hashKey(key)) != map.end());
 
     /// Erase half of the keys. The probe keys include the erased ones.
     std::vector<std::string> live_keys;
