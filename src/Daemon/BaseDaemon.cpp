@@ -40,6 +40,7 @@
 
 #include <IO/WriteBufferFromFileDescriptorDiscardOnFailure.h>
 #include <IO/ReadHelpers.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 #include <Common/FilesystemIsolation.h>
@@ -558,7 +559,16 @@ void BaseDaemon::initializeImpl(Application & self)
     /// This must be done before any usage of DateLUT. In particular, before any logging.
     if (config().has("timezone"))
     {
-        const std::string config_timezone = config().getString("timezone");
+        std::string config_timezone = config().getString("timezone");
+
+        /// The setting can hold an alias of a time zone: an abbreviation like `PST` or an offset from UTC
+        /// like `+03:00`. The environment gets the canonical name instead. `DateLUT` reads the name of
+        /// the host's time zone from `TZ` and takes only a canonical name from there, because a text
+        /// like `UTC+3` in `TZ` is a POSIX specification, which counts the offset in the opposite
+        /// direction. A name that is not supported is left as it is, and `DateLUT` reports it.
+        if (std::string canonical_name = DateLUTImpl::normalizeTimeZoneName(config_timezone); !canonical_name.empty())
+            config_timezone = std::move(canonical_name);
+
         if (0 != setenv("TZ", config_timezone.data(), 1)) // NOLINT(concurrency-mt-unsafe) // ok if not called concurrently with other setenv/getenv
             throw Poco::Exception("Cannot setenv TZ variable");
 
@@ -738,8 +748,6 @@ void BaseDaemon::initializeTerminationAndSignalProcessing()
 #else
     /// We want to avoid SIGPIPE when working with sockets and pipes, and just handle return value/errno instead.
     blockSignals({SIGPIPE});
-    /// Inherited by every thread created from here on: only the signal listener unblocks them (see `SignalListener::run`).
-    blockSignals(processDirectedHandledSignals());
 
     /// Setup signal handlers.
     HandledSignals::instance().setupTerminateHandler();
@@ -777,7 +785,7 @@ void BaseDaemon::initializeTerminationAndSignalProcessing()
 void BaseDaemon::startSignalListener()
 {
 #if defined(OS_HAS_SIGNAL_HANDLERS)
-    /// The signal listener thread drains the signal pipe; it unblocks the process-directed signals only while it waits.
+    /// The signal listener thread only drains the signal pipe; it must never run a signal handler itself.
     /// Poco already blocks `SIGQUIT`, `SIGTERM` and `SIGPIPE` in every thread it starts, but not the rest
     /// of the asynchronously delivered handled signals. Block them here, so that the thread inherits the
     /// mask at creation (doing it inside `SignalListener::run` would leave a window right after the start),
@@ -857,6 +865,7 @@ void BaseDaemon::onTerminateRequestSignal()
 void BaseDaemon::waitForTerminationRequest()
 {
 #if defined(OS_HAS_SIGNAL_HANDLERS)
+    /// NOTE: as we already process signals via pipe, we don't have to block them with sigprocmask in threads
     signal_listener->waitForTerminationRequest();
 #elif defined(OS_WINDOWS)
     std::unique_lock lock(termination_request_mutex);

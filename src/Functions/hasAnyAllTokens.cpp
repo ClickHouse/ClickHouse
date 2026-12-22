@@ -126,7 +126,8 @@ DataTypePtr FunctionHasAnyAllTokensOverloadResolver<HasTokensTraits>::getReturnT
 template <class HasTokensTraits>
 FunctionBasePtr FunctionHasAnyAllTokensOverloadResolver<HasTokensTraits>::buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const
 {
-    const auto tokenizer_name = arguments.size() < 3 || !arguments[arg_tokenizer].column
+    /// Default NULL handling runs after construction, so keep a valid tokenizer without reading a NULL constant.
+    const auto tokenizer_name = arguments.size() < 3 || !arguments[arg_tokenizer].column || arguments[arg_tokenizer].column->onlyNull()
         ? SplitByNonAlphaTokenizer::getExternalName()
         : arguments[arg_tokenizer].column->getDataAt(0);
 
