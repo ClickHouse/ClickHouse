@@ -54,8 +54,12 @@ void argsToConfig(const Poco::Util::Application::ArgVec & argv,
             continue;
         }
 
-        key = "";
-
+        if (!key.empty())
+        {
+            add_arg(key, arg);
+            key = "";
+            continue;
+        }
 
         if (key_start == std::string::npos)
             continue;
