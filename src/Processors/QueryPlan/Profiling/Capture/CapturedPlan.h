@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Common/JSONBuilder.h>
-#include <Processors/QueryPlan/Profiling/Capture/PlanIndexStats.h>
 #include <Processors/QueryPlan/Profiling/Capture/PlanWalk.h>
 #include <Processors/QueryPlan/Profiling/Analysis/StepStatsModel.h>
 #include <base/types.h>
@@ -59,9 +58,6 @@ struct CapturedStep
 
     std::optional<AnalyzedStepData> statistics;
 
-    /// What index and projection analysis decided. Only a `ReadFromMergeTree` has any.
-    PlanIndexStats indexes;
-    PlanProjectionStats projections;
 };
 
 /// Statistics a query collects only when asked to, because collecting them costs extra.

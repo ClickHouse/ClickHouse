@@ -59,8 +59,8 @@ void maskMetrics(MetricList & metrics, const SensitiveDataMasker * masker)
     }
 }
 
-/// Applies `query_masking_rules` and `maskCredentialsInText` to the text the statistics hold, as `CapturedPlan::capture` does
-/// for the names of indexes and projections. Some of it comes from the query: a join reports the
+/// Applies `query_masking_rules` and `maskCredentialsInText` to the text the statistics hold, the way the `query`
+/// column of the same row is masked. Some of it comes from the query: a join reports the
 /// columns of its inputs, and a constant column is named by its value. Only values are masked -- the keys of the
 /// column are fixed names, given by its type.
 void maskStatistics(AnalyzedStepData & statistics, const SensitiveDataMasker * masker)

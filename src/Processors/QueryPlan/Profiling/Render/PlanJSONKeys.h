@@ -69,17 +69,6 @@ constexpr const char * branch = "Branch";
 constexpr const char * numerator = "Numerator";
 constexpr const char * denominator = "Denominator";
 
-/// An index or a projection of a read in `system.query_log.query_plan`, as a row of `Indexes` or
-/// `Projections`, besides `type` and `name`.
-constexpr const char * index_initial_parts = "InitialParts";
-constexpr const char * index_selected_parts = "SelectedParts"; /// also of a projection
-constexpr const char * index_initial_granules = "InitialGranules";
-constexpr const char * index_selected_granules = "SelectedGranules";
-constexpr const char * projection_selected_marks = "SelectedMarks";
-constexpr const char * projection_selected_ranges = "SelectedRanges";
-constexpr const char * projection_selected_rows = "SelectedRows";
-constexpr const char * projection_filtered_parts = "FilteredParts";
-
 /// An index of a read, in `EXPLAIN json = 1`.
 constexpr const char * type = "Type";
 constexpr const char * name = "Name"; /// also of a projection

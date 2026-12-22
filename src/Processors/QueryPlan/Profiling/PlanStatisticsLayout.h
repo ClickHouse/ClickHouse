@@ -16,8 +16,8 @@ namespace DB
   * step reports is the one element of its `Statistics`, and its stages are the elements of its
   * `Stages`, named by a `StageName`; a join has its stages as the fields of its row of the same names,
   * `Main`, `Build` and `Probe`, and an aggregation as `Main`, `Partial` and `Final`. What only a join reports are fields of its row in `Joins`, and
-  * what only an aggregation reports, of its row in `Aggregations`. A runtime filter is a row of its own
-  * in `RuntimeFilters`, keyed by the `NodeId` of the step that built it.
+  * what only an aggregation reports, of its row in `Aggregations`. What a step reports about a runtime
+  * filter it built is not stored (`isStoredGroup`).
   *
   * Values a reader can compute from the stored ones, such as the share of the query's time a step
   * took, are not stored (`isDerivedMetric`).
@@ -33,8 +33,6 @@ namespace PlanStatisticsTarget
     constexpr std::string_view join = "Joins";
     /// The row of the step in `Aggregations`.
     constexpr std::string_view aggregation = "Aggregations";
-    /// The row of the step in `RuntimeFilters`.
-    constexpr std::string_view runtime_filter = "RuntimeFilters";
 }
 
 struct GroupPlacement
@@ -43,7 +41,6 @@ struct GroupPlacement
     /// One of `PlanStatisticsTarget`.
     std::string_view target;
     /// The field of the target that holds the group, or a field of that field, as `Build.InputColumns`.
-    /// Empty when the metrics of the group are fields of the target itself, as those of `RuntimeFilter` are.
     std::string_view field;
     /// Set for a group that holds a single metric: the value of that metric is the field itself,
     /// rather than a tuple of one field.
@@ -58,8 +55,11 @@ struct StagePlacement
     std::string_view value;
 };
 
-/// Every group a step can report, in the order `EXPLAIN ANALYZE` prints them.
+/// Every group the column stores, in the order `EXPLAIN ANALYZE` prints them.
 std::span<const GroupPlacement> groupPlacements();
+/// Whether the column stores the group. The groups of a runtime filter, `RuntimeFilter` and
+/// `FilterProbe`, are not stored.
+bool isStoredGroup(MetricGroupKey group);
 const GroupPlacement & placementOf(MetricGroupKey group);
 
 /// The placement of a group of a join step, given `AnalyzedStepData::join_sides_swapped`. A join reports
@@ -90,15 +90,7 @@ std::string_view fieldName(MetricKey key);
 /// The metric a field of a group is, for formatting it. Null for a field that is not a metric.
 std::optional<MetricKey> metricOfField(std::string_view field);
 
-/// The `Enum` types of the column, as type names. Each is built from the C++ enum its values come from.
+/// The `Enum` type of `Stages.Name`, as a type name, built from the stage table.
 String stageNameEnumType();
-String indexTypeEnumType();
-/// For the `FilterType`, `Reason` and `ReplacedFilterType` metrics of a runtime filter.
-String runtimeFilterEnumType(MetricKey key);
-
-/// A metric of a runtime filter, as the column stores it (`ExactSet`), from how the step reports it
-/// (`exact set`), and back. `ReplacedFilterType` and `Reason` store `None` when the step reported nothing.
-String runtimeFilterValueToColumn(MetricKey key, std::string_view reported);
-String runtimeFilterValueFromColumn(MetricKey key, std::string_view stored);
 
 }

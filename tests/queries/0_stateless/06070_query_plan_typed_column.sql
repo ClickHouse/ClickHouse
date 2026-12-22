@@ -124,9 +124,7 @@ SELECT
     has(ids, query_plan.Root),
     arrayAll(t -> t NOT IN ('Join', 'FilledJoin', 'BlockNestedLoopJoin', 'Aggregating', 'AggregatingProjection', 'MergingAggregated'), query_plan.Nodes.NodeType),
     arrayAll(t -> t IN ('Join', 'FilledJoin', 'BlockNestedLoopJoin'), query_plan.Joins.NodeType),
-    arrayAll(t -> t IN ('Aggregating', 'AggregatingProjection', 'MergingAggregated'), query_plan.Aggregations.NodeType),
-    arrayAll(f -> arrayExists(n -> n.NodeId = f AND n.NodeType = 'BuildRuntimeFilter', query_plan.Nodes), query_plan.RuntimeFilters.NodeId),
-    arrayAll(i -> has(ids, i), arrayConcat(query_plan.Indexes.NodeId, query_plan.Projections.NodeId))
+    arrayAll(t -> t IN ('Aggregating', 'AggregatingProjection', 'MergingAggregated'), query_plan.Aggregations.NodeType)
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND match(log_comment, '^06070_[a-z_]+$')
 ORDER BY log_comment;
@@ -152,9 +150,10 @@ FROM system.query_log ARRAY JOIN query_plan.Joins AS j
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND match(log_comment, '^06070_[a-z_]+$') AND j.Algorithm = 'HASH'
 ORDER BY log_comment;
 
-SELECT '-- the runtime filter is named by the type of filter it built';
-SELECT f.Type, f.Reason, f.Replaced, f.UniqueKeys, f.Size > 0, f.Probe.RowsChecked > 0, f.Probe.RowsPassed <= f.Probe.RowsChecked
-FROM system.query_log ARRAY JOIN query_plan.RuntimeFilters AS f
+-- What a step reports about the runtime filter it built is not stored, and does not keep the plan from being logged.
+SELECT '-- a query that built a runtime filter has its plan, with the step that built it';
+SELECT query_plan.Version, has(query_plan.Nodes.NodeType, 'BuildRuntimeFilter')
+FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06070_runtime_filter';
 
 -- The matches of the probe side of an inner hash join are derived from what the join outputs, so they

@@ -16,10 +16,8 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
-#include <base/EnumReflection.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
-#include <Processors/QueryPlan/Profiling/Capture/PlanIndexStats.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 #include <Processors/QueryPlan/Profiling/Render/PlanJSONKeys.h>
 #include <Processors/QueryPlan/Profiling/PlanStatisticsLayout.h>
@@ -291,7 +289,7 @@ VectorWithMemoryTracking<String> formatMetrics(const PlanView & group, FieldSet 
         const auto element = group.elementAt(i);
         if (element.isDefault() || !isInSet(name, set))
             continue;
-        /// A tuple of its own, such as the probe counters of a runtime filter, is a group of its own.
+        /// A tuple, such as `ProcessorTimeNs` of a side of a join, is not a metric of the group.
         if (element.value().getType() == Field::Types::Tuple)
             continue;
 
@@ -377,14 +375,6 @@ public:
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "The query plan has more than one step with id {}", id);
             }
         }
-
-        for (const auto & row : plan.at(PlanJSONKeys::indexes).elements())
-            indexes[row.at(PlanJSONKeys::node_id).unsignedNumber()].push_back(row);
-        for (const auto & row : plan.at(PlanJSONKeys::projections).elements())
-            projections[row.at(PlanJSONKeys::node_id).unsignedNumber()].push_back(row);
-        for (const auto & row : plan.at(PlanStatisticsTarget::runtime_filter).elements())
-            if (!runtime_filters.emplace(row.at(PlanJSONKeys::node_id).unsignedNumber(), row).second)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The query plan has more than one runtime filter of step {}", row.at(PlanJSONKeys::node_id).unsignedNumber());
     }
 
     void render()
@@ -401,9 +391,6 @@ private:
     bool collected_time = false;
 
     UnorderedMapWithMemoryTracking<UInt64, StepRow> steps;
-    UnorderedMapWithMemoryTracking<UInt64, VectorWithMemoryTracking<PlanView>> indexes;
-    UnorderedMapWithMemoryTracking<UInt64, VectorWithMemoryTracking<PlanView>> projections;
-    UnorderedMapWithMemoryTracking<UInt64, PlanView> runtime_filters;
     UnorderedSetWithMemoryTracking<UInt64> visited;
 
     /// What one step has, for rendering it.
@@ -448,8 +435,6 @@ private:
         out << header_prefix << row.at(PlanJSONKeys::node_type).text() << "\n";
 
         renderJoin(step, detail_prefix);
-        renderIndexes(id, detail_prefix);
-        renderProjections(id, detail_prefix);
 
         /// None for a step of a query that threw, whose plan carries no statistics.
         if (const auto statistics = row.at(PlanJSONKeys::statistics); !statistics.isNull())
@@ -512,17 +497,12 @@ private:
     }
 
     /// The tuple that holds a group. Empty when the step has none, such as a step that is not a join
-    /// for a group of a join, or a step that built no runtime filter.
+    /// for a group of a join.
     [[nodiscard]] std::optional<PlanView> placed(const StepView & view, const GroupPlacement & placement) const
     {
         std::optional<PlanView> target;
         if (placement.target == PlanStatisticsTarget::common)
             target = view.common;
-        else if (placement.target == PlanStatisticsTarget::runtime_filter)
-        {
-            if (const auto it = runtime_filters.find(view.id); it != runtime_filters.end())
-                target = it->second;
-        }
         else if (placement.target == view.step.array)
             target = view.step.row;
 
@@ -550,13 +530,6 @@ private:
             const auto group = placed(view, placement);
             if (!group)
                 continue;
-
-            /// The row of the filter is there only when the step built one.
-            if (placement.group == MetricGroupKey::RuntimeFilter)
-            {
-                result.emplace_back(placement.group, *group);
-                continue;
-            }
 
             /// The bytes the step spilled, zero when it did not.
             if (placement.group == MetricGroupKey::Spill)
@@ -601,77 +574,12 @@ private:
         }
     }
 
-    /// Mirrors `ReadFromMergeTree::describeIndexes`, without what the plan does not hold: the
-    /// description, keys and condition of an index, its search algorithm, the number of selected
-    /// ranges and what each replica analysed.
-    void renderIndexes(UInt64 id, const String & prefix)
-    {
-        const auto it = indexes.find(id);
-        if (it == indexes.end())
-            return;
-
-        const String indent = "  ";
-        out << prefix << "Indexes:\n";
-
-        for (size_t i = 0; i < it->second.size(); ++i)
-        {
-            const auto & index = it->second[i];
-            const String type = index.at(PlanJSONKeys::type).text();
-            const auto type_value = magic_enum::enum_cast<PlanIndexType>(type);
-            out << prefix << indent << (type_value ? toString(*type_value) : type.c_str()) << "\n";
-
-            if (String name = index.at(PlanJSONKeys::name).text(); !name.empty())
-                out << prefix << indent << indent << "Name: " << name << "\n";
-
-            /// What an index started from is what the one before it left, so the first has none.
-            const auto print_selected = [&](std::string_view title, const char * selected_key, const char * initial_key)
-            {
-                out << prefix << indent << indent << title << ": " << index.at(selected_key).text();
-                if (i)
-                    out << "/" << index.at(initial_key).text();
-                out << "\n";
-            };
-            print_selected("Parts", PlanJSONKeys::index_selected_parts, PlanJSONKeys::index_initial_parts);
-            print_selected("Granules", PlanJSONKeys::index_selected_granules, PlanJSONKeys::index_initial_granules);
-        }
-    }
-
-    /// Mirrors `ReadFromMergeTree::describeProjections`, which `EXPLAIN ANALYZE` prints with
-    /// `projections = 1`, without the description, condition and search algorithm, which the plan
-    /// does not hold. The plan always holds the projections, so they are always printed.
-    void renderProjections(UInt64 id, const String & prefix)
-    {
-        const auto it = projections.find(id);
-        if (it == projections.end())
-            return;
-
-        const String indent = "  ";
-        out << prefix << "Projections:\n";
-
-        for (const auto & projection : it->second)
-        {
-            out << prefix << indent << "Name: " << projection.at(PlanJSONKeys::name).text() << "\n";
-
-            const std::array<std::pair<const char *, const char *>, 5> counts = {{
-                {"Parts", PlanJSONKeys::index_selected_parts},
-                {"Marks", PlanJSONKeys::projection_selected_marks},
-                {"Ranges", PlanJSONKeys::projection_selected_ranges},
-                {"Rows", PlanJSONKeys::projection_selected_rows},
-                {"Filtered Parts", PlanJSONKeys::projection_filtered_parts},
-            }};
-            for (const auto & [title, key] : counts)
-                out << prefix << indent << indent << title << ": " << projection.at(key).text() << "\n";
-        }
-    }
-
     void renderStatistics(const StepView & view, const String & prefix)
     {
         for (const auto & [key, group] : reportedGroups(view))
         {
             const auto & placement = placementOf(key);
-            if (key == MetricGroupKey::RuntimeFilter)
-                renderRuntimeFilter(group, prefix);
-            else if (key == MetricGroupKey::Spill)
+            if (key == MetricGroupKey::Spill)
                 renderSpill(group, prefix);
             else if (placement.single_value)
             {
@@ -702,39 +610,6 @@ private:
     {
         out << prefix << toString(MetricGroupKey::Spill) << ": " << toString(MetricKey::Spilled) << " "
             << formatMetricValue(MetricKey::Spilled, spilled) << "\n";
-    }
-
-    /// Mirrors `printRuntimeFilterGroup`: the type, then the reason if the filter is disabled, then the
-    /// optional details, e.g. `Runtime filter (disabled: bloom filter saturated, size 524.29 KB, set bits 0.07%)`.
-    void renderRuntimeFilter(const PlanView & group, const String & prefix)
-    {
-        const auto reported = [&](MetricKey key) { return runtimeFilterValueFromColumn(key, group.at(fieldName(key)).text()); };
-
-        out << prefix << toString(MetricGroupKey::RuntimeFilter) << " (" << reported(MetricKey::FilterType);
-        if (String reason = reported(MetricKey::Reason); !reason.empty())
-            out << ": " << reason;
-        if (String replaced = reported(MetricKey::ReplacedFilterType); !replaced.empty())
-            out << ", replaced " << replaced;
-        /// Not rounded, to compare it with `join_runtime_filter_exact_values_limit`.
-        if (const UInt64 unique_keys = group.at(fieldName(MetricKey::UniqueKeys)).unsignedNumber())
-            out << ", " << unique_keys << " " << toString(MetricKey::UniqueKeys);
-
-        for (size_t i = 0; i < group.size(); ++i)
-        {
-            const auto name = group.nameAt(i);
-            const auto key = metricOfField(name);
-            if (name == PlanJSONKeys::node_id || key == MetricKey::FilterType || key == MetricKey::Reason
-                || key == MetricKey::ReplacedFilterType || key == MetricKey::UniqueKeys)
-                continue;
-            const auto element = group.elementAt(i);
-            if (element.isDefault() || element.value().getType() == Field::Types::Tuple)
-                continue;
-            if (key)
-                out << ", " << toString(*key) << " " << formatMetricValue(*key, element);
-            else
-                out << ", " << name << " " << element.text();
-        }
-        out << ")\n";
     }
 
     /// Mirrors `printIOGroup`.
@@ -933,7 +808,7 @@ REGISTER_FUNCTION(PlanToString)
     FunctionDocumentation::Description description = R"(
 Renders a query plan, as written to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log) when the [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans) setting is enabled, as the text tree that `EXPLAIN ANALYZE` prints.
 
-The rendering is best effort: it shows the steps, their indexes, projections and per-step statistics that the plan holds, and the type, strictness and algorithm of each join. The plan does not hold the text a step describes itself with, so the descriptions and details of the steps, the conditions and search algorithms of indexes and the output columns are not shown. Nor does it hold values that can be computed from others: the shares of the query's time are computed and shown, while the match rates, q-errors and sort shares of joins and the pass rates of runtime filters are not shown. Projections are always shown, as `EXPLAIN ANALYZE projections = 1` does. The query summary that `EXPLAIN ANALYZE` prints above the tree is not shown, because the planning time, the rows and bytes read and the peak memory usage are not part of the plan. They are in other columns of `system.query_log`.
+The rendering is best effort: it shows the steps and the per-step statistics that the plan holds, and the type, strictness and algorithm of each join. The plan does not hold the text a step describes itself with, so the descriptions and details of the steps and the output columns are not shown, nor does it hold the analysis of indexes and projections or the runtime filters. Nor does it hold values that can be computed from others: the shares of the query's time are computed and shown, while the match rates, q-errors and sort shares of joins are not shown. The query summary that `EXPLAIN ANALYZE` prints above the tree is not shown, because the planning time, the rows and bytes read and the peak memory usage are not part of the plan. They are in other columns of `system.query_log`.
 
 A statistic that does not apply to a step, or was not collected, is `NULL` in the column and is not shown. Nor is a statistic that is zero, except for the rows and bytes of `I/O`. The time and the concurrency of the steps are shown when the query collected them.
 

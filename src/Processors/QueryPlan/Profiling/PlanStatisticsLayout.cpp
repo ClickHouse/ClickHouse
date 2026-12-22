@@ -2,9 +2,6 @@
 
 #include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Processors/QueryPlan/Profiling/Capture/PlanIndexStats.h>
-#include <Processors/QueryPlan/RuntimeFilterLookup.h>
-#include <base/EnumReflection.h>
 
 #include <fmt/format.h>
 
@@ -38,9 +35,7 @@ constexpr std::array group_placements = {
     GroupPlacement{MetricGroupKey::Spill, Target::common, "Spilled", {}},
     /// What a join reported about a stage that did not run; otherwise it is reported with the stage.
     GroupPlacement{MetricGroupKey::Build, Target::join, "Build", {}},
-    GroupPlacement{MetricGroupKey::RuntimeFilter, Target::runtime_filter, "", {}},
     GroupPlacement{MetricGroupKey::Probe, Target::join, "Probe", {}},
-    GroupPlacement{MetricGroupKey::FilterProbe, Target::runtime_filter, "Probe", {}},
     GroupPlacement{MetricGroupKey::Memory, Target::aggregation, "MemoryBytes", MetricKey::Bytes},
     GroupPlacement{MetricGroupKey::InputLeft, Target::join, "Probe.InputColumns", MetricKey::Unnamed},
     GroupPlacement{MetricGroupKey::InputRight, Target::join, "Build.InputColumns", MetricKey::Unnamed},
@@ -66,44 +61,12 @@ constexpr std::array stage_placements = {
 };
 
 /// An `Enum8` type name with these values, coded by their position.
-/// The values are coded by their position. `absent`, the value that stands for none, such as `None`,
-/// is left out of the type, whose `Nullable` holds it as `NULL` instead; the others keep their codes.
-String enumTypeName(const VectorWithMemoryTracking<std::string_view> & values, std::string_view absent = {})
+String enumTypeName(const VectorWithMemoryTracking<std::string_view> & values)
 {
     String result = "Enum8(";
-    bool first = true;
     for (size_t i = 0; i < values.size(); ++i)
-    {
-        if (!absent.empty() && values[i] == absent)
-            continue;
-        result += fmt::format("{}'{}' = {}", first ? "" : ", ", values[i], i);
-        first = false;
-    }
+        result += fmt::format("{}'{}' = {}", i ? ", " : "", values[i], i);
     return result + ")";
-}
-
-template <typename E>
-VectorWithMemoryTracking<std::string_view> enumValueNames()
-{
-    VectorWithMemoryTracking<std::string_view> result;
-    for (const auto value : magic_enum::enum_values<E>())
-    {
-        /// The code of a value in the column is its position, which has to be its code in C++.
-        chassert(static_cast<size_t>(value) == result.size());
-        result.push_back(magic_enum::enum_name(value));
-    }
-    return result;
-}
-
-/// The runtime filter kinds, after `None` for a filter that replaced no other.
-/// The value of `E` that the step reports as `reported`.
-template <typename E>
-std::optional<E> enumOfReported(std::string_view reported)
-{
-    for (const auto value : magic_enum::enum_values<E>())
-        if (toString(value) == reported)
-            return value;
-    return std::nullopt;
 }
 
 /// Every metric that is a field of a group, for `metricOfField`.
@@ -116,8 +79,6 @@ constexpr std::array metrics_with_fields = {
     MetricKey::Size, MetricKey::Blocks, MetricKey::Storage,
     MetricKey::SortTime, MetricKey::SortTimeShare,
     MetricKey::Min, MetricKey::Median, MetricKey::Max, MetricKey::Sum,
-    MetricKey::FilterType, MetricKey::ReplacedFilterType, MetricKey::Reason, MetricKey::SetBits,
-    MetricKey::RowsChecked, MetricKey::RowsPassed, MetricKey::PassRate, MetricKey::RowsSkipped, MetricKey::RowsBeforeReady,
 };
 
 }
@@ -125,6 +86,11 @@ constexpr std::array metrics_with_fields = {
 std::span<const GroupPlacement> groupPlacements()
 {
     return group_placements;
+}
+
+bool isStoredGroup(MetricGroupKey group)
+{
+    return group != MetricGroupKey::RuntimeFilter && group != MetricGroupKey::FilterProbe;
 }
 
 const GroupPlacement & placementOf(MetricGroupKey group)
@@ -280,65 +246,6 @@ String stageNameEnumType()
     for (const auto & placement : stage_placements)
         values.push_back(placement.value);
     return enumTypeName(values);
-}
-
-String indexTypeEnumType()
-{
-    return enumTypeName(enumValueNames<PlanIndexType>());
-}
-
-String runtimeFilterEnumType(MetricKey key)
-{
-    switch (key)
-    {
-        case MetricKey::FilterType: return enumTypeName(enumValueNames<RuntimeFilterKind>());
-        /// A filter that was not disabled has no reason, and one that replaced none no replaced type.
-        case MetricKey::Reason: return enumTypeName(enumValueNames<RuntimeFilterDisabledReason>(), "None");
-        case MetricKey::ReplacedFilterType: return enumTypeName(enumValueNames<RuntimeFilterKind>());
-        default: throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The metric `{}` is not an enum of a runtime filter", toString(key));
-    }
-}
-
-String runtimeFilterValueToColumn(MetricKey key, std::string_view reported)
-{
-    std::optional<std::string_view> stored;
-    switch (key)
-    {
-        case MetricKey::FilterType:
-        case MetricKey::ReplacedFilterType:
-            if (const auto kind = enumOfReported<RuntimeFilterKind>(reported))
-                stored = magic_enum::enum_name(*kind);
-            break;
-        case MetricKey::Reason:
-            if (const auto reason = enumOfReported<RuntimeFilterDisabledReason>(reported))
-                stored = magic_enum::enum_name(*reason);
-            break;
-        default:
-            break;
-    }
-    if (!stored)
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "The value `{}` of the metric `{}` of a runtime filter has no value in the query plan column", reported, toString(key));
-    return String(*stored);
-}
-
-String runtimeFilterValueFromColumn(MetricKey key, std::string_view stored)
-{
-    switch (key)
-    {
-        case MetricKey::FilterType:
-        case MetricKey::ReplacedFilterType:
-            if (const auto kind = magic_enum::enum_cast<RuntimeFilterKind>(stored))
-                return String(toString(*kind));
-            /// `None` of `ReplacedFilterType`: the filter replaced no other.
-            return {};
-        case MetricKey::Reason:
-            if (const auto reason = magic_enum::enum_cast<RuntimeFilterDisabledReason>(stored))
-                return String(toString(*reason));
-            return {};
-        default:
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The metric `{}` is not an enum of a runtime filter", toString(key));
-    }
 }
 
 }

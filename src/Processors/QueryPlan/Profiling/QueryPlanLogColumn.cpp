@@ -11,7 +11,6 @@
 #include <Processors/QueryPlan/Profiling/Capture/CapturedPlan.h>
 #include <Processors/QueryPlan/Profiling/Render/PlanJSONKeys.h>
 #include <Processors/QueryPlan/Profiling/PlanStatisticsLayout.h>
-#include <base/EnumReflection.h>
 
 #include <fmt/format.h>
 
@@ -92,41 +91,7 @@ constexpr std::string_view type_template =
             "Final Nullable(Tuple({stage_fields})), "
             /// The peak memory of the aggregation states, tracked by an aggregation in a hash table and not by,
             /// for example, one in order of the sorting key or one read from a projection.
-            "MemoryBytes Nullable(UInt64))), "
-
-        /// One row per index a `ReadFromMergeTree` applied, in the order it applied them.
-        "Indexes Array(Tuple("
-            "NodeId UInt64, "
-            "Type {index_type_enum}, "
-            /// The name of a skip index.
-            "Name LowCardinality(Nullable(String)), "
-            /// What the index started from: what the one before it left, or, for the first, what the read
-            /// started from, when the read reports it.
-            "InitialParts Nullable(UInt64), "
-            "SelectedParts UInt64, "
-            "InitialGranules Nullable(UInt64), "
-            "SelectedGranules UInt64)), "
-
-        /// One row per projection a `ReadFromMergeTree` analysed.
-        "Projections Array(Tuple("
-            "NodeId UInt64, "
-            "Name LowCardinality(String), "
-            "SelectedParts UInt64, "
-            "SelectedMarks UInt64, "
-            "SelectedRanges UInt64, "
-            "SelectedRows UInt64, "
-            "FilteredParts UInt64)), "
-
-        /// One row per runtime filter that was built, keyed by the step that built it, which is in `Nodes`.
-        "RuntimeFilters Array(Tuple("
-            "NodeId UInt64, "
-            "Type {filter_type_enum}, "
-            "Reason Nullable({filter_reason_enum}), "
-            "Replaced Nullable({filter_replaced_enum}), "
-            "UniqueKeys Nullable(UInt64), "
-            "Size Nullable(UInt64), "
-            "SetBits Nullable(Float64), "
-            "Probe Tuple(RowsChecked UInt64, RowsPassed UInt64, RowsSkipped UInt64, RowsBeforeReady UInt64))))";
+            "MemoryBytes Nullable(UInt64))))";
 
 constexpr std::string_view step_template =
     "NodeId UInt64, "
@@ -167,11 +132,7 @@ DataTypePtr makeType()
         fmt::arg("step", step_template),
         fmt::arg("stages", stages),
         fmt::arg("stage_fields", stage_fields),
-        fmt::arg("nullable_stage_fields", nullable_stage_fields),
-        fmt::arg("index_type_enum", indexTypeEnumType()),
-        fmt::arg("filter_type_enum", runtimeFilterEnumType(MetricKey::FilterType)),
-        fmt::arg("filter_reason_enum", runtimeFilterEnumType(MetricKey::Reason)),
-        fmt::arg("filter_replaced_enum", runtimeFilterEnumType(MetricKey::ReplacedFilterType)));
+        fmt::arg("nullable_stage_fields", nullable_stage_fields));
     return DataTypeFactory::instance().get(type_name);
 }
 
@@ -373,14 +334,11 @@ private:
     /// Where the statistics of one step go.
     struct StepTargets
     {
-        PlanValue & root;
         const CapturedStep & step;
         /// Its row in `Nodes`, `Joins` or `Aggregations`.
         PlanValue & row;
         /// The element of its `Statistics`.
         PlanValue & common;
-        /// Its row in `RuntimeFilters`, added once the step reports a runtime filter.
-        PlanValue * runtime_filter = nullptr;
     };
 
     void writeStep(PlanValue & root, const CapturedStep & step)
@@ -410,12 +368,9 @@ private:
         {
             auto & common = row.at(PlanJSONKeys::statistics);
             common.markPresent();
-            StepTargets targets{.root = root, .step = step, .row = row, .common = common};
+            StepTargets targets{.step = step, .row = row, .common = common};
             writeStatistics(targets, *step.statistics);
         }
-
-        writeIndexes(root, step);
-        writeProjections(root, step);
     }
 
     /// The tuple a group, or what a join reported about a stage, goes to.
@@ -423,16 +378,6 @@ private:
     {
         if (target == PlanStatisticsTarget::common)
             return targets.common;
-
-        if (target == PlanStatisticsTarget::runtime_filter)
-        {
-            if (!targets.runtime_filter)
-            {
-                targets.runtime_filter = &targets.root.append(PlanStatisticsTarget::runtime_filter);
-                targets.runtime_filter->set(PlanJSONKeys::node_id, targets.step.id);
-            }
-            return *targets.runtime_filter;
-        }
 
         /// A statistic of a kind of step, reported by a step that is not of that kind.
         if (target != arrayOf(targets.step.kind))
@@ -450,6 +395,9 @@ private:
 
         for (const auto & group : data.step_metric_groups)
         {
+            if (!isStoredGroup(group.key))
+                continue;
+
             /// The work intervals were not collected, and the group holds placeholders.
             if ((group.key == MetricGroupKey::Time || group.key == MetricGroupKey::Concurrency) && !hasCollectedMetrics(group))
                 continue;
@@ -482,17 +430,11 @@ private:
     }
 
     /// A value to store for the metric: empty when the step did not collect it, or when it is derived.
-    std::optional<Field> valueOf(MetricGroupKey group, const StepMetric & metric, std::string_view target)
+    static std::optional<Field> valueOf(MetricGroupKey group, const StepMetric & metric)
     {
         if (isDerivedMetric(group, metric.key))
             return std::nullopt;
-
-        auto value = metricToField(metric);
-        if (value && value->getType() == Field::Types::String && target == PlanStatisticsTarget::runtime_filter
-            && (metric.key == MetricKey::FilterType || metric.key == MetricKey::Reason || metric.key == MetricKey::ReplacedFilterType))
-            return runtimeFilterValueToColumn(metric.key, value->safeGet<String>());
-
-        return value;
+        return metricToField(metric);
     }
 
     /// Returns the bytes the group reports spilled from a side of a join.
@@ -504,7 +446,7 @@ private:
         UInt64 spilled = 0;
         for (const auto & metric : group.metrics)
         {
-            auto value = valueOf(group.key, metric, placement.target);
+            auto value = valueOf(group.key, metric);
             if (!value)
                 continue;
 
@@ -672,51 +614,8 @@ private:
                 "The step `{}` reports metrics of its stage `{}`, which the query plan column has no place for", targets.step.type, stage.name);
         const auto group = side == PlanJSONKeys::build ? MetricGroupKey::Build : MetricGroupKey::Probe;
         for (const auto & metric : stage.inline_metrics)
-            if (auto value = valueOf(group, metric, PlanStatisticsTarget::join))
+            if (auto value = valueOf(group, metric))
                 target.set(fieldName(metric.key), std::move(*value));
-    }
-
-    void writeIndexes(PlanValue & root, const CapturedStep & step)
-    {
-        const auto & indexes = step.indexes;
-        for (size_t i = 0; i < indexes.size(); ++i)
-        {
-            const auto & stat = indexes[i];
-            /// Nothing was applied.
-            if (stat.type == PlanIndexType::None)
-                continue;
-
-            auto & index = root.append(PlanJSONKeys::indexes);
-            index.set(PlanJSONKeys::node_id, step.id);
-            index.set(PlanJSONKeys::type, String(magic_enum::enum_name(stat.type)));
-            if (!stat.name.empty())
-                index.set(PlanJSONKeys::name, stat.name);
-
-            /// What an index started from is what the entry before it left: the index before it, or the
-            /// `None` entry of what the read started from.
-            if (i)
-            {
-                index.set(PlanJSONKeys::index_initial_parts, indexes[i - 1].num_parts_after);
-                index.set(PlanJSONKeys::index_initial_granules, indexes[i - 1].num_granules_after);
-            }
-            index.set(PlanJSONKeys::index_selected_parts, stat.num_parts_after);
-            index.set(PlanJSONKeys::index_selected_granules, stat.num_granules_after);
-        }
-    }
-
-    void writeProjections(PlanValue & root, const CapturedStep & step)
-    {
-        for (const auto & stat : step.projections)
-        {
-            auto & projection = root.append(PlanJSONKeys::projections);
-            projection.set(PlanJSONKeys::node_id, step.id);
-            projection.set(PlanJSONKeys::name, stat.name);
-            projection.set(PlanJSONKeys::index_selected_parts, stat.selected_parts);
-            projection.set(PlanJSONKeys::projection_selected_marks, stat.selected_marks);
-            projection.set(PlanJSONKeys::projection_selected_ranges, stat.selected_ranges);
-            projection.set(PlanJSONKeys::projection_selected_rows, stat.selected_rows);
-            projection.set(PlanJSONKeys::projection_filtered_parts, stat.filtered_parts);
-        }
     }
 
     /// Whether the wall clock of the stages was measured, `log_query_plans_stage_time`.
