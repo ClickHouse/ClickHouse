@@ -8542,6 +8542,8 @@ Possible values:
 - `7` — Also carries the UUID of the parent table, which a `Replicated` database uses to execute the query only if the table exists.
 - `8` — Also carries the user and the roles of the initiator, which the hosts use with the server setting `distributed_ddl_use_initial_user_and_roles`.
 
+Since version 27.1, with that server setting an entry has at least version `8`, whatever the value of this setting.
+
 Cloud default value: `6`.
 )", 0) \
     \
