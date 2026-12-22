@@ -2,8 +2,8 @@
 title: 'GCP customized setup'
 slug: /cloud/reference/byoc/onboarding/customization-gcp
 sidebarTitle: 'GCP customized setup'
-keywords: ['BYOC', 'cloud', 'bring your own cloud', 'onboarding', 'GCP', 'VPC']
-description: 'Deploy ClickHouse BYOC into your existing GCP VPC'
+keywords: ['BYOC', 'cloud', 'bring your own cloud', 'onboarding', 'GCP', 'VPC', 'IAM']
+description: 'Deploy ClickHouse BYOC into your existing GCP VPC, with your own IAM service accounts'
 doc_type: 'reference'
 ---
 
@@ -92,3 +92,71 @@ The grants the module adds to your host project are narrow, but they are not all
 The last row is the only write access, and it is granted to your own project's GKE service agent rather than to ClickHouse. The ClickHouse management service account never writes to the host project. The module also enables the `container.googleapis.com` API on the host project, which provisions that project's own GKE service agent.
 
 Then enter the host project in the **Shared VPC host project ID** field described above. If you want private link, create a separate `PRIVATE_SERVICE_CONNECT` subnet in the host project, in the same network and region as the node subnet. It sits alongside the node subnet rather than replacing it, and it is not the subnet you pass as `shared_vpc_host_private_subnet_id`.
+
+## Customer-managed IAM on GCP {#customer-managed-iam-gcp}
+
+With customer-managed IAM, you create the service accounts and IAM grants for each BYOC infrastructure yourself. ClickHouse Cloud does not create them.
+
+<Info>
+Customer-managed IAM on GCP is in private preview and applies only to new BYOC infrastructures. You cannot enable or disable it on an existing infrastructure. Before you start, contact ClickHouse Support to enable customer-managed IAM for your organization.
+</Info>
+
+In this setup, you manage IAM in your project directly:
+
+- Remove IAM write permissions from the `clickhouse-management` service account.
+- Create the service accounts and IAM grants for each BYOC infrastructure.
+- Manage all service accounts, custom roles, and IAM grants in your project.
+
+ClickHouse Cloud keeps `clickhouseWorkloadIdentityBinderRole` on the per-infrastructure service accounts that use Workload Identity. An IAM Condition limits this role to `roles/iam.workloadIdentityUser` grants so ClickHouse Cloud can connect its workloads.
+
+<Note>
+GCP IAM limits which roles ClickHouse Cloud receives, but many grants still apply to the entire project. The project remains the trust boundary. Use a dedicated GCP project for ClickHouse BYOC, especially for sensitive workloads. If you need further hardening, [contact ClickHouse Support](/products/cloud/features/support).
+</Note>
+
+<Steps>
+<Step title="Configure the management service account without IAM write permissions" id="byo-iam-gcp-management">
+During the [initial BYOC setup](/products/bring-your-own-cloud/onboarding/standard), set `include_iam_write_permissions = false` on the onboarding module. To use transparent data encryption (TDE), also set `include_tde_permissions = true`.
+
+```hcl
+module "clickhouse_onboarding" {
+  source                        = "ClickHouse/byoc-onboarding/google"
+  # ... the other inputs of the initial setup ...
+  include_iam_write_permissions = false
+}
+```
+
+Set `include_iam_write_permissions = false` only in a project where every BYOC infrastructure uses customer-managed IAM. Default-mode infrastructures require IAM write permissions.
+
+If you omit `version`, Terraform installs the latest release of the module. To pin a version, add a Terraform version constraint, such as `version = "~> 3.1"`.
+</Step>
+<Step title="Create the per-infrastructure service accounts" id="byo-iam-gcp-per-infra">
+Before ClickHouse provisions a BYOC infrastructure, create its service accounts and IAM grants with the `per-infra-iam` module. ClickHouse provides the spoken name of the infrastructure.
+
+```hcl
+module "clickhouse_per_infra_iam" {
+  source = "ClickHouse/byoc-onboarding/google//modules/per-infra-iam"
+
+  project_id  = "<your-byoc-project-id>"
+  spoken_name = "<spoken-name-provided-by-clickhouse>"
+  region      = "<gcp-region-of-the-infrastructure>"
+
+  depends_on = [module.clickhouse_onboarding]
+}
+```
+
+To restore backups from another customer-managed IAM infrastructure in the same project, add its spoken name to `restore_source_spoken_names`. You cannot restore backups from a default-mode infrastructure.
+
+If you pin a version, match the version of the onboarding module. Apply the onboarding module before the `per-infra-iam` module. Keep `depends_on` so Terraform applies the modules in that order.
+
+After `terraform apply` succeeds, ask ClickHouse to create the infrastructure with customer-managed IAM, that spoken name, and that `region`. The `per-infra-iam` module limits bucket and key grants to that region. Pre-flight validation verifies that the service accounts exist at a supported version and have `clickhouseWorkloadIdentityBinderRole`.
+</Step>
+<Step title="Keep the per-infrastructure service accounts up to date" id="byo-iam-gcp-keep-up-to-date">
+<Warning>
+ClickHouse periodically adds service accounts and permissions for new platform features. When ClickHouse notifies you of an update, apply the latest release of the `per-infra-iam` module. An outdated release can cause infrastructure provisioning and upgrades to fail.
+</Warning>
+</Step>
+</Steps>
+
+To terminate an infrastructure, terminate it in ClickHouse Cloud first. Then remove its `per-infra-iam` module block and run `terraform apply`. Do not run `terraform destroy` on a configuration that includes the onboarding module. That command deletes `clickhouse-management` and the custom roles that other infrastructures in the project use. ClickHouse does not delete service accounts that you create.
+
+For the roles and permissions of each service account, see [BYOC privilege on GCP](/products/bring-your-own-cloud/reference/privilege-gcp).
