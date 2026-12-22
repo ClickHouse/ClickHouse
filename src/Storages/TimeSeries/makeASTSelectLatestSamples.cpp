@@ -2,6 +2,7 @@
 
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/TimeSeries/PrometheusStaleMarker.h>
+#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -32,7 +33,7 @@ namespace
         const ASTPtr & min_time,
         const ASTPtr & max_time)
     {
-        ASTs selects;
+        auto list_of_selects = make_intrusive<ASTExpressionList>();
         for (const auto & selector : selectors)
         {
             PrometheusQueryToSQL::SelectQueryBuilder builder;
@@ -49,10 +50,15 @@ namespace
                 max_time->clone(),
                 make_intrusive<ASTLiteral>(String{"timestamp_and_value"}));
 
-            selects.push_back(builder.getSelectQuery());
+            auto select = builder.getSelectQuery();
+            list_of_selects->children.push_back(select->as<ASTSelectWithUnionQuery &>().list_of_selects->children.at(0));
         }
 
-        return makeASTUnionAll(std::move(selects));
+        auto union_query = make_intrusive<ASTSelectWithUnionQuery>();
+        union_query->union_mode = SelectUnionMode::UNION_ALL;
+        union_query->children.push_back(std::move(list_of_selects));
+        union_query->list_of_selects = union_query->children.back();
+        return union_query;
     }
 }
 

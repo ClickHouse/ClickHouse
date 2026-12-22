@@ -22,6 +22,7 @@ public:
         /// most `joined_dictionary_bytes` of them, and at most `joined_dictionary_bytes_per_row` per row.
         size_t joined_dictionary_bytes = 0;
         size_t joined_dictionary_bytes_per_row = 0;
+        size_t avg_left_bytes_per_row = 0;
 
         bool need_filter = false;
         bool is_join_get = false;
@@ -46,6 +47,8 @@ public:
 
     void setNextBlock(ScatteredBlock && block);
 
+    static size_t getAvgBytesPerRow(const Block & block);
+
     [[nodiscard]] std::optional<size_t> getMatchedRightRows() const override { return matched_right_rows; }
 
     ~HashJoinResult() override;
@@ -63,6 +66,7 @@ private:
     IColumn::Offsets matched_rows;
 
     size_t next_row = 0;
+    size_t next_matched_rows_it = 0;
     size_t next_row_ref = 0;
     size_t num_joined_rows = 0;
     size_t copied_right_keys_bytes_per_row = 0;
@@ -78,6 +82,8 @@ private:
 
         IColumn::Offsets offsets;
         IColumn::Filter filter;
+
+        std::span<UInt64> matched_rows;
 
         bool is_last;
 

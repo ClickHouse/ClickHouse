@@ -23,7 +23,6 @@
 #include <Common/TargetSpecific.h>
 #include <base/MemorySanitizer.h>
 #include <base/defines.h>
-#include <base/simd.h>
 #include <base/unaligned.h>
 
 #include <algorithm>
@@ -31,7 +30,7 @@
 #include <cstring>
 
 /// `MINLZ_FORCE_GENERIC_KERNELS` is for the tests only: it builds the portable kernels on every architecture.
-#if CH_SIMD_ARM && !defined(MINLZ_FORCE_GENERIC_KERNELS)
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(MINLZ_FORCE_GENERIC_KERNELS)
 #    include <arm_neon.h>
 #    define MINLZ_PIVCO_NEON 1
 #else

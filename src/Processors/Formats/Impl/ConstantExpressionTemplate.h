@@ -53,7 +53,6 @@ class ConstantExpressionTemplate : boost::noncopyable
 
         VectorWithMemoryTracking<SpecialParserType> special_parser;
         bool null_as_default;
-        UInt64 hash = 0;
     };
 
 public:
@@ -68,7 +67,6 @@ public:
         explicit Cache(size_t max_size_ = 4096) : max_size(max_size_) {}
 
         /// Deduce template of expression of type result_column_type and add it to cache (or use template from cache)
-        /// null_as_default is the format setting; a NULL result becomes the default only if result_column_type cannot contain NULL.
         TemplateStructurePtr getFromCacheOrConstruct(const DataTypePtr & result_column_type,
                                                      bool null_as_default,
                                                      TokenIterator expression_begin,
@@ -78,8 +76,6 @@ public:
                                                      ContextPtr context,
                                                      bool * found_in_cache = nullptr,
                                                      const String & salt = {});
-
-        [[nodiscard]] bool contains(const ConstantExpressionTemplate & expression_template) const;
     };
 
     explicit ConstantExpressionTemplate(const TemplateStructurePtr & structure_)
@@ -88,8 +84,7 @@ public:
     /// Read expression from istr, assert it has the same structure and the same types of literals (template matches)
     /// and parse literals into temporary columns
     bool parseExpression(
-        ReadBuffer & istr, const TokenIterator & token_iterator, const FormatSettings & format_settings, const Settings & settings,
-        bool match_fresh_deduction = false);
+        ReadBuffer & istr, const TokenIterator & token_iterator, const FormatSettings & format_settings, const Settings & settings);
 
     /// Evaluate batch of expressions were parsed using template.
     /// If template was deduced with null_as_default == true, set bits in nulls for NULL values in column_idx, starting from offset.
@@ -103,12 +98,10 @@ private:
         const TokenIterator & token_iterator,
         const FormatSettings & format_settings,
         size_t & cur_column,
-        const Settings & settings,
-        bool match_fresh_deduction);
+        const Settings & settings);
     NO_SANITIZE_UNSIGNED_OVERFLOW
     bool parseLiteralAndAssertType(
-        ReadBuffer & istr, const TokenIterator & token_iterator, const IDataType * type, size_t column_idx, const Settings & settings,
-        bool match_fresh_deduction, TokenIterator & lexed);
+        ReadBuffer & istr, const TokenIterator & token_iterator, const IDataType * type, size_t column_idx, const Settings & settings);
 
     TemplateStructurePtr structure;
     MutableColumns columns;

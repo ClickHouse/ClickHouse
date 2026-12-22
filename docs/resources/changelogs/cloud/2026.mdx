@@ -10,28 +10,6 @@ rss: true
 
 In addition to this ClickHouse Cloud changelog, please see the [Cloud Compatibility](/products/cloud/guides/cloud-compatibility) page.
 
-<Update label="2026-12-14">
-
-This week brings Gen 2 compute in private preview, a new tool for migrating from Heroku Postgres to ClickHouse Managed Postgres, and more flexible dashboards in Langfuse.
-
-## New features {#2026-12-14-new-features}
-
-### Gen 2 compute is available in private preview {#gen-2-compute-is-available-in-private-preview}
-
-You can now create new ClickHouse Cloud services on Gen 2 compute, which offers roughly 30–50% better performance than Gen 1 at the same CPU and memory footprint, depending on your workload. Gen 2 is available by request for Scale and Enterprise tiers on AWS in `us-east-1`, `us-east-2`, `us-west-2`, and `eu-central-1`. Manual and scheduled scaling are supported; autoscaling and idling are coming soon. Gen 2 has a higher price than Gen 1, and existing services remain on Gen 1 at their current price. Contact your account team to request access and see the [compute generations documentation](/products/cloud/features/compute-generations) for details.
-
-### Migrate from Heroku Postgres to ClickHouse Managed Postgres {#migrate-from-heroku-postgres-to-clickhouse-managed-postgres}
-
-The new open-source [chmig](https://github.com/ClickHouse/chmig) tool helps you migrate from Heroku Postgres to ClickHouse Managed Postgres with minimal downtime, including from environments with restricted database access. See the project's README for setup instructions and the migration workflow.
-
-## Integrations {#2026-12-14-integrations}
-
-### More flexible Langfuse dashboards {#more-flexible-langfuse-dashboards}
-
-Langfuse dashboard widgets can now combine filtered queries with formulas, so you can track metrics such as cost per trace and error rate directly in a dashboard. Ask Halo to build and maintain dashboards in plain language, or use a coding agent through the Langfuse MCP server. See the [Langfuse announcement](https://langfuse.com/changelog/2026-12-09-dashboard-widgets-and-agents) for examples.
-
-</Update>
-
 <Update label="2026-12-07">
 
 This week brings the general availability of replica-aware routing for eligible ClickHouse Cloud and BYOC deployments, plus Everpure FlashBlade support for ClickHouse Private and ClickHouse Government. Postgres and MySQL CDC ClickPipes now support native JSON type mapping, and we're also highlighting a new on-demand course on using dbt with ClickHouse.

@@ -6,6 +6,7 @@
 #include <Common/Stopwatch.h>
 #include <Common/EventRateMeter.h>
 
+#include <iostream>
 #include <mutex>
 #include <unistd.h>
 #include <unordered_map>
@@ -14,7 +15,6 @@
 namespace DB
 {
 
-class WriteBuffer;
 class WriteBufferFromFileDescriptor;
 
 struct ThreadEventData
@@ -42,10 +42,12 @@ public:
 
     explicit ProgressIndication
     (
+        std::ostream & output_stream_ = std::cout,
         int in_fd_ = STDIN_FILENO,
         int err_fd_ = STDERR_FILENO
     )
-        : in_fd(in_fd_),
+        : output_stream(output_stream_),
+        in_fd(in_fd_),
         err_fd(err_fd_)
     {
     }
@@ -54,9 +56,8 @@ public:
     void writeProgress(WriteBufferFromFileDescriptor & message, std::unique_lock<std::mutex> & message_lock);
     void clearProgressOutput(WriteBufferFromFileDescriptor & message, std::unique_lock<std::mutex> & message_lock);
 
-    /// Write summary: the rest of a line and, if the peak memory usage is known, the beginning of the next one.
-    /// The line that is finished here is flushed, and the caller finishes and flushes the last one.
-    void writeFinalProgress(WriteBuffer & out);
+    /// Write summary.
+    void writeFinalProgress();
 
     /// Reset progress values.
     void resetProgress();
@@ -170,6 +171,7 @@ private:
     mutable std::mutex profile_events_mutex;
     mutable std::mutex progress_mutex;
 
+    std::ostream & output_stream;
     int in_fd;
     int err_fd;
 };

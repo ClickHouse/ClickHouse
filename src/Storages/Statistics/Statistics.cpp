@@ -80,11 +80,6 @@ void StatisticsUtils::updateMax(Field & accumulator, const Field & value)
         accumulator = value;
 }
 
-bool StatisticsUtils::hasNaNInOneBoundOnly(const Field & min, const Field & max)
-{
-    return isNaNField(min) != isNaNField(max);
-}
-
 namespace
 {
 
@@ -916,13 +911,13 @@ String ColumnStatistics::getNameForLogs() const
     return ret;
 }
 
-ColumnsStatistics::ColumnsStatistics(const ColumnsDescription & columns, const NameSet & exclude_columns)
+ColumnsStatistics::ColumnsStatistics(const ColumnsDescription & columns)
 {
     const auto & factory = MergeTreeStatisticsFactory::instance();
 
     for (const auto & column : columns)
     {
-        if (!column.statistics.empty() && !exclude_columns.contains(column.name))
+        if (!column.statistics.empty())
             emplace(column.name, factory.get(column));
     }
 }

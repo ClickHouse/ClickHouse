@@ -290,7 +290,6 @@ private:
     ColumnPtr filterString(FilterView filt, ssize_t result_size_hint) const;
     ColumnPtr filterTuple(FilterView filt, ssize_t result_size_hint) const;
     ColumnPtr filterNullable(FilterView filt, ssize_t result_size_hint) const;
-    ColumnPtr filterLowCardinality(FilterView filt, ssize_t result_size_hint) const;
     ColumnPtr filterGeneric(FilterView filt, ssize_t result_size_hint) const;
 
     template <typename T>
@@ -299,7 +298,6 @@ private:
     void filterString(FilterView filt);
     void filterTuple(FilterView filt);
     void filterNullable(FilterView filt);
-    void filterLowCardinality(FilterView filt);
     void filterGeneric(FilterView filt);
 
     int compareAtImpl(size_t n, size_t m, const IColumn & rhs_, int nan_direction_hint, const Collator * collator=nullptr) const;

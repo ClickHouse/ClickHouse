@@ -117,16 +117,6 @@ void ASTColumns::readJSON(const Poco::JSON::Object & json)
 
     readDeclarationList.operator()<ASTCodecDeclaration>("codec_declarations", codec_declarations);
     readDeclarationList.operator()<ASTIndexDeclaration>("indices", indices);
-
-    /// Only `ParserCreateIndexQuery` sets `part_of_create_index_query`, for the index of a standalone `CREATE INDEX`,
-    /// which prints the index name itself. An index of a `Columns` node with the flag is formatted without its name,
-    /// so `CREATE TABLE` would store a definition that does not parse.
-    if (indices)
-        for (const auto & element : indices->children)
-            if (element->as<ASTIndexDeclaration &>().part_of_create_index_query)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "'part_of_create_index_query' is not allowed for an index in `Columns` during AST JSON deserialization");
-
     readDeclarationList.operator()<ASTConstraintDeclaration>("constraints", constraints);
     readDeclarationList.operator()<ASTProjectionDeclaration>("projections", projections);
 
@@ -1164,20 +1154,14 @@ void ASTCreateQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettings & 
         ostr << " CLONE";
     };
 
-    /// A query SETTINGS right after the storage (or its last TimeSeries target engine) is parsed back as that storage's,
-    /// so then `AS table` goes after the storage and its targets, the other place the parser accepts it.
-    const bool as_table_after_storage = storage && !comment && frame.parent_has_trailing_settings;
-    auto write_as_table = [&]
+    if (!as_table.empty())
     {
         add_empty_if_needed();
         add_clone_if_needed();
         ostr
             << " AS "
             << (!as_database.empty() ? backQuoteIfNeed(as_database) + "." : "") << backQuoteIfNeed(as_table);
-    };
-
-    if (!as_table.empty() && !as_table_after_storage)
-        write_as_table();
+    }
 
     if (as_table_function)
     {
@@ -1250,9 +1234,6 @@ void ASTCreateQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettings & 
                 ASTViewTargets::formatTarget(target, ostr, settings, state, frame, time_series_version);
         }
     }
-
-    if (!as_table.empty() && as_table_after_storage)
-        write_as_table();
 
     if (dictionary)
         dictionary->format(ostr, settings, state, frame);

@@ -18,10 +18,10 @@ namespace List
 /// Error codes in the order of their declaration.
 std::span<const ErrorCode> codes();
 
-/// The name of the declared error code `codes()[index]`.
-std::string_view name(size_t index);
+/// The name of every declared error code, `names()[i]` being the name of `codes()[i]`.
+std::span<const std::string_view> names();
 
-/// Pairs of (error code, its position in `codes()`), sorted by the error code, to look codes up.
+/// Pairs of (error code, its position in `codes()` and `names()`), sorted by the error code, to look codes up.
 std::span<const std::pair<ErrorCode, size_t>> sortedCodes();
 
 }

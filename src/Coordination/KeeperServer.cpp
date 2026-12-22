@@ -952,7 +952,7 @@ RaftAppendResult KeeperServer::putRequestBatch(const KeeperRequestsForSessions &
 
 bool KeeperServer::isLeader() const
 {
-    return raft_instance && raft_instance->is_leader();
+    return raft_instance->is_leader();
 }
 
 bool KeeperServer::isObserver() const
