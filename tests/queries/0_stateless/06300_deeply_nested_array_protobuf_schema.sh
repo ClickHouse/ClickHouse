@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-msan
+# Tags: long, no-fasttest, no-msan
 # no-fasttest: needs the Protobuf format.
 # no-msan: the analysis of a type this deep is too slow under MSan.
 
@@ -12,7 +12,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 python3 -c "
 query = 'SELECT 1 AS x'
-for _ in range(50):
+for _ in range(60):
     query = 'SELECT ' + '[' * 200 + 'x' + ']' * 200 + ' AS x FROM (' + query + ')'
 print(query + ' FORMAT Protobuf')" \
     | ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" --data-binary @- \
