@@ -12,6 +12,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/SortingStep.h>
 
 #include <fmt/format.h>
@@ -183,16 +184,6 @@ bool canPushBelowStep(IQueryPlanStep * step, NameSet & columns_pinned_by_step)
         columns_pinned_by_step.insert(filter->getFilterColumnName());
         return true;
     }
-
-    return false;
-}
-
-bool hasDuplicatedNames(const Block & header)
-{
-    UnorderedSetWithMemoryTracking<std::string_view> seen;
-    for (const auto & column : header)
-        if (!seen.insert(column.name).second)
-            return true;
 
     return false;
 }

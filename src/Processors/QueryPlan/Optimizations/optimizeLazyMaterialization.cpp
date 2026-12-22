@@ -649,6 +649,11 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
     {
         IQueryPlanStep * step = node->step.get();
 
+        /// The new steps find their columns by names, and a half of a split step returns its outputs before
+        /// the columns that pass through. So two columns of one name can change places.
+        if (hasDuplicatedNames(*step->getOutputHeader()))
+            return false;
+
         PlanStepWithRequiredDAGPositions step_to_split;
         step_to_split.step = step;
 
