@@ -9,9 +9,10 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-# The plans of separate queries are compared, so the join order must not be random.
+# The plans of separate queries are compared, so the join order must not be random. With parallel replicas the plans depend
+# on the cluster, and a read sent to the replicas is not checked for projections here.
 SETTINGS="SET enable_analyzer = 1; SET explain_query_plan_default = 'legacy'; SET query_plan_max_optimizations_to_apply = 10000;
-SET query_plan_optimize_join_order_randomize = 0;"
+SET query_plan_optimize_join_order_randomize = 0; SET enable_parallel_replicas = 0;"
 
 ${CLICKHOUSE_CLIENT} <<EOF
 ${SETTINGS}
