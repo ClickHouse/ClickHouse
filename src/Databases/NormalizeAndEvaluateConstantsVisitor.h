@@ -2,9 +2,8 @@
 
 #include <Core/QualifiedTableName.h>
 #include <Parsers/IAST_fwd.h>
-#include <Parsers/InDepthNodeVisitor.h>
+#include <Interpreters/InDepthNodeVisitor.h>
 #include <Databases/DDLLoadingDependencyVisitor.h>
-#include <Interpreters/Context_fwd.h>
 
 
 namespace DB

@@ -11,19 +11,18 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 $CLICKHOUSE_CLIENT -q "
 drop table if exists many_mutations;
-create table many_mutations (x UInt32, y UInt32) engine = MergeTree order by x settings number_of_mutations_to_delay = 0, number_of_mutations_to_throw = 0, max_parts_to_merge_at_once = 1, lock_acquire_timeout_for_background_operations=600;
+create table many_mutations (x UInt32, y UInt32) engine = MergeTree order by x settings number_of_mutations_to_delay = 0, number_of_mutations_to_throw = 0, max_parts_to_merge_at_once = 1;
 insert into many_mutations select number, number + 1 from numbers(2000);
 system stop merges many_mutations;
 "
 
 $CLICKHOUSE_CLIENT -q "select count() from many_mutations"
 
-# 20 queries of 1000 commands apply the same 20000 commands in one mutation, with 20 mutation entries instead of 20000
-commands=$(for i in {1..1000}; do echo "delete where y = ${i} * 2"; done | paste -sd, -)
-
 job()
 {
-   $CLICKHOUSE_CURL -sS $CLICKHOUSE_URL -d "alter table many_mutations $commands settings mutations_sync = 0"
+   for i in {1..1000}; do
+     $CLICKHOUSE_CURL -sS $CLICKHOUSE_URL -d "alter table many_mutations delete where y = ${i} * 2 settings mutations_sync = 0"
+   done
 }
 
 job &
