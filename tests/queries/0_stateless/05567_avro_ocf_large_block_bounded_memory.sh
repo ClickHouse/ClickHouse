@@ -95,6 +95,22 @@ run()
     ${CLICKHOUSE_LOCAL} --input-format Avro -S "$STRUCTURE" --query "$1 $LIMIT" < "${WORK_DIR}/$2.avro"
 }
 
+# Prints `rejected` only for a controlled error about the data: a `DB::Exception` that is not the memory limit, with no
+# signal or sanitizer report. A crash on the truncated input must fail the test, not count as a rejection.
+check_rejected()
+{
+    local status=$1 out=$2
+    if [[ $status -eq 0 ]]; then
+        echo "UNEXPECTED success: $out"
+    elif [[ "$out" == *MEMORY_LIMIT_EXCEEDED* ]]; then
+        echo "UNEXPECTED memory limit: $out"
+    elif [[ "$out" == *Sanitizer* || "$out" == *"Received signal"* ]] || ! grep -qE 'Code: [0-9]+\. DB::Exception' <<< "$out"; then
+        echo "UNEXPECTED failure (status $status): $out"
+    else
+        echo "rejected"
+    fi
+}
+
 for codec in null deflate
 do
     echo "$codec: limit"
@@ -109,11 +125,6 @@ do
     run "SELECT count(), sum(length(s)), sum(cityHash64(toUInt64(id), s)) = $EXPECTED_WIDE FROM table" "wide_$codec"
 
     echo "$codec: truncated"
-    if out=$(run "SELECT count() FROM table" "truncated_$codec" 2>&1); then
-        echo "UNEXPECTED success: $out"
-    elif [[ "$out" == *MEMORY_LIMIT_EXCEEDED* ]]; then
-        echo "UNEXPECTED memory limit: $out"
-    else
-        echo "rejected"
-    fi
+    out=$(run "SELECT count() FROM table" "truncated_$codec" 2>&1)
+    check_rejected $? "$out"
 done

@@ -107,6 +107,22 @@ run()
     ${CLICKHOUSE_LOCAL} --input-format Avro -S "$1" --query "$2 $LIMIT" < "${WORK_DIR}/$3.avro"
 }
 
+# Prints `rejected` only for a controlled error about the data: a `DB::Exception` that is not the memory limit, with no
+# signal or sanitizer report. A crash on the truncated input must fail the test, not count as a rejection.
+check_rejected()
+{
+    local status=$1 out=$2
+    if [[ $status -eq 0 ]]; then
+        echo "UNEXPECTED success: $out"
+    elif [[ "$out" == *MEMORY_LIMIT_EXCEEDED* ]]; then
+        echo "UNEXPECTED memory limit: $out"
+    elif [[ "$out" == *Sanitizer* || "$out" == *"Received signal"* ]] || ! grep -qE 'Code: [0-9]+\. DB::Exception' <<< "$out"; then
+        echo "UNEXPECTED failure (status $status): $out"
+    else
+        echo "rejected"
+    fi
+}
+
 for codec in null deflate
 do
     for kind in array map longs
@@ -120,12 +136,7 @@ do
     echo "$codec: truncated"
     for query in "SELECT id FROM table" "SELECT count() FROM table"
     do
-        if out=$(run "id Int64" "$query" "truncated_$codec" 2>&1); then
-            echo "UNEXPECTED success: $out"
-        elif [[ "$out" == *MEMORY_LIMIT_EXCEEDED* ]]; then
-            echo "UNEXPECTED memory limit: $out"
-        else
-            echo "rejected"
-        fi
+        out=$(run "id Int64" "$query" "truncated_$codec" 2>&1)
+        check_rejected $? "$out"
     done
 done

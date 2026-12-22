@@ -66,6 +66,22 @@ run()
     ${CLICKHOUSE_LOCAL} --input-format Avro -S "x Nullable(String)" --query "$1" < "${WORK_DIR}/$2"
 }
 
+# Prints `rejected` only for a controlled error about the data: a `DB::Exception` that is not the memory limit, with no
+# signal or sanitizer report. A crash on the truncated input must fail the test, not count as a rejection.
+check_rejected()
+{
+    local status=$1 out=$2
+    if [[ $status -eq 0 ]]; then
+        echo "UNEXPECTED success: $out"
+    elif [[ "$out" == *MEMORY_LIMIT_EXCEEDED* ]]; then
+        echo "UNEXPECTED memory limit: $out"
+    elif [[ "$out" == *Sanitizer* || "$out" == *"Received signal"* ]] || ! grep -qE 'Code: [0-9]+\. DB::Exception' <<< "$out"; then
+        echo "UNEXPECTED failure (status $status): $out"
+    else
+        echo "rejected"
+    fi
+}
+
 echo "unselected"
 run "SELECT count(), countIf(x IS NULL) FROM table $LIMIT" unselected.avro
 
@@ -76,13 +92,6 @@ echo "selected_wide"
 run "SELECT count(), countIf(x IS NULL), sum(length(x)) FROM table $LIMIT" selected_wide.avro
 
 echo "truncated"
-if out=$(run "SELECT count() FROM table $LIMIT" truncated.avro 2>&1); then
-    echo "UNEXPECTED success: $out"
-else
-    # The value is cut short, which is a data error; a memory limit error would mean the 64 MiB was reserved up front.
-    if [[ "$out" == *MEMORY_LIMIT_EXCEEDED* ]]; then
-        echo "UNEXPECTED memory limit: $out"
-    else
-        echo "rejected"
-    fi
-fi
+# The value is cut short, which is a data error; a memory limit error would mean the 64 MiB was reserved up front.
+out=$(run "SELECT count() FROM table $LIMIT" truncated.avro 2>&1)
+check_rejected $? "$out"
