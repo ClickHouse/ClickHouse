@@ -37,12 +37,16 @@
 #include <Processors/Transforms/getSourceFromASTInsertQuery.h>
 #include <Processors/Formats/Impl/NullFormat.h>
 
+#include <Parsers/HiddenSecretsCollector.h>
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTDropQuery.h>
+#include <Parsers/ASTParallelWithQuery.h>
+#include <Interpreters/InterpreterDropQuery.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTShowProcesslistQuery.h>
@@ -197,16 +201,13 @@ namespace Setting
     extern const SettingsBool calculate_text_stack_trace;
     extern const SettingsBool deduplicate_blocks_in_dependent_materialized_views;
     extern const SettingsDialect dialect;
-    extern const SettingsOverflowMode distinct_overflow_mode;
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsBool enable_reads_from_query_cache;
     extern const SettingsSetOperationMode except_default_mode;
     extern const SettingsString framing_output_format;
-    extern const SettingsOverflowModeGroupBy group_by_overflow_mode;
     extern const SettingsBool implicit_transaction;
     extern const SettingsUInt64 interactive_delay;
     extern const SettingsSetOperationMode intersect_default_mode;
-    extern const SettingsOverflowMode join_overflow_mode;
     extern const SettingsString log_comment;
     extern const SettingsBool log_formatted_queries;
     extern const SettingsBool log_profile_events;
@@ -245,19 +246,12 @@ namespace Setting
     extern const SettingsQueryResultCacheSystemTableHandling query_cache_system_table_handling;
     extern const SettingsSeconds query_cache_ttl;
     extern const SettingsInt64 query_metric_log_interval;
-    extern const SettingsOverflowMode read_overflow_mode;
-    extern const SettingsOverflowMode read_overflow_mode_leaf;
-    extern const SettingsOverflowMode result_overflow_mode;
     extern const SettingsBool run_query_in_background;
     extern const SettingsLogsLevel send_logs_level;
     extern const SettingsString send_logs_source_regexp;
     extern const SettingsBool send_profile_events;
     extern const SettingsUInt64 session_query_ids_history_size;
-    extern const SettingsOverflowMode set_overflow_mode;
-    extern const SettingsOverflowMode sort_overflow_mode;
     extern const SettingsBool throw_on_unsupported_query_inside_transaction;
-    extern const SettingsOverflowMode timeout_overflow_mode;
-    extern const SettingsOverflowMode transfer_overflow_mode;
     extern const SettingsSetOperationMode union_default_mode;
     extern const SettingsBool use_query_cache;
     extern const SettingsBool wait_for_async_insert;
@@ -294,7 +288,6 @@ namespace ServerSetting
 
 namespace ErrorCodes
 {
-    extern const int QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE;
     extern const int INTO_OUTFILE_NOT_ALLOWED;
     extern const int INVALID_TRANSACTION;
     extern const int LOGICAL_ERROR;
@@ -552,12 +545,12 @@ addStatusInfoToQueryLogElement(QueryLogElement & element, const QueryStatusInfo 
     addPrivilegesInfoToQueryLogElement(element, context_ptr);
 }
 
-static UInt64 getQueryMetricLogInterval(ContextPtr context)
+static UInt64 getQueryMetricLogInterval(const ContextPtr & context, const QueryMetricLog & query_metric_log)
 {
     const auto & settings = context->getSettingsRef();
     auto interval_milliseconds = settings[Setting::query_metric_log_interval];
     if (interval_milliseconds < 0)
-        interval_milliseconds = context->getConfigRef().getUInt64("query_metric_log.collect_interval_milliseconds", 1000);
+        return query_metric_log.getCollectIntervalMilliseconds();
 
     return interval_milliseconds;
 }
@@ -613,6 +606,14 @@ static String hideSecretsInQueryThatIsNotParsed(
 static String formatASTForQueryLog(const IAST & ast, size_t max_length = 0)
 {
     String text = ast.formatForLogging();
+    maskCredentialsInText(text);
+    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
+}
+
+/// `formatASTForQueryLog` of an AST already formatted by `formatHidingSecretsOnly`.
+static String formattedASTForQueryLog(String text, size_t max_length)
+{
+    text = wipeSensitiveDataAndCutToLength(std::move(text), 0, true);
     maskCredentialsInText(text);
     return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
 }
@@ -752,7 +753,7 @@ QueryLogElement logQueryStart(
 
     if (auto query_metric_log = context->getQueryMetricLog(); query_metric_log && !internal)
     {
-        auto interval_milliseconds = getQueryMetricLogInterval(context);
+        auto interval_milliseconds = getQueryMetricLogInterval(context, *query_metric_log);
         if (interval_milliseconds > 0)
             query_metric_log->startQuery(elem.client_info.current_query_id, query_start_time, interval_milliseconds);
     }
@@ -764,7 +765,7 @@ static void logQueryMetricLogFinish(ContextPtr context, bool internal, String qu
 {
     if (auto query_metric_log = context->getQueryMetricLog(); query_metric_log && !internal)
     {
-        auto interval_milliseconds = getQueryMetricLogInterval(context);
+        auto interval_milliseconds = getQueryMetricLogInterval(context, *query_metric_log);
         if (info && interval_milliseconds > 0)
         {
             /// Only collect data on query finish if the elapsed time exceeds the interval to collect.
@@ -980,12 +981,13 @@ static String maskQueryTextForLogging(const String & query, size_t max_length)
     return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
 }
 
-/// The one-line format of `ast` with its secrets hidden, but without `query_masking_rules`.
-static String formatHidingSecretsOnly(const IAST & ast)
+/// The one-line format of `ast` with its secrets hidden, but without `query_masking_rules`, and the values it hides.
+static String formatHidingSecretsOnly(const IAST & ast, HiddenSecretsCollector & hidden_secrets)
 {
     WriteBufferFromOwnString buf;
     IAST::FormatSettings settings(/*one_line=*/ true);
     settings.show_secrets = false;
+    settings.hidden_secrets = &hidden_secrets;
     settings.print_pretty_type_names = false;
     settings.identifier_quoting_rule = IdentifierQuotingRule::WhenNecessary;
     settings.identifier_quoting_style = IdentifierQuotingStyle::Backticks;
@@ -1613,7 +1615,7 @@ void normalizeAnalyzerSettings(ASTPtr ast)
     }
 }
 
-/// Remove the resource-limit settings and the stream-like direct-select ban that executeASTFuzzerQueries
+/// Remove the resource-limit settings, the stream-like direct-select ban and the explicit-UUID mode that executeASTFuzzerQueries
 /// pins on the fuzz context, plus `profile` (it would re-apply a whole settings profile over them), from the
 /// query-level SETTINGS carriers of the fuzzed AST. These caps (row/time/memory/result/block-size
 /// limits) keep a single fuzzed query from running away. They are applied to the fuzz context up front, but
@@ -1638,6 +1640,7 @@ static void stripFuzzerSafetyLimitSettings(const ASTPtr & ast)
         "max_block_size",
         "min_insert_block_size_rows",
         "stream_like_engine_allow_direct_select",
+        "database_replicated_allow_explicit_uuid",
         "profile",
     };
 
@@ -2781,6 +2784,7 @@ static BlockIO executeQueryImpl(
     QueryProcessingStage::Enum stage,
     ReadBufferUniquePtr & istr,
     ASTPtr & out_ast,
+    ASTPtr & out_ast_for_fuzzer,
     ImplicitTransactionControlExecutorPtr implicit_tcl_executor,
     HTTPContinueCallback http_continue_callback,
     QueryResultDetails & result_details)
@@ -2962,9 +2966,10 @@ static BlockIO executeQueryImpl(
                 settings[Setting::implicit_select]);
             out_ast = parseQuery(parser, begin, end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
 
-            /// Settings that align the query semantics with Trino: outer joins
-            /// produce NULLs (not type defaults) and set operations use the numeric
-            /// supertype (not `Variant`).
+            /// Settings that align the query semantics with Trino: outer joins and
+            /// the subtotal rows of `ROLLUP`, `CUBE` and `GROUPING SETS` produce NULLs
+            /// (not type defaults) for the types that can be inside `Nullable`, and
+            /// set operations use the numeric supertype (not `Variant`).
             /// They are applied to the context rather than injected into the
             /// query text, so that they also hold for a query that carries its
             /// own `SETTINGS` clause and for wrappers such as `INSERT ... SELECT`
@@ -2973,7 +2978,9 @@ static BlockIO executeQueryImpl(
             if (!out_ast->as<ASTSetQuery>())
             {
                 context->setSetting("join_use_nulls", true);
+                context->setSetting("group_by_use_nulls", true);
                 context->setSetting("use_variant_as_common_type", false);
+                context->setSetting("sql_compatible_division_for_integers", true);
             }
         }
         else if (settings[Setting::dialect] == Dialect::clickhouse_json && use_request_dialect)
@@ -3220,11 +3227,12 @@ static BlockIO executeQueryImpl(
         if (out_ast && out_ast->hasSecretParts())
         {
             /// An error can quote a value the query text hides, like a setting value it rejects: the messages of
-            /// the query hide these values too. Compared without `query_masking_rules`, whose replacements would
-            /// stop the comparison.
-            CurrentThread::attachQuerySecrets(collectHiddenValues(out_ast->formatWithSecretsOneLine(), formatHidingSecretsOnly(*out_ast)));
+            /// the query hide these values too.
+            HiddenSecretsCollector hidden_secrets;
+            String hiding_secrets = formatHidingSecretsOnly(*out_ast, hidden_secrets);
+            CurrentThread::attachQuerySecrets(std::move(hidden_secrets).extractValues());
 
-            query_for_logging = formatASTForQueryLog(*out_ast, log_queries_cut_to_length);
+            query_for_logging = formattedASTForQueryLog(std::move(hiding_secrets), log_queries_cut_to_length);
         }
         else
         {
@@ -3668,6 +3676,13 @@ static BlockIO executeQueryImpl(
                 // Increment InsertQuery for async insert with inline data
                 ProfileEvents::increment(ProfileEvents::InsertQuery);
 
+                /// Report buffered data size so X-ClickHouse-Summary is not all-zero (issue #57768).
+                /// Not via QueryStatus::updateProgressIn: it may block on `priority` after the data is already queued.
+                Progress accepted_progress;
+                accepted_progress.async_accepted_bytes = result.async_accepted_bytes;
+                if (auto progress_callback = context->getProgressCallback())
+                    progress_callback(accepted_progress);
+
                 if (settings[Setting::wait_for_async_insert])
                 {
                     auto timeout = saturatedMilliseconds(settings[Setting::wait_for_async_insert_timeout].totalMilliseconds()).count();
@@ -3715,28 +3730,12 @@ static BlockIO executeQueryImpl(
             && (out_ast->as<ASTSelectQuery>() || out_ast->as<ASTSelectWithUnionQuery>());
         context->setCanUseQueryResultCache(can_use_query_result_cache);
         QueryResultCacheUsage query_result_cache_usage = QueryResultCacheUsage::None;
+        std::shared_ptr<QueryResultCacheWriter> query_result_cache_writer;
 
         /// The query result cache on disk (backed by a preconfigured filesystem cache), see setting `query_cache_on_disk_cache_name`.
         QueryResultCacheOnDiskPtr query_result_cache_on_disk;
         if (can_use_query_result_cache)
             query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(settings);
-
-        /// Bug 67476: If the query runs with a non-THROW overflow mode and hits a limit, the query result cache will store a truncated
-        /// result (if enabled). This is incorrect. Unfortunately it is hard to detect from the perspective of the query result cache that
-        /// the query result is truncated. Therefore throw an exception, to notify the user to disable either the query result cache or use
-        /// another overflow mode. This is only needed if some backend can actually store the result (e.g. not in `clickhouse-local` with
-        /// `enable_writes_to_query_cache_on_disk = 0`, where the in-memory cache is disabled).
-        if (settings[Setting::use_query_cache] && hasQueryResultCacheWriteBackend(context, query_result_cache_on_disk) && (settings[Setting::read_overflow_mode] != OverflowMode::THROW
-            || settings[Setting::read_overflow_mode_leaf] != OverflowMode::THROW
-            || settings[Setting::group_by_overflow_mode] != OverflowMode::THROW
-            || settings[Setting::sort_overflow_mode] != OverflowMode::THROW
-            || settings[Setting::result_overflow_mode] != OverflowMode::THROW
-            || settings[Setting::timeout_overflow_mode] != OverflowMode::THROW
-            || settings[Setting::set_overflow_mode] != OverflowMode::THROW
-            || settings[Setting::join_overflow_mode] != OverflowMode::THROW
-            || settings[Setting::transfer_overflow_mode] != OverflowMode::THROW
-            || settings[Setting::distinct_overflow_mode] != OverflowMode::THROW))
-            throw Exception(ErrorCodes::QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE, "use_query_cache and overflow_mode != 'throw' cannot be used together");
 
         /// If the query runs with "use_query_cache = 1", we first probe if the query result cache already contains the query result (if
         /// yes: return result from cache). If doesn't, we execute the query normally and write the result into the query result cache. Both
@@ -3762,7 +3761,7 @@ static BlockIO executeQueryImpl(
                     if (!read_from_memory_cache && !read_from_on_disk_cache)
                         return false;
 
-                    QueryResultCache::Key key(out_ast, context->getCurrentDatabase(), *settings_copy, context->getCurrentQueryId(), context->getUserID(), context->getCurrentRoles(), /* is_subquery = */ false);
+                    QueryResultCache::Key key(out_ast, context->getCurrentDatabase(), *settings_copy, context->getCurrentQueryId(), context->getUserID(), context->getCurrentRoles());
 
                     /// The probes do not record the cache profile events yet (`hasCacheEntryForKey(false)`): a query rejected by an
                     /// exhausted quota over profile events must not consume another `QueryCacheHits` / `QueryCacheMisses` /
@@ -3877,6 +3876,10 @@ static BlockIO executeQueryImpl(
                 if (QueryPlanLogCapture::canCapturePlan(context, out_ast, query, internal))
                     context->enablePlanLogCapture(QueryPlanLogCapture::collectedStatisticsFromSettings(settings));
 
+                /// The fuzzer starts from the statement as sent, before the interpreter rewrites it in place
+                if (out_ast && !internal && static_cast<double>(settings[Setting::ast_fuzzer_runs]) > 0)
+                    out_ast_for_fuzzer = out_ast->clone();
+
                 if (out_ast)
                     interpreter = InterpreterFactory::instance().get(
                         out_ast,
@@ -3988,8 +3991,7 @@ static BlockIO executeQueryImpl(
                                 context->getUserID(), context->getCurrentRoles(),
                                 settings[Setting::query_cache_share_between_users],
                                 created_at, expires_at,
-                                settings[Setting::query_cache_compress_entries],
-                                /* is_subquery = */ false);
+                                settings[Setting::query_cache_compress_entries]);
                             /// A hit is charged like the query itself, including the scalar subqueries it executed on its own.
                             key.ignore_quota = quota_ignored && !chargesExemptQueryProfileEvents(context->getProcessListElement());
                             if (result_column_origins.size() == key.header->columns())
@@ -4008,7 +4010,7 @@ static BlockIO executeQueryImpl(
                             }
                             else if (write_to_memory_cache || write_to_on_disk_cache)
                             {
-                                auto query_result_cache_writer = std::make_shared<QueryResultCacheWriter>(query_result_cache->createWriter(
+                                query_result_cache_writer = std::make_shared<QueryResultCacheWriter>(query_result_cache->createWriter(
                                      key,
                                      std::chrono::milliseconds(settings[Setting::query_cache_min_query_duration].totalMilliseconds()),
                                      settings[Setting::query_cache_squash_partial_results],
@@ -4017,8 +4019,6 @@ static BlockIO executeQueryImpl(
                                      settings[Setting::query_cache_max_entries],
                                      write_to_memory_cache,
                                      write_to_on_disk_cache));
-                                res.pipeline.writeResultIntoQueryResultCache(query_result_cache_writer);
-                                query_result_cache_usage = QueryResultCacheUsage::Write;
                             }
 
                             /// We will expose the info in HTTP headers, but only if the cache is enabled for reading (otherwise browsers should not cache either)
@@ -4031,7 +4031,8 @@ static BlockIO executeQueryImpl(
             }
         }
 
-        if (process_list_entry)
+        /// A query without a pipeline has done all its work in the interpreter, so it has finished even if it was killed meanwhile.
+        if (process_list_entry && (query_plan || res.pipeline.initialized()))
         {
             /// Query was killed before execution
             auto query_status = process_list_entry->getQueryStatus();
@@ -4095,6 +4096,14 @@ static BlockIO executeQueryImpl(
         else if (pipeline.pushing())
         {
             pipeline.setProcessListElement(context->getProcessListElement());
+        }
+
+        /// With `result_overflow_mode = 'break'`, cache the rows emitted by the final limit.
+        /// A writer upstream of the limit would see its consumer stop reading early.
+        if (query_result_cache_writer)
+        {
+            pipeline.writeResultIntoQueryResultCache(std::move(query_result_cache_writer));
+            query_result_cache_usage = QueryResultCacheUsage::Write;
         }
 
         /// Everything related to query log.
@@ -4226,14 +4235,20 @@ static BlockIO executeQueryImpl(
 std::pair<std::shared_ptr<QueryFuzzer>, std::unique_lock<std::mutex>> getGlobalASTFuzzer()
 {
     static std::mutex mutex;
+    static std::shared_ptr<QueryFuzzer> fuzzer = []
+    {
 #if WITH_COVERAGE
-    /// Under LLVM coverage builds we use a fixed seed so that the set of AST mutations
-    /// (and therefore the set of branches taken inside `QueryFuzzer`) is stable run-to-run.
-    /// Without this, coverage of `QueryFuzzer.cpp` and friends flickers between coverage runs.
-    static std::shared_ptr<QueryFuzzer> fuzzer = std::make_shared<QueryFuzzer>(pcg64(0xC0FFEEULL));
+        /// Under LLVM coverage builds we use a fixed seed so that the set of AST mutations
+        /// (and therefore the set of branches taken inside `QueryFuzzer`) is stable run-to-run.
+        /// Without this, coverage of `QueryFuzzer.cpp` and friends flickers between coverage runs.
+        auto result = std::make_shared<QueryFuzzer>(pcg64(0xC0FFEEULL));
 #else
-    static std::shared_ptr<QueryFuzzer> fuzzer = std::make_shared<QueryFuzzer>(randomSeed());
+        auto result = std::make_shared<QueryFuzzer>(randomSeed());
 #endif
+        /// Each copy is dropped right after its statement, so later queries must not use its name.
+        result->register_fuzzed_tables = false;
+        return result;
+    }();
     return {fuzzer, std::unique_lock(mutex)};
 }
 
@@ -4273,6 +4288,85 @@ static bool isReadOnlyQuery(const ASTPtr & ast)
         || kind == IAST::QueryKind::Show
         || kind == IAST::QueryKind::Describe
         || kind == IAST::QueryKind::Exists;
+}
+
+/// Nothing else drops the databases and tables the fuzzer creates, so each one gets a UUID chosen here, to be found and dropped
+/// right after its statement. The statements of `PARALLEL WITH` and `EXECUTE AS` run as internal queries, which are not fuzzed
+/// on their own. A temporary table goes with the fuzzed query's session, and an `ATTACH` without a definition brings back an
+/// existing object with its own UUID. Returns nothing for a statement with a table `ATTACH` that has a definition and no `FROM`,
+/// which is not run: with a new UUID the replicas of a `Replicated` database fail to replay it, and without one nothing drops it.
+static std::optional<VectorWithMemoryTracking<UUID>> assignUUIDsToFuzzedCreates(const ASTPtr & ast)
+{
+    VectorWithMemoryTracking<UUID> uuids;
+    VectorWithMemoryTracking<ASTPtr> statements{ast};
+    while (!statements.empty())
+    {
+        auto statement = statements.back();
+        statements.pop_back();
+
+        if (statement->as<ASTParallelWithQuery>())
+            statements.insert(statements.end(), statement->children.rbegin(), statement->children.rend());
+        else if (const auto * execute_as = statement->as<ASTExecuteAsQuery>(); execute_as && execute_as->subquery)
+            statements.push_back(execute_as->subquery);
+        else if (auto * create = statement->as<ASTCreateQuery>(); create && !create->isTemporary())
+        {
+            /// For a database, a `SETTINGS` clause without `ENGINE` defines an `Atomic` one.
+            const bool has_definition = create->columns_list
+                || (create->storage && (create->storage->engine || (!create->table && create->storage->settings)));
+            if (create->attach && create->table && !create->has_attach_from_path && has_definition)
+                return std::nullopt;
+            if (!create->attach || has_definition)
+            {
+                /// A generated name can already belong to the seed or another table or view.
+                create->replace_table = false;
+                create->create_or_replace = false;
+                create->replace_view = false;
+                create->uuid = UUIDHelpers::generateV4();
+                uuids.push_back(create->uuid);
+            }
+        }
+    }
+    return uuids;
+}
+
+/// Drops the database or table the fuzzer created with this UUID, if it still exists, under its current name.
+static void dropFuzzedCopy(const UUID & uuid, const ContextPtr & context)
+{
+    try
+    {
+        auto drop = make_intrusive<ASTDropQuery>();
+        drop->kind = ASTDropQuery::Drop;
+        drop->if_exists = true;
+        drop->sync = true;
+        /// Checked under the DDL guard of the drop, so a later object with the same name is not dropped.
+        drop->uuid = uuid;
+        {
+            /// Released before the drop, which waits until nothing uses the table.
+            auto [database, table] = DatabaseCatalog::instance().tryGetByUUID(uuid);
+            if (!database)
+                return;
+            if (table)
+            {
+                const auto table_id = table->getStorageID();
+                drop->setDatabase(table_id.database_name);
+                drop->setTable(table_id.table_name);
+                drop->is_dictionary = table->isDictionary();
+            }
+            else
+                drop->setDatabase(database->getDatabaseName());
+        }
+
+        /// The server owns the copy, so it drops the copy with its own rights.
+        auto drop_context = Context::createCopy(context->getGlobalContext());
+        drop_context->makeQueryContext();
+        drop_context->setCurrentQueryId("");
+        drop_context->setSetting("ignore_drop_queries_probability", Field(0.0));
+        InterpreterDropQuery(drop, drop_context).execute();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(getLogger("ASTFuzzer"), "Cannot drop a fuzzed copy");
+    }
 }
 
 
@@ -4401,6 +4495,10 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         /// The DDL worker can run an ON CLUSTER query after the client's next query, so run it on this server only.
         removeOnClusterFromFuzzedQuery(fuzzed_ast);
 
+        const auto created_uuids = assignUUIDsToFuzzedCreates(fuzzed_ast);
+        if (!created_uuids)
+            continue;
+
         /// The fuzzer can produce structurally invalid ASTs (e.g. mismatched children counts)
         /// that cause crashes during formatting. Catch and skip those.
         String fuzzed_query;
@@ -4431,20 +4529,17 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         ContextMutablePtr fuzz_session_context;
         ContextMutablePtr fuzz_context;
 
-        /// Everything this iteration owes once the query is over, on either outcome: the fuzzer state
-        /// it has to report the result to, and the transactions it has to release.
-        auto finish_iteration = [&](bool succeeded)
+        /// Everything this iteration owes once the query is over, on either outcome: the transactions
+        /// it has to release, and the copies it has to drop.
+        auto finish_iteration = [&]()
         {
             if (fuzz_context)
                 fuzz_context->setCurrentTransaction(NO_TRANSACTION_PTR);
             if (fuzz_session_context)
                 fuzz_session_context->setCurrentTransaction(NO_TRANSACTION_PTR);
 
-            if (!succeeded)
-            {
-                auto [fuzzer, lock] = getGlobalASTFuzzer();
-                fuzzer->notifyQueryFailed(fuzzed_ast);
-            }
+            for (const auto & uuid : *created_uuids)
+                dropFuzzedCopy(uuid, context);
         };
 
         try
@@ -4487,6 +4582,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             fuzz_context->setSetting("allow_experimental_parallel_reading_from_replicas", Field(UInt64(0)));
             /// A direct read of a stream-like table (Kafka, FileLog, ...) consumes its messages, which may belong to another session.
             fuzz_context->setSetting("stream_like_engine_allow_direct_select", Field(false));
+            /// A `CREATE` in `PARALLEL WITH` or `EXECUTE AS` keeps the UUID chosen above, so its copy is dropped.
+            fuzz_context->setSetting("database_replicated_allow_explicit_uuid", Field(UInt64(1)));
 
             /// Limit resources for each fuzzed query to prevent runaway execution.
             fuzz_context->setSetting("max_execution_time", Field(UInt64(10)));
@@ -4607,12 +4704,12 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
                 }
             }
 
-            finish_iteration(/*succeeded=*/true);
+            finish_iteration();
             base_ast = fuzzed_ast;
         }
         catch (const Exception & e)
         {
-            finish_iteration(/*succeeded=*/false);
+            finish_iteration();
             if (e.code() == ErrorCodes::AST_FUZZER_ORACLE_MISMATCH)
                 throw; /// Oracle mismatch — abort the fuzzer to make it visible in CI
             LOG_TRACE(logger, "Fuzzed query failed: {}", getCurrentExceptionMessage(/*with_stacktrace=*/false));
@@ -4620,7 +4717,7 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         catch (...)
         {
             /// E.g. a Poco::Exception from a mutated URI: it must not fail the client's query, whose result is already sent.
-            finish_iteration(/*succeeded=*/false);
+            finish_iteration();
             LOG_TRACE(logger, "Fuzzed query failed: {}", getCurrentExceptionMessage(/*with_stacktrace=*/false));
         }
     }
@@ -4682,13 +4779,14 @@ std::pair<ASTPtr, BlockIO> executeQuery(
             /*should_throw*/ true);
 
     ASTPtr ast;
+    ASTPtr ast_for_fuzzer;
     BlockIO res;
     auto implicit_tcl_executor = std::make_shared<ImplicitTransactionControlExecutor>();
     ReadBufferUniquePtr no_input_buffer;
     QueryResultDetails local_result_details;
     if (!result_details)
         result_details = &local_result_details;
-    res = executeQueryImpl(query.data(), query.data() + query.size(), context, flags, stage, no_input_buffer, ast, implicit_tcl_executor, {}, *result_details);
+    res = executeQueryImpl(query.data(), query.data() + query.size(), context, flags, stage, no_input_buffer, ast, ast_for_fuzzer, implicit_tcl_executor, {}, *result_details);
     if (const auto * ast_query_with_output = dynamic_cast<const ASTQueryWithOutput *>(ast.get()))
     {
         String format_name = resolveOutputFormatName(context, ast_query_with_output);
@@ -4747,7 +4845,7 @@ std::pair<ASTPtr, BlockIO> executeQuery(
         });
     }
 
-    addASTFuzzerFinishCallback(res, ast, context, flags);
+    addASTFuzzerFinishCallback(res, ast_for_fuzzer ? ast_for_fuzzer : ast, context, flags);
 
     return std::make_pair(std::move(ast), std::move(res));
 }
@@ -5191,6 +5289,7 @@ void executeQuery(
     });
 
     ASTPtr ast;
+    ASTPtr ast_for_fuzzer;
     /// Declared before the pipeline and the output format that write into it, so it outlives them.
     std::unique_ptr<WriteBuffer> out_file_buf;
     WriteBuffer * out_file_forwarding_buf = nullptr;
@@ -5316,7 +5415,7 @@ void executeQuery(
 
     try
     {
-        streams = executeQueryImpl(begin, end, context, flags, QueryProcessingStage::Complete, istr, ast, implicit_tcl_executor, http_continue_callback, result_details);
+        streams = executeQueryImpl(begin, end, context, flags, QueryProcessingStage::Complete, istr, ast, ast_for_fuzzer, implicit_tcl_executor, http_continue_callback, result_details);
     }
     catch (...)
     {
@@ -5565,7 +5664,7 @@ void executeQuery(
         if (implicit_tcl_executor->transactionRunning())
             implicit_tcl_executor->commit(context);
 
-        run_ast_fuzzer = makeASTFuzzerRunner(ast, context, flags);
+        run_ast_fuzzer = makeASTFuzzerRunner(ast_for_fuzzer ? ast_for_fuzzer : ast, context, flags);
 
         /// Last, so a failure of anything above leaves the compressed file unfinished.
         if (out_file_buf)

@@ -23,6 +23,7 @@
 #include <Storages/StorageValues.h>
 
 #include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/addMissingDefaults.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
@@ -33,7 +34,7 @@
 #include <Interpreters/QueryViewsLog.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InsertDeduplication.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/StorageIDMaybeEmpty.h>
 #include <Interpreters/Context.h>
 #include <Processors/Sinks/SinkToStorage.h>
@@ -73,6 +74,7 @@
 #include <Common/SensitiveDataMasker.h>
 #include <Common/logger_useful.h>
 #include <Core/DeduplicateInsert.h>
+#include <Core/Streaming/QuerySnapshots/IQuerySnapshotStore.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Names.h>
 #include <Core/Block.h>
@@ -145,6 +147,7 @@ namespace MergeTreeSetting
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int UNKNOWN_TABLE;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
@@ -721,7 +724,11 @@ private:
             /// - convert types of columns that are present in input header
             /// - extract subcolumns that are require for adding defaults
             /// - add missing defaults for columns that are present in result header but not in input header
-            auto to_convert = construct_columns_to_convert(input.getColumnsWithTypeAndName(), result_metadata->getSampleBlock().getColumnsWithTypeAndName());
+            /// The defaults below read the `EPHEMERAL` columns too, so they are converted to their declared types as well.
+            ColumnsWithTypeAndName target_columns;
+            for (const auto & column : result_metadata->getColumns().get(GetColumnsOptions::AllPhysicalAndEphemeral))
+                target_columns.emplace_back(column.type->createColumn(), column.type, column.name);
+            auto to_convert = construct_columns_to_convert(input.getColumnsWithTypeAndName(), target_columns);
 
             auto converting_types_dag = ActionsDAG::makeConvertingActions(
                 input.getColumnsWithTypeAndName(),
@@ -1137,7 +1144,7 @@ bool InsertDependenciesBuilder::insertReachesSerialDestination(
 InsertDependenciesBuilder::InsertDependenciesBuilder(
     StoragePtr table, ASTPtr query, SharedHeader insert_header,
     bool async_insert_, bool skip_destination_table_, size_t max_insert_threads,
-    ContextPtr context, bool preserve_input_order)
+    ContextPtr context, bool preserve_input_order, QuerySnapshotStorePtr query_snapshot_store_)
     : init_table_id(getInsertTableID(table, query))
     , init_storage(table)
     , init_query(query)
@@ -1145,6 +1152,7 @@ InsertDependenciesBuilder::InsertDependenciesBuilder(
     , init_context(context)
     , async_insert(async_insert_)
     , skip_destination_table(skip_destination_table_)
+    , query_snapshot_store(std::move(query_snapshot_store_))
     , views_error_registry(std::make_shared<ViewErrorsRegistry>())
     , logger(getLogger("InsertDependenciesBuilder"))
 {
@@ -1263,9 +1271,10 @@ public:
         bool ignore_errors = false;
     };
 
-    InsertCommitSink(SharedHeader header, std::vector<Session> sessions_)
+    InsertCommitSink(SharedHeader header, std::vector<Session> sessions_, QuerySnapshotStorePtr query_snapshot_store_)
         : ISink(std::move(header))
         , sessions(std::move(sessions_))
+        , query_snapshot_store(std::move(query_snapshot_store_))
     {
     }
 
@@ -1279,17 +1288,25 @@ protected:
         if (isCancelled())
             return;
 
+        QuerySnapshotPtr snapshot;
+        if (query_snapshot_store)
+        {
+            snapshot = query_snapshot_store->getLastCommittedSnapshot();
+            if (!snapshot)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot commit the insert: Query Snapshot is not completed");
+        }
+
         for (const auto & [view_id, session, ignore_errors] : sessions)
         {
             if (!ignore_errors)
             {
-                session->commit();
+                session->commit(snapshot);
                 continue;
             }
 
             try
             {
-                session->commit();
+                session->commit(snapshot);
             }
             catch (...)
             {
@@ -1304,6 +1321,7 @@ protected:
 
 private:
     std::vector<Session> sessions;
+    QuerySnapshotStorePtr query_snapshot_store;
 };
 
 }
@@ -1343,7 +1361,7 @@ ProcessorPtr InsertDependenciesBuilder::createCommitSink(SharedHeader header) co
             sessions.emplace_back(view_id, it->second, materialized_views_ignore_errors && view_id != root_view);
 
     chassert(sessions.size() == write_sessions.size());
-    return std::make_shared<InsertCommitSink>(std::move(header), std::move(sessions));
+    return std::make_shared<InsertCommitSink>(std::move(header), std::move(sessions), query_snapshot_store);
 }
 
 namespace
@@ -1580,6 +1598,10 @@ std::pair<ContextPtr, ContextPtr> InsertDependenciesBuilder::createSelectInsertC
 
     auto insert_context = Context::createCopy(select_context);
     insert_context->setQueryAccessInfo(parent_select_context->getQueryAccessInfoPtr());
+    if (dynamic_cast<StorageMaterializedView *>(storages.at(current).get()))
+        insert_context->setInsertSource(InsertSource::MaterializedView);
+    else
+        insert_context->setInsertSource(std::nullopt);
     if (!deduplicate_blocks_in_dependent_materialized_views)
         insert_context->setSetting("insert_deduplicate", Field{false});
 
@@ -1673,7 +1695,13 @@ bool InsertDependenciesBuilder::observePath(const DependencyPath & path)
     const auto & parent = path.parent(1);
     const auto & current = path.current();
 
-    auto storage = current == init_table_id ? init_storage : resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(current, init_context));
+    /// The target of a view is resolved by the same identity as the `INSERT` check on it below: the definer
+    /// of a `SQL SECURITY DEFINER` view, and nobody (no check) for `NONE` and for a view without `SQL SECURITY`.
+    ContextPtr resolve_context = init_context;
+    if (current != init_table_id && isView(parent))
+        resolve_context = metadata_snapshots.at(parent)->sql_security_type ? insert_contexts.at(parent) : init_context->getGlobalContext();
+
+    auto storage = current == init_table_id ? init_storage : resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(current, resolve_context));
     auto lock = storage ? storage->tryLockForShare(init_context->getInitialQueryId(), init_context->getSettingsRef()[Setting::lock_acquire_timeout]) : nullptr;
     if (!lock)
     {
@@ -1712,8 +1740,9 @@ bool InsertDependenciesBuilder::observePath(const DependencyPath & path)
     if (current != init_table_id && !storage->isView() && !metadata_snapshots.contains(current))
         storage->updateExternalDynamicMetadataIfExists(insert_contexts.at(parent));
 
-    auto metadata = storage->getInMemoryMetadataPtr(init_context, false);
     auto * materialized_view = dynamic_cast<StorageMaterializedView *>(storage.get());
+    /// The override of a materialized view also looks up its target, with no access check, only to copy its virtual columns.
+    auto metadata = materialized_view ? storage->IStorage::getInMemoryMetadataPtr(init_context, false) : storage->getInMemoryMetadataPtr(init_context, false);
 
     if (materialized_view && current != init_table_id)
     {
@@ -1957,7 +1986,11 @@ Chain InsertDependenciesBuilder::createSelect(StorageIDMaybeEmpty view_id) const
     }
 
 
-    auto counting = std::make_shared<CountingTransform>(output_header, insert_context->getQuota(), insert_context->getNormalizedQueryHash());
+    auto counting = std::make_shared<CountingTransform>(
+        output_header,
+        insert_context->getInsertSource(),
+        insert_context->getQuota(),
+        insert_context->getNormalizedQueryHash());
     counting->setProcessListElement(insert_context->getProcessListElement());
     counting->setProgressCallback(insert_context->getProgressCallback());
     counting->setRuntimeData(thread_groups.at(view_id));
@@ -2030,11 +2063,52 @@ Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) cons
     /// are absent from the input, never retypes present ones.
     auto to_convert = mapWidenedEnumColumnsToTargetTypes(*input_headers.at(view_id), *output_header);
 
+    /// The input of an insert into a materialized view has the types of the view query. EPHEMERAL columns are not in
+    /// the output header, but the defaults read them, so convert them to their declared types, as a direct insert does.
+    /// A `Nullable` input stays `Nullable`: `insert_null_as_default` lets the defaults see the NULL.
+    /// A type that `equals` the input type, e.g. with another time zone, gets no cast from `makeConvertingActions`, so one is added.
+    /// A NULL added by `Nullable` must come only from the source, so a value that fails to convert is still an error.
+    const auto & inner_columns = inner_metadata->getColumns();
+    std::vector<bool> nulls_from_source_only(to_convert.size(), false);
+    NameSet ephemeral_columns;
+    for (size_t i = 0; i < to_convert.size(); ++i)
+    {
+        auto & column = to_convert[i];
+        const auto * description = inner_columns.tryGet(column.name);
+        if (!description || description->default_desc.kind != ColumnDefaultKind::Ephemeral)
+            continue;
+
+        auto type = description->type;
+        if (isNullableOrLowCardinalityNullable(column.type) && !isNullableOrLowCardinalityNullable(type))
+        {
+            type = makeNullableOrLowCardinalityNullableSafe(type);
+            nulls_from_source_only[i] = true;
+        }
+        column = ColumnWithTypeAndName(type, column.name);
+        ephemeral_columns.insert(column.name);
+    }
+
     auto converting_types_dag = ActionsDAG::makeConvertingActions(
         input_headers.at(view_id)->getColumnsWithTypeAndName(),
         to_convert,
         ActionsDAG::MatchColumnsMode::Name,
-        insert_context);
+        insert_context,
+        /*ignore_constant_values=*/ false,
+        /*add_cast_columns=*/ false,
+        /*new_names=*/ nullptr,
+        /*columns_contain_compiled_function=*/ nullptr,
+        /*materialize_constants=*/ true,
+        &nulls_from_source_only);
+
+    for (const auto & column : to_convert)
+    {
+        if (!ephemeral_columns.contains(column.name))
+            continue;
+
+        const auto & node = converting_types_dag.findInOutputs(column.name);
+        if (node.result_type->getName() != column.type->getName())
+            converting_types_dag.addOrReplaceInOutputs(converting_types_dag.addCast(node, column.type, column.name, insert_context));
+    }
 
     auto adding_missing_defaults_dag = addMissingDefaults(
         Block(to_convert),
@@ -2138,9 +2212,18 @@ Chain InsertDependenciesBuilder::createSinkImpl(StorageIDMaybeEmpty view_id) con
     }
     else
     {
+        if (inner_storage->locksTableUntilSinkFinishes() && !tables_with_locking_sink.emplace(inner_table_id).second)
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Table {} with engine {} allows one writer at a time, so one INSERT cannot write into it from two places, "
+                "for example from two materialized views",
+                inner_table_id.getNameForLogs(),
+                inner_storage->getName());
+
         auto sink = getWriteSession(view_id)->createSink();
         sink->setRuntimeData(thread_groups.at(view_id));
         sink->setHasDependentMaterializedViews(has_dependent_materialized_views);
+        sink->setCheckPreconditionsOnStart(view_id != root_view);
         result.addSink(std::move(sink));
     }
 

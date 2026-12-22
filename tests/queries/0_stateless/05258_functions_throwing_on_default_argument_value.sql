@@ -25,6 +25,10 @@ SELECT base64Decode(materialize(toLowCardinality(toFixedString('SGVsbG8=', 8))))
 SELECT hex(encrypt('aes-256-ecb', 'text', materialize(toLowCardinality('12345678901234567890123456789012'))));
 SELECT clamp(5, 1, toUInt8(materialize(toLowCardinality('10'))));
 SELECT hopStart(toDateTime(materialize(toLowCardinality('2026-01-02 03:04:05')), 'UTC'), INTERVAL 1 DAY, INTERVAL 2 DAY);
+SELECT x, timeSeriesTagsToSamplingKey([], toLowCardinality(x), 'v') = timeSeriesTagsToSamplingKey([], x, 'v') FROM (SELECT arrayJoin(['a', 'env', 'job']) AS x) ORDER BY ALL;
+SELECT timeSeriesTagsToSamplingKey([], materialize(toLowCardinality(toNullable('a'))), 'v') = timeSeriesTagsToSamplingKey([], 'a', 'v');
+SELECT x, timeSeriesGroupToTags(timeSeriesTagsToGroup([], toLowCardinality(x), 'v')) FROM (SELECT arrayJoin(['a', 'env', 'job']) AS x) ORDER BY ALL;
+SELECT timeSeriesStoreTags(1, [], materialize(toLowCardinality('a')), 'v');
 
 SELECT 'Nullable';
 SELECT printf(x, 1) FROM (SELECT arrayJoin(['%d', NULL]) AS x) ORDER BY ALL;
@@ -71,4 +75,5 @@ SELECT printf(materialize(toLowCardinality('%d %d')), 1); -- { serverError NUMBE
 SELECT formatQuery(materialize(toLowCardinality(''))); -- { serverError SYNTAX_ERROR }
 SELECT conv(x, 10, 2) FROM (SELECT arrayJoin(['', NULL]) AS x); -- { serverError BAD_ARGUMENTS }
 SELECT hopStart(x, INTERVAL 1 DAY, INTERVAL 2 DAY) FROM (SELECT arrayJoin([toDateTime(0, 'UTC'), NULL]) AS x); -- { serverError BAD_ARGUMENTS }
+SELECT timeSeriesTagsToSamplingKey([], materialize(toLowCardinality('')), 'v'); -- { serverError BAD_ARGUMENTS }
 SELECT formatQueryOrNull(materialize(toLowCardinality('select (')));
