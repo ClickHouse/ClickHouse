@@ -23,15 +23,15 @@ static void correctNullabilityInplace(ColumnWithTypeAndName & column, bool nulla
     {
         /// We have to replace values masked by NULLs with defaults.
         if (column.column)
-            if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&*column.column))
-                column.column = JoinCommon::filterWithBlanks(column.column, nullable_column->getNullMapColumn().getData(), true);
+            if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&*column.column); nullable_column && nullable_column->hasNullMap())
+                column.column = JoinCommon::filterWithBlanks(column.column, *nullable_column->tryGetNullMapData(), true);
 
         JoinCommon::removeColumnNullability(column);
     }
 }
 
 static void correctNullabilityInplace(
-    ColumnWithTypeAndName & column, bool nullable, const IColumn::Filter & negative_null_map)
+    ColumnWithTypeAndName & column, bool nullable, IColumn::FilterView negative_null_map)
 {
     if (nullable)
     {
@@ -78,7 +78,7 @@ static ColumnWithTypeAndName copyLeftKeyColumnToRight(
     return right_column;
 }
 
-static void replicateColumnLazily(ColumnPtr & column, const IColumn::Offsets & offsets, ColumnPtr & indexes, bool force_lazy_replication)
+static void replicateColumnLazily(ColumnPtr & column, IColumn::OffsetsView offsets, ColumnPtr & indexes, bool force_lazy_replication)
 {
     if ((force_lazy_replication && !column->isConst()) || isLazyReplicationUseful(column))
     {
@@ -95,7 +95,7 @@ static void replicateColumnLazily(ColumnPtr & column, const IColumn::Offsets & o
 static void appendRightColumns(
     Block & block,
     MutableColumns columns,
-    const IColumn::Offsets & offsets,
+    IColumn::OffsetsView offsets,
     const IColumn::Filter & filter,
     const NamesAndTypes & type_name,
     const HashJoinResult::Properties & properties)
@@ -232,7 +232,7 @@ static MutableColumns copyEmptyColumns(const MutableColumns & columns)
 }
 
 NO_SANITIZE_UNSIGNED_OVERFLOW
-static void applyShiftAndLimitToOffsets(const IColumn::Offsets & offsets, IColumn::Offsets & out_offsets, UInt64 shift, UInt64 limit)
+static void applyShiftAndLimitToOffsets(IColumn::OffsetsView offsets, IColumn::Offsets & out_offsets, UInt64 shift, UInt64 limit)
 {
     out_offsets.clear();
     out_offsets.resize_fill(offsets.size(), 0);
@@ -338,7 +338,7 @@ Block HashJoinResult::generateBlock(
 
 static size_t numLeftRowsForNextBlock(
     size_t next_row,
-    const IColumn::Offsets & offsets,
+    IColumn::OffsetsView offsets,
     size_t max_joined_block_rows,
     size_t max_joined_block_bytes,
     size_t avg_bytes_per_row)
@@ -496,12 +496,11 @@ IJoinResult::JoinResultBlock HashJoinResult::next()
     {
         /// Note: need_filter flag cannot be replaced with !added_columns.need_filter.empty()
         /// This is because e.g. for ALL LEFT JOIN filter is used to replace non-matched right keys to defaults.
-        if (properties.need_filter)
+        if (lazy_output.gather_selected_rows)
+            scattered_block->gather(std::move(matched_rows), properties.enable_lazy_columns_indexing);
+        else if (properties.need_filter)
             scattered_block->filter(std::span<UInt64>{matched_rows});
-        if (properties.enable_lazy_columns_indexing)
-            scattered_block->filterBySelectorLazily();
-        else
-            scattered_block->filterBySelector();
+        scattered_block->filterBySelector(properties.enable_lazy_columns_indexing);
 
         current_row_state.emplace(GenerateCurrentRowState{
             .block = std::move(*scattered_block).getSourceBlock(),
@@ -511,7 +510,6 @@ IJoinResult::JoinResultBlock HashJoinResult::next()
             .columns = std::move(columns),
             .offsets = std::move(offsets),
             .filter = std::move(filter),
-            .matched_rows = std::span<UInt64>{matched_rows},
             .is_last = true,
             .state_row_limit = limit_rows_per_key,
             .state_bytes_limit = limit_bytes_per_key,
@@ -522,6 +520,7 @@ IJoinResult::JoinResultBlock HashJoinResult::next()
         return {std::move(block), next_block_ptr, !current_row_state.has_value()};
     }
 
+    chassert(!properties.need_filter);
     const size_t prev_offset = next_row ? offsets[static_cast<ssize_t>(next_row) - 1] : 0;
     size_t num_rhs_rows = offsets[static_cast<ssize_t>(next_row + num_lhs_rows) - 1] - prev_offset;
 
@@ -565,15 +564,10 @@ IJoinResult::JoinResultBlock HashJoinResult::next()
     }
 
     IColumn::Filter partial_filter;
-    std::span<UInt64> partial_matched_rows;
     if (!filter.empty())
     {
         partial_filter.resize(num_lhs_rows);
         memcpySmallAllowReadWriteOverflow15(partial_filter.data(), filter.data() + next_row, num_lhs_rows);
-        const auto old_selector_it = next_matched_rows_it;
-        while (next_matched_rows_it < matched_rows.size() && matched_rows[next_matched_rows_it] < next_row + num_lhs_rows)
-            ++next_matched_rows_it;
-        partial_matched_rows = std::span<UInt64>{&matched_rows[old_selector_it], &matched_rows[next_matched_rows_it]};
     }
 
     const auto row_ref_start = next_row_ref;
@@ -622,15 +616,7 @@ IJoinResult::JoinResultBlock HashJoinResult::next()
         }
     }
 
-
-    /// Note: need_filter flag cannot be replaced with !added_columns.need_filter.empty()
-    /// This is because e.g. for ALL LEFT JOIN filter is used to replace non-matched right keys to defaults.
-    if (properties.need_filter)
-        current_scattered_block.filter(partial_matched_rows);
-    if (properties.enable_lazy_columns_indexing)
-        current_scattered_block.filterBySelectorLazily();
-    else
-        current_scattered_block.filterBySelector();
+    current_scattered_block.filterBySelector(properties.enable_lazy_columns_indexing);
 
     current_row_state.emplace(GenerateCurrentRowState{
         .block = std::move(current_scattered_block).getSourceBlock(),
@@ -640,7 +626,6 @@ IJoinResult::JoinResultBlock HashJoinResult::next()
         .columns = std::move(rhs_columns),
         .offsets = std::move(partial_offsets),
         .filter = std::move(partial_filter),
-        .matched_rows = partial_matched_rows,
         .is_last = is_last,
         .state_row_limit = limit_rows_per_key,
         .state_bytes_limit = limit_bytes_per_key,

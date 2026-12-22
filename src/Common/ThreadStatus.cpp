@@ -20,7 +20,9 @@
 #include <Poco/Logger.h>
 
 #include <csignal>
+#if !defined(OS_WINDOWS)
 #include <sys/mman.h>
+#endif
 #include <unordered_map>
 
 
@@ -276,6 +278,11 @@ std::string_view ThreadStatus::getQueryId() const
 ContextPtr ThreadStatus::tryGetQueryContext() const
 {
     return query_context.lock();
+}
+
+bool ThreadStatus::isQueryContext(const ContextWeakPtr & context) const
+{
+    return !query_context.owner_before(context) && !context.owner_before(query_context);
 }
 
 ContextPtr ThreadStatus::getGlobalContext() const

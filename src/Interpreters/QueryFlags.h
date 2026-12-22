@@ -36,6 +36,9 @@ struct QueryFlags
     /// running under the user's resource limits (memory, execution time, etc.). The caller is responsible for
     /// keeping the helper's own result-size limits sensible.
     bool ignore_quota = false;
+    /// If true, the URL of the HTTP request sets `http_response_headers`, so the value of the query is not the one of
+    /// the session even if it is equal to it.
+    bool http_response_headers_from_request = false;
 };
 
 }
