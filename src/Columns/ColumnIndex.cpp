@@ -581,24 +581,52 @@ ColumnIndex::UsedRows ColumnIndex::getUsedRows(size_t start, size_t end, size_t 
         /// The rows of the indexed data are often used all, and in their order: the first use of a row comes after
         /// the first use of the previous one. It is so for a column whose equal values were found while it was read
         /// and for a block that a join has replicated. Then the positions are the indexes, and it is found out
-        /// without a table.
-        if (indexed_data_size <= num_rows)
+        /// without a table. The first row is used first then.
+        if (num_rows != 0 && indexed_data_size <= num_rows && data[start] == 0)
         {
-            size_t next_row = 0;
-            bool in_order = true;
-            for (size_t i = 0; i < num_rows; ++i)
+            /// A join or an array join repeats every row in place, so every index is equal to the previous one or is
+            /// greater by one. This is checked first, because the check vectorizes, while the general one below goes
+            /// through a chain of dependent operations, which is slower than the table. It stops at the first chunk
+            /// where an index goes back to an earlier row.
+            static constexpr size_t chunk_size = 256;
+            bool consecutive = true;
+            for (size_t chunk_begin = 1; consecutive && chunk_begin < num_rows; chunk_begin += chunk_size)
             {
-                const size_t row = data[start + i];
-                in_order &= row <= next_row;
-                next_row += row == next_row;
-                positions_data[i] = static_cast<UInt32>(row);
+                const size_t chunk_end = std::min(num_rows, chunk_begin + chunk_size);
+                for (size_t i = chunk_begin; i < chunk_end; ++i)
+                    consecutive &= static_cast<CurIndexType>(data[start + i] - data[start + i - 1]) <= 1;
             }
 
-            if (in_order && next_row == indexed_data_size)
+            if (consecutive)
             {
-                rows.resize(indexed_data_size);
-                iota(rows.data(), rows.size(), UInt64(0));
-                return;
+                /// Otherwise the last rows of the indexed data are not used.
+                if (static_cast<size_t>(data[start + num_rows - 1]) + 1 == indexed_data_size)
+                {
+                    for (size_t i = 0; i < num_rows; ++i)
+                        positions_data[i] = static_cast<UInt32>(data[start + i]);
+                    rows.resize(indexed_data_size);
+                    iota(rows.data(), rows.size(), UInt64(0));
+                    return;
+                }
+            }
+            else
+            {
+                size_t next_row = 0;
+                bool in_order = true;
+                for (size_t i = 0; i < num_rows; ++i)
+                {
+                    const size_t row = data[start + i];
+                    in_order &= row <= next_row;
+                    next_row += row == next_row;
+                    positions_data[i] = static_cast<UInt32>(row);
+                }
+
+                if (in_order && next_row == indexed_data_size)
+                {
+                    rows.resize(indexed_data_size);
+                    iota(rows.data(), rows.size(), UInt64(0));
+                    return;
+                }
             }
         }
 
