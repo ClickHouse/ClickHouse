@@ -2092,9 +2092,15 @@ public:
     /// see `filledInExpressionsHaveAnd`.
     VectorWithMemoryTracking<bool> filled_in_expressions_have_and;
 
+    /// The number of the subqueries around the node that are in a clause that is kept as it is written, see
+    /// `nodes_keeping_redundant_equals`. Such a subquery is kept whole: a rewrite inside it changes the expression
+    /// around it, which could then be equal to a filled-in key, or not equal to it anymore.
+    size_t kept_subquery_depth = 0;
+
     [[nodiscard]] bool isKeptAsWritten(const QueryTreeNodePtr & node) const
     {
-        return !nodes_keeping_redundant_equals.empty() && nodes_keeping_redundant_equals.back().contains(node.get());
+        return kept_subquery_depth > 0
+            || (!nodes_keeping_redundant_equals.empty() && nodes_keeping_redundant_equals.back().contains(node.get()));
     }
 
     /// a conjunct over these can't leave ON, and full_sorting_merge rejects it there
@@ -2188,16 +2194,24 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
+        /// The set of the query around a subquery has the subquery itself, and not what is inside it.
+        if (isQueryOrUnionNode(node) && isKeptAsWritten(node))
+            ++kept_subquery_depth;
+
         if (auto * query_node = node->as<QueryNode>())
         {
+            /// The filled-in expressions of the query around a kept subquery are what its chains could become equal to.
+            const bool outer_expressions_have_and
+                = kept_subquery_depth > 0 && !filled_in_expressions_have_and.empty() && filled_in_expressions_have_and.back();
             nodes_keeping_redundant_equals.push_back(collectNodesReadingFilledInKeys(*query_node));
-            filled_in_expressions_have_and.push_back(!nodes_keeping_redundant_equals.back().empty() && filledInExpressionsHaveAnd(*query_node));
+            filled_in_expressions_have_and.push_back(
+                outer_expressions_have_and || (!nodes_keeping_redundant_equals.back().empty() && filledInExpressionsHaveAnd(*query_node)));
         }
 
         if (auto * join_node = node->as<JoinNode>())
         {
             /// Operator <=> is not supported outside of JOIN ON section
-            if (mode == Mode::JOIN_ON_AND_COMPARE_CHAIN && join_node->hasJoinExpression())
+            if (mode == Mode::JOIN_ON_AND_COMPARE_CHAIN && join_node->hasJoinExpression() && kept_subquery_depth == 0)
             {
                 JoinOnLogicalExpressionOptimizerVisitor join_on_visitor(*join_node, getContext());
                 join_on_visitor.visit(join_node->getJoinExpression());
@@ -2264,6 +2278,11 @@ public:
             filled_in_expressions_have_and.pop_back();
         }
 
+        /// Every subquery that is entered inside a kept one is counted, so this is the one that was counted for the node.
+        const bool is_in_kept_subquery = kept_subquery_depth > 0;
+        if (is_in_kept_subquery && isQueryOrUnionNode(node))
+            --kept_subquery_depth;
+
         /// A node with a single reference is not reached again, so it needs no entry.
         QueryTreeNodePtr original_node;
         if (node.use_count() > 1)
@@ -2282,7 +2301,7 @@ public:
             return;
 
         auto * query_node = node->as<QueryNode>();
-        if (!query_node)
+        if (!query_node || is_in_kept_subquery)
             return;
 
         const auto try_optimize_if_function = [this](QueryTreeNodePtr & maybe_node)

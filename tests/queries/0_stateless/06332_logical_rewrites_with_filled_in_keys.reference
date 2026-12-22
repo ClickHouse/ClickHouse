@@ -99,6 +99,20 @@
 1
 -- with one it is not
 0
+-- a rewrite inside a subquery changes the expression around it, which then is the key: the subquery is kept whole
+0	0	1
+1	1	1
+0	0	1
+1	1	1
+0	0	1
+2	1	1
+0	0	1
+2	1	1
+-- a subquery of the filter, and a subquery of a query without filled-in keys, are still rewritten
+WHERE __table1.x IN (
+    WHERE __table1.number IN (1, 2)
+        WHERE __table1.number IN (1, 2)
+        WHERE __table1.number IN (1, 2)
 -- a key that is rewritten is not the expression that its Nullable copies for group_by_use_nulls are:
 -- a key with a contradiction, and a key with a redundant comparison, are kept as they are written
 0	3
