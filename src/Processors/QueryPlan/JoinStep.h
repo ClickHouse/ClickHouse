@@ -46,9 +46,8 @@ public:
         size_t min_block_size_rows_,
         size_t min_block_size_bytes_,
         size_t max_streams_,
-        NameSet required_output_,
-        bool use_join_disjunctions_push_down_ = false,
-        JoinSpecPtr join_spec_ = nullptr);
+        JoinSpecPtr join_spec_,
+        bool use_join_disjunctions_push_down_ = false);
 
     [[nodiscard]] String getName() const override { return "Join"; }
 
@@ -130,16 +129,14 @@ private:
 
     /// The positions in the header of the algorithm of the columns that the step returns. Empty when they are all
     /// its columns in their order.
-    [[nodiscard]] VectorWithMemoryTracking<size_t> getOutputPermutation(
-        const Block & algorithm_header, const Block & left_header, const Block & right_header) const;
+    [[nodiscard]] VectorWithMemoryTracking<size_t> getOutputPermutation(const Block & algorithm_header) const;
 
     /// Header that expected to be returned from IJoin
     SharedHeader join_algorithm_header;
     String join_readable_relation_name;
 
     JoinPtr join;
-    /// The positions that the join reads in the input headers. Empty for a join with a prepared storage, and for a
-    /// step that the lowering of a logical join did not build.
+    /// The positions that the join reads in the input headers, and the columns that the step returns.
     JoinSpecPtr join_spec;
     JoinEstimation estimation;
     UInt64 cluster_id = 0;
@@ -148,8 +145,6 @@ private:
     size_t min_block_size_bytes;
     size_t max_streams;
 
-    /// The names of the columns that the step returns when it has no specification.
-    const NameSet required_output;
     SetWithMemoryTracking<size_t> columns_to_remove;
     JoinLocality locality = JoinLocality::Unspecified;
     LeftPipelineOrder left_pipeline_order = LeftPipelineOrder::None;
@@ -193,7 +188,7 @@ public:
 class FilledJoinStep : public ITransformingStep
 {
 public:
-    FilledJoinStep(const SharedHeader & input_header_, JoinPtr join_, size_t max_block_size_, JoinSpecPtr join_spec_ = nullptr);
+    FilledJoinStep(const SharedHeader & input_header_, JoinPtr join_, size_t max_block_size_, JoinSpecPtr join_spec_);
 
     [[nodiscard]] String getName() const override { return "FilledJoin"; }
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;

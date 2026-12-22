@@ -2042,8 +2042,6 @@ static void constructPhysicalStep(
         join_settings.min_joined_block_size_rows,
         join_settings.min_joined_block_size_bytes,
         optimization_settings.max_threads,
-        NameSet{},
-        /*use_join_disjunctions_push_down_=*/ false,
         std::move(join_spec));
     join_step->setLogicalJoinInfo(std::move(logical_join_info));
     join_step->setDisjunctionsOptimizationApplied(disjunctions_optimization_applied);

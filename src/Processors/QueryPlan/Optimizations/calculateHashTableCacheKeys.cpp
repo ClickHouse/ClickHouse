@@ -617,7 +617,7 @@ void calculateHashTableCacheKeys(
                     for_autopr_plan_matching,
                     folded_constants);
             }
-            /// Mix in the join's output column TYPES. The join produces its `required_output` columns
+            /// Mix in the join's output column TYPES. The join produces its output columns
             /// directly, so two joins over the same inputs/keys that project a different number/types of
             /// columns have different output headers and different `output_bytes` when the join result
             /// reaches the matched node - they must not share a statistics cache entry. This is

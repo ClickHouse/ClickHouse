@@ -22,6 +22,7 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/HashJoin/HashJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Interpreters/TableJoin.h>
 
 #include <DataTypes/DataTypesNumber.h>
@@ -199,12 +200,30 @@ void addHashJoin(
     used_columns.append_range(build_header->getNames());
     table_join->setUsedColumns(used_columns);
 
-    auto output_names = header->getNameSet();
-    output_names.merge(build_header->getNameSet());
+    /// The join returns all the columns of the left input and then all the columns of the right input.
+    auto join_spec = std::make_shared<JoinSpec>();
+    join_spec->left_header = header;
+    join_spec->right_header = build_header;
+    join_spec->kind = JoinKind::Inner;
+    join_spec->strictness = JoinStrictness::All;
+    join_spec->clauses.emplace_back().keys.push_back(
+        {.left = header->getPositionByName(key_name), .right = build_header->getPositionByName(build_key_name), .null_safe = false});
+    ColumnsWithTypeAndName result_columns;
+    for (auto side : {JoinTableSide::Left, JoinTableSide::Right})
+    {
+        const auto & side_header = side == JoinTableSide::Left ? *header : *build_header;
+        for (size_t position = 0; position < side_header.columns(); ++position)
+        {
+            join_spec->outputs.push_back({side, position});
+            result_columns.push_back(side_header.getByPosition(position));
+        }
+    }
+    join_spec->result_header = std::make_shared<const Block>(Block(std::move(result_columns)));
+    join_spec->validate();
 
     auto join = HashJoin::create(table_join, build_header, HashJoinBuildLayout::twoLevel(max_streams));
     auto step = std::make_unique<JoinStep>(
-        header, build_header, std::move(join), max_block_size, 0, 0, max_streams, std::move(output_names));
+        header, build_header, std::move(join), max_block_size, 0, 0, max_streams, std::move(join_spec));
 
     QueryPlanPtrs sides;
     sides.push_back(std::make_unique<QueryPlan>(std::move(plan)));

@@ -6,6 +6,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/ConstantJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Interpreters/MergeJoin.h>
 #include <Interpreters/TableJoin.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
@@ -55,7 +56,23 @@ std::shared_ptr<TableJoin> makeTableJoin()
     return table_join;
 }
 
-std::unique_ptr<JoinStep> makeJoinStep(JoinPtr join)
+/// The join returns `lk` and then `rk`. `with_key` adds the key pair `lk = rk`.
+JoinSpecPtr makeJoinSpec(JoinKind kind, bool with_key)
+{
+    auto spec = std::make_shared<JoinSpec>();
+    spec->left_header = left_header;
+    spec->right_header = right_header;
+    spec->result_header = std::make_shared<const Block>(Block{left_header->getByPosition(0), right_header->getByPosition(0)});
+    spec->kind = kind;
+    spec->strictness = JoinStrictness::All;
+    if (with_key)
+        spec->clauses.emplace_back().keys.push_back({.left = 0, .right = 0, .null_safe = false});
+    spec->outputs = {{JoinTableSide::Left, 0}, {JoinTableSide::Right, 0}};
+    spec->validate();
+    return spec;
+}
+
+std::unique_ptr<JoinStep> makeJoinStep(JoinPtr join, JoinSpecPtr join_spec)
 {
     return std::make_unique<JoinStep>(
         left_header,
@@ -65,10 +82,15 @@ std::unique_ptr<JoinStep> makeJoinStep(JoinPtr join)
         /*min_block_size_rows_=*/0,
         /*min_block_size_bytes_=*/0,
         /*max_streams_=*/1,
-        NameSet{"lk", "rk"});
+        std::move(join_spec));
 }
 
-/// `INNER ALL JOIN ON lk = rk` with a `HashJoin`, the shape `convertLogicalJoinToPhysical` produces.
+/// `INNER ALL JOIN ON lk = rk`, the shape `convertLogicalJoinToPhysical` produces.
+std::unique_ptr<JoinStep> makeJoinStep(JoinPtr join)
+{
+    return makeJoinStep(std::move(join), makeJoinSpec(JoinKind::Inner, /*with_key=*/ true));
+}
+
 std::unique_ptr<JoinStep> makeJoinStep()
 {
     return makeJoinStep(HashJoin::create(makeTableJoin(), right_header, HashJoinBuildLayout::oneBucket(1)));
@@ -162,7 +184,8 @@ TEST(JoinStepClone, ClonedConstantJoinKeepsPredicateValue)
         table_join->setUsedColumns({"lk", "rk"});
 
         auto step = makeJoinStep(
-            std::make_shared<ConstantJoin>(table_join, right_header, predicate_value, /*any_take_last_row_=*/ false));
+            std::make_shared<ConstantJoin>(table_join, right_header, predicate_value, /*any_take_last_row_=*/ false),
+            makeJoinSpec(JoinKind::Full, /*with_key=*/ false));
         auto cloned = step->clone();
         const auto & cloned_join = typeid_cast<const ConstantJoin &>(*typeid_cast<JoinStep &>(*cloned).getJoin());
         EXPECT_EQ(cloned_join.getPredicateValue(), predicate_value);
