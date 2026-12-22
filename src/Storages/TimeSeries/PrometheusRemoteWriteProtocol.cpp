@@ -320,6 +320,7 @@ void appendBlock(Block & block, Block block_to_append)
         block.insert(std::move(column));
 }
 
+/// Nothing is written if this throws.
 template <typename Labels>
 Block makeBlock(
     const SelectedTimeSeries<typename Labels::TimeSeries> & time_series,
@@ -530,14 +531,14 @@ void PrometheusRemoteWriteProtocol::write(
     insert(std::move(block), selected_time_series.size(), metadata_rows.size(), num_dropped_histograms, num_exemplars);
 }
 
-PrometheusRemoteWriteProtocol::WrittenCounts PrometheusRemoteWriteProtocol::write(const io::prometheus::write::v2::Request & request)
+PrometheusRemoteWriteProtocol::WrittenCounts
+PrometheusRemoteWriteProtocol::write(const io::prometheus::write::v2::Request & request, bool & insert_started)
 {
     const SymbolsV2 symbols{request};
     const LabelsV2 labels{symbols};
     const bool store_histograms = time_series_storage->getStorageSettings()->hasHistogramsInSamples();
 
     WrittenCounts written;
-    size_t num_exemplars = 0;
     SelectedTimeSeries<io::prometheus::write::v2::TimeSeries> selected_time_series;
     selected_time_series.reserve(request.timeseries_size());
     VectorWithMemoryTracking<MetricsMetadataRow> metrics_metadata;
@@ -550,7 +551,7 @@ PrometheusRemoteWriteProtocol::WrittenCounts PrometheusRemoteWriteProtocol::writ
             written.histograms += element.histograms_size();
         else
             written.dropped_histograms += element.histograms_size();
-        num_exemplars += element.exemplars_size();
+        written.dropped_exemplars += element.exemplars_size();
 
         if (hasSamplesToWrite(element, store_histograms))
             selected_time_series.push_back(&element);
@@ -561,7 +562,10 @@ PrometheusRemoteWriteProtocol::WrittenCounts PrometheusRemoteWriteProtocol::writ
     }
 
     auto block = makeBlock(selected_time_series, labels, metrics_metadata, *time_series_storage, getContext());
-    insert(std::move(block), selected_time_series.size(), metrics_metadata.size(), written.dropped_histograms, num_exemplars);
+
+    insert_started = true;
+    insert(
+        std::move(block), selected_time_series.size(), metrics_metadata.size(), written.dropped_histograms, written.dropped_exemplars);
 
     return written;
 }

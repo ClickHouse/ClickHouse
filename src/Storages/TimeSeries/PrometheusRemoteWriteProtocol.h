@@ -36,10 +36,13 @@ public:
         size_t histograms = 0;
         /// Not written, the table stores no histograms.
         size_t dropped_histograms = 0;
+        /// Not written, a `TimeSeries` table stores no exemplars.
+        size_t dropped_exemplars = 0;
     };
 
-    /// Writes a remote-write 2.0 request like a remote-write 1.0 request with the same content.
-    WrittenCounts write(const io::prometheus::write::v2::Request & request);
+    /// Writes a remote-write 2.0 request.
+    /// Sets `insert_started` before the insert. An insert which fails can leave a part of the request in the table.
+    WrittenCounts write(const io::prometheus::write::v2::Request & request, bool & insert_started);
 
 private:
     void insert(

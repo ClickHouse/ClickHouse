@@ -72,7 +72,6 @@ namespace FailPoints
 
 namespace ErrorCodes
 {
-    extern const int ASYNC_INSERT_FLUSH_TIMEOUT;
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_WRITE_TO_OSTREAM;
     extern const int FAULT_INJECTED;
@@ -172,6 +171,7 @@ PrometheusRemoteWriteProtocol::WrittenCounts writeV2(
     PrometheusRemoteWriteProtocol & protocol, std::unique_ptr<ReadBuffer> body, google::protobuf::Arena & arena, HTTPServerResponse & response)
 {
     PrometheusRemoteWriteProtocol::WrittenCounts written;
+    bool insert_started = false;
     try
     {
         const auto & write_request
@@ -179,13 +179,13 @@ PrometheusRemoteWriteProtocol::WrittenCounts writeV2(
         if (write_request.symbols().empty() && write_request.timeseries().empty() && write_request.unknown_fields().field_count())
             throwNotMessage("io.prometheus.write.v2.Request");
 
-        written = protocol.write(write_request);
+        written = protocol.write(write_request, insert_started);
     }
     catch (...)
     {
-        /// A failed request reports zeros. A timed-out request can still be written later, so it reports nothing.
-        const int code = getCurrentExceptionCode();
-        if (code != ErrorCodes::ASYNC_INSERT_FLUSH_TIMEOUT && code != ErrorCodes::TIMEOUT_EXCEEDED)
+        /// A request which fails before its insert is not written, so it reports zeros.
+        /// An insert which fails or times out can leave a part of the request in the table, so it reports nothing.
+        if (!insert_started)
             setWrittenCounts(response, {});
         throw;
     }
@@ -498,7 +498,7 @@ public:
         PrometheusRemoteWriteProtocol protocol{table, context};
         google::protobuf::Arena arena;
 
-        size_t num_dropped_histograms = 0;
+        PrometheusRemoteWriteProtocol::WrittenCounts written;
         try
         {
             switch (version)
@@ -507,7 +507,7 @@ public:
                     writeV1(protocol, std::move(decompressing_buf), arena);
                     break;
                 case RemoteWriteVersion::V2:
-                    num_dropped_histograms = writeV2(protocol, std::move(decompressing_buf), arena, response).dropped_histograms;
+                    written = writeV2(protocol, std::move(decompressing_buf), arena, response);
                     break;
             }
         }
@@ -519,16 +519,22 @@ public:
             throw;
         }
 
-        /// A partial write must not get a 2xx status. The table has logged the dropped histograms, so no exception is thrown.
-        if (num_dropped_histograms)
+        /// A partial write must not get a 2xx status. What is dropped is already counted, so no exception is thrown.
+        if (written.dropped_histograms || written.dropped_exemplars)
         {
             response.setStatusAndReason(Poco::Net::HTTPResponse::HTTPStatus::HTTP_BAD_REQUEST);
-            writeString(
-                fmt::format(
-                    "Dropped {} native histogram samples: the `TimeSeries` table stores no histograms because its version is older than {}\n",
-                    num_dropped_histograms,
-                    TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS),
-                getOutputStream(response));
+            auto & out = getOutputStream(response);
+            if (written.dropped_histograms)
+            {
+                writeString(
+                    fmt::format(
+                        "Dropped {} native histogram samples: the `TimeSeries` table stores no histograms because its version is older than {}\n",
+                        written.dropped_histograms,
+                        TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS),
+                    out);
+            }
+            if (written.dropped_exemplars)
+                writeString(fmt::format("Dropped {} exemplars: a `TimeSeries` table stores no exemplars\n", written.dropped_exemplars), out);
             return;
         }
 

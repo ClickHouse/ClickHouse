@@ -518,7 +518,9 @@ def test_remote_write_v2_time_series_without_samples():
     builder.add_series({"__name__": prefix + "nothing"})
 
     response = post_write_v2(builder.request)
-    assert response.status_code == requests.codes.no_content, response.text
+    # The exemplars are dropped, and a partial write gets the status 400.
+    assert response.status_code == requests.codes.bad_request, response.text
+    assert "Dropped 2 exemplars" in response.text, response.text
     assert_remote_write_v2_written_headers(response, 1)
     assert (
         node.query(f"SELECT metric_name FROM timeSeriesTags(prometheus) WHERE startsWith(metric_name, '{prefix}')")
@@ -553,16 +555,18 @@ def test_remote_write_v2_rejects_invalid_requests():
     def two_values_of_a_label(builder, series):
         series.labels_refs.extend([builder.ref("job"), builder.ref("a"), builder.ref("job"), builder.ref("b")])
 
+    # The table rejects the last two requests during the insert. A failed insert can leave a part of a request written,
+    # so its response has no headers with the written counts.
     cases = [
-        (odd_number_of_labels_refs, "odd number of `labels_refs`"),
-        (unknown_symbol_of_a_label, "refers to the symbol"),
-        (unknown_symbol_of_the_help, "refers to the symbol"),
-        (first_symbol_is_not_empty, "must start with an empty string"),
-        (no_metric_name, "Metric name is missing"),
-        (empty_label_name, "Tag name must not be empty"),
-        (two_values_of_a_label, "two tags with the same name"),
+        (odd_number_of_labels_refs, "odd number of `labels_refs`", True),
+        (unknown_symbol_of_a_label, "refers to the symbol", True),
+        (unknown_symbol_of_the_help, "refers to the symbol", True),
+        (first_symbol_is_not_empty, "must start with an empty string", True),
+        (no_metric_name, "Metric name is missing", True),
+        (empty_label_name, "Tag name must not be empty", False),
+        (two_values_of_a_label, "two tags with the same name", False),
     ]
-    for make_invalid, expected_error in cases:
+    for make_invalid, expected_error, rejected_before_insert in cases:
         prefix = f"rw2_{uuid.uuid4().hex}_"
         builder = WriteV2RequestBuilder()
         builder.add_series(
@@ -573,7 +577,10 @@ def test_remote_write_v2_rejects_invalid_requests():
         response = post_write_v2(builder.request, path="/write?async_insert=0")
         assert response.status_code == requests.codes.bad_request, (make_invalid.__name__, response.text)
         assert expected_error in response.text, (make_invalid.__name__, response.text)
-        assert_remote_write_v2_written_headers(response, 0)
+        if rejected_before_insert:
+            assert_remote_write_v2_written_headers(response, 0)
+        else:
+            assert_no_remote_write_v2_written_headers(response)
         assert read_stored(prefix) == ("", ""), make_invalid.__name__
 
 
