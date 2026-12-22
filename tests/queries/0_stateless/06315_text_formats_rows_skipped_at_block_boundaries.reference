@@ -1,0 +1,43 @@
+Counted: the case, the number of files, the least and the most rows in a file
+cr	70	9	9
+crlf	70	9	9
+escape	70	9	9
+last_lf_cr	70	1	1
+lf_cr	70	9	9
+quote_after_space	70	18	18
+quote_last	70	9	9
+quote_twice	70	9	9
+quoted_blocks	70	9	9
+quoted_lf	70	9	9
+tsv_crlf	70	9	9
+tsv_lf_cr	70	9	9
+empty_lines	70	9	9
+tsv_empty_lines	70	9	9
+Parsed
+cr	14	9	9
+crlf	14	9	9
+escape	14	9	9
+last_lf_cr	14	1	1
+lf_cr	14	9	9
+quote_after_space	14	18	18
+quote_last	14	9	9
+quote_twice	14	9	9
+quoted_blocks	14	9	9
+quoted_lf	14	9	9
+tsv_crlf	14	9	9
+tsv_lf_cr	14	9	9
+empty_lines	14	9	9
+tsv_empty_lines	14	9	9
+Parallel parsing: the case, the number of blocks, the least and the most rows in a block
+crlf	42	3	3
+last_lf_cr	14	1	1
+lf_cr	42	3	3
+quote_after_space	84	3	3
+quote_last	42	3	3
+quote_twice	42	3	3
+quoted_blocks	42	3	3
+quoted_lf	42	3	3
+No block of parallel parsing has more rows than a segment of 100 bytes
+1
+trailing	no rows skipped in batches
+usual	rows skipped in batches

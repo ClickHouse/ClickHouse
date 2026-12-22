@@ -261,7 +261,10 @@ std::string preferredTimeZoneName(const std::string & tz_name, const std::filesy
     if (!tz_name.empty())
     {
         std::string candidate = canonicalTimeZoneName(tz_name);
-        if (DateLUTImpl::isSupportedTimeZoneName(candidate))
+        /// Only a name of the time zone database, and not one of the aliases that
+        /// `DateLUTImpl::normalizeTimeZoneName` accepts: in the `TZ` variable a text like `UTC+3`
+        /// is a POSIX specification, which counts the offset in the opposite direction.
+        if (DateLUTImpl::isCanonicalTimeZoneName(candidate))
             return candidate;
     }
 
@@ -313,7 +316,7 @@ std::string determineDefaultTimeZone()
         /// to its IANA name. Unknown to the time zone database (or not determinable) means UTC,
         /// the same as a Linux host without `/etc/localtime`.
         const std::string windows_zone = windowsHostTimeZone();
-        if (!windows_zone.empty() && DateLUTImpl::isSupportedTimeZoneName(windows_zone))
+        if (!windows_zone.empty() && DateLUTImpl::isCanonicalTimeZoneName(windows_zone))
             return windows_zone;
         return "UTC";
 #else
@@ -439,12 +442,13 @@ DateLUT::DateLUT()
     /// from the database linked into the binary. Report the mismatch here, where the name and where
     /// it came from are both known, instead of letting `DateLUTImpl` report an unsupported name with
     /// no hint that the host, and not the query, chose it.
-    if (!DateLUTImpl::isSupportedTimeZoneName(default_time_zone))
+    if (!DateLUTImpl::isCanonicalTimeZoneName(default_time_zone))
         throw Poco::Exception(
             "The local time zone is '" + default_time_zone
             + "', which ClickHouse does not know. Set the TZ environment variable, or the `timezone` "
               "server setting, to a name from `system.time_zones`, or to a fixed offset spelled "
-              "`Fixed/UTC±HH:MM:SS`.");
+              "`Fixed/UTC±HH:MM:SS`. The `timezone` server setting also takes an offset from UTC like "
+              "`+03:00` and an abbreviation like `PST`.");
 
     default_impl.store(&getImplementation(default_time_zone), std::memory_order_release);
     utc_impl = &getImplementation("UTC");
@@ -460,7 +464,38 @@ const DateLUTImpl & DateLUT::getImplementation(std::string_view time_zone) const
             return *it->second;
     }
 
-    if (!DateLUTImpl::isSupportedTimeZoneName(time_zone))
+    /// The name is either one that is not loaded yet, or an alias - an abbreviation or an offset.
+    /// The cache is keyed by canonical names only, so all the aliases of a zone share its table, and
+    /// an alias cannot add an entry that its canonical name would not add.
+    std::string canonical_name = DateLUTImpl::normalizeTimeZoneName(time_zone);
+    if (canonical_name.empty())
+        throw DB::Exception(
+            DB::ErrorCodes::BAD_ARGUMENTS,
+            "Time zone {} is not supported. Use a name from `system.time_zones`, an offset from UTC "
+            "like `+03:00` or `UTC-5`, which has to be a whole number of quarters of an hour, no "
+            "further from UTC than 14 hours, or one of the supported abbreviations like `PST`",
+            time_zone);
+
+    if (canonical_name != name)
+    {
+        std::lock_guard lock(mutex);
+        if (auto it = impls.find(canonical_name); it != impls.end())
+            return *it->second;
+    }
+
+    /// Lives as long as the process, not the query that first named this time zone.
+    ServerOwnedMemoryScope not_charged_to_the_query;
+    /// Built without `mutex`, so that lookups of other time zones do not wait for it.
+    DateLUTImplPtr impl(new DateLUTImpl(canonical_name));
+
+    std::lock_guard lock(mutex);
+    /// If another thread has built the same time zone meanwhile, its table is kept and `impl` is freed.
+    return *impls.try_emplace(std::move(canonical_name), std::move(impl)).first->second;
+}
+
+const DateLUTImpl & DateLUT::instanceByCanonicalName(std::string_view time_zone)
+{
+    if (!time_zone.empty() && !DateLUTImpl::isCanonicalTimeZoneName(time_zone))
         throw DB::Exception(
             DB::ErrorCodes::BAD_ARGUMENTS,
             "Time zone {} is not supported. Use a name from `system.time_zones`, or a fixed UTC offset "
@@ -468,14 +503,7 @@ const DateLUTImpl & DateLUT::getImplementation(std::string_view time_zone) const
             "further from UTC than 14 hours",
             time_zone);
 
-    /// Lives as long as the process, not the query that first named this time zone.
-    ServerOwnedMemoryScope not_charged_to_the_query;
-    /// Built without `mutex`, so that lookups of other time zones do not wait for it.
-    DateLUTImplPtr impl(new DateLUTImpl(time_zone));
-
-    std::lock_guard lock(mutex);
-    /// If another thread has built the same time zone meanwhile, its table is kept and `impl` is freed.
-    return *impls.try_emplace(std::move(name), std::move(impl)).first->second;
+    return instance(time_zone);
 }
 
 DateLUT & DateLUT::getInstance()

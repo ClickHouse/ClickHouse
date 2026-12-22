@@ -1790,50 +1790,50 @@ void NO_INLINE Aggregator::executeImpl(
         = std::conditional_t<for_sub_range, ColumnsHashing::SubRangeState<typename Method::StateNoCache>, typename Method::StateNoCache>;
 
     /// Const key columns hold one row, addressed as row 0 rather than through the block's range.
-    const ColumnsHashing::RowRange rows
-        = all_keys_are_const ? ColumnsHashing::RowRange{} : ColumnsHashing::RowRange{row_begin, row_end};
+    ColumnsHashing::RowRange rows = all_keys_are_const ? ColumnsHashing::RowRange{} : ColumnsHashing::RowRange{row_begin, row_end};
+    if constexpr (!for_sub_range)
+        rows.skips_rows = params.top_k && !method.top_k_heap.frozen && method.top_k_heap.hasBoundary();
 
-    if (use_cache)
+    auto run = [&]<typename CacheState, typename NoCacheState>() ALWAYS_INLINE
     {
-        State state(key_columns, key_sizes, aggregation_state_cache, rows);
         auto execute = [&](auto & dispatched_state)
         {
             executeImpl(
-                method,
-                dispatched_state,
-                key_columns,
-                aggregates_pool,
-                row_begin,
-                row_end,
-                aggregate_instructions,
-                no_more_keys,
-                all_keys_are_const,
-                overflow_row,
-                distinct_key_counter);
+                method, dispatched_state, key_columns, aggregates_pool, row_begin, row_end, aggregate_instructions, no_more_keys,
+                all_keys_are_const, overflow_row, distinct_key_counter);
         };
-        ColumnsHashing::dispatchLowCardinalityDictionaryIndex(state, execute);
-        consecutive_keys_cache_stats.update(row_end - row_begin, state.getCacheMissesSinceLastReset());
-    }
-    else
-    {
-        StateNoCache state(key_columns, key_sizes, aggregation_state_cache, rows);
-        auto execute = [&](auto & dispatched_state)
+        if (use_cache)
         {
-            executeImpl(
-                method,
-                dispatched_state,
-                key_columns,
-                aggregates_pool,
-                row_begin,
-                row_end,
-                aggregate_instructions,
-                no_more_keys,
-                all_keys_are_const,
-                overflow_row,
-                distinct_key_counter);
-        };
-        ColumnsHashing::dispatchLowCardinalityDictionaryIndex(state, execute);
+            CacheState state(key_columns, key_sizes, aggregation_state_cache, rows);
+            ColumnsHashing::dispatchLowCardinalityDictionaryIndex(state, execute);
+            consecutive_keys_cache_stats.update(row_end - row_begin, state.getCacheMissesSinceLastReset());
+        }
+        else
+        {
+            NoCacheState state(key_columns, key_sizes, aggregation_state_cache, rows);
+            ColumnsHashing::dispatchLowCardinalityDictionaryIndex(state, execute);
+        }
+    };
+
+    if constexpr (!for_sub_range && !std::is_same_v<ColumnsHashing::SparseState<State>, State>)
+    {
+        if (rows.skips_rows)
+        {
+            rows.asks_few_rows = true;
+            run.template operator()<ColumnsHashing::SparseState<State>, ColumnsHashing::SparseState<StateNoCache>>();
+            return;
+        }
     }
+    if constexpr (!for_sub_range && !std::is_same_v<ColumnsHashing::ChunkedState<State>, State>)
+    {
+        if (!all_keys_are_const && ColumnsHashing::keysOutgrowCache<State>(row_end - row_begin))
+        {
+            rows.asks_few_rows = rows.skips_rows;
+            run.template operator()<ColumnsHashing::ChunkedState<State>, ColumnsHashing::ChunkedState<StateNoCache>>();
+            return;
+        }
+    }
+    run.template operator()<State, StateNoCache>();
 }
 
 template <typename Method, typename State>
@@ -2073,20 +2073,28 @@ size_t Aggregator::executeImplUntilAdaptiveFreeze(
         /// The hashing state is constructed once and shared by all slices: for the serialized
         /// and fixed-key methods its constructor does whole-block work (batch key serialization
         /// or packing), which must not be repeated per slice.
-        if (use_cache)
+        const auto run = [&]<typename CacheState, typename NoCacheState>() -> size_t
         {
-            typename Method::State state(key_columns, key_sizes, aggregation_state_cache);
-            auto execute = [&](auto & dispatched_state)
+            if (use_cache)
             {
-                return run_slices(
-                    dispatched_state,
-                    [&](size_t rows) { cache_stats.update(rows, state.getCacheMissesSinceLastReset()); });
-            };
+                CacheState state(key_columns, key_sizes, aggregation_state_cache);
+                auto execute = [&](auto & dispatched_state)
+                {
+                    return run_slices(
+                        dispatched_state, [&](size_t rows) { cache_stats.update(rows, state.getCacheMissesSinceLastReset()); });
+                };
+                return ColumnsHashing::dispatchLowCardinalityDictionaryIndex(state, execute);
+            }
+            NoCacheState state(key_columns, key_sizes, aggregation_state_cache);
+            auto execute = [&](auto & dispatched_state) { return run_slices(dispatched_state, [](size_t) {}); };
             return ColumnsHashing::dispatchLowCardinalityDictionaryIndex(state, execute);
-        }
-        typename Method::StateNoCache state(key_columns, key_sizes, aggregation_state_cache);
-        auto execute = [&](auto & dispatched_state) { return run_slices(dispatched_state, [](size_t) {}); };
-        return ColumnsHashing::dispatchLowCardinalityDictionaryIndex(state, execute);
+        };
+        using State = typename Method::State;
+        using StateNoCache = typename Method::StateNoCache;
+        if constexpr (!std::is_same_v<ColumnsHashing::ChunkedState<State>, State>)
+            if (ColumnsHashing::keysOutgrowCache<State>(row_end))
+                return run.template operator()<ColumnsHashing::ChunkedState<State>, ColumnsHashing::ChunkedState<StateNoCache>>();
+        return run.template operator()<State, StateNoCache>();
     };
 
     #define M(NAME) \
