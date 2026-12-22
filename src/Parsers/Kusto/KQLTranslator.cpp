@@ -383,7 +383,9 @@ private:
             structure += source.column_types[i];
         }
 
-        auto values = makeASTFunction("values");
+        /// `values` reads a lone string argument as a data row, not as the structure, so an
+        /// empty `datatable` becomes the `null` table function, which has no rows.
+        auto values = makeASTFunction(source.values.empty() ? "null" : "values");
         values->arguments->children.push_back(lit(structure));
 
         const size_t width = source.column_names.size();
