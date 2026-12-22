@@ -39,12 +39,14 @@ SimpleDataTypesCache::SimpleDataTypesCache()
     addSimpleType(BinaryTypeIndex::UInt64, "UInt64");
     addSimpleType(BinaryTypeIndex::UInt128, "UInt128");
     addSimpleType(BinaryTypeIndex::UInt256, "UInt256");
+    addSimpleType(BinaryTypeIndex::UInt512, "UInt512");
     addSimpleType(BinaryTypeIndex::Int8, "Int8");
     addSimpleType(BinaryTypeIndex::Int16, "Int16");
     addSimpleType(BinaryTypeIndex::Int32, "Int32");
     addSimpleType(BinaryTypeIndex::Int64, "Int64");
     addSimpleType(BinaryTypeIndex::Int128, "Int128");
     addSimpleType(BinaryTypeIndex::Int256, "Int256");
+    addSimpleType(BinaryTypeIndex::Int512, "Int512");
     addSimpleType(BinaryTypeIndex::BFloat16, "BFloat16");
     addSimpleType(BinaryTypeIndex::Float32, "Float32");
     addSimpleType(BinaryTypeIndex::Float64, "Float64");
@@ -185,6 +187,10 @@ void DataTypesCache::clearIfQueryContextChanged()
 
 const DataTypesCache::Element & DataTypesCache::getCacheElement(const String & type_name, const DataTypePtr * known_type)
 {
+    if (auto it = cache.find(type_name); it != cache.end() && !it->second.depends_on_session_time_zone && !query_context.expired()
+        && CurrentThread::isQueryContext(query_context))
+        return it->second;
+
     clearIfQueryContextChanged();
 
     auto it = cache.find(type_name);
@@ -196,7 +202,8 @@ const DataTypesCache::Element & DataTypesCache::getCacheElement(const String & t
         cache.clear();
 
     auto type = known_type ? *known_type : DataTypeFactory::instance().get(type_name);
-    it = cache.emplace(type_name, Element{type, withOwnReferenceCounter(type->getDefaultSerialization())}).first;
+    const bool depends_on_session_time_zone = type->getName().contains("DateTime");
+    it = cache.emplace(type_name, Element{type, withOwnReferenceCounter(type->getDefaultSerialization()), depends_on_session_time_zone}).first;
     return it->second;
 }
 

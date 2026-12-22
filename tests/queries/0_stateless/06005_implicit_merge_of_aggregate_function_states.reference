@@ -1,0 +1,65 @@
+The same as the -Merge combinator
+19900	200	7	100	[100,180]	199	199	hello	7
+19900	200	7	100	[100,180]	199	199	hello	7
+UInt64	UInt64	UInt64	UInt64	Array(UInt64)	String	String
+0	4900	50	7	196	196
+1	4950	50	7	197	197
+2	5000	50	7	198	198
+3	5050	50	7	199	199
+The names of the columns are as written in the query
+sum(s)	count(c)	quantileExact(0.9)(q)	sumIf(s, equals(k, 1))
+19900	200	180	4950
+The functions are resolved with the explicit combinator
+['equals','quantileExactMerge','sumMerge','sumMergeIf','sumMergeState']
+Other parameters, aliases and names in another case
+180	180	100	19900	200	199
+[100,180]	[100,180]	180	180
+Combinators
+4950	0	39800	[19900,19900]
+\N	0	Nullable(UInt64)
+AggregateFunction(sum, UInt64)	19900	AggregateFunction(quantileExact(0.9), UInt64)	180
+{0:7,1:7,2:7,3:7}	7	9900	Map(UInt8, AggregateFunction(1, uniq, UInt8))
+(19900,19900)	(19900,19900)	(200,200)	(4950,4950)	(4950,5000)	Tuple(AggregateFunction(sum, UInt64), AggregateFunction(sum, UInt64))
+\N	(0,0)	Nullable(Tuple(UInt64, UInt64))	Nullable(Tuple(UInt64, UInt64))	Tuple(UInt64, UInt64)
+(39800,39800)	(400,400)
+(45,45)	(45,45)
+(8,8)	(8,8)
+4950	4950	0	0	0	0
+0	0	UInt64	UInt64	0	0	UInt64	UInt64	\N	\N	Nullable(UInt64)	Nullable(UInt64)	0	0	UInt64	UInt64
+(0,0)	(0,0)	Tuple(UInt64, UInt64)	Tuple(UInt64, UInt64)
+The names of the functions are rewritten as with the -Merge combinator
+10	10
+10	10
+10	10
+\N	\N	0	0	Nullable(UInt64)	Nullable(UInt64)	UInt64	UInt64
+AggregateFunction(sum, UInt64)	AggregateFunction(sum, UInt64)	AggregateFunction(count)	AggregateFunction(count)
+1	8	8
+10	10	10
+hello	Nullable(String)
+hello	Nullable(String)
+Window
+0	4900
+1	9850
+2	14850
+3	19900
+0	[7,7]
+1	[7,7]
+2	[7,7]
+3	[7,7]
+Materialized view
+0	9900	7
+1	10000	7
+Distributed
+39800	400	7	180	199	199
+0	9800	0	100
+1	9900	9900	100
+2	10000	0	100
+3	10100	0	100
+1	10	1
+1	10	1
+States of other functions are ordinary values
+8	8	AggregateFunction(sum, UInt64)	8	AggregateFunction(quantileExact(0.5), UInt64)
+States as ordinary values of the same function
+AggregateFunction(any, String)	hello	AggregateFunction(any, String)	hello
+The setting is disabled
+8	AggregateFunction(any, String)	19900	19900
