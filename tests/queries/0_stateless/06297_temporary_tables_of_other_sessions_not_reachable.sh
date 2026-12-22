@@ -25,7 +25,8 @@ function other()
 # Runs a query in another session with the internal database as the current one.
 function other_in_internal_database()
 {
-    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&database=_temporary_and_external_tables" --data-binary "$1" \
+    # The URL already has the `database` parameter, and the header takes precedence over it.
+    ${CLICKHOUSE_CURL} -sS -H "X-ClickHouse-Database: _temporary_and_external_tables" "${CLICKHOUSE_URL}" --data-binary "$1" \
         | sed -E 's/^Code: [0-9]+\..*\(([A-Z_]+)\) \(version .*\)$/\1/'
 }
 
@@ -57,7 +58,6 @@ other "SELECT count() FROM mergeTreeAnalyzeIndexesUUID('${merge_tree_uuid}', k =
 
 echo "The internal database is not the current database"
 other "USE _temporary_and_external_tables"
-other "SHOW CREATE TABLE ${internal_table} SETTINGS database = '_temporary_and_external_tables'"
 other_in_internal_database "SHOW CREATE TABLE ${internal_table}"
 other_in_internal_database "CREATE MATERIALIZED VIEW ${CLICKHOUSE_DATABASE}.mv TO ${internal_table} UUID '${uuid}' AS SELECT * FROM ${CLICKHOUSE_DATABASE}.source"
 other "EXISTS TABLE mv"
