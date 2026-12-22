@@ -3,7 +3,7 @@
 #include <Core/NamesAndAliases.h>
 #include <Core/UUID.h>
 #include <Interpreters/SystemLog.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Storages/ColumnsDescription.h>
 
 

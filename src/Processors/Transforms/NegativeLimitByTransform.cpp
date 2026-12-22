@@ -1,7 +1,6 @@
 #include <Columns/ColumnSparse.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Columns/IColumn.h>
-#include <Columns/replaceNegativeZeros.h>
 #include <Core/Block.h>
 #include <Core/SortCursor.h>
 #include <DataTypes/IDataType.h>
@@ -259,21 +258,17 @@ void NegativeLimitByTransform::consume(Chunk chunk)
         key_columns.push_back(normalized_cols.back().get());
     }
 
-    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
-    replaceNegativeZeros(key_columns, normalized_cols);
-
-    /// The table is of the method that `chooseMethod` returned and stays of it: single-level and not of
-    /// `Aggregator::mergeBlocks`, so the row loop is not compiled for the other variants.
     switch (data.type)
     {
-#define M(NAME) \
+#define M(NAME, IS_TWO_LEVEL) \
     case AggregatedDataVariants::Type::NAME: \
         consumeImpl(*data.NAME, key_columns, columns_ptr, num_rows); \
         break;
-        APPLY_FOR_VARIANTS_SINGLE_LEVEL_AGGREGATING_ROWS(M)
+        APPLY_FOR_AGGREGATED_VARIANTS(M)
 #undef M
 
-        default:
+        case AggregatedDataVariants::Type::EMPTY:
+        case AggregatedDataVariants::Type::without_key:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected AggregatedDataVariants type in NegativeLimitByTransform::consume");
     }
 }
@@ -447,8 +442,7 @@ void NegativeLimitBySortedStreamTransform::dropOffsetRows(GroupWindow & window) 
     }
 }
 
-void NegativeLimitBySortedStreamTransform::appendToPending(
-    DequeWithMemoryTracking<ChunkSlice> & pending, const ChunkSlice::ColumnsPtr & columns, UInt64 start, UInt64 length)
+void NegativeLimitBySortedStreamTransform::appendToPending(const ChunkSlice::ColumnsPtr & columns, UInt64 start, UInt64 length)
 {
     if (!pending.empty())
     {
@@ -468,7 +462,7 @@ void NegativeLimitBySortedStreamTransform::finalizeWindow(GroupWindow & window)
     for (const auto & slice : window.slices)
     {
         chassert(slice.length > 0);
-        appendToPending(pending, slice.columns, slice.start, slice.length);
+        appendToPending(slice.columns, slice.start, slice.length);
     }
     window = {};
 }
@@ -507,11 +501,6 @@ void NegativeLimitBySortedStreamTransform::consume(Chunk chunk)
     /// Segment the sorted chunk into maximal runs of rows that share the same key; each run is
     /// one group.
     SortedKeyRuns key_runs(normalized_keys.size());
-
-    /// The slice at the back of `pending` that holds the kept rows of the last whole group, to extend with the rows of
-    /// the next one. Null when something else was appended after it.
-    ChunkSlice * kept_slice = nullptr;
-
     while (run_start < num_rows)
     {
         const UInt64 run_end = getEqualRangeEndAssumeSorted(key_runs, normalized_keys, run_start, num_rows, 1);
@@ -522,21 +511,7 @@ void NegativeLimitBySortedStreamTransform::consume(Chunk chunk)
             const UInt64 kept = std::min(run_end - run_start, group_window_size);
             const UInt64 dropped = std::min(group_offset, kept);
             if (kept > dropped)
-            {
-                const UInt64 start = run_end - kept;
-                if (kept_slice && kept_slice->start + kept_slice->length == start)
-                {
-                    kept_slice->length += kept - dropped;
-                }
-                else
-                {
-                    if (kept_slice)
-                        pending.push_back({columns_ptr, start, kept - dropped});
-                    else
-                        appendToPending(pending, columns_ptr, start, kept - dropped);
-                    kept_slice = &pending.back();
-                }
-            }
+                appendToPending(columns_ptr, run_end - kept, kept - dropped);
         }
         else
         {
@@ -544,10 +519,7 @@ void NegativeLimitBySortedStreamTransform::consume(Chunk chunk)
 
             /// Group boundary: close the current run, finalize, start a new run.
             if (run_end != num_rows)
-            {
                 finalizeWindow(current_group_window);
-                kept_slice = nullptr;
-            }
         }
 
         run_start = run_end;

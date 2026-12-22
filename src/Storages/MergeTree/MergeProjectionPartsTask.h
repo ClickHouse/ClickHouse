@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Storages/MergeTree/MergeProjectionsIndexesTask.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeDataMergerMutator.h>

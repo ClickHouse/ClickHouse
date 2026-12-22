@@ -96,7 +96,7 @@ static void mixNumberColumns(
             }
             if (auto col_defs = checkAndGetColumn<ColVecType>(col_defaults.get()))
             {
-                const auto & src = col_defs->getData();
+                auto & src = col_defs->getData();
                 for (size_t i = 0; i < defaults_mask.size(); ++i)
                     if (defaults_mask[i])
                         dst[i] = src[i];
@@ -141,30 +141,25 @@ static MutableColumnPtr mixColumns(
     return column_mixed;
 }
 
-/// The column of `columns` or `available_columns` that `name` is or is a subcolumn of, exact names first.
-/// A name is resolved as the table resolves it: next to a `JSON` column `a` and a `Tuple` column `a.x`, the subcolumn
-/// `a.x.y` belongs to `a.x`, not to `a`. Only a name the table does not know is matched against `available_columns`.
-static String getColumnOfSubcolumn(const ColumnsDescription & columns, const Block & available_columns, const String & name)
+/// The column that `name` is or is a subcolumn of.
+static String getColumnOfSubcolumn(const ColumnsDescription & columns, const String & name)
 {
-    if (columns.has(name) || available_columns.has(name))
+    if (columns.has(name))
         return name;
-
-    if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
-        return column->getNameInStorage();
 
     for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
     {
-        if (const auto * available = available_columns.findByName(column_name);
-            available && available->type->tryGetSubcolumnType(subcolumn_name))
-            return String(column_name);
+        const auto * column = columns.tryGet(String(column_name));
+        if (column && column->type->tryGetSubcolumnType(subcolumn_name))
+            return column->name;
     }
     return name;
 }
 
-/// Columns that the default of `column_name` reads: directly, through a subcolumn, or through columns absent from
-/// `available_columns`, whose defaults are inlined into the evaluation.
-static NameSet getColumnsReadByDefault(
-    const String & column_name, const ColumnsDescription & columns, const ColumnDefaults & column_defaults, const Block & available_columns)
+/// Columns of `header` that the default of `column_name` reads: directly, through a subcolumn, or through columns
+/// absent from `header`, whose defaults are inlined into the evaluation.
+static NameSet getHeaderColumnsReadByDefault(
+    const String & column_name, const ColumnsDescription & columns, const ColumnDefaults & column_defaults, const Block & header)
 {
     NameSet result;
     NameSet visited{column_name};
@@ -178,14 +173,13 @@ static NameSet getColumnsReadByDefault(
         RequiredSourceColumnsVisitor(data).visit(expression);
         for (const auto & required : data.requiredColumns())
         {
-            auto name = getColumnOfSubcolumn(columns, available_columns, required);
+            auto name = getColumnOfSubcolumn(columns, required);
             if (!visited.insert(name).second)
                 continue;
 
-            result.insert(name);
-            if (available_columns.has(name))
-                continue;
-            if (auto it = column_defaults.find(name); it != column_defaults.end())
+            if (header.has(name))
+                result.insert(name);
+            else if (auto it = column_defaults.find(name); it != column_defaults.end())
                 expressions.push_back(it->second.expression);
         }
     }
@@ -197,19 +191,13 @@ AddingDefaultsTransform::AddingDefaultsTransform(
     SharedHeader header,
     const ColumnsDescription & columns_,
     IInputFormat & input_format_,
-    ContextPtr context_,
-    const NamesAndTypesList & extra_inputs_,
-    GetExtraInputs get_extra_inputs_)
+    ContextPtr context_)
     : ISimpleTransform(header, header, true)
     , columns(columns_)
     , column_defaults(columns.getDefaults())
     , input_format(input_format_)
     , context(context_)
-    , get_extra_inputs(std::move(get_extra_inputs_))
-    , available_columns(*header)
 {
-    for (const auto & column : extra_inputs_)
-        available_columns.insert({column.type->createColumn(), column.type, column.name});
 }
 
 
@@ -276,20 +264,16 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
     for (const auto & [col_name, col_idx] : columns_needing_defaults)
         columns_needing_defaults_set.insert(col_name);
 
-    NameSet read_by_defaults;
     for (const auto & [col_name, col_idx] : columns_needing_defaults)
     {
         NameSet deps;
-        for (const auto & read : getColumnsReadByDefault(col_name, columns, column_defaults, available_columns))
+        for (const auto & read : getHeaderColumnsReadByDefault(col_name, columns, column_defaults, header))
         {
             if (columns_needing_defaults_set.contains(read))
                 deps.insert(read);
-            read_by_defaults.insert(read);
         }
         dependencies[col_name] = std::move(deps);
     }
-
-    const ColumnsWithTypeAndName extra_inputs = get_extra_inputs ? get_extra_inputs(read_by_defaults, num_rows) : ColumnsWithTypeAndName{};
 
     /// Process columns in dependency order (topological sort).
     /// In each iteration, process columns whose dependencies have all been satisfied.
@@ -332,8 +316,6 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
         /// Build evaluate_block: start from res (which has updated values from previous iterations),
         /// then remove only the columns we're computing defaults for in this iteration
         Block evaluate_block{res};
-        for (const auto & column : extra_inputs)
-            evaluate_block.insert(column);
         NamesAndTypesList required_columns_list;
 
         for (const auto & [col_name, col_idx] : ready)
@@ -345,20 +327,14 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
         }
 
         if (!evaluate_block.columns())
-        {
-            /// Named outside the columns: a column with this name would be taken as an input of the defaults.
-            String placeholder_name = "_dummy";
-            while (columns.has(placeholder_name) || available_columns.has(placeholder_name) || read_by_defaults.contains(placeholder_name))
-                placeholder_name = "_" + placeholder_name;
             evaluate_block.insert({ColumnConst::create(ColumnUInt8::create(1, static_cast<UInt8>(0)), num_rows),
-                                   make_intrusive<DataTypeUInt8>(), placeholder_name});
-        }
+                                   std::make_shared<DataTypeUInt8>(), "_dummy"});
 
         /// Evaluate defaults for the ready columns
         auto dag = evaluateMissingDefaults(evaluate_block, required_columns_list, columns, context, false);
         if (dag)
         {
-            auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(available_columns, dag->getRequiredColumnsNames(), context, &columns);
+            auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(header, dag->getRequiredColumnsNames(), context);
             auto actions = std::make_shared<ExpressionActions>(
                 ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(*dag)),
                 ExpressionActionsSettings(context, CompileExpressions::yes), true);

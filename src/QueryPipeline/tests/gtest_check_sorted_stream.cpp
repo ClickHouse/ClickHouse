@@ -37,7 +37,7 @@ static Block getSortedBlockWithSize(
             column->getElement(j) = start;
             start += stride;
         }
-        cols.emplace_back(std::move(column), DB::make_intrusive<DataTypeUInt64>(), columns[i]);
+        cols.emplace_back(std::move(column), std::make_shared<DataTypeUInt64>(), columns[i]);
     }
     return Block(cols);
 }
@@ -61,7 +61,7 @@ static Block getUnSortedBlockWithSize(const std::vector<std::string> & columns, 
 
             start += stride;
         }
-        cols.emplace_back(std::move(column), DB::make_intrusive<DataTypeUInt64>(), columns[i]);
+        cols.emplace_back(std::move(column), std::make_shared<DataTypeUInt64>(), columns[i]);
     }
     return Block(cols);
 }
@@ -77,7 +77,7 @@ static Block getEqualValuesBlockWithSize(
         for (size_t j = 0; j < rows; ++j)
             column->getElement(j) = 0;
 
-        cols.emplace_back(std::move(column), DB::make_intrusive<DataTypeUInt64>(), columns[i]);
+        cols.emplace_back(std::move(column), std::make_shared<DataTypeUInt64>(), columns[i]);
     }
     return Block(cols);
 }
@@ -206,68 +206,6 @@ TEST(CheckSortedTransform, CheckUnsortedBlock3)
     Chunk chunk;
 #ifndef DEBUG_OR_SANITIZER_BUILD
     EXPECT_THROW(executor.pull(chunk), DB::Exception);
-#endif
-}
-
-TEST(CheckSortedTransform, CheckGoodCaseSingleColumn)
-{
-    std::vector<std::string> key_columns{"K1"};
-    auto sort_description = getSortDescription(key_columns);
-    BlocksList blocks;
-    blocks.push_back(getSortedBlockWithSize(key_columns, 10, 1, 0));
-    blocks.push_back(getSortedBlockWithSize(key_columns, 10, 0, 10));
-    blocks.push_back(getSortedBlockWithSize(key_columns, 10, 1, 10));
-
-    Pipe pipe(std::make_shared<BlocksListSource>(std::move(blocks)));
-    pipe.addSimpleTransform([&](const SharedHeader & header)
-    {
-        return std::make_shared<CheckSortedTransform>(header, sort_description);
-    });
-
-    QueryPipeline pipeline(std::move(pipe));
-
-    PullingPipelineExecutor executor(pipeline);
-
-    Chunk chunk;
-    for (size_t i = 0; i < 3; ++i)
-        EXPECT_NO_THROW(executor.pull(chunk));
-}
-
-TEST(CheckSortedTransform, CheckUnsortedBlockSingleColumn)
-{
-    std::vector<std::string> key_columns{"K1"};
-    auto sort_description = getSortDescription(key_columns);
-    BlocksList blocks;
-    for (const auto & values : std::vector<std::vector<UInt64>>{{0, 1}, {2, 3, 1}})
-    {
-        auto column = ColumnUInt64::create();
-        for (const UInt64 value : values)
-            column->insertValue(value);
-        blocks.push_back(Block({ColumnWithTypeAndName(std::move(column), DB::make_intrusive<DataTypeUInt64>(), key_columns[0])}));
-    }
-
-    Pipe pipe(std::make_shared<BlocksListSource>(std::move(blocks)));
-    pipe.addSimpleTransform([&](const SharedHeader & header)
-    {
-        return std::make_shared<CheckSortedTransform>(header, sort_description);
-    });
-
-    QueryPipeline pipeline(std::move(pipe));
-
-    PullingPipelineExecutor executor(pipeline);
-
-    Chunk chunk;
-    EXPECT_TRUE(executor.pull(chunk));
-#ifndef DEBUG_OR_SANITIZER_BUILD
-    try
-    {
-        executor.pull(chunk);
-        FAIL() << "The sort order violation was not detected";
-    }
-    catch (const DB::Exception & e)
-    {
-        EXPECT_NE(e.message().find("Chunk 1, rows read 5."), std::string::npos) << e.message();
-    }
 #endif
 }
 

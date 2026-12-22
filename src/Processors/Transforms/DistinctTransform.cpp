@@ -59,28 +59,11 @@ DistinctTransform::DistinctTransform(
 
 IProcessor::Status DistinctTransform::prepare()
 {
-    /// Emit the held back rows once the input is exhausted. `ISimpleTransform::prepare` finishes the output when it
-    /// sees the input finished, which a concurrent upstream can do after a check made here, so while rows are held
-    /// it is called only when the input cannot finish under it: once the rows are taken, or with a chunk to pull.
-    if (!pending_chunks.empty() && !has_input && !has_output && !output.isFinished())
+    /// Emit the held back rows once the input is exhausted.
+    if (!pending_chunks.empty() && !has_input && !has_output && input.isFinished())
     {
-        if (!output.canPush())
-        {
-            input.setNotNeeded();
-            return Status::PortFull;
-        }
-
-        if (input.isFinished())
-        {
-            output_data.chunk = flushPendingChunks();
-            has_output = true;
-        }
-        else
-        {
-            input.setNeeded();
-            if (!input.hasData())
-                return Status::NeedData;
-        }
+        output_data.chunk = flushPendingChunks();
+        has_output = true;
     }
 
     return ISimpleTransform::prepare();
@@ -202,9 +185,6 @@ void DistinctTransform::deduplicate(Chunk & chunk)
         return;
     }
 
-    /// Before the chunk is prepared: the preparation drops the rows that repeat the rows of the chunk itself.
-    const size_t num_rows = chunk.getNumRows();
-
     if (max_bytes_before_pass_through)
     {
         distinct_set->prepareForInsert(chunk);
@@ -236,6 +216,7 @@ void DistinctTransform::deduplicate(Chunk & chunk)
         }
     }
 
+    const size_t num_rows = chunk.getNumRows();
     chunk = distinct_set->filter(std::move(chunk));
 
     set_memory.report(chunk, getOutputPort().getHeader(), distinct_set->getTotalByteCount());

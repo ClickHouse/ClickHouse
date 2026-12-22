@@ -244,13 +244,19 @@ static bool doesQueryFilterImplyProjectionWhere(
     if (containsNonDeterministicFunctions(projection_where, context))
         return false;
 
-    /// Safety guard 3: reject if the projection has a non-empty WITH clause.
-    /// An alias of the SELECT list is safe: the projection WHERE is the resolved one.
+    /// Safety guard 3: reject if the projection has a non-empty WITH clause,
+    /// or if its SELECT list defines aliases. An identifier in projection WHERE
+    /// could resolve to an alias rather than a table column, in which case textual
+    /// conjunct matching against the query's WHERE (where the same identifier refers
+    /// to a table column) would produce false-positive implications.
     if (projection_query_ast)
     {
         if (const auto * projection_select = projection_query_ast->as<ASTSelectQuery>())
         {
             if (projection_select->with())
+                return false;
+
+            if (projection_select->select() && containsAliases(projection_select->select()))
                 return false;
         }
     }
@@ -444,7 +450,7 @@ UseProjectionsResult optimizeUseNormalProjections(
         if (need_parent_part_offset)
         {
             ActionsDAG rename_dag;
-            const auto * node = &rename_dag.addInput("_parent_part_offset", make_intrusive<DataTypeUInt64>());
+            const auto * node = &rename_dag.addInput("_parent_part_offset", std::make_shared<DataTypeUInt64>());
             node = &rename_dag.addAlias(*node, "_part_offset");
             rename_dag.getOutputs() = {node};
 
@@ -479,8 +485,6 @@ UseProjectionsResult optimizeUseNormalProjections(
     auto parent_reading_select_result = reading->getAnalyzedResult();
     if (!parent_reading_select_result)
         parent_reading_select_result = reading->selectRangesToRead();
-    if (hypothetical)
-        hypothetical->outcome.parent_read = parent_reading_select_result->parts_with_ranges;
 
     if (!relax_projection_checks)
     {
@@ -489,21 +493,15 @@ UseProjectionsResult optimizeUseNormalProjections(
             return reject_all("the read selects no parts");
     }
 
-    /// The projection read applies the filter in PREWHERE, and the reader fills the defaults of missing columns after it.
-    const auto & parts_to_read = parent_reading_select_result->parts_with_ranges;
-    if (has_filter && QueryPlanOptimizations::hasStatefulDefaultOfMissingColumns(*reading, parts_to_read, required_columns))
-        return reject_all("a column with a stateful default is missing in some part, and the filter would run before the default");
-
     PartitionIdToMaxBlockPtr max_added_blocks = getMaxAddedBlocks(reading);
 
     auto logger = getLogger("optimizeUseNormalProjections");
 
-    const auto & table_columns = metadata->getColumns();
     auto has_all_required_columns = [&](const ProjectionDescription * projection)
     {
         for (const auto & col : required_columns)
         {
-            if (!projection->providesColumn(col, table_columns))
+            if (!projection->sample_block.findColumnOrSubcolumnByName(col) && !projection->metadata->virtuals.has(col))
                 return false;
         }
 
@@ -518,11 +516,8 @@ UseProjectionsResult optimizeUseNormalProjections(
         if (!reading->hasLazilyReadColumns() || (need_parent_part_offset && projection->with_parent_part_offset))
             return true;
 
-        /// The lazy read reads the columns from the projection part, so the projection has to provide them with the
-        /// same identity as the columns read eagerly: a projection that stores only an `Array` column `a` does not
-        /// provide a column `a.size0` of the table.
         return std::ranges::all_of(
-            reading->getColumnsReadLazily(), [&](const auto & column) { return projection->providesColumn(column, table_columns); });
+            reading->getColumnsReadLazily(), [&](const auto & column) { return projection->sample_block.findColumnOrSubcolumnByName(column).has_value(); });
     };
 
     auto projection_sort_order_useful = [&](const ProjectionDescription * projection)
@@ -691,7 +686,8 @@ UseProjectionsResult optimizeUseNormalProjections(
         {
             const size_t parent_reading_marks = parent_reading_select_result->selected_marks;
             const bool sort_order_helps = projection_sort_order_useful(projection);
-            const bool worse_by_cost = !projectionBeatsParent(candidate.sum_marks, parent_reading_marks, sort_order_helps);
+            const bool worse_by_cost = candidate.sum_marks > parent_reading_marks
+                || (candidate.sum_marks == parent_reading_marks && parent_reading_marks > 0 && !sort_order_helps);
             hypothetical->outcome.forced = relax_projection_checks && (helps_nothing || worse_by_cost);
             hypothetical->outcome.serves_order = sort_order_helps;
         }
@@ -763,7 +759,8 @@ UseProjectionsResult optimizeUseNormalProjections(
     /// Whether phase 4 accepts a candidate against the parent estimate, see the criteria there.
     auto beats_parent = [&](const NormalProjectionCandidate & candidate)
     {
-        return projectionBeatsParent(candidate.sum_marks, parent_reading_marks, projection_sort_order_useful(candidate.projection));
+        return candidate.sum_marks < parent_reading_marks
+            || (candidate.sum_marks == parent_reading_marks && (parent_reading_marks == 0 || projection_sort_order_useful(candidate.projection)));
     };
 
     /// The pass is driven only by the base table's deferred skip indexes and the ratio: a projection
@@ -781,11 +778,9 @@ UseProjectionsResult optimizeUseNormalProjections(
     /// with `read_overflow_mode = 'throw'`, pending mutations and vector similarity indexes, and then
     /// the parent analysis has already applied the skip indexes. Check the flag the analysis recorded,
     /// so that such reads do not run the skip indexes a second time.
-    const double refine_above = static_cast<double>(parent_reading_marks) * ratio;
-    const bool refine = beats_parent(*best_candidate) && static_cast<double>(best_candidate->sum_marks) > refine_above;
-    /// `EXPLAIN WHATIF` also weighs the other mark counts that its projection can have, so it needs the refined estimate always
     if (!relax_projection_checks
-        && (refine || hypothetical)
+        && beats_parent(*best_candidate)
+        && static_cast<double>(best_candidate->sum_marks) > static_cast<double>(parent_reading_marks) * ratio
         && query.filter_node != nullptr)
     {
         const auto * parent_indexes = reading->getIndexes() ? &*reading->getIndexes() : nullptr;
@@ -812,7 +807,6 @@ UseProjectionsResult optimizeUseNormalProjections(
                 .query_info = query_info,
                 .context = context,
                 .indexes = indexes_for_skip_pass,
-                .index_read_tasks = {},
                 .top_k_filter_info = no_top_k,
                 .reader_settings = reader_settings,
                 .log = logger,
@@ -841,12 +835,6 @@ UseProjectionsResult optimizeUseNormalProjections(
                 total_rows_after_skip += part.getRowsCount();
             }
 
-            if (hypothetical)
-                hypothetical->outcome.deferred_skip_indexes = HypotheticalProjection::Outcome::DeferredSkipIndexes{
-                    .above = static_cast<UInt64>(refine_above),
-                    .marks_before = parent_reading_marks,
-                    .marks_after = tmp_result.exceeded_row_limits ? parent_reading_marks : std::min(parent_reading_marks, total_marks_after_skip)};
-
             /// A parent read that still exceeds `max_rows_to_read` after the skip indexes is unusable,
             /// so it cannot beat the projection: keep the primary-key-only estimate.
             if (tmp_result.exceeded_row_limits)
@@ -856,7 +844,7 @@ UseProjectionsResult optimizeUseNormalProjections(
                     "keeping the primary-key-only estimate of {} marks for projection candidate comparison",
                     parent_reading_marks);
             }
-            else if (refine && total_marks_after_skip < parent_reading_marks)
+            else if (total_marks_after_skip < parent_reading_marks)
             {
                 LOG_DEBUG(logger,
                     "Parent marks reduced from {} to {} after skip index filtering; "
@@ -880,19 +868,7 @@ UseProjectionsResult optimizeUseNormalProjections(
         }
     }
 
-    if (hypothetical)
-        hypothetical->outcome.parent_marks = parent_reading_marks;
-
     bool best_sort_order_helps = projection_sort_order_useful(best_candidate->projection);
-
-    /// A parent read still over the row limits after the projections pruned its parts throws,
-    /// so it cannot beat the projection whatever its mark count. The rows are checked instead of `isUsable`,
-    /// because the exact count optimization clears `exceeded_row_limits` for the remaining read.
-    const auto [limits, leaf_limits] = MergeTreeDataSelectExecutor::getRowLimits(*context, query_info);
-    const size_t parent_reading_rows = parent_reading_select_result->selected_rows;
-    const bool parent_exceeds_row_limits = (limits.max_rows && parent_reading_rows > limits.max_rows)
-        || (leaf_limits.max_rows && parent_reading_rows > leaf_limits.max_rows);
-    const bool compare_with_parent = !relax_projection_checks && !parent_exceeds_row_limits;
 
     /// Phase 4: apply the rejection criteria with the (possibly refined) parent mark count.
     /// Consider projections with equal read cost only if:
@@ -900,18 +876,25 @@ UseProjectionsResult optimizeUseNormalProjections(
     /// - the parent reading's `selected_marks` becomes zero, or
     /// - the projection's sort order matches the query's ORDER BY,
     bool best_rejected = false;
-    if (compare_with_parent && !projectionBeatsParent(best_candidate->sum_marks, parent_reading_marks, best_sort_order_helps))
+    if (!relax_projection_checks && best_candidate->sum_marks > parent_reading_marks)
     {
-        auto message = best_candidate->sum_marks > parent_reading_marks
-            ? PreformattedMessage::create(
-                "Projection {} is usable but requires reading {} marks, which is not better than the original table with {} marks",
-                best_candidate->projection->name,
-                best_candidate->sum_marks,
-                parent_reading_marks)
-            : PreformattedMessage::create(
-                "Projection {} is usable but requires reading {} marks and does not help with sorting, which is not better than the original table",
-                best_candidate->projection->name,
-                best_candidate->sum_marks);
+        auto message = PreformattedMessage::create(
+            "Projection {} is usable but requires reading {} marks, which is not better than the original table with {} marks",
+            best_candidate->projection->name,
+            best_candidate->sum_marks,
+            parent_reading_marks);
+        best_candidate->stat->description = message.text;
+        result.projection_reject_reasons.try_emplace(best_candidate->projection->name, best_candidate->stat->description);
+        LOG_DEBUG(logger, message);
+        best_rejected = true;
+    }
+    else if (best_candidate->sum_marks == parent_reading_marks && parent_reading_marks > 0
+        && !relax_projection_checks && !best_sort_order_helps)
+    {
+        auto message = PreformattedMessage::create(
+            "Projection {} is usable but requires reading {} marks and does not help with sorting, which is not better than the original table",
+            best_candidate->projection->name,
+            best_candidate->sum_marks);
         best_candidate->stat->description = message.text;
         result.projection_reject_reasons.try_emplace(best_candidate->projection->name, best_candidate->stat->description);
         LOG_DEBUG(logger, message);
@@ -1083,7 +1066,6 @@ UseProjectionsResult optimizeUseNormalProjections(
     {
         auto & expr_or_filter_node = nodes.emplace_back();
         expr_or_filter_node.step = std::make_unique<ExpressionStep>(projection_reading_node.step->getOutputHeader(), std::move(*query.dag));
-        expr_or_filter_node.step->setStepDescription(query.description, optimization_settings.max_step_description_length);
         expr_or_filter_node.children.push_back(&projection_reading_node);
         next_node = &expr_or_filter_node;
     }

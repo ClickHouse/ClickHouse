@@ -1,10 +1,10 @@
 ---
-sidebarTitle: 'JWT認証の設定'
+sidebarTitle: 'JWT 認証の設定'
 slug: /cloud/security/jwt-authentication-setup
-title: 'JWT認証の設定'
-description: 'ClickHouse Cloud サービスではコンソールから、ClickHouse プライベート クラスターではサーバー構成で、JWT (JWKS) 認証プロバイダーを設定する方法'
+title: 'JWT 認証の設定'
+description: 'Console から ClickHouse Cloud サービスごとに JWT（JWKS）認証プロバイダを設定する方法'
 doc_type: 'guide'
-keywords: ['ClickHouse Cloud', 'ClickHouse プライベート', 'JWT', 'JWKS', '認証', 'identity provider', 'RS256']
+keywords: ['ClickHouse Cloud', 'JWT', 'JWKS', '認証', 'identity provider', 'RS256']
 ---
 
 import { EnterprisePlanFeatureBadge } from "/snippets/ja/components/EnterprisePlanFeatureBadge/EnterprisePlanFeatureBadge.jsx";
@@ -13,155 +13,103 @@ import { VersionBadge } from "/snippets/ja/components/VersionBadge/VersionBadge.
 
 <VersionBadge minVersion="26.4" />
 
-データベースのパスワードの代わりに、JSON Web Token (JWT) を使用して ClickHouse への接続を認証できます。identity provider が有効期間の短いトークンを発行し、ClickHouse は、設定した URL にある JSON Web Key Set (JWKS) ドキュメント内の公開鍵を使って各トークンを検証します。
-
-このガイドは ClickHouse Cloud と ClickHouse プライベート の両方を対象としています。**Cloud** または **プライベート** を選択すると、ご利用のデプロイメントに応じた手順が表示されます。JWT の構造、必須クレーム、ロールおよび権限のクレーム、一時ユーザーについては、[JWT 認証](/ja/concepts/features/security/external-authenticators/jwt)のリファレンスを参照してください。
+<EnterprisePlanFeatureBadge feature="カスタムアイデンティティプロバイダを使用したJWT認証" />
 
 <Tip>
-  **Microsoft Entra ID をご利用の場合**
-
-  [Microsoft Entra ID を使用した JWT 認証](/ja/products/cloud/guides/security/cloud-access-management/jwt-authentication-entra-id)の手順に従ってください。このガイドでは、Entra ID のセットアップ、ClickHouse 構成、および Entra ID のアプリロールを ClickHouse ロールにマッピングする方法について説明しています。
+  このガイドでは、Cloud Console で JWKS プロバイダを設定する方法を説明します。JWT の生成方法や構造 (必須のクレーム、ロールおよび権限付与のクレーム、一時ユーザーの仕組みを含む) については、[JWT Authentication](/ja/concepts/features/security/external-authenticators/jwt) リファレンスを参照してください。
 </Tip>
 
-## 仕組み {#how-it-works}
+ClickHouse Cloud では、独自の JSON Web Key Set (JWKS) エンドポイントに対して検証された JSON Web Token (JWT) を使用して、サービスへの接続を認証できます。データベース認証情報を管理する代わりに、identity provider が短期間有効なトークンを発行し、ClickHouse は設定した JWKS URL で公開されている公開鍵を使用してそのトークンを検証します。
 
-identity プロバイダー またはアプリケーションが JWT を作成し、その **秘密鍵** で署名します。トークンは、ClickHouse が想定する [トークン形式](/ja/concepts/features/security/external-authenticators/jwt#token-claims) に従っている必要があります。その後、ClickHouse は JWKS URL で公開されている **公開** 鍵を使用してトークンを検証します。
+ClickHouse Cloud Console の **Settings → Security** から、サービスごとにこれらの JWKS プロバイダを設定できます。
 
-1. ClickHouse はトークンの `kid` (キー ID) ヘッダーを読み取り、JWKSドキュメント内でその ID を持つ鍵を検索します。
-2. ClickHouse はその鍵でトークンの署名を検証します。次に、`iss` (発行元) と `aud` (オーディエンス) の永続ボリューム要求を、設定済みの値と比較します。
-3. すべてのチェックに合格すると、接続は一時ユーザーとして実行されます。このユーザーのアクセス権は、トークンの `clickhouse:grants` および `clickhouse:roles` 永続ボリューム要求によって決まります。一時ユーザーに権限上限を超える権限が付与されることはありません。ClickHouse Cloud では、`default` ユーザーが権限上限となります。ClickHouse Private では、`permission_limit` で設定します。詳細は [アクセス権](/ja/concepts/features/security/external-authenticators/jwt#access-rights) を参照してください。
+<Tip>
+  **Microsoft Entra ID をお使いですか？**
 
-<View title="Cloud">
-  <EnterprisePlanFeatureBadge feature="カスタム identity provider による JWT 認証" />
+  Entra ID 側の設定、入力するプロバイダの設定値、Entra ID のアプリロールを ClickHouse ロールにマッピングする方法については、[Microsoft Entra ID を使用した JWT 認証](/ja/products/cloud/guides/security/cloud-access-management/jwt-authentication-entra-id)を参照してください。
+</Tip>
 
-  ClickHouse Cloud では、Cloud コンソールの **Settings → Security** から、サービスごとに JWKSプロバイダーをユーザー自身で設定します。
+<div id="before-you-begin">
+  ## 始める前に
+</div>
 
-  ## 前提条件 {#before-you-begin}
+サービスの JWT プロバイダを設定するには、次の要件を満たす必要があります。
 
-  サービスに JWTプロバイダーを設定するには、次のものが必要です。
+* **Enterprise** プランの組織。
+* **ClickHouse バージョン 26.4 以降**を実行しているサービス。
+* サービスに対する `control-plane:service:manage` 権限を持つロール (例: **Admin** または **Service admin**) 。この権限を持たないメンバーには、このセクションは閲覧専用として表示されます。
+* 少なくとも 1 つの **RSA** 鍵 (`RS256`) 、またはバージョン 26.8 以降のサービスでは **EC** 鍵 (`ES256`、`ES384`、`ES512`) をパブリッシュする、パブリックから到達可能な **HTTPS** JWKS URL。
 
-  * **Enterprise** プランの組織。
-  * **ClickHouse バージョン 26.4 以降** を実行しているサービス。
-  * サービスに対する `control-plane:service:manage` アクセス許可を持つロール (例: **管理者** または **Service admin**) 。このアクセス許可を持たないメンバーには、このセクションが読み取り専用で表示されます。
-  * 少なくとも 1 つの **RSA** 鍵 (`RS256`) 、またはバージョン 26.8 以降のサービスでは **EC** 鍵 (`ES256`、`ES384`、`ES512`) を公開している、パブリックに接続可能な **HTTPS** の JWKS URL。
+<Note>
+  JWKS ベースのプロバイダは **RSA** 鍵、およびバージョン 26.8 以降では P-256、P-384、P-521 曲線上の **EC** 鍵を受け入れます。JWKS ドキュメントには他の種類の鍵を含めることができますが、使用可能な鍵が少なくとも 1 つ必要です。
+</Note>
 
-  <Note>
-    JWKS ベースのプロバイダーは **RSA** 鍵に加え、バージョン 26.8 以降では P-256、P-384、P-521 曲線の **EC** 鍵を受け付けます。JWKSドキュメントには他の種類の鍵が含まれていてもかまいませんが、使用可能な鍵が少なくとも 1 つ含まれている必要があります。
-  </Note>
+<div id="how-it-works">
+  ## 仕組み
+</div>
 
-  ## JWTプロバイダーを追加する {#add-a-jwt-provider}
+クライアント (アイデンティティプロバイダまたはアプリケーション) は JWT を生成し、**秘密鍵**で署名します。トークンは、想定される[トークン形式](/ja/concepts/features/security/external-authenticators/jwt#token-claims)に従う必要があります。ClickHouse は、JWKS URL で公開されている**公開鍵**を使用してトークンを検証します。
 
-  <Steps>
-    <Step title="サービスのセキュリティ設定を開く" id="open-security-settings">
-      サービスに移動し、**Settings** を開いて **Security** セクションまでスクロールします。**JWT 認証** カードを見つけます。
+1. ClickHouse はトークンの `kid` (鍵 ID) ヘッダーを読み取り、JWKS ドキュメントから一致する鍵を選択します。
+2. その公開鍵を使用してトークンの署名を検証し、`iss` (発行者) および `aud` (オーディエンス) クレーム をプロバイダー設定と照合します。
+3. 検証に成功すると、接続は一時ユーザーとして実行されます。アクセス権はトークンの `clickhouse:grants` および `clickhouse:roles` クレーム から取得され、権限上限 (`default` ユーザー) によって制限されます。詳細は[アクセス権](/ja/concepts/features/security/external-authenticators/jwt#access-rights)を参照してください。
 
-      <div className="ch-image-lg">
-        <Frame>
-          ![サービスのセキュリティ設定内の JWT 認証 セクション](/images/cloud/security/jwt/jwt-section.png)
-        </Frame>
-      </div>
-    </Step>
+ClickHouse はプロバイダーの追加または更新時に JWKS URL を検証して取得するため、設定が不適切な URL や到達できない URL は事前に拒否されます。
 
-    <Step title="プロバイダのフライアウトを開く" id="open-flyout">
-      **Set up JWTプロバイダー** を選択します (既存のプロバイダーがある場合は **Manage JWTプロバイダー**) 。フライアウトが開き、新しいプロバイダーのフォームが表示されます。
-    </Step>
+<div id="add-a-jwt-provider">
+  ## JWT プロバイダを追加する
+</div>
 
-    <Step title="プロバイダの詳細を入力する" id="fill-provider-details">
-      プロバイダーのフォームに入力し、**Save** を選択します。
+<Steps>
+  <Step title="サービスのセキュリティ設定を開く" id="open-security-settings">
+    サービスに移動し、**Settings** を開いて **Security** セクションまでスクロールします。**JWT 認証** カードを見つけます。
 
-      | フィールド                | 説明                                                                                                                        |
-      | -------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-      | **Name**             | このサービス上で一意となるプロバイダー名です。作成後は変更できません。                                                                                        |
-      | **発行元**              | 受信トークンに期待される `iss` 永続ボリューム要求。                                                                                                  |
-      | **オーディエンス**          | 受信トークンに期待される `aud` 永続ボリューム要求。                                                                                                  |
-      | **JWKS URL**         | トークン署名の検証に使用する公開鍵を公開する HTTPS 公開 URL。                                                                                      |
-      | **Roles 永続ボリューム要求** (任意) | ClickHouse ロールの取得元となるトークン 永続ボリューム要求。デフォルトの 永続ボリューム要求 名 `clickhouse:roles` を使用する場合は空欄のままにします。トークンで指定するロールは、あらかじめサービス上に存在している必要があります。 |
+    <div className="ch-image-lg">
 
-      プロバイダーの追加時または更新時に ClickHouse が JWKS URL を検証・取得するため、設定に誤りがある URL や接続できない URL はその時点で拒否されます。
-    </Step>
+    <Frame>
 
-    <Step title="必要に応じてプロバイダを追加する" id="add-more-providers">
-      追加のプロバイダーを設定するには、**Add another プロバイダー** を使用します。1 つのサービスには、最大 5 つの JWTプロバイダーを設定できます。
-    </Step>
-  </Steps>
+    ![サービスのセキュリティ設定内の JWT 認証 セクション](/images/cloud/security/jwt/jwt-section.png)
 
-  <Warning>
-    JWTプロバイダーを削除すると、そのプロバイダー用に発行されたトークンは直ちに受け付けられなくなり、それらのトークンで認証しているワークロードは動作しなくなります。
-  </Warning>
+    </Frame>
 
-  ## 制限事項 {#limits}
+    </div>
+  </Step>
 
-  * JWTプロバイダーは 1 つのサービスあたり最大 **5 つ** です。
-  * JWKSプロバイダーは **RSA** 鍵 (`RS256`) に加え、バージョン 26.8 以降では **EC** 鍵 (`ES256`、`ES384`、`ES512`) を受け付けます。
-  * JWKS URL はパブリックな HTTPS エンドポイントである必要があります。プライベートアドレス、内部アドレス、リンクローカルアドレスは拒否されます。
-</View>
+  <Step title="プロバイダのフライアウトを開く" id="open-flyout">
+    **Set up JWT providers** を選択します (既存のプロバイダがある場合は **Manage JWT providers**) 。フライアウトが開き、新しいプロバイダのフォームが表示されます。
+  </Step>
 
-<View title="プライベート">
-  ClickHouse Private では、JWT認証をクラスターのサーバー構成 (`ClickHouseCluster` リソースまたは Helm の設定値) で設定します。
+  <Step title="プロバイダの詳細を入力する" id="fill-provider-details">
+    プロバイダのフォームに入力し、**Save** を選択します。
 
-  ## 始める前に {#before-you-begin}
+    | フィールド                | 説明                                                                                                                        |
+    | -------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+    | **Name**             | このサービス上で一意となるプロバイダ名です。作成後は変更できません。                                                                                        |
+    | **Issuer**           | 受信トークンに期待される `iss` クレーム。                                                                                                  |
+    | **Audience**         | 受信トークンに期待される `aud` クレーム。                                                                                                  |
+    | **JWKS URL**         | トークン署名の検証に使用する公開鍵を公開する HTTPS 公開 URL。                                                                                      |
+    | **Roles claim** (任意) | ClickHouse ロールの取得元となるトークン クレーム。デフォルトの クレーム 名 `clickhouse:roles` を使用する場合は空欄のままにします。トークンで指定するロールは、あらかじめサービス上に存在している必要があります。 |
+  </Step>
 
-  クラスターにJWT認証を設定するには、次のものが必要です。
+  <Step title="必要に応じてプロバイダを追加する" id="add-more-providers">
+    追加のプロバイダを設定するには、**Add another provider** を使用します。1 つのサービスには、最大 5 つの JWT プロバイダを設定できます。
+  </Step>
+</Steps>
 
-  * **ClickHouse 26.4 以降**を実行している ClickHouse Private クラスター。
-  * クラスターのサーバー構成 (`ClickHouseCluster` リソースまたは Helm リリースの設定値) を変更するアクセス許可。
-  * クラスターからアクセス可能な **HTTPS** の JWKS URL。この URL では、少なくとも 1 つの **RSA** 鍵 (`RS256`) 、またはバージョン 26.8 以降のクラスターであれば **EC** 鍵 (`ES256`、`ES384`、`ES512`) が公開されている必要があります。
+<Warning>
+  JWT プロバイダを削除すると、そのプロバイダ用に発行されたトークンは直ちに受け付けられなくなり、それらのトークンで認証しているワークロードは動作しなくなります。
+</Warning>
 
-  ## JWT 認証コンポーネントを設定する {#configure-jwt-authenticator}
+<div id="limits">
+  ## 制限事項
+</div>
 
-  クラスターのサーバー構成で、`user_directories` に `jwt` エントリを追加します。このエントリでは次の設定を指定します。
-
-  | 設定                         | 説明                                                                                                                        |
-  | -------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-  | `aud`                      | 各トークンの `aud` 永続ボリューム要求 に必要な値。                                                                                                 |
-  | `iss`                      | 各トークンの `iss` 永続ボリューム要求 に必要な値。                                                                                                 |
-  | `jwks.url`                 | JWKSドキュメントの HTTPS URL。ClickHouse はこのドキュメント内の公開鍵を使用してトークンの署名を検証します。                                                        |
-  | `jwks.update_interval_ms`  | ClickHouse が鍵を再取得する時間間隔 (ミリ秒) 。例では `300000` (5 分) を使用しています。                                                               |
-  | `permission_limit.user`    | JWTユーザーの権限の上限となるユーザー (例: `default`) 。本ガイドではこれを `permission_limit` ユーザーと呼びます。                                              |
-  | `remap_claims.roles` (任意)  | ClickHouseのロール名を含むトークンの 永続ボリューム要求。設定しない場合、ClickHouse は `clickhouse:roles` 永続ボリューム要求 を使用します。トークン内の各ロールは、あらかじめクラスター上に存在している必要があります。 |
-
-  <Tabs>
-    <Tab title="ClickHouseCluster リソース" id="clickhousecluster-resource">
-      `ClickHouseCluster` リソースの `spec.extraConfig.server` の下に設定を記述します。
-
-      ```yaml
-      spec:
-        extraConfig:
-          server:
-            user_directories:
-              jwt:
-                aud: "<AUDIENCE>"
-                iss: "<ISSUER>"
-                jwks:
-                  url: "<JWKS_URL>"
-                  update_interval_ms: 300000
-                permission_limit:
-                  user: default
-      ```
-    </Tab>
-
-    <Tab title="Helm の設定値" id="helm-values">
-      Helm リリースの設定値の `server.config` の下に設定を記述します。
-
-      ```yaml
-      server:
-        config:
-          user_directories:
-            jwt:
-              aud: "<AUDIENCE>"
-              iss: "<ISSUER>"
-              jwks:
-                url: "<JWKS_URL>"
-                update_interval_ms: 300000
-              permission_limit:
-                user: default
-      ```
-    </Tab>
-  </Tabs>
-</View>
+* 1サービスあたり最大**5つ**のJWTプロバイダを設定できます。
+* JWKSプロバイダでは、**RSA** 鍵 (`RS256`) に加え、バージョン26.8以降は **EC** 鍵 (`ES256`、`ES384`、`ES512`) も使用できます。
+* JWKS URLはPublic HTTPSエンドポイントである必要があります。Private、内部、またはリンクローカルアドレスは拒否されます。
 
 <div id="related">
-  ## 関連情報 {#related}
+  ## 関連情報
 </div>
 
 * [JWT Authentication](/ja/concepts/features/security/external-authenticators/jwt) — トークンのクレーム、一時ユーザー、クライアントの使用方法。
