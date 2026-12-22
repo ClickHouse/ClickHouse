@@ -133,4 +133,14 @@ ${CLICKHOUSE_CLIENT} --query "
     FROM report GROUP BY table, condition ORDER BY min(event_time_microseconds) FORMAT TSVRaw;
 
     SELECT 't_cdf_pruned', count() FROM t_cdf_pruned WHERE s < 'x' SETTINGS delta_lake_snapshot_start_version = 0;
+
+    DROP VIEW report;
+    DROP TABLE results;
+    DROP TABLE t_str;
+    DROP TABLE t_cdf;
+    DROP TABLE t_cdf_pruned;
+    DROP TABLE t_int;
+    DROP TABLE t_date;
+    DROP TABLE t_bool;
+    DROP TABLE t_notnull;
 " < /dev/null
