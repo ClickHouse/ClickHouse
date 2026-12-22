@@ -441,8 +441,11 @@ bool maskURICredentials(String & url)
 namespace
 {
 
-/// Every URL in `text` masked with `maskURICredentials`, or nothing when none changed.
-std::optional<String> maskURLsInText(std::string_view text)
+using SecretRange = std::pair<size_t, size_t>;
+
+/// Every URL in `text` masked with `maskURICredentials`, or nothing when none changed. The URLs it masks are added to
+/// `regions`, if given.
+std::optional<String> maskURLsInText(std::string_view text, std::vector<SecretRange> * regions = nullptr)
 {
     String result;
     size_t copied = 0;
@@ -476,6 +479,8 @@ std::optional<String> maskURLsInText(std::string_view text)
 
         if (auto masked = maskURLsInToken(text.substr(begin, end - begin)))
         {
+            if (regions)
+                regions->emplace_back(begin, end);
             result.append(text, copied, begin - copied);
             result.append(*masked);
             copied = end;
@@ -488,8 +493,9 @@ std::optional<String> maskURLsInText(std::string_view text)
     return result;
 }
 
-/// The values of the secret keys of an Azure connection string in `text`, or nothing when there are none.
-std::optional<String> maskAzureSecretsInText(std::string_view text)
+/// The values of the secret keys of an Azure connection string in `text`, or nothing when there are none. The keys with
+/// the values it masks are added to `regions`, if given.
+std::optional<String> maskAzureSecretsInText(std::string_view text, std::vector<SecretRange> * regions = nullptr)
 {
     static constexpr std::array<std::string_view, 2> secret_keys = {"AccountKey=", "SharedAccessSignature="};
 
@@ -531,6 +537,8 @@ std::optional<String> maskAzureSecretsInText(std::string_view text)
 
         if (value_end > value_begin && text.substr(value_begin, value_end - value_begin) != HIDDEN_SECRET)
         {
+            if (regions)
+                regions->emplace_back(key_begin, value_end);
             result.append(text, copied, value_begin - copied);
             result.append(HIDDEN_SECRET);
             copied = value_end;
@@ -543,8 +551,6 @@ std::optional<String> maskAzureSecretsInText(std::string_view text)
     result.append(text, copied);
     return result;
 }
-
-using SecretRange = std::pair<size_t, size_t>;
 
 /// `text` with `ranges` replaced by `[HIDDEN]` and cut to `limit`, or nothing when there are no ranges.
 template <typename Ranges>
@@ -574,19 +580,44 @@ std::optional<String> maskRanges(std::string_view text, Ranges & ranges, size_t 
 }
 
 /// The values of the query of the current thread (`ThreadStatus::getQuerySecrets`) in `text`, where they are not
-/// part of a longer word, or nothing when there are none.
-std::optional<String> maskQuerySecretsInText(std::string_view text)
+/// part of a longer word.
+void findQuerySecrets(std::string_view text, std::vector<SecretRange> & ranges)
 {
     if (!CurrentThread::isInitialized())
-        return std::nullopt;
-    const auto & secrets = CurrentThread::get().getQuerySecrets();
-    if (!secrets)
-        return std::nullopt;
+        return;
+    if (const auto & secrets = CurrentThread::get().getQuerySecrets())
+        secrets->find(text, ranges);
+}
 
-    /// Not `VectorWithMemoryTracking`: this runs while an exception is constructed, which must not throw another one.
-    std::vector<SecretRange> ranges;
-    secrets->find(text, ranges);
-    return maskRanges(text, ranges, std::string_view::npos);
+/// The union of each group of overlapping ranges of `secrets` and `credentials` that has a range of `secrets`.
+std::vector<SecretRange> secretsWithOverlappingCredentials(const std::vector<SecretRange> & secrets, const std::vector<SecretRange> & credentials)
+{
+    std::vector<std::pair<SecretRange, bool>> all;
+    all.reserve(secrets.size() + credentials.size());
+    for (const auto & range : secrets)
+        all.emplace_back(range, true);
+    for (const auto & range : credentials)
+        all.emplace_back(range, false);
+    std::ranges::sort(all);
+
+    std::vector<SecretRange> result;
+    SecretRange group{0, 0};
+    bool group_has_secret = false;
+    for (const auto & [range, is_secret] : all)
+    {
+        if (range.first >= group.second)
+        {
+            if (group_has_secret)
+                result.push_back(group);
+            group = range;
+            group_has_secret = false;
+        }
+        group.second = std::max(group.second, range.second);
+        group_has_secret |= is_secret;
+    }
+    if (group_has_secret)
+        result.push_back(group);
+    return result;
 }
 
 }
@@ -822,9 +853,21 @@ bool maskCredentialsInText(String & text)
 
 std::optional<String> maskSecretsInText(std::string_view text)
 {
-    std::optional<String> result = maskCredentialsInText(text);
-    if (auto without_query_secrets = maskQuerySecretsInText(result ? std::string_view(*result) : text))
-        result = std::move(without_query_secrets);
+    /// Not `VectorWithMemoryTracking`: this runs while an exception is constructed, which must not throw another one.
+    std::vector<SecretRange> secrets;
+    findQuerySecrets(text, secrets);
+    if (secrets.empty())
+        return maskCredentialsInText(text);
+
+    /// Both are found in the original text, because masking one changes the other: a credential in a value, or a value
+    /// in the part of a credential that identifies it. A credential that overlaps a value is hidden together with it.
+    std::vector<SecretRange> credentials;
+    maskURLsInText(text, &credentials);
+    maskAzureSecretsInText(text, &credentials);
+    auto hidden = secretsWithOverlappingCredentials(secrets, credentials);
+    std::optional<String> result = maskRanges(text, hidden, std::string_view::npos);
+    if (auto without_credentials = maskCredentialsInText(std::string_view(*result)))
+        result = std::move(without_credentials);
     return result;
 }
 
