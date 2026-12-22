@@ -108,7 +108,7 @@ FUNCTIONAL_TEST_FLAKY_CHECK_JOBS = [
     "Stateless tests (amd_asan_ubsan, flaky check)",
     "Stateless tests (amd_tsan, flaky check)",
     "Stateless tests (amd_msan, flaky check)",
-    "Stateless tests (amd_debug, flaky check)",
+    "Stateless tests (amd_debug, ParallelReplicas, s3 storage, flaky check)",
     "Stateless tests (amd_release, flaky check)",
 ]
 
@@ -130,8 +130,9 @@ def _is_llvm_coverage_family_job(job_name):
 # what the `excluded_from_llvm` jobs need). The coverage shards cannot serve as the flaky check:
 # they run without random settings and sanitizers and never fail the pipeline
 # (`functional_tests.py`). Made for pull requests that only add tests and need the coverage
-# report, such as the pull requests of the test-writing agents: `ci-force-all` runs about three
-# times as many machine minutes for them. `can_be_merged.py` lets a pull request that changes only
+# report: `ci-force-all` runs about three times as many machine minutes for them. The test-writing
+# agents run the full CI instead (`AGENT_PRS` in `pr_labels_and_category.py`), because a failed
+# test does not fail a coverage shard. `can_be_merged.py` lets a pull request that changes only
 # stateless tests merge with the label. The code review is the review of such a pull request:
 # nobody else reads a generated test, so its threads must be answered before the merge.
 LLVM_COVERAGE_ONLY_JOBS = [
@@ -152,17 +153,27 @@ assert all(
 # Must match ci.workflows.pull_request.KEEPER_STRESS_PR_NAME
 KEEPER_STRESS_PR_NAME = "Keeper Stress Tests (PR)"
 
+# What the Keeper stress test exercises: Keeper, its TCP handler, the wire protocol,
+# the Raft library, the `keeper-bench` client and the test itself.
+KEEPER_STRESS_PATHS = (
+    "src/Coordination",
+    "src/Server/KeeperTCPHandler",
+    "src/Common/ZooKeeper/ZooKeeperCommon",
+    "src/Common/ZooKeeper/ZooKeeperConstants",
+    "src/Common/ZooKeeper/ZooKeeperIO",
+    "src/Common/ZooKeeper/ZooKeeperImpl",
+    "contrib/NuRaft",
+    "contrib/nuraft-cmake",
+    "programs/keeper-bench",
+    "tests/stress/keeper",
+)
+
 
 def _has_keeper_stress_changes(changed_files):
-    """True if any changed file is under src/Coordination, tests/stress/keeper, programs/keeper-bench, or ci/jobs/keeper_stress_job.py."""
+    """True if any changed file is under `KEEPER_STRESS_PATHS` or is ci/jobs/keeper_stress_job.py."""
     for f in changed_files:
         p = f.removeprefix(".").removeprefix("/")
-        if (
-            p.startswith("src/Coordination")
-            or p.startswith("tests/stress/keeper")
-            or p.startswith("programs/keeper-bench")
-            or p == "ci/jobs/keeper_stress_job.py"
-        ):
+        if p.startswith(KEEPER_STRESS_PATHS) or p == "ci/jobs/keeper_stress_job.py":
             return True
     return False
 
@@ -920,6 +931,13 @@ def should_skip_job(job_name):
     if Labels.CI_FORCE_ALL in _info_cache.pr_labels:
         return False, ""
 
+    # The `CH Inc sync` marker job tracks the `Style check`: it used to run as that
+    # job's post-hook, so it is kept or skipped exactly when `Style check` is. Its
+    # run_after gate still holds the marker until `Style check` and `Code Review` are
+    # green; a filtered (skipped) `Code Review` does not stop it.
+    if job_name == JobNames.SET_SYNC_STATUS:
+        return should_skip_job(JobNames.STYLE_CHECK)
+
     # There is no way to prevent GitHub Actions from running the PR workflow on
     # release branches, so we skip all jobs here. The ReleaseCI workflow is used
     # for testing on release branches instead.
@@ -994,13 +1012,13 @@ def should_skip_job(job_name):
     ):
         return True, "Skipped, no submodule (gitlink) changes"
 
-    # Run Keeper Stress jobs only when there are changes in src/Coordination,
-    # tests/stress/keeper, or ci/jobs/keeper_stress_job.py
+    # Run Keeper Stress jobs only when there are changes in `KEEPER_STRESS_PATHS`
+    # or ci/jobs/keeper_stress_job.py
     if job_name == KEEPER_STRESS_PR_NAME:
         if not _has_keeper_stress_changes(changed_files):
             return (
                 True,
-                "Skipped, no changes in src/Coordination, tests/stress/keeper, or keeper_stress_job.py",
+                "Skipped, no changes in KEEPER_STRESS_PATHS (filter_job.py) or keeper_stress_job.py",
             )
         return False, ""
 

@@ -1,0 +1,13 @@
+<test>
+    <!-- A wide part with many columns and small granules: what the writer does for every granule of every column. -->
+    <create_query>CREATE TABLE wide_part_small_granules_src (id UInt64, c00 UInt16, c01 UInt16, c02 UInt16, c03 UInt16, c04 UInt16, c05 UInt16, c06 UInt16, c07 UInt16, c08 UInt16, c09 UInt16, c10 UInt16, c11 UInt16, c12 UInt16, c13 UInt16, c14 UInt16, c15 UInt16, c16 UInt16, c17 UInt16, c18 UInt16, c19 UInt16, c20 UInt16, c21 UInt16, c22 UInt16, c23 UInt16, c24 UInt16, c25 UInt16, c26 UInt16, c27 UInt16, c28 UInt16, c29 UInt16, c30 UInt16, c31 UInt16, c32 UInt16, c33 UInt16, c34 UInt16, c35 UInt16, c36 UInt16, c37 UInt16, c38 UInt16, c39 UInt16, c40 UInt16, c41 UInt16, c42 UInt16, c43 UInt16, c44 UInt16, c45 UInt16, c46 UInt16, c47 UInt16, c48 UInt16, c49 UInt16) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE wide_part_small_granules_dst (id UInt64, c00 UInt16, c01 UInt16, c02 UInt16, c03 UInt16, c04 UInt16, c05 UInt16, c06 UInt16, c07 UInt16, c08 UInt16, c09 UInt16, c10 UInt16, c11 UInt16, c12 UInt16, c13 UInt16, c14 UInt16, c15 UInt16, c16 UInt16, c17 UInt16, c18 UInt16, c19 UInt16, c20 UInt16, c21 UInt16, c22 UInt16, c23 UInt16, c24 UInt16, c25 UInt16, c26 UInt16, c27 UInt16, c28 UInt16, c29 UInt16, c30 UInt16, c31 UInt16, c32 UInt16, c33 UInt16, c34 UInt16, c35 UInt16, c36 UInt16, c37 UInt16, c38 UInt16, c39 UInt16, c40 UInt16, c41 UInt16, c42 UInt16, c43 UInt16, c44 UInt16, c45 UInt16, c46 UInt16, c47 UInt16, c48 UInt16, c49 UInt16) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 128, min_bytes_for_wide_part = 0</create_query>
+
+    <fill_query>INSERT INTO wide_part_small_granules_src SELECT number, number % 7, number % 8, number % 9, number % 10, number % 11, number % 12, number % 13, number % 14, number % 15, number % 16, number % 17, number % 18, number % 19, number % 20, number % 21, number % 22, number % 23, number % 24, number % 25, number % 26, number % 27, number % 28, number % 29, number % 30, number % 31, number % 32, number % 33, number % 34, number % 35, number % 36, number % 37, number % 38, number % 39, number % 40, number % 41, number % 42, number % 43, number % 44, number % 45, number % 46, number % 47, number % 48, number % 49, number % 50, number % 51, number % 52, number % 53, number % 54, number % 55, number % 56 FROM numbers(2000000)</fill_query>
+    <fill_query>SYSTEM STOP MERGES wide_part_small_granules_dst</fill_query>
+
+    <query>INSERT INTO wide_part_small_granules_dst SELECT * FROM wide_part_small_granules_src</query>
+
+    <drop_query>DROP TABLE IF EXISTS wide_part_small_granules_src</drop_query>
+    <drop_query>DROP TABLE IF EXISTS wide_part_small_granules_dst</drop_query>
+</test>

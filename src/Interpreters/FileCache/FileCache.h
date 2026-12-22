@@ -152,6 +152,9 @@ public:
      *
      * As long as pointers to returned file segments are held
      * it is guaranteed that these file segments are not removed from cache.
+     *
+     * With `split_into_cells`, new file segments also end at the multiples of a cell: the smallest
+     * multiple of the alignment that is at least `FILECACHE_DEFAULT_FILE_SEGMENT_ALIGNMENT`.
      */
     FileSegmentsHolderPtr getOrSet(
         const Key & key,
@@ -161,7 +164,8 @@ public:
         const CreateFileSegmentSettings & settings,
         size_t file_segments_limit,
         const OriginInfo & origin,
-        std::optional<size_t> boundary_alignment_ = std::nullopt);
+        std::optional<size_t> boundary_alignment_ = std::nullopt,
+        bool split_into_cells = false);
 
     /**
      * Segments in returned list are ordered in ascending order and represent a full contiguous
@@ -261,7 +265,8 @@ public:
     IFileCachePriority::Type getEvictionPolicyType();
 
     using UsageStat = IFileCachePriority::UsageStat;
-    std::unordered_map<std::string, UsageStat> getUsageStatPerClient();
+    std::unordered_map<UserID, UsageStat> getUsageStatPerClient();
+    std::optional<UsageStat> tryGetUsageStat(const UserID & user_id);
 
     void deactivateBackgroundOperations();
 
@@ -307,11 +312,21 @@ private:
     const bool allow_dynamic_cache_resize;
     const size_t dynamic_resize_lock_wait_ms;
 
+    /// Runs only while a free space ratio is set; a settings reload which sets one schedules it.
     BackgroundSchedulePoolTaskHolder keep_up_free_space_ratio_task;
-    const double keep_current_size_to_max_ratio;
-    const double keep_current_elements_to_max_ratio;
-    const size_t keep_up_free_space_remove_batch;
-    const size_t keep_up_free_space_eviction_threads;
+    std::atomic<double> keep_current_size_to_max_ratio;
+    std::atomic<double> keep_current_elements_to_max_ratio;
+    std::atomic<size_t> keep_up_free_space_remove_batch;
+    std::atomic<size_t> keep_up_free_space_eviction_threads;
+    std::atomic<size_t> keep_up_free_space_state_lock_timeout_ms;
+    /// Whether a reservation which had to evict by itself may wake the task. Only `Allowed` lets it.
+    enum class FreeSpaceKeepingWakeState : uint8_t
+    {
+        Allowed,
+        Requested, /// A reservation woke the task. A run which evicts something returns to `Allowed`.
+        BlockedUntilNextRun, /// The requested run evicted nothing. The next run returns to `Allowed`.
+    };
+    std::atomic<FreeSpaceKeepingWakeState> free_space_keeping_wake_state = FreeSpaceKeepingWakeState::Allowed;
 
     /// Removes (deletes from filesystem) eviction candidate batches without holding the cache lock.
     /// Fed by `keep_up_free_space_ratio_task`, which collects candidates and frees their queue entries.
@@ -416,8 +431,9 @@ private:
         bool ignore_bypass_threshold = false) const;
 
     /// Split range into subranges by max_size,
-    /// each subrange size must be less or equal to max_size.
-    std::vector<FileSegment::Range> splitRange(size_t offset, size_t size, size_t aligned_size, size_t max_size);
+    /// each subrange size must be less or equal to max_size,
+    /// and, if `cell` is not 0, at its multiples.
+    std::vector<FileSegment::Range> splitRange(size_t offset, size_t size, size_t aligned_size, size_t max_size, size_t cell = 0);
 
     FileSegments createFileSegmentsFromRanges(
         LockedKey & locked_key,
@@ -434,7 +450,8 @@ private:
         size_t file_segments_limit,
         bool fill_with_detached_file_segments,
         const CreateFileSegmentSettings & settings,
-        size_t max_size);
+        size_t max_size,
+        size_t cell = 0);
 
     KeyMetadata::iterator addFileSegment(
         LockedKey & locked_key,
@@ -479,8 +496,13 @@ private:
 
     /// Run one background eviction pass: this (collector) thread re-evaluates the target against the
     /// live cache size, feeds batches to the `eviction_pool` removers (lock-free deletion), then
-    /// finalizes them. Sets `reschedule_ms` when the cache is too busy to proceed.
-    void freeSpaceRatioImpl(size_t & reschedule_ms);
+    /// finalizes them. Sets `reschedule_ms` when the cache is too busy. Returns the number of evicted file segments.
+    size_t freeSpaceRatioImpl(size_t & reschedule_ms);
+
+    bool isFreeSpaceRatioKeepingEnabled() const;
+
+    /// Runs the free space keeping task now instead of on its timer.
+    void requestFreeSpaceRatioKeepingRun();
 };
 
 }
