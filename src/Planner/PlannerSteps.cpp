@@ -79,7 +79,7 @@
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/HashTablesStatistics.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
 
 #include <DataTypes/DataTypesNumber.h>
