@@ -1108,8 +1108,7 @@ void readCSVStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::CSV &
         /// custom_delimiter in buffer.
         if (!custom_delimiter.empty())
         {
-            /// All data of a memory buffer is in its working buffer, so the delimiter is looked for in place
-            /// and the end of the data ends the value.
+            /// All data of a memory buffer is in its working buffer, so the delimiter is looked for in place.
             if (buf.isMemoryBuffer())
             {
                 std::string_view rest(buf.position(), buf.buffer().end() - buf.position());
