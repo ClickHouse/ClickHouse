@@ -455,14 +455,16 @@ void DatabaseAtomic::commitCreateTable(const ASTCreateQuery & query, const Stora
 
         auto txn = query_context->getZooKeeperMetadataTransaction();
         if (txn && !query_context->isInternalSubquery())
+        {
             txn->commit();     /// Commit point (a sort of) for Replicated database
 
-        /// Emulates a failure of the metadata move below, after the transaction above made the entry
-        /// visible to the other replicas.
-        fiu_do_on(FailPoints::database_atomic_fail_after_committing_metadata_transaction,
-        {
-            throw Exception(ErrorCodes::CANNOT_OPEN_FILE, "Fault injected (after committing metadata transaction)");
-        });
+            /// Emulates a failure of the metadata move below, after the transaction above made the entry
+            /// visible to the other replicas.
+            fiu_do_on(FailPoints::database_atomic_fail_after_committing_metadata_transaction,
+            {
+                throw Exception(ErrorCodes::CANNOT_OPEN_FILE, "Fault injected (after committing metadata transaction)");
+            });
+        }
 
         /// NOTE: replica will be lost if server crashes before the following renameNoReplace(...)
         /// TODO better detection and recovery
