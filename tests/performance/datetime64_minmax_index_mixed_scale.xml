@@ -1,0 +1,17 @@
+<test iceberg="0">
+    <!-- Not on Iceberg tables: skip indexes. -->
+    <!-- Minmax skip index analysis of a `DateTime64(9)` column compared with constants of a smaller scale. -->
+    <create_query>CREATE TABLE dt64_minmax (k UInt64, t DateTime64(9, 'UTC'), INDEX i_t t TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 2</create_query>
+
+    <fill_query>INSERT INTO dt64_minmax SELECT number, toDateTime64('2026-10-01 00:00:00', 9, 'UTC') + toIntervalMillisecond(number * 600) FROM numbers_mt(4000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE dt64_minmax FINAL</fill_query>
+
+    <query><![CDATA[
+    SELECT count() FROM dt64_minmax WHERE t > toDateTime('2026-10-23 00:00:00', 'UTC') AND t <= toDateTime('2026-10-23 12:00:00', 'UTC') SETTINGS use_query_condition_cache = 0
+    ]]></query>
+    <query><![CDATA[
+    SELECT count() FROM dt64_minmax WHERE t > toDateTime64('2026-10-23 00:00:00', 3, 'UTC') AND t <= toDateTime64('2026-10-23 12:00:00', 3, 'UTC') SETTINGS use_query_condition_cache = 0
+    ]]></query>
+
+    <drop_query>DROP TABLE IF EXISTS dt64_minmax</drop_query>
+</test>

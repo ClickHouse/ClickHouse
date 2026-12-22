@@ -3,6 +3,7 @@
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeyEncoding.h>
 #include <Storages/MergeTree/extractZooKeeperPathFromReplicatedTableDef.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMergeTree.h>
@@ -26,6 +27,7 @@
 #include <Storages/StatisticsDescription.h>
 
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIndexDeclaration.h>
@@ -34,6 +36,7 @@
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
+#include <Disks/DiskFromAST.h>
 #include <Disks/DiskType.h>
 #include <Disks/IDisk.h>
 #include <Disks/StoragePolicy.h>
@@ -43,7 +46,9 @@
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/DDLTask.h>
+#include <Databases/IDatabase.h>
 #if CLICKHOUSE_CLOUD
+#include <Interpreters/SharedCatalogIntentions.h>
 #include <Interpreters/SharedDatabaseCatalog.h>
 #endif
 
@@ -53,6 +58,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_deprecated_syntax_for_merge_tree;
+    extern const SettingsBool allow_reserved_column_names;
     extern const SettingsBool enable_unique_key;
     extern const SettingsBool allow_suspicious_primary_key;
     extern const SettingsBool allow_suspicious_ttl_expressions;
@@ -67,8 +73,10 @@ namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool allow_tuple_element_aggregation;
     extern const MergeTreeSettingsBool allow_floating_point_partition_key;
+    extern const MergeTreeSettingsBool allow_suspicious_indices;
     extern const MergeTreeSettingsDeduplicateMergeProjectionMode deduplicate_merge_projection_mode;
     extern const MergeTreeSettingsUInt64 index_granularity;
+    extern const MergeTreeSettingsBool leader_election;
     extern const MergeTreeSettingsBool add_minmax_index_for_numeric_columns;
     extern const MergeTreeSettingsBool add_minmax_index_for_string_columns;
     extern const MergeTreeSettingsBool add_minmax_index_for_temporal_columns;
@@ -168,7 +176,7 @@ static ColumnsDescription getColumnsDescriptionFromZookeeper(const TableZnodeInf
         throw Exception{ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE, "Cannot get replica structure, because there no other replicas in zookeeper. You must specify the structure manually"};
 
     Coordination::Stat columns_stat;
-    return ColumnsDescription::parse(zookeeper->get(fs::path(zookeeper_info.path) / "columns", &columns_stat));
+    return ColumnsDescription::parse(zookeeper->get(zkutil::joinZooKeeperPath(zookeeper_info.path, "columns"), &columns_stat));
 }
 
 /// Returns whether a new syntax is used to define a table engine, i.e. MergeTree() PRIMARY KEY ... PARTITION BY ... SETTINGS ...
@@ -291,7 +299,7 @@ static TableZnodeInfo extractZooKeeperPathAndReplicaNameFromEngineArgs(
         if (!ast_replica_name || ast_replica_name->value.getType() != Field::Types::String)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Replica name must be a string literal{}", verbose_help_message);
 
-        if (!query.attach && is_replicated_database
+        if ((isFreshDefinition(mode) || mode == LoadingStrictnessLevel::SECONDARY_CREATE) && is_replicated_database
             && local_context->getSettingsRef()[Setting::database_replicated_allow_replicated_engine_arguments] == 0)
         {
             /// Allow specifying engine arguments even with database_replicated_allow_replicated_engine_arguments=0 (not allowed) but only
@@ -308,7 +316,7 @@ static TableZnodeInfo extractZooKeeperPathAndReplicaNameFromEngineArgs(
                     "specify them explicitly, enable setting "
                     "database_replicated_allow_replicated_engine_arguments.");
         }
-        if (!query.attach && is_replicated_database && local_context->getSettingsRef()[Setting::database_replicated_allow_replicated_engine_arguments] == 1)
+        if (!expectsExistingState(mode) && is_replicated_database && local_context->getSettingsRef()[Setting::database_replicated_allow_replicated_engine_arguments] == 1)
         {
             LOG_WARNING(
                 &Poco::Logger::get("registerStorageMergeTree"),
@@ -316,7 +324,8 @@ static TableZnodeInfo extractZooKeeperPathAndReplicaNameFromEngineArgs(
                 "zookeeper_path and replica_name in ReplicatedMergeTree arguments");
         }
 
-        if (!query.attach && is_replicated_database && local_context->getSettingsRef()[Setting::database_replicated_allow_replicated_engine_arguments] == 2)
+        /// An existing table keeps its path.
+        if (!expectsExistingState(mode) && is_replicated_database && local_context->getSettingsRef()[Setting::database_replicated_allow_replicated_engine_arguments] == 2)
         {
             LOG_WARNING(&Poco::Logger::get("registerStorageMergeTree"), "Replacing user-provided ZooKeeper path and replica name ({}, {}) "
                                                                      "with default arguments", ast_zk_path->value.safeGet<String>(), ast_replica_name->value.safeGet<String>());
@@ -399,6 +408,112 @@ std::optional<String> extractZooKeeperPathFromReplicatedTableDef(const ASTCreate
         }
         throw;
     }
+}
+
+namespace
+{
+
+struct StoredExpressions
+{
+    ASTPtr partition_by;
+    ASTPtr order_by;
+    ASTPtr primary_key;
+    ASTPtr sample_by;
+    ASTPtr unique_key;
+    ASTPtr table_ttl;
+    ASTs indices;
+    ASTs projections;
+    ASTs column_ttls;
+    ASTs column_ttl_defaults;
+};
+
+std::optional<StoredExpressions> collectStoredExpressions(
+    const StorageFactory::Arguments & args, const ColumnsDescription & columns, bool is_extended_storage_def, size_t arg_num, size_t arg_cnt)
+{
+    StoredExpressions result;
+
+    if (is_extended_storage_def)
+    {
+        const auto & storage_def = *args.storage_def;
+
+        auto * order_by = storage_def.order_by ? storage_def.order_by : storage_def.primary_key;
+        result.order_by = order_by ? order_by->ptr() : nullptr;
+
+        if (storage_def.partition_by)
+            result.partition_by = storage_def.partition_by->ptr();
+        if (storage_def.primary_key)
+            result.primary_key = storage_def.primary_key->ptr();
+        if (storage_def.sample_by)
+            result.sample_by = storage_def.sample_by->ptr();
+        if (storage_def.unique_key)
+            result.unique_key = storage_def.unique_key->ptr();
+        if (storage_def.ttl_table)
+            result.table_ttl = storage_def.ttl_table->ptr();
+        if (args.query.columns_list && args.query.columns_list->indices)
+            result.indices = args.query.columns_list->indices->children;
+        if (args.query.columns_list && args.query.columns_list->projections)
+            result.projections = args.query.columns_list->projections->children;
+    }
+    else
+    {
+        String date_column_name;
+        if (!tryGetIdentifierNameInto(args.engine_args[arg_num++], date_column_name))
+            return {};
+
+        result.partition_by = makeASTFunction("toYYYYMM", make_intrusive<ASTIdentifier>(date_column_name));
+
+        if (arg_cnt - arg_num == 3)
+            result.sample_by = args.engine_args[arg_num++];
+
+        result.order_by = args.engine_args[arg_num];
+    }
+
+    for (const auto & [name, ttl] : columns.getColumnTTLs())
+    {
+        result.column_ttls.push_back(ttl);
+        const auto & default_desc = columns.get(name).default_desc;
+        if (default_desc.expression && (default_desc.kind == ColumnDefaultKind::Default || default_desc.kind == ColumnDefaultKind::Materialized))
+            result.column_ttl_defaults.push_back(setAlias(default_desc.expression->clone(), name + "_tmp_ttl_default"));
+    }
+
+    return result;
+}
+
+void checkStoredExpressions(const StorageFactory::Arguments & args, const ColumnsDescription & columns, bool is_extended_storage_def, size_t arg_num, size_t arg_cnt)
+{
+    const auto expressions = collectStoredExpressions(args, columns, is_extended_storage_def, arg_num, arg_cnt);
+    if (!expressions)
+        return;
+
+    auto context = Context::createCopy(args.getLocalContext());
+    context->setAnalyzingBackgroundExpressions(true);
+
+    const auto partition_key = KeyDescription::getKeyFromAST(expressions->partition_by, columns, MergeTreeData::createVirtuals(nullptr), context);
+    const auto virtuals = MergeTreeData::createVirtuals(&partition_key);
+    const auto sorting_key = KeyDescription::getKeyFromAST(expressions->order_by, columns, virtuals, context);
+    const auto primary_key = expressions->primary_key ? KeyDescription::getPrimaryKeyFromAST(expressions->primary_key, sorting_key, columns, virtuals, context) : sorting_key;
+    KeyDescription::getKeyFromAST(expressions->sample_by, columns, virtuals, context);
+    KeyDescription::getKeyFromAST(expressions->unique_key, columns, virtuals, context);
+
+    for (const auto & index : expressions->indices)
+        IndexDescription::getIndexFromAST(
+            index, columns, /* is_implicitly_created */ false, /* escape_filenames */ true, context, /* validate_expressions = */ false);
+    for (const auto & projection : expressions->projections)
+        ProjectionDescription::getProjectionFromAST(projection, columns, &partition_key, context);
+    for (const auto & column_ttl : expressions->column_ttls)
+        TTLDescription::getTTLFromAST(column_ttl, columns, context, primary_key, TTLValidationMode::SkipValidation);
+
+    /// Not on `RESTORE`, like typed defaults: a default may read a dictionary that is restored after the table.
+    if (args.mode != LoadingStrictnessLevel::RESTORE)
+    {
+        auto column_ttl_defaults = make_intrusive<ASTExpressionList>();
+        column_ttl_defaults->children = expressions->column_ttl_defaults;
+        validateColumnsDefaultsAndGetSampleBlock(column_ttl_defaults, columns.getAll(), context);
+    }
+
+    TTLTableDescription::getTTLForTableFromAST(expressions->table_ttl, columns, context, primary_key, TTLValidationMode::SkipValidation);
+}
+
 }
 
 static StoragePtr create(const StorageFactory::Arguments & args)
@@ -581,7 +696,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         /// In new syntax argument can be literal or identifier or array/tuple of identifiers.
         evaluateEngineArgs(engine_args, args.getLocalContext());
     }
-    else if (args.mode <= LoadingStrictnessLevel::CREATE && !local_settings[Setting::allow_deprecated_syntax_for_merge_tree])
+    else if (isFreshDefinition(args.mode) && !local_settings[Setting::allow_deprecated_syntax_for_merge_tree])
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "This syntax for *MergeTree engine is deprecated. "
                                                    "Use extended storage definition syntax with ORDER BY/PRIMARY KEY clause. "
@@ -589,8 +704,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     }
 
     /// A `Replicated` database replays a full-definition `ATTACH` on every secondary with
-    /// `LoadingStrictnessLevel::ATTACH` (`attach` outranks `secondary`), so only the initial execution
-    /// judges it: a secondary refusing what the initiator committed would retry its queue entry forever.
+    /// `LoadingStrictnessLevel::ATTACH`, so only the initial execution judges it: a secondary
+    /// refusing what the initiator committed would retry its queue entry forever.
     const bool is_ddl_replay = isSecondaryDDLReplay(args.getLocalContext());
 
     /// Extract zookeeper path and replica name from engine arguments.
@@ -598,17 +713,15 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
     if (replicated)
     {
-        /// Only a freshly supplied definition is validated: a CREATE, or a full-definition ATTACH.
+        /// Only a freshly supplied definition is validated: a CREATE, a RESTORE or a full-definition ATTACH.
         /// Every other route re-derives a table that already exists and must keep loading. Such a
         /// replay can arrive at CREATE, so `mode` cannot tell it apart and the context carries it.
-        const bool validate_substitutions = (args.mode <= LoadingStrictnessLevel::CREATE
-                || (args.mode == LoadingStrictnessLevel::ATTACH && !args.query.attach_short_syntax))
-            && !args.is_restore_from_backup
+        const bool validate_substitutions = isFreshDefinition(args.mode)
             && !args.getLocalContext()->isRecoveryFromStoredMetadata();
         zookeeper_info = extractZooKeeperPathAndReplicaNameFromEngineArgs(
             args.query, args.table_id, args.engine_name, args.engine_args, args.mode, args.getLocalContext(),
             validate_substitutions,
-            /*validate_injected_defaults=*/ validate_substitutions || (args.is_restore_from_backup && !is_ddl_replay));
+            /*validate_injected_defaults=*/ validate_substitutions);
 
         if (zookeeper_info.replica_name.empty())
             throw Exception(ErrorCodes::NO_REPLICA_NAME_GIVEN, "No replica name in config{}", verbose_help_message);
@@ -706,11 +819,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     metadata.setColumns(columns);
     metadata.setComment(args.comment);
 
-    /// A full-definition `ATTACH TABLE t UUID '...' (...)` is CREATE-like user input even though it
-    /// runs under `LoadingStrictnessLevel::ATTACH`. Definitions read back from metadata stored on this
-    /// server (short `ATTACH`, `ATTACH DATABASE`, restart) carry `attach_short_syntax`, and
-    /// `SECONDARY_CREATE` (`Replicated`-database DDL replay, `RESTORE`) also replays validated ones.
-    const bool is_fresh_definition = isFreshTableDefinition(args.mode, args.query.attach_short_syntax);
+    const bool is_fresh_definition = isFreshDefinition(args.mode);
 
     /// A definition re-derived from metadata stored in Keeper arrives as a plain `CREATE` with no
     /// metadata transaction, so neither `mode` nor `is_ddl_replay` can tell it apart from user input.
@@ -730,14 +839,22 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         }
     }
 
-    /// Like the check above, but a full-definition `ATTACH` is exempt too, so an existing table with such a column stays loadable.
-    if (args.mode <= LoadingStrictnessLevel::CREATE && !is_ddl_replay && !is_stored_definition && !args.columns.empty())
+    /// Like the check above: a replayed definition with such a column stays loadable.
+    if (is_fresh_definition && !is_ddl_replay && !is_stored_definition && !args.columns.empty())
         MergeTreeData::checkLossyCodecOnLowCardinality(columns);
 
     const auto & initial_storage_settings = replicated ? context->getReplicatedMergeTreeSettings() : context->getMergeTreeSettings();
     std::unique_ptr<MergeTreeSettings> storage_settings = std::make_unique<MergeTreeSettings>(initial_storage_settings);
 
+#if CLICKHOUSE_CLOUD
+    /// Runtime-only per-replica-group settings overrides (`SharedMergeTree` in Shared Catalog).
+    SettingsChanges local_group_settings_overrides;
+#endif
+
     const bool check_aliases = !isReplayedTableDefinition(args.mode, args.query, args.getLocalContext());
+
+    if (is_fresh_definition && !is_ddl_replay && !is_stored_definition)
+        checkStoredExpressions(args, metadata.columns, is_extended_storage_def, arg_num, arg_cnt);
 
     if (is_extended_storage_def)
     {
@@ -782,7 +899,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
         metadata.sorting_key = KeyDescription::getKeyFromAST(args.storage_def->order_by->ptr(), metadata.columns, metadata.virtuals, context, additional_columns);
 
-        if (!local_settings[Setting::allow_suspicious_primary_key] && args.mode <= LoadingStrictnessLevel::CREATE)
+        if (!local_settings[Setting::allow_suspicious_primary_key] && is_fresh_definition)
             MergeTreeData::verifySortingKey(metadata.sorting_key);
 
         /// If primary key explicitly defined, than get it from AST
@@ -803,17 +920,15 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         auto partition_key = metadata.partition_key.expression_list_ast->clone();
         FunctionNameNormalizer::visit(partition_key.get());
         metadata.minmax_count_projection.emplace(ProjectionDescription::getMinMaxCountProjection(
-            columns, partition_key, minmax_columns, metadata.primary_key, &metadata.partition_key, context));
+            columns, partition_key, minmax_columns, metadata.primary_key, metadata.sorting_key, &metadata.partition_key, context));
 
         if (args.storage_def->sample_by)
             metadata.sampling_key = KeyDescription::getKeyFromAST(args.storage_def->sample_by->ptr(), metadata.columns, metadata.virtuals, context);
 
         if (args.storage_def->unique_key)
         {
-            /// Fresh definitions only; previously validated metadata loads with the setting off.
-            /// `isFreshTableDefinition` and not `mode <= CREATE`: a short-syntax ATTACH replaying
-            /// stored metadata is not a fresh definition, and gating it makes such a table
-            /// unattachable -- and therefore undroppable.
+            /// Fresh definitions only: gating a replayed one makes such a table unattachable,
+            /// and therefore undroppable.
             if (is_fresh_definition && !local_settings[Setting::enable_unique_key])
             {
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
@@ -937,6 +1052,12 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                         "UNIQUE KEY contains duplicate column `{}`",
                         uk_column);
             }
+
+            if (is_fresh_definition)
+            {
+                for (const auto & uk_column : metadata.unique_key.column_names)
+                    UniqueKeyEncoding::checkTypeIsSupported(uk_column, metadata.columns.getPhysical(uk_column).type);
+            }
         }
 
         /// Previously validated definitions must stay loadable even if the current strictness settings
@@ -949,24 +1070,28 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         else if (local_settings[Setting::allow_suspicious_ttl_expressions])
             ttl_validation_mode = TTLValidationMode::SkipValidation;
 
+        /// Analyzed with the query context, as `ALTER TABLE ... MODIFY TTL` does, so that the settings of the query and the
+        /// session gate the codec of `RECOMPRESS` (`allow_suspicious_codecs`, `enable_*_codec`) like a column `CODEC`.
+        /// `getTTLForTableFromAST` checks itself that the TTL can also be analyzed in the global context, where it is loaded.
         if (args.storage_def->ttl_table)
         {
             metadata.table_ttl = TTLTableDescription::getTTLForTableFromAST(
-                args.storage_def->ttl_table->ptr(), metadata.columns, context, metadata.primary_key, ttl_validation_mode);
+                args.storage_def->ttl_table->ptr(), metadata.columns, args.getLocalContext(), metadata.primary_key, ttl_validation_mode);
         }
 
         /// We use the local (query) context here so that user-level settings profiles can control
-        /// access to dynamic disk features such as `from_env`, `include`, and `from_zk`
-        /// (settings `dynamic_disk_allow_from_env`, `dynamic_disk_allow_include`, `dynamic_disk_allow_from_zk`).
+        /// what a dynamic disk may do, such as using the server's own credentials
+        /// (setting `s3_allow_server_credentials_in_user_queries`).
         /// When loading from existing metadata (`FORCE_ATTACH` / `FORCE_RESTORE`, e.g. server
         /// restart or `UNDROP TABLE`), security checks inside `getDiskConfigurationFromAST` are
-        /// intentionally skipped because the disk configuration was already validated when the
+        /// intentionally relaxed because the disk configuration was already validated when the
         /// table was originally created.
         /// User-initiated `ATTACH TABLE` queries, with a definition or in the short form, use
-        /// `LoadingStrictnessLevel::ATTACH` and must still be subject to these checks.
+        /// an `ATTACH` level and must still be subject to these checks.
         storage_settings->loadFromQuery(
             *args.storage_def, args.getLocalContext(), isLoadingFromExistingMetadata(args.mode),
-            args.table_id.database_name == DatabaseCatalog::SYSTEM_DATABASE);
+            args.table_id.database_name == DatabaseCatalog::SYSTEM_DATABASE,
+            /* stored_definition */ args.query.attach_short_syntax || is_stored_definition);
 
         /// What this query changes from the settings the server has in effect, which already include the
         /// `merge_tree` config section and `compatibility`: those are not changes made by the query. A
@@ -975,19 +1100,31 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             args.getLocalContext()->checkMergeTreeSettingsConstraints(
                 initial_storage_settings, storage_settings->changesFrom(initial_storage_settings));
 
-        /// `MergeTreeData` runs `sanityCheck` on the settings it is given when the mode says `CREATE`, so a
-        /// full-definition `ATTACH` is the fresh definition left to check. Without this it can state a value
-        /// such as `index_granularity = 0` that the same `CREATE` refuses, and the table is created broken.
-        if (is_fresh_definition && args.mode > LoadingStrictnessLevel::CREATE)
-        {
-            context->getGlobalContext()->initializeBackgroundExecutorsIfNeeded();
-            storage_settings->sanityCheck(
-                context->getMergeMutateExecutor()->getMaxTasksCount(), context->wasBackgroundPoolAutoLowered());
-        }
+        /// After the constraints, so a forbidden `storage_policy` is reported as such and not as an unknown policy.
+        if ((*storage_settings)[MergeTreeSetting::storage_policy].changed)
+            (void)args.getStoragePolicy((*storage_settings)[MergeTreeSetting::storage_policy]);
+        /// The disk itself was checked when the `disk` setting was resolved, with the exemptions of the `system` database.
+        if ((*storage_settings)[MergeTreeSetting::disk].changed && !isLoadingFromExistingMetadata(args.mode)
+            && !args.query.attach_short_syntax)
+            DiskFromAST::checkDiskSourceAccess(
+                args.getContext()->getDisk((*storage_settings)[MergeTreeSetting::disk]), args.getLocalContext());
 
         /// Updates the default storage_settings with settings specified via SETTINGS arg in a query
         if (args.storage_def->settings)
-            metadata.settings_changes = args.storage_def->settings->ptr();
+            metadata.setSettingsChanges(args.storage_def->settings->ptr());
+
+#if CLICKHOUSE_CLOUD
+        /// The settings overrides of this replica's group. The definition in the metadata is set above,
+        /// so they change only the runtime `storage_settings`.
+        if (const auto & intentions = args.getLocalContext()->getIntentionsSharedCatalog())
+        {
+            if (const auto * group_overrides = intentions->getReplicaGroupSettings(args.query.uuid))
+            {
+                local_group_settings_overrides = *group_overrides;
+                storage_settings->applyChanges(local_group_settings_overrides, args.getLocalContext(), /*is_loading_from_existing_metadata=*/true);
+            }
+        }
+#endif
 
         /// The codec-valued MergeTree settings accept an arbitrary codec expression and are applied without
         /// going through the codec gate that column codecs and `TTL ... RECOMPRESS` use, so a gated codec
@@ -1048,24 +1185,31 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                     || metadata.add_minmax_index_for_block_offset_column;
                 if (using_auto_minmax_index && index_name.starts_with(IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX))
                 {
-                    if (args.mode <= LoadingStrictnessLevel::CREATE)
-                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot create table because index {} uses a reserved index name", index_name);
-
                     /// Backward compatibility: older versions (before 25.12) stored implicit indices on disk
                     /// as regular indices. Skip one identical to the index generated below, keep any other one.
                     String col_name = index_name.substr(strlen(IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX));
+                    bool is_legacy_implicit_index = false;
                     if (columns.has(col_name))
                     {
                         const auto & col_type = columns.get(col_name).type;
-                        if (((metadata.add_minmax_index_for_numeric_columns && isNumber(col_type))
+                        is_legacy_implicit_index
+                            = ((metadata.add_minmax_index_for_numeric_columns && isNumber(col_type))
                                 || (metadata.add_minmax_index_for_string_columns && isString(col_type))
                                 || (metadata.add_minmax_index_for_temporal_columns && isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(col_type)))
-                            && index->formatWithSecretsOneLine() == createImplicitMinMaxIndexAST(col_name)->formatWithSecretsOneLine())
-                            continue;
+                            && index->formatWithSecretsOneLine() == createImplicitMinMaxIndexAST(col_name)->formatWithSecretsOneLine();
                     }
+
+                    /// A backup made before 25.12 has the implicit indices too.
+                    if (is_fresh_definition && (args.mode != LoadingStrictnessLevel::RESTORE || !is_legacy_implicit_index))
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot create table because index {} uses a reserved index name", index_name);
+
+                    if (is_legacy_implicit_index)
+                        continue;
                 }
 
-                metadata.secondary_indices.push_back(IndexDescription::getIndexFromAST(index, columns, /* is_implicitly_created */ false, metadata.escape_index_filenames, context));
+                metadata.secondary_indices.push_back(IndexDescription::getIndexFromAST(
+                    index, columns, /* is_implicitly_created */ false, metadata.escape_index_filenames, context,
+                    /* validate_expressions = */ check_aliases));
             }
         }
 
@@ -1100,12 +1244,12 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                 try
                 {
                     auto projection = ProjectionDescription::getProjectionFromAST(
-                        projection_ast, columns, &metadata.partition_key, context, args.mode, args.query.attach_short_syntax);
+                        projection_ast, columns, &metadata.partition_key, context, args.mode);
                     metadata.projections.add(std::move(projection));
                 }
                 catch (...)
                 {
-                    if (args.mode < LoadingStrictnessLevel::FORCE_ATTACH)
+                    if (!isLoadingFromExistingMetadata(args.mode))
                         throw;
                     /// Only the analyzed description, which query execution needs, is missing. The declaration itself
                     /// stays in the metadata, so a later rewrite of the CREATE query still contains it.
@@ -1123,6 +1267,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         for (const auto & [name, ast] : column_ttl_asts)
         {
             auto new_ttl_entry = TTLDescription::getTTLFromAST(ast, columns, context, metadata.primary_key, ttl_validation_mode);
+            /// The analysis above is in the global context, where the aggregates are not checked against the settings of the
+            /// query (`IAggregateFunction::checkAllowedBySettings`), so a fresh definition is analyzed again with the query
+            /// context, as the table TTL is.
+            if (ttl_validation_mode == TTLValidationMode::Validate)
+                TTLDescription::getTTLFromAST(ast, columns, args.getLocalContext(), metadata.primary_key, ttl_validation_mode);
             metadata.column_ttls_by_name[name] = new_ttl_entry;
         }
 
@@ -1134,6 +1283,20 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     }
     else
     {
+        /// A definition in the old syntax has no `SETTINGS` clause: the table takes every setting from the server-wide
+        /// `merge_tree` section, and there is nowhere to state `leader_election`, as `loadFromQuery` requires of a
+        /// definition in the new syntax. A table that took the setting from there would use leader election only
+        /// until the section changes, and after that it would write to the data that another node leads. So such a
+        /// definition is refused, a new one and a stored one alike.
+        if ((*storage_settings)[MergeTreeSetting::leader_election])
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The definition of the table uses the deprecated syntax of the MergeTree engine, which has no `SETTINGS` "
+                "clause to state the `leader_election` setting, while the server-wide default (the `merge_tree` section "
+                "of the configuration) enables it. A table does not take this setting from the server-wide default "
+                "without stating it in its definition, because the ownership of its data must not change with the "
+                "configuration of the server. Remove the setting from the server-wide default, or define the table "
+                "with the `ORDER BY` syntax and state `leader_election` in its `SETTINGS`");
+
         /// Syntax: *MergeTree(..., date, [sample_key], primary_key, index_granularity, ...)
         /// Get date:
         if (!tryGetIdentifierNameInto(engine_args[arg_num], date_column_name))
@@ -1167,7 +1330,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             KeyDescription::checkNoAlias(engine_args[arg_num].get(), "PRIMARY KEY");
         metadata.sorting_key = KeyDescription::getKeyFromAST(engine_args[arg_num], metadata.columns, metadata.virtuals, context, additional_columns);
 
-        if (!local_settings[Setting::allow_suspicious_primary_key] && args.mode <= LoadingStrictnessLevel::CREATE)
+        if (!local_settings[Setting::allow_suspicious_primary_key] && is_fresh_definition)
             MergeTreeData::verifySortingKey(metadata.sorting_key);
 
         /// In old syntax primary_key always equals to sorting key.
@@ -1182,7 +1345,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         auto partition_key = metadata.partition_key.expression_list_ast->clone();
         FunctionNameNormalizer::visit(partition_key.get());
         metadata.minmax_count_projection.emplace(ProjectionDescription::getMinMaxCountProjection(
-            columns, partition_key, minmax_columns, metadata.primary_key, &metadata.partition_key, context));
+            columns, partition_key, minmax_columns, metadata.primary_key, metadata.sorting_key, &metadata.partition_key, context));
 
         const auto * ast = engine_args[arg_num]->as<ASTLiteral>();
         if (ast && ast->value.getType() == Field::Types::UInt64)
@@ -1200,7 +1363,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Index granularity must be a positive integer{}", verbose_help_message);
         ++arg_num;
 
-        if (args.storage_def->ttl_table && args.mode <= LoadingStrictnessLevel::CREATE)
+        if (args.storage_def->ttl_table && is_fresh_definition)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table TTL is not allowed for MergeTree in old syntax");
     }
 
@@ -1208,8 +1371,16 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     if (is_fresh_definition && !is_ddl_replay && !is_stored_definition && !args.columns.empty())
         MergeTreeData::checkColumnTTLsForKeyColumns(metadata, metadata);
 
+    /// Not for a `RESTORE`, so that a backup of a table with such an expression stays restorable.
+    if (is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE && !is_ddl_replay && !is_stored_definition && !args.columns.empty()
+        && !(*storage_settings)[MergeTreeSetting::allow_suspicious_indices])
+        MergeTreeData::checkKeyExpressionNamesForCollision(metadata, nullptr);
+    if (is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE && !is_ddl_replay && !is_stored_definition && !args.columns.empty()
+        && !local_settings[Setting::allow_suspicious_ttl_expressions])
+        MergeTreeData::checkTTLExpressionNamesForCollision(metadata, nullptr);
+
     DataTypes data_types = metadata.partition_key.data_types;
-    if (args.mode <= LoadingStrictnessLevel::CREATE && !(*storage_settings)[MergeTreeSetting::allow_floating_point_partition_key])
+    if (is_fresh_definition && !(*storage_settings)[MergeTreeSetting::allow_floating_point_partition_key])
     {
         for (size_t i = 0; i < data_types.size(); ++i)
             if (isFloat(data_types[i]))
@@ -1217,9 +1388,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                     "Floating point partition key is not supported: {}", metadata.partition_key.column_names[i]);
     }
 
-    if (metadata.hasProjections() && args.mode == LoadingStrictnessLevel::CREATE)
+    if (metadata.hasProjections() && is_fresh_definition)
     {
-        /// Now let's handle the merge tree family. Note we only handle in the mode of CREATE due to backward compatibility.
+        /// Now let's handle the merge tree family. Note we only handle a fresh definition due to backward compatibility.
         /// Otherwise, it would fail to start in the case of existing projections with special mergetree.
         if (merging_params.mode != MergeTreeData::MergingParams::Mode::Ordinary
             && (*storage_settings)[MergeTreeSetting::deduplicate_merge_projection_mode] == DeduplicateMergeProjectionMode::THROW)
@@ -1228,6 +1399,10 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                 "Please set setting 'deduplicate_merge_projection_mode' to 'drop' or 'rebuild'",
                 merging_params.getModeName());
     }
+
+    if (metadata.secondary_indices.hasType("vector_similarity") && is_fresh_definition && !is_ddl_replay
+        && !is_stored_definition)
+        MergeTreeData::checkVectorSimilarityIndexIsAllowed(merging_params, *storage_settings);
 
     if (arg_num != arg_cnt)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Wrong number of engine arguments.");
@@ -1247,13 +1422,23 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         merging_params.allow_tuple_element_aggregation = false;
     }
 
+    /// Before construction, which creates directories and Keeper nodes that a rejected definition would leave behind.
+    /// Only for a fresh definition: a stored one is checked after construction, as before, only by the queries that
+    /// checked it, so a table stored before a check was added keeps loading on startup and on `ATTACH DATABASE`.
+    if (is_fresh_definition)
+        validateColumnsAgainstVirtuals(
+            metadata.columns,
+            MergeTreeData::createVirtuals(metadata.hasPartitionKey() ? &metadata.partition_key : nullptr),
+            !local_settings[Setting::allow_reserved_column_names] && !isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()),
+            args.engine_name);
+
     if (replicated)
     {
         /** `table_readonly` is not supported for `ReplicatedMergeTree`, so a definition that states it
           * is refused. Only a fresh definition is: a table that already exists has to keep loading,
           * however its metadata came to carry the setting - which the `convert_to_replicated` flag
           * produced before it learned to refuse such a table. That covers a short `ATTACH TABLE t`,
-          * `SECONDARY_CREATE` (`RESTORE` from a backup) and the startup levels, as well as the replays
+          * `SECONDARY_CREATE` and the startup levels, as well as the replays
           * of a definition an older initiator committed. `ALTER TABLE ... RESET SETTING table_readonly`
           * is the way out of that state.
           */
@@ -1309,13 +1494,13 @@ void registerStorageMergeTree(StorageFactory & factory)
         .supports_parallel_insert = true,
         .supports_unique_key = true,
         .has_builtin_setting_fn = MergeTreeSettings::hasBuiltin,
+        .stores_data_on_disk = true,
+        .supports_temporary = true,
+        .supports_quantized_codec = true,
     };
 
     factory.registerStorage("MergeTree", create, SecretArgumentsSpec{}, features, Documentation{
         .description = String(R"DOCS_MD(
-import ExperimentalBadge from '@theme/badges/ExperimentalBadge';
-import CloudNotSupportedBadge from '@theme/badges/CloudNotSupportedBadge';
-
 # MergeTree table engine
 
 The `MergeTree` engine and other engines of the `MergeTree` family (e.g. `ReplacingMergeTree`, `AggregatingMergeTree`) are the most commonly used and most robust table engines in ClickHouse.
@@ -1384,7 +1569,7 @@ Alternatively, if setting `create_table_empty_primary_key_by_default` is enabled
 
 #### PARTITION BY {#partition-by}
 
-`PARTITION BY` — The [partitioning key](/reference/engines/table-engines/mergetree-family/custom-partitioning-key). Optional. In most cases, you don't need a partition key, and if you do need to partition, generally you do not need a partition key more granular than by month. Partitioning does not speed up queries (in contrast to the ORDER BY expression). You should never use too granular partitioning. Don't partition your data by client identifiers or names (instead, make client identifier or name the first column in the ORDER BY expression).
+`PARTITION BY` — The [partitioning key](/reference/engines/table-engines/mergetree-family/custom-partitioning-key). Optional. In most cases, you don't need a partition key, and if you do need to partition, generally you do not need a partition key more granular than by month. Partitioning is primarily a data management technique, not a query optimization tool: to speed up queries, rely on the ORDER BY expression first. You should never use too granular partitioning. Don't partition your data by client identifiers or names (instead, make client identifier or name the first column in the ORDER BY expression).
 
 For partitioning by month, use the `toYYYYMM(date_column)` expression, where `date_column` is a column with a date of the type [Date](/reference/data-types/date). The partition names here have the `"YYYYMM"` format.
 
@@ -2027,7 +2212,7 @@ TTL time_column
 TTL time_column + interval
 ```
 
-To define `interval`, use [time interval](/reference/operators#operators-for-working-with-dates-and-times) operators, for example:
+To define `interval`, use [time interval](/reference/operators/index#operators-for-working-with-dates-and-times) operators, for example:
 
 ```sql
 TTL date_time + INTERVAL 1 MONTH
@@ -2038,7 +2223,7 @@ TTL date_time + INTERVAL 15 HOUR
 
 When the values in the column expire, ClickHouse replaces them with the default values for the column data type. If all the column values in the data part expire, ClickHouse deletes this column from the data part in a filesystem.
 
-The `TTL` clause can't be used for key columns, or for columns whose subcolumns are used in the sorting or partition key.
+The `TTL` clause can't be used for key columns, or for columns whose subcolumns are used in the sorting or partition key. It can't be used for `ALIAS` or `EPHEMERAL` columns either: they are not stored.
 
 **Examples**
 
@@ -2177,6 +2362,8 @@ Data with an expired `TTL` is removed when ClickHouse merges data parts.
 
 When ClickHouse detects that data is expired, it performs an off-schedule merge. To control the frequency of such merges, you can set `merge_with_ttl_timeout`. If the value is too low, it will perform many off-schedule merges that may consume a lot of resources.
 
+A part whose rows expire one after another is rewritten every `merge_with_ttl_timeout` while it has both expired and unexpired rows. To avoid that, `ttl_only_drop_parts` drops a part once all its rows have expired, and `ttl_group_by_only_fully_expired_parts` applies a `GROUP BY` rule to a part once all its rows have expired for the rule.
+
 If you perform the `SELECT` query between merges, you may get expired data. To avoid it, use the [OPTIMIZE](/reference/statements/optimize) query before `SELECT`.
 
 **See Also**
@@ -2296,7 +2483,7 @@ Tags:
 - `backup_metadata_only` — the data of tables on this policy is provided by the storage itself, e.g. a shared read-only dataset (by default, `false`). All volumes of the policy must be read-only. `BACKUP` stores only the definitions of such tables, and `RESTORE` recreates them without restoring data and keeps their UUIDs from the backup, so that they find their data on the storage again. `BACKUP` and `RESTORE` of specific partitions of such a table fail. Only the plain `MergeTree` family is supported: a replicated or shared `MergeTree` table, or a materialized view or a `TimeSeries` table with an inner table on such a policy, is backed up and restored as usual, with a warning.
 - `perform_ttl_move_on_insert` — Disables TTL move on data part INSERT. By default (if enabled) if we insert a data part that already expired by the TTL move rule it immediately goes to a volume/disk declared in move rule. This can significantly slowdown insert in case if destination volume/disk is slow (e.g. S3). If disabled then already expired data part is written into a default volume and then right after moved to TTL volume.
 - `load_balancing` - Policy for disk balancing, `round_robin` or `least_used`.
-- `least_used_ttl_ms` - Configure timeout (in milliseconds) for the updating available space on all disks (`0` - update always, `-1` - never update, default is `60000`). Note, if the disk can be used by ClickHouse only and is not subject to a online filesystem resize/shrink you can use `-1`, in all other cases it is not recommended, since eventually it will lead to incorrect space distribution.
+- `least_used_ttl_ms` - Configure timeout (in milliseconds) for the updating available space on all disks (`0` - update always, `-1` - never update, default is `60000`). Note, if the disk can be used by ClickHouse only and is not subject to an online filesystem resize/shrink you can use `-1`, in all other cases it is not recommended, since eventually it will lead to incorrect space distribution.
 - `prefer_not_to_merge` — You should not use this setting. Disables merging of data parts on this volume (this is harmful and leads to performance degradation). When this setting is enabled (don't do it), merging data on this volume is not allowed (which is bad). This allows (but you don't need it) controlling (if you want to control something, you're making a mistake) how ClickHouse works with slow disks (but ClickHouse knows better, so please don't use this setting).
 - `volume_priority` — Defines the priority (order) in which volumes are filled. Lower value means higher priority. The parameter values should be natural numbers and collectively cover the range from 1 to N (lowest priority given) without skipping any numbers.
   * If _all_ volumes are tagged, they are prioritized in given order.
@@ -2379,7 +2566,7 @@ The number of threads performing background moves of data parts can be changed b
 In the case of `MergeTree` tables, data is getting to disk in different ways:
 
 - As a result of an insert (`INSERT` query).
-- During background merges and [mutations](/reference/statements/alter#mutations).
+- During background merges and [mutations](/reference/statements/alter/index#mutations).
 - When downloading from another replica.
 - As a result of partition freezing [ALTER TABLE ... FREEZE PARTITION](/reference/statements/alter/partition#freeze-partition).
 
@@ -2523,6 +2710,95 @@ When using `use_environment_credentials` for S3 authentication, the environment 
 
 It is possible to set up non-replicated MergeTree tables with a one-writer, many-readers scenario on shared storage. This is provided by the automatic refresh of the parts list, which can be set up on readers. Note that this requires shared filesystem metadata across replicas (or `table_disk = true` with a table-local disk). See [refresh_parts_interval and table_disk](/concepts/features/configuration/server-config/storing-data#refresh-parts-interval-and-table-disk).
 
+### Leader election for non-replicated MergeTree on shared object storage {#leader-election-on-shared-storage}
+
+<ExperimentalBadge/>
+
+Multiple ClickHouse instances sharing a single non-replicated `MergeTree` table on object storage can elect a single leader using the [`leader_election`](/reference/settings/merge-tree-settings) setting. Only the leader accepts inserts, merges, and `OPTIMIZE`; metadata-changing `ALTER TABLE` is rejected on all nodes (see the supported/unsupported lists below). The other instances act as read-only followers and will take over automatically when the current leader becomes unavailable. `DROP TABLE` on a follower is permitted as a local-metadata-only operation (see "Behavior on the leader vs. on followers" below). This enables active/standby failover without requiring `ClickHouse Keeper`.
+
+Coordination is implemented using conditional writes (`If-Match` / `If-None-Match`) on a small lease file in the object storage bucket. No external coordination service is needed.
+
+Requirements and constraints:
+
+- Supported backend: `S3` (which exposes the conditional writes the lease protocol needs). `Azure` is implemented but not yet covered by tests, so it is currently rejected at table creation; it will be enabled once an Azure failover test is in place. An `S3` disk of a Google Cloud Storage endpoint is rejected as well: the conditional writes of the lease are not covered by tests there.
+- Shared metadata: every disk in the storage policy must use `metadata_type = plain_rewritable`. It is a metadata layout where the directory of parts is visible to every participating instance, so the next leader after a failover sees all parts written by the previous leader. Every other metadata layout is rejected at table creation, including the default `metadata_type = local`, under which each replica's part list would be invisible to its peers. The disks must also be configured with `metadata_snapshot_enabled = false` (the metadata snapshot is enabled by default): every node that writes to the disk publishes the snapshot of the whole disk, which the election protocol does not coordinate. A disk that writes the metadata snapshot is rejected at table creation. The disks must also be configured with `enable_hard_links = false` (hard links are enabled by default): with hard links, a blob can be shared by several directories while the number of its links is kept only in the memory of each node, which the election protocol does not coordinate. A disk with hard links is rejected at table creation.
+- Shared storage: every participating instance must read and write the same bucket and prefix.
+- One disk: the storage policy of the table must have exactly one disk. A policy with several disks is rejected at table creation.
+- Clocks: wall-clock synchronization between the nodes is not required. A follower considers the lease expired only after it has observed the same version of the lease file for `leader_election_session_timeout` on its own monotonic clock, and the leader stops accepting writes no later than that, measured on its own monotonic clock from the moment before it wrote the lease. Only the rates of the clocks are assumed to be equal. As a consequence, a node that has just started waits a full `leader_election_session_timeout` before it can take over an orphaned lease.
+
+Behavior on the leader vs. on followers:
+
+- Leader: inserts, `INSERT`-driven merges, and `OPTIMIZE` all run normally; background merges and cleanup are active. When leadership is acquired, the leader refreshes its in-memory view of parts from shared storage (loading any parts the previous leader committed) and advances the local block-number counter past anything the previous leader wrote.
+- Block numbers: the lease file records up to which block number the leader may assign, and the next leader continues above it. So a block number, and with it the name of a part, is never assigned twice, also after the parts that had it are removed, and what a follower or a cache keeps for the name of a part always belongs to the same data. Every change of the leader, including a restart or a re-attach of the table on a single server, therefore skips up to 1000 block numbers.
+- Follower: writes fail with `TABLE_IS_READ_ONLY` — this covers `INSERT`, `OPTIMIZE`, and `COMMENT TABLE` / `COMMENT COLUMN`. DDL that is unsupported under `leader_election` altogether — every other `ALTER`, `RENAME TABLE` and `RENAME DATABASE` — is rejected earlier and on **every** node, the leader included, with `SUPPORT_IS_DISABLED` (see the list of unsupported operations below); a follower never reports `TABLE_IS_READ_ONLY` for those. `SELECT` is allowed. Background write tasks are stopped, and any in-flight merges on a node that just lost leadership are actively cancelled to bound the dual-writer window.
+- Queries on a follower and the cleanup of old parts on the leader: the leader removes a part replaced by a merge after `old_parts_lifetime`, as for any `MergeTree` table, and it does not know which parts the queries on the followers still read. A query on a follower that still reads such a part can fail with an error from the storage (a file of the part is missing).
+- `DROP TABLE` (on the leader or a follower): always removes only local metadata and intentionally leaves the shared object-storage data intact. A node cannot prove it still holds the lease at the moment it executes `DROP`, so it never deletes the shared data to avoid destroying data owned by another leader. Removing the shared data is an explicit out-of-band operation (for example, deleting the bucket prefix once no instance uses the table).
+
+Unsupported operations under `leader_election`:
+
+- `ALTER TABLE` — schema, indices, projections, statistics, TTLs, and settings live in each replica's local metadata and are not replicated across nodes. Applying an `ALTER` on the leader would leave followers with stale metadata, so after failover the new leader would interpret shared parts with the wrong schema. `ALTER` is rejected on all nodes. To change schema or settings, recreate the table on every node. The exceptions are `COMMENT TABLE` and `COMMENT COLUMN`, which are pure-text and have no effect on data interpretation.
+- `RENAME TABLE` and `RENAME DATABASE` — rejected on all `leader_election` tables. The lease path is fixed at startup and there is no protocol to broadcast a new name to the followers, so even under the default `Atomic` database (where the rename would otherwise be a metadata-only operation, because the data path is `UUID`-stable) the followers would keep tracking the old path. This applies both to renaming the table itself and to renaming a database that contains a `leader_election` table. Drop and recreate the table to rename it.
+- `CREATE OR REPLACE TABLE` and, in an `Atomic` database, `CREATE TABLE ... AS SELECT` — rejected: they create the table under a temporary name and publish it with a rename, which is rejected as above. Create the table with a plain `CREATE TABLE` and fill it with `INSERT ... SELECT`.
+- Partition operations (`ALTER TABLE ... DROP` / `DETACH` / `ATTACH` / `REPLACE` / `MOVE PARTITION` or `PART`, `DROP DETACHED`, `FORGET PARTITION`) and `TRUNCATE TABLE` — rejected on all nodes with `SUPPORT_IS_DISABLED`. So are `ATTACH PARTITION ... FROM` and `REPLACE PARTITION ... FROM` of another table that take the parts of a `leader_election` table, and `MOVE PARTITION ... TO TABLE` of another table into it.
+- `OPTIMIZE ... DRY RUN` — rejected on all nodes with `SUPPORT_IS_DISABLED`. It runs a real merge and commits the temporary merged part on the table's disks, bypassing the leadership check of a regular `OPTIMIZE`, and there is no node-local scratch path for it yet. Use a regular `OPTIMIZE` on the leader.
+- Mutations (`ALTER TABLE ... UPDATE` / `DELETE` and every other command that rewrites the parts, lightweight `DELETE`) and lightweight updates (`UPDATE ... SET`) — rejected on all nodes with `SUPPORT_IS_DISABLED`.
+- `BACKUP` and `RESTORE` of the table — rejected on all nodes with `SUPPORT_IS_DISABLED`.
+- Deduplication of inserts — a non-zero `non_replicated_deduplication_window` is rejected at create/attach with `SUPPORT_IS_DISABLED`.
+- Transactions — a table with `leader_election` takes no part in a transaction (`BEGIN TRANSACTION`). What a transaction writes when it commits is not fenced by the lease, so a leader that lost its lease could finish the operation after a failover.
+- `ReplicatedMergeTree` — the `leader_election` setting is only honoured by `MergeTree`. Setting it on `ReplicatedMergeTree` is rejected at create/attach because that engine already uses ZooKeeper for active/standby coordination. The check uses the effective value of the setting, so enabling `leader_election` in the server-wide `merge_tree` section also makes every `ReplicatedMergeTree` table on that server fail to attach; enable it per table instead. For the same reason a table with `leader_election` is not converted to `ReplicatedMergeTree`: `ATTACH TABLE ... AS REPLICATED` is rejected, and the `convert_to_replicated` flag is ignored with an error in the log.
+
+Example: enabling leader election on an S3-backed table.
+
+All participating instances must point at the same storage prefix. Under the `Atomic` database the prefix is derived from the table `UUID`, so every instance must use the **same** `UUID`. Create the table once with an explicit `UUID` on the first instance:
+
+```sql
+CREATE TABLE t UUID '00000000-0000-0000-0000-000000000001'
+(
+    id UInt64,
+    value String
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS
+    storage_policy = 's3_policy',
+    leader_election = 1,
+    leader_election_heartbeat_interval = 10,
+    leader_election_session_timeout = 30;
+```
+
+On every other instance, `ATTACH` the table with the same `UUID` (and the same `storage_policy`) so they share the bucket prefix and lease file:
+
+```sql
+ATTACH TABLE t UUID '00000000-0000-0000-0000-000000000001'
+(
+    id UInt64,
+    value String
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS
+    storage_policy = 's3_policy',
+    leader_election = 1,
+    leader_election_heartbeat_interval = 10,
+    leader_election_session_timeout = 30;
+```
+
+If each instance instead runs a plain `CREATE TABLE` without a shared `UUID`, every instance gets a different prefix and they will neither share data nor contend for the same lease — each instance just becomes the leader of its own independent table (its own lease file), which is almost certainly not what you want.
+
+With the shared-`UUID` setup shown above, all instances point at the same prefix and contend for the same lease file. After startup, exactly one of them becomes the leader and accepts writes; the others become read-only and watch the lease.
+
+Related settings:
+
+- [`leader_election`](/reference/settings/merge-tree-settings) — enable leader election for this table.
+- [`leader_election_heartbeat_interval`](/reference/settings/merge-tree-settings) — how often the leader renews its lease.
+- [`leader_election_session_timeout`](/reference/settings/merge-tree-settings) — when followers consider the lease expired and try to take over. Must be at least `3 * leader_election_heartbeat_interval`.
+
+These settings are immutable after table creation: `ALTER TABLE ... MODIFY SETTING leader_election = ...` is rejected.
+
+<Note>
+The `leader_election` setting is experimental and is intended for shared object-storage deployments only. For multi-writer replication with full conflict resolution, use `ReplicatedMergeTree`.
+</Note>
+
 <Note title="cache configuration">
 ClickHouse versions 22.3 through 22.7 use a different cache configuration, see [using local cache](/concepts/features/configuration/server-config/storing-data#using-local-cache) if you are using one of those versions.
 </Note>
@@ -2612,7 +2888,8 @@ EXPLAIN indexes = 1 SELECT count() FROM test_stats WHERE value > 5000;
     A compact bundle of single-value summaries derived from a column. Depending on the column type, the following pieces are populated:
   - for any column: the number of rows equal to the type's default value (`0` for integers and floats, `''` for `String`, `[]` for `Array`, `NULL` for `Nullable`, etc.), which lets the optimizer estimate `col = <default>` predicates and `IS NULL` filters;
   - for any column whose values are represented by a number (integers, floats, `Decimal*`, `Date*`, `DateTime*`, `Enum*`, `IPv4`, ...): the minimum and maximum value, which allow to estimate the selectivity of range filters and enable part pruning;
-  - for `String` and `FixedString` columns: the total byte length of non-`NULL` values (from which the average string length can be derived).
+  - for `String` and `FixedString` columns: the total byte length of non-`NULL` values (from which the average string length can be derived);
+  - for integer and `Decimal` columns that are not `Nullable` or `LowCardinality`: the exact sum of values, from which `sum`, `avg` and `sumCount` without `GROUP BY` and filters are answered (see the `use_statistics_for_sum_avg_aggregation` setting).
 
     A single `basic` statistic can populate several of these at once — for example on a `Nullable(UInt32)` column it tracks both numeric min/max and the `NULL` count. Because a default-value count is defined for every column type, `basic` can be declared on any column, including composite types such as `Array`, `Tuple`, and `Map`.
 
@@ -2648,14 +2925,14 @@ EXPLAIN indexes = 1 SELECT count() FROM test_stats WHERE value > 5000;
 
 ### Supported data types {#supported-data-types}
 
-|          | (U)Int*, Float*, Decimal(*), Date*, Boolean, Enum* | IPv4 | String or FixedString | Any other type |
-|----------|----------------------------------------------------|------|-----------------------|----------------|
-| basic    | ✔                                                  | ✔    | ✔                     | ✔ (default count only) |
-| countmin | ✔                                                  | ✔    | ✔                     | ✗              |
-| minmax   | ✔                                                  | ✔    | ✗                     | ✗              |
-| tdigest  | ✔                                                  | ✗    | ✗                     | ✗              |
-| uniq     | ✔                                                  | ✔    | ✔                     | ✗              |
-| uniq_v2  | ✔                                                  | ✔    | ✔                     | ✗              |
+|          | (U)Int*, Float*, Decimal(*), Date*, Boolean, Enum* | IPv4 | String or FixedString | UUID | Any other type |
+|----------|----------------------------------------------------|------|-----------------------|------|----------------|
+| basic    | ✔                                                  | ✔    | ✔                     | ✔ (default count only) | ✔ (default count only) |
+| countmin | ✔                                                  | ✔    | ✔                     | ✗    | ✗              |
+| minmax   | ✔                                                  | ✔    | ✗                     | ✗    | ✗              |
+| tdigest  | ✔                                                  | ✗    | ✗                     | ✗    | ✗              |
+| uniq     | ✔                                                  | ✔    | ✔                     | ✔    | ✗              |
+| uniq_v2  | ✔                                                  | ✔    | ✔                     | ✔    | ✗              |
 
 All of the above also accept `Nullable` and `LowCardinality(Nullable)` wrappers of the listed types. `basic` may additionally be declared on any other type (including composite types such as `Array`, `Tuple`, and `Map`), where it records only the default-value count.
 
@@ -2684,8 +2961,10 @@ pruning are not driven by it.
 
 Certain MergeTree settings can be overridden at column level:
 
-- `max_compress_block_size` — Maximum size of blocks of uncompressed data before compressing for writing to a table.
+- `max_compress_block_size` — Maximum size of blocks of uncompressed data before compressing for writing to a table. A compressed block holds at most 256 MiB of uncompressed data, so values above 256 MiB act as 256 MiB. Data written in larger blocks by older versions cannot be read.
 - `min_compress_block_size` — Minimum size of blocks of uncompressed data required for compression when writing the next mark.
+
+For a column with a `Quantized` codec, both settings apply only to its vectors (the array elements); its array sizes and quantized codes use the table-level values. Array sizes shared by several columns of a `Nested` structure are written once, with the settings of the column that writes them first.
 
 Example:
 
@@ -2745,7 +3024,7 @@ increasing the efficiency of `SELECT` queries as a consequence.
 All parameters of this table engine, with the exception of the `Sign` parameter,
 have the same meaning as in [`MergeTree`](/reference/engines/table-engines/mergetree-family/mergetree).
 
-- `Sign` — The name given to a column with the type of row where `1` is a "state" row and `-1` is a "cancel" row. Type: [Int8](/reference/data-types/int-uint).
+- `Sign` — The name given to a column with the type of row where `1` is a "state" row and `-1` is a "cancel" row. Type: [Int8](/reference/data-types/int-uint). It can also be a subcolumn of another column, for example an element of a `Tuple` or a typed path of `JSON`: `CollapsingMergeTree(meta.sign)`.
 
 ## Creating a table {#creating-a-table}
 
@@ -3123,7 +3402,7 @@ Uniqueness of rows is determined by the `ORDER BY` table section, not `PRIMARY K
 
 ### `ver` {#ver}
 
-`ver` — column with the version number. Type `UInt*`, `Date`, `DateTime` or `DateTime64`. Optional parameter.
+`ver` — column with the version number. Type `UInt*`, `Date`, `DateTime` or `DateTime64`. Optional parameter. It can also be a subcolumn of another column, for example an element of a `Tuple` or a typed path of `JSON`: `ReplacingMergeTree(meta.ver)`.
 
 When merging, `ReplacingMergeTree` from all the rows with the same sorting key leaves only one:
 
@@ -3177,7 +3456,7 @@ SELECT * FROM mySecondReplacingMT FINAL;
 
 `is_deleted` —  Name of a column used during a merge to determine whether the data in this row represents the state or is to be deleted; `1` is a "deleted" row, `0` is a "state" row.
 
-Column data type — `UInt8`.
+Column data type — `UInt8`. Like `ver`, it can be a subcolumn of another column.
 
 <Note>
 `is_deleted` can only be enabled when `ver` is used.
@@ -3482,7 +3761,9 @@ You can use `AggregatingMergeTree` tables for incremental data aggregation, incl
 
 You can see an example of how to use the AggregatingMergeTree and Aggregate functions in the below video:
 <div class='vimeo-container'>
-<iframe width="1030" height="579" src="https://www.youtube.com/embed/pryhI4F_zqQ" title="Aggregation States in ClickHouse" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+<Frame>
+<iframe src="https://www.youtube.com/embed/pryhI4F_zqQ" title="Aggregation States in ClickHouse" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+</Frame>
 </div>
 
 The engine processes all columns with the following types:
@@ -4435,6 +4716,8 @@ This is a very inefficient way to select data. Don't use it for large tables.
     features.supports_deduplication = true;
     features.supports_schema_inference = true;
     features.supports_unique_key = false;
+    /// A replicated/shared MergeTree is not a lightweight session object and must not be a temporary table.
+    features.supports_temporary = false;
 
     factory.registerStorage("ReplicatedMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
         .description = R"DOCS_MD(

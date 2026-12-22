@@ -22,12 +22,12 @@
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/iota.h>
 #include <Columns/ColumnsCommon.h>
 #include <base/TypeLists.h>
 
 #include <algorithm>
 #include <cstring>
-#include <numeric>
 #include <optional>
 
 namespace ProfileEvents
@@ -184,8 +184,16 @@ MutableColumnPtr buildColumnFromTernaryData(const UInt8Container & ternary_data,
         return new_column;
 
     auto null_column = ColumnUInt8::create(rows_count);
+    UInt8 has_null = 0;
     for (size_t i = 0; i < rows_count; ++i)
+    {
         null_column->getData()[i] = (ternary_data[i] == Ternary::Null);
+        has_null |= null_column->getData()[i];
+    }
+
+    /// Do not keep the null map if there are no NULLs.
+    if (!has_null)
+        return ColumnNullable::create(std::move(new_column));
 
     return ColumnNullable::create(std::move(new_column), std::move(null_column));
 }
@@ -265,14 +273,14 @@ public:
         : vec(in[in.size() - N]->getData()), next(in) {}
 
     /// Returns a combination of values in the i-th row of all columns stored in the constructor.
-    ResultValueType apply(const size_t i) const
+    [[nodiscard]] ResultValueType apply(const size_t i) const
     {
         const auto a = !!vec[i];
         return Op::apply(a, next.apply(i));
     }
 
 private:
-    const UInt8Container & vec;
+    ColumnUInt8::ContainerView vec;
     const AssociativeApplierImpl<Op, N - 1> next;
 };
 
@@ -285,10 +293,10 @@ public:
     explicit AssociativeApplierImpl(const UInt8ColumnPtrs & in)
         : vec(in[in.size() - 1]->getData()) {}
 
-    ResultValueType apply(const size_t i) const { return !!vec[i]; }
+    [[nodiscard]] ResultValueType apply(const size_t i) const { return !!vec[i]; }
 
 private:
-    const UInt8Container & vec;
+    ColumnUInt8::ContainerView vec;
 };
 
 
@@ -305,11 +313,16 @@ struct TernaryValueBuilderImpl<Type, Types...>
         {
             memset(ternary_column_data, Ternary::Null, size);
         }
-        else if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(x))
+        else if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(x); nullable_column && !nullable_column->hasNullMap())
+        {
+            /// No NULLs, process the nested column. The types before `Type` do not match the nested column already.
+            TernaryValueBuilderImpl<Type, Types...>::build(nullable_column->getNestedColumnPtr().get(), ternary_column_data);
+        }
+        else if (nullable_column)
         {
             if (const auto * nested_column = typeid_cast<const ColumnVector<Type> *>(nullable_column->getNestedColumnPtr().get()))
             {
-                const auto& null_data = nullable_column->getNullMapData();
+                NullMapView null_data = *nullable_column->tryGetNullMapData();
                 const auto& column_data = nested_column->getData();
 
                 if constexpr (sizeof(Type) == 1)
@@ -344,7 +357,7 @@ struct TernaryValueBuilderImpl<Type, Types...>
         }
         else if (const auto column = typeid_cast<const ColumnVector<Type> *>(x))
         {
-            auto &column_data = column->getData();
+            const auto & column_data = column->getData();
 
             for (size_t i = 0; i < size; ++i)
             {
@@ -386,7 +399,7 @@ public:
         }
 
     /// Returns a combination of values in the i-th row of all columns stored in the constructor.
-    ResultValueType apply(const size_t i) const
+    [[nodiscard]] ResultValueType apply(const size_t i) const
     {
         return Op::ternaryApply(vec[i], next.apply(i));
     }
@@ -410,7 +423,7 @@ public:
             TernaryValueBuilder::build(in[in.size() - 1], vec.data());
         }
 
-    ResultValueType apply(const size_t i) const { return vec[i]; }
+    [[nodiscard]] ResultValueType apply(const size_t i) const { return vec[i]; }
 
 private:
     UInt8Container vec;
@@ -426,7 +439,7 @@ struct OperationApplier
     template <typename Columns, typename ResultData>
     static void apply(Columns & in, ResultData & result_data, bool use_result_data_as_input = false)
     {
-#if USE_MULTITARGET_CODE
+#if USE_X86_64_MULTITARGET_CODE
         if (isArchSupported(TargetArch::x86_64_v4))
         {
             if (!use_result_data_as_input)
@@ -476,7 +489,7 @@ struct OperationApplier
         BATCH_BODY(doBatchedApply)
     }
 
-#if USE_MULTITARGET_CODE
+#if USE_X86_64_MULTITARGET_CODE
     template <bool CarryResult, typename Columns, typename Result>
     static void doBatchedApplyAVX512BW(Columns & in, Result * __restrict result_data, size_t size) X86_64_V4_FUNCTION_SPECIFIC_ATTRIBUTE
     {
@@ -497,7 +510,7 @@ struct OperationApplier<Op, OperationApplierImpl, 0>
         throw Exception(ErrorCodes::LOGICAL_ERROR, "OperationApplier<...>::apply(...): not enough arguments to run this method");
     }
 
-#if USE_MULTITARGET_CODE
+#if USE_X86_64_MULTITARGET_CODE
     template <bool, typename Columns, typename Result>
     static void doBatchedApplyAVX512BW(Columns &, Result &, size_t)
     {
@@ -560,7 +573,7 @@ struct TypedExecutorInvoker<Op, Type, Types ...>
     {
         if (const auto column = typeid_cast<const ColumnVector<Type> *>(&y))
         {
-#if USE_MULTITARGET_CODE
+#if USE_X86_64_MULTITARGET_CODE
             if (isArchSupported(TargetArch::x86_64_v4))
             {
                 applyImpl_x86_64_v4<T, Result>(x, *column, result);
@@ -702,7 +715,7 @@ llvm::Value * nativeTernaryCast(llvm::IRBuilderBase & b, const ValueWithType & v
 /// `FunctionAnyArityLogical::getSignatureString` (the base `getReturnTypeImpl` applies it).
 
 template <bool inverted>
-static void applyTernaryLogicImpl(const IColumn::Filter & mask, IColumn::Filter & null_bytemap)
+static void applyTernaryLogicImpl(IColumn::FilterView mask, IColumn::Filter & null_bytemap)
 {
     for (size_t i = 0; i != mask.size(); ++i)
     {
@@ -716,7 +729,7 @@ static void applyTernaryLogicImpl(const IColumn::Filter & mask, IColumn::Filter 
 }
 
 template <typename Name>
-static void applyTernaryLogic(const IColumn::Filter & mask, IColumn::Filter & null_bytemap)
+static void applyTernaryLogic(IColumn::FilterView mask, IColumn::Filter & null_bytemap)
 {
     if (Name::name == NameAnd::name)
         applyTernaryLogicImpl<true>(mask, null_bytemap);
@@ -790,7 +803,7 @@ ColumnPtr FunctionAnyArityLogical<Impl, Name>::executeShortCircuit(
     }
 
     VectorWithMemoryTracking<size_t> order(arguments.size());
-    std::iota(order.begin(), order.end(), 0);
+    iota(order.data(), order.size(), size_t{0});
     bool lazy_arguments_reordered = has_statistics && orderArgumentsByStatistics(order, statistics);
 
     /// Counted once per block, after the final execution order is known.
@@ -840,6 +853,10 @@ ColumnPtr FunctionAnyArityLogical<Impl, Name>::executeShortCircuit(
 
     if (!nulls)
         return res;
+
+    /// Do not keep the null map if there are no NULLs.
+    if (memoryIsZero(nulls->data(), 0, nulls->size()))
+        return ColumnNullable::create(std::move(res));
 
     auto bytemap = ColumnUInt8::create();
     bytemap->getData() = std::move(*nulls);
@@ -990,7 +1007,7 @@ DataTypePtr FunctionUnaryLogical<Impl, Name>::getReturnTypeImpl(const DataTypes 
             arguments[0]->getName(),
             getName());
 
-    return isBool(arguments[0]) ? DataTypeFactory::instance().get("Bool") : std::make_shared<DataTypeUInt8>();
+    return isBool(arguments[0]) ? DataTypeFactory::instance().get("Bool") : make_intrusive<DataTypeUInt8>();
 }
 
 template <template <typename> class Impl, typename T>

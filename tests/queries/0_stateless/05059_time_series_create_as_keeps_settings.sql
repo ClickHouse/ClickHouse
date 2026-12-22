@@ -13,14 +13,14 @@ DROP TABLE IF EXISTS ts_src;
 DROP TABLE IF EXISTS ts_derived;
 
 CREATE TABLE ts_src ENGINE = TimeSeries
-SETTINGS tags_to_columns = {'job': 'job'}, store_time_ranges = 0;
+SETTINGS tags_to_columns = {'job': 'job'}, recent_samples_ttl_seconds = 0;
 
 SELECT '-- `AS` without `ENGINE`: the engine is taken from `ts_src` and the settings are merged the same way';
-CREATE TABLE ts_derived AS ts_src SETTINGS store_time_ranges = 1;
+CREATE TABLE ts_derived AS ts_src SETTINGS recent_samples_ttl_seconds = 3600;
 SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = 'ts_derived';
 SELECT extract(create_table_query, 'TAGS INNER COLUMNS \((.*?)\) TAGS INNER ENGINE')
 FROM system.tables WHERE database = currentDatabase() AND name = 'ts_derived';
-SELECT extract(create_table_query, 'TIME RANGES INNER COLUMNS \((.*?)\) TIME RANGES INNER ENGINE')
+SELECT extract(create_table_query, 'RECENT SAMPLES INNER ENGINE = .*? (TTL .*?) SETTINGS')
 FROM system.tables WHERE database = currentDatabase() AND name = 'ts_derived';
 
 -- The `job` column comes with the copied inner columns anyway, so check that it's actually filled -
@@ -33,15 +33,15 @@ SELECT metric_name, job FROM timeSeriesTags({CLICKHOUSE_DATABASE:String}, 'ts_de
 DROP TABLE ts_derived;
 DROP TABLE ts_src;
 
--- A custom inner engine keeps its own sorting key on copy. Only a generated sorting key may be dropped
+-- An inner engine with its own primary key keeps its sorting key on copy. Only a generated sorting key may be dropped
 -- and regenerated, and only while no explicit primary key survives: with one, nothing regenerates the
 -- sorting key and MergeTree rejects the copy with "ORDER BY cannot be empty".
 DROP TABLE IF EXISTS ts_custom_src;
 DROP TABLE IF EXISTS ts_custom_copy;
 CREATE TABLE ts_custom_src ENGINE = TimeSeries
-SAMPLES ENGINE = ReplacingMergeTree(timestamp) PRIMARY KEY id ORDER BY (id, timestamp);
+SAMPLES ENGINE = AggregatingMergeTree PRIMARY KEY id ORDER BY (id, bucket);
 
-SELECT '-- a custom SAMPLES engine with its own primary key survives the copy';
+SELECT '-- a SAMPLES engine with its own primary key survives the copy';
 CREATE TABLE ts_custom_copy AS ts_custom_src;
 SELECT extract(create_table_query, 'SAMPLES INNER ENGINE = (.*?) SETTINGS')
 FROM system.tables WHERE database = currentDatabase() AND name = 'ts_custom_copy';

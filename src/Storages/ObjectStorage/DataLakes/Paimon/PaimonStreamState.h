@@ -3,7 +3,6 @@
 
 #if USE_AVRO
 
-#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -31,7 +30,7 @@ class PaimonProcessingLock
 public:
     PaimonProcessingLock(
         zkutil::ZooKeeperPtr keeper_,
-        std::filesystem::path path_,
+        String path_,
         String token_,
         Int64 session_id_,
         Int32 version_);
@@ -47,13 +46,13 @@ public:
 
     /// The session that acquired the lock. Lock-protected state must be
     /// mutated through it, never through PaimonStreamState::keeper.
-    zkutil::ZooKeeper & getKeeper() const { return *keeper; }
+    [[nodiscard]] zkutil::ZooKeeper & getKeeper() const { return *keeper; }
 
-    const std::filesystem::path & getPath() const { return path; }
+    [[nodiscard]] const String & getPath() const { return path; }
 
 private:
     zkutil::ZooKeeperPtr keeper;
-    std::filesystem::path path;
+    String path;
     String token;
     Int64 session_id;
     Int32 version;
@@ -70,7 +69,7 @@ struct PaimonSnapshotIdentity
 
     bool operator==(const PaimonSnapshotIdentity &) const = default;
 
-    String toJSON() const;
+    [[nodiscard]] String toJSON() const;
     /// Throws unless `json` is an object with exactly the fields written by `toJSON`.
     static PaimonSnapshotIdentity fromJSON(const String & json);
 };
@@ -173,7 +172,6 @@ private:
     zkutil::ZooKeeperPtr keeper;
     const String keeper_path;
     const String replica_name;
-    const std::filesystem::path fs_keeper_path;
     LoggerPtr log;
     /// Unique identifier for this server instance, used for ownership
     /// checks when reclaiming stale is_active ephemeral nodes.

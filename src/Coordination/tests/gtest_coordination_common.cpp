@@ -5,6 +5,16 @@
 #include <Coordination/WriteBufferFromNuraftBuffer.h>
 #include <Coordination/KeeperStateMachine.h>
 
+#include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDisk.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/Plain/MetadataStorageFromPlainObjectStorage.h>
+#include <Disks/DiskObjectStorage/Replication/ClusterConfiguration.h>
+#include <Disks/DiskObjectStorage/Replication/ObjectStorageRouter.h>
+
+#include <Common/tests/gtest_global_context.h>
+
+#include <Poco/AutoPtr.h>
+#include <Poco/Util/MapConfiguration.h>
+
 namespace DB::CoordinationSetting
 {
     extern const CoordinationSettingsBool use_lsmt_storage;
@@ -46,10 +56,9 @@ LogEntryPtr getLogEntry(const std::string & s, size_t term)
     return nuraft::cs_new<nuraft::log_entry>(term, bufwriter.getBuffer());
 }
 
-void waitDurableLogs(nuraft::log_store & log_store)
+void waitDurableLogs(DB::KeeperLogStore & log_store)
 {
-    while (log_store.last_durable_index() != log_store.next_slot() - 1)
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    log_store.waitAllLogsDurable();
 }
 
 void assertFileDeleted(std::string path)
@@ -66,14 +75,16 @@ void assertFileDeleted(std::string path)
 }
 
 nuraft::ptr<nuraft::log_entry>
-getLogEntryFromZKRequest(size_t term, int64_t session_id, int64_t zxid, const Coordination::ZooKeeperRequestPtr & request)
+getLogEntryFromZKRequest(size_t term, int64_t session_id, int64_t /*zxid*/, const Coordination::ZooKeeperRequestPtr & request)
 {
-    DB::KeeperRequestForSession request_for_session;
+    /// (zxid is unused: the serialized entry has a placeholder zxid, like the dispatchers produce;
+    ///  the real zxid is patched in by the leader or defaulted to the log idx on commit.)
+    DB::KeeperRequestBatch batch;
+    auto & request_for_session = batch.requests.emplace_back();
     request_for_session.session_id = session_id;
-    request_for_session.zxid = zxid;
     request_for_session.request = request;
-    auto buffer = DB::KeeperStateMachine::getZooKeeperLogEntry(request_for_session);
-    return nuraft::cs_new<nuraft::log_entry>(term, buffer);
+    auto buffers = DB::KeeperStateMachine::serializeRequestBatch(batch, /*log_entry_version=*/ thread_local_rng() % 2);
+    return nuraft::cs_new<nuraft::log_entry>(term, buffers.at(0));
 }
 
 void addNode(DB::KeeperStorage & storage, const std::string & path, const std::string & data, int64_t ephemeral_owner, DB::ACLId acl_id, int64_t seq_num)
@@ -115,6 +126,31 @@ std::string uncommittedNodeData(DB::KeeperStorage & storage, std::string_view pa
     if (!storage.nodes_storage->getUncommittedNodeSimple(path, /*out_stats=*/nullptr, &data))
         data = "<NO NODE>";
     return data;
+}
+
+std::pair<std::shared_ptr<DB::DiskObjectStorage>, std::shared_ptr<TestLocalObjectStorage>> createLocalObjectStorageDisk(
+    const std::string & meta_path, const std::string & obj_path, bool plain_metadata, DB::DiskPtr meta_disk)
+{
+    auto obj_storage = std::make_shared<TestLocalObjectStorage>(
+        DB::LocalObjectStorageSettings("ObjectStorageDisk", obj_path, false));
+    std::unordered_map<DB::Location, DB::LocationInfo> cluster_locations = {{"main", {true, true, ""}}};
+    auto cluster = std::make_shared<DB::ClusterConfiguration>("ObjectStorageDisk", std::move(cluster_locations));
+    auto router = std::make_shared<DB::ObjectStorageRouter>(
+        std::unordered_map<DB::Location, DB::ObjectStoragePtr>{{"main", obj_storage}});
+    DB::MetadataStoragePtr metadata_storage;
+    Poco::AutoPtr<Poco::Util::MapConfiguration> config_ptr(new Poco::Util::MapConfiguration);
+    if (plain_metadata)
+        metadata_storage = std::make_shared<DB::MetadataStorageFromPlainObjectStorage>(obj_storage, "", 0);
+    else
+        metadata_storage = std::make_shared<DB::MetadataStorageFromDisk>(
+            meta_disk ? meta_disk : std::make_shared<DB::DiskLocal>("ObjectStorageMetadataDisk", meta_path),
+            "",
+            obj_storage->createKeyGenerator(),
+            *config_ptr,
+            /*config_prefix=*/"");
+    getContext().context->setConfig(config_ptr);
+    auto disk = std::make_shared<DB::DiskObjectStorage>("ObjectStorageDisk", cluster, metadata_storage, router, /*wrapped_disk=*/nullptr, *config_ptr, "");
+    return {disk, obj_storage};
 }
 
 #endif
