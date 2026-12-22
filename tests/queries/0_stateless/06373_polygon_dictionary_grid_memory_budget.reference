@@ -1,0 +1,13 @@
+two_cell	1
+two_each	1
+a	b	none
+a	b	none
+3200	3200	3600	0	0
+row_cell	1
+row_each	1
+101	2000	0	0
+3	1
+row_cell	with MAX_DEPTH 2 instead of 5
+row_each	with MAX_DEPTH 3 instead of 5
+two_cell	with MAX_DEPTH 1 instead of 8
+two_each	with MAX_DEPTH 2 instead of 8
