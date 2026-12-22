@@ -11,8 +11,6 @@
 #include <Common/ZooKeeper/KeeperSpans.h>
 #include <Coordination/KeeperContext.h>
 
-#include <limits>
-
 namespace DB::ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
@@ -98,12 +96,6 @@ bool KeeperOverDispatcher::isFeatureEnabled(DB::KeeperFeatureFlag feature_flag) 
 
 void KeeperOverDispatcher::pushRequest(ZooKeeperRequestPtr request, ResponseCallback callback)
 {
-    const size_t request_size = request->requestSize(/*use_xid_64=*/ false);
-    if (request_size > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
-        throw Exception(Error::ZBADARGUMENTS,
-            "Request size {} does not fit into the int32 length prefix, request: {}",
-            request_size, request->toString(/*short_format=*/ true));
-
     request->xid = next_xid++;
 
     {
