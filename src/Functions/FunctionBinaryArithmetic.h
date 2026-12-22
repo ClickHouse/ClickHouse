@@ -2167,8 +2167,8 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         /// Convert a day number to the unix timestamp (seconds) at midnight of that day.
         auto to_midnight = [&](Int64 day_num) -> Int64
         {
-            return is_date32 ? static_cast<Int64>(time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(day_num))))
-                             : static_cast<Int64>(time_zone.fromDayNum(DayNum(static_cast<UInt16>(day_num))));
+            return result_is_datetime64 ? static_cast<Int64>(time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(day_num))))
+                                        : static_cast<Int64>(time_zone.fromDayNum(DayNum(static_cast<UInt16>(day_num))));
         };
 
         /// Check whether the computed result fits in the valid range.
