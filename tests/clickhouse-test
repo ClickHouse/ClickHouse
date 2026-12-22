@@ -2558,7 +2558,7 @@ class SettingsRandomizer:
         "use_join_runtime_filters_for_iceberg_pruning": lambda: random.random() > 0.05,
         "delta_lake_enable_engine_predicate": lambda: random.random() > 0.05,
         # Byte-range tasks cut on the row group offsets of the metadata for bucket-split cluster reads
-        "cluster_table_function_split_by_split_offsets": lambda: random.random() < 0.3,
+        "cluster_table_function_split_by_split_offsets": lambda: random.random() > 0.3,
         # New in 26.10 / 26.11 and on by default: now and then take the old path
         # Commented out: toggling lazy materialization for joins changes the plan (observable in EXPLAIN), breaking assertion tests.
         # "query_plan_lazy_materialization_for_join": lambda: random.random() > 0.05,

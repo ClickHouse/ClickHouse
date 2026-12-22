@@ -50,6 +50,8 @@ SET enable_adaptive_aggregator = 1;
 -- CI may inject `enable_parallel_single_level_merge_by_index = 0`, which makes the merge below walk the tables source by
 -- source like the first half instead of by the indexes of the cells.
 SET enable_parallel_single_level_merge_by_index = 1;
+-- With a small bound in bytes the tables freeze, and frozen tables merge by buckets instead.
+SET adaptive_aggregator_freeze_threshold_bytes = 0;
 
 SELECT 'uniqExact';
 SELECT

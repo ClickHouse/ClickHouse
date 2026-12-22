@@ -48,7 +48,7 @@ function read_iceberg()
     echo "--- iceberg: ${name}"
     ${CLICKHOUSE_CLIENT} --log_comment="${CLICKHOUSE_TEST_UNIQUE_NAME}_iceberg_${name}" \
         --enable_parallel_replicas=1 --max_parallel_replicas=2 --cluster_for_parallel_replicas='test_cluster_two_shards_localhost' \
-        --parallel_replicas_for_cluster_engines=1 "$@" --query "${CHECK} FROM ${TABLE}"
+        --parallel_replicas_for_cluster_engines=1 --parallel_replicas_for_object_storage_tables=1 "$@" --query "${CHECK} FROM ${TABLE}"
 }
 
 function read_s3()
@@ -61,7 +61,7 @@ function read_s3()
 
 read_iceberg file --cluster_table_function_split_granularity=file
 read_iceberg default
-read_iceberg batch_1 --cluster_table_function_buckets_batch_size=1
+read_iceberg batch_1 --cluster_table_function_buckets_batch_size=1 --cluster_table_function_split_by_split_offsets=1
 # The initiator reads the footers here, which shows that the check below can see it.
 read_iceberg batch_1_no_offsets --cluster_table_function_buckets_batch_size=1 --cluster_table_function_split_by_split_offsets=0
 

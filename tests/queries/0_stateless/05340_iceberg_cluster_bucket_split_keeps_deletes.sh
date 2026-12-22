@@ -39,9 +39,9 @@ ${CLICKHOUSE_CLIENT} --query "${CHECK_QUERY} FROM ${CLUSTER_FN} SETTINGS cluster
 echo "--- cluster, a task per row group, bitmap deletes"
 ${CLICKHOUSE_CLIENT} --query "${CHECK_QUERY} FROM ${CLUSTER_FN} SETTINGS cluster_table_function_split_granularity = 'bucket', cluster_table_function_buckets_batch_size = 0, cluster_table_function_split_by_split_offsets = 0, use_roaring_bitmap_iceberg_positional_deletes = 1"
 echo "--- cluster, a byte range per row group, by default"
-${CLICKHOUSE_CLIENT} --log_comment="${CLICKHOUSE_TEST_UNIQUE_NAME}_byte_ranges" --query "${CHECK_QUERY} FROM ${CLUSTER_FN} SETTINGS cluster_table_function_buckets_batch_size = 1"
+${CLICKHOUSE_CLIENT} --log_comment="${CLICKHOUSE_TEST_UNIQUE_NAME}_byte_ranges" --query "${CHECK_QUERY} FROM ${CLUSTER_FN} SETTINGS cluster_table_function_buckets_batch_size = 1, cluster_table_function_split_by_split_offsets = 1, use_roaring_bitmap_iceberg_positional_deletes = 0"
 echo "--- cluster, a byte range per row group, by default, bitmap deletes"
-${CLICKHOUSE_CLIENT} --log_comment="${CLICKHOUSE_TEST_UNIQUE_NAME}_byte_ranges_bitmap" --query "${CHECK_QUERY} FROM ${CLUSTER_FN} SETTINGS cluster_table_function_buckets_batch_size = 1, use_roaring_bitmap_iceberg_positional_deletes = 1"
+${CLICKHOUSE_CLIENT} --log_comment="${CLICKHOUSE_TEST_UNIQUE_NAME}_byte_ranges_bitmap" --query "${CHECK_QUERY} FROM ${CLUSTER_FN} SETTINGS cluster_table_function_buckets_batch_size = 1, cluster_table_function_split_by_split_offsets = 1, use_roaring_bitmap_iceberg_positional_deletes = 1"
 
 echo "--- byte ranges: more tasks than whole files, no footer read on the initiator"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"

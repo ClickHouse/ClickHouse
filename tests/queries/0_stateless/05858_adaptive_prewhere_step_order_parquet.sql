@@ -129,6 +129,8 @@ SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0, joi
     query_plan_optimize_join_order_limit = 0, enable_parallel_replicas = 0, enable_join_runtime_filters_index_analysis = 0;
 -- No filter disables itself: a block that a disabled filter on `a` passes whole would reach the cast in either order.
 SET join_runtime_filter_pass_ratio_threshold_for_disabling = 1;
+-- The filters are exact sets: a false positive of a bloom filter on `a` would reach the cast too.
+SET join_runtime_filter_exact_values_limit = 10000, join_runtime_bloom_filter_bytes = 524288;
 
 INSERT INTO FUNCTION file(currentDatabase() || '_05858_rf/f{_partition_id}.parquet', Parquet, 'k UInt8, a UInt32, b UInt64')
 PARTITION BY k SELECT intDiv(number, 32768), number % 1000, intHash32(number) % 1000 FROM numbers(6 * 32768);
