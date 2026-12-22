@@ -568,9 +568,11 @@ public:
             return;
 
         const auto & sorting_step = typeid_cast<const SortingStep &>(*sorting_node->step);
-        const bool can_ship = sorting_node->children.front() == union_node && sortingCanBeShipped(sorting_step)
+        /// The sort is cloned into the branches as is, so its input must be the union. `liftUpUnion` has already moved
+        /// the expressions above the union into its branches.
+        const bool can_push_down = sorting_node->children.front() == union_node && sortingCanBeShipped(sorting_step)
             && subtreeIsShippable(sorting_node);
-        if (!can_ship)
+        if (!can_push_down)
         {
             for (auto *& child : union_node->children)
                 child = child->children.front();
