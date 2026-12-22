@@ -16,13 +16,20 @@ OPTIMIZE TABLE rf_bs_points FINAL;
 CREATE TABLE rf_bs_key (a UInt32, b UInt32) ENGINE = MergeTree ORDER BY (a, b);
 INSERT INTO rf_bs_key VALUES (1, 10);
 
+-- Runtime filters need the analyzer and a hash join, and they prune granules only in a local read.
+SET enable_analyzer = 1;
+SET join_algorithm = 'hash';
+SET make_distributed_plan = 0;
+SET enable_parallel_replicas = 0;
 SET enable_join_runtime_filters = 1;
 SET enable_join_runtime_filters_index_analysis = 1;
+SET use_skip_indexes_on_data_read = 1;
 SET join_runtime_filter_min_probe_rows = 0;
+-- The key table must stay on the build side.
 SET query_plan_optimize_join_order_randomize = 0;
 SET query_plan_join_swap_table = 'false';
+-- Keep the read independent of earlier runs.
 SET use_query_condition_cache = 0;
-SET enable_parallel_replicas = 0;
 
 -- The filter on `t` splits the part into one range per value of `b`. The runtime filter fixes (a, b).
 SELECT count() FROM rf_bs_points AS p INNER JOIN rf_bs_key AS k ON p.a = k.a AND p.b = k.b
