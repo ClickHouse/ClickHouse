@@ -2,7 +2,10 @@ import time
 import pytest
 import json
 
+from kazoo.security import make_acl
+
 from helpers.cluster import ClickHouseCluster
+from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 
@@ -50,6 +53,86 @@ def get_clusters_hosts(node, expected):
         time.sleep(1)
         count -= 1
     return hosts
+
+
+def test_dynamic_cluster_root_without_shards(start_cluster):
+    for node in nodes.values():
+        node.wait_for_log_line("ClusterDiscovery: Initialized")
+
+    observer = nodes["node_observer"]
+    zk = cluster.get_kazoo_client("zoo1")
+    root = "/clickhouse/discovery"
+    ready = f"{root}/test_ready"
+    delayed = f"{root}/test_delayed"
+    sibling = f"{root}/test_sibling"
+    hidden = f"{root}/test_hidden"
+    member = b'{"version":1,"address":"node0:9000","shard_id":1}'
+    root_acls = None
+
+    query = (
+        "SELECT cluster, host_name FROM system.clusters "
+        "WHERE cluster IN ('test_ready', 'test_delayed', 'test_sibling', 'test_hidden') ORDER BY cluster"
+    )
+
+    def create_cluster(path, *, acl=None, empty_root=None):
+        shards = f"{path}/shards"
+        replica = f"{shards}/node0"
+        txn = zk.transaction()
+        txn.create(path, acl=acl)
+        txn.create(shards)
+        txn.create(replica, member)
+        expected = [path, shards, replica]
+        if empty_root is not None:
+            txn.create(empty_root)
+            expected.append(empty_root)
+        results = txn.commit()
+        assert results == expected
+
+    def assert_clusters(*paths, **retry_options):
+        expected = [[path.rsplit("/", 1)[-1], "node0"] for path in sorted(paths)]
+        assert_eq_with_retry(observer, query, expected, **retry_options)
+
+    try:
+        zk.add_auth("digest", "writer:fixture")
+        root_acls, _ = zk.get_acls(root)
+        acl = [make_acl("world", "anyone", read=True), make_acl("auth", "", all=True)]
+        create_cluster(ready, acl=acl, empty_root=delayed)
+        assert_clusters(ready)
+        observer.wait_for_log_line("Failed to discover cluster 'test_delayed'")
+        assert not zk.exists(f"{delayed}/shards")
+
+        create_cluster(sibling)
+        assert_clusters(ready, sibling, retry_count=20, sleep_time=0.2)
+
+        zk.create(f"{delayed}/shards")
+        zk.create(f"{delayed}/shards/node0", member)
+        assert_clusters(ready, sibling, delayed)
+
+        zk.set_acls(root, [make_acl("auth", "", all=True)])
+        create_cluster(hidden)
+        observer.wait_for_log_line(f"Failed to read discovery path '{root}', will retry:")
+        assert_clusters(ready, sibling, delayed)
+
+        zk.set_acls(root, root_acls)
+        assert_clusters(ready, sibling, delayed, hidden)
+
+        txn = zk.transaction()
+        txn.delete(f"{delayed}/shards/node0")
+        txn.delete(f"{delayed}/shards")
+        txn.delete(delayed)
+        results = txn.commit()
+        assert results == [True, True, True]
+        assert_clusters(ready, sibling, hidden)
+        zk.create(f"{delayed}/shards/node0", member, makepath=True)
+        assert_clusters(ready, sibling, delayed, hidden)
+    finally:
+        if root_acls is not None:
+            zk.set_acls(root, root_acls)
+        for path in (ready, delayed, sibling, hidden):
+            if zk.exists(path):
+                zk.delete(path, recursive=True)
+        zk.stop()
+        zk.close()
 
 
 def test_cluster_discovery_startup_and_stop(start_cluster):
