@@ -33,7 +33,7 @@ PromQL alerting is an optional add-on. You need these components only if you use
 
 | Component | Repository | Tag | Setting | Description |
 |:----------|:-----------|:----|:--------|:------------|
-| Ruler | `clickhouse-ruler` | `0.3.1` | `RULER_IMAGE` | Evaluates Prometheus-style alerting and recording rules against ClickHouse with PromQL or SQL queries, keeps alert state in the `alert_state` database, and sends notifications to Alertmanager. |
+| Ruler | `clickhouse-ruler` | `0.3.2` | `RULER_IMAGE` | Evaluates Prometheus-style alerting and recording rules against ClickHouse with PromQL or SQL queries, keeps alert state in the `alert_state` database, and sends notifications to Alertmanager. |
 | Ruler sidecar | `clickstack-ruler-sidecar` | `sha368609f` | `SIDECAR_IMAGE` | The `rule-loader` container in the `clickhouse-ruler` pod. It reads the rules saved through the ClickStack API from MongoDB and syncs them to the ruler. |
 
 ### Compatible versions {#promql-alerting-compatible-versions}
