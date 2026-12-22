@@ -221,27 +221,17 @@ public:
         return &it->second;
     }
 
-    /** Identifiers of the columns read only to learn the row count: the synthesized one, or columns
-      * referenced only as `indexHint` arguments. They carry no value the query asked for.
+    /** Identifier of the column synthesized only to learn the row count, set when the query
+      * references no column of this table expression. It carries no value the query asked for.
       */
-    [[nodiscard]] const ColumnIdentifierSet & getRowCountOnlyColumnIdentifiers() const
+    [[nodiscard]] const std::optional<ColumnIdentifier> & getRowCountOnlyColumnIdentifier() const
     {
-        return row_count_only_column_identifiers;
+        return row_count_only_column_identifier;
     }
 
-    void addRowCountOnlyColumnIdentifier(const ColumnIdentifier & column_identifier)
+    void setRowCountOnlyColumnIdentifier(const ColumnIdentifier & column_identifier)
     {
-        row_count_only_column_identifiers.insert(column_identifier);
-    }
-
-    void markColumnReferencedOutsideIndexHint()
-    {
-        has_column_referenced_outside_index_hint = true;
-    }
-
-    [[nodiscard]] bool hasColumnReferencedOutsideIndexHint() const
-    {
-        return has_column_referenced_outside_index_hint;
+        row_count_only_column_identifier = column_identifier;
     }
 
     /** Returns true if storage is remote, false otherwise.
@@ -382,10 +372,9 @@ private:
     /// Valid for table, table function
     std::optional<ActionsDAG> row_level_filter_actions;
 
-    /// No output can legitimately depend on these columns.
-    ColumnIdentifierSet row_count_only_column_identifiers;
-
-    bool has_column_referenced_outside_index_hint = false;
+    /// Set only when the column was synthesized because the query reads no column of this
+    /// table expression, so no output can legitimately depend on it.
+    std::optional<ColumnIdentifier> row_count_only_column_identifier;
 
     /// Is storage remote
     bool is_remote = false;
