@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Databases/DatabaseBackup.h>
 
 #include <filesystem>
@@ -16,7 +15,7 @@
 #include <Common/ThreadPool.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/setThreadName.h>
-#include <Common/typeid_cast.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadHelpers.h>
@@ -51,7 +50,6 @@
 #include <Access/ContextAccess.h>
 
 #include <Backups/BackupFactory.h>
-#include <Backups/BackupUtils.h>
 #include <Backups/BackupInfo.h>
 
 #include <Disks/DiskBackup.h>
@@ -93,6 +91,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_GET_CREATE_TABLE_QUERY;
     extern const int BACKUP_METADATA_MISMATCH;
+    extern const int BACKUP_DAMAGED;
     extern const int ACCESS_DENIED;
     extern const int UNKNOWN_SETTING;
     extern const int ENGINE_REQUIRED;
@@ -150,30 +149,45 @@ constexpr std::string_view backup_metadata_sha256_setting = "backup_metadata_sha
     return chain;
 }
 
-/// The SHA-256 of the metadata of `backup` and of its base backups, `backup` first.
-[[nodiscard]] VectorWithMemoryTracking<String> getBackupChain(const IBackup & backup)
+/// A backup and its base backups, the backup first.
+struct BackupChain
 {
-    BackupUtils::openBaseBackups(backup);
-    VectorWithMemoryTracking<String> chain{backup.getMetadataSHA256()};
-    for (auto base_backup = backup.getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
-        chain.push_back(base_backup->getMetadataSHA256());
+    /// The SHA-256 of their metadata.
+    VectorWithMemoryTracking<String> metadata_sha256;
+    /// For messages.
+    VectorWithMemoryTracking<String> uuids;
+};
+
+/// Opens `backup` and its base backups, at most `max_length` of them. Nothing else on this server stops at a cycle of base
+/// backups, so the walk refuses a base backup with the UUID of a backup it has already opened, and the length bounds it
+/// for a destination that names new base backups without end.
+[[nodiscard]] BackupChain getBackupChain(BackupPtr backup, size_t max_length)
+{
+    BackupChain chain;
+    UnorderedSetWithMemoryTracking<UUID> opened;
+    for (BackupPtr current = backup; current; current = current->getBaseBackup())
+    {
+        if (!opened.insert(current->getUUID()).second)
+            throw Exception(ErrorCodes::BACKUP_DAMAGED, "Backup {}: Its base backups form a cycle", backup->getNameForLogging());
+        chain.metadata_sha256.push_back(current->getMetadataSHA256());
+        chain.uuids.push_back(toString(current->getUUID()));
+        if (chain.uuids.size() == max_length)
+            break;
+    }
     return chain;
 }
 
-/// `chain` is `getBackupChain(backup)`. The locator is not named in the message: it can carry credentials.
-void checkPinnedBackupChain(const VectorWithMemoryTracking<String> & pinned, const VectorWithMemoryTracking<String> & chain, const IBackup & backup)
+/// The locator is not named in the message: it can carry credentials.
+void checkPinnedBackupChain(const VectorWithMemoryTracking<String> & pinned, const BackupChain & chain)
 {
-    if (pinned == chain)
+    if (pinned == chain.metadata_sha256)
         return;
 
-    VectorWithMemoryTracking<String> uuids{toString(backup.getUUID())};
-    for (auto base_backup = backup.getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
-        uuids.push_back(toString(base_backup->getUUID()));
     throw Exception(ErrorCodes::BACKUP_METADATA_MISMATCH,
         "The destination of the `Backup` database holds the backups {} (the backup first, then its base backups) with metadata "
         "of SHA-256 {}, but its definition pins {} (setting `{}`): the backups or their metadata were changed. To read the "
         "backups the destination holds now, create the database again without this setting",
-        fmt::join(uuids, ","), formatBackupChain(chain), formatBackupChain(pinned), backup_metadata_sha256_setting);
+        fmt::join(chain.uuids, ","), formatBackupChain(chain.metadata_sha256), formatBackupChain(pinned), backup_metadata_sha256_setting);
 }
 
 /// Every open replaces the policy with this name (see `beforeLoadingMetadata`), so a policy left by an earlier database
@@ -238,18 +252,10 @@ void updateCreateQueryWithDatabaseBackupStoragePolicy(
 
     if (storage->engine->arguments)
     {
-        /// Ignore first two arguments for replicated engine, unless the backup already stripped them
-        const auto & engine_args = storage->engine->arguments->children;
-        auto is_string_literal = [](const ASTPtr & arg)
-        {
-            const auto * literal = arg->as<ASTLiteral>();
-            return literal && literal->value.getType() == Field::Types::String;
-        };
-        bool has_keeper_args = is_replicated_or_shared_engine && engine_args.size() >= 2 && is_string_literal(engine_args[0])
-            && is_string_literal(engine_args[1]);
-        size_t i = has_keeper_args ? 2 : 0;
-        for (; i < engine_args.size(); ++i)
-            args->children.push_back(engine_args[i]->clone());
+        /// Ignore first two arguments for replicated engine
+        size_t i = is_replicated_or_shared_engine ? 2 : 0;
+        for (; i < storage->engine->arguments->children.size(); ++i)
+            args->children.push_back(storage->engine->arguments->children[i]->clone());
     }
 
     engine->arguments = std::move(args);
@@ -286,7 +292,7 @@ DatabaseBackup::DatabaseBackup(const String & name_, const String & metadata_pat
     : DatabaseOrdinary(
         name_,
         metadata_path_,
-        pathToGenericString(DatabaseCatalog::getDataDirPath(name_) / ""),
+        DatabaseCatalog::getDataDirPath(name_) / "",
         "DatabaseBackup(" + name_ + ")",
         context_)
     , config(config_)
@@ -344,28 +350,24 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
     backup_open_params.open_mode = IBackup::OpenMode::READ;
     backup_open_params.context = getContext();
     backup_open_params.backup_info = BackupInfo::fromString(config.backup_info);
-    backup_open_params.download_packs = false;
 
     try
     {
         auto opened_backup = BackupFactory::instance().createBackup(backup_open_params);
-        /// Opens the base backups now, also for a database without the pin, rather than on the first read of a file
-        /// stored in one of them: that read happens while the tables load, where an unavailable base backup fails
-        /// the server start or leaves the tables empty.
-        auto chain = getBackupChain(*opened_backup);
         /// The locator is resolved again here, with no user, so it can name other backups than the authorized ones:
         /// a re-pointed named collection, a backup created again at the same path, or a `.backup` written over.
+        /// A chain longer than the pinned one does not match it, so the walk stops one backup after its length.
         if (!config.pinned_backup_chain.empty())
-            checkPinnedBackupChain(config.pinned_backup_chain, chain, *opened_backup);
+            checkPinnedBackupChain(config.pinned_backup_chain, getBackupChain(opened_backup, config.pinned_backup_chain.size() + 1));
         backup = std::move(opened_backup);
     }
     catch (...)
     {
-        if (!isLoadingFromExistingMetadata(mode))
+        if (mode < LoadingStrictnessLevel::FORCE_ATTACH)
             throw;
 
-        /// It's server startup: do not prevent the server from starting if the backup or one of its
-        /// base backups is unavailable (e.g. the backup files were removed or the underlying storage is
+        /// It's server startup: do not prevent the server from starting if the backup is
+        /// unavailable (e.g. the backup files were removed or the underlying storage is
         /// inaccessible). The database is loaded without any tables; restart the server once
         /// the backup becomes available again to access its tables.
         tryLogCurrentException(
@@ -379,7 +381,7 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
 
     DiskBackup::PathPrefixReplacement path_prefix_replacement;
     path_prefix_replacement.from = data_path;
-    path_prefix_replacement.to = pathToGenericString(DatabaseCatalog::getDataDirPath(config.database_name) / "");
+    path_prefix_replacement.to = DatabaseCatalog::getDataDirPath(config.database_name) / "";
 
     DiskBackupConfiguration disk_backup_config;
 
@@ -397,7 +399,7 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
 {
     if (!backup)
     {
-        /// The backup or one of its base backups could not be opened on server startup (see beforeLoadingMetadata).
+        /// The backup could not be opened on server startup (see beforeLoadingMetadata).
         /// Load the database without any tables instead of failing the whole server.
         if (is_startup)
             return;
@@ -405,46 +407,9 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup is not initialized");
     }
 
-    /// All definitions are read before any is published: on server startup a failure to read one loads the
-    /// database without tables, and the definitions read before it must not load either.
-    ParsedTablesMetadata database_metadata;
-    try
-    {
-        readTablesMetadata(local_context, database_metadata);
-    }
-    catch (...)
-    {
-        if (!is_startup)
-            throw;
+    size_t prev_tables_count = metadata.parsed_tables.size();
+    size_t prev_total_dictionaries = metadata.total_dictionaries;
 
-        tryLogCurrentException(
-            log,
-            fmt::format("Cannot read the table definitions of database {} from the backup, it will be loaded without tables",
-                backQuoteIfNeed(getDatabaseName())));
-        return;
-    }
-
-    size_t dictionaries_in_database = database_metadata.total_dictionaries;
-    size_t tables_in_database = database_metadata.parsed_tables.size() - dictionaries_in_database;
-
-    {
-        std::lock_guard lock{table_name_to_create_query_mutex};
-        for (const auto & [qualified_name, table_metadata] : database_metadata.parsed_tables)
-            table_name_to_create_query[qualified_name.table] = table_metadata.ast;
-    }
-
-    {
-        std::lock_guard lock{metadata.mutex};
-        metadata.parsed_tables.merge(database_metadata.parsed_tables);
-        metadata.total_dictionaries += dictionaries_in_database;
-    }
-
-    LOG_INFO(log, "Metadata processed, database {} has {} tables and {} dictionaries in total.",
-        getDatabaseName(), tables_in_database, dictionaries_in_database);
-}
-
-void DatabaseBackup::readTablesMetadata(ContextPtr local_context, ParsedTablesMetadata & database_metadata) const
-{
     std::vector<std::string> metadata_files;
 
     /// Names of databases and tables are escaped in the paths inside a backup.
@@ -494,22 +459,20 @@ void DatabaseBackup::readTablesMetadata(ContextPtr local_context, ParsedTablesMe
     /// NOTE No concurrent writes are possible during database loading
     const std::string current_database_name = TSA_SUPPRESS_WARNING_FOR_READ(database_name);
 
-    auto process_metadata_file = [&database_metadata, &metadata_path_in_backup, &current_database_name, local_context, this](const String & file_name)
+    auto process_metadata_file = [&metadata, &metadata_path_in_backup, &current_database_name, local_context, this](const String & file_name)
     {
-        /// A name inside the backup, which is `/`-separated on every platform, so it is assembled as a string:
-        /// `std::filesystem::path` would join it with `\` on Windows.
-        const String metadata_file_path = metadata_path_in_backup + "/" + file_name;
+        std::filesystem::path metadata_file_path = std::filesystem::path(metadata_path_in_backup) / file_name;
 
         try
         {
-            auto buffer = backup->readFile(metadata_file_path);
+            auto buffer = backup->readFile(metadata_file_path.string());
 
             String query;
             readStringUntilEOF(query, *buffer);
 
             /// We do not pass logger here, because we do not want to log warnings about backup metadata files
             /// containing both UUID and table name, this is expected
-            auto ast = DatabaseOnDisk::parseQueryFromMetadata({}, local_context, metadata_file_path, query);
+            auto ast = DatabaseOnDisk::parseQueryFromMetadata({}, local_context, metadata_file_path.string(), query);
             if (!ast)
                 return;
 
@@ -558,13 +521,20 @@ void DatabaseBackup::readTablesMetadata(ContextPtr local_context, ParsedTablesMe
 
             QualifiedTableName qualified_name{current_database_name, create_query->getTable()};
 
-            std::lock_guard lock{database_metadata.mutex};
-            database_metadata.parsed_tables[qualified_name] = ParsedTableMetadata{metadata_file_path, ast};
-            database_metadata.total_dictionaries += create_query->is_dictionary;
+            {
+                std::lock_guard lock{metadata.mutex};
+                metadata.parsed_tables[qualified_name] = ParsedTableMetadata{metadata_file_path.string(), ast};
+                metadata.total_dictionaries += create_query->is_dictionary;
+            }
+
+            {
+                std::lock_guard lock{table_name_to_create_query_mutex};
+                table_name_to_create_query[create_query->getTable()] = ast;
+            }
         }
         catch (Exception & e)
         {
-            e.addMessage("Cannot parse definition from metadata file " + metadata_file_path);
+            e.addMessage("Cannot parse definition from metadata file " + metadata_file_path.string());
             throw;
         }
     };
@@ -594,6 +564,13 @@ void DatabaseBackup::readTablesMetadata(ContextPtr local_context, ParsedTablesMe
         }
         runner.waitForAllToFinishAndRethrowFirstError();
     }
+
+    size_t objects_in_database = metadata.parsed_tables.size() - prev_tables_count;
+    size_t dictionaries_in_database = metadata.total_dictionaries - prev_total_dictionaries;
+    size_t tables_in_database = objects_in_database - dictionaries_in_database;
+
+    LOG_INFO(log, "Metadata processed, database {} has {} tables and {} dictionaries in total.",
+        current_database_name, tables_in_database, dictionaries_in_database);
 }
 
 ASTPtr DatabaseBackup::getCreateQueryFromMetadata(const String & table_name, bool throw_on_error) const
@@ -739,10 +716,11 @@ VectorWithMemoryTracking<String> DatabaseBackup::authorizeBackup(const Configura
     backup_open_params.context = query_context;
     backup_open_params.backup_info = BackupInfo::fromString(config.backup_info);
     auto opened_backup = BackupFactory::instance().createBackup(backup_open_params);
-    auto chain = getBackupChain(*opened_backup);
+    /// Every base backup is opened, whatever the pin, so the rights on the locators of all of them are checked.
+    auto chain = getBackupChain(opened_backup, std::numeric_limits<size_t>::max());
     if (!config.pinned_backup_chain.empty())
-        checkPinnedBackupChain(config.pinned_backup_chain, chain, *opened_backup);
-    return chain;
+        checkPinnedBackupChain(config.pinned_backup_chain, chain);
+    return std::move(chain.metadata_sha256);
 }
 
 void DatabaseBackup::pinBackupChain(ASTStorage & storage, const VectorWithMemoryTracking<String> & chain)
@@ -771,27 +749,6 @@ bool DatabaseBackup::tryRemovePinnedBackupChain(ASTCreateQuery & create)
 bool DatabaseBackup::hasBuiltinSetting(std::string_view name)
 {
     return name == backup_metadata_sha256_setting;
-}
-
-void DatabaseBackup::checkStoragePolicyOwner(const IStoragePolicy & storage_policy, const StorageID & table_id)
-{
-    const auto disks = storage_policy.getDisks();
-    if (std::ranges::none_of(disks, [](const DiskPtr & disk) { return typeid_cast<const DiskBackup *>(disk.get()) != nullptr; }))
-        return;
-
-    if (!table_id.database_name.empty())
-    {
-        auto database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name);
-        const auto * database_backup = typeid_cast<const DatabaseBackup *>(database.get());
-        if (database_backup && buildStoragePolicyName(table_id.database_name, database_backup->config) == storage_policy.getName())
-            return;
-    }
-
-    throw Exception(
-        ErrorCodes::BAD_ARGUMENTS,
-        "The storage policy {} reads the backup of a `Backup` database, only the tables of that database can use it, not {}",
-        backQuote(storage_policy.getName()),
-        table_id.getNameForLogs());
 }
 
 namespace
@@ -1048,7 +1005,7 @@ void registerDatabaseBackup(DatabaseFactory & factory)
         /// statements as internal ones, and a user's `ATTACH DATABASE ... ENGINE = Backup(...)` must neither
         /// skip the source authorization nor get its locator accepted in the form the secret masker cannot redact.
         const bool has_real_user = args.context->getAccess()->getUserID().has_value();
-        const bool is_internal_metadata_replay = args.is_metadata_replay && expectsExistingState(args.mode);
+        const bool is_internal_metadata_replay = args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH;
         const bool from_existing_metadata
             = isLoadingFromExistingMetadata(args.mode) || args.create_query.attach_short_syntax || is_internal_metadata_replay;
 

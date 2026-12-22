@@ -18,6 +18,7 @@
 #ifndef POCO_UTIL_NO_XMLCONFIGURATION
 
 
+#include "Poco/String.h"
 #include "Poco/SAX/InputSource.h"
 #include "Poco/DOM/DOMParser.h"
 #include "Poco/DOM/Element.h"
@@ -61,6 +62,20 @@ XMLConfiguration::XMLConfiguration(Poco::XML::InputSource* pInputSource, char de
 	_delim(delim)
 {
 	load(pInputSource);
+}
+
+
+XMLConfiguration::XMLConfiguration(std::istream& istr):
+	_delim('.')
+{
+	load(istr);
+}
+
+
+XMLConfiguration::XMLConfiguration(std::istream& istr, char delim):
+	_delim(delim)
+{
+	load(istr);
 }
 
 
@@ -129,6 +144,13 @@ void XMLConfiguration::load(Poco::XML::InputSource* pInputSource)
 }
 
 
+void XMLConfiguration::load(std::istream& istr)
+{
+	Poco::XML::InputSource src(istr);
+	load(&src);	
+}
+
+
 void XMLConfiguration::load(const std::string& path)
 {
 	Poco::XML::InputSource src(Poco::XML::toXMLString(path));
@@ -178,12 +200,12 @@ void XMLConfiguration::save(const std::string& path) const
 }
 
 
-void XMLConfiguration::saveToString(std::string& str) const
+void XMLConfiguration::save(std::ostream& ostr) const
 {
 	Poco::XML::DOMWriter writer;
 	writer.setNewLine("\n");
 	writer.setOptions(Poco::XML::XMLWriter::PRETTY_PRINT);
-	writer.writeNodeToString(str, _pDocument);
+	writer.writeNode(ostr, _pDocument);
 }
 
 
@@ -193,9 +215,9 @@ void XMLConfiguration::save(Poco::XML::DOMWriter& writer, const std::string& pat
 }
 
 
-void XMLConfiguration::saveToString(Poco::XML::DOMWriter& writer, std::string& str) const
+void XMLConfiguration::save(Poco::XML::DOMWriter& writer, std::ostream& ostr) const
 {
-	writer.writeNodeToString(str, _pDocument);
+	writer.writeNode(ostr, _pDocument);
 }
 
 
@@ -258,7 +280,7 @@ void XMLConfiguration::enumerate(const std::string& key, Keys& range) const
 			{
 				std::string nodeName = Poco::XML::fromXMLString(pChild->nodeName());
 				size_t& count = keys[nodeName];
-				nodeName = escapeKey(nodeName, _delim);
+				replaceInPlace(nodeName, ".", "\\.");
 				if (count)
 					range.push_back(nodeName + "[" + NumberFormatter::format(count) + "]");
 				else
@@ -268,38 +290,6 @@ void XMLConfiguration::enumerate(const std::string& key, Keys& range) const
 			pChild = pChild->nextSibling();
 		}
 	}
-}
-
-
-std::string XMLConfiguration::escapeKey(const std::string& name, char delim)
-{
-	std::string result;
-	result.reserve(name.size());
-	for (char c : name)
-	{
-		// These are the characters that findNode() treats specially while it reads a name.
-		// The backslash is one of them: if it was left as it is, a name with a backslash
-		// could not be told from an escaped one.
-		if (c == '\\' || c == delim || c == '[')
-			result += '\\';
-		result += c;
-	}
-	return result;
-}
-
-
-std::string XMLConfiguration::unescapeKey(const std::string& key)
-{
-	std::string result;
-	result.reserve(key.size());
-	for (std::string::const_iterator it = key.begin(), end = key.end(); it != end; ++it)
-	{
-		// The same rule as in findNode(): skip the backslash, copy only the char after it.
-		if (*it == '\\' && std::distance(it, end) > 1)
-			++it;
-		result += *it;
-	}
-	return result;
 }
 
 

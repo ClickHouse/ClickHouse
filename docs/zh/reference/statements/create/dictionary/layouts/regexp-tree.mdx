@@ -10,7 +10,9 @@ doc_type: 'reference'
 
 import { CloudNotSupportedBadge } from "/snippets/zh/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
 
-## 概述 {#overview}
+<div id="overview">
+  ## 概述
+</div>
 
 `regexp_tree` 字典允许你根据分层正则表达式模式将键映射到值。
 它针对模式匹配查找进行了优化 (例如，通过匹配正则表达式模式对 User-Agent 字符串这类字符串进行分类) ，而不是精确的键名匹配。
@@ -19,7 +21,9 @@ import { CloudNotSupportedBadge } from "/snippets/zh/components/CloudNotSupporte
   <iframe src="https://www.youtube.com/embed/ESlAhUJMoz8?si=sY2OVm-zcuxlDRaX" title="ClickHouse 正则表达式树字典简介" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
 </Frame>
 
-## 使用 YAMLRegExpTree 源的正则表达式树字典 {#use-regular-expression-tree-dictionary-in-clickhouse-open-source}
+<div id="use-regular-expression-tree-dictionary-in-clickhouse-open-source">
+  ## 使用 YAMLRegExpTree 源的正则表达式树字典
+</div>
 
 <CloudNotSupportedBadge />
 
@@ -84,7 +88,9 @@ SELECT dictGet('regexp_dict', ('name', 'version'), '31/tclwebkit1024');
 借助复杂的 YAML 配置文件，你可以将 正则表达式树 dictionaries 用作 User-Agent 字符串解析器。
 ClickHouse 支持 [uap-core](https://github.com/ua-parser/uap-core)，你可以在功能测试 [02504&#95;regexp&#95;dictionary&#95;ua&#95;parser](https://github.com/ClickHouse/ClickHouse/blob/master/tests/queries/0_stateless/02504_regexp_dictionary_ua_parser.sh) 中查看其用法
 
-### 收集属性值 {#collecting-attribute-values}
+<div id="collecting-attribute-values">
+  ### 收集属性值
+</div>
 
 有时，返回多个已匹配的正则表达式对应的值会很有用，而不只是返回叶节点的值。在这种情况下，可以使用专用的 [`dictGetAll`](/zh/reference/functions/regular-functions/ext-dict-functions#dictGetAll) 函数。如果某个节点的属性值类型为 `T`，`dictGetAll` 将返回一个 `Array(T)`，其中包含零个或多个值。
 
@@ -143,17 +149,21 @@ SELECT url, dictGetAll('regexp_dict', ('tag', 'topological_index', 'captured', '
 └────────────────────────────────────────┴───────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### 匹配模式 {#matching-modes}
+<div id="matching-modes">
+  ### 匹配模式
+</div>
 
 模式匹配行为可通过某些字典设置进行调整：
 
 * `regexp_dict_flag_case_insensitive`：使用不区分大小写的匹配 (默认为 `false`) 。也可在单个表达式中使用 `(?i)` 和 `(?-i)` 进行覆盖。
 * `regexp_dict_flag_dotall`：允许 `.` 匹配换行字符 (默认为 `false`) 。
 
-## 在 ClickHouse Cloud 中使用正则表达式树字典 {#use-regular-expression-tree-dictionary-in-clickhouse-cloud}
+<div id="use-regular-expression-tree-dictionary-in-clickhouse-cloud">
+  ## 在 ClickHouse Cloud 中使用正则表达式树字典
+</div>
 
 [`YAMLRegExpTree`](/zh/reference/statements/create/dictionary/sources/yamlregexptree) 字典源可在 ClickHouse 开源版中使用，但在 ClickHouse Cloud 中不受支持。
-要在 ClickHouse Cloud 中使用正则表达式树字典，首先在本地的 ClickHouse 开源版中基于 YAML 文件创建一个正则表达式树字典，然后使用 `dictionary` 表函数和 [INTO OUTFILE](/zh/reference/statements/select/into-outfile) 子句将该字典转储到 CSV 文件中。
+要在 ClickHouse Cloud 中使用正则表达式树字典，首先在本地的 ClickHouse 开源版中基于 YAML 文件创建一个正则表达式树字典，然后使用 `dictionary` 表函数和 [INTO OUTFILE](/zh/reference/statements/select/into-outfile) 子句将该字典转储到 CSV file 中。
 
 ```sql
 SELECT * FROM dictionary(regexp_dict) INTO OUTFILE('regexp_dict.csv')
@@ -176,7 +186,7 @@ CSV 文件内容如下：
 * `parent_id UInt64`：节点父节点的 id。
 * `regexp String`：正则表达式字符串。
 * `keys Array(String)`：用户定义属性的名称。
-* `values Array(String)`：用户定义属性的值，顺序与 `keys` 一致。这两个数组的大小必须相同。
+* `values Array(String)`：用户定义属性的值。
 
 要在 ClickHouse Cloud 中创建该字典，首先创建一个名为 `regexp_dictionary_source_table` 的表，其表结构如下：
 

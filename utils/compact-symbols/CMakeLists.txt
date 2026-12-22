@@ -2,8 +2,7 @@
 
 set(COMPACT_SYMBOLS_SOURCES
     compact-symbols.cpp
-    ${ClickHouse_SOURCE_DIR}/src/Common/CompactSymbols.cpp
-    ${ClickHouse_SOURCE_DIR}/src/Common/iota.cpp)
+    ${ClickHouse_SOURCE_DIR}/src/Common/CompactSymbols.cpp)
 
 if (NOT(
     CMAKE_HOST_SYSTEM_NAME STREQUAL CMAKE_SYSTEM_NAME
@@ -14,9 +13,9 @@ else()
     add_executable(compact-symbols ${COMPACT_SYMBOLS_SOURCES})
 endif()
 
-target_include_directories(compact-symbols PRIVATE ${ClickHouse_SOURCE_DIR}/src ${ClickHouse_SOURCE_DIR}/base)
+target_include_directories(compact-symbols PRIVATE ${ClickHouse_SOURCE_DIR}/src)
 target_link_libraries(compact-symbols PRIVATE ch_contrib::zstd)
 
-if (ADD_COMPACT_SYMBOLS_SECTION)
+if (SYMBOL_SECTIONS STREQUAL "compact")
     add_native_target(compact-symbols)
 endif()

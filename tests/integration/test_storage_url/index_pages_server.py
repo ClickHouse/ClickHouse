@@ -1,9 +1,7 @@
 import sys
 import json
-import os
 import re
 import io
-import time
 import zipfile
 from urllib.parse import urlparse
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -64,9 +62,6 @@ DATA_PARTS = {
 SHARD_0_ARCHIVE = make_zip_file([("value.tsv", "101\n")])
 SHARD_1_ARCHIVE = make_zip_file([("value.tsv", "202\n"), ("padding.txt", "x" * 1024)])
 UNKNOWN_SIZE_ARCHIVE = make_zip_file([("value.tsv", "47\n")])
-
-REDIRECT_HOLD_ARRIVED = "/tmp/redirect_hold.arrived"
-REDIRECT_HOLD_RELEASE = "/tmp/redirect_hold.release"
 
 
 class RequestHandler(BaseHTTPRequestHandler):
@@ -271,28 +266,6 @@ class RequestHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         self._record_request("GET", path)
-        if path == "/data/retry_503/part.tsv":
-            # A retriable status: the read tries again.
-            self.send_response(503)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
-        if path == "/data/redirect_hold/part.tsv":
-            # Answers with the redirect only after the test creates the release file. This server is
-            # single-threaded, so no other request is served meanwhile.
-            open(REDIRECT_HOLD_ARRIVED, "w").close()
-            for _ in range(1200):
-                if os.path.exists(REDIRECT_HOLD_RELEASE):
-                    break
-                time.sleep(0.05)
-            for marker in (REDIRECT_HOLD_ARRIVED, REDIRECT_HOLD_RELEASE):
-                if os.path.exists(marker):
-                    os.remove(marker)
-            self.send_response(302)
-            self.send_header("Location", "/data/2025/part1.tsv")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
         page_cache_identity_tsv = self._page_cache_identity_tsv_for_request(parsed)
         if page_cache_identity_tsv is not None:
             self.send_response(200)
@@ -626,32 +599,6 @@ class RequestHandler(BaseHTTPRequestHandler):
 
         self.send_response(404)
         self.end_headers()
-
-    def do_POST(self):
-        # The `DIRECT` and `CACHE` layouts of an `HTTP` dictionary send the requested keys in the request body.
-        self._read_body()
-        path = urlparse(self.path).path
-        self._record_request("POST", path)
-        if path != "/data/dictionary/data.tsv":
-            self.send_response(404)
-            self.end_headers()
-            return
-        body = DATA_PARTS[path].encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "text/plain")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def _read_body(self):
-        # ClickHouse sends the body with chunked transfer encoding (`ReadWriteBufferFromHTTP::prepareRequest`).
-        if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
-            while True:
-                size = int(self.rfile.readline().split(b";")[0].strip(), 16)
-                self.rfile.read(size + 2)
-                if size == 0:
-                    return
-        self.rfile.read(int(self.headers.get("Content-Length", 0)))
 
     def _send_html(self, body):
         self.send_response(200)

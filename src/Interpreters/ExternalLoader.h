@@ -112,12 +112,6 @@ public:
 
     void joinLoadingThreads();
 
-    /// Throws `ABORTED` if the current thread's loading is no longer needed: object removed, forced reload, or shutdown.
-    static void checkLoadingCancelled();
-
-    /// The same check for the current thread's loading, callable from the other threads that work for it.
-    static std::function<void()> getLoadingCancellationCheck();
-
     /// Returns the status of the object.
     /// If the object is not currently loaded in memory then the function returns Status::NOT_LOADED.
     /// If the specified name isn't found in the configuration then the function returns Status::NOT_EXIST.

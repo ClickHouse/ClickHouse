@@ -66,8 +66,7 @@ String sqliteTypeName(const DataTypePtr & type)
     auto nested_type = removeLowCardinalityAndNullable(type);
     WhichDataType which(nested_type);
 
-    if (which.isUInt64() || which.isInt128() || which.isUInt128() || which.isInt256() || which.isUInt256()
-        || which.isInt512() || which.isUInt512())
+    if (which.isUInt64() || which.isInt128() || which.isUInt128() || which.isInt256() || which.isUInt256())
         return "TEXT";
 
     if (which.isInt() || which.isUInt())

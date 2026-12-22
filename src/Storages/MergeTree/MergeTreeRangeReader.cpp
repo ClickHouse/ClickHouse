@@ -15,8 +15,6 @@
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <base/range.h>
 #include <base/scope_guard.h>
-#include <base/simd.h>
-#include <base/simd_intrinsics.h>
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/qvm/vec_traits.hpp>
 #include <fmt/ranges.h>
@@ -32,7 +30,7 @@
 #include <immintrin.h>
 #endif
 
-#if CH_SIMD_ARM
+#if defined(__aarch64__) && defined(__ARM_NEON)
 #    include <arm_neon.h>
 #      pragma clang diagnostic ignored "-Wreserved-identifier"
 #endif
@@ -61,7 +59,6 @@ LoggerPtr getMergeTreeRangeReaderLogger()
 
 FilterWithCachedCount::FilterWithCachedCount(const ColumnPtr & column_)
     : const_description(*column_)
-    , num_rows(column_->size())
 {
     if (const auto * sparse = typeid_cast<const ColumnSparse *>(column_.get()))
     {
@@ -81,17 +78,10 @@ FilterWithCachedCount::FilterWithCachedCount(const ColumnPtr & column_)
                 sparse_indices_holder = std::move(sparse_desc.valid_offsets);
             else
                 sparse_indices_holder = column_;
-            sparse_column = column_;
-            return;
         }
     }
 
-    materialize(column_);
-}
-
-void FilterWithCachedCount::materialize(const ColumnPtr & filter_column) const
-{
-    ColumnPtr col = filter_column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+    ColumnPtr col = column_->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
     FilterDescription desc(*col);
     column = desc.data_holder ? desc.data_holder : col;
     data = desc.data;
@@ -99,9 +89,8 @@ void FilterWithCachedCount::materialize(const ColumnPtr & filter_column) const
 
 static void filterColumns(Columns & columns, const FilterWithCachedCount & filter)
 {
+    const auto & filter_data = filter.getData();
     const ColumnUInt64 * sparse_indices = filter.getSparseIndices();
-    /// `index` writes the kept rows to new columns: it is faster than the mask filter only when few rows are kept.
-    const bool few_rows_kept = sparse_indices && sparse_indices->size() * 8 <= filter.size();
 
     for (auto & column : columns)
     {
@@ -112,20 +101,20 @@ static void filterColumns(Columns & columns, const FilterWithCachedCount & filte
                     column->size(), filter.size());
 
             if (const auto * column_sparse = sparse_indices ? typeid_cast<const ColumnSparse *>(column.get()) : nullptr;
-                few_rows_kept || (column_sparse && column_sparse->getOffsetsData() == sparse_indices->getData()))
+                column_sparse && column_sparse->getOffsetsData() == sparse_indices->getData())
             {
-                /// `index` shares the values of a sparse column whose non-default rows are exactly the kept ones.
-                column = column->index(*sparse_indices, 0);
+                /// The filter keeps exactly the non-default rows of this column, so `index` shares its values.
+                column = column_sparse->index(*sparse_indices, 0);
             }
             else if (canInplaceFilter(column))
             {
                 auto mutable_column = IColumn::mutate(std::move(column));
-                mutable_column->filter(filter.getData());
+                mutable_column->filter(filter_data);
                 column = std::move(mutable_column);
             }
             else
             {
-                column = column->filter(filter.getData(), filter.countBytesInFilter());
+                column = column->filter(filter_data, filter.countBytesInFilter());
             }
 
             if (column->empty())
@@ -835,7 +824,7 @@ void MergeTreeRangeReader::ReadResult::optimize(const FilterWithCachedCount & cu
     }
 }
 
-size_t MergeTreeRangeReader::ReadResult::countZeroTails(IColumn::FilterView filter_vec, NumRows & zero_tails, bool can_read_incomplete_granules_) const
+size_t MergeTreeRangeReader::ReadResult::countZeroTails(const IColumn::Filter & filter_vec, NumRows & zero_tails, bool can_read_incomplete_granules_) const
 {
     zero_tails.resize(0);
     zero_tails.reserve(rows_per_granule.size());
@@ -891,7 +880,7 @@ size_t MergeTreeRangeReader::ReadResult::countZeroTailsFromSparse(
     return total_zero_rows_in_tails;
 }
 
-void MergeTreeRangeReader::ReadResult::collapseZeroTails(IColumn::FilterView filter_vec, const NumRows & rows_per_granule_previous, IColumn::Filter & new_filter_vec) const
+void MergeTreeRangeReader::ReadResult::collapseZeroTails(const IColumn::Filter & filter_vec, const NumRows & rows_per_granule_previous, IColumn::Filter & new_filter_vec) const
 {
     const auto * filter_data = filter_vec.data();
     auto * new_filter_data = new_filter_vec.data();
@@ -976,7 +965,7 @@ size_t MergeTreeRangeReader::ReadResult::numZerosInTail(const UInt8 * begin, con
         ++count;
     }
     return count;
-#elif CH_SIMD_ARM
+#elif defined(__aarch64__) && defined(__ARM_NEON)
     const uint8x16_t bitmask = {0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80};
     while (end - begin >= 64)
     {
@@ -1136,23 +1125,21 @@ size_t MergeTreeRangeReader::Stream::ceilRowsToCompleteGranules(size_t rows_num)
 }
 
 /// The rows from the current position to the end of the stripe of the columns cache that is the
-/// closest to `rows_num`, but at most a quarter farther; `rows_num` if the range has no such stripe end.
+/// closest to `rows_num`, but at most twice as far; `rows_num` if the range has no such stripe end.
 /// A block that is a whole stripe is served from the cache and written to it without a copy.
 /// A stripe that is served from the cache, or written to it, is read whole even if `rows_num` is
-/// less: the block shares the columns of the cache, so it is not copied. But not beyond twice
-/// `max_stripe_block_rows`, see `MergeTreeReadTask::read`. Only if every reader of the chain can: the
-/// columns a later reader reads from disk would make the block as large.
+/// much less: the block shares the columns of the cache, so its size costs no memory. But not beyond
+/// twice `max_block_size_rows`, which a `LIMIT` lowers to read no more than it needs. Only if every reader of the
+/// chain can: the columns a later reader reads from disk would make the block as large.
 size_t MergeTreeRangeReader::Stream::alignRowsToColumnsCacheStripes(
-    size_t rows_num, size_t stripe_marks, size_t max_stripe_block_rows, std::span<IMergeTreeReader * const> columns_cache_readers) const
+    size_t rows_num, size_t stripe_marks, size_t max_block_size_rows, std::span<IMergeTreeReader * const> columns_cache_readers) const
 {
     const size_t rows = alignRowsToColumnsCacheStripesImpl(rows_num, stripe_marks);
     const size_t stripe_end = (current_mark / stripe_marks + 1) * stripe_marks;
     if (offset_after_current_mark != 0 || current_mark % stripe_marks != 0 || stripe_end > last_mark)
         return rows;
     const size_t stripe_rows = index_granularity->getRowsCountInRange(current_mark, stripe_end);
-    /// `stripe_rows > 2 * max_stripe_block_rows` without overflowing for a huge `max_block_size`
-    /// (`stripe_rows` is positive here, because `rows >= stripe_rows` otherwise).
-    if (rows >= stripe_rows || (stripe_rows - 1) / 2 >= max_stripe_block_rows)
+    if (rows >= stripe_rows || stripe_rows > 2 * max_block_size_rows)
         return rows;
     for (auto * reader : columns_cache_readers)
     {
@@ -1178,12 +1165,7 @@ size_t MergeTreeRangeReader::Stream::alignRowsToColumnsCacheStripesImpl(size_t r
         }
         if (below && rows_num - below <= rows - rows_num)
             return below;
-        /// The block grows to end at a stripe, but only by a quarter. A block of up to twice the rows asked for
-        /// doubles the memory of everything computed from it: e.g. with blocks of one granule, the last two
-        /// granules of every stripe came as one block. Otherwise the block is what was asked for, and a later
-        /// one ends at the stripe. A whole stripe is read when the cache serves or keeps it,
-        /// see `alignRowsToColumnsCacheStripes`.
-        if (rows - rows_num <= rows_num / 4)
+        if (rows <= 2 * rows_num)
             return rows;
         return below ? below : rows_num;
     }
@@ -1234,7 +1216,7 @@ static size_t getTotalBytesInColumns(const Columns & columns)
 }
 
 MergeTreeRangeReader::ReadResult MergeTreeRangeReader::startReadingChain(
-    size_t max_rows, MarkRanges & ranges, size_t max_stripe_block_rows, std::span<IMergeTreeReader * const> columns_cache_readers)
+    size_t max_rows, MarkRanges & ranges, size_t max_block_size_rows, std::span<IMergeTreeReader * const> columns_cache_readers)
 {
     IMergeTreeReader * const this_reader[] = {merge_tree_reader};
     if (columns_cache_readers.empty())
@@ -1304,7 +1286,7 @@ MergeTreeRangeReader::ReadResult MergeTreeRangeReader::startReadingChain(
 
             if (!aligned_to_stripes)
             {
-                space_left = stream.alignRowsToColumnsCacheStripes(space_left, stripe_marks, max_stripe_block_rows, columns_cache_readers);
+                space_left = stream.alignRowsToColumnsCacheStripes(space_left, stripe_marks, max_block_size_rows, columns_cache_readers);
                 aligned_to_stripes = true;
             }
 
@@ -1466,7 +1448,7 @@ void MergeTreeRangeReader::fillVirtualColumns(Columns & columns, ReadResult & re
                 --last;
 
             chassert(last > 0); /// total_rows_per_granule > 0 guarantees at least one non-zero granule
-            result.max_part_offset = result.granule_offsets[static_cast<ssize_t>(last) - 1].starting_offset + result.rows_per_granule[last - 1] - 1;
+            result.max_part_offset = result.granule_offsets[last - 1].starting_offset + result.rows_per_granule[last - 1] - 1;
         }
     }
 }
@@ -1721,12 +1703,13 @@ inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, con
  *
  * Do not replace this with `_pdep_u64`: it is microcoded on AMD Zen 1 and Zen 2, where it is slower than the scalar loop.
  *
- * The shuffle is `SIMD::shuffleBytes` (`pshufb` or `tbl`). Other targets keep the scalar loop: a per-lane
- * `source[control[i]]` loop in place of the shuffle is ~2x slower (the table layout also assumes little-endian).
+ * The shuffle has no portable spelling: `__builtin_shufflevector` needs constant indices, and a per-lane
+ * `source[control[i]]` loop becomes `pshufb` only in isolation, never `tbl`. As a fallback, that loop is ~2x slower
+ * than the scalar loop (the table layout also assumes little-endian).
  *
  * Both filters are `PaddedPODArray`, so loading 16 bytes at `second_begin` is safe near the end.
  */
-#if defined(__SSSE3__) || CH_SIMD_ARM
+#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
 static constexpr auto combine_filters_expand_table = []
 {
     std::array<UInt64, 256> table{};
@@ -1741,6 +1724,9 @@ static constexpr auto combine_filters_expand_table = []
 
 inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, const UInt8 * second_begin)
 {
+    using UInt8x16 = UInt8 __attribute__((vector_size(16)));
+    using UInt64x2 = UInt64 __attribute__((vector_size(16)));
+
     while (first_begin + 64 <= first_end)
     {
         UInt64 mask = bytes64MaskToBits64Mask(first_begin);
@@ -1754,8 +1740,13 @@ inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, con
                 combine_filters_expand_table[high] + static_cast<UInt64>(std::popcount(low)) * 0x0101010101010101ULL};
 
             UInt8x16 source;
-            SIMD::load(source, second_begin);
-            SIMD::store(first_begin, SIMD::shuffleBytes(source, __builtin_bit_cast(UInt8x16, control)));
+            memcpy(&source, second_begin, sizeof(source));
+#if defined(__SSSE3__)
+            auto result = _mm_shuffle_epi8(std::bit_cast<__m128i>(source), std::bit_cast<__m128i>(control));
+#else
+            auto result = vqtbl1q_u8(std::bit_cast<uint8x16_t>(source), std::bit_cast<uint8x16_t>(control));
+#endif
+            memcpy(first_begin, &result, sizeof(result));
 
             first_begin += 16;
             second_begin += std::popcount(mask & 0xFFFF);
@@ -1822,7 +1813,7 @@ static ColumnPtr combineFilters(ColumnPtr first, ColumnPtr second)
     else
 #endif
     {
-#if defined(__SSSE3__) || CH_SIMD_ARM
+#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
         combineFiltersImpl(first_data.begin(), first_data.end(), second_data);
 #else
         for (auto & val : first_data)

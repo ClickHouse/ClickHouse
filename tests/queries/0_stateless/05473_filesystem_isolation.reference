@@ -1,2 +1,2 @@
-best_effort: as the container allows
-enforce: as the container allows
+enforce	No
+tmpfs read-only hidden
