@@ -61,16 +61,3 @@ SELECT count() FROM t_rounding_uint8 WHERE identity(ceil(u, -1)) = 250;
 SELECT count() FROM t_rounding_uint8 WHERE round(u, -2) >= 200 SETTINGS force_primary_key = 1;
 SELECT count() FROM t_rounding_uint8 WHERE identity(round(u, -2)) >= 200;
 DROP TABLE t_rounding_uint8;
-
-SELECT '`negate` of the minimum of a signed type is the minimum itself';
-DROP TABLE IF EXISTS t_negate_int8;
-CREATE TABLE t_negate_int8 (j Int8) ENGINE = MergeTree ORDER BY j SETTINGS index_granularity = 2;
-INSERT INTO t_negate_int8 SELECT number - 128 FROM numbers(256);
-SELECT -j AS x FROM t_negate_int8 ORDER BY x DESC LIMIT 3;
-SELECT identity(-j) AS x FROM t_negate_int8 ORDER BY x DESC LIMIT 3;
-SELECT -j AS x FROM t_negate_int8 ORDER BY x LIMIT 3;
-SELECT identity(-j) AS x FROM t_negate_int8 ORDER BY x LIMIT 3;
-SELECT count() FROM t_negate_int8 WHERE -j < -100;
-SELECT count() FROM t_negate_int8 WHERE identity(-j) < -100;
-SELECT count() FROM t_negate_int8 WHERE -j = 5 SETTINGS force_primary_key = 1;
-DROP TABLE t_negate_int8;

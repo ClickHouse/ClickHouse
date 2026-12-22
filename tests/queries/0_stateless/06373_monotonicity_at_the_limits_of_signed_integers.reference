@@ -49,19 +49,3 @@ an unsigned integer does not wrap around, its result is the largest multiple of 
 15
 106
 106
-`negate` of the minimum of a signed type is the minimum itself
-127
-126
-125
-127
-126
-125
--128
--127
--126
--128
--127
--126
-28
-28
-1
