@@ -1,0 +1,12 @@
+<test>
+    <!-- About half the keys fall outside the range. -->
+    <query>
+        SELECT number % 1009 AS g, avgOrNullResample(0, 12, 1)(number, toInt16(intHash64(number) % 24))
+        FROM numbers(13000000) GROUP BY g SETTINGS max_threads = 1 FORMAT Null
+    </query>
+    <query>
+        SELECT number % 1009 AS g,
+            uniqExactOrNullResample(0, 12, 1)(tuple(toString(number % 113)), toInt16(intHash64(number) % 12))
+        FROM numbers(1300000) GROUP BY g SETTINGS max_threads = 1, max_block_size = 65536 FORMAT Null
+    </query>
+</test>

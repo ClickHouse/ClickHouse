@@ -2,11 +2,18 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnsCommon.h>
+#include <Columns/ColumnsNumber.h>
+#include <Core/Defines.h>
 #include <DataTypes/DataTypeArray.h>
 #include <Common/FailPoint.h>
+#include <Common/PODArray.h>
 #include <Common/assert_cast.h>
 #include <Common/memory.h>
+#include <Common/typeid_cast.h>
 #include <base/arithmeticOverflow.h>
+
+#include <bit>
 
 
 namespace DB
@@ -49,6 +56,35 @@ private:
     size_t align_of_data;
     size_t size_of_data;
 
+    using Base = IAggregateFunctionHelper<AggregateFunctionResample<Key>>;
+
+    static Key readKey(const IColumn & column, size_t row)
+    {
+        if constexpr (std::is_signed_v<Key>)
+            return column.getInt(row);
+        else
+            return column.getUInt(row);
+    }
+
+    /// Use the scalar accessor for other representations, such as `DateTime64`.
+    template <typename F>
+    static bool withKeys(const IColumn & column, F && visit)
+    {
+        auto try_column = [&]<typename UInt>()
+        {
+            using T = std::conditional_t<std::is_signed_v<Key>, std::make_signed_t<UInt>, UInt>;
+            if (const auto * keys = typeid_cast<const ColumnVector<T> *>(&column))
+            {
+                visit(keys->getData().data());
+                return true;
+            }
+            return false;
+        };
+
+        return try_column.template operator()<UInt8>() || try_column.template operator()<UInt16>()
+            || try_column.template operator()<UInt32>() || try_column.template operator()<UInt64>();
+    }
+
 public:
     AggregateFunctionResample(
         AggregateFunctionPtr nested_function_,
@@ -57,7 +93,7 @@ public:
         size_t step_,
         const DataTypes & arguments,
         const Array & params)
-        : IAggregateFunctionHelper<AggregateFunctionResample<Key>>{arguments, params, createResultType(nested_function_)}
+        : Base{arguments, params, createResultType(nested_function_)}
         , nested_function{nested_function_}
         , last_col{arguments.size() - 1}
         , begin{begin_}
@@ -172,19 +208,96 @@ public:
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
-        Key key;
-
-        if constexpr (static_cast<Key>(-1) < 0)
-            key = columns[last_col]->getInt(row_num);
-        else
-            key = columns[last_col]->getUInt(row_num);
-
+        const Key key = readKey(*columns[last_col], row_num);
         if (key < begin || key >= end)
             return;
 
         size_t pos = (key - begin) / step;
 
         nested_function->add(place + pos * size_of_data, columns, row_num, arena);
+    }
+
+    void addBatchWithNonNullPlaces( /// NOLINT
+        size_t first, size_t last, AggregateDataPtr * places, size_t offset,
+        const IColumn ** columns, Arena * arena, ssize_t filter = -1) const override
+    {
+        auto batch = [&](const auto * keys)
+        {
+            const auto * nested = nested_function.get();
+            const auto lower = begin;
+            const auto upper = end;
+            const size_t stride = size_of_data;
+            size_t row = first;
+
+            /// Batch hashing pays off for distinct counts even with gaps. Other functions
+            /// get only the contiguous prefix. A slice would need unused pointers before first.
+            const bool batch_distinct = nested->getStateBytesPerDistinctInput() != 0;
+            if (first == 0 && (batch_distinct || last <= DEFAULT_BLOCK_SIZE))
+            {
+                PODArrayWithStackMemory<AggregateDataPtr, 4096> targets;
+                targets.resize(last);
+                for (; row < last; ++row)
+                {
+                    if (keys[row] < lower || keys[row] >= upper)
+                        break;
+                    targets[row] = places[row] + (keys[row] - lower) * stride;
+                }
+                if (row < last && batch_distinct)
+                {
+                    for (; row < last; ++row)
+                    {
+                        const auto key = keys[row];
+                        targets[row] = key >= lower && key < upper ? places[row] + (key - lower) * stride : nullptr;
+                    }
+                    nested->addBatch(0, last, targets.data(), offset, columns, arena);
+                    return;
+                }
+                if (row)
+                    nested->addBatchWithNonNullPlaces(0, row, targets.data(), offset, columns, arena);
+                if (row == last)
+                    return;
+            }
+
+            /// Check 64 keys at once to avoid an unpredictable branch per row.
+            /// Visit matching rows in order for aggregates such as `groupArray`.
+            const auto add_row = nested->getAddressOfAddFunction();
+            auto add_match = [&](size_t i)
+            {
+                add_row(nested, places[i] + offset + (keys[i] - lower) * stride, columns, i, arena);
+            };
+            for (; last - row >= 64; row += 64)
+            {
+                UInt8 matches[64];
+                for (size_t j = 0; j < 64; ++j)
+                    matches[j] = keys[row + j] >= lower && keys[row + j] < upper;
+                for (UInt64 mask = bytes64MaskToBits64Mask(matches); mask; mask &= mask - 1)
+                    add_match(row + std::countr_zero(mask));
+            }
+            for (; row < last; ++row)
+                if (keys[row] >= lower && keys[row] < upper)
+                    add_match(row);
+        };
+
+        if (first == last || step != 1 || filter >= 0 || !withKeys(*columns[last_col], batch))
+            Base::addBatchWithNonNullPlaces(first, last, places, offset, columns, arena, filter);
+    }
+
+    void addBatchSinglePlace( /// NOLINT
+        size_t first, size_t last, AggregateDataPtr place, const IColumn ** columns, Arena * arena, ssize_t filter = -1) const override
+    {
+        auto batch = [&](const auto * keys)
+        {
+            const auto * nested = nested_function.get();
+            const auto add_row = nested->getAddressOfAddFunction();
+            const auto lower = begin;
+            const auto upper = end;
+            const auto stride = size_of_data;
+            for (size_t i = first; i < last; ++i)
+                if (keys[i] >= lower && keys[i] < upper)
+                    add_row(nested, place + (keys[i] - lower) * stride, columns, i, arena);
+        };
+        if (first == last || step != 1 || filter >= 0 || !withKeys(*columns[last_col], batch))
+            Base::addBatchSinglePlace(first, last, place, columns, arena, filter);
     }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
