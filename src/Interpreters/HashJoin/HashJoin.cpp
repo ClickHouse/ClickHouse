@@ -600,35 +600,45 @@ HashJoin::HashJoin(
     /// `bucket_bytes` only accumulates insert deltas, so seed it with what `create` allocated.
     recomputeBucketBytes();
 
-    if (table_join->getMixedJoinExpression())
+    if (const auto & join_spec = table_join->getJoinSpec(); join_spec && join_spec->mixed)
     {
-        const auto & required_cols = table_join->getMixedJoinExpression()->getRequiredColumnsWithTypes();
-        size_t pos = 0;
-        for (const auto & input : required_cols)
+        const auto & predicate = *join_spec->mixed;
+        auto & condition = mixed_condition.emplace();
+        condition.actions = predicate.actions;
+
+        ActionsDAG::InputPositions identity_positions;
+        auto predicate_input = predicate.inputs.begin();
+        for (const auto & required_column : predicate.actions->getRequiredColumnsWithTypes())
         {
-            if (data->sample_block.has(input.name))
+            JoinColumnSource source = *predicate_input;
+            ++predicate_input;
+
+            if (source.side == JoinTableSide::Right)
             {
-                /// `buildAdditionalFilter` creates the column for this input from `input.type` and fills
-                /// it from the stored right blocks, so resolving the input by name alone is not enough:
-                /// a same-named column of a different type would be read through a mismatched
-                /// `IColumn` interface. Fail here instead, where both types are still known.
-                const auto & stored = data->sample_block.getByName(input.name);
-                if (!stored.type->equals(*input.type))
+                source.position = getSavedPosition(source.position);
+                /// `buildAdditionalFilter` copies the stored column into a column of the required type,
+                /// so a stored column of another type would be read through a mismatched `IColumn` interface.
+                const auto & stored = data->sample_block.getByPosition(source.position);
+                if (!stored.type->equals(*required_column.type))
                     throw Exception(
                         ErrorCodes::LOGICAL_ERROR,
                         "Column {} required by the mixed JOIN ON condition has type {}, "
-                        "but the stored right column of that name has type {}",
-                        input.name,
-                        input.type->getName(),
+                        "but the stored right column {} has type {}",
+                        required_column.name,
+                        required_column.type->getName(),
+                        stored.name,
                         stored.type->getName());
-
-                additional_filter_required_rhs_pos.emplace_back(
-                    pos,
-                    data->sample_block.getPositionByName(input.name));
             }
-            ++pos;
+
+            condition.sources.push_back(source);
+            identity_positions.emplace_back(condition.input_header.columns());
+            condition.input_header.insert(ColumnWithTypeAndName(nullptr, required_column.type, required_column.name));
         }
+        condition.input_positions = predicate.actions->getInputPositions(condition.input_header, identity_positions);
     }
+
+    if (mixed_condition.has_value() != (table_join->getMixedJoinExpression() != nullptr))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The mixed condition of a hash join is not bound in its join specification");
 
     /// The thread passes allocations to the query only past `max_untracked_memory`, so the small allocations of the
     /// tables may not be charged yet. Flush them so the query's limit applies now.

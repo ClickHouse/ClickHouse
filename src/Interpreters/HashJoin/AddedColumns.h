@@ -154,13 +154,11 @@ public:
         const Block & saved_block_sample,
         const HashJoin & join,
         const IColumn * left_asof_key_,
-        ExpressionActionsPtr additional_filter_expression_,
-        const std::vector<std::pair<size_t, size_t>> & additional_filter_required_rhs_pos_,
+        const HashJoinMixedCondition * mixed_condition_,
         bool is_join_get_,
         bool record_refs_for_stats)
         : left_block(left_block_.getSourceBlock())
-        , additional_filter_expression(additional_filter_expression_)
-        , additional_filter_required_rhs_pos(additional_filter_required_rhs_pos_)
+        , mixed_condition(mixed_condition_)
         , rows_to_add(left_block_.rows())
         , enable_prefetch(join.enableSoftwarePrefetch())
         , amac_mode(join.getTableJoin().hashJoinAmacMode())
@@ -261,8 +259,7 @@ public:
     [[nodiscard]] const IColumn & leftAsofKey() const { return *left_asof_key; }
 
     Block left_block;
-    ExpressionActionsPtr additional_filter_expression;
-    const std::vector<std::pair<size_t, size_t>> & additional_filter_required_rhs_pos;
+    const HashJoinMixedCondition * mixed_condition;
 
     size_t max_joined_block_rows = 0;
     size_t rows_to_add;

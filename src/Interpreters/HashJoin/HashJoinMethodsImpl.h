@@ -55,8 +55,7 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
         join.savedBlockSample(),
         join,
         join_features.is_asof_join ? disjuncts[0].columns.key_columns.back() : nullptr,
-        join.table_join->getMixedJoinExpression(),
-        join.additional_filter_required_rhs_pos,
+        join.mixed_condition ? &*join.mixed_condition : nullptr,
         is_join_get,
         record_refs_for_stats);
 
@@ -83,7 +82,7 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
     {
         stats->collectProbeBlock(processed_rows, countMatchedLeftRows<KIND, STRICTNESS>(added_columns, processed_rows));
 
-        const bool right_matches_marked_inline = added_columns.additional_filter_expression != nullptr;
+        const bool right_matches_marked_inline = added_columns.mixed_condition != nullptr;
         if (stats->hasRightFlags() && !right_matches_marked_inline)
             markRightMatchedFromRowRefs(*stats, added_columns);
     }

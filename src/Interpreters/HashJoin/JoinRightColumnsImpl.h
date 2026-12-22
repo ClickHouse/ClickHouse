@@ -987,7 +987,7 @@ Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path
     const auto select_find_keys = [&]<typename SearchMaps = Maps>(FindKeysMode mode)
     { return selectFindKeys<SearchMaps, PrefetchingLookup>(key_type, mode, fast_path); };
 
-    if (added.additional_filter_expression)
+    if (added.mixed_condition)
     {
         if constexpr (Features::is_maps_all)
         {

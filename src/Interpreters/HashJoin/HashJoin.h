@@ -10,6 +10,7 @@
 #include <variant>
 #include <vector>
 
+#include <Interpreters/BoundJoinPredicate.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinRightColumnLabels.h>
@@ -92,6 +93,18 @@ struct HashJoinClause
 };
 
 using HashJoinClauses = VectorWithMemoryTracking<HashJoinClause>;
+
+/// The mixed condition of a hash join, bound to its inputs.
+struct HashJoinMixedCondition
+{
+    ExpressionActionsPtr actions;
+    /// The source of each required column of `actions`. A left position is a position in a left block.
+    /// A right position is a position in the saved columns.
+    VectorWithMemoryTracking<JoinColumnSource> sources;
+    /// The required columns in their order, and the binding of `actions` to that order.
+    Block input_header;
+    VectorWithMemoryTracking<ssize_t> input_positions;
+};
 
 /// How a `HashJoin` is built: with two-level maps (the parallel layout) or one-bucket maps (the serial layout),
 /// how many build streams may fill it, and how many slots split the buckets of its maps.
@@ -871,7 +884,7 @@ private:
     /// Left table column names that are sources for required_right_keys columns
     std::vector<String> required_right_keys_sources;
 
-    std::vector<std::pair<size_t, size_t>> additional_filter_required_rhs_pos;
+    std::optional<HashJoinMixedCondition> mixed_condition;
 
     /// Maximum number of rows in result block. If it is 0, then no limits.
     size_t max_joined_block_rows = 0;
