@@ -239,7 +239,7 @@ timeout 10m clickhouse-client --query="SELECT 'Tables count:', count() FROM syst
 (
     echo "thread apply all backtrace (on select tables count)" >> /test_output/gdb.log
     timeout 30m gdb -batch -ex 'thread apply all backtrace' -p "$(serving_server_pid)" | ts '%Y-%m-%d %H:%M:%S' >> /test_output/gdb.log
-    clickhouse stop --force
+    kill_server
 )
 
 # A query can outlive the stress phase and hold its table locks until it ends (one that reads an unreachable S3
@@ -286,6 +286,16 @@ fi
 # copy of the test keeps its tables in a `Memory` database (https://github.com/ClickHouse/ClickHouse/pull/139198).
 find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 -name '*.sql' -exec grep -lsZ "'__05564_r_" {} + \
     | xargs -0r -n1 sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh ||:
+
+# The previous release's copy of `06187_replicated_database_cluster_secret_from_sql_collection` drops its named collection
+# `plain_collection_<database>` even when a failed statement leaves its `Replicated` database, attached or detached, and a
+# server cannot load a database whose named collection is missing (`NAMED_COLLECTION_DOESNT_EXIST`), so create every such
+# collection again. The test keeps it since https://github.com/ClickHouse/ClickHouse/pull/144342.
+if previous_release_at_most 26.12 "the named collections of the databases that 06187 leaves"
+then
+    grep -hos "collection_name = 'plain_collection_[a-z0-9_]*'" /var/lib/clickhouse/metadata/*.sql | cut -d "'" -f 2 | sort -u \
+        | xargs -r -I{} timeout 1m clickhouse-client --query "CREATE NAMED COLLECTION IF NOT EXISTS {} AS cluster_username = 'default'" ||:
+fi
 
 detached_objects=unknown
 if database_metadata_files=$(find /var/lib/clickhouse/metadata -maxdepth 1 -name '*.sql' -printf '%f ' 2> /test_output/detached_objects_error.txt)
