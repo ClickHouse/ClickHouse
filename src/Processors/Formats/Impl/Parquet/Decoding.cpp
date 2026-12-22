@@ -2860,6 +2860,8 @@ void BigEndianDecimalStringConverter<T>::convertColumn(std::span<const char> cha
     {
         const char * data = chars.data() + offsets[ssize_t(i) - 1];
         size_t size = offsets[i] - offsets[ssize_t(i) - 1] - separator_bytes;
+        if (size == 0)
+            throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unexpected empty Decimal value");
         if (size > sizeof(T))
             throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unexpectedly wide Decimal value: {} > {} bytes", size, sizeof(T));
 
@@ -2870,6 +2872,8 @@ void BigEndianDecimalStringConverter<T>::convertColumn(std::span<const char> cha
 template <typename T>
 std::optional<Field> BigEndianDecimalStringConverter<T>::convertField(std::span<const char> data, bool /*is_max*/) const
 {
+    if (data.empty())
+        throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unexpected empty value in Decimal statistics");
     if (data.size() > sizeof(T))
         throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unexpectedly wide value in Decimal statistics: {} > {} bytes", data.size(), sizeof(T));
 

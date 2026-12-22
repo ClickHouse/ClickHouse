@@ -2850,6 +2850,8 @@ void SchemaConverter::processPrimitiveColumn(
         {
             size_t input_size = element.type_length;
 
+            if (input_size == 0)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Parquet Decimal width must be positive");
             if (input_size > 64)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Parquet decimal value too long: {} bytes (at most 64 is supported)", input_size);
 
