@@ -37,7 +37,7 @@ SELECT '-- idempotence';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE s LIKE '%1%' AND s LIKE '%1%') WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE x > y OR s LIKE '%1%' OR x > y) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE n > y AND n > y) WHERE explain LIKE 'WHERE%';
-SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE x != y AND NOT (x = y) AND p) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE x != y AND NOT (x = y) AND s = 'a') WHERE explain LIKE 'WHERE%';
 SELECT '-- an operand that is not 0 or 1 stays inside the function';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE x AND x) WHERE explain LIKE 'WHERE%';
 
@@ -47,9 +47,8 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE ((x > 5 AND x < 3) OR id = 7) AND y = 3) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE (x > 5 AND x < 3) AND (y = 3 OR s = 'a')) WHERE explain LIKE 'WHERE%';
 
-SELECT '-- a Bool constant makes the result Bool, so the function stays unless the type is the same without it';
+SELECT '-- a Bool constant makes the result Bool, so the function stays where the type would be another without it';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE x = 1 AND true) WHERE explain LIKE 'WHERE%';
-SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE p AND s = 'a' AND true) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE (p AND NOT p) OR id = 7) WHERE explain LIKE 'WHERE%';
 SELECT (x = 1) AND true AS c, toTypeName(c), (x = 1) AND (y = 1) AND true AS d, toTypeName(d), (x = 1) OR false AS e, toTypeName(e) FROM t_boolean_laws WHERE id = 1;
 DESCRIBE (SELECT (x = 1) AND true AS c, (x = 1) AND (y = 1) AND true AS d, (x = 1) OR false AS e, (x = 1) AND 1 AS f FROM t_boolean_laws) SETTINGS describe_compact_output = 1;
@@ -80,6 +79,19 @@ SELECT
     groupUniqArray(toTypeName(p AND NOT p)), groupUniqArray(toTypeName(x = y AND x != y)), groupUniqArray(toTypeName(n > y AND n > y))
 FROM t_boolean_laws
 SETTINGS optimize_redundant_logical_operands = 0;
+
+SELECT '-- an operand that is not 0 or 1 keeps its duplicate: left alone it would stand for the function with its own value';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE (toUInt8(x + 2) AND toUInt8(x + 2) AND id >= 0) = 1) WHERE explain LIKE 'WHERE%';
+SELECT count() FROM t_boolean_laws WHERE (toUInt8(x + 2) AND toUInt8(x + 2) AND id >= 0) = 1;
+SELECT count() FROM t_boolean_laws WHERE (toUInt8(x + 2) AND 1 AND id >= 0) = 1;
+
+SELECT '-- a Dynamic or a Variant value can be NULL without the type Nullable';
+SELECT NOT d AND NOT NOT d AS a, NOT d OR NOT NOT d AS b FROM (SELECT if(number = 0, NULL, number)::Dynamic AS d FROM numbers(3)) ORDER BY a NULLS FIRST, b SETTINGS optimize_redundant_logical_operands = 1;
+SELECT NOT d AND NOT NOT d AS a, NOT d OR NOT NOT d AS b FROM (SELECT if(number = 0, NULL, number)::Dynamic AS d FROM numbers(3)) ORDER BY a NULLS FIRST, b SETTINGS optimize_redundant_logical_operands = 0;
+SELECT NOT v AND NOT NOT v AS a, NOT v OR NOT NOT v AS b FROM (SELECT if(number = 0, NULL, number)::Variant(UInt64, String) AS v FROM numbers(3)) ORDER BY a NULLS FIRST, b SETTINGS optimize_redundant_logical_operands = 1;
+SELECT NOT v AND NOT NOT v AS a, NOT v OR NOT NOT v AS b FROM (SELECT if(number = 0, NULL, number)::Variant(UInt64, String) AS v FROM numbers(3)) ORDER BY a NULLS FIRST, b SETTINGS optimize_redundant_logical_operands = 0;
+SELECT d = 1 AND d != 1 AS a, d = 1 OR d != 1 AS b FROM (SELECT if(number = 0, NULL, number)::Dynamic AS d FROM numbers(3)) ORDER BY a NULLS FIRST, b SETTINGS optimize_redundant_logical_operands = 1;
+SELECT d = 1 AND d != 1 AS a, d = 1 OR d != 1 AS b FROM (SELECT if(number = 0, NULL, number)::Dynamic AS d FROM numbers(3)) ORDER BY a NULLS FIRST, b SETTINGS optimize_redundant_logical_operands = 0;
 
 SELECT '-- a key that is filled in: without its duplicate operand the projection would be the second key and read 0 in the first set';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT x, s, x = 1 AND s LIKE '%1%' AND s LIKE '%1%' AS c, count() FROM t_boolean_laws GROUP BY GROUPING SETS ((x, s), (x = 1 AND s LIKE '%1%'))) WHERE explain LIKE '%AS c,';

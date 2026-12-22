@@ -426,6 +426,13 @@ static bool isIntegerZeroConstant(const QueryTreeNodePtr & node)
         || (value.getType() == Field::Types::Int64 && value.safeGet<Int64>() == 0);
 }
 
+/// A `Variant` or `Dynamic` value can be NULL without the type being `Nullable`, and a function of it decides on its own
+/// what it returns for such a value.
+static bool canBeNullWithoutNullable(const DataTypePtr & type)
+{
+    return canContainNull(*type) && !isNullableOrLowCardinalityNullable(type);
+}
+
 static bool isAndOrFunction(const QueryTreeNodePtr & node)
 {
     const auto * function = node->as<FunctionNode>();
@@ -2396,10 +2403,12 @@ private:
         if (arguments.size() < 2 || isNothing(removeNullable(result_type)))
             return;
 
-        /// What was seen of an expression: bit 0 is set for the expression itself, bit 1 for its negation.
+        /// What was seen of an expression: bit 0 is set for the expression itself, bit 1 for its negation,
+        /// and bit 2 if one of these operands can be NULL: `NULL AND NOT NULL` is NULL, not false.
         /// The key is the expression, or the arguments of a function listed under its name.
         static constexpr UInt8 seen_as_is = 1;
         static constexpr UInt8 seen_negated = 2;
+        static constexpr UInt8 seen_nullable = 4;
         std::unordered_map<std::string_view, QueryTreeNodePtrWithLocalHashMap<UInt8>> seen_expressions;
 
         QueryTreeNodes operands;
@@ -2425,8 +2434,21 @@ private:
             /// Operands with non-deterministic functions are left alone, like in the comparison rewrites,
             /// and so is `indexHint`, which is implied or not while it compares equal.
             const auto * expression_function = expression->as<FunctionNode>();
-            if (isAndOrFunction(expression) || (expression_function && expression_function->getFunctionName() == "indexHint")
-                || hasNonDeterministicFunction(expression))
+            bool is_compared = !isAndOrFunction(expression) && !(expression_function && expression_function->getFunctionName() == "indexHint")
+                && !canBeNullWithoutNullable(expression->getResultType()) && !hasNonDeterministicFunction(expression);
+
+            /// A function of a `Variant` or `Dynamic` value need not agree with its opposite on a NULL.
+            /// The set of the `in` functions is not an expression and has no type.
+            if (is_compared && expression_function && !tryGetOppositeFunctionName(expression_function->getFunctionName()).empty())
+            {
+                const auto & function_arguments = expression_function->getArguments().getNodes();
+                const auto & function_name = expression_function->getFunctionName();
+                const size_t arguments_with_type = function_name == "in" || function_name.ends_with("In") ? 1 : function_arguments.size();
+                for (size_t i = 0; i < arguments_with_type && i < function_arguments.size(); ++i)
+                    is_compared = is_compared && !canBeNullWithoutNullable(function_arguments[i]->getResultType());
+            }
+
+            if (!is_compared)
             {
                 operands.push_back(argument);
                 continue;
@@ -2464,24 +2486,24 @@ private:
                 continue;
             seen |= seen_now;
 
-            /// `NULL AND NOT NULL` is NULL, not false.
-            if (!isNullableOrLowCardinalityNullable(expression->getResultType()))
+            /// The operand as it is written can be NULL where the expression inside it cannot: `NOT d` of a `Dynamic` value.
+            if (isNullableOrLowCardinalityNullable(expression->getResultType()) || isNullableOrLowCardinalityNullable(argument->getResultType()))
+                seen |= seen_nullable;
+
+            if (seen == (seen_as_is | seen_negated))
             {
-                if (seen == (seen_as_is | seen_negated))
+                has_absorbing_operand = true;
+                break;
+            }
+
+            /// `x < y AND x >= y` is false, while `x < y OR x >= y` is false as well for a NaN.
+            if (is_and && seen == seen_as_is && !excluded_comparison.empty())
+            {
+                auto & excluded_expressions = seen_expressions[excluded_comparison];
+                if (auto it = excluded_expressions.find(key); it != excluded_expressions.end() && it->second == seen_as_is)
                 {
                     has_absorbing_operand = true;
                     break;
-                }
-
-                /// `x < y AND x >= y` is false, while `x < y OR x >= y` is false as well for a NaN.
-                if (is_and && !negated && !excluded_comparison.empty())
-                {
-                    auto & excluded_expressions = seen_expressions[excluded_comparison];
-                    if (auto it = excluded_expressions.find(key); it != excluded_expressions.end() && (it->second & seen_as_is))
-                    {
-                        has_absorbing_operand = true;
-                        break;
-                    }
                 }
             }
             operands.push_back(argument);
@@ -2508,12 +2530,20 @@ private:
         /// The type depends on the operands: a `Bool` operand makes the result `Bool`, which `equals` takes for `UInt8`.
         const auto is_result_type = [&](const DataTypePtr & type) { return type->equals(*result_type) && type->getName() == result_type->getName(); };
 
+        /// The function converts its operands to 0 or 1, and an operand that is left alone stands for the function,
+        /// here or after the rewrite of comparisons has removed the others: every operand has to be 0 or 1 already.
+        const auto is_boolean_valued = [](const QueryTreeNodePtr & operand)
+        {
+            const auto * operand_function = operand->as<FunctionNode>();
+            const auto operand_function_base = operand_function ? operand_function->getFunction() : nullptr;
+            return operand_function_base && operand_function_base->isBooleanValued();
+        };
+        if (!std::ranges::all_of(operands, is_boolean_valued))
+            return;
+
         if (operands.size() == 1)
         {
-            /// The function converts its operands to 0 or 1, so the only operand replaces it if it is 0 or 1 already.
-            const auto * operand_function = operands[0]->as<FunctionNode>();
-            const auto operand_function_base = operand_function ? operand_function->getFunction() : nullptr;
-            if (operand_function_base && operand_function_base->isBooleanValued() && is_result_type(operands[0]->getResultType()))
+            if (is_result_type(operands[0]->getResultType()))
                 node = std::move(operands[0]);
             return;
         }

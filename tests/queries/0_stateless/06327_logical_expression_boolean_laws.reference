@@ -23,7 +23,7 @@ WHERE (rand() % 2) AND (NOT (rand() % 2))
 WHERE __table1.s LIKE \'%1%\'
 WHERE (__table1.x > __table1.y) OR (__table1.s LIKE \'%1%\')
 WHERE __table1.n > __table1.y
-WHERE (__table1.x != __table1.y) AND __table1.p
+WHERE (__table1.x != __table1.y) AND (__table1.s = \'a\')
 -- an operand that is not 0 or 1 stays inside the function
 WHERE __table1.x AND __table1.x
 -- identity and annihilation, with constants that appear after other rewrites
@@ -31,9 +31,8 @@ WHERE __table1.id = 7
 WHERE (__table1.id = 7) OR (__table1.y = 3)
 WHERE (__table1.id = 7) AND (__table1.y = 3)
 WHERE 0
--- a Bool constant makes the result Bool, so the function stays unless the type is the same without it
+-- a Bool constant makes the result Bool, so the function stays where the type would be another without it
 WHERE (__table1.x = 1) AND true
-WHERE __table1.p AND (__table1.s = \'a\')
 WHERE false OR (__table1.id = 7)
 true	Bool	true	Bool	true	Bool
 c	Bool
@@ -51,6 +50,29 @@ false
 -- the values are the same with and without the optimization, also where the filter is NULL
 0	100	0	100	0	88	0	100	0	80	20	100	19	90	90	['Bool']	['UInt8']	['Nullable(UInt8)']
 0	100	0	100	0	88	0	100	0	80	20	100	19	90	90	['Bool']	['UInt8']	['Nullable(UInt8)']
+-- an operand that is not 0 or 1 keeps its duplicate: left alone it would stand for the function with its own value
+WHERE (toUInt8(__table1.x + 2) AND toUInt8(__table1.x + 2))
+100
+100
+-- a Dynamic or a Variant value can be NULL without the type Nullable
+\N	\N
+0	1
+0	1
+\N	\N
+0	1
+0	1
+\N	\N
+0	1
+0	1
+\N	\N
+0	1
+0	1
+\N	\N
+0	1
+0	1
+\N	\N
+0	1
+0	1
 -- a key that is filled in: without its duplicate operand the projection would be the second key and read 0 in the first set
     (__table1.x = 1) AND (__table1.s LIKE \'%1%\') AND (__table1.s LIKE \'%1%\') AS c,
 0		0	1
