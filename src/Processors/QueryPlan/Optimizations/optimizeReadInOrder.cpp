@@ -360,11 +360,12 @@ bool equalsMatchesSeveralValues(
 
 /// Whether `set_node` is a ready set with exactly one element, like the right side of `x IN ('a')`,
 /// so that `probe IN set` fixes `probe` to a single value.
-/// Only `FutureSetFromTuple` is filled at planning time; sets from subqueries or storages are not.
+/// Only `FutureSetFromTuple` is filled at planning time, and a subquery set that a parallel replicas fragment
+/// ships as its values: the replicas get it as a `FutureSetFromTuple`, so the initiator decides as they do.
 /// A `FutureSetFromTuple` may also be a shipped subquery set that kept the subquery's type,
 /// e.g. `d IN (SELECT 1.0)` for `d Decimal`. `Set::execute` converts the probe to the set key type,
 /// and this conversion may be non-injective, so require the key type to be the probe type
-/// (up to `LowCardinality` and `Nullable`), so that the conversion is an identity.
+/// (up to `LowCardinality` and `Nullable`, by name: `equals` ignores `Bool`), so that the conversion is an identity.
 bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const ActionsDAG::Node & probe)
 {
     if (set_node.type != ActionsDAG::ActionType::COLUMN || !set_node.column)
@@ -374,21 +375,34 @@ bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const Actions
     if (!column_set)
         return false;
 
-    const auto * set_from_tuple = typeid_cast<const FutureSetFromTuple *>(column_set->getData().get());
-    if (!set_from_tuple)
-        return false;
+    const auto & future_set = column_set->getData();
+    SetPtr set;
+    bool shipped_as_values = false;
+    if (const auto * set_from_tuple = typeid_cast<const FutureSetFromTuple *>(future_set.get()))
+    {
+        set = set_from_tuple->get();
+    }
+    else if (const auto * set_from_subquery = typeid_cast<const FutureSetFromSubquery *>(future_set.get());
+             set_from_subquery && set_from_subquery->isShippedAsValues())
+    {
+        set = set_from_subquery->get();
+        shipped_as_values = true;
+    }
 
-    auto set = set_from_tuple->get();
     if (!set || !set->isCreated() || set->getTotalRowCount() != 1)
         return false;
 
-    const auto & set_types = set->getDataTypes();
+    /// The values are shipped with `getElementsTypes`, which differ from `getDataTypes` for a nested `LowCardinality`.
+    const auto & set_types = shipped_as_values ? set->getElementsTypes() : set->getDataTypes();
     if (set_types.size() != 1)
         return false;
 
     auto probe_type = removeLowCardinalityAndNullable(probe.result_type);
     auto set_type = removeLowCardinalityAndNullable(set_types.front());
-    return probe_type->equals(*set_type);
+    /// With `transform_null_in = 0`, `Set::execute` casts the probe to a `Bool` key, which turns every non-zero byte into `true`.
+    if (isBool(set_type) && !set->transformNullIn())
+        return false;
+    return isSameType(*probe_type, *set_type);
 }
 
 void addFixedColumn(const ActionsDAG::Node * fixed_column, FixedColumns & fixed_columns)
