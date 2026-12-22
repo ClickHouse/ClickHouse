@@ -13,6 +13,7 @@ ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS reader SYNC"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS writer SYNC"
 
 disk_path="${CLICKHOUSE_DISKS_FILES}/06417/${CLICKHOUSE_DATABASE}/"
+# `metadata_snapshot_enabled = 0`: the readonly disk lists the directory, so it sees the entry copied below.
 
 ${CLICKHOUSE_CLIENT} --query "
 CREATE TABLE writer (key UInt64, value UInt64) ORDER BY key
