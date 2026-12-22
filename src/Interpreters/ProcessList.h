@@ -450,8 +450,7 @@ private:
     bool registered_in_cancellation_checker = false;
 
 public:
-    ProcessListEntry(ProcessList & parent_, Container::iterator it_, bool registered_in_cancellation_checker_)
-        : parent(parent_), it(it_), registered_in_cancellation_checker(registered_in_cancellation_checker_) {}
+    ProcessListEntry(ProcessList & parent_, Container::iterator it_, const Settings & settings);
 
     ~ProcessListEntry();
 
@@ -548,7 +547,6 @@ protected:
     std::atomic<UInt64> waiting_queries_amount{0};
 
     /// WARNING: for non-internal queries only
-    void increaseQueryKindAmount(const IAST::QueryKind & query_kind);
     void decreaseQueryKindAmount(const IAST::QueryKind & query_kind);
     QueryAmount getQueryKindAmount(const IAST::QueryKind & query_kind) const;
 

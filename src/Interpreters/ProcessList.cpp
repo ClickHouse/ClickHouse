@@ -16,6 +16,7 @@
 #include <Processors/Executors/Runtime/IExecutor.h>
 #include <base/scope_guard.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
 #include <Common/ServerOwnedMemory.h>
@@ -83,11 +84,17 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int MEMORY_LIMIT_EXCEEDED;
     extern const int TOO_MANY_SIMULTANEOUS_QUERIES;
     extern const int QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING;
     extern const int LOGICAL_ERROR;
     extern const int QUERY_WAS_CANCELLED;
     extern const int TIMEOUT_EXCEEDED;
+}
+
+namespace FailPoints
+{
+    extern const char process_list_fail_user_registration[];
 }
 
 
@@ -469,30 +476,33 @@ ProcessList::EntryPtr ProcessList::insert(
             watch_start_nanoseconds,
             is_internal);
 
-        auto process_it = processes.emplace(
-            processes.end(),
-            query);
-
-        /// We should not include internal queries for limiting the number of simultaneous queries.
-        if (!is_internal)
+        /// `ProcessListEntry` removes the query from both containers. Roll back under the lock
+        /// until both insertions and construction of the entry have succeeded.
         {
-            ++non_internal_processes;
-            increaseQueryKindAmount(query_kind);
+            auto process_it = processes.emplace(processes.end(), query);
+            SCOPE_FAIL({ processes.erase(process_it); });
+
+            fiu_do_on(FailPoints::process_list_fail_user_registration,
+            {
+                throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Injected allocation failure during per-user query registration");
+            });
+            auto user_query_it = user_process_list.queries.emplace(client_info.current_query_id, query).first;
+            SCOPE_FAIL({ user_process_list.queries.erase(user_query_it); });
+
+            /// Looking up a new query kind can allocate. Increment the counters only once cleanup is guaranteed.
+            auto * kind_amount = is_internal ? nullptr : &query_kind_amounts[query_kind];
+            res = std::make_shared<Entry>(*this, process_it, settings);
+            if (kind_amount)
+            {
+                ++*kind_amount;
+                ++non_internal_processes;
+                ++user_process_list.non_internal_queries;
+            }
         }
 
-        bool registered_in_cancellation_checker = CancellationChecker::getInstance().appendTask(query, query_context->getSettingsRef()[Setting::max_execution_time].totalMicroseconds(), query_context->getSettingsRef()[Setting::timeout_overflow_mode]);
-
-        res = std::make_shared<Entry>(*this, process_it, registered_in_cancellation_checker);
-
-        (*process_it)->setUserProcessList(&user_process_list);
-        (*process_it)->setProcessListEntry(res);
-
-        user_process_list.queries.emplace(client_info.current_query_id, res->getQueryStatus());
+        query->setUserProcessList(&user_process_list);
+        query->setProcessListEntry(res);
         queries_to_user.emplace(client_info.current_query_id, client_info.current_user);
-        if (!is_internal)
-        {
-            ++user_process_list.non_internal_queries;
-        }
 
         if (!total_network_throttler && settings[Setting::max_network_bandwidth_for_all_users])
         {
@@ -519,6 +529,14 @@ ProcessList::EntryPtr ProcessList::insert(
 }
 
 
+ProcessListEntry::ProcessListEntry(ProcessList & parent_, Container::iterator it_, const Settings & settings)
+    : parent(parent_)
+    , it(it_)
+    , registered_in_cancellation_checker(CancellationChecker::getInstance().appendTask(
+          *it, settings[Setting::max_execution_time].totalMicroseconds(), settings[Setting::timeout_overflow_mode]))
+{
+}
+
 ProcessListEntry::~ProcessListEntry()
 {
     if (registered_in_cancellation_checker)
@@ -531,8 +549,8 @@ ProcessListEntry::~ProcessListEntry()
 
     LockAndOverCommitTrackerBlocker<std::unique_lock, ProcessList::Mutex> lock(parent.getMutex());
 
-    const String user = (*it)->getClientInfo().current_user;
-    const String query_id = (*it)->getClientInfo().current_query_id;
+    const auto & user = (*it)->getClientInfo().current_user;
+    const auto & query_id = (*it)->getClientInfo().current_query_id;
     const IAST::QueryKind query_kind = (*it)->query_kind;
     const bool is_internal = (*it)->isInternal();
 
@@ -1322,15 +1340,6 @@ ProcessList::UserInfo ProcessList::getUserInfo(bool get_profile_events) const
         per_user_infos.emplace(user, user_queries->getInfo(get_profile_events));
 
     return per_user_infos;
-}
-
-void ProcessList::increaseQueryKindAmount(const IAST::QueryKind & query_kind)
-{
-    auto found = query_kind_amounts.find(query_kind);
-    if (found == query_kind_amounts.end())
-        query_kind_amounts[query_kind] = 1;
-    else
-        found->second += 1;
 }
 
 void ProcessList::decreaseQueryKindAmount(const IAST::QueryKind & query_kind)
