@@ -72,9 +72,8 @@ template <> struct FunctionUnaryArithmeticMonotonicity<NameNegate>
             /// Only claim monotonic if the range provably excludes the type minimum.
             if (type->isValueRepresentedByInteger())
             {
-                /// A range with no left end, however it is written (as -Inf by the analysis of indexes, as NULL by
-                /// reading in the order of the key), starts from the very minimum, which is TYPE_MIN.
-                if (left.isNull())
+                /// -Inf means the range starts from the very minimum, which is TYPE_MIN.
+                if (left.isNegativeInfinity())
                     return {};
 
                 /// Check if the left bound equals the type's minimum value.
