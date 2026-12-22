@@ -505,6 +505,12 @@ public:
         /// See `setPublishesResultOfReplacedParts`.
         bool publishes_result_of_replaced_parts = false;
 
+        /// Set under `leader_election` when a rename that publishes a part has thrown: the part may be under its
+        /// persistent name on the shared storage although the journal says that it is in its temporary directory.
+        /// This node then does not know the storage, and its leadership ends once the parts of the transaction
+        /// are out of the working set (`endLeadershipAfterAbandonedPublish`).
+        bool publish_outcome_unknown = false;
+
         /// Set under `leader_election` when a part that replaces other parts is added and it has data or is
         /// the result of a merge: its publish is never taken back, see `undoPublishedRenames`.
         bool publish_replaces_parts = false;
@@ -516,7 +522,13 @@ public:
         /// memory of this node. The takeover of a leadership epoch that began meanwhile has seen them in memory
         /// and so has not loaded them, and the request of `abandonPublishedParts` names the epoch of the
         /// publish, which that takeover has already replaced. So the epoch that is current now ends as well.
+        /// The same when a publishing rename has failed (`publish_outcome_unknown`).
         void endLeadershipAfterAbandonedPublish() noexcept;
+
+        /// The rename that publishes a part has thrown. The storage may have applied the request although it
+        /// reported a failure, and the part object still has the path of the temporary directory, so the journal
+        /// cannot tell whether the part is published.
+        void onPublishingRenameFailed() noexcept;
 
         /// `undoPublishedRenames` for the rollback paths. A failure to rename a part back does not stop the
         /// rollback: the entries that remain in the journal are abandoned (left published, and the leadership
