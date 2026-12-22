@@ -19,6 +19,8 @@ holder=${CLICKHOUSE_TEST_UNIQUE_NAME}_holder
 
 # Bounds every client call, so a wedged query cannot block `wait` until the test timeout
 CALL_TIMEOUT=60
+# The waiters run for tens of seconds on sanitizer builds under the thread fuzzer of the flaky check
+WAITER_TIMEOUT=120
 
 function cleanup()
 {
@@ -64,15 +66,15 @@ wait_for_one "SELECT inflight_requests FROM system.scheduler WHERE resource = '$
 wait_for_one "SELECT read_rows >= 1 FROM system.processes WHERE query_id = '$holder'"
 
 # Each waiter uses more CPU than its first quantum, so it waits for the slot
-waiter_query="SELECT count() FROM numbers(1000000000) SETTINGS max_threads = 1, max_block_size = 65505, max_rows_to_read = 0, max_bytes_to_read = 0, max_execution_time = $CALL_TIMEOUT FORMAT Null"
+waiter_query="SELECT count() FROM numbers(200000000) SETTINGS max_threads = 1, max_block_size = 65505, max_rows_to_read = 0, max_bytes_to_read = 0, max_execution_time = $WAITER_TIMEOUT FORMAT Null"
 
-timeout $CALL_TIMEOUT $CLICKHOUSE_CLIENT --workload "$a" -q "$waiter_query" &
+timeout $WAITER_TIMEOUT $CLICKHOUSE_CLIENT --workload "$a" -q "$waiter_query" &
 pid_a=$!
 wait_for_active_workload "$a"
 
 # The fair node loses its only active child, then B activates it again
 timeout $CALL_TIMEOUT $CLICKHOUSE_CLIENT -q "CREATE OR REPLACE WORKLOAD $a IN $all SETTINGS priority = 2"
-timeout $CALL_TIMEOUT $CLICKHOUSE_CLIENT --workload "$b" -q "$waiter_query" &
+timeout $WAITER_TIMEOUT $CLICKHOUSE_CLIENT --workload "$b" -q "$waiter_query" &
 pid_b=$!
 wait_for_active_workload "$b"
 print_priority_active_children
