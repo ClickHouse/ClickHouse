@@ -2,7 +2,10 @@
 #include <limits>
 #include <utility>
 #include <Processors/Transforms/SquashingTransform.h>
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnSparse.h>
 #include <Columns/IColumn.h>
+#include <Common/typeid_cast.h>
 #include <Interpreters/Squashing.h>
 #include <Processors/Chunk.h>
 #include <Processors/Transforms/AggregatingTransform.h>
@@ -76,7 +79,13 @@ size_t squashedBytes(const Chunk & chunk)
 {
     size_t bytes = 0;
     for (const auto & column : chunk.getColumns())
-        bytes += isColumnConst(*column) ? column->byteSizeAt(0) * column->size() : column->byteSize();
+    {
+        /// `byteSize` of the stored row, not `byteSizeAt`, which walks every element of an array.
+        if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
+            bytes += column_const->getDataColumn().byteSize() * column_const->size();
+        else
+            bytes += column->byteSize();
+    }
     return bytes;
 }
 
@@ -84,11 +93,13 @@ size_t squashedBytes(const Chunk & chunk)
 
 SimpleSquashingChunksTransform::SimpleSquashingChunksTransform(
     SharedHeader header, size_t min_block_size_rows, size_t min_block_size_bytes,
-    size_t max_block_size_rows_, size_t max_block_size_bytes_, bool grow_min_block_size_rows_, bool pass_first_rows_)
+    size_t max_block_size_rows_, size_t max_block_size_bytes_, bool grow_min_block_size_rows_, bool pass_first_rows_,
+    bool pass_replicated_and_sparse_)
     : IInflatingTransform(header, header)
     , squashing(header, grow_min_block_size_rows_ ? 1 : min_block_size_rows, min_block_size_bytes)
     , max_block_size_rows(max_block_size_rows_)
     , max_block_size_bytes(max_block_size_bytes_)
+    , pass_replicated_and_sparse(pass_replicated_and_sparse_)
     , pass_first_rows(pass_first_rows_)
     , target_min_block_size_rows(min_block_size_rows ? min_block_size_rows : std::numeric_limits<size_t>::max())
     , growing_min_block_size_rows(grow_min_block_size_rows_)
@@ -101,6 +112,15 @@ void SimpleSquashingChunksTransform::consume(Chunk chunk)
     {
         pass_first_rows = false;
         flushed_chunk = std::move(chunk);
+        return;
+    }
+
+    if (pass_replicated_and_sparse && chunk.getNumRows()
+        && std::ranges::any_of(chunk.getColumns(), [](const ColumnPtr & column) { return column->isReplicated() || recursiveHasSparse(column); }))
+    {
+        if (squashing.getRows())
+            flushed_chunk = Squashing::squash(squashing.flush(), getOutputPort().getSharedHeader());
+        passed_chunk = std::move(chunk);
         return;
     }
 
@@ -130,6 +150,14 @@ Chunk SimpleSquashingChunksTransform::generate()
         return result;
     }
 
+    if (passed_chunk)
+    {
+        Chunk result;
+        result.swap(passed_chunk);
+        growMinBlockSizeRows(result.getNumRows());
+        return result;
+    }
+
     squashed_chunk = Squashing::squash(squashing.generate(), getOutputPort().getSharedHeader());
 
     if (squashed_chunk.empty())
@@ -143,12 +171,12 @@ Chunk SimpleSquashingChunksTransform::generate()
 
 bool SimpleSquashingChunksTransform::canGenerate()
 {
-    return static_cast<bool>(flushed_chunk) || squashing.canGenerate();
+    return static_cast<bool>(flushed_chunk) || static_cast<bool>(passed_chunk) || squashing.canGenerate();
 }
 
 Chunk SimpleSquashingChunksTransform::getRemaining()
 {
-    chassert(!flushed_chunk);
+    chassert(!flushed_chunk && !passed_chunk);
     return Squashing::squash(squashing.flush(), getOutputPort().getSharedHeader());
 }
 
