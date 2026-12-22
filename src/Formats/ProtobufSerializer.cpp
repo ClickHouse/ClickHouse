@@ -53,7 +53,6 @@
 #    include <boost/algorithm/string.hpp>
 #    include <boost/container/flat_map.hpp>
 #    include <boost/container/flat_set.hpp>
-#    include <boost/numeric/conversion/cast.hpp>
 #    include <algorithm>
 #    include <memory>
 #    include <google/protobuf/descriptor.h>
@@ -452,6 +451,11 @@ namespace
         Int64 readSInt() { return reader->readSInt(); }
         UInt64 readUInt() { return reader->readUInt(); }
 
+        /// A 32-bit field keeps the low 32 bits of the varint, as Protobuf parsers do.
+        Int32 readInt32() { return static_cast<Int32>(reader->readUInt()); }
+        Int32 readSInt32() { return decodeZigZag32(static_cast<UInt32>(reader->readUInt())); }
+        UInt32 readUInt32() { return static_cast<UInt32>(reader->readUInt()); }
+
         template <typename FieldType>
         FieldType readFixed()
         {
@@ -492,32 +496,48 @@ namespace
         {
             if constexpr (std::is_same_v<DestType, SrcType>)
                 return value;
-            if constexpr (is_floating_point<SrcType> && !is_floating_point<DestType>)
+            else
             {
-                /// `boost::numeric_cast` does not reject NaN.
-                if (isNaN(value))
+                DestType result{};
+                if (!tryCastNumber(value, result))
                     cannotConvertValue(toString(value), TypeName<SrcType>, TypeName<DestType>);
+                return result;
             }
-            if constexpr (is_floating_point<SrcType> && is_floating_point<DestType>)
+        }
+
+        /// Like `accurate::convertNumeric`, but a float is accepted when its integer part fits, as a cast truncates it.
+        template <typename DestType, typename SrcType>
+        static bool tryCastNumber(SrcType value, DestType & result)
+        {
+            if constexpr (std::is_same_v<SrcType, IPv4>)
+                return tryCastNumber(value.toUnderType(), result);
+            else if constexpr (std::is_same_v<DestType, IPv4>)
             {
-                /// `boost::numeric_cast` rejects an infinity as an overflow, but every floating-point type has it.
-                if (!isFinite(value))
-                    return static_cast<DestType>(value);
+                if constexpr (std::is_integral_v<SrcType> && std::is_signed_v<SrcType>)
+                {
+                    /// Signed 32-bit fields hold the addresses from `128.0.0.0` up as negative numbers.
+                    if (value < 0)
+                    {
+                        Int32 address{};
+                        if (!accurate::convertNumeric<SrcType, Int32, /* strict= */ false>(value, address))
+                            return false;
+                        result = IPv4(static_cast<IPv4::UnderlyingType>(address));
+                        return true;
+                    }
+                }
+                IPv4::UnderlyingType address{};
+                if (!tryCastNumber(value, address))
+                    return false;
+                result = IPv4(address);
+                return true;
             }
-            DestType result{};
-            try
+            else if constexpr (is_floating_point<SrcType> && !is_floating_point<DestType>)
             {
-                /// TODO: use accurate::convertNumeric() maybe?
-                if constexpr (std::is_same_v<SrcType, IPv4>)
-                    result = boost::numeric_cast<DestType>(value.toUnderType());
-                else
-                    result = boost::numeric_cast<DestType>(value);
+                /// Not `convertNumeric` alone: it orders a `Float32` infinity below the largest 256- and 512-bit integers.
+                return isFinite(value) && accurate::convertNumeric<SrcType, DestType, /* strict= */ false>(std::trunc(value), result);
             }
-            catch (boost::numeric::bad_numeric_cast &)
-            {
-                cannotConvertValue(toString(value), TypeName<SrcType>, TypeName<DestType>);
-            }
-            return result;
+            else
+                return accurate::convertNumeric<SrcType, DestType, /* strict= */ false>(value, result);
         }
 
         [[noreturn]] void incompatibleColumnType(std::string_view column_type) const
@@ -608,7 +628,7 @@ namespace
                 case FieldTypeId::TYPE_INT32:
                 {
                     write_function = [this](NumberType value) { writeInt(castNumber<Int32>(castNumber<Int64>(value))); };
-                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readInt()); };
+                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readInt32()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_int32()); };
                     break;
                 }
@@ -616,7 +636,7 @@ namespace
                 case FieldTypeId::TYPE_SINT32:
                 {
                     write_function = [this](NumberType value) { writeSInt(castNumber<Int32>(castNumber<Int64>(value))); };
-                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readSInt()); };
+                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readSInt32()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_int32()); };
                     break;
                 }
@@ -624,7 +644,7 @@ namespace
                 case FieldTypeId::TYPE_UINT32:
                 {
                     write_function = [this](NumberType value) { writeUInt(castNumber<UInt32>(castNumber<UInt64>(value))); };
-                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readUInt()); };
+                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readUInt32()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_uint32()); };
                     break;
                 }
@@ -759,7 +779,7 @@ namespace
                         writeInt(number);
                     };
 
-                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readInt()); };
+                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readInt32()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_enum()->number()); };
                     break;
                 }
@@ -954,7 +974,7 @@ namespace
                 case FieldTypeId::TYPE_INT32:
                 {
                     write_function = [this](std::string_view str) { writeInt(parseNumberFromStr<Int32>(str)); };
-                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readInt(), str); };
+                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readInt32(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int32()); };
                     break;
                 }
@@ -962,7 +982,7 @@ namespace
                 case FieldTypeId::TYPE_SINT32:
                 {
                     write_function = [this](std::string_view str) { writeSInt(parseNumberFromStr<Int32>(str)); };
-                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readSInt(), str); };
+                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readSInt32(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int32()); };
                     break;
                 }
@@ -970,7 +990,7 @@ namespace
                 case FieldTypeId::TYPE_UINT32:
                 {
                     write_function = [this](std::string_view str) { writeUInt(parseNumberFromStr<UInt32>(str)); };
-                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readUInt(), str); };
+                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readUInt32(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_uint32()); };
                     break;
                 }
@@ -1427,7 +1447,7 @@ namespace
                 case FieldTypeId::TYPE_INT32:
                 {
                     write_function = [this](const DecimalType & decimal) { writeInt(decimalToNumber<Int32>(decimal)); };
-                    read_function = [this]() -> DecimalType { return numberToDecimal(readInt()); };
+                    read_function = [this]() -> DecimalType { return numberToDecimal(readInt32()); };
                     default_function = [this]() -> DecimalType { return numberToDecimal(field_descriptor.default_value_int32()); };
                     break;
                 }
@@ -1435,7 +1455,7 @@ namespace
                 case FieldTypeId::TYPE_SINT32:
                 {
                     write_function = [this](const DecimalType & decimal) { writeSInt(decimalToNumber<Int32>(decimal)); };
-                    read_function = [this]() -> DecimalType { return numberToDecimal(readSInt()); };
+                    read_function = [this]() -> DecimalType { return numberToDecimal(readSInt32()); };
                     default_function = [this]() -> DecimalType { return numberToDecimal(field_descriptor.default_value_int32()); };
                     break;
                 }
@@ -1443,7 +1463,7 @@ namespace
                 case FieldTypeId::TYPE_UINT32:
                 {
                     write_function = [this](const DecimalType & decimal) { writeUInt(decimalToNumber<UInt32>(decimal)); };
-                    read_function = [this]() -> DecimalType { return numberToDecimal(readUInt()); };
+                    read_function = [this]() -> DecimalType { return numberToDecimal(readUInt32()); };
                     default_function = [this]() -> DecimalType { return numberToDecimal(field_descriptor.default_value_uint32()); };
                     break;
                 }
