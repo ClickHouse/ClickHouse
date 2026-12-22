@@ -25,7 +25,7 @@ using namespace DB;
 
 namespace DB::ErrorCodes
 {
-    extern const int LOGICAL_ERROR;
+    extern const int CANNOT_STATVFS;
     extern const int UNKNOWN_ELEMENT_IN_CONFIG;
 }
 
@@ -91,7 +91,7 @@ public:
         ++probes;
         last_probe_start = static_cast<Int64>(std::chrono::steady_clock::now().time_since_epoch().count());
         if (fail_next_probe.exchange(false))
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "The injected failure of statvfs");
+            throw Exception(ErrorCodes::CANNOT_STATVFS, "The injected failure of statvfs");
         if (pause_next_probe.exchange(false))
         {
             probe_started.release();
