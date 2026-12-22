@@ -1161,8 +1161,8 @@ NameSet MergeTreeReaderWide::getStreamsOfDroppedColumns()
         for (const auto & column : data_part_info_for_read->getColumns())
         {
             auto prefix = escapeForFileName(column.name);
-            if (!isColumnDroppedByPendingMutation(column.name)
-                && std::ranges::any_of(stream_prefixes_of_dropped_columns, [&](const auto & dropped) { return isStreamNamedAfter(prefix, dropped); }))
+            auto extends_dropped = [&](const String & dropped) { return isStreamNamedAfter(prefix, dropped); };
+            if (!isColumnDroppedByPendingMutation(column.name) && std::ranges::any_of(stream_prefixes_of_dropped_columns, extends_dropped))
                 stream_prefixes_of_kept_columns.push_back(std::move(prefix));
         }
     }
@@ -1174,6 +1174,13 @@ NameSet MergeTreeReaderWide::getStreamsOfDroppedColumns()
     for (const auto & [stream_name, count] : data_part->getStreamCounts(checksums, dropped_columns))
         if (count == stream_counts[stream_name])
             dropped_streams.insert(stream_name);
+
+    /// Streams of kept columns can be named after a dropped one too: the sizes `n.size0` of a kept `n.a` after a dropped `n`.
+    if (!stream_prefixes_of_dropped_columns.empty())
+        for (const auto & [stream_name, count] : stream_counts)
+            if (!dropped_streams.contains(stream_name))
+                streams_of_kept_columns.insert(stream_name);
+
     return dropped_streams;
 }
 
@@ -1190,6 +1197,7 @@ std::optional<String> MergeTreeReaderWide::getStreamName(
         auto file_name = ISerialization::getFileNameForStream(name_and_type, substream_path, ISerialization::StreamFileNameSettings(*storage_settings));
         auto is_named_after = [&](const String & prefix) { return isStreamNamedAfter(file_name, prefix); };
         if (std::ranges::any_of(stream_prefixes_of_dropped_columns, is_named_after)
+            && !streams_of_kept_columns.contains(*stream_name)
             && !std::ranges::any_of(stream_prefixes_of_kept_columns, is_named_after))
             return {};
     }
