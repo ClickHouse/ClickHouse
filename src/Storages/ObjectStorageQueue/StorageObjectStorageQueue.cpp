@@ -1141,7 +1141,7 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
     bool commit_once_processed,
     bool is_direct_select,
     bool is_deduplication_v2,
-    size_t max_processed_files_override)
+    size_t max_processed_files_override,
     std::shared_ptr<CommittingSelectLockHandle> committing_select_reading)
 {
     CommitSettings commit_settings_copy;
@@ -1387,7 +1387,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         threads, processing_threads_num, use_parallel_inserts, is_deduplication_v2);
 
     /// The factory key of this queue's keeper path: the identity in the committing-SELECT lock registry.
-    const String queue_key = ObjectStorageQueueMetadataFactory::makeMetadataKey(zookeeper_name, zk_path.string());
+    const String queue_key = ObjectStorageQueueMetadataFactory::makeMetadataKey(zookeeper_name, zk_path);
 
     while (!shutdown_called && !file_iterator->isFinished() && !stream_control.isCancelRequested(cycle_epoch))
     while (!shutdown_called && !file_iterator->isFinished() && !stream_control.isCancelRequested(cycle_epoch) && !restarting_streaming_tasks)
@@ -1503,7 +1503,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
                 /*commit_once_processed=*/false,
                 /*is_direct_select=*/false,
                 is_deduplication_v2,
-                effective_max_files);
+                effective_max_files,
                 /*committing_select_reading=*/nullptr);
 
             pipes.emplace_back(source);
@@ -1685,7 +1685,7 @@ void StorageObjectStorageQueue::commit(
 
     /// A committing SELECT may still hold the queue's locks; wait for its release, then commit normally (its commit marks overtaken files
     /// processed without moving the pointer). Never bypass the wait on shutdown: committing now would race the SELECT's own commit; it ends on shutdown, so this is bounded.
-    const String queue_key = ObjectStorageQueueMetadataFactory::makeMetadataKey(zookeeper_name, zk_path.string());
+    const String queue_key = ObjectStorageQueueMetadataFactory::makeMetadataKey(zookeeper_name, zk_path);
     if (CommittingSelectLocks::isLocked(queue_key))
         CommittingSelectLocks::waitUnlocked(queue_key, shutdown_called, /* abort_on_shutdown */ false);
 
@@ -2675,7 +2675,7 @@ StorageObjectStorageQueue::CommittingSelectLocks::add(
     {
         /// The factory key of the queue's keeper path: the identity of the global lock registry (see the `Queue` doc).
         String path_key
-            = ObjectStorageQueueMetadataFactory::makeMetadataKey(storage->getZooKeeperName(), storage->getZooKeeperPath().string());
+            = ObjectStorageQueueMetadataFactory::makeMetadataKey(storage->getZooKeeperName(), storage->getZooKeeperPath());
         /// A queue can only join via a secondary query that discovers its table at execution time. If the query still holds a live unit of another queue, taking it would wait while a lock is held and opposite-order queries could deadlock, so route it to `rejected` (its reader re-checks at acquisition time).
         /// With no unit held it joins `queues`, and its later wait in `lock` can only happen while holding nothing.
         const bool to_rejected = locks->holdsLiveUnit();
@@ -2792,7 +2792,7 @@ std::shared_ptr<ICustomResourceHolder> StorageObjectStorageQueue::CommittingSele
     /// Allocated first, so that nothing can throw between registering the reader and owning its release.
     auto reading = std::make_shared<Reading>(
         locks,
-        ObjectStorageQueueMetadataFactory::makeMetadataKey(storage.getZooKeeperName(), storage.getZooKeeperPath().string()));
+        ObjectStorageQueueMetadataFactory::makeMetadataKey(storage.getZooKeeperName(), storage.getZooKeeperPath()));
     {
         std::lock_guard guard(mutex);
         auto queue_it = std::ranges::find_if(locks->queues, [&](const Queue & queue) { return queue.metadata.get() == &metadata; });
@@ -2811,7 +2811,7 @@ std::shared_ptr<ICustomResourceHolder> StorageObjectStorageQueue::CommittingSele
                         "Cannot read {} (keeper path {}) with commit_on_select=1 in a loopback `remote` of a query that "
                         "still holds another queue: taking its lock then risks a deadlock; split the read into a "
                         "separate query",
-                        storage.getStorageID().getNameForLogs(), storage.getZooKeeperPath().string());
+                        storage.getStorageID().getNameForLogs(), storage.getZooKeeperPath());
                 }
                 locks->queues.push_back(std::move(*rejected_it));
                 locks->rejected.erase(rejected_it);
@@ -2829,7 +2829,7 @@ std::shared_ptr<ICustomResourceHolder> StorageObjectStorageQueue::CommittingSele
             throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
                 "Cannot read {} (keeper path {}) more than once in one query with commit_on_select=1: the scans share "
                 "one pipeline that may wait for each other and deadlock; split them into separate queries",
-                storage.getStorageID().getNameForLogs(), storage.getZooKeeperPath().string());
+                storage.getStorageID().getNameForLogs(), storage.getZooKeeperPath());
         }
         queue.readers.push_back(reading.get());
         reading->registered = true;
@@ -3046,7 +3046,7 @@ bool StorageObjectStorageQueue::CommittingSelectLocks::lock(const ContextPtr & c
             throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
                 "Cannot read {} (keeper path {}) with commit_on_select=1: taking its lock would wait while this "
                 "query still holds another queue lock, which risks a deadlock; split the read into separate queries",
-                own.storage->getStorageID().getNameForLogs(), own.storage->getZooKeeperPath().string());
+                own.storage->getStorageID().getNameForLogs(), own.storage->getZooKeeperPath());
         }
         /// A reader waiting here holds no unit of any queue (checked above), so it cannot be part of a cycle within its own query. It can still be blocked forever by a cross-query cycle that runs through a pipeline gate of the holder (a hash join whose build side is a loopback read of another committing queue: the holder keeps its unit until that child is done).
         /// Detect such a cycle after a short grace period (a transient interleaving that is draining settles well before it) and fail this query instead of waiting for the user's timeout.
@@ -3059,7 +3059,7 @@ bool StorageObjectStorageQueue::CommittingSelectLocks::lock(const ContextPtr & c
                 "Cannot read {} (keeper path {}) with commit_on_select=1: waiting for its lock would deadlock with a "
                 "concurrent query that reads this query's result over a loopback connection and locks a queue this "
                 "query is waiting for; split the reads into separate queries",
-                own.storage->getStorageID().getNameForLogs(), own.storage->getZooKeeperPath().string());
+                own.storage->getStorageID().getNameForLogs(), own.storage->getZooKeeperPath());
         }
         /// With `timeout_overflow_mode = 'break'` a timeout does not cancel the query: it stops waiting and reads nothing.
         if (process_list_element && !process_list_element->checkTimeLimit())
