@@ -18,6 +18,7 @@
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTProjectionDeclaration.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Parsers/ASTTableOverrides.h>
 #include <Parsers/ASTUpdateQuery.h>
@@ -272,6 +273,11 @@ void checkQueryFunctionsAccess(const ASTDeleteQuery & query, const ContextPtr & 
 void checkQueryFunctionsAccess(const ASTUpdateQuery & query, const ContextPtr & context)
 {
     checkExpandedQuery(query, context);
+}
+
+void checkQueryFunctionsAccess(const ASTSelectWithUnionQuery & query, const ContextPtr & context)
+{
+    checkExpression(&query, context);
 }
 
 }

@@ -29,6 +29,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/checkQueryFunctionsAccess.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Interpreters/getNamedCollectionsOfQuery.h>
@@ -666,7 +667,11 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                     ASTPtr expanded = create.clone();
                     if (!UserDefinedSQLFunctionFactory::instance().empty())
                         UserDefinedSQLFunctionVisitor::visit(expanded, context);
-                    checkQueryFunctionsAccess(expanded->as<const ASTCreateQuery &>(), context);
+                    const auto & expanded_create = expanded->as<const ASTCreateQuery &>();
+                    checkQueryFunctionsAccess(expanded_create, context);
+                    /// Check the query of a materialized view too, which the local restore analyzes as the user.
+                    if (expanded_create.is_materialized_view && expanded_create.select)
+                        checkQueryFunctionsAccess(*expanded_create.select, context);
                 }
             }
 
