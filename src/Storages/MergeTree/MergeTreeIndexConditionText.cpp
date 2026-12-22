@@ -1093,44 +1093,6 @@ bool isInfixPattern(const String & pattern)
     return pattern.starts_with('%') && pattern.ends_with('%');
 }
 
-/// Whether comparing a search result with `bound` means "found": `> 0`, `!= 0` or `>= 1`.
-/// `search_is_left` is false for the swapped form, e.g. `0 < position(s, 'x')`.
-inline bool isOccurrenceComparison(std::string_view comparison_name, UInt64 bound, bool search_is_left)
-{
-    if (bound == 0)
-        return comparison_name == "notEquals" || comparison_name == (search_is_left ? "greater" : "less");
-    return bound == 1 && comparison_name == (search_is_left ? "greaterOrEquals" : "lessOrEquals");
-}
-
-/// Substring search functions that the index serves as `LIKE '%needle%'`.
-inline bool isCaseSensitiveSubstringSearch(std::string_view function_name)
-{
-    return function_name == "position" || function_name == "positionUTF8" || function_name == "countSubstrings";
-}
-
-/// Substring search functions that the index serves as `ILIKE '%needle%'`.
-inline bool isCaseInsensitiveSubstringSearch(std::string_view function_name)
-{
-    return function_name == "positionCaseInsensitive" || function_name == "positionCaseInsensitiveUTF8"
-        || function_name == "countSubstringsCaseInsensitive" || function_name == "countSubstringsCaseInsensitiveUTF8";
-}
-
-/// Escapes the LIKE metacharacters so that `needle` is matched literally.
-String escapeForLikePattern(std::string_view needle)
-{
-    String pattern;
-    pattern.reserve(needle.size());
-
-    for (char c : needle)
-    {
-        if (c == '%' || c == '_' || c == '\\')
-            pattern += '\\';
-        pattern += c;
-    }
-
-    return pattern;
-}
-
 }
 
 /// Returns one pattern, or nothing when the pattern is not eligible for a dictionary scan.
