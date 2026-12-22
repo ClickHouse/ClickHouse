@@ -4,6 +4,7 @@
 #include <Common/StringUtils.h>
 #include <Common/re2.h>
 #include <Interpreters/JIT/CompileRegexp.h>
+#include <base/arithmeticOverflow.h>
 
 #include <fmt/ranges.h>
 
@@ -381,8 +382,9 @@ UInt64 runsEndingBefore(Bits128 run, Bits128 terminators)
     auto low = static_cast<UInt64>(run);
     const auto high = static_cast<UInt64>(run >> 64);
 
-    /// Only the run from bit 64 continues a run of the low half: `high & ~(high + 1)` are its bits.
-    const UInt64 ends_in_high = (static_cast<UInt64>(ends >> 64) & high & ~(high + 1)) != 0;
+    /// Only the run from bit 64 continues a run of the low half: `high & ~(high + 1)` are its bits, also when
+    /// all bits of `high` are set and the addition wraps around.
+    const UInt64 ends_in_high = (static_cast<UInt64>(ends >> 64) & high & ~common::addIgnoreOverflow(high, 1ull)) != 0;
     UInt64 result = low & (static_cast<UInt64>(ends) | (ends_in_high << 63));
     if (!result)
         return 0;
