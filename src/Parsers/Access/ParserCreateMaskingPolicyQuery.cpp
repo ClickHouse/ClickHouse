@@ -2,6 +2,7 @@
 #include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ParserRolesOrUsersSet.h>
+#include <Parsers/Access/parseAccessStorageName.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/parseDatabaseAndTableName.h>
@@ -10,7 +11,6 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/CommonParsers.h>
-#include <Access/IAccessStorage.h>
 #include <Common/MapWithMemoryTracking.h>
 
 #include <limits>
@@ -69,7 +69,7 @@ namespace
 
             /// Only a top-level alias is a problem: a nested one stays inside its parentheses when formatted.
             /// A stored policy (`ATTACH`) is not checked, so that it loads as it is.
-            if (!attach_mode && !condition->tryGetAlias().empty())
+            if (!attach_mode && condition->hasAlias())
                 throw Exception(ErrorCodes::SYNTAX_ERROR, "Top-level aliases are not allowed in masking policy WHERE conditions.");
 
             return true;

@@ -268,6 +268,9 @@ public:
         zkutil::ZooKeeperPtr zookeeper, const TableZnodeInfo & zookeeper_info2,
         const zkutil::EphemeralNodeHolder::Ptr & metadata_drop_lock, LoggerPtr logger);
 
+    /// Throws REPLICA_ALREADY_EXISTS if a table is active on `replica_path`.
+    static void throwIfReplicaIsActive(const zkutil::ZooKeeperPtr & zookeeper, const String & replica_path);
+
     /// Schedules job to execute in background pool (merge, mutate, drop range and so on)
     bool scheduleDataProcessingJob(BackgroundJobsAssignee & assignee) override;
 
@@ -786,6 +789,8 @@ private:
     String findReplicaHavingCoveringPart(LogEntry & entry, bool active);
     bool findReplicaHavingCoveringPart(const String & part_name, bool active);
     String findReplicaHavingCoveringPartImplLowLevel(LogEntry * entry, const String & part_name, String & found_part_name, bool active);
+    /// Returns a replica, active or not, that has a part strictly covering `part_name`, or an empty string.
+    String findReplicaHavingStrictlyCoveringPart(const String & part_name, const zkutil::ZooKeeperPtr & zookeeper);
     static std::set<MergeTreePartInfo> findReplicaUniqueParts(const String & replica_name_, const String & zookeeper_path_, MergeTreeDataFormatVersion format_version_, zkutil::ZooKeeper::Ptr zookeeper_, LoggerPtr log_);
 
     /** Download the specified part from the specified replica.
@@ -919,6 +924,8 @@ private:
     void dropPartsNoWaitNoThrow(const Strings & part_names) override;
     void dropPart(const String & part_name, bool detach, ContextPtr query_context) override;
 
+    std::vector<MergeTreePartInfo> getQueuedPartInfos() const override;
+
     // Partition helpers
     void dropPartition(const ASTPtr & partition, bool detach, ContextPtr query_context) override;
     PartitionCommandsResultInfo attachPartition(const PartitionCommand & command, const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context) override;
@@ -1030,8 +1037,8 @@ private:
 
     struct DataValidationTasks : public IStorage::DataValidationTasksBase
     {
-        explicit DataValidationTasks(DataPartsVector && parts_, BackgroundSchedulePoolPausableTask::PauseHolderPtr && pause_)
-            : pause(std::move(pause_)), parts(std::move(parts_)), it(parts.begin())
+        DataValidationTasks(DataPartsVector && parts_, BackgroundSchedulePoolPausableTask::PauseHolderPtr && pause_, ContextPtr context_)
+            : pause(std::move(pause_)), parts(std::move(parts_)), it(parts.begin()), context(std::move(context_))
         {}
 
         DataPartPtr next()
@@ -1055,6 +1062,8 @@ private:
         mutable std::mutex mutex;
         DataPartsVector parts;
         DataPartsVector::const_iterator it;
+
+        ContextPtr context;
     };
 
     const String TMP_PREFIX_REPLACE_PARTITION_FROM = "tmp_replace_from_";

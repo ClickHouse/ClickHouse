@@ -24,12 +24,12 @@ INSERT INTO TABLE FUNCTION icebergLocal((SELECT path FROM iceberg_path), 'Parque
 SELECT DISTINCT splitByChar('.', _path)[-1] AS extension FROM icebergLocal((SELECT path FROM iceberg_path)) ORDER BY extension;
 
 SELECT sum(id), count() FROM icebergLocalCluster('test_shard_localhost', (SELECT path FROM iceberg_path))
-SETTINGS cluster_table_function_split_granularity = 'bucket', cluster_table_function_split_by_split_offsets = 0;
+SETTINGS cluster_table_function_split_granularity = 'bucket', cluster_table_function_split_by_split_offsets = 0, cluster_table_function_buckets_batch_size = 0;
 
 -- The same with the split offsets from the manifest. The `Iceberg` writer of ClickHouse records split offsets only for the
 -- `Parquet` file, so this does not cover an `ORC` file with several stripe offsets: such a file has no splitter and stays one
 -- task before the split offsets are read, which a table written by another engine would need to show.
 SELECT sum(id), count() FROM icebergLocalCluster('test_shard_localhost', (SELECT path FROM iceberg_path))
-SETTINGS cluster_table_function_split_granularity = 'bucket', cluster_table_function_split_by_split_offsets = 1;
+SETTINGS cluster_table_function_split_granularity = 'bucket', cluster_table_function_split_by_split_offsets = 1, cluster_table_function_buckets_batch_size = 0;
 
 DROP TABLE t_orc;
