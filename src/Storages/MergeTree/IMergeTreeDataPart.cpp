@@ -3540,6 +3540,10 @@ void IMergeTreeDataPart::renameTo(const String & new_relative_path, bool remove_
 
     if (parent_part)
     {
+        /// A rebuilt projection can be a single temporary part with no merge of its own.
+        /// Sync its directory when the parent must be durable before commit.
+        fsync_dir = fsync_dir || parent_part->sync_before_commit;
+
         /// For projections, move is only possible inside parent part dir.
         relative_path = parent_part->getDataPartStorage().getRelativePath();
     }
