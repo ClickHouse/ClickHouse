@@ -4314,6 +4314,7 @@ static bool isDatabaseNameFree(const String & name, const ContextPtr & context)
 /// on their own. A temporary table goes with the fuzzed query's session, and an `ATTACH` without a definition brings back an
 /// existing object with its own UUID. Returns nothing for a statement with a table `ATTACH` that has a definition and no `FROM`,
 /// which is not run: with a new UUID the replicas of a `Replicated` database fail to replay it, and without one nothing drops it.
+/// Nor is a database `ATTACH` with a definition on a taken name run: it takes over the metadata of a detached database of that name.
 static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCreates(const ASTPtr & ast, const ContextPtr & context)
 {
     VectorWithMemoryTracking<FuzzedCopy> copies;
@@ -4333,6 +4334,8 @@ static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCr
             const bool has_definition = create->columns_list
                 || (create->storage && (create->storage->engine || (!create->table && create->storage->settings)));
             if (create->attach && create->table && !create->has_attach_from_path && has_definition)
+                return std::nullopt;
+            if (create->attach && !create->table && has_definition && !isDatabaseNameFree(create->getDatabase(), context))
                 return std::nullopt;
             if (!create->attach || has_definition)
             {
