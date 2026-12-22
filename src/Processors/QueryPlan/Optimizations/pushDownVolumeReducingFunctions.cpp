@@ -313,108 +313,131 @@ UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> collectVolumeReducingFu
         }
     }
 
-    for (const auto & node : actions.getNodes())
+    /// `ActionsDAG::split` also evaluates the whole subgraph of a kept function below the barrier, so
+    /// its nodes do not make the argument of another function cross it. Repeat until nothing is added.
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> kept_nodes;
+    ActionsDAG::NodeRawConstPtrs new_split_nodes;
+    do
     {
-        if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base || !node.function_base->isVolumeReducing())
-            continue;
-
-        if (!node.function_base->isDeterministic() || !node.function_base->isDeterministicInScopeOfQuery())
-            continue;
-
-        if (node.children.size() != 1)
-            continue;
-
-        /// Unlike in `collectVolumeReducingFunctionsReplacingTheirArgument`, the argument does not
-        /// have to be an `INPUT` with no other readers: `tryMergeExpressions` can merge the pushed
-        /// step with the step below it (the argument becomes a computed column) or with a `Filter`
-        /// whose condition reads the argument. Lifting the function in those cases would make the
-        /// wide argument cross the step again, undoing `tryPushDownVolumeReducingFunction` and
-        /// re-triggering it forever.
-        const auto * argument = resolveAliases(node.children.front());
-        if (!isSupportedArgumentType(node.function_base->getName(), argument->result_type))
-            continue;
-
-        /// `trySplitFilter` also visits expressions which were never rewritten by
-        /// `tryPushDownVolumeReducingFunction`, for example after an outer filter is merged into
-        /// a subquery projection. Keep a function below a filter only when the dedicated rewrite
-        /// could have moved it there: the predicate must read its argument, the function must be
-        /// cheap on every input row, and the predicate must not already calculate the same scalar.
-        if (is_filter)
+        new_split_nodes.clear();
+        for (const auto & node : actions.getNodes())
         {
-            if (!low_part_nodes.contains(argument)
-                || !isCheapToEvaluateBeforeFilter(*node.function_base, argument->result_type))
+            if (split_nodes.contains(&node))
                 continue;
 
-            bool predicate_computes_function = false;
-            for (const auto * low_part_node : low_part_nodes)
+            if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base || !node.function_base->isVolumeReducing())
+                continue;
+
+            if (!node.function_base->isDeterministic() || !node.function_base->isDeterministicInScopeOfQuery())
+                continue;
+
+            if (node.children.size() != 1)
+                continue;
+
+            /// Unlike in `collectVolumeReducingFunctionsReplacingTheirArgument`, the argument does not
+            /// have to be an `INPUT` with no other readers: `tryMergeExpressions` can merge the pushed
+            /// step with the step below it (the argument becomes a computed column) or with a `Filter`
+            /// whose condition reads the argument. Lifting the function in those cases would make the
+            /// wide argument cross the step again, undoing `tryPushDownVolumeReducingFunction` and
+            /// re-triggering it forever.
+            const auto * argument = resolveAliases(node.children.front());
+            if (!isSupportedArgumentType(node.function_base->getName(), argument->result_type))
+                continue;
+
+            /// `trySplitFilter` also visits expressions which were never rewritten by
+            /// `tryPushDownVolumeReducingFunction`, for example after an outer filter is merged into
+            /// a subquery projection. Keep a function below a filter only when the dedicated rewrite
+            /// could have moved it there: the predicate must read its argument, the function must be
+            /// cheap on every input row, and the predicate must not already calculate the same scalar.
+            if (is_filter)
             {
-                if (low_part_node == &node
-                    || low_part_node->type != ActionsDAG::ActionType::FUNCTION
-                    || !low_part_node->function_base
-                    || low_part_node->children.size() != 1
-                    || low_part_node->function_base->getName() != node.function_base->getName())
+                if (!low_part_nodes.contains(argument)
+                    || !isCheapToEvaluateBeforeFilter(*node.function_base, argument->result_type))
                     continue;
 
-                if (resolveAliases(low_part_node->children.front()) == argument)
+                bool predicate_computes_function = false;
+                for (const auto * low_part_node : low_part_nodes)
                 {
-                    predicate_computes_function = true;
-                    break;
+                    if (low_part_node == &node
+                        || low_part_node->type != ActionsDAG::ActionType::FUNCTION
+                        || !low_part_node->function_base
+                        || low_part_node->children.size() != 1
+                        || low_part_node->function_base->getName() != node.function_base->getName())
+                        continue;
+
+                    if (resolveAliases(low_part_node->children.front()) == argument)
+                    {
+                        predicate_computes_function = true;
+                        break;
+                    }
                 }
+
+                if (predicate_computes_function)
+                    continue;
             }
 
-            if (predicate_computes_function)
-                continue;
-        }
-
-        if (surfaced.contains(argument))
-            continue;
-
-        /// Keeping a volume-reducing function below the barrier only pays off if no calculation
-        /// that is still lifted also needs its argument. Otherwise the wide argument crosses the
-        /// barrier anyway and evaluating the function before a row-reducing step is a regression.
-        bool argument_is_needed_by_lifted_node = false;
-        for (const auto & reader : actions.getNodes())
-        {
-            if (low_part_nodes.contains(&reader))
+            if (surfaced.contains(argument))
                 continue;
 
-            if (reader.type == ActionsDAG::ActionType::ALIAS)
-                continue;
-
-            for (const auto * child : reader.children)
+            /// Keeping a volume-reducing function below the barrier only pays off if no calculation
+            /// that is still lifted also needs its argument. Otherwise the wide argument crosses the
+            /// barrier anyway and evaluating the function before a row-reducing step is a regression.
+            bool argument_is_needed_by_lifted_node = false;
+            for (const auto & reader : actions.getNodes())
             {
-                if (resolveAliases(child) != argument)
+                if (low_part_nodes.contains(&reader) || kept_nodes.contains(&reader))
                     continue;
 
-                const bool is_another_supported_volume_reducing_function = reader.type == ActionsDAG::ActionType::FUNCTION
-                    && reader.function_base && reader.function_base->isVolumeReducing() && reader.function_base->isDeterministic()
-                    && reader.function_base->isDeterministicInScopeOfQuery() && reader.children.size() == 1
-                    && isSupportedArgumentType(reader.function_base->getName(), argument->result_type);
+                if (reader.type == ActionsDAG::ActionType::ALIAS)
+                    continue;
 
-                /// A sibling function is harmless only if it can stay below the filter too.
-                /// Otherwise its argument still crosses the filter, and evaluating this function
-                /// for rejected rows is a regression. For example, `length` is cheap but
-                /// `lengthUTF8` scans the payload, so neither can stay below a filter that
-                /// reads their shared argument.
-                const bool can_keep_sibling_below = is_another_supported_volume_reducing_function
-                    && (!is_filter || isCheapToEvaluateBeforeFilter(*reader.function_base, argument->result_type));
-
-                if (&reader != &node && !can_keep_sibling_below)
+                for (const auto * child : reader.children)
                 {
-                    argument_is_needed_by_lifted_node = true;
-                    break;
+                    if (resolveAliases(child) != argument)
+                        continue;
+
+                    const bool is_another_supported_volume_reducing_function = reader.type == ActionsDAG::ActionType::FUNCTION
+                        && reader.function_base && reader.function_base->isVolumeReducing() && reader.function_base->isDeterministic()
+                        && reader.function_base->isDeterministicInScopeOfQuery() && reader.children.size() == 1
+                        && isSupportedArgumentType(reader.function_base->getName(), argument->result_type);
+
+                    /// A sibling function is harmless only if it can stay below the filter too.
+                    /// Otherwise its argument still crosses the filter, and evaluating this function
+                    /// for rejected rows is a regression. For example, `length` is cheap but
+                    /// `lengthUTF8` scans the payload, so neither can stay below a filter that
+                    /// reads their shared argument.
+                    const bool can_keep_sibling_below = is_another_supported_volume_reducing_function
+                        && (!is_filter || isCheapToEvaluateBeforeFilter(*reader.function_base, argument->result_type));
+
+                    if (&reader != &node && !can_keep_sibling_below)
+                    {
+                        argument_is_needed_by_lifted_node = true;
+                        break;
+                    }
                 }
+
+                if (argument_is_needed_by_lifted_node)
+                    break;
             }
 
             if (argument_is_needed_by_lifted_node)
-                break;
+                continue;
+
+            split_nodes.insert(&node);
+            new_split_nodes.push_back(&node);
         }
 
-        if (argument_is_needed_by_lifted_node)
-            continue;
+        ActionsDAG::NodeRawConstPtrs stack = new_split_nodes;
+        while (!stack.empty())
+        {
+            const auto * node = stack.back();
+            stack.pop_back();
+            if (!kept_nodes.insert(node).second)
+                continue;
 
-        split_nodes.insert(&node);
-    }
+            stack.insert(stack.end(), node->children.begin(), node->children.end());
+        }
+    } while (!new_split_nodes.empty());
 
     if (split_nodes.empty())
         return split_nodes;

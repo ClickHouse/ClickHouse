@@ -656,6 +656,13 @@ SELECT length(s) FROM volume_reducing_function_push_down ORDER BY lower(s) LIMIT
 SELECT length(splitByChar('l', s)) AS n, lengthUTF8(s) FROM volume_reducing_function_push_down ORDER BY n DESC LIMIT 1;
 SELECT notEmpty(fs) FROM volume_reducing_function_push_down ORDER BY upper(toString(fs));
 
+-- A function kept below the sort reads another function of the argument of a sibling. That subgraph
+-- is evaluated below the sort too, so the sibling must not be lifted because of it.
+SELECT 'converges: kept function reading a function of the sibling argument';
+SELECT length(s), length(trim(s)) FROM volume_reducing_function_push_down ORDER BY lower(s);
+SELECT length(s), length(trim(s)) FROM volume_reducing_function_push_down ORDER BY id;
+SELECT empty(s), notEmpty(lower(s)) FROM volume_reducing_function_push_down ORDER BY id DESC LIMIT 2;
+
 SELECT 'plan: wide column removed from the sort whose key reads it';
 SELECT
 (
