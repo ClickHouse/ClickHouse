@@ -1,0 +1,3 @@
+2026-01-02
+2025-12-31
+SELECT plus(d, toIntervalDay(1))
