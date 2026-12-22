@@ -15,6 +15,10 @@ void requestBlockHintsForAggregation(QueryPlan::Node & node)
     if (!aggregating || !aggregating->getParams().use_key_range_hints || node.children.size() != 1)
         return;
 
+    /// The hints are about the keys: an aggregation without keys has nothing to look at in them.
+    if (aggregating->getParams().keys.empty())
+        return;
+
     /// A hint is about a column that the table read returns (see `ChunkHints`), so it is of use only if the
     /// column reaches the aggregation as it is or without some of its rows. The hints hold the columns,
     /// so they are not attached to the chunks of the other reads: nothing would look at them there.
