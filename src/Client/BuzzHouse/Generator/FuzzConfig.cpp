@@ -1,6 +1,9 @@
 #include <Client/BuzzHouse/Generator/FuzzConfig.h>
 #include <Client/BuzzHouse/Generator/RandomGenerator.h>
+#include <Client/BuzzHouse/Generator/RestorePlan.h>
+#include <Client/BuzzHouse/Generator/SQLCatalog.h>
 
+#include <charconv>
 #include <ranges>
 #include <Core/Settings.h>
 #include <IO/copyData.h>
@@ -522,6 +525,7 @@ FuzzConfig::FuzzConfig(DB::ClientBase * c, const String & path)
         {"allow_client_restarts", [&](const JSONValue & v) { allow_client_restarts = v.getBool(); }},
         {"set_smt_disk", [&](const JSONValue & v) { set_smt_disk = v.getBool(); }},
         {"has_distributed_cache", [&](const JSONValue & v) { has_distributed_cache = v.getBool(); }},
+        {"emit_restore_plans", [&](const JSONValue & v) { emit_restore_plans = v.getBool(); }},
         {"allow_query_oracles", [&](const JSONValue & v) { allow_query_oracles = v.getBool(); }},
         {"allow_health_check", [&](const JSONValue & v) { allow_health_check = v.getBool(); }},
         {"enable_compatibility_settings", [&](const JSONValue & v) { enable_compatibility_settings = v.getBool(); }},
@@ -621,7 +625,25 @@ FuzzConfig::FuzzConfig(DB::ClientBase * c, const String & path)
     if (!read_log)
     {
         outf = std::ofstream(log_path, std::ios::out | std::ios::trunc);
+        if (emit_restore_plans)
+        {
+            restore_plan_log.open(log_path.string() + ".restore.jsonl", std::ios::out | std::ios::trunc);
+            if (!restore_plan_log)
+                throw DB::Exception(DB::ErrorCodes::BUZZHOUSE, "Cannot open the restore plan log next to {}", log_path.string());
+        }
     }
+}
+
+void FuzzConfig::logRestorePlan(const RandomGenerator & rg, const SQLBase & obj, SQLObject sobject)
+{
+    if (!restore_plan_log.is_open() || sobject != SQLObject::TABLE || !obj.isMergeTreeFamily())
+        return;
+
+    /// Read the original seed without advancing the query generator.
+    writeRestorePlan(restore_plan_log, rg.getSeed() + restore_plan_index++);
+    restore_plan_log.flush();
+    if (!restore_plan_log)
+        throw DB::Exception(DB::ErrorCodes::BUZZHOUSE_ORACLE, "Cannot write restore plan");
 }
 
 bool FuzzConfig::processServerQuery(const bool outlog, const String & query)
@@ -1532,13 +1554,19 @@ void FuzzConfig::validateClickHouseHealth()
         /// A Keeper interruption fails the tasks until the session is back, and a replica that never reconnects fails check 6
         + R"( AND NOT (startsWith("last_exception", 'Code: 999.') AND )"
           R"(match("last_exception", 'Coordination error: (Connection loss|Session expired|Operation timeout)')))"
-        + R"( AND NOT ("type" = 'MERGE_PARTS' AND startsWith("last_exception", 'Code: 234.') AND )" + always_fetch_merged_part_table + ")";
-    /// Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart.
+        + R"( AND NOT ("type" = 'MERGE_PARTS' AND startsWith("last_exception", 'Code: 234.') AND )" + always_fetch_merged_part_table + ")"
+        /// Temporary data only in a filesystem cache fails the tasks while the cache has no space for the temporary file
+        + R"( AND NOT (startsWith("last_exception", 'Code: 243.') AND )"
+          R"("last_exception" LIKE '%Failed to reserve % bytes for temporary file: reason cannot evict enough space %'))";
+    /// Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart,
+    /// and temporary data only in a filesystem cache (`temporary_data_in_cache` without `tmp_policy`) fails them while the cache
+    /// has no space for the temporary file.
     /// A merge or mutation cancelled by `SYSTEM STOP MERGES`, `KILL MUTATION`, `TRUNCATE` or a partition operation is retried, not failed
     static const String unexpected_part_error = "exception != '' AND error NOT IN (236, 710) AND error NOT IN " + data_conversion_errors
         + " AND NOT (error IN " + data_function_errors + " AND exception LIKE '%while executing%FUNCTION%')"
         + " AND NOT (error = 241 AND exception LIKE '%fault injected%')"
         + " AND NOT (error = 900 AND exception LIKE '%no server is available%')"
+        + " AND NOT (error = 243 AND exception LIKE '%Failed to reserve % bytes for temporary file: reason cannot evict enough space %')"
         + " AND NOT (error = 234 AND event_type = 'MergeParts' AND " + always_fetch_merged_part_logged_table + ")"
         + " AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')";
     /// `SYSTEM RESTORE DATABASE REPLICA` on a healthy database with tables fails on its replica's `digest` node, which is expected.

@@ -52,7 +52,7 @@
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/ParserExplainQuery.h>
 
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 
 #include <algorithm>
 #include <Core/UUID.h>
@@ -771,15 +771,15 @@ static bool tryParseFrameDefinition(ASTWindowDefinition * node, IParser::Pos & p
     node->frame_is_default = false;
     if (keyword_rows.ignore(pos, expected))
     {
-        node->frame_type = WindowFrame::FrameType::ROWS;
+        node->frame_type = WindowFrameType::ROWS;
     }
     else if (keyword_groups.ignore(pos, expected))
     {
-        node->frame_type = WindowFrame::FrameType::GROUPS;
+        node->frame_type = WindowFrameType::GROUPS;
     }
     else if (keyword_range.ignore(pos, expected))
     {
-        node->frame_type = WindowFrame::FrameType::RANGE;
+        node->frame_type = WindowFrameType::RANGE;
     }
     else
     {
@@ -803,20 +803,20 @@ static bool tryParseFrameDefinition(ASTWindowDefinition * node, IParser::Pos & p
 
     if (keyword_current_row.ignore(pos, expected))
     {
-        node->frame_begin_type = WindowFrame::BoundaryType::Current;
+        node->frame_begin_type = WindowFrameBoundaryType::Current;
     }
     else
     {
         ParserExpression parser_expression;
         if (keyword_unbounded.ignore(pos, expected))
         {
-            node->frame_begin_type = WindowFrame::BoundaryType::Unbounded;
+            node->frame_begin_type = WindowFrameBoundaryType::Unbounded;
         }
         else if (parser_expression.parse(pos, node->frame_begin_offset, expected))
         {
             node->children.push_back(node->frame_begin_offset);
             // We will evaluate the expression for offset expression later.
-            node->frame_begin_type = WindowFrame::BoundaryType::Offset;
+            node->frame_begin_type = WindowFrameBoundaryType::Offset;
         }
         else
         {
@@ -830,7 +830,7 @@ static bool tryParseFrameDefinition(ASTWindowDefinition * node, IParser::Pos & p
         else if (keyword_following.ignore(pos, expected))
         {
             node->frame_begin_preceding = false;
-            if (node->frame_begin_type == WindowFrame::BoundaryType::Unbounded)
+            if (node->frame_begin_type == WindowFrameBoundaryType::Unbounded)
             {
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "Frame start cannot be UNBOUNDED FOLLOWING");
@@ -851,20 +851,20 @@ static bool tryParseFrameDefinition(ASTWindowDefinition * node, IParser::Pos & p
 
         if (keyword_current_row.ignore(pos, expected))
         {
-            node->frame_end_type = WindowFrame::BoundaryType::Current;
+            node->frame_end_type = WindowFrameBoundaryType::Current;
         }
         else
         {
             ParserExpression parser_expression;
             if (keyword_unbounded.ignore(pos, expected))
             {
-                node->frame_end_type = WindowFrame::BoundaryType::Unbounded;
+                node->frame_end_type = WindowFrameBoundaryType::Unbounded;
             }
             else if (parser_expression.parse(pos, node->frame_end_offset, expected))
             {
                 node->children.push_back(node->frame_end_offset);
                 // We will evaluate the expression for offset expression later.
-                node->frame_end_type = WindowFrame::BoundaryType::Offset;
+                node->frame_end_type = WindowFrameBoundaryType::Offset;
             }
             else
             {
@@ -874,7 +874,7 @@ static bool tryParseFrameDefinition(ASTWindowDefinition * node, IParser::Pos & p
             if (keyword_preceding.ignore(pos, expected))
             {
                 node->frame_end_preceding = true;
-                if (node->frame_end_type == WindowFrame::BoundaryType::Unbounded)
+                if (node->frame_end_type == WindowFrameBoundaryType::Unbounded)
                 {
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Frame end cannot be UNBOUNDED PRECEDING");
@@ -1595,6 +1595,7 @@ ASTPtr exactCastArgument(
     /// literal token map - it is not a literal of the query on its own.
     auto result = make_intrusive<ASTLiteral>(std::move(literal->text));
     result->setAlias(argument->tryGetAlias());
+    result->parametrised_alias = literal_ast->parametrised_alias;
     return result;
 }
 
@@ -2460,6 +2461,14 @@ bool ParserAlias::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
+void setParsedAlias(ASTWithAlias & node, const ASTPtr & alias)
+{
+    tryGetIdentifierNameInto(alias, node.alias);
+    node.parametrised_alias.reset();
+    if (!alias->children.empty())
+        node.parametrised_alias = boost::dynamic_pointer_cast<ASTQueryParameter>(alias->children.front());
+}
+
 bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
     ParserKeyword apply(Keyword::APPLY);
@@ -3005,11 +3014,7 @@ bool ParserWithOptionalAlias::parseImpl(Pos & pos, ASTPtr & node, Expected & exp
         /// FIXME: try to prettify this cast using `as<>()`
         if (auto * ast_with_alias = dynamic_cast<ASTWithAlias *>(node.get()))
         {
-            tryGetIdentifierNameInto(alias_node, ast_with_alias->alias);
-
-            // the alias is parametrised and will be resolved later when the query context is known
-            if (!alias_node->children.empty() && alias_node->children.front()->as<ASTQueryParameter>())
-                ast_with_alias->parametrised_alias = boost::dynamic_pointer_cast<ASTQueryParameter>(alias_node->children.front());
+            setParsedAlias(*ast_with_alias, alias_node);
         }
         else
         {
@@ -3042,7 +3047,7 @@ bool ParserStorageOrderByElement::parseImpl(Pos & pos, ASTPtr & node, Expected &
     /// but it can parse
     /// (1 AS x)
     /// which we should not allow as well.
-    if (!expr_elem->tryGetAlias().empty())
+    if (expr_elem->hasAlias())
         return false;
 
     if (!allow_order)

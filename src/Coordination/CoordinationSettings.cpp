@@ -43,7 +43,7 @@ namespace ErrorCodes
     DECLARE(Milliseconds, leadership_expiry_ms, 0, "Duration after which a leader will expire if it fails to receive responses from peers. Set it lower or equal to election_timeout_lower_bound_ms to avoid multiple leaders.", 0) \
     DECLARE(UInt64, reserved_log_items, 100000, "How many log items to store (don't remove during compaction)", 0) \
     DECLARE(UInt64, snapshot_distance, 100000, "How many log items we have to collect to write new snapshot", 0) \
-    DECLARE(Bool, auto_forwarding, true, "Allow to forward write requests from followers to leader. Has no effect if use_new_dispatcher = true as the new dispatcher has its own forwarding that's always enabled.", 0) \
+    DECLARE(Bool, auto_forwarding, true, "Allow followers to forward cluster configuration changes (for example `reconfig`) to the leader. Other client requests do not depend on it: the request dispatcher forwards writes itself.", 0) \
     DECLARE(Milliseconds, shutdown_timeout, 5000, "How much time we will wait until RAFT shutdown", 0) \
     DECLARE(Milliseconds, session_shutdown_timeout, 10000, "How much time we will wait until sessions are closed during shutdown", 0) \
     DECLARE(Milliseconds, startup_timeout, 180000, "How much time we will wait until RAFT to start.", 0) \
@@ -119,8 +119,8 @@ namespace ErrorCodes
     DECLARE(Bool, snapshot_transfer_remote_disk_streaming, false, "Send remote-disk snapshots to followers without caching the whole file in memory. Needs nonzero `snapshot_transfer_chunk_size`.", 0) \
     DECLARE(UInt64, write_snapshot_version, 8, "Snapshot format version to write. Increase only after all nodes in the cluster are upgraded to a version that supports the new format", HOT_RELOAD) \
     DECLARE(Bool, nuraft_test_mode, false, "Nuraft test mode. not enabled for production use", 0) \
-    DECLARE(Bool, use_new_dispatcher, true, "Use new request dispatcher implementation (KeeperRequestDispatcher)", 0) \
-    DECLARE(UInt64, max_in_flight_request_batches, 20, "Maximum number of request batches in flight in the new dispatcher pipeline", 0) \
+    DECLARE(Bool, use_new_dispatcher, true, "Obsolete setting, does nothing.", SettingsTierType::OBSOLETE) \
+    DECLARE(UInt64, max_in_flight_request_batches, 20, "Maximum number of request batches in flight in the request dispatcher pipeline", 0) \
     DECLARE(UInt64, max_request_queue_bytes_size, 100 * 1024 * 1024, "Maximum total bytes in the request queue before blocking new requests", 0) \
     DECLARE(UInt64, max_response_queue_bytes_size, 100 * 1024 * 1024, "Maximum total bytes across all response queues; the dispatch thread throttles at half this limit", 0) \
     DECLARE(Bool, optimize_read_order, true, "Reorder read requests within a batch to group them together for parallel execution, without changing ordering guarantees within each session", 0) \
@@ -138,6 +138,7 @@ namespace ErrorCodes
     DECLARE(UInt64, slow_member_backpressure_max_uncommitted_log_entries, 0, "The value `nuraft_max_uncommitted_log_entries` takes while the slow member backpressure is switched on with the `bpon` four letter command. Holding the commit index back does not stop the leader appending, so without a tighter limit the log runs further ahead and the replica falls further behind instead of catching up. Tightening it makes the leader refuse new requests with a retriable error until the replica closes the gap. 0 leaves the limit unchanged.", 0) \
     DECLARE(UInt64, nuraft_append_entries_backward_probe_throttle_threshold, 5, "Number of consecutive backward log-match probes after which NuRaft limits append entries payloads to one log entry. 0 disables the throttle.", 0) \
     DECLARE(Milliseconds, nuraft_snapshot_sync_ctx_timeout_ms, 0, "Timeout for a single snapshot-install round trip to a follower. 0 means derive it from raft_limits_response_limit * heart_beat_interval_ms (~10 s), which is a request-responsiveness budget and is usually far below the time a large snapshot needs to apply, so a follower that installed the snapshot successfully can have its acknowledgement discarded. Also applies to the add-server snapshot path. Size it against the slowest single-object install round trip - read, queue, transfer, save, apply and response delivery - not against apply time alone. Requires a restart.", 0) \
+    DECLARE(UInt64, nuraft_thread_pool_size, 0, "Number of NuRaft asio worker threads, which do the Raft network communication between Keeper servers and run the handlers of the Raft messages. 0 means max(16, number of CPU cores), as in older versions. At most 256. Requires a restart. The best value depends on the number of servers: on a 3-server cluster fewer threads (for example 2) lowered the CPU usage and raised the write throughput, but a 5-server cluster needed about 8 threads to match 16.", 0) \
     DECLARE(Bool, log_readahead_enabled, true, "Enable per-peer decoded read-ahead for changelog catch-up reads.", 0) \
     DECLARE(NonZeroUInt64, log_readahead_window_bytes, 64_MiB, "Maximum bytes of decoded entries buffered per peer reader. Should be at least as large as a typical append-entries batch.", 0) \
     DECLARE(NonZeroUInt64, log_readahead_max_peer_readers, 8, "Maximum number of concurrent per-peer read-ahead readers.", 0) \
@@ -200,6 +201,10 @@ void CoordinationSettingsImpl::loadFromConfig(const String & config_elem, const 
         throw Exception(
             ErrorCodes::INVALID_CONFIG_PARAMETER,
             "The Keeper setting `snapshot_transfer_remote_disk_streaming` requires a nonzero `snapshot_transfer_chunk_size`");
+
+    /// NuRaft starts one thread per worker and keeps their number in an `unsigned int`.
+    if (const UInt64 pool_size = (*this)[CoordinationSetting::nuraft_thread_pool_size]; pool_size > 256)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The Keeper setting `nuraft_thread_pool_size` must be at most 256, got {}", pool_size);
 
     /// One frame per handful of nodes would cost compression ratio and time for no gain.
     if (const UInt64 nodes_per_chunk = (*this)[CoordinationSetting::snapshot_nodes_per_chunk]; nodes_per_chunk != 0 && nodes_per_chunk < 1000)
