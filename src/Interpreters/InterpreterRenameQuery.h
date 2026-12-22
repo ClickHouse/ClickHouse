@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Interpreters/IInterpreter.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/ASTRenameQuery.h>
 
 #include <functional>
@@ -107,6 +107,8 @@ private:
     };
 
     AccessRightsElements getRequiredAccess(RenameType type) const;
+
+    AccessRightsElements getRequiredAccessForDictionaries(const String & default_database, bool assume_dictionary_if_missing) const;
 
     ASTPtr query_ptr;
     bool renamed_instead_of_exchange{false};
