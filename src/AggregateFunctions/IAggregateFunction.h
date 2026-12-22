@@ -1185,6 +1185,17 @@ public:
 private:
     static constexpr size_t max_size_of_state = 16;
 
+    /// A state like `SingleValueDataFixed` knows if a row was added to it, so it needs no separate flag.
+    static constexpr bool state_has_flag = requires(const Data & data) { data.has(); };
+
+    static bool hasRows(const Data & place, bool flag)
+    {
+        if constexpr (state_has_flag)
+            return place.has();
+        else
+            return flag;
+    }
+
     void addBatchLookupTable8Impl(
         size_t row_begin,
         size_t row_end,
@@ -1211,8 +1222,11 @@ private:
             {
                 size_t row = row_begin + j * range_size + offset;
                 size_t idx = j * 256 + key[row];
-                if (unlikely(!has_data[idx]))
-                    has_data[idx] = true;
+                if constexpr (!state_has_flag)
+                {
+                    if (unlikely(!has_data[idx]))
+                        has_data[idx] = true;
+                }
                 func.add(reinterpret_cast<char *>(&places[idx]), columns, row, nullptr);
             }
         }
@@ -1224,7 +1238,7 @@ private:
             for (size_t j = 0; j < UNROLL_COUNT; ++j)
             {
                 size_t idx = j * 256 + k;
-                if (has_data[idx])
+                if (hasRows(places[idx], has_data[idx]))
                 {
                     AggregateDataPtr & place = map[k];
                     if (unlikely(!place))
