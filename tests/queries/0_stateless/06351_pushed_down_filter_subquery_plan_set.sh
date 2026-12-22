@@ -11,7 +11,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 FILTER='AQEDbGFtJAABAAMBcgEAAAACAQJzMSEAAwFBQkNERUZHSElKS0xNTk9QAQFyAQADBwABAQAAAQABQUJDREVGR0hJSktMTU5PUAMAAAALUmVhZE5vdGhpbmcAAAEBYQEAAA=='
 
 ${CLICKHOUSE_CLIENT} --query_kind secondary_query --query "
-    SELECT n FROM s3Cluster('test_shard_localhost', 'http://localhost:11111/test/06849_no_such_file.csv', NOSIGN, 'CSV', 'n UInt8')
+    SELECT n FROM s3Cluster('test_shard_localhost', 'http://localhost:11111/test/06351_no_such_file.csv', NOSIGN, 'CSV', 'n UInt8')
     SETTINGS cluster_table_function_pushed_down_filter = '${FILTER}'" 2>&1 | grep -o -m1 'INCORRECT_DATA'
 
 ${CLICKHOUSE_CLIENT} --query "SELECT 1"
