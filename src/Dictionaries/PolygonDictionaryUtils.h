@@ -316,7 +316,6 @@ public:
         return root ? root->getBytesAllocated() : 0;
     }
 
-    /// The maximum depth the grid is built with.
     [[nodiscard]] size_t getMaxDepth() const { return built_max_depth; }
 
     static constexpr size_t kMaxBytesPerPolygonByte = 64;
@@ -454,7 +453,6 @@ private:
         /// `splitSide` takes the level of this cell, the root's is 1.
         const auto x_bounds = splitSide(current_min_x, current_max_x, min_x, max_x, depth + 1);
         const auto y_bounds = splitSide(current_min_y, current_max_y, min_y, max_y, depth + 1);
-        /// Otherwise a single child would get the whole cell, and `find` would route every point of the cell to it.
         if (!canDivide(x_bounds) && !canDivide(y_bounds))
             return make_leaf();
 
