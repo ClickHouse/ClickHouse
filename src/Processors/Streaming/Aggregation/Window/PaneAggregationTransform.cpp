@@ -59,14 +59,18 @@ VectorWithMemoryTracking<PaneRows> splitRowsByPane(const Columns & columns, Colu
     return panes;
 }
 
-void addRowsToPanes(Chunk chunk, PaneStates & pane_states)
+void addRowsToPanes(Chunk chunk, PaneStates & pane_states, const std::optional<Int64> & last_watermark)
 {
     if (!chunk.hasRows())
         return;
 
     const auto pane_start_column = extractPaneStartColumn(chunk);
     for (const auto & pane : splitRowsByPane(chunk.getColumns(), assert_cast<const ColumnInt64 &>(*pane_start_column).getData()))
-        pane_states.getOrCreatePane(pane.pane_start).addRows(pane.columns, pane.num_rows);
+    {
+        const bool is_pane_closed = last_watermark && pane_states.isPaneClosed(pane.pane_start, *last_watermark);
+        if (!is_pane_closed)
+            pane_states.getOrCreatePane(pane.pane_start).addRows(pane.columns, pane.num_rows);
+    }
 }
 
 void pushClosedPane(ClosedPane closed_pane, PendingChunks & pending_outputs)
@@ -148,8 +152,8 @@ void PaneAggregationTransform::work()
     }
     else if (const auto marker = pending_input->getChunkInfos().get<WatermarkMarker>())
     {
-        const Int64 watermark = toTimeUnits(marker->watermark, *time_attribute_type);
-        if (auto closed_pane = pane_states.tryCloseOldestPane(watermark))
+        last_watermark = toTimeUnits(marker->watermark, *time_attribute_type);
+        if (auto closed_pane = pane_states.tryCloseOldestPane(*last_watermark))
         {
             pushClosedPane(std::move(*closed_pane), pending_outputs);
         }
@@ -172,7 +176,7 @@ void PaneAggregationTransform::work()
     }
     else
     {
-        addRowsToPanes(std::move(*pending_input), pane_states);
+        addRowsToPanes(std::move(*pending_input), pane_states, last_watermark);
         pending_input.reset();
     }
 }

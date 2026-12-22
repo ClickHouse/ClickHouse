@@ -31,6 +31,7 @@ private:
     DequeWithMemoryTracking<Chunk> pending_outputs;
 
     PaneStates pane_states;
+    std::optional<Int64> last_watermark;
 };
 
 }
