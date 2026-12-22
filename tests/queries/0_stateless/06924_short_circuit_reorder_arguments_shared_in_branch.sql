@@ -30,8 +30,10 @@ FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 SELECT
     substring(log_comment, 1, length(log_comment) - 2) AS name,
-    anyIf(ProfileEvents['FunctionExecute'], endsWith(log_comment, '_1'))
-        < anyIf(ProfileEvents['FunctionExecute'], endsWith(log_comment, '_0')) AS fewer_function_executions,
+    countIf(endsWith(log_comment, '_0')) AS runs_without_reordering,
+    countIf(endsWith(log_comment, '_1')) AS runs_with_reordering,
+    sign(toInt64(anyIf(ProfileEvents['FunctionExecute'], endsWith(log_comment, '_1')))
+        - toInt64(anyIf(ProfileEvents['FunctionExecute'], endsWith(log_comment, '_0')))) AS function_executions_difference,
     anyIf(ProfileEvents['ShortCircuitArgumentsReordered'], endsWith(log_comment, '_1')) > 0 AS reordered
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND match(log_comment, '^06924_[a-z_]+_[01]$')

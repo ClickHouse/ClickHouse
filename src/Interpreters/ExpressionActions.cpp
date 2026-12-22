@@ -545,33 +545,40 @@ static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> processShortCirc
     auto lazy_executed_nodes = find_lazy_executed_nodes();
 
     /// A lazily executed node of a reordered argument that is also used outside it is executed again by each use, so such an argument
-    /// is executed first again. This only shrinks the lazy set.
+    /// is executed first again.
     /// A lazily executed function keeps its `short_circuit_eager_arguments` entry: its heavy argument is lazy in either order.
-    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, VectorWithMemoryTracking<const ActionsDAG::Node *>> restored_nodes_used_outside;
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, VectorWithMemoryTracking<const ActionsDAG::Node *>> restored_shared_nodes;
     for (const auto & [node, _] : short_circuit_eager_arguments)
     {
-        auto nodes_used_outside = getLazilyExecutedNodesUsedOutside(node->children.front(), lazy_executed_nodes, reverse_info);
-        if (!nodes_used_outside.empty())
+        auto shared_nodes = getLazilyExecutedNodesUsedOutside(node->children.front(), lazy_executed_nodes, reverse_info);
+        if (!shared_nodes.empty())
         {
             short_circuit_nodes.at(node).arguments_with_disabled_lazy_execution = {0};
-            restored_nodes_used_outside[node] = std::move(nodes_used_outside);
+            restored_shared_nodes[node] = std::move(shared_nodes);
         }
     }
 
-    /// If none of the nodes used outside is executed on all rows after the restore (they are reached through a lazily executed
-    /// argument of another short-circuit function), each use executes them again in either order, so the reorder is kept.
+    /// If all the shared nodes stay lazily executed after the restore (they are reached only through a lazily executed argument
+    /// of another short-circuit function), each use executes them again in either order, so the reorder is given back.
+    /// Giving it back can make a node lazy again for another restored function, so this repeats until nothing changes.
     /// Example: `if(x, heavy(y), 0) AND z` with `y` used in a branch of another `if`.
-    bool order_changed = !restored_nodes_used_outside.empty();
+    bool order_changed = !restored_shared_nodes.empty();
     while (order_changed)
     {
         lazy_executed_nodes = find_lazy_executed_nodes();
-        order_changed = std::erase_if(restored_nodes_used_outside, [&](const auto & entry)
+        order_changed = false;
+        for (auto it = restored_shared_nodes.begin(); it != restored_shared_nodes.end();)
         {
-            if (!std::ranges::all_of(entry.second, [&](const auto * node) { return isLazilyExecuted(node, lazy_executed_nodes); }))
-                return false;
-            short_circuit_nodes.at(entry.first).arguments_with_disabled_lazy_execution = {short_circuit_eager_arguments.at(entry.first)};
-            return true;
-        }) > 0;
+            const auto & [node, shared_nodes] = *it;
+            if (std::ranges::all_of(shared_nodes, [&](const auto * shared) { return isLazilyExecuted(shared, lazy_executed_nodes); }))
+            {
+                short_circuit_nodes.at(node).arguments_with_disabled_lazy_execution = {short_circuit_eager_arguments.at(node)};
+                it = restored_shared_nodes.erase(it);
+                order_changed = true;
+            }
+            else
+                ++it;
+        }
     }
 
     return lazy_executed_nodes;
