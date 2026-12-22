@@ -40,6 +40,8 @@ namespace ProfileEvents
     extern const Event KeeperNodesStoragePreprocessLockWaitMicroseconds;
     extern const Event KeeperPreprocessPrefetchLookups;
     extern const Event KeeperPreprocessPrefetchAbsent;
+    extern const Event KeeperNodesIndexLookupLockWaitMicroseconds;
+    extern const Event KeeperNodesIndexWriteLockWaitMicroseconds;
 }
 
 namespace DB
@@ -247,6 +249,13 @@ KeeperMemNodesStorage::NodeHolder KeeperMemNodesStorage::getCommittedNode(std::s
     return {&node_it->value};
 }
 
+const KeeperMemNode * KeeperMemNodesStorage::findCommittedNodeForPreprocessing(std::string_view path)
+{
+    ProfiledSharedLock lock(index_mutex, ProfileEvents::KeeperNodesIndexLookupLockWaitMicroseconds);
+    auto node_it = container.find(path);
+    return node_it == container.end() ? nullptr : &node_it->value;
+}
+
 std::pair<KeeperMemNodesStorage::UncommittedNodesIterator, bool> KeeperMemNodesStorage::addUncommittedNode(std::string path, UncommittedNode node)
 {
     auto [it, added] = uncommitted_nodes.emplace(std::move(path), std::move(node));
@@ -277,21 +286,14 @@ KeeperMemNodesStorage::UncommittedNodeRef KeeperMemNodesStorage::getUncommittedN
     if (!prefetched_absent.empty() && prefetched_absent.contains(path))
         return {};
 
-    std::shared_ptr<Node> node;
-    {
-        ProfiledSharedLock lock(*storage_mutex, ProfileEvents::KeeperNodesStoragePreprocessLockWaitMicroseconds);
-        if (auto node_it = container.find(path); node_it != container.end())
-        {
-            const auto & committed_node = node_it->value;
-            node = std::make_shared<Node>();
-            node->shallowCopy(committed_node);
-        }
-    }
-
-    if (!node)
+    const Node * committed_node = findCommittedNodeForPreprocessing(path);
+    if (!committed_node)
         return {};
 
-    auto [node_it, _] = addUncommittedNode(std::string{path}, UncommittedNode{.node = node});
+    auto node = std::make_shared<Node>();
+    node->shallowCopy(*committed_node);
+
+    auto [node_it, _] = addUncommittedNode(std::string{path}, UncommittedNode{.node = std::move(node)});
     uncommitted_zxid_to_nodes[0].insert(node_it);
     return {node_it};
 }
@@ -325,8 +327,15 @@ bool KeeperMemNodesStorage::getUncommittedNodeSimple(std::string_view path, Keep
     if (!prefetched_absent.empty() && prefetched_absent.contains(path))
         return false;
 
-    ProfiledSharedLock lock(*storage_mutex, ProfileEvents::KeeperNodesStoragePreprocessLockWaitMicroseconds);
-    return getCommittedNodeSimple(path, out_stats, out_data);
+    const Node * committed_node = findCommittedNodeForPreprocessing(path);
+    if (!committed_node)
+        return false;
+
+    if (out_stats)
+        *out_stats = committed_node->stats;
+    if (out_data)
+        *out_data = std::string{committed_node->getData()};
+    return true;
 }
 
 void KeeperMemNodesStorage::prefetchCommittedNodes()
@@ -339,29 +348,27 @@ void KeeperMemNodesStorage::prefetchCommittedNodes()
     if (todo == 0)
         return;
 
-    std::vector<std::shared_ptr<Node>> found(todo);
+    /// The nodes are copied after the lock is released: see `index_mutex`.
+    std::vector<const Node *> committed(todo, nullptr);
     {
-        ProfiledSharedLock lock(*storage_mutex, ProfileEvents::KeeperNodesStoragePreprocessLockWaitMicroseconds);
+        ProfiledSharedLock lock(index_mutex, ProfileEvents::KeeperNodesIndexLookupLockWaitMicroseconds);
         for (size_t i = 0; i < todo; ++i)
-        {
             if (auto node_it = container.find(prefetch_paths[i]); node_it != container.end())
-            {
-                found[i] = std::make_shared<Node>();
-                found[i]->shallowCopy(node_it->value);
-            }
-        }
+                committed[i] = &node_it->value;
     }
 
     size_t absent = 0;
     for (size_t i = 0; i < todo; ++i)
     {
-        if (!found[i])
+        if (!committed[i])
         {
             prefetched_absent.insert(prefetch_paths[i]);
             ++absent;
             continue;
         }
-        auto [node_it, added] = addUncommittedNode(std::string{prefetch_paths[i]}, UncommittedNode{.node = std::move(found[i])});
+        auto node = std::make_shared<Node>();
+        node->shallowCopy(*committed[i]);
+        auto [node_it, added] = addUncommittedNode(std::string{prefetch_paths[i]}, UncommittedNode{.node = std::move(node)});
         if (added)
             uncommitted_zxid_to_nodes[0].insert(node_it);
     }
@@ -398,6 +405,7 @@ bool KeeperMemNodesStorage::addCommittedNodeIfNotExists(std::string_view path, c
     node.setData(data);
     if (out_digest)
         addToDigest(*out_digest, node.getDigest(path));
+    ProfiledExclusiveLock index_lock(index_mutex, ProfileEvents::KeeperNodesIndexWriteLockWaitMicroseconds);
     auto [map_key, _] = container.insert(std::string{path}, std::move(node));
     /// Take child path from key owned by map.
     auto child_name = Coordination::getBaseNodeName(map_key->getKey());
@@ -431,6 +439,7 @@ bool KeeperMemNodesStorage::addCommittedNodeIfNotExists(std::string_view path, c
 
 void KeeperMemNodesStorage::updateCommittedNode(std::string_view path, std::optional<const KeeperNodeStats *> new_stats, std::optional<std::string_view> new_data, uint64_t * out_digest)
 {
+    ProfiledExclusiveLock index_lock(index_mutex, ProfileEvents::KeeperNodesIndexWriteLockWaitMicroseconds);
     container.updateValue(
         path,
         [&](Node & node)
@@ -451,6 +460,8 @@ void KeeperMemNodesStorage::updateCommittedNode(std::string_view path, std::opti
 
 void KeeperMemNodesStorage::removeCommittedNode(std::string_view path)
 {
+    ProfiledExclusiveLock index_lock(index_mutex, ProfileEvents::KeeperNodesIndexWriteLockWaitMicroseconds);
+
     /// Remove the name from the children of the parent before the node is erased: the set of children holds a view
     /// of the key of the node, and `erase` frees the key when no read view is outstanding (as `removeNode` does).
     if (path != "/")
@@ -472,6 +483,7 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
     /// The caller doesn't hold storage_mutex; there's no throttling here, so just hold it for the
     /// whole load.
     std::lock_guard lock(*storage_mutex);
+    ProfiledExclusiveLock index_lock(index_mutex, ProfileEvents::KeeperNodesIndexWriteLockWaitMicroseconds);
 
     Stopwatch watch;
     const size_t threads = getSnapshotLoadThreads(*keeper_context);
@@ -950,6 +962,8 @@ std::unique_ptr<KeeperNodesReadView> KeeperMemNodesStorage::issueReadView()
 void KeeperMemNodesStorage::retireReadView(std::unique_ptr<Container::ReadView> view) noexcept
 {
     std::lock_guard lock(*storage_mutex);
+    /// The last retired view frees the stale list elements.
+    ProfiledExclusiveLock index_lock(index_mutex, ProfileEvents::KeeperNodesIndexWriteLockWaitMicroseconds);
     container.retireReadView(std::move(view));
 }
 
@@ -1008,15 +1022,19 @@ void KeeperMemNodesStorage::commitDelta(Delta & delta, uint64_t * digest)
                 if (digest)
                     removeFromDigest(*digest, node_it->value.getDigest(path));
 
-                auto updated_node = container.updateValue(path, [&](auto & node)
+                Container::const_iterator updated_node;
                 {
-                    if constexpr (std::same_as<DeltaType, UpdateNodeStatDelta>)
-                        node.stats = operation.new_stats;
-                    else
-                        node.setData(operation.new_data);
+                    ProfiledExclusiveLock index_lock(index_mutex, ProfileEvents::KeeperNodesIndexWriteLockWaitMicroseconds);
+                    updated_node = container.updateValue(path, [&](auto & node)
+                    {
+                        if constexpr (std::same_as<DeltaType, UpdateNodeStatDelta>)
+                            node.stats = operation.new_stats;
+                        else
+                            node.setData(operation.new_data);
 
-                    node.invalidateDigestCache();
-                });
+                        node.invalidateDigestCache();
+                    });
+                }
 
                 if (digest)
                     addToDigest(*digest, updated_node->value.getDigest(path));
@@ -1353,6 +1371,7 @@ bool KeeperMemNodesStorage::createNode(
     created_node.stats = stat;
     created_node.setData(data);
 
+    ProfiledExclusiveLock index_lock(index_mutex, ProfileEvents::KeeperNodesIndexWriteLockWaitMicroseconds);
     auto [map_key, _] = container.insert(path, std::move(created_node));
     /// Take child path from key owned by map.
     auto child_path = Coordination::getBaseNodeName(map_key->getKey());
@@ -1364,6 +1383,7 @@ bool KeeperMemNodesStorage::createNode(
                 chassert(parent.stats.getNumChildren() == static_cast<int32_t>(parent.getChildren().size()));
             }
     );
+    index_lock.unlock();
 
     if (digest)
         addToDigest(*digest, map_key->getMapped()->value.getDigest(map_key->getKey()));
@@ -1382,6 +1402,7 @@ bool KeeperMemNodesStorage::removeNode(const std::string & path, int32_t version
     if (digest)
         removeFromDigest(*digest, node_it->value.getDigest(path));
 
+    ProfiledExclusiveLock index_lock(index_mutex, ProfileEvents::KeeperNodesIndexWriteLockWaitMicroseconds);
     container.updateValue(
         Coordination::parentNodePath(path),
         [child_basename = Coordination::getBaseNodeName(node_it->key)](KeeperMemNode & parent)
