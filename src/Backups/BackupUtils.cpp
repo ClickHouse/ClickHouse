@@ -226,19 +226,23 @@ AccessRightsElements getRequiredAccessToBackup(
 /// Whether normalizing the function names renames a column of a `SELECT` of a view or a projection: an expression without
 /// an alias, such as `ST_PointFromWKB(wkb)`, is named after its text, and the stored columns keep the old names.
 /// Every `SELECT` in the query is checked, since the columns of a subquery can reach the view through `*` or by name.
-/// The whole text of an expression is compared, since the name of a matcher such as `COLUMNS('wkb') APPLY (x -> ST_PointFromWKB(x))`
-/// leaves out its transformers, while the columns it expands to are named after them.
+/// The keys of an aggregate projection are stored as columns too, also when they are not selected.
+/// The whole text of an expression is compared, since the name of a matcher such as
+/// `COLUMNS('wkb') APPLY (x -> ST_PointFromWKB(x))` leaves out its transformers, while the columns it expands to are named after them.
 static bool normalizationRenamesSelectColumns(const IAST & ast)
 {
-    ASTPtr select_list;
+    ASTs column_lists;
     if (const auto * select_query = ast.as<ASTSelectQuery>())
-        select_list = select_query->select();
+        column_lists = {select_query->select()};
     else if (const auto * projection_query = ast.as<ASTProjectionSelectQuery>())
-        select_list = projection_query->select();
+        column_lists = {projection_query->select(), projection_query->groupBy()};
 
-    if (select_list)
+    for (const auto & column_list : column_lists)
     {
-        for (const auto & expression : select_list->children)
+        if (!column_list)
+            continue;
+
+        for (const auto & expression : column_list->children)
         {
             if (!expression->tryGetAlias().empty())
                 continue;

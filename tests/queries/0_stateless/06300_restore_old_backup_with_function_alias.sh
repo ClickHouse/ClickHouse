@@ -23,7 +23,12 @@ $CLICKHOUSE_LOCAL -q "
     CREATE TABLE pts_proj (id UInt32, wkb String, PROJECTION p (SELECT ST_PointFromWKB(wkb), count() GROUP BY ST_PointFromWKB(wkb)))
         ENGINE = MergeTree ORDER BY id;
     INSERT INTO pts_proj SELECT id, wkb FROM pts;
-    BACKUP TABLE pts, TABLE v, TABLE mv, TABLE mv_nested, TABLE mv_apply, TABLE pts_proj TO File('${dir}/backup/') FORMAT Null;
+    CREATE TABLE pts_proj_key (id UInt32, wkb String, PROJECTION p (SELECT count() GROUP BY ST_PointFromWKB(wkb)))
+        ENGINE = MergeTree ORDER BY id;
+    INSERT INTO pts_proj_key SELECT id, wkb FROM pts;
+    BACKUP TABLE pts, TABLE v, TABLE mv, TABLE mv_nested, TABLE mv_apply, TABLE pts_proj, TABLE pts_proj_key
+        TO File('${dir}/backup/') FORMAT Null;
+    DROP TABLE pts_proj_key;
     DROP TABLE pts_proj;
     DROP TABLE mv_apply;
     DROP TABLE mv_nested;
@@ -31,7 +36,7 @@ $CLICKHOUSE_LOCAL -q "
     DROP TABLE v;
     DROP TABLE pts" "${local_args[@]}"
 
-for table in pts v mv mv_nested mv_apply pts_proj; do
+for table in pts v mv mv_nested mv_apply pts_proj pts_proj_key; do
     $CLICKHOUSE_LOCAL --param_metadata="${dir}/backup/metadata/default/${table}.sql" --param_copy="${dir}/${table}.sql" -q "
         SET engine_file_truncate_on_insert = 1;
         INSERT INTO FUNCTION file({copy:String}, 'RawBLOB')
@@ -49,7 +54,7 @@ $CLICKHOUSE_LOCAL -q "
 
 # Without an alias the column of the view or the projection is named after the old function name, which the restored `SELECT`
 # no longer produces, also when the column comes from a subquery or a matcher.
-for table in mv mv_nested mv_apply pts_proj; do
+for table in mv mv_nested mv_apply pts_proj pts_proj_key; do
     $CLICKHOUSE_LOCAL -q "RESTORE TABLE ${table} FROM File('${dir}/backup/') FORMAT Null" "${local_args[@]}" 2>&1 \
         | grep -o -m1 'CANNOT_RESTORE_TABLE'
 done
