@@ -865,14 +865,9 @@ bool containsBool(const IDataType & type)
 /// which gets its source element type as the hint, see `compositeSourceHint`) stored into a `Bool`, so that
 /// `tuple(toUInt8(2))` becomes `(true)` in a `Tuple(Bool)`, and a `Bool` holding another byte, such as
 /// `reinterpret(toUInt8(2), 'Bool')`. An exact caller keeps comparing the raw value, as before.
-///
-/// `IDataType::equals` ignores custom names, so it also holds for `Bool` and its storage type `UInt8` (and for
-/// composites such as `Tuple(UInt8)` and `Tuple(Bool)`); a `UInt8` value 2 must still be normalized to `true` for
-/// `Bool` by every caller. Like the identity check of `CAST`, require the full names to match too, which covers every
-/// nesting level.
 bool isIdentityConversion(const IDataType * from_type_hint, const IDataType & type, bool strict, bool convert_inexact_floats)
 {
-    if (!from_type_hint || !from_type_hint->equals(type) || from_type_hint->getName() != type.getName())
+    if (!from_type_hint || !from_type_hint->equals(type))
         return false;
     if (strict || !convert_inexact_floats)
         return true;
