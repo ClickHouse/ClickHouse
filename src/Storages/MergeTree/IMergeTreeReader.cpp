@@ -107,8 +107,6 @@ IMergeTreeReader::IMergeTreeReader(
     }
 
     const bool share_nested_offsets_setting = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
-    subcolumns_with_mismatched_storage_type.resize(getColumns().size(), false);
-    size_t col_pos = 0;
     for (const auto & column : getColumns())
     {
         auto column_and_serialization_in_part = getColumnAndSerializationInPart(column);
@@ -118,15 +116,15 @@ IMergeTreeReader::IMergeTreeReader(
         if (!column_and_serialization_in_part.frozen && column.isSubcolumn()
             && SerializationMap::mayBeKeyExistsSubcolumnName(column.getSubcolumnName()))
         {
-            const auto parent_in_part = part_columns.tryGetPhysical(column_to_read.getNameInStorage());
-            if (parent_in_part
-                && !parent_in_part->type->equals(*column.getTypeInStorage())
-                && SerializationMap::isKeyExistsSubcolumnInType(*column.getTypeInStorage(), column.getSubcolumnName()))
+            if (const auto parent_in_part = part_columns.tryGetPhysical(column_to_read.getNameInStorage());
+                parent_in_part
+                && SerializationMap::hasMismatchedTypeForKeyExistsSubcolumn(
+                    *parent_in_part->type, *column.getTypeInStorage(), column.getSubcolumnName()))
             {
-                subcolumns_with_mismatched_storage_type[col_pos] = true;
+                subcolumns_with_mismatched_storage_type.resize(getColumns().size(), false);
+                subcolumns_with_mismatched_storage_type[columns_to_read.size() - 1] = true;
             }
         }
-        ++col_pos;
 
         /// DROP/CLEAR invalidates both the physical and the current name; such a column is not filled from the marker.
         const bool dropped = alter_conversions

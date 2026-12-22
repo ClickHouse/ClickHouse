@@ -3,7 +3,6 @@
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnMap.h>
-#include <Columns/ColumnTuple.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <Common/Exception.h>
@@ -175,11 +174,9 @@ void SerializationMapKeyValue::deserializeBinaryBulkWithMultipleStreams(
         /// a `key_<k>` subcolumn already read this range.
         if (auto cached = getColumnWithNumReadRowsFromSubstreamsCache(cache, settings.path))
         {
-            const auto & cached_array = assert_cast<const ColumnArray &>(*cached->first);
-            const auto & keys_column = assert_cast<const ColumnTuple &>(cached_array.getData()).getColumn(0);
-            extractKeyExistsFromKeysArray(
-                keys_column, cached_array.getOffsets(), *key, column,
-                cached_array.size() - cached->second, cached_array.size());
+            extractKeyExistsFromMap(
+                *cached->first, *key, column,
+                cached->first->size() - cached->second, cached->first->size());
             return;
         }
 

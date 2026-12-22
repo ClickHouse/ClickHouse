@@ -102,22 +102,6 @@ SubcolumnSupportAnswers & getSubcolumnSupportAnswers(const IStorage & storage, S
     return it->second;
 }
 
-bool storageHasBucketedMapSerialization(const IStorage & storage, SubcolumnSupportCache & cache)
-{
-    auto & answers = getSubcolumnSupportAnswers(storage, cache);
-    if (!answers.bucketed_map_serialization)
-        answers.bucketed_map_serialization = storage.hasBucketedMapSerialization();
-    return *answers.bucketed_map_serialization;
-}
-
-bool storageSupportsMapKeyExistsSubcolumn(const IStorage & storage, SubcolumnSupportCache & cache)
-{
-    auto & answers = getSubcolumnSupportAnswers(storage, cache);
-    if (!answers.map_key_exists_subcolumn)
-        answers.map_key_exists_subcolumn = storage.supportsOptimizationToMapKeyExistsSubcolumn();
-    return *answers.map_key_exists_subcolumn;
-}
-
 bool metadataHasKeyOrIndexOnColumn(const StorageInMemoryMetadata & metadata, const String & column_name)
 {
     auto contains = [&](const Names & columns)
@@ -710,17 +694,6 @@ bool optimizeMapFunctionToKeys(FunctionNode & function_node, ColumnContext & ctx
     return true;
 }
 
-bool hasUnsupportedMapExistsKeyType(const IDataType & type)
-{
-    /// Dynamic / JSON / Variant keys (including nested inside Tuple / Array / Map) lose active
-    /// alternative or schema info when materialized through `ConstantNode::getValue` (`Field`)
-    /// or text round-tripping; non-comparable types cannot be verified by `compareAt`.
-    return anyInTypeTree(type, [](const IDataType & node)
-    {
-        return node.hasDynamicStructure() || isVariant(node) || !node.isComparable();
-    });
-}
-
 bool tryOptimizeMapKeyContainsToSubcolumn(
     QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx, bool negate)
 {
@@ -728,8 +701,13 @@ bool tryOptimizeMapKeyContainsToSubcolumn(
     /// stream instead of reassembling `m.keys` across all buckets (and `bucket_indexes`).
     auto storage = getStorageForColumnSource(ctx.column_source);
     auto storage_snapshot = getStorageSnapshotForColumnSource(ctx.column_source);
-    if (!storage || !storage_snapshot
-        || !storageSupportsMapKeyExistsSubcolumn(*storage, ctx.subcolumn_support_cache))
+    if (!storage || !storage_snapshot)
+        return false;
+
+    auto & answers = getSubcolumnSupportAnswers(*storage, ctx.subcolumn_support_cache);
+    if (!answers.map_key_exists_subcolumn)
+        answers.map_key_exists_subcolumn = storage->supportsOptimizationToMapKeyExistsSubcolumn();
+    if (!*answers.map_key_exists_subcolumn)
         return false;
 
     /// Preserve existing key and skip-index analysis on `m.keys` by falling back
@@ -748,7 +726,11 @@ bool tryOptimizeMapKeyContainsToSubcolumn(
 
     const auto & data_type_map = assert_cast<const DataTypeMap &>(*ctx.column.type);
     const auto & key_type = data_type_map.getKeyType();
-    if (hasUnsupportedMapExistsKeyType(*key_type))
+
+    /// Dynamic / JSON / Variant keys (including nested inside Tuple / Array / Map) lose active
+    /// alternative or schema info when materialized through `ConstantNode::getValue` (`Field`)
+    /// or text round-tripping; non-comparable types cannot be verified by `compareAt`.
+    if (anyInTypeTree(*key_type, [](const IDataType & t) { return t.hasDynamicStructure() || isVariant(t) || !t.isComparable(); }))
         return false;
 
     const Field & raw_value = second_argument_constant_node->getValue();
@@ -756,6 +738,7 @@ bool tryOptimizeMapKeyContainsToSubcolumn(
     if (anyFieldSatisfies(raw_value, [](const Field & f) { return f.isNull() || isNaNField(f); }))
         return false;
 
+    const auto & format_settings = getDefaultFormatSettings();
     const DataTypePtr raw_type = removeLowCardinalityAndNullable(second_argument_constant_node->getResultType());
     const DataTypePtr base_key_type = removeLowCardinality(key_type);
 
@@ -769,7 +752,7 @@ bool tryOptimizeMapKeyContainsToSubcolumn(
     else if ((isInteger(base_key_type) && isInteger(raw_type))
         || (isEnum(base_key_type) && isString(raw_type)))
     {
-        key_value = tryConvertFieldToType(raw_value, *base_key_type, raw_type.get(), getDefaultFormatSettings(), /*strict=*/ true);
+        key_value = tryConvertFieldToType(raw_value, *base_key_type, raw_type.get(), format_settings, /*strict=*/ true);
         if (key_value.isNull())
             return false;
     }
@@ -782,7 +765,6 @@ bool tryOptimizeMapKeyContainsToSubcolumn(
     if (!tmp_key_column->tryInsert(key_value))
         return false;
 
-    const auto & format_settings = getDefaultFormatSettings();
     const auto key_serialization = key_type->getDefaultSerialization();
     WriteBufferFromOwnString write_buf;
     key_serialization->serializeText(*tmp_key_column, 0, write_buf, format_settings);
@@ -809,17 +791,13 @@ bool tryOptimizeMapKeyContainsToSubcolumn(
         return false;
 
     /// Only rewrite to `m.exists_<key>` if the caller holds `SELECT` privilege on the rewritten target
-    /// column (matching `ColumnsDescription::getRequiredColumnsForAccessCheck`). Otherwise fall back so
+    /// column (matching `ColumnsDescription::getColumnNamesForSelectAccessCheck`). Otherwise fall back so
     /// queries authorized via an `ALIAS` grant (`GRANT SELECT(a)`) or an explicit subcolumn grant
     /// (`GRANT SELECT(`m.keys`)`) do not fail with `ACCESS_DENIED`.
+    if (const auto & table_id = storage->getStorageID(); table_id.hasDatabase())
     {
-        const auto & table_id = storage->getStorageID();
-        const auto access_rights = ctx.context->getAccess()->getAccessRightsWithImplicit();
-        const bool has_explicit_subcolumn_entry =
-            access_rights->isGranted(AccessType::SELECT, table_id.getDatabaseName(), table_id.getTableName(), column.name)
-            != access_rights->isGrantedInherited(AccessType::SELECT, table_id.getDatabaseName(), table_id.getTableName(), column.name);
-        const String & required_column = has_explicit_subcolumn_entry ? column.name : ctx.column.getNameInStorage();
-        if (!access_rights->isGranted(AccessType::SELECT, table_id.getDatabaseName(), table_id.getTableName(), required_column))
+        auto required_columns = storage_snapshot->getColumnNamesForSelectAccessCheck({column.name}, ctx.context, table_id);
+        if (!ctx.context->getAccess()->isGranted(AccessType::SELECT, table_id.getDatabaseName(), table_id.getTableName(), required_columns))
             return false;
     }
 
@@ -1519,8 +1497,13 @@ bool storageAllowsTransformer(
     auto & answers = getSubcolumnSupportAnswers(storage, cache);
 
     /// Without buckets the key subcolumn `m.key_<key>` reads the whole Map, so `m['key']` is not rewritten to it.
-    if (function_name == "arrayElement" && isMap(type) && !storageHasBucketedMapSerialization(storage, cache))
-        return false;
+    if (function_name == "arrayElement" && isMap(type))
+    {
+        if (!answers.bucketed_map_serialization)
+            answers.bucketed_map_serialization = storage.hasBucketedMapSerialization();
+        if (!*answers.bucketed_map_serialization)
+            return false;
+    }
 
     if (answers.all_transformers)
         return true;

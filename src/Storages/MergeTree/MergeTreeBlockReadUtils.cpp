@@ -125,12 +125,9 @@ bool injectRequiredColumnsRecursively(
             /// For `Map` `exists_<key>` subcolumns, a pending `ALTER MODIFY COLUMN` changing the parent column type
             /// (e.g. `Map(Float64, V)` -> `Map(Int64, V)`) can change key membership after conversion, so read the
             /// full parent column and extract the subcolumn after converting it.
-            const bool map_key_exists_type_mismatch = column_in_storage->isSubcolumn()
-                && SerializationMap::mayBeKeyExistsSubcolumnName(column_in_storage->getSubcolumnName())
-                && !column_in_part->type->equals(*column_in_storage->getTypeInStorage())
-                && SerializationMap::isKeyExistsSubcolumnInType(*column_in_storage->getTypeInStorage(), column_in_storage->getSubcolumnName());
             if (!column_in_storage->isSubcolumn()
-                || (!map_key_exists_type_mismatch
+                || (!SerializationMap::hasMismatchedTypeForKeyExistsSubcolumn(
+                        *column_in_part->type, *column_in_storage->getTypeInStorage(), column_in_storage->getSubcolumnName())
                     && column_in_part->type->tryGetSubcolumnType(
                            column_in_storage->getSubcolumnName(), data_part_info_for_reader.getSerialization(*column_in_part))))
             {

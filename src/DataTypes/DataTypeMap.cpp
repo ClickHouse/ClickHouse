@@ -5,7 +5,6 @@
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
-#include <Columns/ColumnsNumber.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeMapHelpers.h>
@@ -244,37 +243,31 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeMap::getDynamicSubcolumnInfo(s
     bool read_whole_map = map_version == MergeTreeMapSerializationVersion::WITH_BUCKETS
         && (key_type->hasDynamicStructure() || anyFieldSatisfies((*key_column)[0], isFloatZeroField));
 
-    SerializationPtr subcolumn_serialization;
-    DataTypePtr result_type;
+    DataTypePtr result_type = exists_only ? make_intrusive<DataTypeUInt8>() : value_type;
+    SerializationPtr result_serialization = exists_only ? SerializationNumber<UInt8>::create() : map_serialization.getValueSerialization();
+    DataTypePtr read_nested_type = exists_only ? make_intrusive<DataTypeArray>(key_type) : (read_whole_map ? getPtr() : nested);
+    SerializationPtr read_nested_serialization;
     if (exists_only)
     {
-        auto keys_array_serialization = SerializationArray::create(
+        read_nested_serialization = SerializationArray::create(
             SerializationNamed::create(map_serialization.getKeySerialization(), "keys", ISerialization::Substream::TupleElement),
             key_type);
         if (read_whole_map)
-            keys_array_serialization = SerializationMapKeysOrValues::create(keys_array_serialization, map_version);
-        subcolumn_serialization = SerializationMapKeyValue::create(
-            SerializationNumber<UInt8>::create(),
-            keys_array_serialization,
-            map_version,
-            key_column->getPtr(),
-            make_intrusive<DataTypeArray>(key_type),
-            read_whole_map,
-            /*exists_only_=*/ true);
-        result_type = make_intrusive<DataTypeUInt8>();
+            read_nested_serialization = SerializationMapKeysOrValues::create(read_nested_serialization, map_version);
     }
     else
     {
-        subcolumn_serialization = SerializationMapKeyValue::create(
-            map_serialization.getValueSerialization(),
-            read_whole_map ? map_serialization_ptr : map_serialization.getNestedSerialization(),
-            map_version,
-            key_column->getPtr(),
-            read_whole_map ? getPtr() : nested,
-            read_whole_map,
-            /*exists_only_=*/ false);
-        result_type = value_type;
+        read_nested_serialization = read_whole_map ? map_serialization_ptr : map_serialization.getNestedSerialization();
     }
+
+    auto subcolumn_serialization = SerializationMapKeyValue::create(
+        result_serialization,
+        read_nested_serialization,
+        map_version,
+        key_column->getPtr(),
+        read_nested_type,
+        read_whole_map,
+        exists_only);
 
     auto res = std::make_unique<SubcolumnInfo>();
     res->data = SubstreamData(std::move(subcolumn_serialization)).withType(std::move(result_type));
@@ -286,18 +279,12 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeMap::getDynamicSubcolumnInfo(s
     if (data.column)
     {
         const auto & column_map = assert_cast<const ColumnMap &>(*data.column);
+        auto subcolumn = res->data.type->createColumn();
         if (exists_only)
-        {
-            auto exists_column = ColumnUInt8::create();
-            extractKeyExistsFromMap(*column_map.getNestedColumnPtr(), *key_column->getPtr(), *exists_column, 0, data.column->size());
-            res->data.column = std::move(exists_column);
-        }
+            extractKeyExistsFromMap(*column_map.getNestedColumnPtr(), *key_column, *subcolumn, 0, data.column->size());
         else
-        {
-            auto value_column = value_type->createColumn();
-            extractKeyValueFromMap(*column_map.getNestedColumnPtr(), *key_column->getPtr(), *value_column, 0, data.column->size());
-            res->data.column = std::move(value_column);
-        }
+            extractKeyValueFromMap(*column_map.getNestedColumnPtr(), *key_column, *subcolumn, 0, data.column->size());
+        res->data.column = std::move(subcolumn);
     }
 
     return res;

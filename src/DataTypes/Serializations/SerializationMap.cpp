@@ -213,11 +213,12 @@ bool SerializationMap::mayBeKeyExistsSubcolumnName(std::string_view subcolumn_na
         || subcolumn_name.contains(".exists_");
 }
 
-bool SerializationMap::isKeyExistsSubcolumnInType(const IDataType & type, std::string_view subcolumn_name)
+bool SerializationMap::hasMismatchedTypeForKeyExistsSubcolumn(
+    const IDataType & actual_type, const IDataType & requested_type, std::string_view subcolumn_name)
 {
-    if (!mayBeKeyExistsSubcolumnName(subcolumn_name))
+    if (!mayBeKeyExistsSubcolumnName(subcolumn_name) || actual_type.equals(requested_type))
         return false;
-    auto info = type.tryGetSubcolumnInfo(subcolumn_name);
+    auto info = requested_type.tryGetSubcolumnInfo(subcolumn_name);
     return info && isKeyExistsSubcolumn(info->substreams_path);
 }
 
