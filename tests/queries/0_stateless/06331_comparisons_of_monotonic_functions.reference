@@ -14,6 +14,7 @@ WHERE 0
 WHERE 0
 WHERE 0
 WHERE 0
+WHERE 0
 -- a function of a function
 WHERE 0
 WHERE 0
@@ -25,7 +26,7 @@ WHERE (__table1.f = 3.5) AND indexHint(floor(__table1.f) = 3)
 WHERE (__table1.f >= 5) AND (__table1.i = 1) AND indexHint(ceil(__table1.f) >= 3)
 WHERE (__table1.f < 4) AND indexHint(floor(__table1.f) <= 4)
 WHERE (__table1.f < 1) AND indexHint(round(__table1.f, 1) < 2)
-WHERE (__table1.f > 0) AND indexHint((-__table1.f) < 5)
+WHERE (__table1.i > 0) AND indexHint((-__table1.i) < 5)
 WHERE (__table1.i < 20) AND indexHint(intDiv(__table1.i, 10) < 5)
 WHERE (__table1.f > 5) AND indexHint(sign(__table1.f) >= 1)
 WHERE (__table1.f = 1.5) AND (__table1.i = 1) AND indexHint(floor(__table1.f) < 3) AND indexHint(floor(__table1.f) >= 0)
@@ -58,10 +59,12 @@ WHERE (floor(__table1.f) = 3) AND (__table1.g > 10)
 WHERE (floor(__table1.f) = 3) AND ((__table1.f > 10) OR (__table1.i = 1))
 WHERE ((floor(__table1.f) = 3) AND (__table1.f > 10)) OR (__table1.i = 1)
 WHERE (floor(__table1.f) != 3) AND (__table1.f > 10)
--- kept: a function that does not tell that it is monotonic there, an argument that is not the first one,
+-- kept: a function that does not tell that it is monotonic there (`-f` of a float with no upper end: a NaN is there for an index),
+-- an argument that is not the first one,
 -- a non-deterministic expression, types that are not plain numbers, a constant that is not a value of the type of the argument, a NaN
 WHERE ((__table1.f * 2) > 100) AND (__table1.f >= 5) AND (__table1.f <= 10)
 WHERE (abs(__table1.f) < 2) AND (__table1.f > 5)
+WHERE ((-__table1.f) > 3) AND (__table1.f > 0)
 WHERE ((__table1.f % 10) = 3) AND (__table1.f > 100) AND (__table1.f < 200)
 WHERE (pow(2, __table1.i) > 100) AND (__table1.i < 1)
 WHERE (floor(rand() / 1000000) = 3) AND ((rand() / 1000000) > 10)
@@ -90,5 +93,5 @@ WHERE (ceil(__table1.f) >= 3) AND (__table1.f >= 5)
 5
 5
 -- the rows are the same with and without the optimization, also for NaN, inf, -0 and NULL
-0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	5	0	3926	5	4	5206	5060	4878	400	4637	0	4547	118	4642	0	5	0	3800	0	0	4290	0	49	49	49	25	49	25	97	0	0	0	0	20	4399	0	0	0	0	0	0	0	0	0	0	0	0	20	0	0	5206	4739	111	118	111	4628	172	128	128	3840	4080	4000	9000	2000	220	214	4878	0	0	4642	0
-0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	5	0	3926	5	4	5206	5060	4878	400	4637	0	4547	118	4642	0	5	0	3800	0	0	4290	0	49	49	49	25	49	25	97	0	0	0	0	20	4399	0	0	0	0	0	0	0	0	0	0	0	0	20	0	0	5206	4739	111	118	111	4628	172	128	128	3840	4080	4000	9000	2000	220	214	4878	0	0	4642	0
+0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	5	0	3926	5	4	5206	5060	9980	400	4637	0	4547	118	4642	0	5	0	3800	0	0	4290	0	49	49	49	25	49	25	97	0	0	0	0	20	4399	0	0	0	0	0	0	0	0	0	0	0	0	0	20	0	0	5206	4739	111	118	111	4628	172	128	128	3840	4080	4000	9000	2000	220	214	4878	0	0	4642	0
+0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	5	0	3926	5	4	5206	5060	9980	400	4637	0	4547	118	4642	0	5	0	3800	0	0	4290	0	49	49	49	25	49	25	97	0	0	0	0	20	4399	0	0	0	0	0	0	0	0	0	0	0	0	0	20	0	0	5206	4739	111	118	111	4628	172	128	128	3840	4080	4000	9000	2000	220	214	4878	0	0	4642	0

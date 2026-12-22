@@ -269,9 +269,10 @@ std::optional<Interval> getValuesOfFunction(const FunctionNode & function_node, 
         return Interval{.lower = value, .upper = value};
     }
 
+    /// An end that is absent is asked about as the index analysis does it, so that a function answers the same.
     const auto argument_type = removeNullable(function_node.getArguments().getNodes().front()->getResultType());
-    const auto monotonicity
-        = function_node.getFunction()->getMonotonicityForRange(*argument_type, lower.value_or(Field()), upper.value_or(Field()));
+    const auto monotonicity = function_node.getFunction()->getMonotonicityForRange(
+        *argument_type, lower ? *lower : Field(NEGATIVE_INFINITY), upper ? *upper : Field(POSITIVE_INFINITY));
     if (!monotonicity.is_monotonic)
         return {};
 

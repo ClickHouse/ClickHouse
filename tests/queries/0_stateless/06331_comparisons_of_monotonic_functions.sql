@@ -35,7 +35,8 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE trunc(f) = -3 AND f >= -2) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE round(f, 1) < 2 AND f > 5) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE floor(f, -1) = 30 AND f < 10) WHERE explain LIKE 'WHERE%';
-SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE -f > 3 AND f > 0) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE -i > 3 AND i > 0) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE -f > 3 AND f > 0 AND f < 100) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE intDiv(i, 10) = 5 AND i < 20) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE f + 1 < 3 AND f >= 5 AND f <= 10) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE f / 2 > 100 AND f >= 5 AND f <= 10) WHERE explain LIKE 'WHERE%';
@@ -55,7 +56,7 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE ceil(f) >= 3 AND i = 1 AND f >= 5) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE f < 4 AND floor(f) <= 4) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE round(f, 1) < 2 AND f < 1) WHERE explain LIKE 'WHERE%';
-SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE -f < 5 AND f > 0) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE -i < 5 AND i > 0) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE intDiv(i, 10) < 5 AND i < 20) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE sign(f) >= 1 AND f > 5) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE floor(f) < 3 AND i = 1 AND floor(f) >= 0 AND f = 1.5) WHERE explain LIKE 'WHERE%';
@@ -88,10 +89,12 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE floor(f) = 3 AND (f > 10 OR i = 1)) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE (floor(f) = 3 AND f > 10) OR i = 1) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE floor(f) != 3 AND f > 10) WHERE explain LIKE 'WHERE%';
-SELECT '-- kept: a function that does not tell that it is monotonic there, an argument that is not the first one,';
+SELECT '-- kept: a function that does not tell that it is monotonic there (`-f` of a float with no upper end: a NaN is there for an index),';
+SELECT '-- an argument that is not the first one,';
 SELECT '-- a non-deterministic expression, types that are not plain numbers, a constant that is not a value of the type of the argument, a NaN';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE f * 2 > 100 AND f >= 5 AND f <= 10) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE abs(f) < 2 AND f > 5) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE -f > 3 AND f > 0) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE f % 10 = 3 AND f > 100 AND f < 200) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE pow(2, i) > 100 AND i < 1) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE floor(rand() / 1000000) = 3 AND rand() / 1000000 > 10) WHERE explain LIKE 'WHERE%';
@@ -128,7 +131,8 @@ SELECT
     (SELECT count() FROM t_monotonic_functions WHERE trunc(f) = -3 AND f >= -2),
     (SELECT count() FROM t_monotonic_functions WHERE round(f, 1) < 2 AND f > 5),
     (SELECT count() FROM t_monotonic_functions WHERE floor(f, -1) = 30 AND f < 10),
-    (SELECT count() FROM t_monotonic_functions WHERE -f > 3 AND f > 0),
+    (SELECT count() FROM t_monotonic_functions WHERE -i > 3 AND i > 0),
+    (SELECT count() FROM t_monotonic_functions WHERE -f > 3 AND f > 0 AND f < 100),
     (SELECT count() FROM t_monotonic_functions WHERE intDiv(i, 10) = 5 AND i < 20),
     (SELECT count() FROM t_monotonic_functions WHERE f + 1 < 3 AND f >= 5 AND f <= 10),
     (SELECT count() FROM t_monotonic_functions WHERE f / 2 > 100 AND f >= 5 AND f <= 10),
@@ -146,7 +150,7 @@ SELECT
     (SELECT count() FROM t_monotonic_functions WHERE ceil(f) >= 3 AND i = 1 AND f >= 5),
     (SELECT count() FROM t_monotonic_functions WHERE f < 4 AND floor(f) <= 4),
     (SELECT count() FROM t_monotonic_functions WHERE round(f, 1) < 2 AND f < 1),
-    (SELECT count() FROM t_monotonic_functions WHERE -f < 5 AND f > 0),
+    (SELECT count() FROM t_monotonic_functions WHERE -i < 5 AND i > 0),
     (SELECT count() FROM t_monotonic_functions WHERE intDiv(i, 10) < 5 AND i < 20),
     (SELECT count() FROM t_monotonic_functions WHERE sign(f) >= 1 AND f > 5),
     (SELECT count() FROM t_monotonic_functions WHERE floor(f) < 3 AND i = 1 AND floor(f) >= 0 AND f = 1.5),
@@ -176,6 +180,7 @@ SELECT
     (SELECT count() FROM t_monotonic_functions WHERE floor(f) != 3 AND f > 10),
     (SELECT count() FROM t_monotonic_functions WHERE f * 2 > 100 AND f >= 5 AND f <= 10),
     (SELECT count() FROM t_monotonic_functions WHERE abs(f) < 2 AND f > 5),
+    (SELECT count() FROM t_monotonic_functions WHERE -f > 3 AND f > 0),
     (SELECT count() FROM t_monotonic_functions WHERE f % 10 = 3 AND f > 100 AND f < 200),
     (SELECT count() FROM t_monotonic_functions WHERE pow(2, i) > 100 AND i < 1),
     (SELECT count() FROM t_monotonic_functions WHERE floor(rand() / 1000000) = 3 AND rand() / 1000000 > 10),
@@ -218,7 +223,8 @@ SELECT
     (SELECT count() FROM t_monotonic_functions WHERE trunc(f) = -3 AND f >= -2),
     (SELECT count() FROM t_monotonic_functions WHERE round(f, 1) < 2 AND f > 5),
     (SELECT count() FROM t_monotonic_functions WHERE floor(f, -1) = 30 AND f < 10),
-    (SELECT count() FROM t_monotonic_functions WHERE -f > 3 AND f > 0),
+    (SELECT count() FROM t_monotonic_functions WHERE -i > 3 AND i > 0),
+    (SELECT count() FROM t_monotonic_functions WHERE -f > 3 AND f > 0 AND f < 100),
     (SELECT count() FROM t_monotonic_functions WHERE intDiv(i, 10) = 5 AND i < 20),
     (SELECT count() FROM t_monotonic_functions WHERE f + 1 < 3 AND f >= 5 AND f <= 10),
     (SELECT count() FROM t_monotonic_functions WHERE f / 2 > 100 AND f >= 5 AND f <= 10),
@@ -236,7 +242,7 @@ SELECT
     (SELECT count() FROM t_monotonic_functions WHERE ceil(f) >= 3 AND i = 1 AND f >= 5),
     (SELECT count() FROM t_monotonic_functions WHERE f < 4 AND floor(f) <= 4),
     (SELECT count() FROM t_monotonic_functions WHERE round(f, 1) < 2 AND f < 1),
-    (SELECT count() FROM t_monotonic_functions WHERE -f < 5 AND f > 0),
+    (SELECT count() FROM t_monotonic_functions WHERE -i < 5 AND i > 0),
     (SELECT count() FROM t_monotonic_functions WHERE intDiv(i, 10) < 5 AND i < 20),
     (SELECT count() FROM t_monotonic_functions WHERE sign(f) >= 1 AND f > 5),
     (SELECT count() FROM t_monotonic_functions WHERE floor(f) < 3 AND i = 1 AND floor(f) >= 0 AND f = 1.5),
@@ -266,6 +272,7 @@ SELECT
     (SELECT count() FROM t_monotonic_functions WHERE floor(f) != 3 AND f > 10),
     (SELECT count() FROM t_monotonic_functions WHERE f * 2 > 100 AND f >= 5 AND f <= 10),
     (SELECT count() FROM t_monotonic_functions WHERE abs(f) < 2 AND f > 5),
+    (SELECT count() FROM t_monotonic_functions WHERE -f > 3 AND f > 0),
     (SELECT count() FROM t_monotonic_functions WHERE f % 10 = 3 AND f > 100 AND f < 200),
     (SELECT count() FROM t_monotonic_functions WHERE pow(2, i) > 100 AND i < 1),
     (SELECT count() FROM t_monotonic_functions WHERE floor(rand() / 1000000) = 3 AND rand() / 1000000 > 10),
