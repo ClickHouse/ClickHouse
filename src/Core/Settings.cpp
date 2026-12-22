@@ -11415,6 +11415,8 @@ In `clickhouse-local` it is enabled by default and can be explicitly disabled.
 Allow extracting common expressions from disjunctions in WHERE, PREWHERE, ON, HAVING and QUALIFY expressions. A logical expression like `(A AND B) OR (A AND C)` can be rewritten to `A AND (B OR C)`, which might help to utilize:
 - indices in simple filtering expressions
 - cross to inner join optimization
+
+In WHERE and PREWHERE, the disjuncts that several conjuncts share are also taken out of them if what is left of the conjuncts cannot be true together: `(A OR C) AND (B OR C)` is rewritten to `C` if `A AND B` is always false, for example `(x > 5 OR id = 7) AND (x < 3 OR id = 7)` is rewritten to `id = 7`.
 )", 0, \
         {"25.1", false, true, "Optimize WHERE, PREWHERE, ON, HAVING and QUALIFY expressions by extracting common expressions out from disjunction of conjunctions."}, \
         {"24.12", false, false, "Introduce setting to optimize WHERE, PREWHERE, ON, HAVING and QUALIFY expressions by extracting common expressions out from disjunction of conjunctions."}) \
