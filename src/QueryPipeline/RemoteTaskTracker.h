@@ -23,6 +23,8 @@
 namespace DB
 {
 
+class DistributedPlanStageProgress;
+using DistributedPlanStageProgressPtr = std::shared_ptr<DistributedPlanStageProgress>;
 class QueryLog;
 
 /// Tracks the tasks of a query on its stateless workers with one status poll per worker, which also keeps the query alive there.
@@ -38,7 +40,8 @@ public:
     /// One poll thread for each of the query's `workers`; the query is open on them with a lease of `query_lease_ms_`.
     /// `initial_query_id_` is the id of the query the tasks belong to, which their rows of `system.query_log` must have.
     RemoteTaskTracker(String unique_query_id_, String initial_query_id_, size_t workers, UInt64 query_lease_ms_, ContextPtr context_,
-        DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_);
+        DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_,
+        DistributedPlanStageProgressPtr stage_progress_);
     /// Ends the polls of workers the query was not cleaned up on.
     ~RemoteTaskTracker();
 
@@ -140,6 +143,8 @@ private:
     const String unique_query_id;
     const String initial_query_id;
     const UInt64 query_lease_ms;
+    /// Told about every task that succeeds, for the spans of the stages. Null when the query is not traced.
+    const DistributedPlanStageProgressPtr stage_progress;
     ContextPtr context;
     QueryStatusPtr query_status;
     /// Set only if the tasks' rows of `system.query_log` are written here, see `receivesWorkerQueryLog`.

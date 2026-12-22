@@ -114,6 +114,8 @@ struct RowRef
         {
             if (lhs.values_type == TypeIndex::UInt64 && rhs.values_type == TypeIndex::UInt64)
                 return static_cast<const UInt64 *>(lhs.values)[lhs_row] == static_cast<const UInt64 *>(rhs.values)[rhs_row];
+            if (lhs.values_type == TypeIndex::String && rhs.values_type == TypeIndex::String)
+                return SortCursorImpl::stringValuesEqual(lhs, lhs_row, rhs, rhs_row);
             if (!lhs.values)
                 return lhs.column->compareAt(lhs_row, rhs_row, *rhs.column, 1) == 0;
         }
@@ -202,13 +204,15 @@ struct RowRefWithOwnedChunk
         source_stream_index = 0;
     }
 
-    void set(SortCursor & cursor, SharedChunkPtr chunk);
-
-
-    [[nodiscard]] size_t firstNonEqualSortColumnsWith(size_t offset, const RowRefWithOwnedChunk & other) const
+    void set(SortCursor & cursor, const SharedChunkPtr & chunk)
     {
-        const auto & values = owned_chunk->sort_value_columns;
-        return RowRef::checkEqualsFirstNonEqual(values.size(), offset, values.data(), row_num, other.owned_chunk->sort_value_columns.data(), other.row_num);
+        if (owned_chunk != chunk)
+            owned_chunk = chunk;
+        row_num = cursor.impl->getRow();
+        all_columns = &owned_chunk->all_columns;
+        sort_columns = &owned_chunk->sort_columns;
+        current_cursor = cursor.impl;
+        source_stream_index = cursor.impl->order;
     }
 
     [[nodiscard]] bool hasEqualSortColumnsWith(const RowRefWithOwnedChunk & other) const

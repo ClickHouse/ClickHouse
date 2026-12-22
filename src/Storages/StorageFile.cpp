@@ -638,6 +638,9 @@ void listFilesWithRegexpMatchingImpl(
         (void)fs::canonical(pathFromString(candidate), canon_ec);
         if (canon_ec)
         {
+            /// A directory the walk entered but cannot search is skipped, as listing it does below.
+            if (canon_ec == std::errc::permission_denied && 0 != ::access(path_for_ls.c_str(), X_OK))
+                return;
             skipUnresolvableOrThrow(canon_ec, candidate);
             notePathLimitSkip(canon_ec, candidate, nullptr, pruning, SkippedYield::Match, SkippedYield::Match);
             return;
@@ -692,6 +695,10 @@ void listFilesWithRegexpMatchingImpl(
     const bool prefix_exists = fs::exists(pathFromString(prefix_without_globs), prefix_exists_ec);
     if (prefix_exists_ec)
     {
+        /// A subdirectory found while listing a readable directory that cannot be searched is skipped,
+        /// as listing it would be; its parent is the one that denies access.
+        if (prefix_exists_ec == std::errc::permission_denied && depth > 0 && prefix_without_globs == path_for_ls)
+            return;
         skipUnresolvableOrThrow(prefix_exists_ec, prefix_without_globs);
         notePathLimitSkip(prefix_exists_ec, prefix_without_globs, &suffix_with_globs, pruning, SkippedYield::Walk);
     }
@@ -867,6 +874,9 @@ void listFilesWithRegexpMatchingImpl(
         const bool is_directory = it->is_directory(is_dir_ec);
         if (is_dir_ec)
         {
+            /// An entry of a readable directory that cannot be searched cannot be resolved, which is that directory's denial.
+            if (is_dir_ec == std::errc::permission_denied && 0 != ::access(prefix_without_globs.c_str(), X_OK))
+                continue;
             skipUnresolvableOrThrow(is_dir_ec, full_path);
             /// Only an entry this level can select may hide a match.
             if (recursive || skip_regex || re2::RE2::FullMatch(file_name, matcher))
@@ -2408,6 +2418,11 @@ StorageFileSource::StorageFileSource(
     , count_in_one_chunk(count_in_one_chunk_)
     , lazy_row_index_registry(std::move(lazy_row_index_registry_))
 {
+    /// Before `readers_counter` is incremented: if the constructor throws, `beforeDestroy` does not run.
+    if (storage->format_name != "Distributed" && getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files]
+        && canUseNumRowsFromSchemaCache(storage->format_settings, getContext()))
+        num_rows_cache_header_hash = getColumnNamesHashForNumRowsCache(storage->format_name, storage->format_settings, block_for_format, getContext());
+
     if (!storage->use_table_fd)
     {
         read_lock = storage->lockRwlock(RWLockImpl::Read, getContext());
@@ -3429,8 +3444,7 @@ void StorageFileSource::addNumRowsToCache(const String & path, size_t num_rows) 
         return;
 
     auto key = getKeyForSchemaCache(path, storage->format_name, storage->format_settings, getContext());
-    StorageFile::getSchemaCache(getContext()).addNumRows(
-        key, num_rows, getColumnNamesHashForNumRowsCache(storage->format_name, storage->format_settings, block_for_format, getContext()));
+    StorageFile::getSchemaCache(getContext()).addNumRows(key, num_rows, num_rows_cache_header_hash);
 }
 
 std::optional<size_t> StorageFileSource::tryGetNumRowsFromCache(const String & path, time_t last_mod_time) const
@@ -3445,8 +3459,7 @@ std::optional<size_t> StorageFileSource::tryGetNumRowsFromCache(const String & p
         return last_mod_time;
     };
 
-    return schema_cache.tryGetNumRows(
-        key, get_last_mod_time, getColumnNamesHashForNumRowsCache(storage->format_name, storage->format_settings, block_for_format, getContext()));
+    return schema_cache.tryGetNumRows(key, get_last_mod_time, num_rows_cache_header_hash);
 }
 
 bool ReadFromFile::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
@@ -3528,6 +3541,24 @@ void ReadFromFile::updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_valu
     info = updateFormatPrewhereInfo(info, prewhere_info_value);
     query_info.prewhere_info = prewhere_info_value;
     output_header = std::make_shared<const Block>(info.source_header);
+}
+
+bool ReadFromFile::canRemoveUnusedColumns() const
+{
+    return canRemoveUnusedPrewhereInputsFromFormatInfo(info, query_info.row_level_filter);
+}
+
+ReadFromFile::RemoveUnusedColumnsResult
+ReadFromFile::removeUnusedColumns(
+    const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & /*inputs*/)
+{
+    auto dropped_output_positions = removeUnusedPrewhereInputsFromFormatInfo(info, query_info.row_level_filter, unneeded_output_positions);
+    if (!dropped_output_positions)
+        return {};
+
+    query_info.prewhere_info = info.prewhere_info;
+    output_header = std::make_shared<const Block>(info.source_header);
+    return {true, std::move(*dropped_output_positions)};
 }
 
 bool ReadFromFile::canUseLazyMaterialization() const
@@ -4083,6 +4114,16 @@ public:
 
     String getName() const override { return "StorageFileLazyRows"; }
 
+    void cancel(CancelReason reason) noexcept override
+    {
+        /// A partial result must still get the deferred columns of the rows already selected by the main branch.
+        if (reason == CancelReason::PartialResult)
+            return;
+
+        ISource::cancel(reason);
+    }
+    using ISource::cancel;
+
     Chunk generate() override
     {
         while (true)
@@ -4531,12 +4572,25 @@ private:
 };
 
 
+void StorageFile::throwIfReadOnly() const
+{
+    if (read_only)
+        throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "Table '{}' is in readonly mode", getStorageID().getNameForLogs());
+}
+
+void StorageFile::checkInsertIsAllowed(ContextPtr) const
+{
+    throwIfReadOnly();
+}
+
 SinkToStoragePtr StorageFile::write(
     const ASTPtr & query,
     const StorageMetadataPtr & metadata_snapshot,
     ContextPtr context,
     bool /*async_insert*/)
 {
+    throwIfReadOnly();
+
     if (!use_table_fd && archive_info.has_value())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Writing to archives is not supported");
 
@@ -4716,6 +4770,8 @@ void StorageFile::truncate(
     ContextPtr /* context */,
     TableExclusiveLockHolder &)
 {
+    throwIfReadOnly();
+
     if (is_path_with_globs)
         throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "Can't truncate table '{}' in readonly mode", getStorageID().getNameForLogs());
 
@@ -4982,7 +5038,7 @@ To read data stored in Hive-style `key=value/` directories, use the [`file`](/re
 
 SchemaCache & StorageFile::getSchemaCache(const ContextPtr & context)
 {
-    static SchemaCache schema_cache(context->getConfigRef().getUInt("schema_inference_cache_max_elements_for_file", DEFAULT_SCHEMA_CACHE_ELEMENTS));
+    static SchemaCache schema_cache(context->getConfigRefSlow().getUInt("schema_inference_cache_max_elements_for_file", DEFAULT_SCHEMA_CACHE_ELEMENTS));
     return schema_cache;
 }
 
