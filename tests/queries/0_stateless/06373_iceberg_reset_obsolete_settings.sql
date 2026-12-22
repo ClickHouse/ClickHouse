@@ -22,7 +22,8 @@ SETTINGS iceberg_format_version = 2, iceberg_compaction_max_rows_in_data_file = 
     iceberg_compaction_commit_batch_size = 5;
 INSERT INTO t VALUES (1);
 
-ALTER TABLE t MODIFY SETTING iceberg_compaction_max_rows_in_data_file = 2000;
+ALTER TABLE t MODIFY SETTING iceberg_compaction_max_rows_in_data_file = 2000; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t MODIFY SETTING iceberg_compaction_commit_batch_size = 10; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t RESET SETTING iceberg_compaction_max_rows_in_data_file, iceberg_compaction_max_bytes_in_data_file,
     iceberg_data_file_size_upper_threshold_compaction, iceberg_compaction_commit_batch_size;
 

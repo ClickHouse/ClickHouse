@@ -24,12 +24,12 @@ read_table &
 
 for i in $(seq 1 20); do
     ${CLICKHOUSE_CLIENT} --query "ALTER TABLE ${TABLE} MODIFY SETTING iceberg_compaction_delay_bias = ${i}"
-    ${CLICKHOUSE_CLIENT} --query "ALTER TABLE ${TABLE} MODIFY SETTING iceberg_compaction_commit_batch_size = ${i}"
+    ${CLICKHOUSE_CLIENT} --query "ALTER TABLE ${TABLE} MODIFY SETTING iceberg_compaction_max_rows_to_merge = ${i}"
 done
 
 wait
 
-${CLICKHOUSE_CLIENT} --query "SHOW CREATE TABLE ${TABLE}" | grep -o -E "iceberg_compaction_(delay_bias|commit_batch_size) = [0-9]+"
+${CLICKHOUSE_CLIENT} --query "SHOW CREATE TABLE ${TABLE}" | grep -o -E "iceberg_compaction_(delay_bias|max_rows_to_merge) = [0-9]+"
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${TABLE}"
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE ${TABLE}"

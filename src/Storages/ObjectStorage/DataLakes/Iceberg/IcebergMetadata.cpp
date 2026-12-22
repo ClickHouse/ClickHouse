@@ -1129,10 +1129,19 @@ void IcebergMetadata::checkAlterIsPossible(const AlterCommands & commands)
             "iceberg_compaction_parquet_row_group_size_bytes",
         });
 
-        auto check_setting = [](std::string_view setting_name)
+        auto check_setting = [](std::string_view setting_name, bool reset)
         {
-            /// Obsolete settings have no effect, but can still appear in table definitions after an upgrade.
-            if (!std::ranges::contains(modifiable_settings, setting_name) && !DataLakeStorageSettings::isObsolete(setting_name))
+            if (DataLakeStorageSettings::isObsolete(setting_name))
+            {
+                if (reset)
+                    return;
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Setting '{}' is obsolete and has no effect. Use RESET SETTING to remove it from the table definition.",
+                    setting_name);
+            }
+
+            if (!std::ranges::contains(modifiable_settings, setting_name))
                 throw Exception(
                     ErrorCodes::NOT_IMPLEMENTED,
                     "Setting '{}' cannot be modified for Iceberg storage. Modifiable settings: {}",
@@ -1143,9 +1152,9 @@ void IcebergMetadata::checkAlterIsPossible(const AlterCommands & commands)
         for (const auto & command : commands)
         {
             for (const auto & change : command.settings_changes)
-                check_setting(change.name);
+                check_setting(change.name, /* reset */ false);
             for (const auto & setting_name : command.settings_resets)
-                check_setting(setting_name);
+                check_setting(setting_name, /* reset */ true);
 
             /// Validates the values before anything is changed.
             DataLakeStorageSettings new_settings;
