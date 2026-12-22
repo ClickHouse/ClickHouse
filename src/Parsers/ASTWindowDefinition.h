@@ -1,10 +1,8 @@
 #pragma once
 
 #include <Core/IdentifierName.h>
-
-#include <Interpreters/WindowDescription.h>
-
 #include <Parsers/IAST.h>
+#include <Parsers/WindowFrameType.h>
 
 namespace Poco::JSON { class Object; }
 
@@ -20,11 +18,11 @@ struct ASTWindowDefinition : public IAST
     ASTPtr order_by;
 
     bool frame_is_default = true;
-    WindowFrame::FrameType frame_type = WindowFrame::FrameType::RANGE;
-    WindowFrame::BoundaryType frame_begin_type = WindowFrame::BoundaryType::Unbounded;
+    WindowFrameType frame_type = WindowFrameType::RANGE;
+    WindowFrameBoundaryType frame_begin_type = WindowFrameBoundaryType::Unbounded;
     ASTPtr frame_begin_offset;
     bool frame_begin_preceding = true;
-    WindowFrame::BoundaryType frame_end_type = WindowFrame::BoundaryType::Current;
+    WindowFrameBoundaryType frame_end_type = WindowFrameBoundaryType::Current;
     ASTPtr frame_end_offset;
     bool frame_end_preceding = false;
     /// Quoting of the parent window name as written in the query. Last, so it fits in the tail padding.

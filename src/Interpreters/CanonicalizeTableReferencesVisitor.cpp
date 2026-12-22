@@ -1,7 +1,7 @@
 #include <Interpreters/CanonicalizeTableReferencesVisitor.h>
 
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/ASTIdentifier.h>
 
 namespace DB
