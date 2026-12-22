@@ -49,9 +49,19 @@ private:
 class AvroDeserializer
 {
 public:
-    /// `absent_columns` are known to be missing from the file and get defaults even if `allow_missing_fields` is false.
-    AvroDeserializer(const Block & header, avro::ValidSchema schema, bool allow_missing_fields, bool null_as_default_, const FormatSettings & settings_, const NameSet & absent_columns = {});
-    AvroDeserializer(DataTypePtr data_type, const std::string & column_name, avro::ValidSchema schema, bool allow_missing_fields, bool null_as_default_, const FormatSettings & settings_);
+    /// `absent_columns` are known to be missing from the file and get defaults even if `allow_missing_fields` is false:
+    /// their `initial-default` from `column_mapper` if any (not for `absent_columns_without_default`), else the type default.
+    /// No field of the file is read into them.
+    AvroDeserializer(
+        const Block & header,
+        const avro::ValidSchema & schema,
+        bool allow_missing_fields,
+        bool null_as_default_,
+        const FormatSettings & settings_,
+        const NameSet & absent_columns_ = {},
+        const NameSet & absent_columns_without_default = {},
+        const ColumnMapper * column_mapper = nullptr);
+    AvroDeserializer(DataTypePtr data_type, const std::string & column_name, const avro::ValidSchema & schema, bool allow_missing_fields, bool null_as_default_, const FormatSettings & settings_);
 
     /// Not movable: stored closures capture `this` and references into `symbolic_skip_fn_map`.
     AvroDeserializer(const AvroDeserializer &) = delete;
@@ -92,12 +102,12 @@ private:
         Action(int target_column_idx_, DeserializeFn deserialize_fn_)
             : type(Deserialize)
             , target_column_idx(target_column_idx_)
-            , deserialize_fn(deserialize_fn_) {}
+            , deserialize_fn(std::move(deserialize_fn_)) {}
 
         explicit Action(SkipFn skip_fn_)
             : type(Skip)
             , target_column_idx(0)
-            , skip_fn(skip_fn_) {}
+            , skip_fn(std::move(skip_fn_)) {}
 
         Action(const VectorWithMemoryTracking<size_t> & nested_column_indexes_, const VectorWithMemoryTracking<DeserializeFn> & nested_deserializers_)
             : type(Nested)
@@ -138,7 +148,7 @@ private:
         Action(Type type_, VectorWithMemoryTracking<Action> actions_)
             : type(type_)
             , target_column_idx(0)
-            , actions(actions_) {}
+            , actions(std::move(actions_)) {}
 
         void deserializeNested(MutableColumns & columns, avro::Decoder & decoder, RowReadExtension & ext) const;
     };
@@ -148,6 +158,10 @@ private:
 
     /// Bitmap of columns found in Avro schema
     VectorWithMemoryTracking<bool> column_found;
+    NameSet absent_columns;
+    /// By column position.
+    VectorWithMemoryTracking<std::optional<Field>> absent_column_defaults;
+    DataTypes column_types;
     /// Deserialize/Skip actions for a row
     Action row_action;
     /// Map from name of named Avro type (record, enum, fixed) to SkipFn.
@@ -178,6 +192,8 @@ public:
 private:
     bool readRow(MutableColumns & columns, RowReadExtension & ext) override;
     void readPrefix() override;
+    /// The `Avro` segmentation engine prepends the OCF header to every segment.
+    bool everySegmentHasPrefix() const override { return true; }
 
     bool supportsCountRows() const override;
     size_t countRows(size_t max_block_size) override;
@@ -223,6 +239,8 @@ public:
     AvroSchemaReader(ReadBuffer & in_, bool confluent_, const FormatSettings & format_settings_);
 
     NamesAndTypesList readSchema() override;
+
+    [[nodiscard]] bool needSchemaInferenceHintsApplied() const override { return true; }
 
     /// If `allow_nullable_tuple_type` is false, a union [null, record] is converted to a plain
     /// Tuple instead of Nullable(Tuple). Schema inference passes

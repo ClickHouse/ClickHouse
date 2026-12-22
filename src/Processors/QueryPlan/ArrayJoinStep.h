@@ -26,6 +26,7 @@ public:
         , element_filter(other.element_filter ? std::optional<ActionsDAG>(other.element_filter->clone()) : std::nullopt)
         , element_filter_column_name(other.element_filter_column_name)
         , remove_element_filter_column(other.remove_element_filter_column)
+        , has_relaxed_filter_below(other.has_relaxed_filter_below)
     {}
 
     [[nodiscard]] String getName() const override { return "ArrayJoin"; }
@@ -48,6 +49,10 @@ public:
     [[nodiscard]] const std::optional<ActionsDAG> & getElementFilter() const { return element_filter; }
     [[nodiscard]] const String & getElementFilterColumnName() const { return element_filter_column_name; }
 
+    /// the filter push down adds a relaxed copy of a filter below the step only one time
+    [[nodiscard]] bool hasRelaxedFilterBelow() const { return has_relaxed_filter_below; }
+    void setHasRelaxedFilterBelow() { has_relaxed_filter_below = true; }
+
     void serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const override;
     void serialize(Serialization & ctx) const override;
     [[nodiscard]] bool isSerializable() const override { return true; }
@@ -63,11 +68,11 @@ public:
     [[nodiscard]] UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const override;
     RemoveUnusedColumnsResult removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
 
-private:
-    void updateOutputHeader() override;
-
     /// The columns of the input the step reads: the array joined ones, and the ones the filter of the elements reads.
     [[nodiscard]] NameSet getReadColumns() const;
+
+private:
+    void updateOutputHeader() override;
 
     ArrayJoin array_join;
     bool is_unaligned = false;
@@ -77,6 +82,7 @@ private:
     std::optional<ActionsDAG> element_filter;
     String element_filter_column_name;
     bool remove_element_filter_column = false;
+    bool has_relaxed_filter_below = false;
 };
 
 }

@@ -1,6 +1,8 @@
 #include <Columns/IColumn.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
 #include <Formats/FormatSettings.h>
@@ -11,6 +13,7 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTCreateHandlerQuery.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTQueryWithOutput.h>
@@ -20,8 +23,6 @@
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTViewTargets.h>
 #include <Parsers/FieldFromAST.h>
-#include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
-#include <Parsers/Access/ASTCreateRowPolicyQuery.h>
 #include <Parsers/TablePropertiesQueriesASTs.h>
 #include <Analyzer/Utils.h>
 #include <Common/SettingsChanges.h>
@@ -69,6 +70,13 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
                  if (const auto * select_query = ast->as<ASTSelectQuery>())
                  {
                      add_clause(select_query->settings());
+                     return clauses;
+                 }
+
+                 /// `INSERT ... SETTINGS param_x = ...` binds `x` for the whole statement, also for `PARTITION BY`.
+                 if (const auto * insert_query = ast->as<ASTInsertQuery>())
+                 {
+                     add_clause(insert_query->settings_ast);
                      return clauses;
                  }
 
@@ -145,24 +153,6 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
             else
                 visitChildren(ast);
         }
-        else if (auto * create_row_policy_query = dynamic_cast<ASTCreateRowPolicyQuery *>(ast.get()))
-        {
-            /// The filters are not children, see ASTCreateRowPolicyQuery::filters.
-            for (auto & [_, filter] : create_row_policy_query->filters)
-            {
-                if (filter)
-                    visit(filter);
-            }
-            visitChildren(ast);
-        }
-        else if (auto * create_masking_policy_query = dynamic_cast<ASTCreateMaskingPolicyQuery *>(ast.get()))
-        {
-            if (create_masking_policy_query->update_assignments)
-                visit(create_masking_policy_query->update_assignments);
-            if (create_masking_policy_query->where_condition)
-                visit(create_masking_policy_query->where_condition);
-            visitChildren(ast);
-        }
         else
             visitChildren(ast);
     }
@@ -205,6 +195,13 @@ bool needCastFromString(const DataTypePtr & type)
     return anyInTypeTree(*type, [](const IDataType & t) { return isVariant(t) || isDynamic(t) || isObject(t); });
 }
 
+/// Return true if the text of a `Field` of this type is not cast back from `String` to the same value:
+/// a `DateTime64` / `Time64` value is printed as a decimal, which a cast from `String` parses as date-time text.
+bool needExactLiteral(const DataTypePtr & type)
+{
+    return !needCastFromString(type) && anyInTypeTree(*type, [](const IDataType & t) { return isDateTime64(t) || isTime64(t); });
+}
+
 /// Build an AST literal for a query parameter, optionally wrapping it in a CAST.
 /// String literals don't need CAST to support substitutions in simple queries
 /// that don't support expressions (such as CREATE USER).
@@ -212,6 +209,25 @@ ASTPtr makeASTForQueryParameter(const Field & literal, const String & type_name,
 {
     if (typeid_cast<const DataTypeString *>(data_type.get()))
         return make_intrusive<ASTLiteral>(literal);
+    if (needExactLiteral(data_type))
+    {
+        /// The printed decimal of each `DateTime64` / `Time64` is cast back exactly through `Decimal128` of the same scale.
+        auto carrier_type = rewriteTypeTree(
+            data_type,
+            [](const DataTypePtr & type) -> DataTypePtr
+            {
+                if (isDateTime64(type) || isTime64(type))
+                    return make_intrusive<DataTypeDecimal<Decimal128>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal128>), getDecimalScale(*type));
+                /// Parsing the name checks the aggregate function's argument types, which may reject the decimals,
+                /// e.g. `SimpleAggregateFunction(timeSeriesGroupArray, ...)`.
+                if (typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type->getCustomName()))
+                    return type->cloneWithChildren(type->getChildren());
+                return type;
+            },
+            CustomizationPolicy::Refuse);
+        if (carrier_type)
+            return addTypeConversionToAST(addTypeConversionToAST(make_intrusive<ASTLiteral>(literal), carrier_type->getName()), type_name);
+    }
     return addTypeConversionToAST(make_intrusive<ASTLiteral>(literal), type_name);
 }
 
@@ -242,22 +258,23 @@ Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & 
     const SerializationPtr & serialization = data_type->getDefaultSerialization();
     try
     {
+        /// The messages of the parser, recorded in `system.errors`, may contain the value.
+        Exception::SuppressErrorCodesScope suppress_error_codes;
         if (name == "_request_body")
             serialization->deserializeWholeText(temp_column, read_buffer, format_settings);
         else
             serialization->deserializeTextEscaped(temp_column, read_buffer, format_settings);
     }
-    catch (Exception & e)
+    catch (const Exception & e)
     {
-        e.addMessage("value {} cannot be parsed as {} for query parameter '{}'", value, type_name, name);
-        throw;
+        /// The parser's message may contain the value, which may be secret (e.g. a key of `encrypt`).
+        throw Exception(e.code(), "Cannot parse query parameter {{{}:{}}}", name, type_name);
     }
 
     if (!read_buffer.eof())
         throw Exception(ErrorCodes::BAD_QUERY_PARAMETER,
-            "Value {} cannot be parsed as {} for query parameter '{}'"
-            " because it isn't parsed completely: only {} of {} bytes was parsed: {}",
-            value, type_name, name, read_buffer.count(), value.size(), value.substr(0, read_buffer.count()));
+            "Cannot parse query parameter {{{}:{}}} completely: only {} of {} bytes were parsed",
+            name, type_name, read_buffer.count(), value.size());
 
     Field literal;
 

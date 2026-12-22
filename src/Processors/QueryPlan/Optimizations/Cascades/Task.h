@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Processors/QueryPlan/Optimizations/Cascades/GroupExpression.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Group.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Cost.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Properties.h>
@@ -40,7 +41,7 @@ class OptimizeGroupTask final : public IOptimizationTask
 public:
     OptimizeGroupTask(GroupId group_id_, ExpressionProperties required_properties_)
         : group_id(group_id_)
-        , required_properties(required_properties_)
+        , required_properties(std::move(required_properties_))
     {}
 
     void execute(CascadesOptimizer & optimizer) override;
@@ -49,7 +50,7 @@ public:
 private:
     /// Stage 3: run the enforcer rules to a fixed point over the group's physical expressions
     /// and return the expressions they inserted; satisfying expressions update the best plan.
-    std::vector<GroupExpressionPtr> runEnforcementStage(CascadesOptimizer & optimizer, const GroupPtr & group) const;
+    GroupExpressions runEnforcementStage(CascadesOptimizer & optimizer, const GroupPtr & group) const;
 
     GroupId group_id;
     ExpressionProperties required_properties;
@@ -91,7 +92,7 @@ class OptimizeExpressionTask final : public IOptimizationTask
 public:
     OptimizeExpressionTask(GroupExpressionPtr expression_, ExpressionProperties required_properties_)
         : expression(expression_)
-        , required_properties(required_properties_)
+        , required_properties(std::move(required_properties_))
     {}
 
     void execute(CascadesOptimizer & optimizer) override;
@@ -108,7 +109,7 @@ class ApplyRuleTask final : public IOptimizationTask
 public:
     ApplyRuleTask(GroupExpressionPtr expression_, ExpressionProperties required_properties_, OptimizationRulePtr rule_)
         : expression(expression_)
-        , required_properties(required_properties_)
+        , required_properties(std::move(required_properties_))
         , rule(rule_)
     {}
 
@@ -116,7 +117,7 @@ public:
     [[nodiscard]] String describe() const override;
 
 private:
-    void updateMemo(const std::vector<GroupExpressionPtr> & new_expressions, CascadesOptimizer & optimizer);
+    void updateMemo(const GroupExpressions & new_expressions, CascadesOptimizer & optimizer);
 
     GroupExpressionPtr expression;
     ExpressionProperties required_properties;

@@ -27,6 +27,28 @@
 namespace DB
 {
 
+namespace
+{
+
+/// If the next value in `istr` has a simple type, which is encoded by one byte, skips this byte and returns
+/// the cached type and serialization. Otherwise returns `nullptr` and leaves `istr` as is.
+const SimpleDataTypesCache::Element * tryReadSimpleType(ReadBuffer & istr)
+{
+    char type_index = 0;
+    if (!istr.peek(type_index))
+        return nullptr;
+
+    const auto & cache = getSimpleDataTypesCache();
+    const auto binary_type_index = static_cast<BinaryTypeIndex>(static_cast<UInt8>(type_index));
+    if (!cache.hasElement(binary_type_index))
+        return nullptr;
+
+    istr.ignore();
+    return &cache.getElement(binary_type_index);
+}
+
+}
+
 namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
@@ -460,7 +482,7 @@ ISerialization::DeserializeBinaryBulkStatePtr SerializationDynamic::deserializeD
             }
             /// Add shared variant, Dynamic column should always have it.
             variants.push_back(ColumnDynamic::getSharedVariantDataType());
-            auto variant_type = std::make_shared<DataTypeVariant>(variants);
+            auto variant_type = make_intrusive<DataTypeVariant>(variants);
 
             /// Read statistics.
             if (settings.read_statistics)
@@ -723,7 +745,7 @@ void SerializationDynamic::serializeBinary(const Field & field, WriteBuffer & os
     /// Serialize NULL as Nothing type with no value.
     if (field.isNull())
     {
-        encodeDataType(std::make_shared<DataTypeNothing>(), ostr);
+        encodeDataType(make_intrusive<DataTypeNothing>(), ostr);
         return;
     }
 
@@ -739,6 +761,17 @@ void SerializationDynamic::deserializeBinary(Field & field, ReadBuffer & istr, c
     /// The type of every nested value comes from the data, decoded here, so nothing but the size of
     /// the input bounds the depth of the recursion.
     checkStackSize();
+
+    /// The type of a value of a simple type is encoded by one byte. Take its serialization from the cache instead of
+    /// decoding the type and looking up the serialization by the name of the type, which is slow for many small values.
+    if (const auto * element = tryReadSimpleType(istr))
+    {
+        if (isNothing(element->type))
+            field = Null();
+        else
+            element->serialization->deserializeBinary(field, istr, settings);
+        return;
+    }
 
     auto field_type = decodeDataType(istr, settings.binary.max_binary_type_complexity);
     if (isNothing(field_type))
@@ -767,14 +800,29 @@ void SerializationDynamic::serializeBinary(const ColumnDynamic & dynamic_column,
     /// Serialize NULL as Nothing type with no value.
     if (global_discr == ColumnVariant::NULL_DISCRIMINATOR)
     {
-        encodeDataType(std::make_shared<DataTypeNothing>(), ostr);
+        encodeDataType(make_intrusive<DataTypeNothing>(), ostr);
         return;
     }
-    /// Check if this value is in shared variant. In this case it's already
-    /// in desired binary format.
     if (global_discr == dynamic_column.getSharedVariantDiscriminator())
     {
+        /// Values in the shared variant are encoded with the default format settings. They differ from
+        /// the requested binary format only when a `JSON` inside has to be written as a string.
         auto value = dynamic_column.getSharedVariant().getDataAt(variant_column.offsetAt(row_num));
+        if (settings.binary.write_json_as_string)
+        {
+            ReadBufferFromMemory buf(value);
+            auto type = decodeDataType(buf);
+            if (type->hasDynamicStructure())
+            {
+                auto serialization = getDataTypesCache().getSerialization(type->getName(), type);
+                auto tmp_column = type->createColumn();
+                serialization->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
+                encodeDataType(type, ostr);
+                serialization->serializeBinary(*tmp_column, 0, ostr, settings);
+                return;
+            }
+        }
+
         ostr.write(value.data(), value.size());
         return;
     }
@@ -811,7 +859,7 @@ void SerializationDynamic::serializeForHashCalculation(const IColumn & column, s
         auto type_name = type->getName();
         auto serialization = getDataTypesCache().getSerialization(type_name, type);
         auto tmp_column = type->createColumn();
-        serialization->deserializeBinary(*tmp_column, value_buf, {});
+        serialization->deserializeBinary(*tmp_column, value_buf, getDefaultFormatSettings());
         serializeVariantForHashCalculation(*tmp_column, serialization, type, 0, ostr);
         return;
     }
@@ -873,14 +921,27 @@ void SerializationDynamic::deserializeBinary(ColumnDynamic & dynamic_column, Rea
     /// See the comment in the Field overload: this is the same recursion on the column-building path.
     checkStackSize();
 
-    auto variant_type = decodeDataType(istr, settings.binary.max_binary_type_complexity);
+    DataTypePtr variant_type;
+    String variant_type_name;
+    /// See the comment in the Field overload.
+    if (const auto * element = tryReadSimpleType(istr))
+    {
+        variant_type = element->type;
+        variant_type_name = element->name;
+    }
+    else
+    {
+        variant_type = decodeDataType(istr, settings.binary.max_binary_type_complexity);
+        if (!isNothing(variant_type))
+            variant_type_name = variant_type->getName();
+    }
+
     if (isNothing(variant_type))
     {
         dynamic_column.insertDefault();
         return;
     }
 
-    auto variant_type_name = variant_type->getName();
     const auto & variant_serialization = dynamic_column.getVariantSerialization(variant_type, variant_type_name);
     const auto & variant_info = dynamic_column.getVariantInfo();
     auto it = variant_info.variant_name_to_discriminator.find(variant_type_name);
@@ -905,13 +966,14 @@ void SerializationDynamic::deserializeBinary(ColumnDynamic & dynamic_column, Rea
     dynamic_column.insertValueIntoSharedVariant(*tmp_variant_column, variant_type, variant_type_name, 0);
 }
 
-template <typename ReadFieldFunc, typename TryDeserializeVariantFunc, typename DeserializeVariant>
+template <typename ReadFieldFunc, typename CheckForNullFunc, typename TryDeserializeVariantFunc, typename DeserializeVariant>
 static void deserializeTextImpl(
     IColumn & column,
     ReadBuffer & istr,
     const FormatSettings & settings,
     ReadFieldFunc read_field,
     FormatSettings::EscapingRule escaping_rule,
+    CheckForNullFunc check_for_null,
     TryDeserializeVariantFunc try_deserialize_variant,
     DeserializeVariant deserialize_variant)
 {
@@ -920,6 +982,16 @@ static void deserializeTextImpl(
     const auto & variant_info = dynamic_column.getVariantInfo();
     const auto & variant_types = assert_cast<const DataTypeVariant &>(*variant_info.variant_type).getVariants();
     String field = read_field(istr);
+
+    /// A field that is exactly the null marker of the format is NULL, as in `Variant`,
+    /// regardless of whether the caller applies `input_format_null_as_default`.
+    ReadBufferFromString null_buf(field);
+    if (check_for_null(null_buf) && null_buf.eof())
+    {
+        dynamic_column.insertDefault();
+        return;
+    }
+
     JSONInferenceInfo json_info;
     auto variant_type = tryInferDataTypeByEscapingRule(field, settings, escaping_rule, &json_info);
     if (escaping_rule == FormatSettings::EscapingRule::JSON)
@@ -930,6 +1002,12 @@ static void deserializeTextImpl(
     /// If failed, insert this value as String.
     if (!checkIfTypeIsComplete(variant_type))
     {
+        /// A variant must consume the whole field, otherwise a value parsed from a part of it would be stored.
+        auto try_deserialize_whole_field = [&try_deserialize_variant](const ISerialization & serialization, IColumn & col, ReadBuffer & buf)
+        {
+            return try_deserialize_variant(serialization, col, buf) && buf.eof();
+        };
+
         size_t shared_variant_discr = dynamic_column.getSharedVariantDiscriminator();
         for (ColumnVariant::Discriminator i = 0; i != variant_types.size(); ++i)
         {
@@ -940,12 +1018,12 @@ static void deserializeTextImpl(
                     dynamic_column.getVariantSerialization(variant_types[i], variant_info.variant_names[i]),
                     i,
                     *field_buf,
-                    try_deserialize_variant))
+                    try_deserialize_whole_field))
                 return;
         }
 
         /// We cannot insert value with incomplete type, insert it as String.
-        variant_type = std::make_shared<DataTypeString>();
+        variant_type = make_intrusive<DataTypeString>();
         /// To be able to deserialize field as String with Quoted escaping rule, it should be quoted.
         /// Use `writeQuotedString` so inner single quotes and backslashes are escaped properly;
         /// naive concatenation `"'" + field + "'"` would terminate prematurely at the first inner
@@ -987,7 +1065,7 @@ static void serializeBinaryEncodedValue(std::string_view value, WriteBuffer & os
     auto tmp_variant_column = variant_type->createColumn();
     /// Pass the decoded type so a cache miss doesn't parse the name through DataTypeFactory again.
     auto variant_serialization = getDataTypesCache().getSerialization(variant_type->getName(), variant_type);
-    variant_serialization->deserializeBinary(*tmp_variant_column, buf, FormatSettings{});
+    variant_serialization->deserializeBinary(*tmp_variant_column, buf, getDefaultFormatSettings());
     nested_serialize(*variant_serialization, *tmp_variant_column, 0, ostr);
 }
 
@@ -1060,6 +1138,11 @@ void SerializationDynamic::deserializeTextCSV(IColumn & column, ReadBuffer & ist
         return field;
     };
 
+    auto check_for_null = [&settings](ReadBuffer & buf)
+    {
+        return SerializationNullable::tryDeserializeNullCSV(buf, settings);
+    };
+
     auto try_deserialize_variant = [&settings](const ISerialization & serialization, IColumn & col, ReadBuffer & buf)
     {
         return serialization.tryDeserializeTextCSV(col, buf, settings);
@@ -1070,7 +1153,7 @@ void SerializationDynamic::deserializeTextCSV(IColumn & column, ReadBuffer & ist
         serialization.deserializeTextCSV(col, buf, settings);
     };
 
-    deserializeTextImpl(column, istr, settings, read_field, FormatSettings::EscapingRule::CSV, try_deserialize_variant, deserialize_variant);
+    deserializeTextImpl(column, istr, settings, read_field, FormatSettings::EscapingRule::CSV, check_for_null, try_deserialize_variant, deserialize_variant);
 }
 
 bool SerializationDynamic::tryDeserializeTextCSV(DB::IColumn & column, DB::ReadBuffer & istr, const DB::FormatSettings & settings) const
@@ -1096,11 +1179,17 @@ void SerializationDynamic::serializeTextEscaped(const IColumn & column, size_t r
 
 void SerializationDynamic::deserializeTextEscaped(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
 {
-    auto read_field = [](ReadBuffer & buf)
+    auto read_field = [&settings](ReadBuffer & buf)
     {
         String field;
-        readEscapedString(field, buf);
+        /// Preserve escapes for the NULL check and deserialize them only once in the nested serialization.
+        settings.tsv.crlf_end_of_line_input ? readTSVFieldCRLF(field, buf) : readTSVField(field, buf);
         return field;
+    };
+
+    auto check_for_null = [&settings](ReadBuffer & buf)
+    {
+        return SerializationNullable::tryDeserializeNullEscaped(buf, settings);
     };
 
     auto try_deserialize_variant = [&settings](const ISerialization & serialization, IColumn & col, ReadBuffer & buf)
@@ -1113,7 +1202,7 @@ void SerializationDynamic::deserializeTextEscaped(IColumn & column, ReadBuffer &
         serialization.deserializeTextEscaped(col, buf, settings);
     };
 
-    deserializeTextImpl(column, istr, settings, read_field, FormatSettings::EscapingRule::Escaped, try_deserialize_variant, deserialize_variant);
+    deserializeTextImpl(column, istr, settings, read_field, FormatSettings::EscapingRule::Escaped, check_for_null, try_deserialize_variant, deserialize_variant);
 }
 
 bool SerializationDynamic::tryDeserializeTextEscaped(DB::IColumn & column, DB::ReadBuffer & istr, const DB::FormatSettings & settings) const
@@ -1146,6 +1235,11 @@ void SerializationDynamic::deserializeTextQuoted(IColumn & column, ReadBuffer & 
         return field;
     };
 
+    auto check_for_null = [](ReadBuffer & buf)
+    {
+        return SerializationNullable::tryDeserializeNullQuoted(buf);
+    };
+
     auto try_deserialize_variant = [&settings](const ISerialization & serialization, IColumn & col, ReadBuffer & buf)
     {
         return serialization.tryDeserializeTextQuoted(col, buf, settings);
@@ -1156,7 +1250,7 @@ void SerializationDynamic::deserializeTextQuoted(IColumn & column, ReadBuffer & 
         serialization.deserializeTextQuoted(col, buf, settings);
     };
 
-    deserializeTextImpl(column, istr, settings, read_field, FormatSettings::EscapingRule::Quoted, try_deserialize_variant, deserialize_variant);
+    deserializeTextImpl(column, istr, settings, read_field, FormatSettings::EscapingRule::Quoted, check_for_null, try_deserialize_variant, deserialize_variant);
 }
 
 bool SerializationDynamic::tryDeserializeTextQuoted(DB::IColumn & column, DB::ReadBuffer & istr, const DB::FormatSettings & settings) const
@@ -1216,6 +1310,11 @@ void SerializationDynamic::deserializeTextJSON(IColumn & column, ReadBuffer & is
         return field;
     };
 
+    auto check_for_null = [](ReadBuffer & buf)
+    {
+        return SerializationNullable::tryDeserializeNullJSON(buf);
+    };
+
     auto try_deserialize_variant = [&settings](const ISerialization & serialization, IColumn & col, ReadBuffer & buf)
     {
         return serialization.tryDeserializeTextJSON(col, buf, settings);
@@ -1226,7 +1325,7 @@ void SerializationDynamic::deserializeTextJSON(IColumn & column, ReadBuffer & is
         serialization.deserializeTextJSON(col, buf, settings);
     };
 
-    deserializeTextImpl(column, istr, settings, read_field, FormatSettings::EscapingRule::JSON, try_deserialize_variant, deserialize_variant);
+    deserializeTextImpl(column, istr, settings, read_field, FormatSettings::EscapingRule::JSON, check_for_null, try_deserialize_variant, deserialize_variant);
 }
 
 bool SerializationDynamic::tryDeserializeTextJSON(DB::IColumn & column, DB::ReadBuffer & istr, const DB::FormatSettings & settings) const
@@ -1259,6 +1358,11 @@ void SerializationDynamic::deserializeTextRaw(IColumn & column, ReadBuffer & ist
         return field;
     };
 
+    auto check_for_null = [&settings](ReadBuffer & buf)
+    {
+        return SerializationNullable::tryDeserializeNullRaw(buf, settings);
+    };
+
     auto try_deserialize_variant = [&settings](const ISerialization & serialization, IColumn & col, ReadBuffer & buf)
     {
         return serialization.tryDeserializeTextRaw(col, buf, settings);
@@ -1269,7 +1373,7 @@ void SerializationDynamic::deserializeTextRaw(IColumn & column, ReadBuffer & ist
         serialization.deserializeTextRaw(col, buf, settings);
     };
 
-    deserializeTextImpl(column, istr, settings, read_field, FormatSettings::EscapingRule::Raw, try_deserialize_variant, deserialize_variant);
+    deserializeTextImpl(column, istr, settings, read_field, FormatSettings::EscapingRule::Raw, check_for_null, try_deserialize_variant, deserialize_variant);
 }
 
 bool SerializationDynamic::tryDeserializeTextRaw(DB::IColumn & column, DB::ReadBuffer & istr, const DB::FormatSettings & settings) const
@@ -1302,6 +1406,9 @@ void SerializationDynamic::deserializeWholeText(IColumn & column, ReadBuffer & i
         return field;
     };
 
+    /// Whole text has no null marker: `CAST('NULL' AS Dynamic)` is the string 'NULL'.
+    auto check_for_null = [](ReadBuffer &) { return false; };
+
     auto try_deserialize_variant = [&settings](const ISerialization & serialization, IColumn & col, ReadBuffer & buf)
     {
         return serialization.tryDeserializeWholeText(col, buf, settings);
@@ -1312,7 +1419,7 @@ void SerializationDynamic::deserializeWholeText(IColumn & column, ReadBuffer & i
         serialization.deserializeWholeText(col, buf, settings);
     };
 
-    deserializeTextImpl(column, istr, settings, read_field, FormatSettings::EscapingRule::Raw, try_deserialize_variant, deserialize_variant);
+    deserializeTextImpl(column, istr, settings, read_field, FormatSettings::EscapingRule::Raw, check_for_null, try_deserialize_variant, deserialize_variant);
 }
 
 bool SerializationDynamic::tryDeserializeWholeText(DB::IColumn & column, DB::ReadBuffer & istr, const DB::FormatSettings & settings) const
@@ -1331,6 +1438,21 @@ void SerializationDynamic::serializeTextXML(const IColumn & column, size_t row_n
     auto serialize_null = [](WriteBuffer & buf)
     {
         SerializationNullable::serializeNullXML(buf);
+    };
+
+    serializeTextImpl(column, row_num, ostr, nested_serialize, serialize_null);
+}
+
+void SerializationDynamic::serializeTextMarkdown(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
+{
+    auto nested_serialize = [&settings](const ISerialization & serialization, const IColumn & col, size_t row, WriteBuffer & buf)
+    {
+        serialization.serializeTextMarkdown(col, row, buf, settings);
+    };
+
+    auto serialize_null = [&settings](WriteBuffer & buf)
+    {
+        SerializationNullable::serializeNullEscaped(buf, settings);
     };
 
     serializeTextImpl(column, row_num, ostr, nested_serialize, serialize_null);

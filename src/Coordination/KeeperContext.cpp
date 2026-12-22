@@ -38,6 +38,8 @@ extern const int LOGICAL_ERROR;
 namespace CoordinationSetting
 {
     extern const CoordinationSettingsBool use_lsmt_storage;
+    extern const CoordinationSettingsBool compress_snapshots_with_zstd_format;
+    extern const CoordinationSettingsUInt64 snapshot_nodes_per_chunk;
     extern const CoordinationSettingsBool storage_memory_only;
     extern const CoordinationSettingsUInt64 write_snapshot_version;
     extern const CoordinationSettingsUInt64 write_log_entry_version;
@@ -85,15 +87,16 @@ KeeperContext::KeeperContext(bool standalone_keeper_, CoordinationSettingsPtr co
         KeeperFeatureFlag::LIST_WITH_STAT_AND_DATA,
         KeeperFeatureFlag::LIST_WITH_OPTIONS,
         KeeperFeatureFlag::MAX_REQUEST_SIZE,
+        KeeperFeatureFlag::PIPELINED_REQUESTS,
     };
 
     for (const auto feature_flag : enabled_by_default_feature_flags)
         feature_flags.enableFeatureFlag(feature_flag);
 
-    system_nodes_with_data[keeper_api_feature_flags_path] = feature_flags.getFeatureFlags();
+    system_nodes_with_data[String(keeper_api_feature_flags_path)] = feature_flags.getFeatureFlags();
 
     /// for older clients, the default is equivalent to WITH_MULTI_READ version
-    system_nodes_with_data[keeper_api_version_path] = toString(static_cast<uint8_t>(KeeperApiVersion::WITH_MULTI_READ));
+    system_nodes_with_data[String(keeper_api_version_path)] = toString(static_cast<uint8_t>(KeeperApiVersion::WITH_MULTI_READ));
 }
 
 void KeeperContext::initialize(const Poco::Util::AbstractConfiguration & config, KeeperDispatcher * dispatcher_)
@@ -103,7 +106,7 @@ void KeeperContext::initialize(const Poco::Util::AbstractConfiguration & config,
     const auto keeper_az = PlacementInfo::PlacementInfo::instance().getAvailabilityZone();
     if (!keeper_az.empty())
     {
-        system_nodes_with_data[keeper_availability_zone_path] = keeper_az;
+        system_nodes_with_data[String(keeper_availability_zone_path)] = keeper_az;
         LOG_INFO(getLogger("KeeperContext"), "Initialize the KeeperContext with availability zone: '{}'", keeper_az);
     }
 
@@ -123,6 +126,15 @@ void KeeperContext::initialize(const Poco::Util::AbstractConfiguration & config,
             "'keeper_server.remove_orphaned_nodes_on_startup' is not supported with 'use_lsmt_storage'. "
             "Set 'keeper_server.coordination_settings.use_lsmt_storage' to false to run the orphaned-nodes recovery, "
             "then re-enable it after a successful startup");
+
+    /// Here and not in `CoordinationSettings::loadFromConfig`, which runs again on each config reload.
+    if (const auto & settings = getCoordinationSettings(); settings[CoordinationSetting::snapshot_nodes_per_chunk].changed
+        && settings[CoordinationSetting::snapshot_nodes_per_chunk] != 0
+        && !settings[CoordinationSetting::compress_snapshots_with_zstd_format])
+        LOG_INFO(
+            getLogger("KeeperContext"),
+            "The Keeper setting `snapshot_nodes_per_chunk` is ignored, because `compress_snapshots_with_zstd_format` is disabled: "
+            "legacy LZ4 snapshots are never chunked");
 
     initializeFeatureFlags(config);
     initializeDisks(config);
@@ -355,6 +367,11 @@ DiskPtr KeeperContext::getLatestLogDisk() const
 void KeeperContext::setLogDisk(DiskPtr disk)
 {
     log_storage = disk;
+    latest_log_storage = std::move(disk);
+}
+
+void KeeperContext::setLatestLogDisk(DiskPtr disk)
+{
     latest_log_storage = std::move(disk);
 }
 
@@ -595,9 +612,9 @@ void KeeperContext::initializeFeatureFlags(const Poco::Util::AbstractConfigurati
         if (feature_flags.isEnabled(KeeperFeatureFlag::MULTI_READ))
             feature_flags.enableFeatureFlag(KeeperFeatureFlag::FILTERED_LIST);
         else
-            system_nodes_with_data[keeper_api_version_path] = toString(static_cast<uint8_t>(KeeperApiVersion::ZOOKEEPER_COMPATIBLE));
+            system_nodes_with_data[String(keeper_api_version_path)] = toString(static_cast<uint8_t>(KeeperApiVersion::ZOOKEEPER_COMPATIBLE));
 
-        system_nodes_with_data[keeper_api_feature_flags_path] = feature_flags.getFeatureFlags();
+        system_nodes_with_data[String(keeper_api_feature_flags_path)] = feature_flags.getFeatureFlags();
 
     }
 
@@ -705,15 +722,12 @@ void KeeperContext::updateSettings(CoordinationSettingsPtr new_settings)
 bool KeeperContext::setShutdownCalled()
 {
     std::unique_lock local_logs_preprocessed_lock(local_logs_preprocessed_cv_mutex);
-    std::unique_lock last_committed_log_idx_lock(last_committed_log_idx_cv_mutex);
 
     if (!shutdown_called.exchange(true))
     {
         local_logs_preprocessed_lock.unlock();
-        last_committed_log_idx_lock.unlock();
 
         local_logs_preprocessed_cv.notify_all();
-        last_committed_log_idx_cv.notify_all();
         return true;
     }
 
@@ -822,6 +836,8 @@ bool KeeperContext::isOperationSupported(Coordination::OpNum operation) const
             return feature_flags.isEnabled(KeeperFeatureFlag::CREATE_CONTAINER);
         case Coordination::OpNum::TryRemove:
             return feature_flags.isEnabled(KeeperFeatureFlag::TRY_REMOVE);
+        case Coordination::OpNum::EnablePipelinedRequests:
+            return feature_flags.isEnabled(KeeperFeatureFlag::PIPELINED_REQUESTS);
         case Coordination::OpNum::SetWatch:
         case Coordination::OpNum::SetWatch2:
         case Coordination::OpNum::AddWatch:
@@ -857,29 +873,7 @@ uint64_t KeeperContext::lastCommittedIndex() const
 
 void KeeperContext::setLastCommitIndex(uint64_t commit_index)
 {
-    bool should_notify = false;
-    {
-        std::lock_guard lock(last_committed_log_idx_cv_mutex);
-        last_committed_log_idx.store(commit_index, std::memory_order_relaxed);
-
-        should_notify = wait_commit_upto_idx.has_value() && commit_index >= wait_commit_upto_idx;
-    }
-
-    if (should_notify)
-        last_committed_log_idx_cv.notify_all();
-}
-
-bool KeeperContext::waitCommittedUpto(uint64_t log_idx, uint64_t wait_timeout_ms)
-{
-    std::unique_lock lock(last_committed_log_idx_cv_mutex);
-    wait_commit_upto_idx = log_idx;
-    bool success = last_committed_log_idx_cv.wait_for(
-        lock,
-        saturatedWaitMilliseconds(wait_timeout_ms),
-        [&] { return shutdown_called || lastCommittedIndex() >= wait_commit_upto_idx; });
-
-    wait_commit_upto_idx.reset();
-    return success;
+    last_committed_log_idx.store(commit_index, std::memory_order_relaxed);
 }
 
 bool KeeperContext::shouldLogRequests() const
