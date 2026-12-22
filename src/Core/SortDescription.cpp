@@ -27,6 +27,7 @@
 #include "config.h"
 
 #if USE_EMBEDDED_COMPILER
+#include <Common/ServerOwnedMemory.h>
 #include <DataTypes/Native.h>
 #include <Interpreters/JIT/compileFunction.h>
 #include <Interpreters/JIT/CompiledExpressionCache.h>
@@ -168,7 +169,7 @@ static std::shared_ptr<CHJIT> getJITInstancePtr()
 {
     std::lock_guard lock(sort_description_jit_mutex);
     if (!sort_description_jit_instance)
-        sort_description_jit_instance = std::make_shared<CHJIT>();
+        sort_description_jit_instance = makeServerOwned<CHJIT>();
     return sort_description_jit_instance;
 }
 

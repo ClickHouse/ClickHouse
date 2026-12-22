@@ -17,6 +17,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/RegexpJIT/BitstreamProgram.h>
 #include <Common/RegexpJIT/RegexpProgram.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <base/types.h>
@@ -75,7 +76,7 @@ static std::shared_ptr<CHJIT> getRegexpJITInstancePtr()
 {
     std::lock_guard lock(regexp_jit_mutex);
     if (!regexp_jit_instance)
-        regexp_jit_instance = std::make_shared<CHJIT>();
+        regexp_jit_instance = makeServerOwned<CHJIT>();
     return regexp_jit_instance;
 }
 

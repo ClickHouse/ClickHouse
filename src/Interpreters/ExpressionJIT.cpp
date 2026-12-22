@@ -7,6 +7,7 @@
 #include <stack>
 
 #include <Common/CacheBase.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/logger_useful.h>
 #include <base/sort.h>
 #include <Columns/ColumnConst.h>
@@ -51,7 +52,7 @@ static std::shared_ptr<CHJIT> getJITInstancePtr()
 {
     std::lock_guard lock(expression_jit_mutex);
     if (!expression_jit_instance)
-        expression_jit_instance = std::make_shared<CHJIT>();
+        expression_jit_instance = makeServerOwned<CHJIT>();
     return expression_jit_instance;
 }
 

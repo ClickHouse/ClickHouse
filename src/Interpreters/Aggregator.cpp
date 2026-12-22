@@ -55,6 +55,7 @@
 #include <Common/MemoryTracker.h>
 #include <Common/MemoryTrackerSwitcher.h>
 #include <Common/MemoryTrackerUtils.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/Stopwatch.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
@@ -729,7 +730,7 @@ static std::shared_ptr<CHJIT> getJITInstancePtr()
 {
     std::lock_guard lock(aggregator_jit_mutex);
     if (!aggregator_jit_instance)
-        aggregator_jit_instance = std::make_shared<CHJIT>();
+        aggregator_jit_instance = makeServerOwned<CHJIT>();
     return aggregator_jit_instance;
 }
 
