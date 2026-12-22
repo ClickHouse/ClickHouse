@@ -518,6 +518,9 @@ struct ComparisonFilterInfo
     /// Set when folding changed `function` or the constant: the node must be rebuilt on emission,
     /// so that the tightened predicate reaches downstream analysis.
     bool modified = false;
+    /// The values of the expression are integers (a number, a date, a time in seconds, an enum),
+    /// so no value is between a constant and the next integer.
+    bool has_integer_values = false;
 };
 
 /// A `Bool` column constant may be stored as `Types::Bool` (strict conversion) or as an integer
@@ -834,6 +837,23 @@ static std::optional<AddComparisonFilterResult> tryFoldBoundaryOrRewriteFloatFor
 /// Determine the relationship between two comparison conditions on the same expression.
 /// Returns PRUNE_LEFT/PRUNE_RIGHT when one condition subsumes the other,
 /// ALWAYS_FALSE when they are contradictory, or NONE when both must be kept.
+/// Whether `next` is the integer after `value`. The constants of a filter are `Int64` or `UInt64` for the types up to 64 bits.
+static bool isNextInteger(const Field & value, const Field & next)
+{
+    const auto to_wide_integer = [](const Field & field) -> std::optional<Int128>
+    {
+        if (field.getType() == Field::Types::UInt64)
+            return static_cast<Int128>(field.safeGet<UInt64>());
+        if (field.getType() == Field::Types::Int64)
+            return static_cast<Int128>(field.safeGet<Int64>());
+        return std::nullopt;
+    };
+
+    const auto wide_value = to_wide_integer(value);
+    const auto wide_next = to_wide_integer(next);
+    return wide_value && wide_next && *wide_value + 1 == *wide_next;
+}
+
 static ValueComparisonResult compareComparisonFilters(const ComparisonFilterInfo & left, const ComparisonFilterInfo & right)
 {
     if (!left.converted_value || !right.converted_value)
@@ -969,6 +989,12 @@ static ValueComparisonResult compareComparisonFilters(const ComparisonFilterInfo
         bool both_inclusive = (lf == ComparisonFunction::LESS_OR_EQUALS && rf == ComparisonFunction::GREATER_OR_EQUALS);
         if (both_inclusive)
             return accurateLessOrEqual(rc, lc) ? ValueComparisonResult::NONE : ValueComparisonResult::ALWAYS_FALSE;
+
+        /// Two strict bounds with no integer between them: `a < 2 AND a > 1` for an expression whose values are integers.
+        if (lf == ComparisonFunction::LESS && rf == ComparisonFunction::GREATER && left.has_integer_values && right.has_integer_values
+            && isNextInteger(rc, lc))
+            return ValueComparisonResult::ALWAYS_FALSE;
+
         return accurateLess(rc, lc) ? ValueComparisonResult::NONE : ValueComparisonResult::ALWAYS_FALSE;
     }
 
@@ -1044,6 +1070,11 @@ static AddComparisonFilterResult addComparisonFilter(
     }
 
     new_filter.converted_value = tryConvertToColumnType(new_filter.constant_node, expr_type, context);
+
+    {
+        const WhichDataType which(expr_type);
+        new_filter.has_integer_values = which.isNativeInteger() || which.isDateOrDate32() || which.isDateTime() || which.isEnum();
+    }
 
     /// Step 2: for integer columns, try boundary folding / float-literal rewriting.
     if (enable_pruning)
