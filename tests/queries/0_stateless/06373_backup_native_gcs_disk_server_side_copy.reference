@@ -2,6 +2,12 @@ backup: BACKUP_CREATED
     server-side copies: yes, refused: no, data files downloaded: 0, uploaded: 0
 restore: RESTORED
     server-side copies: yes, refused: no, data files downloaded: 0, uploaded: 0
+backup with explicit storage class: BACKUP_CREATED
+    server-side copies: yes, refused: no, data files downloaded: 0, uploaded: 0
+backup without bucket metadata access: BACKUP_CREATED
+    server-side copies: no, refused: no, data files downloaded: 1, uploaded: 1
+backup with encryption header: BACKUP_CREATED
+    server-side copies: no, refused: no, data files downloaded: 1, uploaded: 1
 backup, allow_s3_native_copy = 0: BACKUP_CREATED
     server-side copies: no, refused: no, data files downloaded: 1, uploaded: 1
 backup to a bucket the disk cannot access: BACKUP_CREATED

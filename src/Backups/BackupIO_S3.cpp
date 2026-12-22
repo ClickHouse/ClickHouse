@@ -372,7 +372,14 @@ private:
         while (auto underlying = object_storage->getUnderlying())
             object_storage = underlying;
 
-        auto gcs_object_storage = std::dynamic_pointer_cast<GCSObjectStorage>(object_storage);
+        /// The disk client cannot apply backup headers (including GCS encryption headers), SSE-C or SSE-KMS.
+        const auto & auth = s3_settings.auth_settings;
+        if (!auth.headers.empty() || !auth[S3AuthSetting::server_side_encryption_customer_key_base64].value.empty()
+            || auth.server_side_encryption_kms_config.key_id)
+            return nullptr;
+
+        /// Pin the client and its settings across the endpoint check and the rewrite, even if the disk is reconfigured.
+        auto gcs_object_storage = std::dynamic_pointer_cast<GCSObjectStorage>(object_storage->clone());
         if (!gcs_object_storage || !gcs_object_storage->isSameEndpoint(s3_uri.endpoint))
             return nullptr;
         return gcs_object_storage;

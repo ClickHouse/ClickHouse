@@ -94,6 +94,10 @@ class Handler(BaseHTTPRequestHandler):
         parts = path.split("/")  # [upload|download,] storage, v1, b, <bucket>, o[, <object>[, rewriteTo, b, <bucket>, o, <object>]]
         parts = [unquote(part) for part in parts[parts.index("b") + 1:]]
         bucket, name = parts[0], parts[2] if len(parts) > 2 else ""
+        if len(parts) == 1:  # buckets.get
+            if bucket == "no-metadata":
+                return self.refuse(403, "forbidden")
+            return self.json({"name": bucket, "storageClass": "NEARLINE" if bucket == "backups" else "STANDARD"})
         upload = query.get("uploadType", [""])[0]
         if upload:
             data = self.body()
@@ -119,7 +123,7 @@ class Handler(BaseHTTPRequestHandler):
                 data = chunks[2].split(b"\r\n\r\n", 1)[1].rsplit(b"\r\n" + boundary + b"--", 1)[0]
             self.store(bucket, name, data)
             return self.json(self.metadata(bucket, name))
-        self.body()
+        body = self.body()
         if not name:
             prefix = query.get("prefix", [""])[0]
             return self.json({"kind": "storage#objects",
@@ -128,6 +132,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.refuse(404, "notFound")
         if len(parts) > 3:
             dest_bucket, dest_name = parts[5], parts[7]
+            expected = "NEARLINE" if dest_bucket == "backups" else "STANDARD"
+            if dest_name.startswith("archive/"):
+                expected = "ARCHIVE"
+            if json.loads(body or b"{}").get("storageClass") != expected:
+                return self.refuse(400, "wrongStorageClass")
             with lock:
                 if "forbidden" in (bucket, dest_bucket):  # the bucket that the credentials of the disk have no access to
                     stats["refused"] += 1
@@ -150,6 +159,8 @@ class Handler(BaseHTTPRequestHandler):
     def handle_xml(self, path, query):
         bucket, _, name = unquote(path[1:]).partition("/")
         data = self.body()
+        if bucket == "encrypted" and self.command == "PUT" and self.headers.get("x-goog-encryption-kms-key-name") != "backup-key":
+            return self.reply(403, b"<Error><Code>AccessDenied</Code></Error>", "application/xml")
         etag = [("ETag", '"etag"')]
         if self.command == "POST":  # a multipart upload
             if "uploads" in query:
@@ -202,10 +213,24 @@ trap 'kill ${FAKE_PID} 2>/dev/null; wait ${FAKE_PID} 2>/dev/null; rm -rf "${DIR}
 read -r PORT < "${FIFO}"   # blocks until the fake service is bound and has announced its port
 URL="http://127.0.0.1:${PORT}"
 
+cat > "${DIR}/config.xml" <<EOF
+<clickhouse>
+    <s3>
+        <encrypted>
+            <endpoint>${URL}/encrypted/</endpoint>
+            <access_key_id>key</access_key_id>
+            <secret_access_key>secret</secret_access_key>
+            <header>x-goog-encryption-kms-key-name: backup-key</header>
+        </encrypted>
+    </s3>
+</clickhouse>
+EOF
+
 # The tables and the disk are kept in `--path` between the calls.
 run() {
+    # shellcheck disable=SC2086 # CLICKHOUSE_LOCAL includes arguments.
     env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
-        ${CLICKHOUSE_LOCAL} --path "${DIR}/local" --use_native_gcs 1 --async_insert 0 --query "$1" 2>&1
+        ${CLICKHOUSE_LOCAL} --config-file "${DIR}/config.xml" --path "${DIR}/local" --use_native_gcs 1 --async_insert 0 --query "$1" 2>&1
 }
 
 # Arguments: the title, the query. Prints the outcome of the query and what the fake service saw meanwhile.
@@ -224,8 +249,13 @@ INSERT INTO data SELECT number, randomString(1000) FROM numbers(2000);
 "
 ${CLICKHOUSE_CURL} -sS "${URL}/stats" > /dev/null
 
-check "backup" "BACKUP TABLE data TO S3('${URL}/bucket/backup', 'key', 'secret')"
-check "restore" "RESTORE TABLE data AS restored FROM S3('${URL}/bucket/backup', 'key', 'secret')"
+check "backup" "BACKUP TABLE data TO S3('${URL}/backups/backup', 'key', 'secret')"
+check "restore" "RESTORE TABLE data AS restored FROM S3('${URL}/backups/backup', 'key', 'secret')"
+
+check "backup with explicit storage class" \
+    "BACKUP TABLE data TO S3('${URL}/backups/archive', 'key', 'secret') SETTINGS s3_storage_class = 'ARCHIVE'"
+check "backup without bucket metadata access" "BACKUP TABLE data TO S3('${URL}/no-metadata/backup', 'key', 'secret')"
+check "backup with encryption header" "BACKUP TABLE data TO S3('${URL}/encrypted/backup')"
 
 check "backup, allow_s3_native_copy = 0" \
     "BACKUP TABLE data TO S3('${URL}/bucket/streamed', 'key', 'secret') SETTINGS allow_s3_native_copy = 0"
@@ -237,7 +267,7 @@ check "restore from a bucket the disk cannot access" \
 
 # The disk can read the data file, but the credentials of the query cannot: the disk must not read it for the query.
 check "restore with credentials that cannot read the data" \
-    "RESTORE TABLE data AS stolen FROM S3('${URL}/bucket/backup', 'limited', 'secret')" | head -1
+    "RESTORE TABLE data AS stolen FROM S3('${URL}/backups/backup', 'limited', 'secret')" | head -1
 
 echo "the restored tables are equal to the original one:"
 run "

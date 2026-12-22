@@ -106,8 +106,7 @@ public:
     /// Copies a whole object between two buckets of the endpoint of this storage on the server side, with the
     /// credentials of this storage. For a bucket that is not behind an `IObjectStorage`, e.g. a backup destination.
     /// An empty `storage_class` means the default one of the destination bucket.
-    /// Returns false if the service refuses the copy to these credentials: they may have no access to the other bucket,
-    /// which the caller can still reach with its own ones. Other errors are thrown.
+    /// Returns false if the destination class cannot be determined or the service refuses the copy to these credentials.
     bool tryCopyObjectBetweenBuckets(
         const String & src_bucket,
         const String & src_key,

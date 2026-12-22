@@ -604,27 +604,39 @@ bool GCSObjectStorage::tryCopyObjectBetweenBuckets(
     /// the request timeout. The limit does not apply to the other copies, which are a single request of any size.
     static constexpr std::int64_t max_bytes_per_request = 256 * 1024 * 1024;
 
-    /// The metadata of the source is copied only if the request does not have its own.
-    gcs::WithObjectMetadata metadata_option;
-    if (!storage_class.empty() || (attributes && !attributes->empty()))
+    auto snapshot = getClientWithSettings();
+    gcs::ObjectMetadata new_metadata;
+    if (!storage_class.empty())
+        new_metadata.set_storage_class(storage_class);
+    else
     {
-        gcs::ObjectMetadata new_metadata;
-        if (!storage_class.empty())
-            new_metadata.set_storage_class(storage_class);
-        if (attributes)
+        /// A rewrite can inherit the source storage class. Match a regular upload to the destination bucket.
+        /// Object access alone does not grant `storage.buckets.get`.
+        auto bucket_metadata = snapshot->client->GetBucketMetadata(dest_bucket, gcs::Fields("storageClass,autoclass"));
+        if (!bucket_metadata)
         {
-            for (const auto & [name, value] : *attributes)
-                new_metadata.upsert_metadata(name, value);
+            const auto code = bucket_metadata.status().code();
+            if (code == google::cloud::StatusCode::kPermissionDenied || code == google::cloud::StatusCode::kUnauthenticated
+                || code == google::cloud::StatusCode::kInvalidArgument)
+                return false;
+            throwFromGCSStatus(bucket_metadata.status(), fmt::format("while getting the storage class of bucket '{}'", dest_bucket));
         }
-        metadata_option = gcs::WithObjectMetadata(std::move(new_metadata));
+        if (bucket_metadata->storage_class().empty() || (bucket_metadata->has_autoclass() && bucket_metadata->autoclass().enabled))
+            return false;
+        new_metadata.set_storage_class(bucket_metadata->storage_class());
+    }
+    if (attributes)
+    {
+        for (const auto & [name, value] : *attributes)
+            new_metadata.upsert_metadata(name, value);
     }
 
-    auto snapshot = getClientWithSettings();
     countRequest(ProfileEvents::GCSCopyObject, ProfileEvents::DiskGCSCopyObject, snapshot->settings.for_disk);
 
     Stopwatch watch;
     auto result = snapshot->client->RewriteObjectBlocking(
-        src_bucket, src_key, dest_bucket, dest_key, gcs::MaxBytesRewrittenPerCall(max_bytes_per_request), metadata_option);
+        src_bucket, src_key, dest_bucket, dest_key, gcs::MaxBytesRewrittenPerCall(max_bytes_per_request),
+        gcs::WithObjectMetadata(std::move(new_metadata)));
 
     if (blob_storage_log)
         blob_storage_log->addCopyEvent(
