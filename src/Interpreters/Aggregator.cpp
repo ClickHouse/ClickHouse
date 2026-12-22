@@ -437,11 +437,24 @@ size_t Aggregator::estimateSizeOfCompressedState(AggregatedDataVariants & result
             /// that fixed cost outweighs the states themselves. The replicas write their states into full
             /// blocks, where it is amortized away, so charge only the compressed payload.
             const size_t samples = (it + period - 1) / period;
-            size_t size = it ? static_cast<size_t>(table.size() * compressed_payload(wb, wbuf) / samples) : 0;
+            const size_t sampled_states = table.size() - has_null_key;
+            size_t size = it ? static_cast<size_t>(sampled_states * compressed_payload(wb, wbuf) / samples) : 0;
+            size_t sampled_bytes = it ? sampled_states * wbuf.count() / samples : 0;
+
+            /// The state of the `NULL` key is not visited by `forEachMapped`, so it is priced on its own.
+            if constexpr (requires { table.getNullKeyData(); })
+                if (has_null_key)
+                {
+                    NullWriteBuffer null_key_wb;
+                    CompressedWriteBuffer null_key_wbuf(null_key_wb);
+                    serialize_state(j, table.getNullKeyData(), null_key_wbuf);
+                    null_key_wbuf.finalize();
+                    size += compressed_payload(null_key_wb, null_key_wbuf);
+                    sampled_bytes += null_key_wbuf.count();
+                }
 
             /// The samples can miss the few large states of a small table, so such a table is priced in full if it fits the budget.
-            const size_t sampled_bytes = it ? table.size() * wbuf.count() / samples : 0;
-            if (bucket == -1 && (table.size() > 100 || has_null_key) && table.size() <= max_states_priced_in_full
+            if (bucket == -1 && table.size() > 100 && table.size() <= max_states_priced_in_full
                 && full_pricing_budget > 0 && sampled_bytes <= full_pricing_budget)
             {
                 if (auto all = price_in_full(j, full_pricing_budget))
