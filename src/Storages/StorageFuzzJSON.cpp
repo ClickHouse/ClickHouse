@@ -17,6 +17,7 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Common/JSONParsers/SimdJSONParser.h>
+#include <Common/UTF8Helpers.h>
 #include <Common/checkStackSize.h>
 #include <Common/escapeString.h>
 #include <Processors/ISource.h>
@@ -270,16 +271,22 @@ String fuzzString(UInt64 min_length, UInt64 max_length, pcg64 & rnd, const Strin
     size_t i = 0;
     while (i < source.size() && result.size() < max_length)
     {
+        /// Keep, replace and delete whole UTF-8 code points, so that a valid source stays valid UTF-8.
+        size_t length = std::min(UTF8::seqLength(static_cast<UInt8>(source[i])), source.size() - i);
+        if (result.size() + length > max_length)
+            break;
+
         auto action = get_action();
         switch (action)
         {
             case FA::Skip: {
-                result.push_back(source[i++]);
+                result.append(source, i, length);
+                i += length;
             }
             break;
             case FA::Edit: {
                 result.push_back(charGen(rnd));
-                ++i;
+                i += length;
             }
             break;
             case FA::Add: {
@@ -287,7 +294,7 @@ String fuzzString(UInt64 min_length, UInt64 max_length, pcg64 & rnd, const Strin
             }
             break;
             default:
-                ++i;
+                i += length;
         }
     }
 
