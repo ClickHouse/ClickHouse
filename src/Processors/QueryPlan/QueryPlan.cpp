@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/SensitiveDataMasker.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -554,6 +555,14 @@ static void explainStep(
         description = pretty_description;
     }
 
+    String masked_description;
+    if (options.mask_secrets && max_description_length && description.size() > max_description_length)
+    {
+        /// Masked before it is cut: the masking of the whole output does not find a cut secret.
+        masked_description = description;
+        maskExplainText(masked_description);
+        description = masked_description;
+    }
     if (max_description_length)
         description = description.substr(0, max_description_length);
     if (options.description && !description.empty())
@@ -1234,7 +1243,7 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
         /// Read before the plan moves into its source.
         const DistributedPlanFormats result_formats = getDistributedPlanFormats(distributed_plan.formats_version);
         Pipe run_distributed_plan(std::make_shared<ReadFromDistributedPlanSource>(
-            result_header, unique_query_id, std::move(distributed_plan), task_to_host_map, cancellation));
+            result_header, unique_query_id, std::move(distributed_plan), task_to_host_map, cancellation, context->getProcessListElement()));
         Pipes pipes;
         pipes.emplace_back(std::move(run_distributed_plan));
 

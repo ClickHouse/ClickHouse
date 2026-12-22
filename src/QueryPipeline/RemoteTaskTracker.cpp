@@ -1,4 +1,5 @@
 #include <QueryPipeline/RemoteTaskTracker.h>
+#include <QueryPipeline/DistributedPlanSpans.h>
 
 #include <Server/StatelessWorker/StatelessWorkerClient.h>
 #include <Interpreters/Context.h>
@@ -56,10 +57,12 @@ namespace FailPoints
 }
 
 RemoteTaskTracker::RemoteTaskTracker(String unique_query_id_, size_t workers, UInt64 query_lease_ms_, UInt64 formats_version_,
-    ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_)
+    ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_,
+    DistributedPlanStageProgressPtr stage_progress_)
     : unique_query_id(std::move(unique_query_id_))
     , query_lease_ms(query_lease_ms_)
     , formats_version(formats_version_)
+    , stage_progress(std::move(stage_progress_))
     , context(std::move(context_))
     , query_status(context->getProcessListElement())
     , cancellation(std::move(cancellation_))
@@ -532,6 +535,9 @@ void RemoteTaskTracker::setTaskFinished(const String & stage_name)
     std::lock_guard g(lock);
     auto & stage = all_stages[stage_name];
     stage->finished_tasks++;
+
+    if (stage_progress)
+        stage_progress->taskSucceeded(stage_name);
 
     if (stage->finished_tasks == stage->started_tasks && stage_results.contains(stage_name) && !stage->promise_signaled)
     {
