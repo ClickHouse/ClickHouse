@@ -36,7 +36,7 @@ namespace DB
 StorageSystemProjections::StorageSystemProjections(const StorageID & table_id_)
     : StorageWithCommonVirtualColumns(table_id_)
 {
-    auto projection_type_datatype = std::make_shared<DataTypeEnum8>(
+    auto projection_type_datatype = make_intrusive<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"Normal",       static_cast<UInt8>(ProjectionDescription::Type::Normal)},
@@ -46,17 +46,17 @@ StorageSystemProjections::StorageSystemProjections(const StorageID & table_id_)
 
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(ColumnsDescription({
-        {"database", std::make_shared<DataTypeString>(), "Database name."},
-        {"table", std::make_shared<DataTypeString>(), "Table name."},
-        {"name", std::make_shared<DataTypeString>(), "Projection name."},
+        {"database", make_intrusive<DataTypeString>(), "Database name."},
+        {"table", make_intrusive<DataTypeString>(), "Table name."},
+        {"name", make_intrusive<DataTypeString>(), "Projection name."},
         {"type", std::move(projection_type_datatype), "Projection type."},
-        {"total_rows", std::make_shared<DataTypeUInt64>(), "Total number of rows."},
-        {"data_compressed_bytes", std::make_shared<DataTypeUInt64>(), "The size of compressed data, in bytes."},
-        {"data_uncompressed_bytes", std::make_shared<DataTypeUInt64>(), "The size of decompressed data, in bytes."},
-        {"sorting_key", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Projection sorting key."},
-        {"query", std::make_shared<DataTypeString>(), "Projection query."},
+        {"total_rows", make_intrusive<DataTypeUInt64>(), "Total number of rows."},
+        {"data_compressed_bytes", make_intrusive<DataTypeUInt64>(), "The size of compressed data, in bytes."},
+        {"data_uncompressed_bytes", make_intrusive<DataTypeUInt64>(), "The size of decompressed data, in bytes."},
+        {"sorting_key", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Projection sorting key."},
+        {"query", make_intrusive<DataTypeString>(), "Projection query."},
         {"settings",
-         std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()),
+         make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()),
          "Projection settings."},
     }));
     storage_metadata.setVirtuals(createVirtuals());
@@ -66,8 +66,8 @@ StorageSystemProjections::StorageSystemProjections(const StorageID & table_id_)
 VirtualColumnsDescription StorageSystemProjections::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -101,6 +101,7 @@ protected:
 
         const auto access = context->getAccess();
         const bool check_access_for_databases = !access->isGranted(AccessType::SHOW_TABLES);
+        const bool check_access_for_columns = !access->isGranted(AccessType::SHOW_COLUMNS);
 
         /// Positions of `total_rows`, `data_compressed_bytes` and `data_uncompressed_bytes` in the table structure.
         const bool need_projection_sizes = column_mask[4] || column_mask[5] || column_mask[6];
@@ -147,6 +148,12 @@ protected:
                 if (!metadata_snapshot)
                     continue;
                 const auto & projections = metadata_snapshot->getProjections();
+
+                /// The sorting key and the query name the table's columns, so they need `SHOW COLUMNS`, as `DESCRIBE` does.
+                const auto * table_alias = table->as<StorageAlias>();
+                const bool can_show_columns = !check_access_for_columns
+                    || (access->isGranted(AccessType::SHOW_COLUMNS, database_name, table_name)
+                        && (!table_alias || table_alias->isTargetTableGranted(context, AccessType::SHOW_COLUMNS, {})));
 
                 /// A part references its storage, also in its destructor, so the storage must outlive `parts`.
                 /// For an `Alias` nothing else here holds the target, so keep it in `parts_storage`, declared before `parts`.
@@ -231,20 +238,28 @@ protected:
                     // 'sorting_key' column
                     if (column_mask[src_index++])
                     {
-                        auto columns = projection.metadata->getSortingKeyColumns();
-
-                        Array sorting_key;
-                        sorting_key.reserve(columns.size());
-                        for (const auto & column : columns)
+                        if (can_show_columns)
                         {
-                            sorting_key.push_back(column);
+                            auto columns = projection.metadata->getSortingKeyColumns();
+
+                            Array sorting_key;
+                            sorting_key.reserve(columns.size());
+                            for (const auto & column : columns)
+                            {
+                                sorting_key.push_back(column);
+                            }
+                            res_columns[res_index++]->insert(sorting_key);
                         }
-                        res_columns[res_index++]->insert(sorting_key);
+                        else
+                            res_columns[res_index++]->insertDefault();
                     }
                     // 'query' column
                     if (column_mask[src_index++])
                     {
-                        res_columns[res_index++]->insert(projection.definition_ast->children.at(0)->formatForLogging());
+                        if (can_show_columns)
+                            res_columns[res_index++]->insert(projection.definition_ast->children.at(0)->formatForLogging());
+                        else
+                            res_columns[res_index++]->insertDefault();
                     }
                     // 'settings' column
                     if (column_mask[src_index++])
@@ -323,7 +338,7 @@ void ReadFromSystemProjections::applyFilters(ActionDAGNodes added_filter_nodes)
     {
         Block block_to_filter
         {
-            { ColumnString::create(), std::make_shared<DataTypeString>(), "database" },
+            { ColumnString::create(), make_intrusive<DataTypeString>(), "database" },
         };
 
         /// A condition on `table` prunes the enumeration the same way the one on `database` does.
@@ -369,6 +384,8 @@ void ReadFromSystemProjections::initializePipeline(QueryPipelineBuilder & pipeli
 {
     MutableColumnPtr column = ColumnString::create();
 
+    const auto access = context->getAccess();
+    const bool need_to_check_access_for_databases = !access->isGranted(AccessType::SHOW_DATABASES);
     const auto databases = DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false});
     for (const auto & [database_name, database] : databases)
     {
@@ -378,11 +395,14 @@ void ReadFromSystemProjections::initializePipeline(QueryPipelineBuilder & pipeli
             continue;
         if (database_name_filter && !database_name_filter(database_name))
             continue;
+        /// Names the user may not SHOW never reach the query's condition.
+        if (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, database_name))
+            continue;
         column->insert(database_name);
     }
 
     /// Condition on "database" in a query acts like an index.
-    Block block { ColumnWithTypeAndName(std::move(column), std::make_shared<DataTypeString>(), "database") };
+    Block block { ColumnWithTypeAndName(std::move(column), make_intrusive<DataTypeString>(), "database") };
     if (virtual_columns_filter)
         VirtualColumnUtils::filterBlockWithExpression(virtual_columns_filter, block);
 

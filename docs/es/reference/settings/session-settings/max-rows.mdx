@@ -99,6 +99,20 @@ La restricción se comprueba para cada fragmento de datos procesado; se aplica s
 expresión de tabla más profunda y, al leer desde un servidor remoto, se comprueba solo en
 el servidor remoto.
 
+En una consulta `STREAM` sobre `MergeTree`, el límite contabiliza partes de origen completas antes de leerlas,
+y es un único límite para toda la consulta, igual que en una consulta normal: lo comparten todos sus threads y todas sus lecturas.
+Lo que ocurre al alcanzar el límite depende de `read_overflow_mode`:
+
+* `throw`: la consulta falla antes de leer la parte que supera el límite.
+* `break`: la consulta lee partes completas hasta alcanzar el límite. La parte que alcanza o supera el límite
+  es la última, por lo que se lee al menos una parte. En ese momento, un stream sin límite deja de leer y finaliza.
+  La actualización de una vista materializada actualizable incremental es una consulta de este tipo: lee hasta el límite
+  y la siguiente actualización continúa desde donde se detuvo.
+
+El límite acota las filas que devuelve la consulta, no las que escanea. La lectura omite las partes fuera de su rango solo
+si la tabla tiene el parámetro de configuración de MergeTree `part_minmax_index_columns = 'with_block_number_offset'`; de lo contrario, escanea
+toda la partición y filtra las filas.
+
 ## max_rows_to_read_leaf {#max_rows_to_read_leaf}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />

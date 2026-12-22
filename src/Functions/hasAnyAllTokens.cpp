@@ -114,11 +114,11 @@ DataTypePtr FunctionHasAnyAllTokensOverloadResolver<HasTokensTraits>::getReturnT
 
     validateFunctionArguments(name, arguments, mandatory_args, optional_args);
 
-    DataTypePtr return_type = std::make_shared<DataTypeNumber<UInt8>>();
+    DataTypePtr return_type = make_intrusive<DataTypeNumber<UInt8>>();
 
     /// Propagate nullability: if the input column is Nullable, the result is Nullable(UInt8).
     if (arguments[arg_input].type->isNullable())
-        return_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNumber<UInt8>>());
+        return_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNumber<UInt8>>());
 
     return return_type;
 }
@@ -126,7 +126,8 @@ DataTypePtr FunctionHasAnyAllTokensOverloadResolver<HasTokensTraits>::getReturnT
 template <class HasTokensTraits>
 FunctionBasePtr FunctionHasAnyAllTokensOverloadResolver<HasTokensTraits>::buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const
 {
-    const auto tokenizer_name = arguments.size() < 3 || !arguments[arg_tokenizer].column
+    /// Default NULL handling runs after construction, so keep a valid tokenizer without reading a NULL constant.
+    const auto tokenizer_name = arguments.size() < 3 || !arguments[arg_tokenizer].column || arguments[arg_tokenizer].column->onlyNull()
         ? SplitByNonAlphaTokenizer::getExternalName()
         : arguments[arg_tokenizer].column->getDataAt(0);
 
