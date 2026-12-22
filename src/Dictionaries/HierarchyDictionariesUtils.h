@@ -10,6 +10,8 @@
 
 #include <Dictionaries/IDictionary.h>
 
+#include <limits>
+
 namespace DB
 {
 
@@ -100,7 +102,7 @@ namespace detail
       */
     template <typename IsKeyValidFunc, typename GetParentKeyFunc>
     ElementsAndOffsets getHierarchy(
-        const PaddedPODArray<UInt64> & keys,
+        PaddedSpan<const UInt64> keys,
         IsKeyValidFunc && is_key_valid_func,
         GetParentKeyFunc && get_parent_key_func)
     {
@@ -191,8 +193,8 @@ namespace detail
       */
     template <typename IsKeyValidFunc, typename GetParentKeyFunc>
     PaddedPODArray<UInt8> getIsInHierarchy(
-        const PaddedPODArray<UInt64> & keys,
-        const PaddedPODArray<UInt64> & in_keys,
+        PaddedSpan<const UInt64> keys,
+        PaddedSpan<const UInt64> in_keys,
         IsKeyValidFunc && is_key_valid_func,
         GetParentKeyFunc && get_parent_func)
     {
@@ -259,7 +261,7 @@ namespace detail
       */
     template <typename Strategy>
     ElementsAndOffsets getDescendants(
-        const PaddedPODArray<UInt64> & keys,
+        PaddedSpan<const UInt64> keys,
         const DictionaryHierarchicalParentToChildIndex & parent_to_child_index,
         Strategy strategy,
         size_t & valid_keys)
@@ -285,6 +287,9 @@ namespace detail
         };
 
         static constexpr Int64 key_range_requires_update = -1;
+        /// `end_index` of a range whose `key_range_requires_update` marker was not popped yet,
+        /// e.g. because loop detection cleared the stack. A zero default would look like a valid empty range.
+        static constexpr size_t unfinished_range_end_index = std::numeric_limits<size_t>::max();
         HashMap<UInt64, Range> already_processed_keys_to_range [[maybe_unused]];
 
         if constexpr (std::is_same_v<Strategy, GetAllDescendantsStrategy>)
@@ -359,7 +364,7 @@ namespace detail
                     {
                         Range range = already_processed_it->getMapped();
 
-                        if (unlikely(range.start_index > range.end_index))
+                        if (unlikely(range.end_index == unfinished_range_end_index))
                         {
                             /// Broken range because there was loop
                             already_processed_keys_to_range.erase(key);
@@ -389,7 +394,7 @@ namespace detail
                 {
                     /// Put special signaling value on stack and update cache with range start
                     size_t range_start_index = descendants.size();
-                    already_processed_keys_to_range[key].start_index = range_start_index;
+                    already_processed_keys_to_range[key] = Range{range_start_index, unfinished_range_end_index};
                     next_keys_to_process_stack.emplace_back(KeyAndDepth{key, key_range_requires_update});
                 }
 
@@ -437,7 +442,7 @@ namespace detail
 /// Returns hierarchy array column for keys
 template <typename KeyType, typename IsKeyValidFunc, typename GetParentKeyFunc>
 ColumnPtr getKeysHierarchyArray(
-    const PaddedPODArray<KeyType> & keys,
+    PaddedSpan<const KeyType> keys,
     IsKeyValidFunc && is_key_valid_func,
     GetParentKeyFunc && get_parent_func)
 {
@@ -452,8 +457,8 @@ ColumnPtr getKeysHierarchyArray(
 /// Returns is in hierarchy column for keys
 template <typename KeyType, typename IsKeyValidFunc, typename GetParentKeyFunc>
 ColumnUInt8::Ptr getKeysIsInHierarchyColumn(
-    const PaddedPODArray<KeyType> & hierarchy_keys,
-    const PaddedPODArray<KeyType> & hierarchy_in_keys,
+    PaddedSpan<const KeyType> hierarchy_keys,
+    PaddedSpan<const KeyType> hierarchy_in_keys,
     IsKeyValidFunc && is_key_valid_func,
     GetParentKeyFunc && get_parent_func)
 {
@@ -473,7 +478,7 @@ ColumnUInt8::Ptr getKeysIsInHierarchyColumn(
 ///
 /// @param valid_keys - number of keys that are valid in parent_to_child map
 ColumnPtr getKeysDescendantsArray(
-    const PaddedPODArray<UInt64> & requested_keys,
+    PaddedSpan<const UInt64> requested_keys,
     const DictionaryHierarchicalParentToChildIndex & parent_to_child_index,
     size_t level,
     size_t & valid_keys);

@@ -143,73 +143,74 @@ public:
         return it->getMapped();
     }
 
-    /// The position of a resumable traversal in `forEachValue` order. A default-constructed position is at the
-    /// beginning. The map must not change while a traversal is in progress.
-    struct ValuePosition
+    /// A resumable traversal in `forEachValue` order. The map must stay alive and unchanged from the cursor's
+    /// construction, which takes the `begin` iterator of every submap, to its last `visit`.
+    class ConstValueCursor
     {
-        /// The submap visited next: 0 for the empty key, 1-3 for the fixed-size classes, 4 for the generic
-        /// submap, 5 after the end.
-        size_t submap = 0;
-        /// The traversal sets the iterator of a submap when it enters that submap.
-        typename Base::T1::const_iterator it1{nullptr, nullptr};
-        typename Base::T2::const_iterator it2{nullptr, nullptr};
-        typename Base::T3::const_iterator it3{nullptr, nullptr};
-        typename Base::Ts::const_iterator its{nullptr, nullptr};
+    public:
+        /// Calls `func(key, mapped)` for the following values until it returns false. Returns whether the
+        /// traversal reached the end, also when `func` stopped at the last value.
+        template <typename Func>
+        bool visit(Func && func)
+        {
+            /// Visits of exhausted submaps return true at once, so each call resumes where `func` stopped.
+            if (visitEmptyKey(func) && visitCells(table.m1, it1, func) && visitCells(table.m2, it2, func)
+                && visitCells(table.m3, it3, func))
+            {
+                visitCells(table.ms, its, func);
+            }
+            return !empty_key_pending && it1 == table.m1.end() && it2 == table.m2.end()
+                && it3 == table.m3.end() && its == table.ms.end();
+        }
+
+    private:
+        friend class StringHashMap;
+
+        explicit ConstValueCursor(const Self & table_)
+            : table(table_)
+            , empty_key_pending(table.m0.hasZero())
+            , it1(table.m1.begin())
+            , it2(table.m2.begin())
+            , it3(table.m3.begin())
+            , its(table.ms.begin())
+        {
+        }
+
+        /// Calls `func` for the empty key, once, if the map has it. Returns false when `func` returns false.
+        template <typename Func>
+        bool visitEmptyKey(Func & func)
+        {
+            if (!empty_key_pending)
+                return true;
+            empty_key_pending = false;
+            return func(std::string_view{}, table.m0.zeroValue()->getMapped());
+        }
+
+        /// Calls `func` for the cells of `map` from `it` on and moves `it` past each of them. Returns false
+        /// as soon as `func` returns false, and true when `it` reaches the end.
+        template <typename Map, typename Func>
+        static bool visitCells(const Map & map, typename Map::const_iterator & it, Func & func)
+        {
+            while (it != map.end())
+            {
+                const bool keep_going = func(it->getKey(), it->getMapped());
+                ++it;
+                if (!keep_going)
+                    return false;
+            }
+            return true;
+        }
+
+        const Self & table;
+        /// Whether the map has the empty key and `visit` has not passed it to `func` yet.
+        bool empty_key_pending;
+        typename Base::T1::const_iterator it1;
+        typename Base::T2::const_iterator it2;
+        typename Base::T3::const_iterator it3;
+        typename Base::Ts::const_iterator its;
     };
 
-    /// Calls `func(key, mapped)` for the values from `position` in `forEachValue` order. A `func` returning false
-    /// stops the traversal after that value. Leaves `position` at the next unvisited value and returns whether
-    /// the end was reached, also when `func` stopped at the last value.
-    template <typename Func>
-    bool forEachValueFrom(ValuePosition & position, Func && func) const
-    {
-        bool stopped = false;
-        /// Visits the rest of one submap until `func` stops the traversal, and returns whether the submap is
-        /// exhausted. After a stop, the following submaps are only checked for values, so a stop at the last
-        /// value still reports the end.
-        auto visit = [&](const auto & map, auto & it)
-        {
-            for (; !stopped && it != map.end(); ++it)
-                stopped = !func(it->getKey(), it->getMapped());
-            return it == map.end();
-        };
-
-        switch (position.submap)
-        {
-            case 0:
-                position.submap = 1;
-                position.it1 = this->m1.begin();
-                if (this->m0.size())
-                    stopped = !func(std::string_view{}, this->m0.zeroValue()->getMapped());
-                [[fallthrough]];
-            case 1:
-                if (!visit(this->m1, position.it1))
-                    return false;
-                position.submap = 2;
-                position.it2 = this->m2.begin();
-                [[fallthrough]];
-            case 2:
-                if (!visit(this->m2, position.it2))
-                    return false;
-                position.submap = 3;
-                position.it3 = this->m3.begin();
-                [[fallthrough]];
-            case 3:
-                if (!visit(this->m3, position.it3))
-                    return false;
-                position.submap = 4;
-                position.its = this->ms.begin();
-                [[fallthrough]];
-            case 4:
-                if (!visit(this->ms, position.its))
-                    return false;
-                position.submap = 5;
-                [[fallthrough]];
-            case 5:
-                return true;
-        }
-        UNREACHABLE();
-    }
+    [[nodiscard]] ConstValueCursor valueCursor() const { return ConstValueCursor(*this); }
 
     template <typename Func>
     void ALWAYS_INLINE forEachValue(Func && func)

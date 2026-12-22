@@ -118,7 +118,7 @@ struct CRCFunctionWrapper
     static constexpr auto is_fixed_to_constant = false;
     using ReturnType = typename Impl::ReturnType;
 
-    static void vector(const ColumnString::Chars & data, const ColumnString::Offsets & offsets, PaddedPODArray<ReturnType> & res, size_t input_rows_count)
+    static void vector(ColumnString::CharsView data, ColumnString::OffsetsView offsets, PaddedPODArray<ReturnType> & res, size_t input_rows_count)
     {
         ColumnString::Offset prev_offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
@@ -128,39 +128,39 @@ struct CRCFunctionWrapper
         }
     }
 
-    static void vectorFixedToConstant(const ColumnString::Chars & data, size_t n, ReturnType & res, size_t)
+    static void vectorFixedToConstant(ColumnString::CharsView data, size_t n, ReturnType & res, size_t)
     {
         res = doCRC(data, 0, n);
     }
 
-    static void vectorFixedToVector(const ColumnString::Chars & data, size_t n, PaddedPODArray<ReturnType> & res, size_t input_rows_count)
+    static void vectorFixedToVector(ColumnString::CharsView data, size_t n, PaddedPODArray<ReturnType> & res, size_t input_rows_count)
     {
         for (size_t i = 0; i < input_rows_count; ++i)
             res[i] = doCRC(data, i * n, n);
     }
 
-    [[noreturn]] static void array(const ColumnString::Offsets &, PaddedPODArray<ReturnType> &, size_t)
+    [[noreturn]] static void array(ColumnString::OffsetsView, PaddedPODArray<ReturnType> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function {} to Array argument", std::string(Impl::name));
     }
 
-    [[noreturn]] static void uuid(const ColumnUUID::Container &, size_t, PaddedPODArray<ReturnType> &, size_t)
+    [[noreturn]] static void uuid(ColumnUUID::ContainerView, size_t, PaddedPODArray<ReturnType> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function {} to UUID argument", std::string(Impl::name));
     }
 
-    [[noreturn]] static void ipv6(const ColumnIPv6::Container &, size_t, PaddedPODArray<ReturnType> &, size_t)
+    [[noreturn]] static void ipv6(ColumnIPv6::ContainerView, size_t, PaddedPODArray<ReturnType> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function {} to IPv6 argument", std::string(Impl::name));
     }
 
-    [[noreturn]] static void ipv4(const ColumnIPv4::Container &, size_t, PaddedPODArray<ReturnType> &, size_t)
+    [[noreturn]] static void ipv4(ColumnIPv4::ContainerView, size_t, PaddedPODArray<ReturnType> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function {} to IPv4 argument", std::string(Impl::name));
     }
 
 private:
-    static ReturnType doCRC(const ColumnString::Chars & buf, size_t offset, size_t size)
+    static ReturnType doCRC(ColumnString::CharsView buf, size_t offset, size_t size)
     {
         const unsigned char * p = reinterpret_cast<const unsigned char *>(buf.data()) + offset;
         return Impl::makeCRC(p, size);

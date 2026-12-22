@@ -175,6 +175,8 @@ void DDLLoadingDependencyVisitor::extractTableNameFromArgument(const ASTFunction
     {
         if (!functionIsJoinGet(function_arg->name) && !functionIsDictGet(function_arg->name))
             return;
+        if (!function_arg->arguments || function_arg->arguments->children.empty())
+            return;
 
         /// Get the dictionary name from `dict*` function or the table name from 'joinGet' function.
         const auto * literal_arg = function_arg->arguments->as<ASTExpressionList>()->children[0].get();
