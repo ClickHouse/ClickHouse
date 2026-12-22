@@ -2717,13 +2717,13 @@ public:
         }
         else if constexpr (name_view == "bitTest")
         {
-            /// Big integers and `IPv6` are rejected for every row.
-            auto is_native = [](const DataTypePtr & type)
-            {
-                auto nested = removeNullable(recursiveRemoveLowCardinality(type));
-                return isNativeInteger(nested) || isIPv4(nested);
-            };
-            if (!arguments[1].is_const && is_native(arguments[0].type) && is_native(arguments[1].type))
+            /// Integer and IP values may throw for out-of-range non-constant bit positions.
+            /// IPv6 values are cast to UInt128 during execution.
+            const auto value_type = removeNullable(recursiveRemoveLowCardinality(arguments[0].type));
+            const auto position_type = removeNullable(recursiveRemoveLowCardinality(arguments[1].type));
+            if (!arguments[1].is_const
+                && (isInteger(value_type) || isIPv4(value_type) || isIPv6(value_type))
+                && (isNativeInteger(position_type) || isIPv4(position_type)))
                 return true;
         }
 

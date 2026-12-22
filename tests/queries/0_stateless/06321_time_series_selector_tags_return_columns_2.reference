@@ -1,0 +1,23 @@
+-- time ranges table
+{'__name__':'m','host':'h2'}
+{'__name__':'m','host':'h1'}
+-- a table storing native histograms
+id	Tuple(UInt64, LowCardinality(UUID))					
+tags	Map(String, String)					
+id	Tuple(UInt64, LowCardinality(UUID))					
+samples	Array(Tuple(DateTime64(3), Float64))					
+{'__name__':'h','kind':'float'}
+{'__name__':'h','kind':'histogram'}
+{'__name__':'h','kind':'mixed'}
+{'__name__':'h','kind':'histogram'}
+{'__name__':'h','kind':'mixed'}
+ts_hist h [0, 1000]	3	3	0	0
+1	3	0
+-- wrong arguments
+-- a table of version 14 with bucketed tags
+3
+{'__name__':'m','host':'h1'}
+1
+0
+1
+ts_bucketed m [0, 300000]	1	1	0	0
