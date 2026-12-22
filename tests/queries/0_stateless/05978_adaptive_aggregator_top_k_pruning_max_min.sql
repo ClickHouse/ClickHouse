@@ -282,3 +282,5 @@ FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
     AND log_comment IN ('05978/spilled records', '05978/streams that never froze')
 ORDER BY event_time_microseconds;
+
+DROP TABLE t_sparse;
