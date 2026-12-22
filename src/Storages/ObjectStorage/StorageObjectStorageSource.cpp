@@ -2965,6 +2965,11 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             }
         }
 
+        /// A per-file copy with the PREWHERE of the read measures its steps together with the other files of the read.
+        if (filter_info && format_filter_info && filter_info != format_filter_info && filter_info->prewhere_info
+            && filter_info->prewhere_info == format_filter_info->prewhere_info)
+            filter_info->sharePrewhereStepOrder(*format_filter_info);
+
         /// A file read under an older schema gets only the columns that the schema transform, pruned to the
         /// needed outputs, still reads. Equality deletes are applied before the transform by the names of the
         /// file's columns, so a file with them is read with its whole schema.
