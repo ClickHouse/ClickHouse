@@ -29,6 +29,12 @@ WHERE (__table1.x > 1) AND (__table1.u < 2)
 3
 3
 0
+-- kept: the clauses after aggregation of a query whose keys are filled in
+0	3
+\N	3
+    (__table1.number > 1) AND (__table1.number < 2) AS c
+-- the filter of such a query is still folded
+WHERE 0
 -- kept without the setting
 WHERE (__table1.x > 1) AND (__table1.x < 2)
 -- the rows are the same with and without the optimization

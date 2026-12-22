@@ -50,6 +50,11 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 SELECT count() FROM (SELECT number AS k, number AS ts FROM numbers(3)) AS l LEFT JOIN (SELECT number AS k, number AS ts FROM numbers(3)) AS r ON l.k = r.k AND l.k > 1 AND l.k < 2;
 SELECT count() FROM (SELECT number AS k, number AS ts FROM numbers(3)) AS l ASOF LEFT JOIN (SELECT number AS k, number AS ts FROM numbers(3)) AS r ON l.k = r.k AND l.ts >= r.ts AND l.k > 1 AND l.k < 2;
 SELECT count() FROM (SELECT number AS k, number AS ts FROM numbers(3)) AS l ASOF INNER JOIN (SELECT number AS k, number AS ts FROM numbers(3)) AS r ON l.k = r.k AND l.ts >= r.ts AND l.k > 1 AND l.k < 2;
+SELECT '-- kept: the clauses after aggregation of a query whose keys are filled in';
+SELECT (number > 1 AND number < 2) AS p, count() FROM numbers(3) GROUP BY p WITH ROLLUP ORDER BY p SETTINGS group_by_use_nulls = 1;
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT number, number > 1 AND number < 2 AS c FROM numbers(3) GROUP BY ROLLUP (number, number > 1)) WHERE explain LIKE '%AS c%';
+SELECT '-- the filter of such a query is still folded';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT number, count() FROM numbers(3) WHERE number > 1 AND number < 2 GROUP BY ROLLUP (number, number > 1)) WHERE explain LIKE 'WHERE%';
 SELECT '-- kept without the setting';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_empty_integer_range WHERE x > 1 AND x < 2 SETTINGS optimize_redundant_comparisons = 0) WHERE explain LIKE 'WHERE%';
 

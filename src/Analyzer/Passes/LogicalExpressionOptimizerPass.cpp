@@ -2416,8 +2416,11 @@ private:
         }
 
         /// Two strict bounds of an expression with integer values and no integer between them: `x > 1 AND x < 2`.
-        /// Not in the ON expression of a join, which has to keep its operands.
-        if (enable_pruning && !found_conflict && !is_join_expression)
+        /// Not in the ON expression of a join, which has to keep its operands. And not in the clauses after
+        /// aggregation of a query whose keys are filled in (ROLLUP, CUBE, GROUPING SETS, WITH TOTALS, WITH FILL):
+        /// a key that is folded is not the expression that its copies for `group_by_use_nulls` are anymore.
+        const bool is_kept_as_written = !nodes_keeping_redundant_equals.empty() && nodes_keeping_redundant_equals.back().contains(node.get());
+        if (enable_pruning && !found_conflict && !is_join_expression && !is_kept_as_written)
         {
             for (const auto & [expression, filters] : filter_map)
             {
