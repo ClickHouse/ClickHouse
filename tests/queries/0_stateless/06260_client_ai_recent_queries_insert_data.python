@@ -26,6 +26,7 @@ client_gone = False
 ANSWER = "MOCK-ANSWER"
 
 DATA = "DATA06260INLINE"
+FAILED_DATA = "DATA06260FAILED"
 
 requests = []
 
@@ -180,6 +181,11 @@ def main():
         read_until(master, debug_log_fd, lambda o: "Elapsed:" in o or "Code:" in o, TIMEOUT_SECONDS)
         drain(master, debug_log_fd, 1.0)
 
+        # An INSERT whose inline data fails to parse: the message of the error quotes the value, so it is not recorded either.
+        os.write(master, b"INSERT INTO FUNCTION null('s UInt8') VALUES ('" + FAILED_DATA.encode() + b"')\n")
+        read_until(master, debug_log_fd, lambda o: "Code:" in o, TIMEOUT_SECONDS)
+        drain(master, debug_log_fd, 1.0)
+
         os.write(master, b"? what did I just do\n")
         read_until(master, debug_log_fd, lambda o: ANSWER in o, TIMEOUT_SECONDS)
         report_client_if_gone(child_pid)
@@ -194,7 +200,9 @@ def main():
         ok = (
             "<recent_queries>" in question
             and "INSERT INTO FUNCTION" in question
+            and "CANNOT_PARSE_TEXT" in question
             and DATA not in json.dumps(requests)
+            and FAILED_DATA not in json.dumps(requests)
         )
         print(f"recent_queries_insert_data: {'OK' if ok else 'FAIL'}")
         if not ok:
