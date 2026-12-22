@@ -42,6 +42,8 @@ SELECT count() FROM (EXPLAIN indexes = 1 SELECT count() FROM tok_read WHERE hasT
 SETTINGS log_comment = 'index_read_oracle_3_has_token' FORMAT Null;
 SELECT count() FROM (EXPLAIN indexes = 1 SELECT count() FROM tok_read WHERE length(s) > 100)
 SETTINGS log_comment = 'index_read_oracle_4_no_bloom_atom' FORMAT Null;
+SELECT count() FROM (EXPLAIN indexes = 1 SELECT count() FROM tok_read WHERE (multiSearchAny(s, ['google']) AND x = 5) OR hasToken(s, 'realtoken'))
+SETTINGS log_comment = 'index_read_oracle_5_mixed_or' FORMAT Null;
 
 SYSTEM FLUSH LOGS query_log;
 
@@ -85,6 +87,15 @@ SELECT (SELECT count() FROM tok_read WHERE multiSearchAny(s, ['google']) AND x =
 SELECT (SELECT count() FROM tok_read WHERE (multiSearchAny(s, ['google']) AND x = 5) OR hasToken(s, 'realtoken'))
      = (SELECT count() FROM plain_read WHERE (multiSearchAny(s, ['google']) AND x = 5) OR hasToken(s, 'realtoken')) AS same_rows,
        (SELECT count() FROM plain_read WHERE (multiSearchAny(s, ['google']) AND x = 5) OR hasToken(s, 'realtoken')) > 0 AS rows_returned;
+
+SELECT 'the disjunction merge still prunes a mixed condition';
+SELECT min(sel) < max(tot) AS prunes FROM
+(
+    SELECT toUInt64(extract(explain, 'Granules: (\\d+)/')) AS sel,
+           toUInt64(extract(explain, 'Granules: \\d+/(\\d+)')) AS tot
+    FROM (EXPLAIN indexes = 1 SELECT count() FROM tok_read WHERE (multiSearchAny(s, ['google']) AND x = 5) OR hasToken(s, 'realtoken'))
+    WHERE explain ILIKE '%Granules: %/%'
+);
 
 SELECT 'index read at read time';
 SET use_skip_indexes_on_data_read = 1, use_skip_indexes_for_disjunctions = 0;
