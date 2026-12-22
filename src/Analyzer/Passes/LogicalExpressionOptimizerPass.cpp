@@ -47,7 +47,6 @@ namespace Setting
     extern const SettingsBool optimize_and_compare_chain;
     extern const SettingsUInt64 optimize_and_compare_chain_max_hash_work;
     extern const SettingsBool optimize_redundant_comparisons;
-    extern const SettingsBool group_by_use_nulls;
     extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
 }
 
@@ -2097,15 +2096,6 @@ public:
     /// cached result stays valid for the rest of the traversal.
     std::unordered_map<QueryTreeNodePtr, bool> correlated_subquery_cache;
 
-    /// One entry per query level: whether that level's `GROUP BY` keys are wrapped in `Nullable`
-    /// after aggregation. Such a key keeps its declared type, while an expression equal to it
-    /// elsewhere in the same level is a `Nullable`-converted copy of it.
-    std::vector<bool> nullable_group_by_keys_stack;
-
-    /// Neither `and` optimization can move a `Nullable` copy of an expression, so where the `GROUP BY`
-    /// keys become `Nullable` they must not move the expression such a copy is of.
-    [[nodiscard]] bool keepAnd() const { return !nullable_group_by_keys_stack.empty() && nullable_group_by_keys_stack.back(); }
-
     bool subtreeContainsCorrelatedSubquery(const QueryTreeNodePtr & node)
     {
         if (auto it = correlated_subquery_cache.find(node); it != correlated_subquery_cache.end())
@@ -2249,14 +2239,6 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
-        if (const auto * query_node = node->as<QueryNode>())
-            nullable_group_by_keys_stack.push_back(
-                getSettings()[Setting::group_by_use_nulls]
-                && (query_node->isGroupByWithGroupingSets() || query_node->isGroupByWithRollup()
-                    || query_node->isGroupByWithCube()));
-        else if (node->as<UnionNode>())
-            nullable_group_by_keys_stack.push_back(false);
-
         /// The set of the query around a subquery has the subquery itself, and not what is inside it.
         if (isQueryOrUnionNode(node) && isKeptAsWritten(node))
             ++kept_subquery_depth;
@@ -2285,8 +2267,8 @@ public:
         if (mode == Mode::JOIN_ON_AND_COMPARE_CHAIN)
         {
             auto * function_node = node->as<FunctionNode>();
-            if (function_node && function_node->getFunctionName() == "and" && !keepAnd()
-                && getSettings()[Setting::optimize_and_compare_chain] && !chainReadsGroupByKey(*function_node, node))
+            if (function_node && function_node->getFunctionName() == "and" && getSettings()[Setting::optimize_and_compare_chain]
+                && !chainReadsGroupByKey(*function_node, node))
             {
                 /// A derived comparison is appended to the chain, and it can make an expression equal to a filled-in one,
                 /// or not equal to it anymore: `x = y AND y = 1` with `x = 1` added to it is the key
@@ -2326,8 +2308,7 @@ public:
 
         if (function_node->getFunctionName() == "and")
         {
-            if (!keepAnd())
-                tryOptimizeAndCompareNotEqualsChain(node);
+            tryOptimizeAndCompareNotEqualsChain(node);
             return;
         }
 
@@ -2336,9 +2317,6 @@ public:
 
     void leaveImpl(QueryTreeNodePtr & node)
     {
-        if (node->as<QueryNode>() || node->as<UnionNode>())
-            nullable_group_by_keys_stack.pop_back();
-
         if (node->getNodeType() == QueryTreeNodeType::QUERY)
         {
             nodes_keeping_redundant_equals.pop_back();
