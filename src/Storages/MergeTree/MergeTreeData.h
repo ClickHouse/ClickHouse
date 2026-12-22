@@ -598,6 +598,7 @@ public:
     StoragePolicyPtr getStoragePolicy() const override;
 
     bool isMergeTree() const override { return true; }
+    bool returnsSameRowsForAnyColumns() const override { return true; }
 
     /// True when parallel replicas are used.
     bool producesMergeableState(const ContextPtr & query_context) const override;
