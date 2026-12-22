@@ -583,12 +583,12 @@ xargs < "$STYLE_TMPDIR/all_excluded" rg -Hn '#[[:space:]]*include[[:space:]]*[<"
 # 23: Casts to a storage engine whose table can be deferred behind `StorageTableProxy` must use `castStorage`.
 (cd "$ROOT_PATH" && python3 ci/jobs/scripts/check_style/check_storage_casts.py) > "$O.23" 2>&1 &
 
-# 24: The gates of the query plan serialization version: a new change uses `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION`,
-# and the version is raised only when a gate uses it. See the rules in src/Core/ProtocolDefines.h.
-(cd "$ROOT_PATH" && python3 ci/jobs/scripts/check_style/check_query_plan_version_gates.py) > "$O.24" 2>&1 &
-
-# 25: `src/Parsers` includes only what a parser may depend on. Today's violations are listed in the script.
+# 24: `src/Parsers` includes only what a parser may depend on. Today's violations are listed in the script.
 (cd "$ROOT_PATH" && python3 ci/jobs/scripts/check_style/check_parser_includes.py) > "$O.24" 2>&1 &
+
+# 25: The gates of the query plan serialization version: a new change uses `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION`,
+# and the version is raised only when a gate uses it. See the rules in src/Core/ProtocolDefines.h.
+(cd "$ROOT_PATH" && python3 ci/jobs/scripts/check_style/check_query_plan_version_gates.py) > "$O.25" 2>&1 &
 
 # Wait for all parallel checks to complete, then output results in order
 
