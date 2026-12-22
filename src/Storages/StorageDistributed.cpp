@@ -2532,20 +2532,26 @@ size_t StorageDistributed::getRandomShardIndex(const Cluster::ShardsInfo & shard
 
 void StorageDistributed::renameOnDisk(const String & new_path_to_table_data)
 {
+    /// Only reached when nothing else uses the table: `ATTACH ... FROM` before the table is
+    /// reachable, or the Ordinary-to-Atomic conversion (see checkTableCanBeRenamed). The queues
+    /// were created from the old directory, and their pending files are absolute paths into it,
+    /// so stop them before the move (the files stay on disk) and recreate them from the new
+    /// directory afterwards, instead of repointing them.
+    {
+        std::lock_guard lock(cluster_nodes_mutex);
+        cluster_nodes_data.clear();
+    }
+
     for (const DiskPtr & disk : data_volume->getDisks())
     {
         disk->createDirectories(new_path_to_table_data);
         disk->moveDirectory(relative_data_path, new_path_to_table_data);
-
-        auto new_path = disk->getPath() + new_path_to_table_data;
-        LOG_DEBUG(log, "Updating path to {}", new_path);
-
-        std::lock_guard lock(cluster_nodes_mutex);
-        for (auto & node : cluster_nodes_data)
-            node.second.directory_queue->updatePath(new_path_to_table_data);
+        LOG_DEBUG(log, "Moved data directory to {}", disk->getPath() + new_path_to_table_data);
     }
 
     relative_data_path = new_path_to_table_data;
+
+    initializeFromDisk();
 }
 
 void StorageDistributed::delayInsertOrThrowIfNeeded(const std::function<bool()> & is_cancelled) const

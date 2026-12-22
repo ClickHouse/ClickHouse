@@ -62,8 +62,6 @@ public:
 
     static ConnectionPoolWithFailoverPtr createPool(const Cluster::Addresses & addresses, const StorageDistributed & storage);
 
-    void updatePath(const std::string & new_relative_path);
-
     void flushAllData(const SettingsChanges & settings_changes);
 
     void shutdownAndDropAllData();
