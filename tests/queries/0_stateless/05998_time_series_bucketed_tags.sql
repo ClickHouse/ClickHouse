@@ -35,7 +35,7 @@ SELECT tags, value FROM prometheusQuery(ts, 'count_over_time(cpu[31d])', 2700010
 SELECT count() FROM prometheusQuery(ts, 'cpu', 500000);
 
 SELECT '-- a bucket with histogram samples only';
-SELECT samples, arrayMap(h -> (h.timestamp, h.count_int), histograms) FROM timeSeriesSelector(ts, 'mixed', 80000, 90000, 'samples_and_histograms');
+SELECT samples, arrayMap(h -> (h.timestamp, h.count_int), histograms) FROM timeSeriesSelector(ts, 'mixed', min_time = 80000, max_time = 90000, return_columns = 'samples_and_histograms');
 
 SELECT '-- reading the table returns a time series once';
 SELECT metric_name, tags FROM ts ORDER BY ALL;
