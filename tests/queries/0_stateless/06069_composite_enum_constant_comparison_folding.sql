@@ -70,11 +70,13 @@ CREATE TABLE t_composite_enum_datetime64
 (
     v Tuple(Enum8('z' = 1), DateTime64(0, 'America/New_York')),
     a Array(Tuple(Enum8('z' = 1), DateTime64(0, 'America/New_York'))),
-    m Map(String, Tuple(Enum8('z' = 1), DateTime64(0, 'America/New_York')))
+    m Map(String, Tuple(Enum8('z' = 1), DateTime64(0, 'America/New_York'))),
+    l Tuple(Enum8('z' = 1), DateTime64(0, 'America/Los_Angeles'))
 ) ENGINE = Memory;
 INSERT INTO t_composite_enum_datetime64 SETTINGS input_format_values_deduce_templates_of_expressions = 0 VALUES
     ((CAST('z' AS Enum8('z' = 1)), toDateTime64('9999-12-31 23:59:59', 0, 'America/New_York')),
      [(CAST('z' AS Enum8('z' = 1)), toDateTime64('9999-12-31 23:59:59', 0, 'America/New_York'))],
-     map('k', (CAST('z' AS Enum8('z' = 1)), toDateTime64('9999-12-31 23:59:59', 0, 'America/New_York'))));
-SELECT v.2, a[1].2, m['k'].2 FROM t_composite_enum_datetime64;
+     map('k', (CAST('z' AS Enum8('z' = 1)), toDateTime64('9999-12-31 23:59:59', 0, 'America/New_York'))),
+     (CAST('z' AS Enum8('z' = 1)), toDateTime64('9999-12-31 23:59:59', 0, 'America/New_York')));
+SELECT v.2, a[1].2, m['k'].2, l.2 FROM t_composite_enum_datetime64;
 DROP TABLE t_composite_enum_datetime64;
