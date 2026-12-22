@@ -66,24 +66,6 @@ public:
     /// `tags_vector` must contain one element per row of `id_column`.
     void storeTags(const ColumnPtr & id_column, const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector);
 
-    /// Provides the tags of the rows passed to storeTags(). Building a set of tags costs much more than looking up
-    /// an identifier, so storeTags() builds the tags only for rows whose identifiers haven't been stored yet.
-    /// For the other rows it only checks that their tags are the stored ones.
-    class ITagsSource
-    {
-    public:
-        virtual ~ITagsSource() = default;
-
-        /// Returns the tags of a row.
-        [[nodiscard]] virtual TagNamesAndValuesPtr getTags(size_t row) const = 0;
-
-        /// Returns true if a row has exactly the specified tags.
-        [[nodiscard]] virtual bool hasTags(size_t row, const TagNamesAndValues & tags) const = 0;
-    };
-
-    /// Same as the overload above, but takes the tags of each row of `id_column` from `tags_source`.
-    void storeTags(const ColumnPtr & id_column, const ITagsSource & tags_source);
-
     /// Returns the group assigned to a specified set of tags.
     /// If that set of tags hasn't been added to the collector yet then this functions adds it.
     Group getGroupForTags(const TagNamesAndValuesPtr & tags);
@@ -252,7 +234,7 @@ private:
     /// matching one of the typed maps. `IDGetter` extracts the identifier for a specified row.
     template <typename IDGetter>
     void storeTagsTyped(const IDGetter & id_getter, const IColumn & id_data, const UInt8 * null_map,
-                        size_t num_rows, size_t num_rows_to_store, const ITagsSource & tags_source);
+                        size_t num_rows_to_store, const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector);
 
     template <typename IDGetter>
     void getGroupByIDTyped(const IDGetter & id_getter, const IColumn & id_data, size_t num_rows, PaddedPODArray<Group> & res) const;
@@ -263,7 +245,7 @@ private:
     /// Implementations of storeTags, getGroupByID, getTagsByID for identifier columns
     /// which don't match any of the typed maps.
     void storeTagsGeneric(const IColumn & id_data, const UInt8 * null_map,
-                          size_t num_rows, size_t num_rows_to_store, const ITagsSource & tags_source);
+                          size_t num_rows_to_store, const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector);
 
     void getGroupByIDGeneric(const IColumn & id_data, size_t num_rows, PaddedPODArray<Group> & res) const;
 

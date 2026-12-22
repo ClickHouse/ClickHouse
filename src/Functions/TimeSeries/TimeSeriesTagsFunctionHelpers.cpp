@@ -9,7 +9,6 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
-#include <Common/assert_cast.h>
 #include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 #include <Core/ColumnsWithTypeAndName.h>
@@ -80,6 +79,15 @@ namespace
             "Array(Tuple(String, String))");
     }
 
+    void reserveTagVectors(VectorWithMemoryTracking<TagNamesAndValues> & out_tags_vector, size_t num_tags)
+    {
+        if (num_tags == 0)
+            return;
+
+        for (auto & tags : out_tags_vector)
+            tags.reserve(tags.size() + num_tags);
+    }
+
     /// Checks if a column keeps its values as FixedString, possibly wrapped in Const, Nullable or LowCardinality.
     bool isFixedStringColumn(const IColumn & column)
     {
@@ -110,42 +118,75 @@ namespace
         return value;
     }
 
-    /// Returns the column of type Array(Tuple(String, String)) containing pairs (tag_name, tag_value) for a tags array argument,
-    /// or nullptr if the argument contains no tags. Converted columns are added to `columns_holder` to keep them alive.
-    const ColumnArray * getTagsArrayColumn(
+    /// Extracts tags from a column of type Array(Tuple(String, String)) containing pairs (tag_name, tag_value).
+    void extractTagsArrayFromColumn(
         std::string_view function_name,
         size_t argument_index,
         const IColumn & column_tags_array,
-        Columns & columns_holder)
+        VectorWithMemoryTracking<TagNamesAndValues> & out_tags_vector,
+        size_t num_extra_tags)
     {
+        size_t num_rows = column_tags_array.size();
+        chassert(out_tags_vector.size() == num_rows);
+
         /// The argument can be Array(Tuple(String, String)) or Array(Nothing).
         if (const auto * array_column = checkAndGetColumn<ColumnArray>(&column_tags_array))
         {
             const auto * tuple_column = checkAndGetColumn<ColumnTuple>(&array_column->getData());
             if (tuple_column && (tuple_column->tupleSize() == 2))
-                return array_column;
+            {
+                const IColumn & tag_names = tuple_column->getColumn(0);
+                const IColumn & tag_values = tuple_column->getColumn(1);
+                IColumn::OffsetsView offsets = array_column->getOffsets();
+                bool tag_names_are_fixed_strings = isFixedStringColumn(tag_names);
+                bool tag_values_are_fixed_strings = isFixedStringColumn(tag_values);
+                for (size_t i = 0; i != num_rows; ++i)
+                {
+                    auto & res = out_tags_vector[i];
+                    auto start_offset = offsets[static_cast<ssize_t>(i) - 1];
+                    auto end_offset = offsets[i];
+                    res.reserve(res.size() + (end_offset - start_offset) + num_extra_tags);
+                    for (size_t j = start_offset; j != end_offset; ++j)
+                    {
+                        auto tag_name = extractStringViewAt(tag_names, j, tag_names_are_fixed_strings);
+                        auto tag_value = extractStringViewAt(tag_values, j, tag_values_are_fixed_strings);
+                        res.emplace_back(tag_name, tag_value);
+                    }
+                }
+                return;
+            }
 
             /// [] is of type Array(Nothing).
             if (checkColumn<ColumnNothing>(&array_column->getData()))
-                return nullptr;
+            {
+                reserveTagVectors(out_tags_vector, num_extra_tags);
+                return;
+            }
         }
 
         /// The argument can be literal NULL.
         if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&column_tags_array))
         {
-            if (checkColumn<ColumnNothing>(&nullable_column->getNestedColumn()))
-                return nullptr;
+            const auto & nested_column = nullable_column->getNestedColumn();
+            if (checkColumn<ColumnNothing>(&nested_column))
+            {
+                reserveTagVectors(out_tags_vector, num_extra_tags);
+                return;
+            }
         }
 
         /// The argument can be wrapped in a ColumnMap.
         if (const auto * map_column = checkAndGetColumn<ColumnMap>(&column_tags_array))
-            return getTagsArrayColumn(function_name, argument_index, map_column->getNestedColumn(), columns_holder);
+        {
+            extractTagsArrayFromColumn(function_name, argument_index, map_column->getNestedColumn(), out_tags_vector, num_extra_tags);
+            return;
+        }
 
         /// The argument can be wrapped in ColumnConst or ColumnLowCardinality.
         if (auto full_column = column_tags_array.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality(); full_column.get() != &column_tags_array)
         {
-            columns_holder.push_back(full_column);
-            return getTagsArrayColumn(function_name, argument_index, *full_column, columns_holder);
+            extractTagsArrayFromColumn(function_name, argument_index, *full_column, out_tags_vector, num_extra_tags);
+            return;
         }
 
         throw Exception(
@@ -184,40 +225,74 @@ namespace
         return res;
     }
 
-    /// Sorts a set of tags and removes duplicate tags, returns the new end of the range.
-    /// The function also removes tags with empty values.
-    template <typename Iterator>
-    Iterator sortTagsAndRemoveDuplicates(std::string_view function_name, Iterator begin, Iterator end)
+    /// Extracts tags from two columns: the first column contains names and the second column contains values.
+    void extractTagNameAndValueFromTwoColumns(const IColumn & column_tag_name,
+                                              const IColumn & column_tag_value,
+                                              VectorWithMemoryTracking<TagNamesAndValues> & out_tags_vector)
     {
-        if (std::find_if(begin, end, [](const auto & x) { return x.first.empty(); }) != end)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Function {} must not be called with an empty tag name", function_name);
+        size_t num_rows = column_tag_name.size();
+        chassert(column_tag_name.size() == num_rows);
+        chassert(out_tags_vector.size() == num_rows);
 
-        std::sort(begin, end);
-        end = std::unique(begin, end);
-
-        /// A tag with an empty value means the tag is absent, so drop such tags before checking for
-        /// conflicts. This lets a caller pass an empty value for a tag that is also present (with a
-        /// non-empty value) in the tags array - e.g. an empty `metric_name` column when `__name__` is
-        /// already in the tags - without it being treated as a conflict.
-        end = std::remove_if(begin, end, [](const auto & x) { return x.second.empty(); });
-
-        auto adjacent = std::adjacent_find(begin, end, [](const auto & left, const auto & right) { return left.first == right.first; });
-        if (adjacent != end)
+        VectorWithMemoryTracking<std::string_view> tag_names = extractStringViewFromArgument(column_tag_name);
+        VectorWithMemoryTracking<std::string_view> tag_values = extractStringViewFromArgument(column_tag_value);
+        for (size_t i = 0; i != num_rows; ++i)
         {
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Found two tags with the same name {} but different values {} and {} while executing function {}",
-                quoteString(adjacent->first), quoteString(adjacent->second), quoteString(std::next(adjacent)->second), function_name);
+            auto tag_name = tag_names[i];
+            auto tag_value = tag_values[i];
+            out_tags_vector[i].emplace_back(tag_name, tag_value);
         }
-
-        return end;
     }
 
-    VectorWithMemoryTracking<TagNamesAndValuesPtr> makeTagsVector(const TagNamesAndValuesRefs & tags_refs)
+    /// Sorts each set of tags and removes duplicate tags.
+    /// The function also removes tags with empty values.
+    void sortTagsAndRemoveDuplicates(std::string_view function_name, VectorWithMemoryTracking<TagNamesAndValues> & tags_vector)
+    {
+        auto equal_by_tag_name = [](const std::pair<String, String> & left, const std::pair<String, String> & right)
+        {
+            return left.first == right.first;
+        };
+        auto is_tag_name_empty = [](const std::pair<String, String> & x)
+        {
+            return x.first.empty();
+        };
+        auto is_tag_value_empty = [](const std::pair<String, String> & x)
+        {
+            return x.second.empty();
+        };
+        for (auto & tags : tags_vector)
+        {
+            if (std::find_if(tags.begin(), tags.end(), is_tag_name_empty) != tags.end())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Function {} must not be called with an empty tag name", function_name);
+
+            std::sort(tags.begin(), tags.end());
+            tags.erase(std::unique(tags.begin(), tags.end()), tags.end());
+
+            /// A tag with an empty value means the tag is absent, so drop such tags before checking for
+            /// conflicts. This lets a caller pass an empty value for a tag that is also present (with a
+            /// non-empty value) in the tags array - e.g. an empty `metric_name` column when `__name__` is
+            /// already in the tags - without it being treated as a conflict.
+            std::erase_if(tags, is_tag_value_empty);
+
+            auto adjacent = std::adjacent_find(tags.begin(), tags.end(), equal_by_tag_name);
+            if (adjacent != tags.end())
+            {
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Found two tags with the same name {} but different values {} and {} while executing function {}",
+                    quoteString(adjacent->first), quoteString(adjacent->second), quoteString(std::next(adjacent)->second), function_name);
+            }
+        }
+    }
+
+    /// Wrap TagNamesAndValues in shared pointers.
+    VectorWithMemoryTracking<TagNamesAndValuesPtr> makeTagsPtrVector(VectorWithMemoryTracking<TagNamesAndValues> && tags_vector)
     {
         VectorWithMemoryTracking<TagNamesAndValuesPtr> res;
-        res.reserve(tags_refs.size());
-        for (size_t row = 0; row != tags_refs.size(); ++row)
-            res.push_back(tags_refs.getTags(row));
+        res.reserve(tags_vector.size());
+        for (auto & tags : tags_vector)
+        {
+            res.emplace_back(std::make_shared<TagNamesAndValues>(std::move(tags)));
+        }
         return res;
     }
 
@@ -287,98 +362,33 @@ void checkArgumentTypesForTagNamesAndValues(
     }
 }
 
-TagNamesAndValuesRefs::TagNamesAndValuesRefs(
-    std::string_view function_name,
-    const ColumnsWithTypeAndName & arguments,
-    size_t start_argument_index,
-    bool with_separate_tags)
-{
-    chassert(start_argument_index < arguments.size());
-    const auto & column_tags_array = *arguments[start_argument_index].column;
-    size_t num_rows = column_tags_array.size();
-
-    const ColumnArray * array_column = getTagsArrayColumn(function_name, start_argument_index, column_tags_array, columns_holder);
-    const IColumn * tag_names = nullptr;
-    const IColumn * tag_values = nullptr;
-    bool tag_names_are_fixed_strings = false;
-    bool tag_values_are_fixed_strings = false;
-    if (array_column)
-    {
-        const auto & tuple_column = assert_cast<const ColumnTuple &>(array_column->getData());
-        tag_names = &tuple_column.getColumn(0);
-        tag_values = &tuple_column.getColumn(1);
-        tag_names_are_fixed_strings = isFixedStringColumn(*tag_names);
-        tag_values_are_fixed_strings = isFixedStringColumn(*tag_values);
-    }
-
-    /// Separate pairs: 'tag_name_2', 'tag_value_2', ...
-    VectorWithMemoryTracking<std::pair<VectorWithMemoryTracking<std::string_view>, VectorWithMemoryTracking<std::string_view>>> separate_tags;
-    if (with_separate_tags && (start_argument_index + 1 < arguments.size()))
-    {
-        bool nargs_should_be_odd = (start_argument_index % 2) == 0;
-        chassert((arguments.size() % 2) == nargs_should_be_odd);
-        for (size_t i = start_argument_index + 1; i < arguments.size(); i += 2)
-            separate_tags.emplace_back(extractStringViewFromArgument(*arguments[i].column), extractStringViewFromArgument(*arguments[i + 1].column));
-    }
-
-    offsets.resize(num_rows);
-    tags.reserve((array_column ? tag_names->size() : 0) + num_rows * separate_tags.size());
-    for (size_t row = 0; row != num_rows; ++row)
-    {
-        size_t row_begin = tags.size();
-
-        if (array_column)
-        {
-            IColumn::OffsetsView array_offsets = array_column->getOffsets();
-            auto end_offset = array_offsets[row];
-            for (auto j = array_offsets[static_cast<ssize_t>(row) - 1]; j != end_offset; ++j)
-            {
-                tags.emplace_back(
-                    extractStringViewAt(*tag_names, j, tag_names_are_fixed_strings),
-                    extractStringViewAt(*tag_values, j, tag_values_are_fixed_strings));
-            }
-        }
-
-        for (const auto & [separate_tag_names, separate_tag_values] : separate_tags)
-            tags.emplace_back(separate_tag_names[row], separate_tag_values[row]);
-
-        tags.erase(sortTagsAndRemoveDuplicates(function_name, tags.begin() + row_begin, tags.end()), tags.end());
-        offsets[row] = tags.size();
-    }
-}
-
-TagNamesAndValuesRefs::~TagNamesAndValuesRefs() = default;
-
-std::span<const TagNamesAndValuesRefs::TagRef> TagNamesAndValuesRefs::getRow(size_t row) const
-{
-    size_t begin = row ? offsets[row - 1] : 0;
-    return {tags.data() + begin, offsets[row] - begin};
-}
-
-TagNamesAndValuesPtr TagNamesAndValuesRefs::getTags(size_t row) const
-{
-    auto row_tags = getRow(row);
-    auto res = std::make_shared<TagNamesAndValues>();
-    res->reserve(row_tags.size());
-    for (const auto & [tag_name, tag_value] : row_tags)
-        res->emplace_back(tag_name, tag_value);
-    return res;
-}
-
-bool TagNamesAndValuesRefs::hasTags(size_t row, const TagNamesAndValues & other_tags) const
-{
-    auto row_tags = getRow(row);
-    return std::equal(
-        row_tags.begin(), row_tags.end(), other_tags.begin(), other_tags.end(),
-        [](const TagRef & left, const std::pair<String, String> & right) { return (left.first == right.first) && (left.second == right.second); });
-}
-
 VectorWithMemoryTracking<TagNamesAndValuesPtr> extractTagNamesAndValuesFromArguments(
     std::string_view function_name,
     const ColumnsWithTypeAndName & arguments,
     size_t start_argument_index)
 {
-    return makeTagsVector(TagNamesAndValuesRefs{function_name, arguments, start_argument_index});
+    chassert(start_argument_index < arguments.size());
+    const auto & column_tags_array = *arguments[start_argument_index].column;
+
+    VectorWithMemoryTracking<TagNamesAndValues> tags_vector;
+    tags_vector.resize(column_tags_array.size());
+    const size_t num_extra_tags = (arguments.size() - start_argument_index - 1) / 2;
+    extractTagsArrayFromColumn(function_name, start_argument_index, column_tags_array, tags_vector, num_extra_tags);
+
+    if (start_argument_index + 1 < arguments.size())
+    {
+        bool nargs_should_be_odd = (start_argument_index % 2) == 0;
+        chassert((arguments.size() % 2) == nargs_should_be_odd);
+        for (size_t i = start_argument_index + 1; i < arguments.size(); i += 2)
+        {
+            const auto & column_tag_name = *arguments[i].column;
+            const auto & column_tag_value = *arguments[i + 1].column;
+            extractTagNameAndValueFromTwoColumns(column_tag_name, column_tag_value, tags_vector);
+        }
+    }
+
+    sortTagsAndRemoveDuplicates(function_name, tags_vector);
+    return makeTagsPtrVector(std::move(tags_vector));
 }
 
 
@@ -438,7 +448,15 @@ void checkArgumentTypesForTagsArrayOrGroup(std::string_view function_name, const
 
 VectorWithMemoryTracking<TagNamesAndValuesPtr> extractTagsArrayFromArgument(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index)
 {
-    return makeTagsVector(TagNamesAndValuesRefs{function_name, arguments, argument_index, /* with_separate_tags = */ false});
+    chassert(argument_index < arguments.size());
+    const auto & column_tags_array = *arguments[argument_index].column;
+
+    VectorWithMemoryTracking<TagNamesAndValues> tags_vector;
+    tags_vector.resize(column_tags_array.size());
+    extractTagsArrayFromColumn(function_name, argument_index, column_tags_array, tags_vector, /* num_extra_tags = */ 0);
+
+    sortTagsAndRemoveDuplicates(function_name, tags_vector);
+    return makeTagsPtrVector(std::move(tags_vector));
 }
 
 

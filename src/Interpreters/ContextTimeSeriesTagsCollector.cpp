@@ -65,18 +65,6 @@ namespace
                         ContextTimeSeriesTagsCollector::toString(*existing_tags));
     }
 
-    /// Provides tags which are already built.
-    class TagsVectorSource : public ContextTimeSeriesTagsCollector::ITagsSource
-    {
-    public:
-        explicit TagsVectorSource(const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector_) : tags_vector(tags_vector_) {}
-        [[nodiscard]] TagNamesAndValuesPtr getTags(size_t row) const override { return tags_vector[row]; }
-        [[nodiscard]] bool hasTags(size_t row, const TagNamesAndValues & tags) const override { return *tags_vector[row] == tags; }
-
-    private:
-        const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector;
-    };
-
     [[noreturn]] void throwUnknownID(const IColumn & id_column, size_t row)
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown identifier {}", applyVisitor(FieldVisitorToString{}, id_column[row]));
@@ -611,16 +599,10 @@ const ContextTimeSeriesTagsCollector::IDMap<IDType> & ContextTimeSeriesTagsColle
 
 void ContextTimeSeriesTagsCollector::storeTags(const ColumnPtr & id_column, const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector)
 {
-    chassert(id_column->size() == tags_vector.size());
-    storeTags(id_column, TagsVectorSource{tags_vector});
-}
-
-
-void ContextTimeSeriesTagsCollector::storeTags(const ColumnPtr & id_column, const ITagsSource & tags_source)
-{
     auto unwrapped = unwrapIDColumn(id_column);
     std::optional<NullMapView> null_map = unwrapped.null_map;
     size_t num_rows = unwrapped.data->size();
+    chassert(num_rows == tags_vector.size());
 
     size_t num_rows_to_store = num_rows;
     if (null_map)
@@ -632,7 +614,7 @@ void ContextTimeSeriesTagsCollector::storeTags(const ColumnPtr & id_column, cons
 
     bool dispatched = dispatchIDType(*unwrapped.data, [&](const auto & id_getter)
     {
-        storeTagsTyped(id_getter, *unwrapped.data, null_map_data, num_rows, num_rows_to_store, tags_source);
+        storeTagsTyped(id_getter, *unwrapped.data, null_map_data, num_rows_to_store, tags_vector);
     });
     if (dispatched)
         return;
@@ -641,14 +623,14 @@ void ContextTimeSeriesTagsCollector::storeTags(const ColumnPtr & id_column, cons
     {
         dispatched = dispatchIDType(*materialized, [&](const auto & id_getter)
         {
-            storeTagsTyped(id_getter, *materialized, null_map_data, num_rows, num_rows_to_store, tags_source);
+            storeTagsTyped(id_getter, *materialized, null_map_data, num_rows_to_store, tags_vector);
         });
         if (!dispatched)
-            storeTagsGeneric(*materialized, null_map_data, num_rows, num_rows_to_store, tags_source);
+            storeTagsGeneric(*materialized, null_map_data, num_rows_to_store, tags_vector);
         return;
     }
 
-    storeTagsGeneric(*unwrapped.data, null_map_data, num_rows, num_rows_to_store, tags_source);
+    storeTagsGeneric(*unwrapped.data, null_map_data, num_rows_to_store, tags_vector);
 }
 
 
@@ -657,11 +639,12 @@ void ContextTimeSeriesTagsCollector::storeTagsTyped(
     const IDGetter & id_getter,
     const IColumn & id_data,
     const UInt8 * null_map,
-    size_t num_rows,
     size_t num_rows_to_store,
-    const ITagsSource & tags_source)
+    const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector)
 {
     using IDType = typename IDGetter::IDType;
+
+    size_t num_rows = tags_vector.size();
 
     VectorWithMemoryTracking<Group> found_groups;
     found_groups.resize(num_rows, INVALID_GROUP);
@@ -681,8 +664,8 @@ void ContextTimeSeriesTagsCollector::storeTagsTyped(
             if (const auto * it = id_map.find(id_getter.get(i)))
             {
                 Group existing_group = it->getMapped();
-                if (!tags_source.hasTags(i, *groups.at(existing_group)))
-                    throwIDWasAddedWithOtherTags(id_data, i, tags_source.getTags(i), groups.at(existing_group));
+                if (*tags_vector[i] != *groups.at(existing_group))
+                    throwIDWasAddedWithOtherTags(id_data, i, tags_vector[i], groups.at(existing_group));
                 found_groups[i] = existing_group;
                 ++num_found_groups;
             }
@@ -692,21 +675,10 @@ void ContextTimeSeriesTagsCollector::storeTagsTyped(
     if (num_found_groups == num_rows_to_store)
         return;
 
-    /// Build the tags of the new identifiers and hash them before taking the exclusive lock.
-    VectorWithMemoryTracking<TagsKey> new_keys;
-    new_keys.reserve(num_rows_to_store - num_found_groups);
-    for (size_t i = 0; i != num_rows; ++i)
-    {
-        if ((null_map && null_map[i]) || (found_groups[i] != INVALID_GROUP))
-            continue;
-        new_keys.emplace_back(tags_source.getTags(i));
-    }
-
     {
         std::lock_guard lock{mutex};
         auto & id_map = getTypedIDMap<IDType>().map;
 
-        auto new_key = new_keys.begin();
         for (size_t i = 0; i != num_rows; ++i)
         {
             if (null_map && null_map[i])
@@ -715,7 +687,7 @@ void ContextTimeSeriesTagsCollector::storeTagsTyped(
             if (found_groups[i] != INVALID_GROUP)
                 continue;
 
-            Group group = tryAddGroupUnlocked(std::move(*new_key++));
+            Group group = tryAddGroupUnlocked(tags_vector[i]);
 
             typename HashMap<IDType, Group, IDMapHash>::LookupResult it = nullptr;
             bool inserted = false;
@@ -724,7 +696,7 @@ void ContextTimeSeriesTagsCollector::storeTagsTyped(
             if (inserted)
                 it->getMapped() = group;
             else if (it->getMapped() != group)
-                throwIDWasAddedWithOtherTags(id_data, i, groups.at(group), groups.at(it->getMapped()));
+                throwIDWasAddedWithOtherTags(id_data, i, tags_vector[i], groups.at(it->getMapped()));
         }
     }
 }
@@ -733,10 +705,11 @@ void ContextTimeSeriesTagsCollector::storeTagsTyped(
 void ContextTimeSeriesTagsCollector::storeTagsGeneric(
     const IColumn & id_data,
     const UInt8 * null_map,
-    size_t num_rows,
     size_t num_rows_to_store,
-    const ITagsSource & tags_source)
+    const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector)
 {
+    size_t num_rows = tags_vector.size();
+
     Arena temp_arena;
     auto ids = serializeIDs(id_data, null_map, temp_arena);
 
@@ -756,8 +729,8 @@ void ContextTimeSeriesTagsCollector::storeTagsGeneric(
                 if (const auto * it = generic_id_map.map.find(id))
                 {
                     Group existing_group = it->getMapped();
-                    if (!tags_source.hasTags(i, *groups.at(existing_group)))
-                        throwIDWasAddedWithOtherTags(id_data, i, tags_source.getTags(i), groups.at(existing_group));
+                    if (*tags_vector[i] != *groups.at(existing_group))
+                        throwIDWasAddedWithOtherTags(id_data, i, tags_vector[i], groups.at(existing_group));
                     found_groups[i] = existing_group;
                     ++num_found_groups;
                 }
@@ -768,20 +741,9 @@ void ContextTimeSeriesTagsCollector::storeTagsGeneric(
     if (num_found_groups == num_rows_to_store)
         return;
 
-    /// Build the tags of the new identifiers and hash them before taking the exclusive lock.
-    VectorWithMemoryTracking<TagsKey> new_keys;
-    new_keys.reserve(num_rows_to_store - num_found_groups);
-    for (size_t i = 0; i != num_rows; ++i)
-    {
-        if (ids[i].empty() || (found_groups[i] != INVALID_GROUP))
-            continue;
-        new_keys.emplace_back(tags_source.getTags(i));
-    }
-
     {
         std::lock_guard lock{mutex};
 
-        auto new_key = new_keys.begin();
         for (size_t i = 0; i != num_rows; ++i)
         {
             const auto id = ids[i];
@@ -791,7 +753,7 @@ void ContextTimeSeriesTagsCollector::storeTagsGeneric(
             if (found_groups[i] != INVALID_GROUP)
                 continue;
 
-            Group group = tryAddGroupUnlocked(std::move(*new_key++));
+            Group group = tryAddGroupUnlocked(tags_vector[i]);
 
             GenericIDMap::Map::LookupResult it = nullptr;
             bool inserted = false;
@@ -800,7 +762,7 @@ void ContextTimeSeriesTagsCollector::storeTagsGeneric(
             if (inserted)
                 it->getMapped() = group;
             else if (it->getMapped() != group)
-                throwIDWasAddedWithOtherTags(id_data, i, groups.at(group), groups.at(it->getMapped()));
+                throwIDWasAddedWithOtherTags(id_data, i, tags_vector[i], groups.at(it->getMapped()));
         }
     }
 }
