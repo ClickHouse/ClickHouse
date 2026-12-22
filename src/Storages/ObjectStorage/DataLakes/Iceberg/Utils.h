@@ -146,10 +146,22 @@ struct TransformAndArgument
 
 std::optional<TransformAndArgument> parseTransformAndArgument(const String & transform_name_src);
 
+struct TransformArgument
+{
+    enum class Position : uint8_t
+    {
+        BeforeColumn,
+        AfterColumn,
+    };
+
+    size_t value;
+    Position position;
+};
+
 struct TransformFunction
 {
     String name;
-    bool parameter_is_last = false;
+    std::optional<TransformArgument> argument;
 };
 
 /// `truncate[W]` keeps W code points of a `string` and W bytes of a `binary`, and both read as `String`.

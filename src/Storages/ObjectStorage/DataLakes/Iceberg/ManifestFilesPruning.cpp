@@ -52,16 +52,19 @@ DB::ASTPtr getASTFromTransform(const String & transform_name_src, const String &
         return makeASTOperator("tuple");
 
     const auto function = getTransformFunction(*transform_and_argument, source_is_binary);
-    if (function.parameter_is_last)
-        return makeASTFunction(
-            function.name, make_intrusive<ASTIdentifier>(column_name), make_intrusive<ASTLiteral>(*transform_and_argument->argument));
+    auto column = make_intrusive<ASTIdentifier>(column_name);
+    if (!function.argument)
+        return makeASTFunction(function.name, column);
 
-    if (transform_and_argument->argument.has_value())
+    auto argument = make_intrusive<ASTLiteral>(function.argument->value);
+    switch (function.argument->position)
     {
-        return makeASTFunction(
-                function.name, make_intrusive<ASTLiteral>(*transform_and_argument->argument), make_intrusive<ASTIdentifier>(column_name));
+        case TransformArgument::Position::BeforeColumn:
+            return makeASTFunction(function.name, argument, column);
+        case TransformArgument::Position::AfterColumn:
+            return makeASTFunction(function.name, column, argument);
     }
-    return makeASTFunction(function.name, make_intrusive<ASTIdentifier>(column_name));
+    UNREACHABLE();
 }
 
 namespace

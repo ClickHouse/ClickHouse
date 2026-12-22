@@ -857,9 +857,13 @@ std::optional<TransformAndArgument> parseTransformAndArgument(const String & tra
 
 TransformFunction getTransformFunction(const TransformAndArgument & transform, bool source_is_binary)
 {
-    if (transform.transform_name == "icebergTruncate" && source_is_binary && transform.argument.value_or(0) > 0)
-        return {.name = "left", .parameter_is_last = true};
-    return {.name = transform.transform_name, .parameter_is_last = false};
+    if (!transform.argument)
+        return {.name = transform.transform_name, .argument = std::nullopt};
+
+    const size_t value = *transform.argument;
+    if (transform.transform_name == "icebergTruncate" && source_is_binary && value > 0)
+        return {.name = "left", .argument = TransformArgument{value, TransformArgument::Position::AfterColumn}};
+    return {.name = transform.transform_name, .argument = TransformArgument{value, TransformArgument::Position::BeforeColumn}};
 }
 
 enum class MostRecentMetadataFileSelectionWay
