@@ -1,6 +1,8 @@
 06038_case	QueryFinish	1	0	[0]	0
 06038_caseless	QueryFinish	1	1	[0]	0
 06038_comment	QueryFinish	1	1	[0]	0
+06038_credential_hidden	QueryFinish	1	1	[0]	0
+06038_credential_value	QueryFinish	1	0	[0]	0
 06038_default	QueryFinish	1	1	[0]	0
 06038_invalid	ExceptionBeforeStart	1	0	[427]	0
 06038_invalid_unused	QueryFinish	1	0	[0]	0

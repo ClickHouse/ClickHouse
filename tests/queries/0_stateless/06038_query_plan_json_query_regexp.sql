@@ -56,6 +56,14 @@ SELECT count() FROM t WHERE k = {n:UInt64} FORMAT Null;
 SET log_comment = '06038_parameter_placeholder', log_query_plans_query_regexp = '[{]n:UInt64[}]';
 SELECT count() FROM t WHERE k = {n:UInt64} FORMAT Null;
 
+-- A credential in the text, like the password in a URL, is hidden before the match, as it is in the
+-- `query` column.
+SET log_comment = '06038_credential_value', log_query_plans_query_regexp = 'needle_password';
+SELECT 'https://user:needle_password@example.com/path' FORMAT Null;
+
+SET log_comment = '06038_credential_hidden', log_query_plans_query_regexp = 'https://.HIDDEN.@example';
+SELECT 'https://user:needle_password@example.com/path' FORMAT Null;
+
 -- It applies together with the sampling: a matching query that is not selected has no plan.
 SET log_comment = '06038_not_sampled', log_query_plans_query_regexp = 'GROUP BY', log_query_plans_probability = 0;
 SELECT k, count() FROM t GROUP BY k FORMAT Null;
