@@ -753,7 +753,7 @@ IcebergMetadata::getStateImpl(const ContextPtr & local_context, const IcebergMet
     }
     if (timestamp_changed)
     {
-        if (!metadata_object->has(f_snapshot_log))
+        if (!metadata_object->has(f_snapshot_log) || metadata_object->isNull(f_snapshot_log))
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "No snapshot log found in metadata for iceberg table {} so it is impossible to get relevant snapshot id using timestamp",

@@ -142,7 +142,7 @@ void assignIdAndAppendSchema(Poco::JSON::Object::Ptr & metadata, Poco::JSON::Arr
 
 void appendToMetadataLog(Poco::JSON::Object::Ptr metadata_object, const String & metadata_file, Int64 timestamp, std::optional<UInt64> max_entries)
 {
-    if (!metadata_object->has(Iceberg::f_metadata_log))
+    if (!metadata_object->has(Iceberg::f_metadata_log) || metadata_object->isNull(Iceberg::f_metadata_log))
         metadata_object->set(Iceberg::f_metadata_log, Poco::JSON::Array::Ptr(new Poco::JSON::Array));
     auto metadata_log = metadata_object->getArray(Iceberg::f_metadata_log);
 
@@ -248,10 +248,10 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
 {
     int format_version = metadata_object->getValue<Int32>(Iceberg::f_format_version);
 
-    /// These arrays are optional per the Iceberg spec, so external metadata may omit them.
+    /// These arrays are optional per the Iceberg spec, so external metadata may omit them or write null.
     /// Seed an empty one (as Array::Ptr so getArray/extract see the right type tag) before use.
     for (const auto * field : {Iceberg::f_metadata_log, Iceberg::f_snapshot_log})
-        if (!metadata_object->has(field))
+        if (!metadata_object->has(field) || metadata_object->isNull(field))
             metadata_object->set(field, Poco::JSON::Array::Ptr(new Poco::JSON::Array));
 
     /// `snapshots` may only be seeded when the table has no current snapshot: with a live
@@ -418,11 +418,11 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateManifestOnlySna
 {
     int format_version = metadata_object->getValue<Int32>(Iceberg::f_format_version);
 
-    /// These arrays are optional per the Iceberg spec, so external metadata may omit them.
+    /// These arrays are optional per the Iceberg spec, so external metadata may omit them or write null.
     /// Seed an empty one (as Array::Ptr so getArray/extract see the right type tag) before use,
     /// mirroring `generateNextMetadata`; otherwise appending to a missing log dereferences a null array.
     for (const auto * field : {Iceberg::f_metadata_log, Iceberg::f_snapshot_log})
-        if (!metadata_object->has(field))
+        if (!metadata_object->has(field) || metadata_object->isNull(field))
             metadata_object->set(field, Poco::JSON::Array::Ptr(new Poco::JSON::Array));
 
     /// A manifest-only rewrite always runs against a table with a current snapshot, so `snapshots`
