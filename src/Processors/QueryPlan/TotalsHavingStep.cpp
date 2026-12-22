@@ -1,9 +1,12 @@
 #include <Processors/QueryPlan/TotalsHavingStep.h>
+#include <Formats/FormatSettings.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/Transforms/DistinctTransform.h>
+#include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/TotalsHavingTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Interpreters/ExpressionActions.h>
@@ -91,6 +94,24 @@ void TotalsHavingStep::transformPipeline(QueryPipelineBuilder & pipeline, const 
         final);
 
     pipeline.addTotalsHavingTransform(std::move(totals_having));
+
+    if (expression_actions && !blocksHaveEqualStructure(pipeline.getHeader(), *output_header))
+    {
+        auto columns_contain_compiled_function = getColumnsContainCompiledFunction(expression_actions->getActionsDAG());
+        auto convert_actions_dag = ActionsDAG::makeConvertingActions(
+            pipeline.getHeader().getColumnsWithTypeAndName(),
+            output_header->getColumnsWithTypeAndName(),
+            ActionsDAG::MatchColumnsMode::Name,
+            nullptr, false, false, nullptr,
+            &columns_contain_compiled_function);
+        auto convert_actions = std::make_shared<ExpressionActions>(std::move(convert_actions_dag), settings.getActionsSettings());
+
+        auto converted_header = std::make_shared<const Block>(ExpressionTransform::transformHeader(pipeline.getHeader(), convert_actions->getActionsDAG()));
+        pipeline.addSimpleTransform([&](const SharedHeader & header)
+        {
+            return std::make_shared<ExpressionTransform>(header, converted_header, convert_actions);
+        });
+    }
 
     /// Pipeline is resized to single stream before TotalsHavingTransform. So, we need to resize it back to "default" number of streams after transform.
     pipeline.resize(settings.max_threads);
@@ -185,12 +206,12 @@ void TotalsHavingStep::serialize(Serialization & ctx) const
 
     writeIntBinary(flags, ctx.out);
 
-    serializeAggregateDescriptions(aggregates, ctx.out, ctx.for_cache_key, ctx.input_header);
+    serializeAggregateDescriptions(aggregates, ctx.out, ctx.data_type_encoding_version, ctx.for_cache_key, ctx.input_header);
 
     if (actions_dag)
     {
         ctx.writeColumnName(filter_column_name);
-        actions_dag->serialize(ctx.out, ctx.registry, ctx.input_header);
+        actions_dag->serialize(ctx.out, ctx.actions_dag_version, ctx.registry, ctx.input_header);
     }
 }
 
@@ -209,6 +230,7 @@ QueryPlanStepPtr TotalsHavingStep::deserialize(Deserialization & ctx)
 
     AggregateDescriptions aggregates;
     deserializeAggregateDescriptions(aggregates, ctx.in, ctx.max_type_complexity);
+    checkDeserializedFinalizedAggregates(aggregates, *ctx.input_headers.front());
 
     std::optional<ActionsDAG> actions_dag;
     String filter_column_name;
@@ -216,7 +238,7 @@ QueryPlanStepPtr TotalsHavingStep::deserialize(Deserialization & ctx)
     {
         readStringBinary(filter_column_name, ctx.in);
 
-        actions_dag = ActionsDAG::deserialize(ctx.in, ctx.registry, ctx.context, ctx.max_type_complexity);
+        actions_dag = ActionsDAG::deserialize(ctx.in, ctx.actions_dag_version, ctx.registry, ctx.context, ctx.max_type_complexity);
     }
 
     return std::make_unique<TotalsHavingStep>(

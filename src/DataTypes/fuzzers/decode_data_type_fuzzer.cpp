@@ -1,6 +1,8 @@
 #include <base/types.h>
+#include <Formats/FormatSettings.h>
 
 #include <IO/ReadBufferFromMemory.h>
+#include <DataTypes/Serializations/ISerialization.h>
 
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
@@ -24,7 +26,7 @@
 
 using namespace DB;
 
-ContextMutablePtr context;
+static ContextMutablePtr context;
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 

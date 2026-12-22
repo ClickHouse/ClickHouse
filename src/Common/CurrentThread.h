@@ -63,6 +63,9 @@ public:
 
     /// Group to which belongs current thread
     static ThreadGroupPtr getGroup();
+    /// Same as `getGroup() != nullptr`, but doesn't touch the reference counter of the group, which
+    /// is shared by all threads of the query: it is called on every log message, even a disabled one.
+    static bool hasGroup();
 
     /// MemoryTracker for user that owns current thread if any
 
@@ -94,6 +97,7 @@ public:
     static InternalProfileEventsQueuePtr getInternalProfileEventsQueue();
 
     static void attachQueryForLog(const String & query_);
+    static void attachQuerySecrets(const Strings & secrets);
 
     /// Makes system calls to update ProfileEvents that contain info from rusage and taskstats
     static void updatePerformanceCounters();
@@ -125,6 +129,8 @@ public:
 
     /// Returns attached query context or nullptr if there is no query context
     static ContextPtr tryGetQueryContext();
+    /// Whether `context` has the owner of the query context of the thread, or is empty if the thread has none. Does not lock it.
+    [[nodiscard]] static bool isQueryContext(const ContextWeakPtr & context);
 
     static std::string_view getQueryId();
 

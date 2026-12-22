@@ -125,12 +125,31 @@ ThreadGroupPtr CurrentThread::getGroup()
     return current_thread->getThreadGroup();
 }
 
+bool CurrentThread::hasGroup()
+{
+    if (unlikely(!current_thread))
+        return false;
+
+    return current_thread->hasThreadGroup();
+}
+
 ContextPtr CurrentThread::tryGetQueryContext()
 {
     if (unlikely(!current_thread))
         return {};
 
     return current_thread->tryGetQueryContext();
+}
+
+bool CurrentThread::isQueryContext(const ContextWeakPtr & context)
+{
+    if (unlikely(!current_thread))
+    {
+        const ContextWeakPtr no_context;
+        return !context.owner_before(no_context) && !no_context.owner_before(context);
+    }
+
+    return current_thread->isQueryContext(context);
 }
 
 MemoryPressureMonitor & CurrentThread::getMemoryPressureMonitor()

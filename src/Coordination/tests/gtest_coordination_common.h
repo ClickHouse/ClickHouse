@@ -1,9 +1,11 @@
 #pragma once
 
 #include "config.h"
+#include <base/clickhouseGetEnv.h>
 
 #if USE_NURAFT
 
+#include <atomic>
 #include <filesystem>
 
 #include <Coordination/ACLMap.h>
@@ -14,16 +16,20 @@
 #include <Coordination/KeeperMemNodesStorage.h>
 #include <Coordination/KeeperStorage_fwd.h>
 #include <Coordination/KeeperCommon.h>
+#include <Coordination/KeeperLogStore.h>
 
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 
 #include <Disks/DiskLocal.h>
+#include <Disks/DiskObjectStorage/DiskObjectStorage.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
+
+#include <IO/ReadBufferFromFileDecorator.h>
 
 #include <Poco/Logger.h>
 #include <Poco/ConsoleChannel.h>
 
 #include <libnuraft/log_entry.hxx>
-#include <libnuraft/log_store.hxx>
 
 #include <gtest/gtest.h>
 
@@ -65,7 +71,7 @@ public:
     bool use_lsmt_storage = false;
 
     /// A fully-operational fixture context (logs already preprocessed).
-    DB::KeeperContextPtr makeKeeperContext(std::shared_ptr<DB::CoordinationSettings> settings = nullptr) const
+    [[nodiscard]] DB::KeeperContextPtr makeKeeperContext(std::shared_ptr<DB::CoordinationSettings> settings = nullptr) const
     {
         auto context = ::makeKeeperContext(use_lsmt_storage, std::move(settings));
         context->setLocalLogsPreprocessed();
@@ -74,9 +80,9 @@ public:
 
     void commonSetup()
     {
-        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
+        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
         Poco::Logger::root().setChannel(channel);
-        const char * log_level = std::getenv("TEST_LOG_LEVEL"); // NOLINT(concurrency-mt-unsafe)
+        const char * log_level = clickhouseGetEnv("TEST_LOG_LEVEL");
         Poco::Logger::root().setLevel(log_level ? log_level : "none");
         keeper_context = makeKeeperContext();
     }
@@ -144,7 +150,8 @@ using LogEntryPtr = nuraft::ptr<nuraft::log_entry>;
 
 LogEntryPtr getLogEntry(const std::string & s, size_t term);
 
-void waitDurableLogs(nuraft::log_store & log_store);
+/// Wait until the flush that the caller requested (`end_of_append_batch`) makes all logs durable.
+void waitDurableLogs(DB::KeeperLogStore & log_store);
 
 void assertFileDeleted(std::string path);
 
@@ -157,5 +164,56 @@ ResponseType getSingleResponse(const auto & responses)
     EXPECT_FALSE(responses.empty());
     return dynamic_cast<ResponseType &>(*responses[0].response);
 }
+
+class FailingSnapshotReadBuffer : public DB::ReadBufferFromFileDecorator
+{
+public:
+    FailingSnapshotReadBuffer(std::unique_ptr<DB::ReadBufferFromFileBase> impl_, const std::atomic<bool> & fail_)
+        : DB::ReadBufferFromFileDecorator(std::move(impl_))
+        , fail(fail_)
+    {
+    }
+
+    bool nextImpl() override
+    {
+        if (fail)
+            throw std::runtime_error("Injected snapshot read failure");
+        return DB::ReadBufferFromFileDecorator::nextImpl();
+    }
+
+    size_t getFileOffsetOfBufferEnd() const override { return impl->getFileOffsetOfBufferEnd(); }
+
+private:
+    const std::atomic<bool> & fail;
+};
+
+class TestLocalObjectStorage : public DB::LocalObjectStorage
+{
+public:
+    mutable std::atomic<int> read_count{0};
+    /// Lets a test break one reader mid-transfer: the buffer of this `readObject` call (1-based) throws once `fail_reads` is set.
+    std::atomic<int> failing_read{0};
+    std::atomic<bool> fail_reads{false};
+
+    explicit TestLocalObjectStorage(DB::LocalObjectStorageSettings settings)
+        : DB::LocalObjectStorage(std::move(settings)) {}
+
+    std::unique_ptr<DB::ReadBufferFromFileBase> readObject( /// NOLINT
+        const DB::StoredObject & object,
+        const DB::ReadSettings & read_settings,
+        std::optional<size_t> read_hint,
+        bool use_external_buffer,
+        bool restrict_seek) const override
+    {
+        auto buf = DB::LocalObjectStorage::readObject(object, read_settings, read_hint, use_external_buffer, restrict_seek);
+        if (++read_count == failing_read)
+            return std::make_unique<FailingSnapshotReadBuffer>(std::move(buf), fail_reads);
+        return buf;
+    }
+};
+
+/// The disk class a `type=s3` Keeper disk builds, with local blobs instead of S3.
+std::pair<std::shared_ptr<DB::DiskObjectStorage>, std::shared_ptr<TestLocalObjectStorage>> createLocalObjectStorageDisk(
+    const std::string & meta_path, const std::string & obj_path, bool plain_metadata = false, DB::DiskPtr meta_disk = nullptr);
 
 #endif
