@@ -380,6 +380,8 @@ namespace DB
     ONCE(backup_from_snapshot_fail_before_progress_cleanup) \
     ONCE(backup_fail_writing_file) \
     ONCE(backup_fail_before_writing_metadata) \
+    ONCE(backup_fail_while_finalizing_archive) \
+    ONCE(backup_fail_before_removing_lock_file) \
     ONCE(backup_fail_after_writing_encryption_config) \
     ONCE(backup_fail_lock_file_check_after_creation) \
     ONCE(backup_fail_lock_file_removal) \
