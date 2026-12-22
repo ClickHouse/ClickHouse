@@ -1902,14 +1902,9 @@ void ClientBase::initTTYBuffer(ProgressOption progress_option, ProgressOption pr
 void ClientBase::initKeystrokeInterceptor()
 {
     const bool supports_progress_toggle = need_render_progress_table && progress_table_toggle_enabled;
-#if USE_REPLXX
-    /// replxx reads these terminals with getline, so it would lose the keys taken while a query runs.
     const char * term_env = getenv("TERM"); // NOLINT(concurrency-mt-unsafe)
     const std::string_view term = term_env ? term_env : "";
     const bool replays_typed_keys = !boost::iequals(term, "dumb") && !boost::iequals(term, "cons25") && !boost::iequals(term, "emacs");
-#else
-    const bool replays_typed_keys = false;
-#endif
     const bool supports_detachment = supportsQueryDetachment() && replays_typed_keys;
     /// Without replay the interceptor would only drain input the line reader cannot recover.
     if (is_interactive && replays_typed_keys && (supports_progress_toggle || supports_detachment))

@@ -467,6 +467,9 @@ void Terminal::beep() const
 
 Terminal::Event Terminal::waitForInput(int timeout_ms)
 {
+    if (pending_input_pos < pending_input.size())
+        return Event::Input;
+
     struct pollfd descriptors[2] {};
     descriptors[0].fd = in_fd;
     descriptors[0].events = POLLIN;
@@ -504,6 +507,9 @@ Terminal::Event Terminal::waitForInput(int timeout_ms)
 /// Returns the next byte of the input, or -1 if there is none: the time is out, or the input has ended or failed.
 int Terminal::readByte(int timeout_ms)
 {
+    if (pending_input_pos < pending_input.size())
+        return static_cast<unsigned char>(pending_input[pending_input_pos++]);
+
     /// Without a limit of time, a read waits for the input itself.
     bool wait = timeout_ms >= 0;
     while (true)
@@ -732,6 +738,16 @@ Text Terminal::readVerbatim()
         }
     }
     return res;
+}
+
+void Terminal::pushPendingInput(std::string_view bytes)
+{
+    if (pending_input_pos == pending_input.size())
+    {
+        pending_input.clear();
+        pending_input_pos = 0;
+    }
+    pending_input.append(bytes);
 }
 
 #if !defined(OS_WINDOWS)

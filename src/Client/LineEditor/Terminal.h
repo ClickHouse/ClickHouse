@@ -123,6 +123,11 @@ public:
     /// A console of Windows tells about it in its input, so there is nothing to install there.
     void installWindowChangeHandler();
 
+    /// Queues bytes to be read as if they were typed, ahead of the terminal's own input: the
+    /// background-job capture replays them into the line being edited. Only complete characters
+    /// and escape sequences may be queued; a partial one is held back by the caller.
+    void pushPendingInput(std::string_view bytes);
+
 #if defined(OS_WINDOWS)
     /// Reads a line that the console itself has let to enter and to edit, when the line is not edited here.
     /// A narrow read of a console does not give UTF-8, even with the input code page set to it: on older
@@ -143,6 +148,10 @@ private:
 
     const int in_fd;
     const int out_fd;
+
+    /// Bytes queued by `pushPendingInput`, read before the terminal's own input.
+    std::string pending_input;
+    size_t pending_input_pos = 0;
     const int err_fd;
 
 #if defined(OS_WINDOWS)

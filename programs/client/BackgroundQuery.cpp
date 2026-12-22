@@ -168,10 +168,10 @@ private:
 class RedirectableStreamBuf final : public std::streambuf
 {
 public:
-    RedirectableStreamBuf(std::ostream & foreground_, std::ostream & spool_)
+    RedirectableStreamBuf(WriteBuffer & foreground_, std::ostream & spool_)
         : foreground(foreground_)
         , spool(spool_)
-        , destination(&foreground)
+        , detached(false)
     {
     }
 
@@ -180,34 +180,46 @@ public:
         if (detached)
             return;
         sync();
-        destination = &spool;
         detached = true;
     }
 
 protected:
     int_type overflow(int_type character) override
     {
-        if (!traits_type::eq_int_type(character, traits_type::eof()))
-            destination->put(traits_type::to_char_type(character));
-        return *destination ? traits_type::not_eof(character) : traits_type::eof();
+        if (traits_type::eq_int_type(character, traits_type::eof()))
+            return traits_type::not_eof(character);
+        if (detached)
+        {
+            spool.put(traits_type::to_char_type(character));
+            return spool ? traits_type::not_eof(character) : traits_type::eof();
+        }
+        foreground.write(traits_type::to_char_type(character));
+        return traits_type::not_eof(character);
     }
 
     std::streamsize xsputn(const char * data, std::streamsize size) override
     {
-        destination->write(data, size);
-        return *destination ? size : 0;
+        if (detached)
+        {
+            spool.write(data, size);
+            return spool ? size : 0;
+        }
+        foreground.write(data, size);
+        return size;
     }
 
     int sync() override
     {
-        destination->flush();
-        return *destination ? 0 : -1;
+        if (detached)
+            spool.flush();
+        else
+            foreground.next();
+        return 0;
     }
 
 private:
-    std::ostream & foreground;
+    WriteBuffer & foreground;
     std::ostream & spool;
-    std::ostream * destination;
     bool detached = false;
 };
 
@@ -400,9 +412,6 @@ public:
         int input_fd,
         int output_fd,
         int error_fd,
-        std::istream & input_stream_,
-        std::ostream & output_stream_,
-        std::ostream & error_stream_,
         ContextMutablePtr context,
         ConnectionParameters connection_parameters_,
         Poco::AutoPtr<Poco::Util::AbstractConfiguration> configuration_,
@@ -444,7 +453,7 @@ public:
         bool render_progress_table = false,
         bool progress_table_toggle_enabled_ = true,
         bool progress_table_toggle_on_ = false)
-        : ClientBase(input_fd, output_fd, error_fd, input_stream_, output_stream_, error_stream_)
+        : ClientBase(input_fd, output_fd, error_fd)
         , configuration_snapshot(configuration_)
         , configuration(new Poco::Util::LayeredConfiguration)
         , cancellation_requested(cancellation_requested_)
@@ -622,7 +631,7 @@ private:
             error_stream << "Error on processing query: " << client_exception->message() << '\n';
         if (server_exception || client_exception)
             error_stream << "(query: " << query << ")\n";
-        error_stream.flush();
+        error_stream.next();
     }
 
     String getName() const override { return "background-client"; }
@@ -779,8 +788,8 @@ struct BackgroundQueryManager::Impl
             ContextMutablePtr context_,
             Snapshot snapshot_,
             WriteBuffer & foreground_output_,
-            std::ostream & foreground_output_stream_,
-            std::ostream & foreground_error_stream_,
+            WriteBuffer & foreground_output_stream_,
+            WriteBuffer & foreground_error_stream_,
             String server_logs_file_,
             UInt64 server_revision_,
             String server_version_,
@@ -839,8 +848,8 @@ struct BackgroundQueryManager::Impl
         BackgroundQueryMetrics metrics;
         bool attached = false;
         WriteBuffer * foreground_output = nullptr;
-        std::ostream * foreground_output_stream = nullptr;
-        std::ostream * foreground_error_stream = nullptr;
+        WriteBuffer * foreground_output_stream = nullptr;
+        WriteBuffer * foreground_error_stream = nullptr;
         String server_logs_file;
         ServerConnectionPtr adopted_connection;
         UInt64 adopted_server_revision = 0;
@@ -975,8 +984,6 @@ struct BackgroundQueryManager::Impl
 
             std::unique_ptr<WriteBuffer> attached_output;
             RedirectableWriteBuffer * redirectable_output = nullptr;
-            std::ostream * client_output_stream = &job->output.stream();
-            std::ostream * client_error_stream = &job->diagnostics.stream();
             int client_input_fd = input_descriptor.get();
             int client_error_fd = job->diagnostics.getFD();
             if (job->attached)
@@ -991,16 +998,6 @@ struct BackgroundQueryManager::Impl
                     = std::make_unique<RedirectableStreamBuf>(*job->foreground_error_stream, job->diagnostics.stream());
                 attached_output_stream = std::make_unique<std::ostream>(output_stream_buffer.get());
                 attached_error_stream = std::make_unique<std::ostream>(error_stream_buffer.get());
-                attached_output_stream->flags(job->foreground_output_stream->flags());
-                attached_output_stream->precision(job->foreground_output_stream->precision());
-                attached_output_stream->fill(job->foreground_output_stream->fill());
-                attached_output_stream->imbue(job->foreground_output_stream->getloc());
-                attached_error_stream->flags(job->foreground_error_stream->flags());
-                attached_error_stream->precision(job->foreground_error_stream->precision());
-                attached_error_stream->fill(job->foreground_error_stream->fill());
-                attached_error_stream->imbue(job->foreground_error_stream->getloc());
-                client_output_stream = attached_output_stream.get();
-                client_error_stream = attached_error_stream.get();
 
                 /// Progress helpers capture this descriptor but eligible SELECTs never read it.
                 if (job->foreground_tty_fd >= 0)
@@ -1014,9 +1011,6 @@ struct BackgroundQueryManager::Impl
                 client_input_fd,
                 job->output.getFD(),
                 client_error_fd,
-                input_stream,
-                *client_output_stream,
-                *client_error_stream,
                 std::move(context),
                 std::move(snapshot->connection_parameters),
                 std::move(snapshot->configuration),
@@ -1290,8 +1284,8 @@ BackgroundQueryManager::AttachedHandle BackgroundQueryManager::startAttached(
     Snapshot snapshot,
     ServerConnectionPtr & connection,
     WriteBuffer & foreground_output,
-    std::ostream & foreground_output_stream,
-    std::ostream & foreground_error_stream,
+    WriteBuffer & foreground_output_stream,
+    WriteBuffer & foreground_error_stream,
     String server_logs_file,
     UInt64 server_revision,
     String server_version,

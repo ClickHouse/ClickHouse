@@ -386,52 +386,52 @@ bool Client::tryProcessInteractiveClientCommand(std::string_view input)
     {
         if (argument.empty())
         {
-            error_stream << "Usage: \\bg <query>" << std::endl;
+            error_stream << "Usage: \\bg <query>" << "\n" << flush;
             return true;
         }
 
         String query(argument);
         const char * query_position = query.data();
         const char * query_end = query_position + query.size();
-        const auto parsed_query = parseQuery(query_position, query_end, client_context->getSettingsRef(), false);
+        const auto parsed_query = ClientBase::parseQuery(query_position, query_end, client_context->getSettingsRef(), false, query_position);
         if (!parsed_query)
         {
-            error_stream << "A background job must contain one SQL statement" << std::endl;
+            error_stream << "A background job must contain one SQL statement" << "\n" << flush;
             return true;
         }
 
         if (hasSessionOnlyEffects(parsed_query))
         {
-            error_stream << "A background job cannot run a statement whose effects are limited to its private session" << std::endl;
+            error_stream << "A background job cannot run a statement whose effects are limited to its private session" << "\n" << flush;
             return true;
         }
 
         if (hasUnqualifiedDropOrTruncate(parsed_query))
         {
-            error_stream << "A background DROP or TRUNCATE must name the table with a database, such as db.t" << std::endl;
+            error_stream << "A background DROP or TRUNCATE must name the table with a database, such as db.t" << "\n" << flush;
             return true;
         }
 
         if (containsSetting(parsed_query, "run_query_in_background"))
         {
-            error_stream << "The run_query_in_background server setting cannot be combined with a client background job" << std::endl;
+            error_stream << "The run_query_in_background server setting cannot be combined with a client background job" << "\n" << flush;
             return true;
         }
         if (containsSetting(parsed_query, "profile"))
         {
-            error_stream << "A query-level settings profile cannot be combined with a client background job" << std::endl;
+            error_stream << "A query-level settings profile cannot be combined with a client background job" << "\n" << flush;
             return true;
         }
 
         if (!external_tables.empty() || !external_scalars.empty())
         {
-            error_stream << "Background jobs do not support command-line external tables or scalars" << std::endl;
+            error_stream << "Background jobs do not support command-line external tables or scalars" << "\n" << flush;
             return true;
         }
 
         if (hasClientFedInsert(parsed_query))
         {
-            error_stream << "A background job supports INSERT only as INSERT ... SELECT" << std::endl;
+            error_stream << "A background job supports INSERT only as INSERT ... SELECT" << "\n" << flush;
             return true;
         }
 
@@ -445,7 +445,7 @@ bool Client::tryProcessInteractiveClientCommand(std::string_view input)
         if (!background_connection_parameters.renewSecondFactor())
         {
             error_stream << "A background job opens a new session, which needs a fresh one-time password, and none was entered"
-                         << std::endl;
+                         << "\n" << flush;
             return true;
         }
 
@@ -468,7 +468,7 @@ bool Client::tryProcessInteractiveClientCommand(std::string_view input)
             query_kind);
         const auto id = background_queries.start(
             std::move(query), parsed_query->formatForLogging(/* max_length = */ 80), std::move(snapshot));
-        output_stream << "Background job " << id << " started" << std::endl;
+        output_stream << "Background job " << id << " started" << "\n" << flush;
         return true;
     }
 
@@ -476,14 +476,14 @@ bool Client::tryProcessInteractiveClientCommand(std::string_view input)
     {
         if (!argument.empty())
         {
-            error_stream << "Usage: \\jobs" << std::endl;
+            error_stream << "Usage: \\jobs" << "\n" << flush;
             return true;
         }
 
         const auto jobs = background_queries.list();
         if (jobs.empty())
         {
-            output_stream << "No background jobs." << std::endl;
+            output_stream << "No background jobs." << "\n" << flush;
             return true;
         }
 
@@ -492,7 +492,7 @@ bool Client::tryProcessInteractiveClientCommand(std::string_view input)
             output_stream << '[' << job.id << "] " << BackgroundQueryManager::stateName(job.state) << "  "
                           << fmt::format("{:.1f}", static_cast<double>(job.elapsed.count()) / 1000.0) << " sec"
                           << "  " << formatBackgroundJobMetrics(job) << "  spooled: " << formatReadableSizeWithBinarySuffix(job.spool_bytes)
-                          << "  " << job.query_id << "  " << job.query << std::endl;
+                          << "  " << job.query_id << "  " << job.query << "\n" << flush;
         }
         return true;
     }
@@ -500,7 +500,7 @@ bool Client::tryProcessInteractiveClientCommand(std::string_view input)
     const auto id = parseBackgroundJobId(argument);
     if (!id)
     {
-        error_stream << "Usage: " << name << " <job_id>" << std::endl;
+        error_stream << "Usage: " << name << " <job_id>" << "\n" << flush;
         return true;
     }
 
@@ -509,13 +509,13 @@ bool Client::tryProcessInteractiveClientCommand(std::string_view input)
         const auto job = background_queries.get(*id);
         if (!job)
         {
-            error_stream << "Background job " << *id << " does not exist" << std::endl;
+            error_stream << "Background job " << *id << " does not exist" << "\n" << flush;
             return true;
         }
         if (job->state == BackgroundQueryManager::State::Starting || job->state == BackgroundQueryManager::State::Running)
         {
             output_stream << "Background job " << *id << " is still "
-                          << BackgroundQueryManager::stateName(job->state) << std::endl;
+                          << BackgroundQueryManager::stateName(job->state) << "\n" << flush;
             return true;
         }
 
@@ -531,7 +531,7 @@ bool Client::tryProcessInteractiveClientCommand(std::string_view input)
             if (!replay)
             {
                 output_stream << "Background job " << *id << " was not replayed; use \\cancel " << *id
-                              << " to discard it" << std::endl;
+                              << " to discard it" << "\n" << flush;
                 return true;
             }
         }
@@ -643,20 +643,20 @@ bool Client::tryProcessInteractiveClientCommand(std::string_view input)
         switch (result.status)
         {
             case BackgroundQueryManager::ForegroundStatus::NotFound:
-                error_stream << "Background job " << *id << " does not exist" << std::endl;
+                error_stream << "Background job " << *id << " does not exist" << "\n" << flush;
                 break;
             case BackgroundQueryManager::ForegroundStatus::Running:
                 output_stream << "Background job " << *id << " is still "
-                              << BackgroundQueryManager::stateName(result.job->state) << std::endl;
+                              << BackgroundQueryManager::stateName(result.job->state) << "\n" << flush;
                 break;
             case BackgroundQueryManager::ForegroundStatus::UnsafeOutput:
                 UNREACHABLE();
             case BackgroundQueryManager::ForegroundStatus::Replayed:
                 output_stream << "Background job " << *id << ' '
-                              << BackgroundQueryManager::stateName(result.job->state) << std::endl;
+                              << BackgroundQueryManager::stateName(result.job->state) << "\n" << flush;
                 break;
             case BackgroundQueryManager::ForegroundStatus::Interrupted:
-                output_stream << std::endl << "Replay of background job " << *id << " interrupted; the job is kept" << std::endl;
+                output_stream << "\n" << flush << "Replay of background job " << *id << " interrupted; the job is kept" << "\n" << flush;
                 break;
         }
         return true;
@@ -665,13 +665,13 @@ bool Client::tryProcessInteractiveClientCommand(std::string_view input)
     switch (background_queries.cancel(*id))
     {
         case BackgroundQueryManager::CancelStatus::NotFound:
-            error_stream << "Background job " << *id << " does not exist" << std::endl;
+            error_stream << "Background job " << *id << " does not exist" << "\n" << flush;
             break;
         case BackgroundQueryManager::CancelStatus::Requested:
-            output_stream << "Cancellation requested for background job " << *id << std::endl;
+            output_stream << "Cancellation requested for background job " << *id << "\n" << flush;
             break;
         case BackgroundQueryManager::CancelStatus::Discarded:
-            output_stream << "Discarded background job " << *id << std::endl;
+            output_stream << "Discarded background job " << *id << "\n" << flush;
             break;
     }
     return true;
@@ -834,7 +834,7 @@ bool Client::tryExecuteDetachableQuery(
             /// Restore terminal input only after the worker redirects its output.
             stopKeystrokeInterceptorIfExists();
             output_stream << "\nBackground job " << *id
-                          << " detached. The main client will reconnect with a new session." << std::endl;
+                          << " detached. The main client will reconnect with a new session." << "\n" << flush;
             return true;
         }
 

@@ -1729,6 +1729,39 @@ void LineReader::addQueryToHistory(const String & query)
     appendHistoryEntry(AIAgentDisplay::sanitizeForTerminal(query), /*is_sql=*/ true);
 }
 
+void LineReader::addTypedInput(const String & bytes)
+{
+    pending_typed_input += bytes;
+
+    /// Hold back a trailing incomplete UTF-8 character: the editor drops a broken sequence,
+    /// so the rest of the character must wait for its continuation bytes.
+    size_t complete_end = pending_typed_input.size();
+    if (complete_end > 0)
+    {
+        size_t start = complete_end - 1;
+        while (start > 0 && (static_cast<unsigned char>(pending_typed_input[start]) & 0xC0) == 0x80)
+            --start;
+        const unsigned char first = static_cast<unsigned char>(pending_typed_input[start]);
+        const size_t expected = first < 0x80 ? 1 : first < 0xE0 ? 2 : first < 0xF0 ? 3 : 4;
+        if (complete_end - start < expected)
+            complete_end = start;
+    }
+
+    /// Hold back a trailing incomplete escape sequence: an ESC by nothing yet, or by `[` or `O`
+    /// with no final byte. A complete one is decoded by the editor as it reads it.
+    if (complete_end > 0 && pending_typed_input[complete_end - 1] == '\x1B')
+        complete_end -= 1;
+    else if (complete_end > 1 && pending_typed_input[complete_end - 2] == '\x1B'
+        && (pending_typed_input[complete_end - 1] == '[' || pending_typed_input[complete_end - 1] == 'O'))
+        complete_end -= 2;
+
+    if (complete_end > 0)
+    {
+        line_editor.pushPendingInput(std::string_view(pending_typed_input).substr(0, complete_end));
+        pending_typed_input.erase(0, complete_end);
+    }
+}
+
 void LineReader::appendHistoryEntry(const String & entry, bool is_sql)
 {
     /// Several clients can use the same history file: saving the history merges the entries of the file

@@ -186,6 +186,7 @@ public:
     /// Whether the completion and the searches of the history ignore the case of a text without upper case letters.
     void setIgnoreCase(bool value) { ignore_case = value; }
     void setEscapeDelay(int milliseconds) { terminal.setEscapeDelay(milliseconds); }
+    void pushPendingInput(std::string_view bytes) { terminal.pushPendingInput(bytes); }
     void installWindowChangeHandler() { terminal.installWindowChangeHandler(); }
     void enableBracketedPaste();
     void disableBracketedPaste();
