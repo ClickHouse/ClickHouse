@@ -4,6 +4,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Common/checkStackSize.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <base/defines.h>
@@ -329,8 +330,6 @@ const UnorderedMapWithMemoryTracking<String, String> & getRenames()
         {"from_iso8601_date", "toDate"},
         {"at_timezone", "toTimeZone"},
         {"from_unixtime_nanos", "fromUnixTimestamp64Nano"},
-        /// DANGER if unmapped: TO_UNIXTIME in ClickHouse is an alias of parseDateTime.
-        {"to_unixtime", "toUnixTimestamp"},
         {"date_parse", "parseDateTime"},
         {"format_datetime", "formatDateTimeInJodaSyntax"},
         {"parse_datetime", "parseDateTimeInJodaSyntax"},
@@ -679,6 +678,14 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
             requireArguments(function, arguments, 1, 2, "(unixtime[, zone]) - fixed offsets are not translated");
             function.name = "toDateTime64";
             arguments.insert(arguments.begin() + 1, make_intrusive<ASTLiteral>(UInt64(3)));
+        }},
+        {"to_unixtime", [](ASTPtr & node, ASTFunction & function, ASTs & arguments)
+        {
+            /// DANGER if unmapped: TO_UNIXTIME in ClickHouse is an alias of parseDateTime.
+            requireArguments(function, arguments, 1, 1, "(timestamp)");
+            /// `addSeconds(x, 0)` makes a timestamp of a date and keeps the precision of a `DateTime64`.
+            node = makeFunctionWithArguments(
+                "toFloat64", {makeFunctionWithArguments("addSeconds", {arguments[0], make_intrusive<ASTLiteral>(UInt64(0))})});
         }},
         {"from_iso8601_timestamp", [](ASTPtr &, ASTFunction & function, ASTs & arguments)
         {
@@ -1372,6 +1379,8 @@ void applyToFunction(ASTPtr & node, ASTFunction & function)
 
 void visit(ASTPtr & node)
 {
+    checkStackSize();
+
     if (!node)
         return;
 
