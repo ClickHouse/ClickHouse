@@ -2,7 +2,7 @@
 
 #include <Interpreters/Context_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Processors/Transforms/ExceptionKeepingTransform.h>
 
 

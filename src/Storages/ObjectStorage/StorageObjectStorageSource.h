@@ -17,11 +17,14 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Formats/FormatFilterInfo.h>
+#include <Interpreters/FileCache/FileCacheKey.h>
 
 namespace DB
 {
 
 class SchemaCache;
+
+FileCacheKey getObjectStorageFileCacheKey(const IObjectStorage & object_storage, const String & path, const String & content_token);
 
 struct LazyObjectStorageFileRegistry;
 using LazyObjectStorageFileRegistryPtr = std::shared_ptr<LazyObjectStorageFileRegistry>;
@@ -397,7 +400,8 @@ private:
         const std::string & path_to_archive,
         const std::string & path_in_archive,
         std::optional<size_t> read_source_index,
-        std::optional<size_t> archive_entry_index);
+        std::optional<size_t> archive_entry_index,
+        std::optional<size_t> listed_archive_size);
 
     ClusterFunctionReadTaskCallback callback;
     ObjectInfos buffer;
