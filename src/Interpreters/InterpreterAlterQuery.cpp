@@ -10,6 +10,7 @@
 #include <Access/User.h>
 #include <Backups/BackupsWorker.h>
 #include <Common/typeid_cast.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -207,6 +208,66 @@ void checkModifiedQueryPermissions(
     }
 }
 
+/// For each command, the index of its run of metadata commands, as `runCommandSegments` commits them one by one.
+VectorWithMemoryTracking<std::optional<size_t>> getMetadataCommandRuns(const ASTAlterQuery & alter, AlterCommands * commands = nullptr)
+{
+    VectorWithMemoryTracking<std::optional<size_t>> runs;
+    size_t runs_count = 0;
+    std::optional<bool> previous_on_local_group;
+    for (const auto & child : alter.command_list->children)
+    {
+        const auto * command_ast = child->as<ASTAlterCommand>();
+        std::optional<AlterCommand> command;
+        if (command_ast->type != ASTAlterCommand::EXECUTE_COMMAND)
+            command = AlterCommand::parse(command_ast);
+
+        if (!command)
+        {
+            runs.emplace_back();
+            previous_on_local_group.reset();
+            continue;
+        }
+
+        /// `ON LOCAL GROUP` commands form runs of their own, as in `takeAlterCommands`.
+        if (previous_on_local_group != command->on_local_group)
+            ++runs_count;
+        runs.emplace_back(runs_count - 1);
+        previous_on_local_group = command->on_local_group;
+        if (commands)
+            commands->emplace_back(std::move(*command));
+    }
+    return runs;
+}
+
+/// For each command, whether a change of the SQL security is committed with it or before it: in its run or an earlier
+/// one. Empty without a `MODIFY QUERY` or such a change.
+VectorWithMemoryTracking<bool> getCommandsAfterSQLSecurityChange(const ASTAlterQuery & alter)
+{
+    const auto & children = alter.command_list->children;
+    auto command_at = [&](size_t i) -> const ASTAlterCommand & { return children[i]->as<const ASTAlterCommand &>(); };
+
+    bool modifies_query = false;
+    bool changes_sql_security = false;
+    for (size_t i = 0; i < children.size(); ++i)
+    {
+        modifies_query |= command_at(i).type == ASTAlterCommand::MODIFY_QUERY;
+        changes_sql_security |= command_at(i).sql_security != nullptr;
+    }
+    if (!modifies_query || !changes_sql_security)
+        return {};
+
+    const auto runs = getMetadataCommandRuns(alter);
+    std::optional<size_t> first_change_run;
+    for (size_t i = 0; i < children.size() && !first_change_run; ++i)
+        if (command_at(i).sql_security)
+            first_change_run = runs[i];
+
+    VectorWithMemoryTracking<bool> result(children.size());
+    for (size_t i = 0; i < children.size(); ++i)
+        result[i] = first_change_run && runs[i] && *runs[i] >= *first_change_run;
+    return result;
+}
+
 /// A `Replicated`-database host applies the statement without the submitting user. `ON CLUSTER` does
 /// not reach this: it is refused unless its hosts run as the initiating user.
 void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & table, const ContextPtr & context)
@@ -233,29 +294,11 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
         return;
 
     AlterCommands commands;
-    /// Runs of consecutive metadata commands; `runCommandSegments` commits each run on its own.
-    size_t metadata_segments = 0;
-    bool previous_is_metadata = false;
-    for (const auto & child : alter.command_list->children)
-    {
-        const auto * command_ast = child->as<ASTAlterCommand>();
-        std::optional<AlterCommand> command;
-        if (command_ast->type != ASTAlterCommand::EXECUTE_COMMAND)
-            command = AlterCommand::parse(command_ast);
-
-        if (command)
-        {
-            /// `ON LOCAL GROUP` commands form runs of their own, as in `takeAlterCommands`.
-            if (!previous_is_metadata || (!commands.empty() && commands.back().on_local_group != command->on_local_group))
-                ++metadata_segments;
-            commands.emplace_back(std::move(*command));
-        }
-        previous_is_metadata = command.has_value();
-    }
+    const auto runs = getMetadataCommandRuns(alter, &commands);
 
     /// Applying every command at once would reject statements the executor, which commits segment by
     /// segment, accepts. `AlterCommands::apply` authorizes each segment as the user anyway.
-    if (metadata_segments > 1)
+    if (std::ranges::any_of(runs, [](const auto & run) { return run.value_or(0) > 0; }))
         return;
 
     /// The same sequence as `runCommandSegments`: `apply` relies on the checks before it.
@@ -1327,13 +1370,6 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
     /// the access check and into the query sent to the hosts.
     const ContextPtr context_for_source = alter.cluster.empty() ? getContext() : nullptr;
 
-    /// A `MODIFY SQL SECURITY` in the same statement decides what the new body will execute as, and
-    /// `processSQLSecurityOption` has already authorized exactly that. The stored security then says
-    /// nothing about the body being written, so it must not add a requirement of its own.
-    const bool sql_security_is_being_replaced = std::ranges::any_of(
-        alter.command_list->children,
-        [](const auto & child) { return child->template as<ASTAlterCommand &>().sql_security != nullptr; });
-
     /// The expressions of the commands need `SELECT` on the columns they read, otherwise e.g. `ADD COLUMN c ALIAS secret`
     /// exposes a column the user cannot read. A column added by an earlier command of this `ALTER` does not exist yet
     /// and is not read; `ADD COLUMN IF NOT EXISTS` does not count, the column may exist. The hosts of `ON CLUSTER` may
@@ -1342,9 +1378,11 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         ? storage->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false)
         : StorageMetadataHandle{};
     NameSet columns_added_by_statement;
-    for (const auto & child : alter.command_list->children)
+    const auto & children = alter.command_list->children;
+    const auto after_sql_security_change = getCommandsAfterSQLSecurityChange(alter);
+    for (size_t i = 0; i < children.size(); ++i)
     {
-        const auto & command = child->as<ASTAlterCommand &>();
+        const auto & command = children[i]->as<ASTAlterCommand &>();
         /// `ON LOCAL GROUP` on a view changes its refresh settings, which is what `MODIFY REFRESH` is granted for.
         /// Only the settings commands can have it. Other commands with the flag keep their own access.
         const bool is_settings_command = command.type == ASTAlterCommand::MODIFY_SETTING || command.type == ASTAlterCommand::RESET_SETTING;
@@ -1355,7 +1393,10 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
                 command, alter.getDatabase(), alter.getTable(), row_exists_column_kind, context_for_source,
                 storage && alter.cluster.empty() ? storage->getName() : ""));
 
-        if (command.type == ASTAlterCommand::MODIFY_QUERY && !sql_security_is_being_replaced)
+        /// The body runs with the stored security unless a `MODIFY SQL SECURITY` (authorized by `processSQLSecurityOption`)
+        /// is committed with it or before it: a later run may never be applied.
+        if (command.type == ASTAlterCommand::MODIFY_QUERY
+            && (after_sql_security_change.empty() || !after_sql_security_change[i]))
             addRequiredAccessForModifyQuerySQLSecurity(required_access, storage);
 
         if (command.type == ASTAlterCommand::MODIFY_SAMPLE_BY)
