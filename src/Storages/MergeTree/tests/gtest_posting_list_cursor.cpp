@@ -4051,15 +4051,13 @@ std::vector<std::vector<uint32_t>> splitIntoSegments(const std::vector<uint32_t>
     return segments;
 }
 
-/// Multi-segment data of a coarse posting list, with the ranges converted to rows as `deserializeTokenInfo` does.
+/// Multi-segment data of a coarse posting list, with the ranges converted to rows as `deserializeTokenInfos` does.
 /// `all_docs` holds the rows of all blocks.
 MultiBlockTestData makeCoarseMultiBlockData(
     const std::vector<std::vector<uint32_t>> & segments, UInt8 coarse_shift, IPostingListCodec::Type type = IPostingListCodec::Type::PFor)
 {
     auto data = makeMultiBlockData(segments, type);
-    data.info.coarse_shift = coarse_shift;
-    for (auto & range : data.info.ranges)
-        range = RowsRange(range.begin << coarse_shift, ((range.end + 1) << coarse_shift) - 1);
+    data.info.convertRangesToRows(coarse_shift);
     data.all_docs = expandCoarseBlocks(data.all_docs, coarse_shift);
     return data;
 }
@@ -4074,11 +4072,11 @@ PostingListCursorPtr makeCoarseSharedArrayCursor(const std::vector<uint32_t> & b
     return std::make_shared<PostingListCursor>(PaddedPODArrayPtr(std::move(flat)), coarse_shift);
 }
 
-/// Advances the cursor to increasing targets, mixed with `next` steps as in a leapfrog, and checks it against `expected` rows.
-void checkCoarseAdvanceMatchesLowerBound(PostingListCursorPtr cursor, const std::vector<uint32_t> & expected, UInt8 shift, std::mt19937 & rng)
+/// Advances the cursor to increasing targets, mixed with `next` steps as in a leapfrog, and checks it against `expected` block ids.
+void checkCoarseAdvanceMatchesLowerBound(PostingListCursorPtr cursor, const std::vector<uint32_t> & expected, std::mt19937 & rng)
 {
     const uint32_t max_target = expected.back() + 100;
-    std::uniform_int_distribution<uint32_t> step(1, 3u << shift);
+    std::uniform_int_distribution<uint32_t> step(1, 30);
     uint32_t target = 0;
     while (cursor->valid() && target < max_target)
     {
@@ -4091,7 +4089,7 @@ void checkCoarseAdvanceMatchesLowerBound(PostingListCursorPtr cursor, const std:
         }
 
         ASSERT_TRUE(cursor->valid());
-        ASSERT_EQ(cursor->value(), *it) << "shift " << int(shift) << " target " << target;
+        ASSERT_EQ(cursor->value(), *it) << "target " << target;
 
         if (step(rng) % 2 == 0)
         {
@@ -4129,7 +4127,7 @@ TEST(PostingListCursorTest, CoarseIterationAndCardinality)
         auto data = makeCoarseMultiBlockData(splitIntoSegments(block_ids, {300, 129, 1}), shift);
 
         auto cursor = makeMultiBlockCursor(data);
-        EXPECT_EQ(advanceAndDrainCursor(cursor, 0), data.all_docs) << "shift " << int(shift);
+        EXPECT_EQ(advanceAndDrainCursor(cursor, 0), block_ids) << "shift " << int(shift);
         EXPECT_EQ(cursor->cardinality(), data.all_docs.size());
     }
 }
@@ -4141,7 +4139,7 @@ TEST(PostingListCursorTest, CoarseAdvanceMatchesLowerBound)
     {
         auto block_ids = generateCoarseBlocks(rng, 900, 50);
         auto data = makeCoarseMultiBlockData(splitIntoSegments(block_ids, {256, 300}), shift);
-        checkCoarseAdvanceMatchesLowerBound(makeMultiBlockCursor(data), data.all_docs, shift, rng);
+        checkCoarseAdvanceMatchesLowerBound(makeMultiBlockCursor(data), block_ids, rng);
     }
 }
 
@@ -4169,13 +4167,12 @@ TEST(PostingListCursorTest, CoarseSharedArrayIterationAndAdvance)
     for (const UInt8 shift : coarse_shifts_to_test)
     {
         const auto block_ids = generateCoarseBlocks(rng, 700, 30);
-        const auto rows = expandCoarseBlocks(block_ids, shift);
 
         auto cursor = makeCoarseSharedArrayCursor(block_ids, shift);
-        EXPECT_EQ(cursor->cardinality(), rows.size()) << "shift " << int(shift);
-        EXPECT_EQ(drainCursor(cursor), rows) << "shift " << int(shift);
+        EXPECT_EQ(cursor->cardinality(), block_ids.size() << shift) << "shift " << int(shift);
+        EXPECT_EQ(drainCursor(cursor), block_ids) << "shift " << int(shift);
 
-        checkCoarseAdvanceMatchesLowerBound(makeCoarseSharedArrayCursor(block_ids, shift), rows, shift, rng);
+        checkCoarseAdvanceMatchesLowerBound(makeCoarseSharedArrayCursor(block_ids, shift), block_ids, rng);
     }
 }
 

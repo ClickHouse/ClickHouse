@@ -353,9 +353,8 @@ struct TokenPostingsInfo
     UInt64 header = 0;
     /// The number of stored postings: rows, or blocks of rows for a coarse index.
     UInt32 cardinality = 0;
-    /// Shift from a row to its block of a coarse index, zero for an exact one. Not zero only after
-    /// `TextIndexSerialization::deserializeTokenInfo` with a shift: `ranges` are then rows, while `cardinality`,
-    /// `embedded_postings` and the posting lists read for the token stay blocks.
+    /// Shift from a row to its block of a coarse index, zero for an exact one. Not zero only after `convertRangesToRows`:
+    /// `ranges` are then rows, while `cardinality`, `embedded_postings` and the posting lists read for the token stay blocks.
     UInt8 coarse_shift = 0;
 
     /// The majority of tokens have only one block,
@@ -377,6 +376,8 @@ struct TokenPostingsInfo
 
     /// Returns indexes of posting list blocks to read for the given range of rows.
     [[nodiscard]] std::vector<size_t> getBlocksToRead(const RowsRange & range) const;
+    /// Converts `ranges` of a coarse index, deserialized as ranges of blocks, to the ranges of their rows.
+    void convertRangesToRows(UInt8 coarse_shift_);
     /// The number of rows the postings cover: `cardinality`, or an upper bound of it for a coarse index.
     [[nodiscard]] size_t getRowsCardinality() const;
     /// The stored range of the `idx`-th segment: `ranges[idx]` converted back to blocks for a coarse index.
@@ -520,13 +521,13 @@ struct TextIndexSerialization
     static void checkCoarseGranularity(const TextIndexHeader & header, const MergeTreeIndexTextParams & params);
 
     /// If `with_postings` is false, embedded postings (and their inline weights) are skipped.
-    /// With a `coarse_shift`, the row ranges of the segments are converted from blocks to rows (see `TokenPostingsInfo`).
-    static TokenPostingsInfo deserializeTokenInfo(ReadBuffer & istr, bool with_postings, UInt8 coarse_shift = 0);
+    static TokenPostingsInfo deserializeTokenInfo(ReadBuffer & istr, bool with_postings);
 
     /// Skips a token info without full deserialization; returns the offset of its posting list in the .pst file, if it has one.
     static std::optional<UInt64> skipTokenInfo(ReadBuffer & istr);
 
     /// Deserializes `TokenPostingsInfo` only for tokens at the given sorted indices, skipping postings for others.
+    /// With a `coarse_shift`, the ranges of the segments are converted to rows (see `TokenPostingsInfo::convertRangesToRows`).
     static std::vector<TokenPostingsInfoPtr> deserializeTokenInfos(
         ReadBuffer & istr, size_t num_tokens, const std::vector<size_t> & matched_indices, UInt8 coarse_shift = 0);
 
@@ -538,7 +539,7 @@ struct TextIndexSerialization
 
     /// Deserializes a dictionary block into a new DictionaryBlock.
     /// If `with_postings` is false, embedded postings (and their inline weights) are skipped.
-    static DictionaryBlock deserializeDictionaryBlock(ReadBuffer & istr, bool with_postings, UInt8 coarse_shift = 0);
+    static DictionaryBlock deserializeDictionaryBlock(ReadBuffer & istr, bool with_postings);
 };
 
 using TokenToPostingsMap = absl::flat_hash_map<String, PostingListPtr>;

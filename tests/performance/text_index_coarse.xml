@@ -27,7 +27,7 @@
         )
         ENGINE = MergeTree ORDER BY tuple()
     </create_query>
-    <create_query>
+    <create_query do_not_check_in_pr="142908">
         CREATE TABLE t_text_index_coarse_16
         (
             text String,
@@ -36,7 +36,7 @@
         ENGINE = MergeTree ORDER BY tuple()
         SETTINGS allow_experimental_text_index_coarse_granularity = 1
     </create_query>
-    <create_query>
+    <create_query do_not_check_in_pr="142908">
         CREATE TABLE t_text_index_coarse_128
         (
             text String,
@@ -55,10 +55,10 @@
         FROM numbers_mt(5000000)
     </fill_query>
     <fill_query>OPTIMIZE TABLE t_text_index_coarse_exact FINAL</fill_query>
-    <fill_query>INSERT INTO t_text_index_coarse_16 SELECT text FROM t_text_index_coarse_exact</fill_query>
-    <fill_query>OPTIMIZE TABLE t_text_index_coarse_16 FINAL</fill_query>
-    <fill_query>INSERT INTO t_text_index_coarse_128 SELECT text FROM t_text_index_coarse_exact</fill_query>
-    <fill_query>OPTIMIZE TABLE t_text_index_coarse_128 FINAL</fill_query>
+    <fill_query do_not_check_in_pr="142908">INSERT INTO t_text_index_coarse_16 SELECT text FROM t_text_index_coarse_exact</fill_query>
+    <fill_query do_not_check_in_pr="142908">OPTIMIZE TABLE t_text_index_coarse_16 FINAL</fill_query>
+    <fill_query do_not_check_in_pr="142908">INSERT INTO t_text_index_coarse_128 SELECT text FROM t_text_index_coarse_exact</fill_query>
+    <fill_query do_not_check_in_pr="142908">OPTIMIZE TABLE t_text_index_coarse_128 FINAL</fill_query>
 
     <query>SELECT count() FROM {table} WHERE text LIKE '%user4242 %'</query>
     <query>SELECT count() FROM {table} WHERE text LIKE '%code=123%'</query>

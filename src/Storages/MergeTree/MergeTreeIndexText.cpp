@@ -553,6 +553,24 @@ std::vector<size_t> TokenPostingsInfo::getBlocksToRead(const RowsRange & range) 
     return blocks;
 }
 
+void TokenPostingsInfo::convertRangesToRows(UInt8 coarse_shift_)
+{
+    chassert(coarse_shift == 0);
+    coarse_shift = coarse_shift_;
+
+    for (auto & range : ranges)
+    {
+        if (range.end > (std::numeric_limits<UInt32>::max() >> coarse_shift))
+        {
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "Corrupted data in text index: block range [{}, {}] of a coarse posting list exceeds the maximum row id",
+                range.begin, range.end);
+        }
+
+        range = RowsRange(range.begin << coarse_shift, ((range.end + 1) << coarse_shift) - 1);
+    }
+}
+
 size_t TokenPostingsInfo::getRowsCardinality() const
 {
     if (coarse_shift == 0 || ranges.empty())
@@ -1967,24 +1985,10 @@ TextIndexHeader TextIndexSerialization::deserializeHeader(ReadBuffer & istr)
     return header;
 }
 
-/// Converts a stored range of blocks of a coarse index to the range of their rows.
-static RowsRange blocksToRowsRange(const RowsRange & blocks, UInt8 coarse_shift)
-{
-    if (blocks.end > (std::numeric_limits<UInt32>::max() >> coarse_shift))
-    {
-        throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Corrupted data in text index: block range [{}, {}] of a coarse posting list exceeds the maximum row id",
-            blocks.begin, blocks.end);
-    }
-
-    return RowsRange(blocks.begin << coarse_shift, ((blocks.end + 1) << coarse_shift) - 1);
-}
-
-TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr, bool with_postings, UInt8 coarse_shift)
+TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr, bool with_postings)
 {
     using enum PostingsSerialization::Flags;
     TokenPostingsInfo info;
-    info.coarse_shift = coarse_shift;
 
     readVarUInt(info.header, istr);
     readVarUInt(info.cardinality, istr);
@@ -2032,9 +2036,6 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
             checkRawRowIdsOrder(info.embedded_postings);
             info.offsets.emplace_back(0);
             info.ranges.emplace_back(info.embedded_postings.front(), info.embedded_postings.back());
-
-            if (coarse_shift != 0)
-                info.ranges.back() = blocksToRowsRange(info.ranges.back(), coarse_shift);
         }
 
         if (info.header & HasWeights)
@@ -2097,13 +2098,6 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
 
             info.offsets.emplace_back(offset_in_file);
             info.ranges.emplace_back(std::move(rows_range));
-        }
-
-        /// The checks above compare the stored values, so the ranges are converted only after them.
-        if (coarse_shift != 0)
-        {
-            for (auto & range : info.ranges)
-                range = blocksToRowsRange(range, coarse_shift);
         }
     }
     return info;
@@ -2212,7 +2206,10 @@ std::vector<TokenPostingsInfoPtr> TextIndexSerialization::deserializeTokenInfos(
             continue;
         }
 
-        auto & info = *result.emplace_back(std::make_shared<TokenPostingsInfo>(deserializeTokenInfo(istr, /*with_postings=*/ true, coarse_shift)));
+        auto & info = *result.emplace_back(std::make_shared<TokenPostingsInfo>(deserializeTokenInfo(istr, /*with_postings=*/ true)));
+        if (coarse_shift != 0)
+            info.convertRangesToRows(coarse_shift);
+
         if (!(info.header & PostingsSerialization::Flags::EmbeddedPostings) && !info.offsets.empty())
         {
             bound(info.offsets.front());
@@ -2224,7 +2221,7 @@ std::vector<TokenPostingsInfoPtr> TextIndexSerialization::deserializeTokenInfos(
     return result;
 }
 
-DictionaryBlock TextIndexSerialization::deserializeDictionaryBlock(ReadBuffer & istr, bool with_postings, UInt8 coarse_shift)
+DictionaryBlock TextIndexSerialization::deserializeDictionaryBlock(ReadBuffer & istr, bool with_postings)
 {
     ProfileEvents::increment(ProfileEvents::TextIndexReadDictionaryBlocks);
 
@@ -2235,7 +2232,7 @@ DictionaryBlock TextIndexSerialization::deserializeDictionaryBlock(ReadBuffer & 
     token_infos.reserve(num_tokens);
 
     for (size_t i = 0; i < num_tokens; ++i)
-        token_infos.emplace_back(deserializeTokenInfo(istr, with_postings, coarse_shift));
+        token_infos.emplace_back(deserializeTokenInfo(istr, with_postings));
 
     return DictionaryBlock{std::move(tokens_column), std::move(token_infos), std::move(tokens_format)};
 }

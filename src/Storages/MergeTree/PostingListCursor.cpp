@@ -88,7 +88,6 @@ PostingListCursor::PostingListCursor(
     , index_id_for_cache(index_id_for_cache_)
     , total_segments(info_.offsets.size())
     , coarse_shift(info_.coarse_shift)
-    , coarse_mask((UInt32(1) << info_.coarse_shift) - 1)
     , density_val(computeDensity(info_))
 {
 }
@@ -96,7 +95,6 @@ PostingListCursor::PostingListCursor(
 PostingListCursor::PostingListCursor(PaddedPODArrayPtr shared_values_, UInt8 coarse_shift_)
     : is_embedded(true)
     , coarse_shift(coarse_shift_)
-    , coarse_mask((UInt32(1) << coarse_shift_) - 1)
     , shared_values(std::move(shared_values_))
 {
     if (!shared_values || shared_values->empty())
@@ -405,7 +403,6 @@ void PostingListCursor::decodeBlock(size_t block_idx)
 
     decoded_count = count;
     index = 0;
-    row_in_block = 0;
 }
 
 /// Lower bound by galloping search: cheap when the answer is close to `first`, which is the common
@@ -431,25 +428,6 @@ void PostingListCursor::advance(uint32_t target)
     if (!is_valid)
         return;
 
-    if (coarse_shift == 0)
-    {
-        advanceStored(target);
-        return;
-    }
-
-    /// The current row of the current block is already at the target.
-    if (index < decoded_count && value() >= target)
-        return;
-
-    const uint32_t block_target = target >> coarse_shift;
-    advanceStored(block_target);
-
-    if (is_valid)
-        row_in_block = decoded_values_ptr[index] == block_target ? (target & coarse_mask) : 0;
-}
-
-void PostingListCursor::advanceStored(uint32_t target)
-{
     /// The target lies within the decoded block: the common case of a leapfrog over dense posting lists.
     if (index < decoded_count && target <= decoded_values_ptr[decoded_count - 1])
     {
@@ -519,14 +497,6 @@ void PostingListCursor::next()
 {
     if (!is_valid)
         return;
-
-    /// The next row of the current block of a coarse posting list.
-    if (row_in_block != coarse_mask)
-    {
-        ++row_in_block;
-        return;
-    }
-    row_in_block = 0;
 
     if (++index < decoded_count)
         return;
@@ -851,7 +821,6 @@ template <PadOp op>
 PostingsApplyWindow PostingListCursor::linearDecodedCoarse(UInt8 * data, size_t row_offset, size_t num_rows)
 {
     chassert(index <= decoded_count);
-    row_in_block = 0;
     const size_t window_end = row_offset + num_rows;
     const uint32_t first_block = static_cast<uint32_t>(row_offset >> coarse_shift);
 
@@ -899,6 +868,38 @@ bool intersectLeapfrog(UInt8 * out, const std::vector<PostingListCursor *> & cur
         out[doc - row_offset] = 1;
         found = true;
     });
+    return found;
+}
+
+/// The same for a coarse index: intersects the blocks of `1 << coarse_shift` rows and sets the rows of each common block at once.
+bool intersectLeapfrogCoarse(UInt8 * out, const std::vector<PostingListCursor *> & cursors, size_t row_offset, size_t effective_end, UInt8 coarse_shift)
+{
+    bool found = false;
+    auto set_block = [&](size_t block)
+    {
+        const size_t rows_begin = std::max(block << coarse_shift, row_offset);
+        const size_t rows_end = std::min((block + 1) << coarse_shift, effective_end);
+        chassert(rows_begin < rows_end);
+        memset(out + (rows_begin - row_offset), 1, rows_end - rows_begin);
+        found = true;
+    };
+
+    /// The first block that does not end inside the window. The leapfrog moves the cursors past every common block,
+    /// so this one is checked separately: the next window has the rest of its rows.
+    const size_t cut_block = effective_end >> coarse_shift;
+    leapfrogIntersect(cursors, cut_block, set_block);
+
+    if ((cut_block << coarse_shift) == effective_end)
+        return found;
+
+    for (auto * cursor : cursors)
+    {
+        cursor->advance(static_cast<uint32_t>(cut_block));
+        if (!cursor->valid() || cursor->value() != cut_block)
+            return found;
+    }
+
+    set_block(cut_block);
     return found;
 }
 
@@ -1052,21 +1053,28 @@ bool lazyIntersectPostingLists(
     {
         /// The first candidate of the window is the first doc_id of the lead in it. The other cursors are positioned
         /// at it (they may have never been positioned yet), and a cursor without doc_ids in the window ends the search.
+        /// The cursors of a coarse index iterate over block ids, so the window is converted to the blocks that hold its rows.
         PostingListCursor & lead = *cursors.front();
-        lead.advance(static_cast<uint32_t>(row_offset));
+        const UInt8 coarse_shift = lead.getCoarseShift();
+        chassert(std::ranges::all_of(cursors, [&](const auto * cursor) { return cursor->getCoarseShift() == coarse_shift; }));
 
-        if (!lead.valid() || lead.value() >= end)
+        const size_t stored_end = (end + (size_t(1) << coarse_shift) - 1) >> coarse_shift;
+        lead.advance(static_cast<uint32_t>(row_offset >> coarse_shift));
+
+        if (!lead.valid() || lead.value() >= stored_end)
             return false;
 
         for (size_t i = 1; i < n; ++i)
         {
             cursors[i]->advance(lead.value());
-            if (!cursors[i]->valid() || cursors[i]->value() >= end)
+            if (!cursors[i]->valid() || cursors[i]->value() >= stored_end)
                 return false;
         }
 
         ++stats.leapfrog_intersections;
-        return intersectLeapfrog(out, cursors, row_offset, end);
+        return coarse_shift == 0
+            ? intersectLeapfrog(out, cursors, row_offset, end)
+            : intersectLeapfrogCoarse(out, cursors, row_offset, end, coarse_shift);
     }
     else
     {
