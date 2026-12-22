@@ -1,0 +1,21 @@
+<test>
+    <settings>
+        <session_timezone>UTC</session_timezone>
+    </settings>
+
+    <create_query>CREATE TABLE test_orc_dt (d Date32, ts DateTime64(9), v UInt64) ENGINE = File(ORC)</create_query>
+
+    <fill_query>
+        INSERT INTO test_orc_dt
+        SELECT toDate32(ts), ts, number
+        FROM (SELECT number, toDateTime64('2023-01-01 00:00:00', 9) + toIntervalSecond(number * 3) AS ts FROM numbers(20000000))
+    </fill_query>
+
+    <drop_query>DROP TABLE IF EXISTS test_orc_dt</drop_query>
+
+    <!-- Monotonic chains over the TIMESTAMP and the DATE column skip the other row groups. -->
+    <query>SELECT count(), sum(v) FROM test_orc_dt WHERE toDate(ts) = '2024-03-15'</query>
+    <query>SELECT count(), sum(v) FROM test_orc_dt WHERE toStartOfMonth(d) = '2024-03-01'</query>
+    <!-- Nothing is skipped: the cost of checking the chain for every row group. -->
+    <query>SELECT count(), sum(v) FROM test_orc_dt WHERE toStartOfMonth(d) >= '2023-01-01'</query>
+</test>

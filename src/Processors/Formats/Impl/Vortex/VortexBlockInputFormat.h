@@ -19,6 +19,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/Formats/Impl/ArrowGeoTypes.h>
+#include <Processors/Formats/Impl/Vortex/VortexScanPlanner.h>
 #include <mutex>
 #include <optional>
 
@@ -146,10 +147,15 @@ private:
     {
         VectorWithMemoryTracking<DeliveredPiece> pieces;
         size_t next_piece = 0;
+        /// The scan delivered rows, so its permit is released when the split is handed out, even with no piece left.
+        bool holds_permit = false;
     };
 
     /// Converts one block of a split into pieces and appends them to `split`.
     void exportBlock(const FFI_VortexColumnView & view, DeliveredSplit & split);
+
+    /// Keeps the rows of `piece` that pass `filter_steps`, in the columns of the header. False if no row is left.
+    bool applyFilterSteps(DeliveredPiece & piece) const;
 
     /// Records that the buckets of the rows `[row_begin, row_end)` returned the rows of `split`, see `getMatchedBuckets`.
     void recordRowsOfBuckets(UInt64 row_begin, UInt64 row_end, const DeliveredSplit & split);
@@ -217,6 +223,11 @@ private:
     UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> geo_columns;
     /// The requested types of the header columns, keyed by `RecordBatchDecoder::bindRequestedTypes`: the hints the decoder reads the batches with.
     UnorderedMapWithMemoryTracking<String, DataTypePtr> requested_types;
+    /// The header and then the inputs of `filter_steps` that it does not have.
+    Block read_header;
+    VectorWithMemoryTracking<Vortex::VortexFilterStep> filter_steps;
+    /// For each of `filter_steps`, the columns of `read_header` that the header or a later step reads.
+    VectorWithMemoryTracking<VectorWithMemoryTracking<UInt8>> columns_read_after_step;
 
     /// Cancellation can arrive on any thread, so the lifetime of the scan handle is serialized.
     std::mutex scan_mutex;
