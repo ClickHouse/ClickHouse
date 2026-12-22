@@ -81,6 +81,10 @@ struct KeeperRequestForSession
     int64_t time{0};
     Coordination::ZooKeeperRequestPtr request;
     bool use_xid_64{false};
+    /// Queue byte cost of `request`, computed once by KeeperRequestDispatcher::tryPutRequest (0 = not computed),
+    /// so that popping the request and the dispatch thread's batch limits do not walk every sub-request again.
+    /// Used only by the dispatcher of this server, not written to the log.
+    size_t request_bytes_cost = 0;
 };
 using KeeperRequestsForSessions = std::vector<KeeperRequestForSession>;
 
