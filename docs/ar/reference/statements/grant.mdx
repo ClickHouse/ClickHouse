@@ -13,7 +13,11 @@ import { CloudNotSupportedBadge } from "/snippets/ar/components/CloudNotSupporte
 * يمنح [الامتيازات](#privileges) لحسابات مستخدمي ClickHouse أو للأدوار.
 * يسند الأدوار إلى حسابات المستخدمين أو إلى أدوار أخرى.
 
-لإلغاء الامتيازات، استخدم عبارة [REVOKE](/ar/reference/statements/revoke). ويمكنك أيضًا عرض الامتيازات الممنوحة باستخدام عبارة [SHOW GRANTS](/ar/reference/statements/show#show-grants).
+لسحب الصلاحيات، استخدم عبارة [REVOKE](/ar/reference/statements/revoke). ويمكنك أيضًا عرض الامتيازات الممنوحة باستخدام عبارة [SHOW GRANTS](/ar/reference/statements/show#show-grants).
+
+<Note>
+  لا يدعم ClickHouse Cloud العبارتين `GRANT ALL` و`GRANT TABLE ENGINE`. راجع [GRANT في ClickHouse Cloud](#grant-in-clickhouse-cloud) للاطلاع على طرق أخرى لمنح صلاحيات وصول واسعة إلى خدمة أو قاعدة بيانات.
+</Note>
 
 ## صيغة منح الامتيازات {#granting-privilege-syntax}
 
@@ -63,7 +67,7 @@ GRANT CURRENT GRANTS{(privilege[(column_name [,...])] [,...] ON {db.table|db.*|*
 GRANT SELECT(x,y) ON db.table TO john WITH GRANT OPTION
 ```
 
-هذا يعني أن `john` لديه الإذن بتنفيذ:
+هذا يعني أن `john` لديه الصلاحية بتنفيذ:
 
 * `SELECT x,y FROM db.table`.
 * `SELECT x FROM db.table`.
@@ -76,11 +80,23 @@ GRANT SELECT(x,y) ON db.table TO john WITH GRANT OPTION
 يُسمح دائمًا بالوصول إلى قاعدة البيانات `system` (لأن هذه القاعدة تُستخدم لمعالجة الاستعلامات).
 
 <Note>
-  رغم وجود العديد من system tables التي يمكن للمستخدمين الجدد الوصول إليها افتراضيًا، فقد لا يتمكنون افتراضيًا من الوصول إلى جميع system tables من دون grants.
-  بالإضافة إلى ذلك، يكون الوصول إلى بعض system tables مثل `system.zookeeper` مقيّدًا لمستخدمي Cloud لأسباب أمنية.
+  رغم وجود العديد من جداول النظام التي يمكن للمستخدمين الجدد الوصول إليها افتراضيًا، فقد لا يتمكنون افتراضيًا من الوصول إلى جميع جداول النظام من دون أذونات. بعض جداول النظام مقيّدة في ClickHouse Cloud؛ راجع [GRANT في ClickHouse Cloud](#grant-in-clickhouse-cloud).
 </Note>
 
 يمكنك منح امتيازات متعددة لعدة حسابات في استعلام واحد. ويتيح الاستعلام `GRANT SELECT, INSERT ON *.* TO john, robin` للحسابين `john` و `robin` تنفيذ استعلامَي `INSERT` و `SELECT` على جميع الجداول في جميع قواعد البيانات على الخادم.
+
+## GRANT في ClickHouse Cloud {#grant-in-clickhouse-cloud}
+
+ينطبق كل ما تبقى في هذه الصفحة على كلٍّ من ClickHouse Cloud وClickHouse المُدار ذاتيًا. أما [الاختلافات في ClickHouse Cloud](/ar/products/cloud/guides/cloud-compatibility) التي تؤثر في `GRANT` فهي:
+
+* الامتيازان [`ALL`](#all) و[`TABLE ENGINE`](#table-engine) غير مدعومين، إذ يفشل كلٌّ من `GRANT ALL` و`GRANT TABLE ENGINE` لجميع المستخدمين، بمن فيهم `default`.
+* الوصول إلى بعض جداول النظام، مثل `system.zookeeper`، مقيَّد لأسباب أمنية.
+
+وبدلًا من `GRANT ALL`:
+
+* لمنح مستخدمٍ وصولًا إداريًا كاملًا إلى الخدمة، امنحه `default_role`. راجع [إدارة مستخدمي قاعدة البيانات](/ar/products/cloud/guides/security/cloud-access-management/manage-database-users#database-permissions).
+* لمنح دورٍ جميع الامتيازات التي يمكنك منحها على قاعدة بيانات واحدة، استخدم `GRANT CURRENT GRANTS ON db.* TO role`. تنسخ هذه العبارة امتيازاتك كما هي لحظة تشغيلها. راجع [كيفية إنشاء مستخدم ودور بوصول كامل إلى قاعدة بيانات واحدة في ClickHouse Cloud](/ar/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database).
+* ولوصولٍ أضيق نطاقًا، أنشئ دورًا باستخدام [`CREATE ROLE`](/ar/reference/statements/create/role) ولا تمنحه إلا [الامتيازات](#privileges) التي يحتاجها. ويمكنك أيضًا إدارة الوصول إلى قاعدة البيانات من وحدة تحكم ClickHouse Cloud باستخدام [أدوار مخصصة](/ar/products/cloud/guides/security/cloud-access-management/manage-custom-roles#manage-database-roles).
 
 ## منح الامتيازات باستخدام أحرف البدل {#wildcard-grants}
 
@@ -142,7 +158,7 @@ GRANT SELECT(foo) ON db.table* TO john -- wrong
 يظهر أدناه التسلسل الهرمي للامتيازات في ClickHouse:
 
 * [`ALL`](#all)
-  * [`إدارة الوصول`](#access-management)
+  * [`ACCESS MANAGEMENT`](#access-management)
     * `ALLOW SQL SECURITY NONE`
     * `ALTER QUOTA`
     * `ALTER ROLE`
@@ -167,6 +183,15 @@ GRANT SELECT(foo) ON db.table* TO john -- wrong
       * `SHOW ROW POLICIES`
       * `SHOW SETTINGS PROFILES`
       * `SHOW USERS`
+  * [`AI FUNCTIONS`](#ai-functions)
+    * `aiClassify`
+    * `aiEmbed`
+    * `aiExtract`
+    * `aiFilter`
+    * `aiGenerate`
+    * `aiRedact`
+    * `aiSimilarity`
+    * `aiTranslate`
   * [`ALTER`](#alter)
     * `ALTER DATABASE`
       * `ALTER DATABASE SETTINGS`
@@ -218,20 +243,25 @@ GRANT SELECT(foo) ON db.table* TO john -- wrong
     * `CREATE DATABASE`
     * `CREATE DICTIONARY`
     * `CREATE FUNCTION`
-    * `CREATE RESOURCE`
     * `CREATE TABLE`
     * `CREATE VIEW`
-    * `CREATE WORKLOAD`
+  * `CREATE RESOURCE`
+  * `CREATE WORKLOAD`
   * [`dictGet`](#dictget)
   * [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect)
   * [`DROP`](#drop)
     * `DROP DATABASE`
     * `DROP DICTIONARY`
     * `DROP FUNCTION`
-    * `DROP RESOURCE`
     * `DROP TABLE`
     * `DROP VIEW`
-    * `DROP WORKLOAD`
+  * `DROP RESOURCE`
+  * `DROP WORKLOAD`
+  * `HANDLER ADMIN`
+    * `ALTER HANDLER`
+    * `CREATE HANDLER`
+    * `DROP HANDLER`
+    * `SHOW HANDLERS`
   * [`INSERT`](#insert)
   * [`INTROSPECTION`](#introspection)
     * `addressToLine`
@@ -267,9 +297,11 @@ GRANT SELECT(foo) ON db.table* TO john -- wrong
     * `JDBC`
     * `KAFKA`
     * `MONGO`
+    * `MSSQL`
     * `MYSQL`
     * `NATS`
     * `ODBC`
+    * `ORACLE`
     * `POSTGRES`
     * `RABBITMQ`
     * `REDIS`
@@ -616,7 +648,7 @@ Not enough privileges. To execute this query, it's necessary to have the grant C
   * `SYSTEM RESTART REPLICA`. المستوى: `TABLE`. الأسماء البديلة: `RESTART REPLICA`
   * `SYSTEM BACKGROUND`. المستوى: `GROUP`
     * `SYSTEM STREAMING ENGINES`. المستوى: `TABLE`
-    * `SYSTEM VIEWS`. المستوى: `VIEW`. الأسماء البديلة: `SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`
+    * `SYSTEM VIEWS`. المستوى: `VIEW`. الأسماء البديلة: `SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `SYSTEM WAIT VIEW`, `SYSTEM START REPLICATED VIEW`, `SYSTEM STOP REPLICATED VIEW`, `SYSTEM TEST VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`, `WAIT VIEW`, `START REPLICATED VIEW`, `STOP REPLICATED VIEW`, `TEST VIEW`
   * `SYSTEM FLUSH`. المستوى: `GROUP`
     * `SYSTEM FLUSH DISTRIBUTED`. المستوى: `TABLE`. الأسماء البديلة: `FLUSH DISTRIBUTED`
     * `SYSTEM FLUSH LOGS`. المستوى: `GLOBAL`. الأسماء البديلة: `FLUSH LOGS`
@@ -634,6 +666,25 @@ Not enough privileges. To execute this query, it's necessary to have the grant C
   * `addressToLineWithInlines`. المستوى: `GLOBAL`
   * `addressToSymbol`. المستوى: `GLOBAL`
   * `demangle`. المستوى: `GLOBAL`
+
+### AI FUNCTIONS {#ai-functions}
+
+يسمح باستخدام [دوال الذكاء الاصطناعي](/ar/reference/functions/regular-functions/ai-functions). ويتطلب استدعاء أي دالة ذكاء اصطناعي كذلك امتلاك امتياز `NAMED COLLECTION` على بيانات الاعتماد المحددة.
+
+* `AI FUNCTIONS`. المستوى: `GROUP`
+  * `aiClassify`. المستوى: `GLOBAL`
+  * `aiEmbed`. المستوى: `GLOBAL`
+  * `aiExtract`. المستوى: `GLOBAL`
+  * `aiFilter`. المستوى: `GLOBAL`
+  * `aiGenerate`. المستوى: `GLOBAL`
+  * `aiRedact`. المستوى: `GLOBAL`
+  * `aiSimilarity`. المستوى: `GLOBAL`
+  * `aiTranslate`. المستوى: `GLOBAL`
+
+أمثلة:
+
+* `GRANT AI FUNCTIONS ON *.* TO john`
+* `GRANT aiGenerate, aiClassify ON *.* TO john`
 
 ### المصادر {#sources}
 
@@ -655,9 +706,11 @@ Not enough privileges. To execute this query, it's necessary to have the grant C
 * `JDBC`
 * `KAFKA`
 * `MONGO`
+* `MSSQL`
 * `MYSQL`
 * `NATS`
 * `ODBC`
+* `ORACLE`
 * `POSTGRES`
 * `RABBITMQ`
 * `REDIS`
@@ -730,7 +783,7 @@ GRANT READ ON S3('s3://bar/.*') TO john
   ```
 </Warning>
 
-**إعادة المنح باستخدام `GRANT OPTION`:**
+**إعادة المنح باستخدام GRANT OPTION:**
 
 إذا كان المنح الأصلي يتضمن `WITH GRANT OPTION`، فيمكن إعادة منحه باستخدام `GRANT CURRENT GRANTS`:
 
@@ -742,9 +795,20 @@ GRANT READ ON S3('s3://foo/.*') TO john WITH GRANT OPTION
 GRANT CURRENT GRANTS(READ ON S3) TO alice
 ```
 
+**سحب الصلاحيات:**
+
+```sql
+-- Revokes only this filter, other filters on S3 are kept
+REVOKE READ ON S3('s3://foo/.*') FROM john
+
+-- Revokes READ on S3, including all filters
+REVOKE READ ON S3 FROM john
+```
+
 **قيود مهمة:**
 
-* **لا يُسمح بإلغاء الصلاحيات جزئيًا:** لا يمكنك إلغاء جزء من نمط التصفية الممنوح. يجب إلغاء المنح بالكامل ثم منحها من جديد باستخدام أنماط جديدة عند الحاجة.
+* **تُقارَن عوامل التصفية بوصفها سلاسل نصية:** لا يزيل `REVOKE` إلا عامل التصفية المطابق تمامًا لعامل التصفية الممنوح. فسحب الصلاحية على `S3('s3://foo/bar/.*')` يُطلق استثناءً بدلًا من تضييق نطاق المنح على `S3('s3://foo/.*')`.
+* **لا يُسمح بسحب الصلاحيات جزئيًا:** لا يمكنك سحب الصلاحيات عن جزء من نمط التصفية الممنوح. يجب سحب صلاحيات المنح بالكامل ثم منحها من جديد باستخدام أنماط جديدة عند الحاجة.
 * **لا يُسمح بمنحٍ باستخدام أحرف البدل فقط:** لا يمكنك استخدام `GRANT READ ON *('regexp')` أو أنماط مشابهة تعتمد على أحرف البدل فقط. يجب تحديد `source` بعينه.
 
 ### dictGet {#dictget}
@@ -792,6 +856,8 @@ GRANT CURRENT GRANTS(READ ON S3) TO alice
 
 <CloudNotSupportedBadge />
 
+`GRANT TABLE ENGINE` غير مدعوم في ClickHouse Cloud. راجع [GRANT في ClickHouse Cloud](#grant-in-clickhouse-cloud) للاطلاع على الاختلافات الأخرى في Cloud.
+
 يسمح باستخدام محرك جدول محدد عند إنشاء جدول. ينطبق على [محركات الجداول](/ar/reference/engines/table-engines/index).
 
 **أمثلة**
@@ -800,12 +866,12 @@ GRANT CURRENT GRANTS(READ ON S3) TO alice
 * `GRANT TABLE ENGINE ON TinyLog TO john`
 
 <Note>
-  افتراضيًا، ولأسباب تتعلق بالتوافق مع الإصدارات السابقة، فإن إنشاء جدول باستخدام محرك جدول محدد يتجاهل امتيازات GRANT،
+  افتراضيًا، ولأسباب تتعلق بالتوافق مع الإصدارات السابقة، فإن إنشاء جدول باستخدام محرك جدول محدد يتجاهل أذونات GRANT،
   ومع ذلك يمكنك تغيير هذا السلوك بتعيين [`table_engines_require_grant` إلى true](https://github.com/ClickHouse/ClickHouse/blob/df970ed64eaf472de1e7af44c21ec95956607ebb/programs/server/config.xml#L853-L855)
   في config.xml.
 </Note>
 
-قد تتطلب بعض محركات الجداول التي تستخدم مصادر خارجية أذونات `READ`/`WRITE` على المصدر المقابل. راجع [المصادر](#sources).
+قد تتطلب بعض محركات الجداول التي تستخدم مصادر خارجية صلاحيات `READ`/`WRITE` على المصدر المقابل. راجع [المصادر](#sources).
 
 على سبيل المثال، بالنسبة إلى محرك الجدول AzureBlobStorage، قد يلزم منح الامتياز التالي.
 
@@ -818,8 +884,7 @@ GRANT CURRENT GRANTS(READ ON S3) TO alice
 يمنح جميع الامتيازات على الكيان المعني إلى حساب مستخدم أو دور.
 
 <Note>
-  الامتياز `ALL` غير مدعوم في ClickHouse Cloud، حيث يمتلك المستخدم `default` أذونات محدودة. يمكن للمستخدمين منح الحد الأقصى من الأذونات لمستخدمٍ ما من خلال منح `default_role`. راجع [هنا](/ar/products/cloud/guides/security/cloud-access-management/manage-cloud-users) لمزيد من التفاصيل.
-  يمكن للمستخدمين أيضًا استخدام `GRANT CURRENT GRANTS` بصفتهم المستخدم `default` لتحقيق تأثير مشابه لـ `ALL`.
+  `GRANT ALL` غير مدعوم في ClickHouse Cloud. للاطلاع على البدائل، راجع [GRANT في ClickHouse Cloud](#grant-in-clickhouse-cloud).
 </Note>
 
 ### NONE {#none}

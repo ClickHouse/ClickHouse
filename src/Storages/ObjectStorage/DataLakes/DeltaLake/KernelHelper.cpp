@@ -5,6 +5,8 @@
 #include <Storages/ObjectStorage/Local/Configuration.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelHelper.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelObjectStorage.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelUtils.h>
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
 #include <Access/ContextAccess.h>
@@ -23,7 +25,8 @@
 #include <ranges>
 
 #include <boost/algorithm/string/predicate.hpp>
-#include <boost/algorithm/string/replace.hpp>
+
+#include <Poco/URI.h>
 
 #if USE_AZURE_BLOB_STORAGE
 #include <Storages/ObjectStorage/Azure/Configuration.h>
@@ -57,13 +60,30 @@ namespace DeltaLake
 namespace
 {
 
-/// Forwards to `ffi::set_builder_option`, translating a kernel error into a `DB::Exception`.
+/// RAII guard that frees an engine builder unless released.
+/// `::builder_build` consumes the builder on success; if configuring the builder throws before
+/// that (invalid option, unsupported auth, malformed connection string), the builder must be freed
+/// via `::free_engine_builder` to avoid leaking it.
+class BuilderGuard
+{
+public:
+    explicit BuilderGuard(::ExclusiveEngineBuilder * builder_) : builder(builder_) {}
+    ~BuilderGuard() { if (builder) ::free_engine_builder(builder); }
+    BuilderGuard(const BuilderGuard &) = delete;
+    BuilderGuard & operator=(const BuilderGuard &) = delete;
+    ::ExclusiveEngineBuilder * release() { auto * b = builder; builder = nullptr; return b; }
+    void reset(::ExclusiveEngineBuilder * builder_) { chassert(!builder); builder = builder_; }
+private:
+    ::ExclusiveEngineBuilder * builder = nullptr;
+};
+
+/// Forwards to `::builder_with_option`, translating a kernel error into a `DB::Exception`.
 /// The Rust FFI decodes the `(ptr, len)` slices as `&str`. Validate the value up front so a
 /// user supplied credential, region, endpoint or SAS token that is not valid UTF-8 (e.g. raw
 /// `MD5(...)` bytes) is rejected with a clear `BAD_ARGUMENTS` naming the option, instead of the
 /// opaque `DELTA_KERNEL_ERROR` the FFI would otherwise return. The FFI also propagates the error
 /// (rather than aborting), so `unwrapResult` still guards keys and any future decode failure.
-void setBuilderOption(ffi::EngineBuilder * builder, const std::string & name, std::string_view value)
+void setBuilderOption(BuilderGuard & guard, const std::string & name, std::string_view value)
 {
     if (!DB::UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(value.data()), value.size()))
         throw DB::Exception(
@@ -72,34 +92,34 @@ void setBuilderOption(ffi::EngineBuilder * builder, const std::string & name, st
             "the delta-kernel-rs FFI requires valid UTF-8 input.",
             name);
 
-    KernelUtils::unwrapResult(
-        ffi::set_builder_option(builder, KernelUtils::toDeltaString(name), KernelUtils::toDeltaString(value)),
-        "set_builder_option");
+    /// `::builder_with_option` takes the builder and returns it, or frees it on an error.
+    guard.reset(KernelUtils::unwrapResult(
+        ::builder_with_option(guard.release(), KernelUtils::toDeltaString(name), KernelUtils::toDeltaString(value)),
+        "builder_with_option"));
 }
-
-/// RAII guard that frees an `EngineBuilder` unless released.
-/// `ffi::builder_build` consumes the builder on success; if configuring the builder throws before
-/// that (invalid option, unsupported auth, malformed connection string), the builder must be freed
-/// via `ffi::free_engine_builder` to avoid leaking it.
-class BuilderGuard
-{
-public:
-    explicit BuilderGuard(ffi::EngineBuilder * builder_) : builder(builder_) {}
-    ~BuilderGuard() { if (builder) ffi::free_engine_builder(builder); }
-    BuilderGuard(const BuilderGuard &) = delete;
-    BuilderGuard & operator=(const BuilderGuard &) = delete;
-    ffi::EngineBuilder * release() { auto * b = builder; builder = nullptr; return b; }
-private:
-    ffi::EngineBuilder * builder = nullptr;
-};
 
 /// The kernel parses the location as a URL, where `#` would start a fragment.
 std::string escapeForKernelUrl(std::string path)
 {
-    boost::replace_all(path, "#", "%23");
-    return path;
+    /// It also decodes `%XX`, drops tabs and newlines and, in a `file` URL, splits at `\`.
+    std::string escaped;
+    Poco::URI::encode(path, "?#", escaped);
+    return escaped;
 }
 
+}
+
+::ExclusiveEngineBuilder * IKernelHelper::createReadBuilder(ObjectMetadataCachePtr metadata_cache) const
+{
+    auto * builder = createBuilder();
+    if (!read_object_storage)
+        return builder;
+    return builderWithObjectStorage(
+        builder,
+        read_object_storage,
+        getTableLocation(),
+        getTableDirectoryKey(),
+        metadata_cache ? std::move(metadata_cache) : createObjectMetadataCache());
 }
 
 std::string IKernelHelper::resolveDataFilePath(const std::string & path, const DB::ContextPtr &) const
@@ -184,18 +204,17 @@ public:
         return object_storage->tryRefreshCredentialsViaCallback();
     }
 
-    [[nodiscard]] ffi::EngineBuilder * createBuilder() const override
+    [[nodiscard]] ::ExclusiveEngineBuilder * createBuilder() const override
     {
-        ffi::EngineBuilder * builder = KernelUtils::unwrapResult(
-            ffi::get_engine_builder(
+        BuilderGuard guard(KernelUtils::unwrapResult(
+            ::get_engine_builder(
                 KernelUtils::toDeltaString(table_location),
                 &KernelUtils::allocateError),
-            "get_engine_builder");
-        BuilderGuard guard(builder);
+            "get_engine_builder"));
 
         auto set_option = [&](const std::string & name, std::string_view value)
         {
-            setBuilderOption(builder, name, value);
+            setBuilderOption(guard, name, value);
         };
 
         /// Read credentials from the *current* client — see `getCredentialsFingerprint`.
@@ -494,16 +513,25 @@ class AzureKernelHelper final : public IKernelHelper
 {
 public:
     AzureKernelHelper(
-        const DB::AzureBlobStorage::ConnectionParams & connection_params_,
+        DB::ObjectStoragePtr object_storage_,
         const std::string & blob_path_)
-        : connection_params(connection_params_)
-        , table_location(buildTableLocation(connection_params_, blob_path_))
+        : object_storage(std::move(object_storage_))
+        , table_location(buildTableLocation(*object_storage->getAzureBlobStorageConnectionParams(), blob_path_))
         , data_path(normalizeBlobPath(blob_path_))
     {}
 
     [[nodiscard]] const std::string & getTableLocation() const override { return table_location; }
 
     [[nodiscard]] const std::string & getDataPath() const override { return data_path; }
+
+    [[nodiscard]] DB::UInt128 getCredentialsFingerprint() const override
+    {
+        /// A storage that uses the server's identity follows the restriction of the accessing session
+        /// (see `AzureObjectStorage::applyNewSettings`), so a cached engine is rebuilt when it changes.
+        SipHash hash;
+        hash.update(object_storage->getAzureBlobStorageConnectionParams()->forbid_implicit_credentials);
+        return hash.get128();
+    }
 
     /// The Azure object storage resolves a key inside the container and the endpoint prefix of the table. The table's
     /// checks (the credentials, the source grant) cover the table's location only.
@@ -520,7 +548,8 @@ public:
         const std::string_view account
             = at == std::string_view::npos ? "" : authority.substr(at + 1, authority.find('.', at) - at - 1);
 
-        std::string prefix = connection_params.endpoint.prefix;
+        const auto connection_params = object_storage->getAzureBlobStorageConnectionParams();
+        std::string prefix = connection_params->endpoint.prefix;
         if (!prefix.empty() && !prefix.ends_with('/'))
             prefix += '/';
         const std::string key = DB::unescapeForFileName(std::string(qualified->key));
@@ -533,38 +562,39 @@ public:
 
         const std::string_view scheme = qualified->scheme;
         const bool is_own_scheme = scheme == "abfss" || scheme == "abfs" || scheme == "wasbs" || scheme == "wasb";
-        if (!is_own_scheme || container != connection_params.endpoint.container_name || account.empty()
+        if (!is_own_scheme || container != connection_params->endpoint.container_name || account.empty()
             || account != getAccountName() || !key.starts_with(prefix) || has_unsafe_segment)
             throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED,
                 "Data file `{}` of the Delta Lake table is not in the container `{}` of the table",
-                path, connection_params.endpoint.container_name);
+                path, connection_params->endpoint.container_name);
         context->getAccess()->checkAccessWithFilter(
             DB::AccessType::READ, DB::AccessTypeObjects::toStringSource(DB::AccessTypeObjects::Source::AZURE), /* filter */ "");
         return key.substr(prefix.size());
     }
 
-    [[nodiscard]] ffi::EngineBuilder * createBuilder() const override
+    [[nodiscard]] ::ExclusiveEngineBuilder * createBuilder() const override
     {
-        ffi::EngineBuilder * builder = KernelUtils::unwrapResult(
-            ffi::get_engine_builder(
+        BuilderGuard guard(KernelUtils::unwrapResult(
+            ::get_engine_builder(
                 KernelUtils::toDeltaString(table_location),
                 &KernelUtils::allocateError),
-            "get_engine_builder");
-        BuilderGuard guard(builder);
+            "get_engine_builder"));
 
-        for (const auto & [name, value] : getAzureBuilderOptions(connection_params))
-            setBuilderOption(builder, name, value);
+        /// Read the *current* params, which follow the restriction of the accessing session, not a copy from table creation.
+        const auto connection_params = object_storage->getAzureBlobStorageConnectionParams();
+        for (const auto & [name, value] : getAzureBuilderOptions(*connection_params))
+            setBuilderOption(guard, name, value);
 
         LOG_TRACE(
             log,
             "Using azure container: {}, data_path: {}",
-            connection_params.endpoint.container_name, data_path);
+            connection_params->endpoint.container_name, data_path);
 
         return guard.release();
     }
 
 private:
-    const DB::AzureBlobStorage::ConnectionParams connection_params;
+    const DB::ObjectStoragePtr object_storage;
     const std::string table_location;
     const std::string data_path;
     const LoggerPtr log = getLogger("AzureKernelHelper");
@@ -577,7 +607,7 @@ private:
     {
         std::call_once(account_name_once, [this]
         {
-            for (const auto & [name, value] : getAzureBuilderOptions(connection_params))
+            for (const auto & [name, value] : getAzureBuilderOptions(*object_storage->getAzureBlobStorageConnectionParams()))
                 if (name == "azure_storage_account_name")
                     account_name = value;
         });
@@ -614,11 +644,17 @@ class LocalKernelHelper final : public IKernelHelper
 public:
     /// `resolved_path` is `path_` resolved the same way the local object storage resolves the keys of data files.
     LocalKernelHelper(const std::string & path_, const std::string & resolved_path)
-        : table_location(getTableLocation(resolved_path)), path(path_), directory(resolved_path)
+        : absolute_path(getAbsolutePath(resolved_path))
+        , table_location("file://" + escapeForKernelUrl(absolute_path) + "/")
+        , path(path_)
+        , directory(resolved_path)
     {
     }
 
     [[nodiscard]] const std::string & getTableLocation() const override { return table_location; }
+
+    /// A catalog reader passes a local path to the engine verbatim (`DatabaseDataLake::getStorageEndpointForTable`).
+    [[nodiscard]] std::string getCatalogLocation() const override { return "file://" + absolute_path + "/"; }
 
     [[nodiscard]] const std::string & getDataPath() const override { return path; }
 
@@ -641,15 +677,18 @@ public:
         return DB::unescapeForFileName(std::string(file_path));
     }
 
-    [[nodiscard]] ffi::EngineBuilder * createBuilder() const override
+    [[nodiscard]] ::ExclusiveEngineBuilder * createBuilder() const override
     {
-        ffi::EngineBuilder * builder = KernelUtils::unwrapResult(
-            ffi::get_engine_builder(
+        return KernelUtils::unwrapResult(
+            ::get_engine_builder(
                 KernelUtils::toDeltaString(table_location),
                 &KernelUtils::allocateError),
             "get_engine_builder");
+    }
 
-        return builder;
+    [[nodiscard]] std::string getTableDirectoryKey() const override
+    {
+        return std::filesystem::absolute(directory).lexically_normal().string();
     }
 
     /// The kernel's local `object_store` backend requires the table directory to exist before `get_engine_builder`; create it here.
@@ -659,18 +698,19 @@ public:
     }
 
 private:
+    const std::string absolute_path;
     const std::string table_location;
     const std::string path;
     const std::string directory;
 
     /// The kernel accepts only an absolute `file://` URL. A relative path stays relative to the directory
     /// the local object storage reads from (the current directory in `clickhouse-local`).
-    static std::string getTableLocation(const std::string & resolved_path)
+    static std::string getAbsolutePath(const std::string & resolved_path)
     {
-        std::string absolute_path = std::filesystem::absolute(resolved_path).lexically_normal().string();
-        while (absolute_path.size() > 1 && absolute_path.ends_with('/'))
-            absolute_path.pop_back();
-        return "file://" + escapeForKernelUrl(absolute_path) + "/";
+        std::string normalized = std::filesystem::absolute(resolved_path).lexically_normal().string();
+        while (normalized.size() > 1 && normalized.ends_with('/'))
+            normalized.pop_back();
+        return normalized;
     }
 };
 }
@@ -685,7 +725,15 @@ namespace S3AuthSetting
     extern const S3AuthSettingsString region;
 }
 
-DeltaLake::KernelHelperPtr getKernelHelper(
+namespace DataLakeStorageSetting
+{
+    extern const DataLakeStorageSettingsBool delta_lake_read_through_object_storage;
+}
+
+namespace
+{
+
+DeltaLake::KernelHelperPtr createKernelHelper(
     const StorageObjectStorageConfigurationPtr & configuration,
     const ObjectStoragePtr & object_storage)
 {
@@ -703,7 +751,7 @@ DeltaLake::KernelHelperPtr getKernelHelper(
         case DB::ObjectStorageType::Azure:
         {
             return std::make_shared<DeltaLake::AzureKernelHelper>(
-                *object_storage->getAzureBlobStorageConnectionParams(),
+                object_storage,
                 configuration->getRawPath().path);
         }
 #endif
@@ -720,6 +768,18 @@ DeltaLake::KernelHelperPtr getKernelHelper(
                                 "Unsupported storage type: {}", configuration->getType());
         }
     }
+}
+
+}
+
+DeltaLake::KernelHelperPtr getKernelHelper(
+    const StorageObjectStorageConfigurationPtr & configuration,
+    const ObjectStoragePtr & object_storage)
+{
+    auto helper = createKernelHelper(configuration, object_storage);
+    if ((*configuration->getDataLakeSettings())[DataLakeStorageSetting::delta_lake_read_through_object_storage])
+        helper->readThroughObjectStorage(object_storage);
+    return helper;
 }
 
 }

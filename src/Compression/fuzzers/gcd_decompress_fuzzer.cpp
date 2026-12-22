@@ -11,7 +11,7 @@
 #include <base/types.h>
 
 using namespace DB;
-ContextMutablePtr context;
+static ContextMutablePtr context;
 
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
@@ -35,11 +35,14 @@ namespace DB
     CompressionCodecPtr getCompressionCodecGCD(UInt8 gcd_bytes_size);
 }
 
+namespace
+{
 struct AuxiliaryRandomData
 {
     UInt8 gcd_size_bytes;
     size_t decompressed_size;
 };
+}
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
 try
@@ -56,11 +59,11 @@ try
     auto codec = DB::getCompressionCodecGCD(p->gcd_size_bytes);
 
     size_t output_buffer_size = p->decompressed_size % 65536;
+    /// `ICompressionCodec::decompress` rejects a zero decompressed size before it reaches the codec.
+    if (output_buffer_size == 0)
+        return 0;
     size -= sizeof(AuxiliaryRandomData);
     data += sizeof(AuxiliaryRandomData) / sizeof(uint8_t);
-
-    // std::string input = std::string(reinterpret_cast<const char*>(data), size);
-    // fmt::print(stderr, "Using input {} of size {}, output size is {}. \n", input, size, output_buffer_size);
 
     DB::Memory<> memory;
     memory.resize(output_buffer_size + codec->getAdditionalSizeAtTheEndOfBuffer());
