@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <optional>
 #include <shared_mutex>
@@ -8,6 +9,8 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/replaceNegativeZeros.h>
 
+#include <Common/CurrentThread.h>
+#include <Common/FailPoint.h>
 #include <Common/Logger.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
@@ -52,6 +55,7 @@
 namespace ProfileEvents
 {
     extern const Event SetsSpilledToDisk;
+    extern const Event SetsElementsDropped;
 }
 
 namespace DB
@@ -63,6 +67,11 @@ namespace ErrorCodes
     extern const int SET_SIZE_LIMIT_EXCEEDED;
     extern const int TYPE_MISMATCH;
     extern const int NUMBER_OF_COLUMNS_DOESNT_MATCH;
+}
+
+namespace FailPoints
+{
+    extern const char creating_sets_transform_pause[];
 }
 
 Set::Set(const SizeLimits & limits_, size_t max_elements_to_fill_, bool transform_null_in_)
@@ -350,17 +359,24 @@ size_t NO_INLINE Set::insertFromBlockImpl(
     ColumnUInt64::Container * out_new_rows,
     size_t max_keys)
 {
-    auto insert = [&]<bool has_null_map>() -> size_t
+    auto insert = [&]<bool has_null_map>() ALWAYS_INLINE -> size_t
     {
-        if (out_filter)
-            return insertFromBlockImplCase<Method, has_null_map, true, false>(
-                method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys);
-        else if (out_new_rows)
-            return insertFromBlockImplCase<Method, has_null_map, false, true>(
-                method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys);
-        else
-            return insertFromBlockImplCase<Method, has_null_map, false, false>(
-                method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys);
+        return ColumnsHashing::withStateForAskedRows<typename Method::State>(
+            rows,
+            has_null_map,
+            [&] { return rows - countBytesInFilter(null_map->data(), 0, rows); },
+            [&]<typename State>(bool asks_few_rows) ALWAYS_INLINE -> size_t
+            {
+                if (out_filter)
+                    return insertFromBlockImplCase<Method, State, has_null_map, true, false>(
+                        method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys, asks_few_rows);
+                else if (out_new_rows)
+                    return insertFromBlockImplCase<Method, State, has_null_map, false, true>(
+                        method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys, asks_few_rows);
+                else
+                    return insertFromBlockImplCase<Method, State, has_null_map, false, false>(
+                        method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys, asks_few_rows);
+            });
     };
 
     if (null_map)
@@ -370,7 +386,7 @@ size_t NO_INLINE Set::insertFromBlockImpl(
 }
 
 
-template <typename Method, bool has_null_map, bool build_filter, bool collect_new_rows>
+template <typename Method, typename State, bool has_null_map, bool build_filter, bool collect_new_rows>
 size_t NO_INLINE Set::insertFromBlockImplCase(
     Method & method,
     const ColumnRawPtrs & key_columns,
@@ -379,43 +395,73 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
     [[maybe_unused]] std::optional<NullMapView> null_map,
     [[maybe_unused]] ColumnUInt8::Container * out_filter,
     [[maybe_unused]] ColumnUInt64::Container * out_new_rows,
-    size_t max_keys)
+    size_t max_keys,
+    bool asks_few_rows)
 {
     static_assert(!(build_filter && collect_new_rows));
 
-    typename Method::State state(key_columns, key_sizes, nullptr, {.skips_rows = has_null_map});
+    State state(
+        key_columns,
+        key_sizes,
+        nullptr,
+        {.skips_rows = has_null_map, .asks_few_rows = asks_few_rows, .skipped_rows = has_null_map ? null_map->data() : nullptr});
 
-    /// For all rows
-    for (size_t i = 0; i < rows; ++i)
+    /// The `QueryStatus`, not an `IProcessor::isCancelled`: `Set` is not a processor and has no
+    /// cancel flag of its own, while the thread that fills the set has the query attached.
+    /// Polled once per 4096 rows, so that a `KILL QUERY` (or a subquery timeout) lands in the
+    /// middle of hashing a chunk instead of after all of it.
+    ///
+    /// The poll is the outer loop on purpose. A per-row `(i & 0xFFF) == 0` branch instead adds
+    /// several instructions to every iteration and pushes the duplicate-key fast path of the
+    /// numeric-key methods out of its cheapest form, which is measurable on a query that hashes
+    /// hundreds of millions of rows into one small set. The inner loop must therefore contain
+    /// only the row work.
+    static constexpr size_t cancellation_poll_interval = 4096;
+
+    for (size_t i = 0; i < rows;)
     {
-        if constexpr (has_null_map)
+        /// Not at the first boundary: a test releases the pause by resuming the fail point, and
+        /// pausing at the entry of a chunk would make it a window before the work instead of
+        /// one inside it.
+        if (i > 0)
+            FailPointInjection::pauseFailPoint(FailPoints::creating_sets_transform_pause);
+
+        CurrentThread::checkIfNotCancelled();
+
+        const size_t chunk_end = std::min(i + cancellation_poll_interval, rows);
+
+        /// For all rows of the chunk
+        for (; i < chunk_end; ++i)
         {
-            if ((*null_map)[i])
+            if constexpr (has_null_map)
+            {
+                if ((*null_map)[i])
+                {
+                    if constexpr (build_filter)
+                    {
+                        (*out_filter)[i] = false;
+                    }
+                    continue;
+                }
+            }
+
+            auto emplace_result = state.emplaceKey(method.data, i, variants.string_pool);
+
+            if constexpr (build_filter)
+                (*out_filter)[i] = emplace_result.isInserted();
+
+            if constexpr (collect_new_rows)
+            {
+                if (emplace_result.isInserted())
+                    out_new_rows->push_back(i);
+            }
+
+            if (emplace_result.isInserted() && method.data.size() > max_keys)
             {
                 if constexpr (build_filter)
-                {
-                    (*out_filter)[i] = false;
-                }
-                continue;
+                    std::fill(out_filter->begin() + i + 1, out_filter->begin() + rows, 0);
+                return i + 1;
             }
-        }
-
-        auto emplace_result = state.emplaceKey(method.data, i, variants.string_pool);
-
-        if constexpr (build_filter)
-            (*out_filter)[i] = emplace_result.isInserted();
-
-        if constexpr (collect_new_rows)
-        {
-            if (emplace_result.isInserted())
-                out_new_rows->push_back(i);
-        }
-
-        if (emplace_result.isInserted() && method.data.size() > max_keys)
-        {
-            if constexpr (build_filter)
-                std::fill(out_filter->begin() + i + 1, out_filter->begin() + rows, 0);
-            return i + 1;
         }
     }
     return rows;
@@ -494,9 +540,10 @@ void Set::setHeader(const ColumnsWithTypeAndName & header)
     data->init(SetVariants::chooseMethod(key_columns, key_sizes));
 }
 
-void Set::fillSetElements()
+void Set::fillSetElements(const SizeLimits & elements_limits)
 {
     fill_set_elements = true;
+    set_elements_limits = elements_limits;
     set_elements.reserve(keys_size);
     for (const auto & type : set_elements_types)
         set_elements.emplace_back(type->createColumn());
@@ -543,13 +590,32 @@ bool Set::insertFromColumns(const Columns & columns, size_t max_keys, size_t & r
         if (max_elements_to_fill && max_elements_to_fill < data->getTotalRowCount())
         {
             /// Drop filled elementes
-            fill_set_elements = false;
-            set_elements.clear();
+            LOG_DEBUG(
+                log,
+                "Dropping the explicit elements of the set: {} keys exceed use_index_for_in_with_subqueries_max_values = {}",
+                data->getTotalRowCount(),
+                max_elements_to_fill);
+            dropSetElements();
         }
         else
         {
             appendSetElements(holder);
             find_new_set_elements_by_filter = (data->getTotalRowCount() - keys_before) * 8 >= rows;
+
+            /// Elements at a limit are within it.
+            const size_t elements_rows = set_elements.empty() ? 0 : set_elements.front()->size();
+            if ((set_elements_limits.max_rows && elements_rows > set_elements_limits.max_rows)
+                || (set_elements_limits.max_bytes && getSetElementsBytes() > set_elements_limits.max_bytes))
+            {
+                LOG_DEBUG(
+                    log,
+                    "Dropping the explicit elements of the set: {} rows, {} exceed the limits of the caller: max_rows = {}, max_bytes = {}",
+                    elements_rows,
+                    formatReadableSizeWithBinarySuffix(getSetElementsBytes()),
+                    set_elements_limits.max_rows,
+                    formatReadableSizeWithBinarySuffix(set_elements_limits.max_bytes));
+                dropSetElements();
+            }
         }
     }
 
@@ -643,6 +709,13 @@ void Set::appendSetElements(SetKeyColumns & holder)
     }
 }
 
+void Set::dropSetElements()
+{
+    fill_set_elements = false;
+    set_elements.clear();
+    ProfileEvents::increment(ProfileEvents::SetsElementsDropped);
+}
+
 void Set::checkIsCreated() const
 {
     if (!is_created.load())
@@ -722,7 +795,7 @@ std::shared_ptr<const Columns> Set::getSortedSetElements() const
     return sorted;
 }
 
-ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, ColumnPtr & non_member_rows) const
+ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, ColumnPtr & non_member_rows, bool compare_nulls) const
 {
     /// The constant columns to the left of `IN` are not supported directly, so they are materialized. The key
     /// types have no top-level `LowCardinality`, see `setHeader`, and without it the NULLs of a
@@ -786,6 +859,8 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
                 result = ColumnNullable::create(values, null_map);
             else
                 result = makeNullable(values);
+            if (!compare_nulls)
+                non_member_rows = mergeNullMaps(std::move(non_member_rows), null_map);
         }
         else
         {
@@ -798,7 +873,7 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
     return result;
 }
 
-ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) const
+ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative, bool compare_nulls) const
 {
     size_t num_key_columns = columns.size();
 
@@ -835,7 +910,7 @@ ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) co
     ColumnPtr non_member_rows;
     for (size_t i = 0; i < num_key_columns; ++i)
     {
-        materialized_columns.emplace_back(castToKeyType(columns.at(i), i, non_member_rows));
+        materialized_columns.emplace_back(castToKeyType(columns.at(i), i, non_member_rows, compare_nulls));
         key_columns.emplace_back(materialized_columns.back().get());
     }
 
@@ -925,25 +1000,40 @@ void NO_INLINE Set::executeImpl(
     size_t rows,
     std::optional<NullMapView> null_map) const
 {
+    auto execute = [&]<bool has_null_map>() ALWAYS_INLINE
+    {
+        ColumnsHashing::withStateForAskedRows<typename Method::State>(
+            rows,
+            has_null_map,
+            [&] { return rows - countBytesInFilter(null_map->data(), 0, rows); },
+            [&]<typename State>(bool asks_few_rows) ALWAYS_INLINE
+            { executeImplCase<Method, State, has_null_map>(method, key_columns, vec_res, negative, rows, null_map, asks_few_rows); });
+    };
+
     /// `execute` casts most keys with `castColumnAccurateOrNull`, so a probe without NULLs has an all-zero null map.
     if (null_map && !memoryIsZero(null_map->data(), 0, rows))
-        executeImplCase<Method, true>(method, key_columns, vec_res, negative, rows, null_map);
+        execute.template operator()<true>();
     else
-        executeImplCase<Method, false>(method, key_columns, vec_res, negative, rows, null_map);
+        execute.template operator()<false>();
 }
 
 
-template <typename Method, bool has_null_map>
+template <typename Method, typename State, bool has_null_map>
 void NO_INLINE Set::executeImplCase(
     Method & method,
     const ColumnRawPtrs & key_columns,
     ColumnUInt8::Container & vec_res,
     bool negative,
     size_t rows,
-    std::optional<NullMapView> null_map) const
+    std::optional<NullMapView> null_map,
+    bool asks_few_rows) const
 {
     Arena pool;
-    typename Method::State state(key_columns, key_sizes, nullptr, {.skips_rows = has_null_map});
+    State state(
+        key_columns,
+        key_sizes,
+        nullptr,
+        {.skips_rows = has_null_map, .asks_few_rows = asks_few_rows, .skipped_rows = has_null_map ? null_map->data() : nullptr});
 
     /// Clustered key columns (e.g. a primary key prefix) arrive in runs of equal consecutive
     /// rows. The consecutive-keys optimization in ColumnsHashing handles them inside `findKey`:

@@ -51,6 +51,10 @@ SECRET_DOCKER_REGISTRY = "clickhouse-dockerhub-registry"
 
 CI_DB_DB_NAME = "default"
 CI_DB_TABLE_NAME = "checks"
+
+# Keeper stress test metrics storage (project-specific, see tests/stress/keeper)
+KEEPER_STRESS_METRICS_DB_NAME = "keeper_stress_tests"
+KEEPER_STRESS_METRICS_TABLE_NAME = "keeper_metrics_ts"
 # Single JSON connection secret used by praktika CIDB:
 # {"url": ..., "user": ..., "password": ...}
 SECRET_CI_DB_CONNECTION = "clickhouse-test-stat-connection"
