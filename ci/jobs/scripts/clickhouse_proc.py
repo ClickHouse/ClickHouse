@@ -1331,6 +1331,9 @@ fi
         # built once - keep it in sync with check_logs_for_critical_errors() in
         # tests/docker_scripts/stress_tests.lib. Ignored:
         #  - "a.myext" is used by 02724_database_s3.sh and does not exist
+        #  - "06074_iceberg_filtered_grant_outside_table_directory" is the prefix of the keys of
+        #    the test of that name. The upgrade check runs it on the previous release, where
+        #    its queries read keys of its tables that are not there
         #  - "DistributedCacheTCPHandler" and "caller id: None:DistribCache" happen
         #    inside the distributed cache server
         #  - "ReadBuffer is canceled by the exception" is a normal cancellation, the
@@ -1346,6 +1349,7 @@ fi
             f"-e '{ignore}'"
             for ignore in (
                 "a.myext",
+                "06074_iceberg_filtered_grant_outside_table_directory",
                 "ReadBuffer is canceled by the exception",
                 "DistributedCacheTCPHandler",
                 "ReadBufferFromDistributedCache",
