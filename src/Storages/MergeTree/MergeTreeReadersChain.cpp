@@ -577,6 +577,58 @@ void MergeTreeReadersChain::finalizeCompletedPrewhereGranule()
     prewhere_pending_contaminated = false;
 }
 
+static bool hasColumnsForPatches(const ColumnsForPatches & columns_for_patches, ColumnForPatch::Order order)
+{
+    for (const auto & columns_for_patch : columns_for_patches)
+        for (const auto & column : columns_for_patch)
+            if (column.order == order)
+                return true;
+    return false;
+}
+
+/// Returns the positions of missing columns whose default reads another of the missing columns.
+static std::vector<size_t> getDefaultsReadingMissingColumns(const IMergeTreeReader & reader, const std::vector<size_t> & missing_positions)
+{
+    if (missing_positions.size() < 2)
+        return {};
+
+    std::vector<NameAndTypePair> columns(reader.getColumns().begin(), reader.getColumns().end());
+    const auto & columns_description = reader.getStorageSnapshot()->metadata->getColumns();
+
+    NameSet missing_names;
+    for (auto pos : missing_positions)
+    {
+        missing_names.insert(columns[pos].name);
+        missing_names.insert(columns[pos].getNameInStorage());
+    }
+
+    std::vector<size_t> res;
+    for (auto pos : missing_positions)
+    {
+        auto column_default = columns_description.getDefault(columns[pos].getNameInStorage());
+        if (!column_default || !column_default->expression)
+            continue;
+
+        IdentifierNameSet identifiers;
+        column_default->expression->collectIdentifierNames(identifiers);
+
+        for (const auto & identifier : identifiers)
+        {
+            if (identifier != columns[pos].getNameInStorage() && missing_names.contains(identifier))
+            {
+                res.push_back(pos);
+                break;
+            }
+        }
+    }
+
+    /// Defaults cannot depend on each other cyclically, the check is only to never loop forever.
+    if (res.size() == missing_positions.size())
+        return {};
+
+    return res;
+}
+
 void MergeTreeReadersChain::executeActionsBeforePrewhere(
     ReadResult & result,
     Columns & read_columns,
@@ -755,11 +807,33 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
 
     apply_patches(ColumnForPatch::Order::AfterConversions);
 
-    /// If some columns absent in part, then evaluate default values
-    if (should_evaluate_missing_defaults)
-        evaluateMissingDefaults(range_reader, result, previous_header, read_columns);
+    /// A default may read another missing column, which is patched only after the defaults are evaluated.
+    /// Such defaults are evaluated again, once the columns they read are patched.
+    std::vector<size_t> missing_positions;
+    if (should_evaluate_missing_defaults && hasColumnsForPatches(columns_for_patches, ColumnForPatch::Order::AfterEvaluatingDefaults))
+    {
+        for (size_t pos = 0; pos < read_columns.size(); ++pos)
+            if (!read_columns[pos])
+                missing_positions.push_back(pos);
+    }
 
-    apply_patches(ColumnForPatch::Order::AfterEvaluatingDefaults);
+    while (true)
+    {
+        /// If some columns absent in part, then evaluate default values
+        if (should_evaluate_missing_defaults)
+            evaluateMissingDefaults(range_reader, result, previous_header, read_columns);
+
+        auto pending_positions = getDefaultsReadingMissingColumns(*merge_tree_reader, missing_positions);
+        for (auto pos : pending_positions)
+            read_columns[pos] = nullptr;
+
+        apply_patches(ColumnForPatch::Order::AfterEvaluatingDefaults);
+
+        if (pending_positions.empty())
+            break;
+
+        missing_positions = std::move(pending_positions);
+    }
 
     /// Every column of the step is filled here: a null is a bug of a step above, not a missing column.
     size_t pos = 0;
