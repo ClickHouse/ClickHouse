@@ -2884,6 +2884,17 @@ CompressionCodecPtr IMergeTreeDataPart::detectDefaultCompressionCodec(const std:
     return result;
 }
 
+/// On s390x, `getSipHash128AsHexString` returned zeros for a number of releases, so every partition with a key
+/// that is not a number got the identifier of 32 zeros there. The parts written with it keep it: they are
+/// loaded as they are, and only new parts of the same partition value get the calculated identifier.
+static bool isPartitionIdWrittenWithZeroHash(const String & partition_id, const String & calculated_partition_id)
+{
+    if constexpr (std::endian::native == std::endian::big)
+        return partition_id == "00000000000000000000000000000000" && calculated_partition_id.size() == partition_id.size();
+    else
+        return false;
+}
+
 void IMergeTreeDataPart::loadPartitionAndMinMaxIndex()
 {
     auto metadata_snaphost = getMetadataSnapshot();
@@ -2923,7 +2934,8 @@ void IMergeTreeDataPart::loadPartitionAndMinMaxIndex()
     else
         calculated_partition_id = partition.getID(metadata_snaphost->getPartitionKey().sample_block);
 
-    if (calculated_partition_id != info.getPartitionId())
+    if (calculated_partition_id != info.getPartitionId()
+        && !isPartitionIdWrittenWithZeroHash(info.getPartitionId(), calculated_partition_id))
         throw Exception(ErrorCodes::CORRUPTED_DATA, "While loading part {}: "
             "calculated partition ID: {} differs from partition ID in part name: {}",
             getDataPartStorage().getFullPath(), calculated_partition_id, info.getPartitionId());
