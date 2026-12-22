@@ -352,6 +352,24 @@ static void readVarUInts(ReadBuffer & istr, size_t count, Container & values)
         readVarUInt(values[i], istr);
 }
 
+/// Row ids are offsets of rows in the part. The row ranges of a token strictly increase (see `deserializeTokenInfo`),
+/// and the readers keep every row id inside the range of its segment, so the last range bounds all row ids of the token.
+/// The end of the part may cut the last block of rows of a coarse index, so only the first row of the block must be in the part.
+static void checkTokenRowsInPart(const TokenPostingsInfo & info, size_t part_rows)
+{
+    if (info.ranges.empty())
+        return;
+
+    const size_t last_row_id = info.getStoredRange(info.ranges.size() - 1).end << info.coarse_shift;
+
+    if (last_row_id >= part_rows)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in text index: posting list ends at row id {} while the part has {} rows",
+            last_row_id, part_rows);
+    }
+}
+
 /// A segment holds distinct values of its closed range and no more values than the token has.
 /// The values are blocks for a coarse index, so is the bound.
 static UInt64 getMaxSegmentCardinality(const TokenPostingsInfo & info, size_t segment_idx)
@@ -362,7 +380,7 @@ static UInt64 getMaxSegmentCardinality(const TokenPostingsInfo & info, size_t se
 }
 
 /// The row range of a segment is written as its first and its last row id, so a decoded segment must start and end at them.
-/// The order of the row ids inside the segment is verified only for raw postings (see `checkRawRowIdsOrder`).
+/// Together with the order of the row ids, which the decoders verify, this keeps every row id inside the range.
 /// The values are blocks for a coarse index, so is the range.
 static void checkSegmentRowRange(const TokenPostingsInfo & info, size_t segment_idx, UInt64 cardinality, UInt64 first_row_id, UInt64 last_row_id)
 {
@@ -1117,6 +1135,9 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
 
         for (size_t i = 0; i < matched_indices.size(); ++i)
         {
+            /// Checked before caching, so the token infos from the cache need no check.
+            checkTokenRowsInPart(*infos[i], state.part_info.getRowCount());
+
             String token(block_tokens.getDataAt(matched_indices[i]));
             auto token_hash = TextIndexTokensCache::hash(index_id_for_caches, token);
             tokens_cache->set(token_hash, infos[i]);
@@ -1302,6 +1323,8 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
 
             for (size_t i = 0; i < matched_indices.size(); ++i)
             {
+                checkTokenRowsInPart(*infos[i], state.part_info.getRowCount());
+
                 String token(block_tokens.getDataAt(matched_indices[i]));
                 postings_to_read += !(infos[i]->header & PostingsSerialization::Flags::EmbeddedPostings);
                 analyzer->addTokenInfo(token, infos[i]);
