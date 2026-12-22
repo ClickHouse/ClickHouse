@@ -9,6 +9,7 @@ different_join_table	2	2	0
 different_lambda	2	2	0
 different_lambda_capture	2	2	0
 different_limit_by_in_sort	2	2	0
+different_limit_with_ties_in_sort	2	2	0
 different_memory_column	2	2	0
 different_memory_table	2	2	0
 different_mixed_join	2	2	0
@@ -16,6 +17,7 @@ different_projection_index	2	2	0
 different_read_in_order	2	2	0
 different_skip_index	2	2	0
 different_window	2	2	0
+literal_dependent_text_index	2	2	0
 same_arithmetic	2	1	0
 same_compilation	2	1	0
 same_compiled_lambda	2	1	0

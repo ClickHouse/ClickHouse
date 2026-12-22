@@ -3032,6 +3032,8 @@ That cost is decided before the query runs, so a captured query pays it even whe
 
 It also causes step descriptions produced by plan optimizations (for example merged expressions) to be retained rather than discarded, which makes them visible in `system.processors_profile_log.plan_step_description` as well.
 
+The plan carries a `ShapeHash`: a hash of its steps and expressions that is equal for plans that differ only in their constants, so it groups the executions of one query with different parameters. Distributed plans are not supported yet: for remote reads and parallel replicas, the hash depends on the constants the source sends to the other servers. It also depends on the searched string of a direct read from a text index.
+
 See also:
 
 - [`system.query_log`](/reference/system-tables/query_log)

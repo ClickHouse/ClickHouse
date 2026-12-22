@@ -13,6 +13,7 @@ DROP TABLE IF EXISTS t_plan_hash_join;
 DROP TABLE IF EXISTS t_plan_hash_join_other;
 DROP TABLE IF EXISTS t_plan_hash_sets;
 DROP TABLE IF EXISTS t_plan_hash_join_payload;
+DROP TABLE IF EXISTS t_plan_hash_text;
 
 CREATE TABLE t_plan_hash (k UInt64, a UInt32, b UInt32, s String, n UInt8, INDEX idx_b b TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 64;
@@ -48,6 +49,10 @@ INSERT INTO t_plan_hash_sets VALUES (1, 2, 3), (2, 3, 4);
 
 CREATE TABLE t_plan_hash_join_payload (id UInt64, x UInt64, y UInt64) ENGINE = Join(ANY, LEFT, id);
 INSERT INTO t_plan_hash_join_payload VALUES (0, 10, 20), (1, 15, 25);
+
+CREATE TABLE t_plan_hash_text (k UInt64, s String, INDEX idx_s s TYPE text(tokenizer = 'splitByNonAlpha'))
+ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_plan_hash_text SELECT number, toString(number) FROM numbers(1000);
 
 SET log_query_plans = 1;
 
@@ -222,6 +227,11 @@ SETTINGS max_threads = 2, query_plan_push_limit_by_into_sort = 1, log_comment = 
 SELECT number % 10 AS k, number FROM numbers_mt(100000) ORDER BY k, number LIMIT 2 BY k
 SETTINGS max_threads = 2, query_plan_push_limit_by_into_sort = 0, log_comment = 'different_limit_by_in_sort_2' FORMAT Null;
 
+SELECT number % 200 AS k FROM numbers_mt(100000) ORDER BY k LIMIT 10 WITH TIES
+SETTINGS query_plan_push_down_limit = 1, log_comment = 'different_limit_with_ties_in_sort_1' FORMAT Null;
+SELECT number % 200 AS k FROM numbers_mt(100000) ORDER BY k LIMIT 10 WITH TIES
+SETTINGS query_plan_push_down_limit = 0, log_comment = 'different_limit_with_ties_in_sort_2' FORMAT Null;
+
 -- The same query, with the optimizer choosing differently.
 SELECT k FROM t_plan_hash ORDER BY k LIMIT 3 SETTINGS optimize_read_in_order = 1, log_comment = 'different_read_in_order_1' FORMAT Null;
 SELECT k FROM t_plan_hash ORDER BY k LIMIT 3 SETTINGS optimize_read_in_order = 0, log_comment = 'different_read_in_order_2' FORMAT Null;
@@ -234,6 +244,13 @@ SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = 'false', log_comm
 SELECT sum(c) FROM t_plan_hash AS l JOIN t_plan_hash_right AS r ON l.k = r.k
 SETTINGS join_algorithm = 'full_sorting_merge', query_plan_join_swap_table = 'false', log_comment = 'different_join_algorithm_2' FORMAT Null;
 
+-- Known limitation: a direct read from a text index names its virtual column after the searched string, so the
+-- hash depends on the literal.
+SELECT k FROM t_plan_hash_text WHERE hasToken(s, '12')
+SETTINGS query_plan_direct_read_from_text_index = 1, log_comment = 'literal_dependent_text_index_1' FORMAT Null;
+SELECT k FROM t_plan_hash_text WHERE hasToken(s, '13')
+SETTINGS query_plan_direct_read_from_text_index = 1, log_comment = 'literal_dependent_text_index_2' FORMAT Null;
+
 SET log_query_plans = 0;
 SYSTEM FLUSH LOGS query_log;
 
@@ -244,7 +261,7 @@ SELECT
     countIf(NOT match(JSONExtractString(toJSONString(query_plan), 'ShapeHash'), '^[0-9a-f]{16}$')) AS missing
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
-  AND match(log_comment, '^(same|different)')
+  AND match(log_comment, '^(same|different|literal_dependent)')
 GROUP BY group_name
 ORDER BY group_name;
 
@@ -266,3 +283,4 @@ DROP TABLE t_plan_hash_join;
 DROP TABLE t_plan_hash_join_other;
 DROP TABLE t_plan_hash_sets;
 DROP TABLE t_plan_hash_join_payload;
+DROP TABLE t_plan_hash_text;

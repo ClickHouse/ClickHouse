@@ -695,6 +695,7 @@ void hashStep(const SortingStep & sorting, SipHash & hash)
     /// The limit is a literal; whether there is one is not.
     hash.update(sorting.getType());
     hash.update(sorting.getLimit() != 0);
+    hash.update(sorting.getLimitWithTies() != 0);
     hashSortDescription(sorting.getSortDescription(), header, hash);
     hashSortDescription(sorting.getPartitionByDescription(), header, hash);
     hash.update(sorting.isPartialTopN());
