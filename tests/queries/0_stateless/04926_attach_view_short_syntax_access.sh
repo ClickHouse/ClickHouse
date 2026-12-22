@@ -48,6 +48,9 @@ ${CLICKHOUSE_CLIENT} --user "$user" --query "ATTACH MATERIALIZED VIEW $db.mv"
 ${CLICKHOUSE_CLIENT} --query "SELECT * FROM $db.v"
 ${CLICKHOUSE_CLIENT} --user "$user" --query "ATTACH VIEW $db.tbl" 2>&1 | grep -q "INCORRECT_QUERY" && echo "INCORRECT_QUERY" || echo "NO ERROR"
 
+${CLICKHOUSE_CLIENT} --query "DETACH VIEW $db.mv"
+${CLICKHOUSE_CLIENT} --query "ATTACH MATERIALIZED VIEW $db.mv ON CLUSTER test_shard_localhost SETTINGS distributed_ddl_output_mode = 'none'"
+
 ${CLICKHOUSE_CLIENT} <<EOF
 SELECT name FROM system.tables WHERE database = '$db' AND name IN ('v', 'mv', 'tbl') ORDER BY name;
 DROP USER $user;

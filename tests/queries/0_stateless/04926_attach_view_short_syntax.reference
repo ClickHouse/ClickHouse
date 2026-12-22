@@ -9,3 +9,9 @@ ATTACH VIEW v ON CLUSTER test_shard_localhost
 MaterializedView
 1
 2
+1
+2
+1
+ATTACH VIEW v SETTINGS max_threads = 1
+ATTACH MATERIALIZED VIEW mv ON CLUSTER c SETTINGS distributed_ddl_task_timeout = 0
+ATTACH MATERIALIZED VIEW mv SETTINGS index_granularity = 8192 AS SELECT 1

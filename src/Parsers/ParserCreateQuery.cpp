@@ -66,6 +66,18 @@ void rejectNilUUIDClause(bool attach, bool has_uuid_clause, const UUID & uuid)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "ATTACH queries cannot use a Nil UUID");
 }
 
+/// The statement ends here, optionally after one `SETTINGS` list, which `ParserQueryWithOutput` parses as query settings.
+bool isQueryEndAfterOptionalSettings(IParser::Pos pos, Expected & expected)
+{
+    if (ParserKeyword{Keyword::SETTINGS}.ignore(pos, expected))
+    {
+        ASTPtr unused_settings;
+        if (!ParserSetQuery(/*parse_only_internals_=*/ true).parse(pos, unused_settings, expected))
+            return false;
+    }
+    return !pos.isValid() || pos.get().type == TokenType::Semicolon;
+}
+
 }
 
 bool ParserSQLSecurity::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
@@ -1541,7 +1553,7 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     }
 
     /// A shortcut for ATTACH a previously detached view; the stored metadata owns its whole definition.
-    if (attach && !replace_view && !sql_security && (!pos.isValid() || pos.get().type == TokenType::Semicolon))
+    if (attach && !replace_view && !sql_security && isQueryEndAfterOptionalSettings(pos, expected))
     {
         auto * short_attach_table_id = table->as<ASTTableIdentifier>();
         rejectNilUUIDClause(attach, short_attach_table_id->has_uuid, short_attach_table_id->uuid);

@@ -56,6 +56,17 @@ ATTACH MATERIALIZED VIEW mv_to;
 INSERT INTO t VALUES (2);
 SELECT * FROM dst;
 
+DETACH VIEW v;
+ATTACH VIEW v SETTINGS readonly = 1; -- { serverError READONLY }
+ATTACH VIEW v SETTINGS max_threads = 1;
+SELECT * FROM v ORDER BY k;
+DETACH VIEW mv;
+ATTACH MATERIALIZED VIEW mv SETTINGS max_threads = 1;
+SELECT count() FROM mv;
+SELECT formatQuerySingleLine('ATTACH VIEW v SETTINGS max_threads = 1');
+SELECT formatQuerySingleLine('ATTACH MATERIALIZED VIEW mv ON CLUSTER c SETTINGS distributed_ddl_task_timeout = 0');
+SELECT formatQuerySingleLine('ATTACH MATERIALIZED VIEW mv SETTINGS index_granularity = 8192 AS SELECT 1');
+
 DROP VIEW mv_to;
 DROP VIEW rmv;
 DROP VIEW v;
