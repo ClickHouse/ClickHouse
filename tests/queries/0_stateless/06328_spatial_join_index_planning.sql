@@ -6,6 +6,7 @@
 
 SET enable_analyzer = 1;
 SET query_plan_join_swap_table = 'false';
+SET query_plan_merge_filter_into_join_condition = 1;
 SET allow_experimental_nullable_tuple_type = 1;
 
 DROP TABLE IF EXISTS points;

@@ -219,6 +219,13 @@ constexpr size_t WORK_BUDGET_PAIRS = 8 * TILE_PAIRS;
 /// the condition sees it as a constant; a narrower one packs build rows in to fill the tile instead.
 constexpr size_t MIN_PROBE_WINDOW_PAIRS = 8192;
 
+/// Tiles are cut smaller when idle threads can evaluate them, but not below so many pairs: a thread has to do more work than it
+/// takes to start it.
+constexpr size_t MIN_PAIRS_PER_THREAD = 128;
+
+/// Tiles differ in cost, so there are more of them than threads.
+constexpr size_t TILES_PER_THREAD = 4;
+
 /// How many candidate pairs of a spatial index are collected at a time. Every batch is one pass over the build blocks, so a
 /// larger one reads a spilled build side back fewer times.
 constexpr size_t MAX_CANDIDATE_PAIRS = 16 * TILE_PAIRS;
@@ -870,7 +877,7 @@ void BlockNestedLoopProbeTransform::appendMatchedPairsOfManyBlocks(const IColumn
     });
 }
 
-BlockNestedLoopProbeTransform::CandidateTile BlockNestedLoopProbeTransform::takeCandidateTile()
+BlockNestedLoopProbeTransform::CandidateTile BlockNestedLoopProbeTransform::takeCandidateTile(size_t max_tile_pairs)
 {
     const auto & row_offsets = data->getRowOffsets();
     auto build_row_of = [&](UInt64 pair) { return walk.probe_is_major ? minorRow(pair) : majorRow(pair); };
@@ -897,9 +904,9 @@ BlockNestedLoopProbeTransform::CandidateTile BlockNestedLoopProbeTransform::take
         : conditionInputRowBytes(1, walk.current_build_block->columns, walk.current_build_block->num_rows);
     const size_t major_input_bytes = walk.probe_is_major ? probe_input_bytes : build_input_bytes;
     const size_t minor_input_bytes = walk.probe_is_major ? build_input_bytes : probe_input_bytes;
-    auto max_pairs = [](size_t bytes_per_pair)
+    auto max_pairs = [&](size_t bytes_per_pair)
     {
-        return std::clamp<size_t>(MAX_CANDIDATE_TILE_BYTES / std::max<size_t>(1, bytes_per_pair), 1, TILE_PAIRS);
+        return std::clamp<size_t>(MAX_CANDIDATE_TILE_BYTES / std::max<size_t>(1, bytes_per_pair), 1, max_tile_pairs);
     };
 
     auto find_group_end = [&](size_t begin)
@@ -1017,17 +1024,21 @@ size_t BlockNestedLoopProbeTransform::matchNextCandidates()
             return 0;
     }
 
-    /// One probe row can have most of the pairs of the join. When the other streams have nothing to do, this one evaluates
-    /// several tiles at a time with their threads. A match must not exclude the pairs of the next tiles then.
-    const size_t max_tiles = walk.tiles_span_blocks && !rules.early_exit_per_probe_row
-        ? std::max<size_t>(1, num_probe_streams / data->getNumActiveProbes())
-        : 1;
+    /// One probe row can have most of the pairs of the join, and a small probe side is a single chunk. When the other streams
+    /// have nothing to do, this one evaluates several tiles at a time with their threads. The tiles either span blocks or are
+    /// all of the current block. A match must not exclude the pairs of the next tiles then.
+    const size_t num_threads
+        = rules.early_exit_per_probe_row ? 1 : std::max<size_t>(1, num_probe_streams / data->getNumActiveProbes());
+    const size_t max_tiles = num_threads == 1 ? 1 : num_threads * TILES_PER_THREAD;
+    const size_t max_tile_pairs = num_threads == 1
+        ? TILE_PAIRS
+        : std::clamp((walk.candidates.size() - walk.candidate_cursor) / num_threads, MIN_PAIRS_PER_THREAD, TILE_PAIRS);
 
     VectorWithMemoryTracking<CandidateTile> tiles;
     size_t num_pairs = 0;
     do
     {
-        auto tile = takeCandidateTile();
+        auto tile = takeCandidateTile(max_tile_pairs);
         if (tile.probe_rows->empty())
             continue;
         num_pairs += tile.probe_rows->size();

@@ -233,8 +233,8 @@ private:
         bool major_is_constant;
     };
     /// Cuts the next tile off the current batch. The tile is empty if the pairs left in it do not matter any more.
-    CandidateTile takeCandidateTile();
-    /// Thread-safe if `tiles_span_blocks` and every thread has its own `reader`.
+    CandidateTile takeCandidateTile(size_t max_tile_pairs);
+    /// Thread-safe if every thread has its own `reader`, and the current build block does not change.
     ColumnPtr evaluateCandidateTile(const CandidateTile & tile, BuildSideBlockReader & reader) const;
     /// Splits pairs with global numbers of build rows into runs of one build block, and keeps them, see `appendMatchedPairs`.
     void appendMatchedPairsOfManyBlocks(const IColumn & matched_probe, const IColumn & matched_build);
