@@ -1,0 +1,38 @@
+<test>
+    <!-- BLAKE3 hashes up to 16 rows of at most 1024 bytes at once; longer rows are hashed one by one. -->
+    <settings>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <create_query>CREATE TABLE blake3_short (s String) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE blake3_mixed (s String) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE blake3_medium (s String) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE blake3_long (s String) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE blake3_fixed (s FixedString(64), ip IPv6) ENGINE = Memory</create_query>
+
+    <!-- 0 to 200 bytes -->
+    <fill_query>INSERT INTO blake3_short SELECT substring(repeat('abcdefghijklmnopqrstuvwxyz0123456789', 7), 1 + number % 50, cityHash64(number) % 201) FROM numbers(2000000)</fill_query>
+    <!-- 10 bytes, every 16th row 1000 bytes -->
+    <fill_query>INSERT INTO blake3_mixed SELECT leftPad(toString(number), if(number % 16 = 15, 1000, 10), 'a') FROM numbers(2000000)</fill_query>
+    <!-- 0 to 1100 bytes -->
+    <fill_query>INSERT INTO blake3_medium SELECT substring(repeat('abcdefghijklmnopqrstuvwxyz0123456789', 32), 1 + number % 50, cityHash64(number) % 1101) FROM numbers(500000)</fill_query>
+    <!-- 1025 to 2048 bytes -->
+    <fill_query>INSERT INTO blake3_long SELECT leftPad(toString(number), 1025 + number % 1024, 'q') FROM numbers(150000)</fill_query>
+    <fill_query>INSERT INTO blake3_fixed SELECT toFixedString(leftPad(toString(number), 64, 'b'), 64), toIPv6(IPv6NumToString(toFixedString(reinterpretAsString(cityHash64(number)) || reinterpretAsString(cityHash64(number, 2)), 16))) FROM numbers(4000000)</fill_query>
+
+    <query>SELECT ignore(BLAKE3(materialize(''))) FROM numbers(5000000) FORMAT Null</query>
+    <query>SELECT ignore(BLAKE3(toString(1000000000 + number))) FROM numbers(5000000) FORMAT Null</query>
+    <query>SELECT ignore(BLAKE3(materialize(repeat('0123456789abcdef', 64)))) FROM numbers(300000) FORMAT Null</query>
+    <query>SELECT ignore(BLAKE3(s)) FROM blake3_short FORMAT Null</query>
+    <query>SELECT ignore(BLAKE3(s)) FROM blake3_mixed FORMAT Null</query>
+    <query>SELECT ignore(BLAKE3(s)) FROM blake3_medium FORMAT Null</query>
+    <query>SELECT ignore(BLAKE3(s)) FROM blake3_long FORMAT Null</query>
+    <query>SELECT ignore(BLAKE3(s)) FROM blake3_fixed FORMAT Null</query>
+    <query>SELECT ignore(BLAKE3(ip)) FROM blake3_fixed FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS blake3_short</drop_query>
+    <drop_query>DROP TABLE IF EXISTS blake3_mixed</drop_query>
+    <drop_query>DROP TABLE IF EXISTS blake3_medium</drop_query>
+    <drop_query>DROP TABLE IF EXISTS blake3_long</drop_query>
+    <drop_query>DROP TABLE IF EXISTS blake3_fixed</drop_query>
+</test>
