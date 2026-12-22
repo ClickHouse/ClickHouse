@@ -3092,9 +3092,9 @@ namespace
 
         if (has_exemplars)
         {
-            auto labels_type = std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>());
+            auto labels_type = make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>());
             add_column(TimeSeriesColumnNames::Exemplars,
-                std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{timestamp_type, value_type, labels_type})));
+                make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{timestamp_type, value_type, labels_type})));
         }
 
         return result;
