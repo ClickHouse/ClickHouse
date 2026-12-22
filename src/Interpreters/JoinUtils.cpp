@@ -609,15 +609,14 @@ void restoreLowCardinalityInplace(Block & block, const Names & lowcard_keys)
     }
 }
 
-ColumnRawPtrs extractKeysForJoin(const Block & block_keys, const Names & key_names)
+ColumnRawPtrs extractKeysForJoin(const Block & block_keys, const VectorWithMemoryTracking<size_t> & key_positions)
 {
-    size_t keys_size = key_names.size();
+    size_t keys_size = key_positions.size();
     ColumnRawPtrs key_columns(keys_size);
 
     for (size_t i = 0; i < keys_size; ++i)
     {
-        const String & column_name = key_names[i];
-        key_columns[i] = block_keys.getByName(column_name).column.get();
+        key_columns[i] = block_keys.getByPosition(key_positions[i]).column.get();
 
         /// We will join only keys, where all components are not NULL.
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&*key_columns[i]))
@@ -809,6 +808,33 @@ JoinMask getColumnAsMask(const Block & block, std::optional<size_t> position)
     return JoinMask(castToBoolColumn(join_condition_col));
 }
 
+
+void splitAdditionalColumns(
+    const VectorWithMemoryTracking<size_t> & key_positions, const Block & sample_block,
+    Block & block_keys, VectorWithMemoryTracking<size_t> & block_keys_positions,
+    Block & block_others, VectorWithMemoryTracking<size_t> & block_others_positions)
+{
+    const Block materialized = materializeBlock(sample_block);
+    VectorWithMemoryTracking<bool> is_key(materialized.columns(), false);
+
+    /// A key that a clause uses twice is in `block_keys` once.
+    for (size_t position : key_positions)
+    {
+        if (is_key[position])
+            continue;
+        is_key[position] = true;
+        block_keys.insert(materialized.getByPosition(position));
+        block_keys_positions.push_back(position);
+    }
+
+    for (size_t position = 0; position < materialized.columns(); ++position)
+    {
+        if (is_key[position])
+            continue;
+        block_others.insert(materialized.getByPosition(position));
+        block_others_positions.push_back(position);
+    }
+}
 
 void splitAdditionalColumns(const Names & key_names, const Block & sample_block, Block & block_keys, Block & block_others)
 {

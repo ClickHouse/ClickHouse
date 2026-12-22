@@ -273,19 +273,26 @@ static HashJoin::Type mergeJoinMethods(HashJoin::Type lhs, HashJoin::Type rhs)
 /// The right columns a join with several disjuncts adds to the result. Every right key is read to build
 /// the maps, but only the keys the query asks for belong in the result; `requiredRightKeys` says which
 /// those are - the planner fills it in `setUsedColumns`.
-static Block rightColumnsToAddWithSeveralDisjuncts(const TableJoin & table_join, const Block & right_columns)
+static Block rightColumnsToAddWithSeveralDisjuncts(
+    const TableJoin & table_join, const HashJoinClauses & clauses, const Block & right_columns,
+    VectorWithMemoryTracking<size_t> & columns_to_add_positions)
 {
-    NameSet key_names;
-    for (const auto & clause : table_join.getClauses())
-        key_names.insert(clause.key_names_right.begin(), clause.key_names_right.end());
+    VectorWithMemoryTracking<bool> is_key(right_columns.columns(), false);
+    for (const auto & clause : clauses)
+        for (size_t position : clause.right_keys)
+            is_key[position] = true;
 
     const NameSet required_keys = table_join.requiredRightKeys();
 
     Block columns_to_add;
-    for (const auto & column : right_columns)
+    for (size_t position = 0; position < right_columns.columns(); ++position)
     {
-        if (!key_names.contains(column.name) || required_keys.contains(column.name))
+        const auto & column = right_columns.getByPosition(position);
+        if (!is_key[position] || required_keys.contains(column.name))
+        {
             columns_to_add.insert(column);
+            columns_to_add_positions.push_back(position);
+        }
     }
     return columns_to_add;
 }
@@ -294,10 +301,12 @@ static Block rightColumnsToAddWithSeveralDisjuncts(const TableJoin & table_join,
 /// with it to keep the key order that `MergeJoin` emits, which `JoinSwitcher` can switch to.
 static void moveKeysThatCannotBeRestoredFromLeft(
     const TableJoin & table_join,
+    const Block & right_sample_block,
     const Block & right_table_keys,
     Block & required_right_keys,
     std::vector<String> & required_right_keys_sources,
-    Block & columns_to_add)
+    Block & columns_to_add,
+    VectorWithMemoryTracking<size_t> & columns_to_add_positions)
 {
     const auto & key_names_right = table_join.getOnlyClause().key_names_right;
     const bool is_asof = table_join.strictness() == JoinStrictness::Asof;
@@ -318,7 +327,10 @@ static void moveKeysThatCannotBeRestoredFromLeft(
             restorable_keys_sources.push_back(required_right_keys_sources[i]);
         }
         else if (!columns_to_add.has(key.name))
+        {
             columns_to_add.insert(right_table_keys.getByName(key.name));
+            columns_to_add_positions.push_back(right_sample_block.getPositionByName(key.name));
+        }
     }
 
     required_right_keys = std::move(restorable_keys);
@@ -408,15 +420,18 @@ HashJoin::HashJoin(
     if (table_join->getClauses().empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "HashJoin cannot execute JOIN without keys");
 
-    if (table_join->oneDisjunct())
+    if (clauses.size() == 1)
     {
-        const auto & key_names_right = table_join->getOnlyClause().key_names_right;
-        JoinCommon::splitAdditionalColumns(key_names_right, right_sample_block, right_table_keys, sample_block_with_columns_to_add);
+        JoinCommon::splitAdditionalColumns(
+            clauses.front().right_keys, right_sample_block,
+            right_table_keys, right_table_keys_positions,
+            sample_block_with_columns_to_add, columns_to_add_positions);
         required_right_keys = table_join->getRequiredRightKeys(right_table_keys, right_column_labels, required_right_keys_sources);
         /// The blocks of a `Join` engine table do not keep the keys of an INNER or LEFT join.
         if (!table_join->getStorageJoin())
             moveKeysThatCannotBeRestoredFromLeft(
-                *table_join, right_table_keys, required_right_keys, required_right_keys_sources, sample_block_with_columns_to_add);
+                *table_join, right_sample_block, right_table_keys, required_right_keys, required_right_keys_sources,
+                sample_block_with_columns_to_add, columns_to_add_positions);
     }
     else
     {
@@ -425,21 +440,33 @@ HashJoin::HashJoin(
         /// `required_right_keys` does it, and a key the query asks for stays a column the join adds.
         /// The keys nobody asks for are needed to build the maps and for nothing else.
         right_table_keys = materializeBlock(right_sample_block);
-        sample_block_with_columns_to_add = rightColumnsToAddWithSeveralDisjuncts(*table_join, right_table_keys);
+        for (size_t position = 0; position < right_table_keys.columns(); ++position)
+            right_table_keys_positions.push_back(position);
+        sample_block_with_columns_to_add
+            = rightColumnsToAddWithSeveralDisjuncts(*table_join, clauses, right_table_keys, columns_to_add_positions);
+    }
+
+    /// For each clause, the positions of its keys in `right_table_keys`.
+    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> keys_in_right_table_keys;
+    for (const auto & clause : clauses)
+    {
+        auto & positions = keys_in_right_table_keys.emplace_back();
+        for (size_t right_key : clause.right_keys)
+            positions.push_back(std::ranges::find(right_table_keys_positions, right_key) - right_table_keys_positions.begin());
     }
 
     /// Detect a single non-nullable LowCardinality key before the keys are materialized below, so it
     /// can use a dictionary-aware map. Restricted to a single disjunct and non-two-level maps for now.
     std::optional<Type> low_cardinality_method;
-    if (table_join->oneDisjunct() && !build_layout.two_level && strictness != JoinStrictness::Asof)
+    if (clauses.size() == 1 && !build_layout.two_level && strictness != JoinStrictness::Asof)
     {
-        const auto & only_clause_key_names = table_join->getOnlyClause().key_names_right;
-        if (only_clause_key_names.size() == 1)
-            low_cardinality_method = tryGetLowCardinalityMethod(right_table_keys.getByName(only_clause_key_names[0]).column);
+        const auto & only_clause_keys = keys_in_right_table_keys.front();
+        if (only_clause_keys.size() == 1)
+            low_cardinality_method = tryGetLowCardinalityMethod(right_table_keys.getByPosition(only_clause_keys[0]).column);
     }
 
     materializeBlockInplace(right_table_keys);
-    initRightBlockStructure(data->sample_block);
+    initRightBlockStructure(data->sample_block, data->saved_columns_positions);
     data->sample_block = prepareRightBlock(data->sample_block);
 
     if (!table_join->isRowStoreEnabled() || data->sample_block.columns() == 0)
@@ -462,10 +489,9 @@ HashJoin::HashJoin(
             selected_join_method = mergeJoinMethods(*selected_join_method, current_join_method);
     };
 
-    for (const auto & clause : table_join->getClauses())
+    for (const auto & clause_keys : keys_in_right_table_keys)
     {
-        const auto & key_names_right = clause.key_names_right;
-        ColumnRawPtrs key_columns = JoinCommon::extractKeysForJoin(right_table_keys, key_names_right);
+        ColumnRawPtrs key_columns = JoinCommon::extractKeysForJoin(right_table_keys, clause_keys);
 
         if (strictness == JoinStrictness::Asof)
         {
@@ -952,7 +978,7 @@ bool HashJoin::canRemoveColumnsFromLeftBlock() const
     return canRemoveColumnsFromLeftBlock(*table_join);
 }
 
-void HashJoin::initRightBlockStructure(Block & saved_block_sample)
+void HashJoin::initRightBlockStructure(Block & saved_block_sample, VectorWithMemoryTracking<size_t> & saved_columns_positions)
 {
     bool multiple_disjuncts = !table_join->oneDisjunct();
     /// We could remove key columns for LEFT | INNER HashJoin but we should keep them for JoinSwitcher (if any).
@@ -964,21 +990,40 @@ void HashJoin::initRightBlockStructure(Block & saved_block_sample)
     if (save_key_columns)
     {
         saved_block_sample = right_table_keys.cloneEmpty();
+        saved_columns_positions = right_table_keys_positions;
     }
     else if (strictness == JoinStrictness::Asof)
     {
         /// Save ASOF key
         saved_block_sample.insert(right_table_keys.safeGetByPosition(right_table_keys.columns() - 1));
+        saved_columns_positions.push_back(right_table_keys_positions.back());
     }
 
     /// Save non key columns
-    for (auto & column : sample_block_with_columns_to_add)
+    for (size_t i = 0; i < sample_block_with_columns_to_add.columns(); ++i)
     {
-        if (auto * col = saved_block_sample.findByName(column.name))
-            *col = column;
+        const auto & column = sample_block_with_columns_to_add.getByPosition(i);
+        const auto saved = std::ranges::find(saved_columns_positions, columns_to_add_positions[i]);
+        if (saved != saved_columns_positions.end())
+        {
+            saved_block_sample.getByPosition(saved - saved_columns_positions.begin()) = column;
+        }
         else
+        {
             saved_block_sample.insert(column);
+            saved_columns_positions.push_back(columns_to_add_positions[i]);
+        }
     }
+}
+
+size_t HashJoin::getSavedPosition(size_t right_position) const
+{
+    const auto & positions = data->saved_columns_positions;
+    const auto saved = std::ranges::find(positions, right_position);
+    if (saved == positions.end())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The join does not save column {} of the right header [{}]", right_position, right_sample_block.dumpNames());
+    return saved - positions.begin();
 }
 
 void HashJoin::materializeColumnsFromLeftBlock(Block & block) const
@@ -2143,10 +2188,10 @@ BlocksList HashJoin::releaseJoinedBlocks(bool restructure [[maybe_unused]])
     if (restructure && !data->build_streams.front().columns.empty())
     {
         positions.reserve(right_sample_block.columns());
-        for (const auto & sample_column : right_sample_block)
+        for (size_t right_position = 0; right_position < right_sample_block.columns(); ++right_position)
         {
-            positions.emplace_back(data->sample_block.getPositionByName(sample_column.name));
-            is_nullable.emplace_back(isNullableOrLowCardinalityNullable(sample_column.type));
+            positions.emplace_back(getSavedPosition(right_position));
+            is_nullable.emplace_back(isNullableOrLowCardinalityNullable(right_sample_block.getByPosition(right_position).type));
         }
     }
 
@@ -2210,7 +2255,7 @@ void HashJoin::releaseJoinMaps()
 const ColumnWithTypeAndName & HashJoin::rightAsofKeyColumn() const
 {
     /// It should be nullable when right side is nullable
-    return savedBlockSample().getByName(table_join->getOnlyClause().key_names_right.back());
+    return savedBlockSample().getByPosition(getSavedPosition(clauses.front().right_keys.back()));
 }
 
 void HashJoin::validateAdditionalFilterExpression(ExpressionActionsPtr additional_filter_expression)

@@ -143,7 +143,7 @@ ColumnRawPtrs materializeColumnsInplace(Block & block, const Names & names);
 ColumnRawPtrs getRawPointers(const Columns & columns);
 void restoreLowCardinalityInplace(Block & block, const Names & lowcard_keys);
 
-ColumnRawPtrs extractKeysForJoin(const Block & block_keys, const Names & key_names_right);
+ColumnRawPtrs extractKeysForJoin(const Block & block_keys, const VectorWithMemoryTracking<size_t> & key_positions);
 
 Int64 getCurrentQueryMemoryUsage();
 Block materializeColumnsFromRightBlock(Block block, const Block & sample_block);
@@ -194,6 +194,12 @@ JoinMask getColumnAsMask(const Block & block, std::optional<size_t> position);
 
 /// Split key and other columns by keys name list
 void splitAdditionalColumns(const Names & key_names, const Block & sample_block, Block & block_keys, Block & block_others);
+/// The same by the positions of the keys in `sample_block`. Each `*_positions` gets the position in `sample_block`
+/// of each column of its block.
+void splitAdditionalColumns(
+    const VectorWithMemoryTracking<size_t> & key_positions, const Block & sample_block,
+    Block & block_keys, VectorWithMemoryTracking<size_t> & block_keys_positions,
+    Block & block_others, VectorWithMemoryTracking<size_t> & block_others_positions);
 
 void changeLowCardinalityInplace(ColumnWithTypeAndName & column);
 

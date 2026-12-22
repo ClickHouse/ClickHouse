@@ -679,6 +679,8 @@ public:
         /// join tab2 on [not_joined(t1.x = t2.x)] and t1.y = t2.y
         std::vector<std::unique_ptr<HashJoinTable>> tables;
         Block sample_block; /// Block as it would appear in the BlockList
+        /// The position in the right header of the build of each column of `sample_block`.
+        VectorWithMemoryTracking<size_t> saved_columns_positions;
         /// Track index of "right" table columns in columns list or row store.
         ColumnAccessIndexes column_access_indexes;
 
@@ -854,6 +856,9 @@ private:
     Block sample_block_with_columns_to_add;
     /// Block with key columns in the same order they appear in the right-side table (duplicates appear once).
     Block right_table_keys;
+    /// The positions in `right_sample_block` of the columns of `right_table_keys` and of `sample_block_with_columns_to_add`.
+    VectorWithMemoryTracking<size_t> right_table_keys_positions;
+    VectorWithMemoryTracking<size_t> columns_to_add_positions;
     /// Block with key columns right-side table keys that are needed in result (would be attached after joined columns).
     Block required_right_keys;
     /// Left table column names that are sources for required_right_keys columns
@@ -915,7 +920,9 @@ private:
 
     void recomputeBucketBytes();
 
-    void initRightBlockStructure(Block & saved_block_sample);
+    void initRightBlockStructure(Block & saved_block_sample, VectorWithMemoryTracking<size_t> & saved_columns_positions);
+    /// The position in the saved sample of a column of `right_sample_block`. The join was built from this header.
+    size_t getSavedPosition(size_t right_position) const;
     /// Compares the keys of `left_block` with the keys of the right header, and checks the conditions of the two sides.
     void checkTypesOfClauseColumns(const Block & left_block, bool check_conditions) const;
 
