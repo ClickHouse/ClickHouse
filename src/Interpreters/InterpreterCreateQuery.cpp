@@ -3871,7 +3871,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                 /// entry and by session expiry, and never recreated, so only its presence proves a rejected commit.
                 const String task_path = txn->getTaskZooKeeperPath();
                 if (txn->isInitialQuery() && !task_path.empty())
-                    published = txn->isExecuted() && !txn->getZooKeeper()->exists(fs::path(task_path) / "try");
+                    published = txn->isExecuted() && !txn->getZooKeeper()->exists(task_path + "/try");
             }
             catch (...)
             {
