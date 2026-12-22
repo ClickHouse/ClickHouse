@@ -2915,6 +2915,8 @@ Delta Lake writes are a Beta feature disabled by default. Enable them with the f
 SET allow_delta_lake_writes=1
 ```
 
+A Delta Lake table may only contain `Parquet` data files, so an `INSERT` is rejected unless the `format` is `Parquet` (the default) and there is no outer `compression` (omitted, `auto`, or `none`).
+
 Then write:
 
 ```sql title="Query"
