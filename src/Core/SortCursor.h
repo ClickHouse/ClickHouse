@@ -47,10 +47,12 @@ struct SortCursorImpl
         const UInt8 * null_map = nullptr;
         /// For a `ColumnVector` of `UInt8`-`UInt64`, `Int8`-`Int64`, `Float32` or `Float64`: its data and the type of the
         /// values. For a `ColumnDecimal` of `Decimal32`, `Decimal64`, `DateTime64` or `Time64`, and for a `ColumnVector` of
-        /// `IPv4`: its data and the integer type of the same width, which compares as the column does with one scale. For a `ColumnLowCardinality`: the data of its indexes and `TypeIndex::LowCardinality`. Otherwise nullptr
+        /// `IPv4`: its data and the integer type of the same width, which compares as the column does with one scale. For a `ColumnLowCardinality`: the data of its indexes and `TypeIndex::LowCardinality`. For a
+        /// `ColumnString`: its chars and `TypeIndex::String`, with its offsets in `string_offsets`. Otherwise nullptr
         /// and `TypeIndex::Nothing`.
         const void * values = nullptr;
         TypeIndex values_type = TypeIndex::Nothing;
+        const IColumn::Offset * string_offsets = nullptr;
         /// For a `ColumnLowCardinality`: the size of an index, the values of the dictionary without the null map, and
         /// whether the dictionary is of a `Nullable` type (then index 0 is NULL).
         UInt8 index_size = 0;
@@ -87,6 +89,8 @@ struct SortCursorImpl
             {
                 case TypeIndex::LowCardinality:
                     return compareLowCardinalityValues(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+                case TypeIndex::String:
+                    return compareStringValues(lhs, lhs_pos, rhs, rhs_pos);
                 case TypeIndex::UInt8: return compareValuesOfType<UInt8>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
                 case TypeIndex::UInt16: return compareValuesOfType<UInt16>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
                 case TypeIndex::UInt32: return compareValuesOfType<UInt32>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
@@ -114,6 +118,9 @@ struct SortCursorImpl
                 return lhs_is_null && rhs_is_null;
         }
 
+        if (lhs.values_type == TypeIndex::String && rhs.values_type == TypeIndex::String)
+            return stringValuesEqual(lhs, lhs_pos, rhs, rhs_pos);
+
         return compareSortValues(lhs, lhs_pos, rhs, rhs_pos, /* nan_direction_hint = */ 1) == 0;
     }
 
@@ -126,6 +133,26 @@ struct SortCursorImpl
             case sizeof(UInt32): return static_cast<const UInt32 *>(values.values)[pos];
             default: return static_cast<const UInt64 *>(values.values)[pos];
         }
+    }
+
+    /// As `ColumnString::compareAt`.
+    [[nodiscard]] static ALWAYS_INLINE int compareStringValues(const SortValueColumn & lhs, size_t lhs_pos, const SortValueColumn & rhs, size_t rhs_pos)
+    {
+        const size_t lhs_begin = lhs.string_offsets[static_cast<ssize_t>(lhs_pos) - 1];
+        const size_t rhs_begin = rhs.string_offsets[static_cast<ssize_t>(rhs_pos) - 1];
+        return memcmpSmallAllowOverflow15(
+            static_cast<const UInt8 *>(lhs.values) + lhs_begin, lhs.string_offsets[lhs_pos] - lhs_begin,
+            static_cast<const UInt8 *>(rhs.values) + rhs_begin, rhs.string_offsets[rhs_pos] - rhs_begin);
+    }
+
+    /// Whether `compareStringValues` returns 0.
+    [[nodiscard]] static ALWAYS_INLINE bool stringValuesEqual(const SortValueColumn & lhs, size_t lhs_pos, const SortValueColumn & rhs, size_t rhs_pos)
+    {
+        const size_t lhs_begin = lhs.string_offsets[static_cast<ssize_t>(lhs_pos) - 1];
+        const size_t rhs_begin = rhs.string_offsets[static_cast<ssize_t>(rhs_pos) - 1];
+        return memequalSmallAllowOverflow15(
+            static_cast<const UInt8 *>(lhs.values) + lhs_begin, lhs.string_offsets[lhs_pos] - lhs_begin,
+            static_cast<const UInt8 *>(rhs.values) + rhs_begin, rhs.string_offsets[rhs_pos] - rhs_begin);
     }
 
     /// As `ColumnLowCardinality::compareAt`.
