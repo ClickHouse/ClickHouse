@@ -1594,7 +1594,7 @@ struct HashMethodNullableFixedKeys
             if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(column))
             {
                 actual_columns.push_back(&nullable_column->getNestedColumn());
-                null_maps.push_back(nullable_column->getNullMapData().data());
+                null_maps.push_back(nullable_column->getNullMapRawDataOrZeros());
             }
             else
             {

@@ -1096,7 +1096,7 @@ struct SplitKeyColumns
         for (size_t key = 0; key < null_maps.size(); ++key)
             if (null_maps[key] && null_maps[key][row])
                 bitmap[key / 8] |= static_cast<UInt8>(1u << (key % 8));
-        return packFixed<UInt256>(row, sizes.size(), nested, sizes, bitmap);
+        return packFixed<UInt256>(row, sizes.size(), getFixedColumnsData<sizeof(UInt256)>(nested, sizes).data(), sizes, bitmap);
     }
 };
 

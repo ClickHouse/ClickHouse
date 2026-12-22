@@ -161,7 +161,7 @@ void AggregationMethodKeysFixed<TData, has_nullable_keys, has_low_cardinality, c
 
 template <typename TData>
 void AggregationMethodNullableFixedKeys<TData>::insertKeyIntoColumns(
-    const Key & key, std::vector<IColumn *> & key_columns, const Sizes & key_sizes, const IColumn::SerializationSettings *)
+    const Key & key, std::vector<IColumn *> & key_columns, const Sizes & key_sizes)
 {
     /// The layout of the narrow form: see `NullableFixedKey`.
     const char * bytes = reinterpret_cast<const char *>(&key.narrow);
