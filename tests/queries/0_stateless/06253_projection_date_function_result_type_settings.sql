@@ -16,6 +16,7 @@ DROP TABLE IF EXISTS t_if_numeric;
 DROP TABLE IF EXISTS t_if_strings;
 DROP TABLE IF EXISTS t_tuple_element;
 DROP TABLE IF EXISTS t_least_greatest;
+DROP TABLE IF EXISTS t_if_tuple;
 DROP TABLE IF EXISTS t_minmax_count;
 
 SELECT 'toStartOfInterval, INSERT with another value';
@@ -321,6 +322,24 @@ WHERE database = currentDatabase() AND table = 't_least_greatest' AND active AND
 SELECT count(), sum(rows) FROM system.projection_parts
 WHERE database = currentDatabase() AND table = 't_least_greatest' AND name = 'p' AND active;
 
+SELECT 'if of tuples in a normal projection, INSERT with another value';
+
+CREATE TABLE t_if_tuple
+(
+    n UInt64,
+    PROJECTION p (SELECT n, if(n % 2 = 0, (n, toUInt8(1)), (n, 'x')) AS v WHERE n >= 0 ORDER BY n)
+)
+ENGINE = MergeTree ORDER BY n SETTINGS materialize_projections_on_insert = 1;
+SYSTEM STOP MERGES t_if_tuple;
+
+INSERT INTO t_if_tuple SETTINGS use_variant_as_common_type_for_tuple_elements = 0 VALUES (0), (1);
+INSERT INTO t_if_tuple SETTINGS compatibility = '26.12' VALUES (2);
+
+SELECT DISTINCT name, column, type FROM system.projection_parts_columns
+WHERE database = currentDatabase() AND table = 't_if_tuple' AND active AND column != 'n';
+SELECT count(), sum(rows) FROM system.projection_parts
+WHERE database = currentDatabase() AND table = 't_if_tuple' AND name = 'p' AND active;
+
 SELECT 'implicit minmax_count projection, read with another value';
 
 CREATE TABLE t_minmax_count (dt DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY toStartOfInterval(dt, INTERVAL 1 HOUR);
@@ -352,4 +371,5 @@ DROP TABLE t_if_numeric;
 DROP TABLE t_if_strings;
 DROP TABLE t_tuple_element;
 DROP TABLE t_least_greatest;
+DROP TABLE t_if_tuple;
 DROP TABLE t_minmax_count;

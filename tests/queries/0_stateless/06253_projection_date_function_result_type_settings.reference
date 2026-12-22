@@ -61,6 +61,9 @@ least and greatest of NULL in a normal projection, INSERT with another value
 p	greatest(x, NULL)	Nullable(UInt64)
 p	least(x, NULL)	Nullable(UInt64)
 1	2
+if of tuples in a normal projection, INSERT with another value
+p	if(equals(modulo(n, 2), 0), tuple(n, toUInt8(1)), tuple(n, \'x\'))	Tuple(UInt64, Variant(String, UInt8))
+2	3
 implicit minmax_count projection, read with another value
 2022-12-12 12:00:00.000	2022-12-12 14:00:00.000	DateTime64(3, \'UTC\')	2
 2022-12-12 12:00:00	2022-12-12 14:00:00	DateTime(\'UTC\')	2
