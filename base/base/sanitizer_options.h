@@ -106,6 +106,10 @@ const char * __tsan_default_suppressions()
     /// after which the sender future reuses the signal's memory. Only the receiving side's
     /// `Signal` methods are named - `recv`, the `wake` it calls, and `send` for a
     /// payload-carrying channel - not the futures and the queue around them.
+    ///
+    /// The `tokio` entry: a multi-threaded `tokio` runtime hands a new `ScheduledIo` to the I/O driver
+    /// thread through its epoll token, and ThreadSanitizer reports the `Arc::new` write in `allocate`
+    /// against the driver's reads. It also matches the allocation stack, so it hides every report on a `ScheduledIo`.
     return "race:^NonblockingBoundedQueue<DB::KeeperRequestForSession>::tryPush\n"
            "race:^NonblockingBoundedQueue<DB::KeeperResponseForSession>::tryPush\n"
            "race:^DB::getRequestBytesCost\n"
@@ -117,7 +121,8 @@ const char * __tsan_default_suppressions()
            "race:oneshot::receiver::AsyncReceiver*::poll\n"
            "race:kanal::signal::Signal*::recv\n"
            "race:kanal::signal::Signal*::wake\n"
-           "race:kanal::signal::Signal*::send\n";
+           "race:kanal::signal::Signal*::send\n"
+           "race:tokio::runtime::io::registration_set::RegistrationSet*::allocate\n";
 }
 #endif
 
