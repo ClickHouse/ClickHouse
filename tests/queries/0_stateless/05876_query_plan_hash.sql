@@ -59,6 +59,9 @@ SET log_query_plans = 1;
 -- With parallel replicas, the constants below could change the plan.
 SET enable_parallel_replicas = 0;
 
+-- A random seed per query would give the two queries of a pair different join orders.
+SET query_plan_optimize_join_order_randomize = 0;
+
 -- Same shape, different constants: one hash per group.
 
 -- `5`, `500` and `100000` are a `UInt8`, a `UInt16` and a `UInt32`.
