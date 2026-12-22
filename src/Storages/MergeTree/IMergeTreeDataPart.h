@@ -402,6 +402,10 @@ public:
     bool is_temp = false;
     std::atomic<bool> is_removed = false;
 
+    /// The commit records the removal of the parts this one replaces, so it syncs this part first, under the parts lock.
+    /// The merge or mutation that sets it syncs the files it writes itself, so that the commit finds them clean.
+    bool sync_before_commit = false;
+
     /// This type and the field remove_tmp_policy is used as a hint
     /// to help avoid communication with keeper when temporary part is deleting.
     /// The common procedure is to ask the keeper with unlock request to release a references to the blobs.
