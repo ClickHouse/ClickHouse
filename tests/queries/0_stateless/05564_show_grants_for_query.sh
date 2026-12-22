@@ -36,7 +36,7 @@ function cleanup()
 
 cleanup
 
-${CLICKHOUSE_CLIENT} --allow_experimental_alias_table_engine=1 -n -q "
+${CLICKHOUSE_CLIENT} -n -q "
     CREATE DATABASE ${CLICKHOUSE_DATABASE_1};
     CREATE TABLE ${CLICKHOUSE_DATABASE_1}.t2 (a UInt8) ENGINE = MergeTree ORDER BY a;
     CREATE TABLE mytable1 (column1 UInt8, column2 UInt8) ENGINE = MergeTree ORDER BY tuple();
