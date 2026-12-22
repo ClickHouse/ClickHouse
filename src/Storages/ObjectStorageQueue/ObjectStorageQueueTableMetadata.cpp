@@ -353,7 +353,8 @@ void ObjectStorageQueueTableMetadata::checkImmutableFieldsEquals(const ObjectSto
             from_zk.format_name,
             format_name);
 
-    if (last_processed_path != from_zk.last_processed_path)
+    /// Versions before 24.9 did not store the path in keeper (or stored it empty), so an empty one there is not compared.
+    if (!from_zk.last_processed_path.empty() && last_processed_path != from_zk.last_processed_path)
         throw Exception(
             ErrorCodes::METADATA_MISMATCH,
             "Existing table metadata in ZooKeeper differs in last processed path. "
