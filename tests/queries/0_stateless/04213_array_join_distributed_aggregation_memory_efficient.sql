@@ -1,11 +1,11 @@
 -- Tags: shard
 
--- Regression test for #104289: with ARRAY JOIN over a remote source the new analyzer
+-- Regression test for #104289: with ARRAY JOIN over a remote source the analyzer
 -- used to drop the bucket-aware memory-efficient merge and fall back to a single
 -- MergingAggregatedTransform on the coordinator (causing OOM at production scale).
 -- The trigger was that ARRAY JOIN adds a second entry to PlannerContext's
 -- table_expression_node_to_data, so addMergingAggregatedStep's `size() == 1` gate
--- skipped the is_remote_storage detection.
+-- skipped the `producesMergeableState` detection.
 
 DROP TABLE IF EXISTS t_array_join_remote_agg;
 CREATE TABLE t_array_join_remote_agg
