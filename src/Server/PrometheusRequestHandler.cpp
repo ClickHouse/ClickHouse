@@ -20,6 +20,8 @@
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Common/SensitiveDataMasker.h>
 #include <Common/setThreadName.h>
+#include <vector>
+
 #include "config.h"
 
 #include <Access/Credentials.h>
@@ -45,6 +47,7 @@
 #include <Storages/TimeSeries/PrometheusRemoteReadProtocol.h>
 #include <Storages/TimeSeries/PrometheusRemoteWriteProtocol.h>
 #include <Storages/TimeSeries/PrometheusHTTPProtocolAPI.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/getSupportedFeatures.h>
 
 #if USE_PROMETHEUS_PROTOBUFS
 #include <google/protobuf/arena.h>
@@ -60,7 +63,6 @@ namespace Setting
     extern const SettingsUInt64 http_response_buffer_size;
     extern const SettingsInt64 http_zlib_compression_level;
     extern const SettingsString log_comment;
-    extern const SettingsUInt64 output_format_compression_level;
 }
 
 namespace FailPoints
@@ -76,7 +78,9 @@ namespace ErrorCodes
     extern const int INCOMPATIBLE_SCHEMA;
     extern const int SUPPORT_IS_DISABLED;
     extern const int NOT_IMPLEMENTED;
+    extern const int PROMETHEUS_REMOTE_WRITE_TIMEOUT;
     extern const int SNAPPY_UNCOMPRESS_FAILED;
+    extern const int TIMEOUT_EXCEEDED;
     extern const int UNSUPPORTED_MEDIA_TYPE;
     extern const int ZSTD_DECODER_FAILED;
 }
@@ -410,7 +414,17 @@ public:
             }
         }
 
-        protocol.write(write_request.timeseries(), write_request.metadata());
+        try
+        {
+            protocol.write(write_request.timeseries(), write_request.metadata());
+        }
+        catch (const Exception & e)
+        {
+            /// A sender drops a batch answered with 408, so a timed-out write gets a 503, which it retries.
+            if (e.code() == ErrorCodes::TIMEOUT_EXCEEDED)
+                throw Exception(ErrorCodes::PROMETHEUS_REMOTE_WRITE_TIMEOUT, "{}", e.message());
+            throw;
+        }
 
         response.setStatusAndReason(Poco::Net::HTTPResponse::HTTPStatus::HTTP_NO_CONTENT, Poco::Net::HTTPResponse::HTTP_REASON_NO_CONTENT);
         response.setChunkedTransferEncoding(false);
@@ -508,8 +522,8 @@ public:
     }
 };
 
-/// Handles the read-only query and metadata endpoints of the Prometheus HTTP API
-/// (/api/v1/query, /api/v1/query_range, /api/v1/series, /api/v1/labels, /api/v1/label/<name>/values, /api/v1/metadata).
+/// Handles the read-only query, metadata, and capability endpoints of the Prometheus HTTP API
+/// (/api/v1/query, /api/v1/query_range, /api/v1/series, /api/v1/labels, /api/v1/label/<name>/values, /api/v1/metadata, /api/v1/features).
 class PrometheusRequestHandler::QueryImpl : public ImplWithContext
 {
 public:
@@ -584,9 +598,17 @@ public:
 
         response.setContentType("application/json");
 
+        /// `X-ClickHouse-Summary` is built from the progress passed to the output buffer.
+        context->setProgressCallback(
+            [&out = parent().getOutputStream(response), &request_context = context](const Progress & progress)
+            { out.onProgress(progress, request_context); });
+
         /// A failed table lookup goes to the outer handler, which keeps its HTTP status (e.g. 404 for an unknown table).
         StoragePtr table;
-        if (!Poco::URI(uri).getPath().ends_with("/format_query"))
+        /// Decode once for both table lookup and suffix-based endpoint dispatch.
+        /// Decoding also handles percent-encoded label names in /label/<name>/values.
+        const String uri_path = Poco::URI(uri).getPath();
+        if (!uri_path.ends_with("/format_query") && !uri_path.ends_with("/features"))
             table = DatabaseCatalog::instance().getTable(getTimeSeriesTableID(), context);
 
         try
@@ -601,12 +623,6 @@ public:
             if (hasParamValue("partial_response", true))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The 'partial_response=true' parameter is not supported");
 
-            /// Dispatch by the trailing path segment only (e.g. "/query_range", "/query"), so the same
-            /// endpoint works both bare ("/api/v1/query") and behind a configured prefix ("/prefix/api/v1/query").
-            /// Use the decoded path without the query string (matching APIv1Impl::getImpl) so a
-            /// percent-encoded label name in ".../label/<name>/values" is read correctly.
-            const String uri_path = Poco::URI(uri).getPath();
-
             setResponseCompression(request, response);
 
             if (uri_path.ends_with("/format_query"))
@@ -614,6 +630,12 @@ public:
                 /// The format_query endpoint only parses and reformats the given PromQL expression,
                 /// so it doesn't need the TimeSeries table.
                 formatQuery(getOutputStream(response), params->get("query", ""));
+                return;
+            }
+
+            if (uri_path.ends_with("/features"))
+            {
+                writeFeatures(getOutputStream(response));
                 return;
             }
 
@@ -781,16 +803,11 @@ private:
         if (method == CompressionMethod::None || !settings[Setting::enable_http_compression])
             return;
 
-        /// Like the HTTP interface: the zlib level is for gzip and deflate only.
-        int level = (method == CompressionMethod::Gzip || method == CompressionMethod::Zlib)
-            ? static_cast<int>(settings[Setting::http_zlib_compression_level])
-            : static_cast<int>(settings[Setting::output_format_compression_level]);
-
         auto & out = parent().getOutputStream(response);
         parent().compressed_write_buffer = wrapWriteBufferWithCompressionMethod(
             &out,
             method,
-            level,
+            getContentEncodingCompressionLevel(method, settings[Setting::http_zlib_compression_level]),
             /* zstd_window_log = */ 0,
             SnappyMode::Framed,
             DBMS_DEFAULT_BUFFER_SIZE,
@@ -843,6 +860,41 @@ private:
         writeString(R"({"status":"success","data":)", out);
         writeJSONString(promql_tree.toString(), out, getDefaultFormatSettings());
         writeChar('}', out);
+    }
+
+    /// Serialize capability names as JSON booleans, without manually escaping names or managing commas.
+    static void writeFeatureGroup(WriteBuffer & out, std::string_view category, const std::vector<std::string_view> & capabilities)
+    {
+        const auto & format_settings = getDefaultFormatSettings();
+        writeJSONString(category, out, format_settings);
+        writeChar(':', out);
+        writeChar('{', out);
+        bool first = true;
+        for (const auto capability : capabilities)
+        {
+            if (!first)
+                writeChar(',', out);
+            first = false;
+            writeJSONString(capability, out, format_settings);
+            writeString(":true", out);
+        }
+        writeChar('}', out);
+    }
+
+    static void writeFeatures(WriteBuffer & out)
+    {
+        /// Supported features may have limitations on particular argument forms.
+        writeString(R"({"status":"success","data":{)", out);
+        writeFeatureGroup(out, "api", {
+            "label_values_match", "time_range_labels", "time_range_series",
+        });
+        writeChar(',', out);
+        writeFeatureGroup(out, "promql", PrometheusQueryToSQL::getSupportedSyntaxFeatures());
+        writeChar(',', out);
+        writeFeatureGroup(out, "promql_functions", PrometheusQueryToSQL::getSupportedFunctions());
+        writeChar(',', out);
+        writeFeatureGroup(out, "promql_operators", PrometheusQueryToSQL::getSupportedOperators());
+        writeString("}}", out);
     }
 
     /// Parses an optional integer parameter of the metadata endpoint; an absent parameter defaults to -1 (no limit).
@@ -943,7 +995,7 @@ private:
         if (path.ends_with("/read"))
             return read_impl;
 
-        /// All other /api/v1/* endpoints (query, query_range, series, labels, label/<name>/values, metadata)
+        /// All other /api/v1/* endpoints (query, query_range, series, labels, label/<name>/values, metadata, features)
         /// are served by the Query implementation, which itself returns 404 for unknown paths.
         return query_impl;
     }
@@ -967,7 +1019,7 @@ PrometheusRequestHandler::PrometheusRequestHandler(
     , metrics_writer(metrics_writer_)
     , log(getLogger("PrometheusRequestHandler"))
 {
-    response_headers = response_headers_;
+    response_headers = std::move(response_headers_);
     createImpl();
 }
 

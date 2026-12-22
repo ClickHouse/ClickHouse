@@ -27,7 +27,7 @@
 #include <Access/AccessRights.h>
 #include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/FunctionNameNormalizer.h>
@@ -51,6 +51,7 @@
 #include <Storages/StorageDummy.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
+#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 #include <Common/randomSeed.h>
 #include <Common/typeid_cast.h>
@@ -79,6 +80,7 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int NO_SUCH_COLUMN_IN_TABLE;
+    extern const int NOT_FOUND_COLUMN_IN_BLOCK;
     extern const int ILLEGAL_COLUMN;
     extern const int CANNOT_PARSE_TEXT;
     extern const int THERE_IS_NO_DEFAULT_VALUE;
@@ -93,12 +95,12 @@ ColumnDescription::ColumnDescription(String name_, DataTypePtr type_)
 }
 
 ColumnDescription::ColumnDescription(String name_, DataTypePtr type_, String comment_)
-    : name(std::move(name_)), type(std::move(type_)), comment(comment_)
+    : name(std::move(name_)), type(std::move(type_)), comment(std::move(comment_))
 {
 }
 
 ColumnDescription::ColumnDescription(String name_, DataTypePtr type_, ASTPtr codec_, String comment_)
-    : name(std::move(name_)), type(std::move(type_)), comment(comment_), codec(codec_)
+    : name(std::move(name_)), type(std::move(type_)), comment(std::move(comment_)), codec(codec_)
 {
 }
 
@@ -398,7 +400,7 @@ void attachQuantizeSerializationIfNeeded(ColumnDescription & column)
 
     /// Idempotent: do not wrap twice if the column is re-added (e.g. when copying a ColumnsDescription).
     const auto * existing = column.type->getCustomSerialization();
-    if (existing && typeid(*existing) == typeid(SerializationQuantizedVector))
+    if (existing && typeidEquals(typeid(*existing), typeid(SerializationQuantizedVector)))
         return;
 
     const auto * array_type = typeid_cast<const DataTypeArray *>(column.type.get());
@@ -594,7 +596,7 @@ void ColumnsDescription::flattenNested()
             auto nested_column = column;
             /// TODO: what to do with default expressions?
             nested_column.name = Nested::concatenateName(column.name, names[i]);
-            nested_column.type = std::make_shared<DataTypeArray>(elements[i]);
+            nested_column.type = make_intrusive<DataTypeArray>(elements[i]);
             /// The declared statistics were built from the unflattened `Nested(...)` type, while the
             /// physical subcolumn is an `Array(...)` of one element. Retarget them at the type they
             /// will actually be built for, otherwise `checkColumnTypeMatchesStatistics` reports a
@@ -770,6 +772,13 @@ NamesAndTypesList ColumnsDescription::get(const GetColumnsOptions & options) con
             res = getAllPhysical();
             break;
         }
+        case GetColumnsOptions::AllPhysicalAndEphemeral:
+        {
+            res = getAllPhysical();
+            auto ephemeral = getEphemeral();
+            res.insert(res.end(), ephemeral.begin(), ephemeral.end());
+            break;
+        }
         case GetColumnsOptions::OrdinaryAndAliases:
         {
             res = getOrdinary();
@@ -890,6 +899,15 @@ Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
     NameSet seen;
     std::shared_ptr<const AccessRights> access_rights;
     String database;
+    String table;
+    auto init_access_rights = [&]
+    {
+        if (access_rights)
+            return;
+        access_rights = context->getAccess()->getAccessRightsWithImplicit();
+        database = table_id.hasDatabase() ? table_id.getDatabaseName() : context->getCurrentDatabase();
+        table = table_id.getTableName();
+    };
     for (const auto & name : column_names)
     {
         /// Map `name` to the storage column that identifier resolution actually reads from, so the
@@ -914,22 +932,43 @@ Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
             /// A subcolumn inherits the grants of its column, like a column inherits the grants of its table. A grant or
             /// revoke that names the subcolumn itself (e.g. ``GRANT SELECT(`json.a`)`` or ``REVOKE SELECT(`t.a`)``) takes
             /// precedence, so the subcolumn name is checked as is when such an entry changes what the name inherits.
-            if (!access_rights)
-            {
-                access_rights = context->getAccess()->getAccessRightsWithImplicit();
-                database = table_id.hasDatabase() ? table_id.getDatabaseName() : context->getCurrentDatabase();
-            }
-            const auto & table = table_id.getTableName();
+            init_access_rights();
             const bool has_explicit_entry = access_rights->isGranted(AccessType::SELECT, database, table, name)
                 != access_rights->isGrantedInherited(AccessType::SELECT, database, table, name);
             if (!has_explicit_entry)
                 name_to_check = column->getNameInStorage();
         }
 
+        /// A `REVOKE` on the name of a flattened `Nested` structure applies to its columns that have no grant or revoke of their own.
+        if (auto nested_names = getFlattenedNestedNames(name_to_check); !nested_names.empty())
+        {
+            init_access_rights();
+            if (access_rights->isGranted(AccessType::SELECT, database, table, name_to_check)
+                && access_rights->isGrantedInherited(AccessType::SELECT, database, table, name_to_check))
+            {
+                auto denied = std::ranges::find_if(
+                    nested_names,
+                    [&](const String & nested_name) { return !access_rights->isGranted(AccessType::SELECT, database, table, nested_name); });
+                if (denied != nested_names.end())
+                    name_to_check = std::move(*denied);
+            }
+        }
+
         if (seen.insert(name_to_check).second)
             result.push_back(std::move(name_to_check));
     }
 
+    return result;
+}
+
+Names ColumnsDescription::getFlattenedNestedNames(const String & column_name) const
+{
+    Names result;
+    if (auto column = tryGetColumn(GetColumnsOptions(GetColumnsOptions::All), column_name); column && !isArray(column->type))
+        return result;
+    for (auto [nested_name, _] : Nested::getAllColumnAndSubcolumnPairs(column_name))
+        if (String name(nested_name); !tryGetColumn(GetColumnsOptions(GetColumnsOptions::All), name))
+            result.push_back(std::move(name));
     return result;
 }
 
@@ -986,6 +1025,23 @@ NameAndTypePair ColumnsDescription::getColumn(const GetColumnsOptions & options,
 std::optional<NameAndTypePair> ColumnsDescription::tryGetColumnOrSubcolumn(GetColumnsOptions::Kind kind, const String & column_name) const
 {
     return tryGetColumn(GetColumnsOptions(kind).withSubcolumns(), column_name);
+}
+
+ColumnWithTypeAndName ColumnsDescription::getSubcolumnFromBlock(const Block & block, const String & subcolumn_name) const
+{
+    auto column_in_table = tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, subcolumn_name);
+    if (!column_in_table || !column_in_table->isSubcolumn())
+        return block.getSubcolumnByName(subcolumn_name);
+
+    const auto & column = block.getByName(column_in_table->getNameInStorage());
+    auto subcolumn_type = column.type->tryGetSubcolumnType(column_in_table->getSubcolumnName());
+    auto subcolumn = column.type->tryGetSubcolumn(column_in_table->getSubcolumnName(), column.column);
+    if (!subcolumn_type || !subcolumn)
+        throw Exception(ErrorCodes::NOT_FOUND_COLUMN_IN_BLOCK,
+            "Not found subcolumn {} of column {} in block. There are only columns: {}",
+            column_in_table->getSubcolumnName(), column_in_table->getNameInStorage(), block.dumpNames());
+
+    return ColumnWithTypeAndName(subcolumn, subcolumn_type, subcolumn_name);
 }
 
 std::optional<const ColumnDescription> ColumnsDescription::tryGetColumnDescription(const GetColumnsOptions & options, const String & column_name) const
@@ -1161,6 +1217,18 @@ ColumnsDescription::ColumnTTLs ColumnsDescription::getColumnTTLs() const
     return ret;
 }
 
+ColumnsDescription ColumnsDescription::cloneNamesTypesAndDefaults() const
+{
+    ColumnsDescription res;
+    for (const auto & column : columns)
+    {
+        ColumnDescription copy(column.name, DataTypeFactory::instance().get(column.type->getName()));
+        copy.default_desc = column.default_desc;
+        res.add(std::move(copy));
+    }
+    return res;
+}
+
 void ColumnsDescription::clearColumnTTLs()
 {
     /// Deliberately not through `ColumnsDescription::modify`: that also rebuilds the column's
@@ -1168,6 +1236,16 @@ void ColumnsDescription::clearColumnTTLs()
     for (auto it = columns.begin(); it != columns.end(); ++it)
         if (it->ttl)
             columns.modify(it, [](ColumnDescription & column) { column.ttl.reset(); });
+    invalidateGetCache();
+}
+
+void ColumnsDescription::clearSubcolumnCodecs()
+{
+    for (auto it = columns.begin(); it != columns.end(); ++it)
+    {
+        if (!it->subcolumn_codecs.empty())
+            columns.modify(it, [](ColumnDescription & column) { column.subcolumn_codecs.clear(); });
+    }
     invalidateGetCache();
 }
 
@@ -1368,6 +1446,8 @@ namespace
 /// that the previous shallow check on direct children would miss.
 bool hasSubqueryInTree(const ASTPtr & ast)
 {
+    checkStackSize();
+
     if (!ast)
         return false;
     if (ast->as<ASTSelectQuery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSubquery>())
@@ -1380,6 +1460,8 @@ bool hasSubqueryInTree(const ASTPtr & ast)
 
 void assertNoMatcherNodes(const QueryTreeNodePtr & node, const String & context_description)
 {
+    checkStackSize();
+
     if (node->getNodeType() == QueryTreeNodeType::MATCHER)
     {
         throw Exception(
@@ -1486,6 +1568,8 @@ void detectRecursiveDefaultCycles(
 
     std::function<void(const String &)> dfs = [&](const String & vertex)
     {
+        checkStackSize();
+
         auto & color = colors[vertex];
         if (color == Color::Black)
             return;
@@ -1653,7 +1737,7 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
     collectSourceColumns(expression_list, planner_context, false);
     collectSets(expression_list, *planner_context);
 
-    ColumnNodePtrWithHashSet empty_correlated_columns_set;
+    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
     auto [actions, _] = buildActionsDAGFromExpressionNode(
         expression_list,
         {},

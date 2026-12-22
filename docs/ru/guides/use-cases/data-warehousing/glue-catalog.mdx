@@ -2,49 +2,40 @@
 slug: /use-cases/data-lake/glue-catalog
 sidebarTitle: 'Каталог AWS Glue'
 title: 'Каталог AWS Glue'
-description: 'В этом руководстве мы пошагово разберем, как выполнять запросы к данным в S3 бакетах с помощью ClickHouse и каталога данных AWS Glue.'
+description: 'В этом руководстве мы пошагово разберем, как выполнять запросы к данным в S3 бакетах с помощью ClickHouse и каталога данных AWS Glue Data Catalog.'
 keywords: ['Glue', 'Data Lake']
 show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/ru/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 ClickHouse поддерживает интеграцию с несколькими каталогами (Unity, Glue, Polaris,
 и т. д.). В этом руководстве мы покажем, как выполнять запросы к данным в
-S3 бакетах с помощью ClickHouse и каталогом AWS Glue.
+S3 бакетах с помощью ClickHouse и каталога AWS Glue Data Catalog.
 
 <Note>
   Glue поддерживает множество различных форматов таблиц, но эта интеграция работает только с таблицами Iceberg.
 </Note>
 
-<div id="configuring">
-  ## Настройка Glue в AWS
-</div>
+## Настройка Glue в AWS {#configuring}
 
 Чтобы подключиться к каталогу Glue, вам понадобятся:
 
 * регион AWS, в котором находится ваш каталог
-* Access Key ID/Access Secret Key (v25.12+) или ARN роли AWS (v26.2+)
+* ID ключа доступа/Access Secret Key (v25.12+) или ARN роли AWS (v26.2+)
 
 При аутентификации с помощью роли AWS поле AWS Role Session Name является дополнительным и необязательным.
 
 <Note>
-  Для этого нужно включить `SET allow_database_glue_catalog = 1;`
+  Начиная с версии 26.12 этот каталог включён по умолчанию. В более ранних версиях, а также если в настройке `compatibility` указана версия ниже 26.12, включите его командой:
+  `SET allow_database_glue_catalog = 1;`
 </Note>
 
-<div id="connecting">
-  ## Создание соединения между каталогом AWS Glue и ClickHouse
-</div>
+## Создание соединения между каталогом AWS Glue и ClickHouse {#connecting}
 
 После настройки Каталога AWS Glue вы можете пройти аутентификацию и установить
 соединение между ClickHouse и Каталогом AWS Glue.
 
-<div id="aws-access-key-secret">
-  ### Ключ доступа/секретный ключ AWS
-</div>
+### Ключ доступа/секретный ключ AWS {#aws-access-key-secret}
 
 ```sql title="Query"
 CREATE DATABASE glue
@@ -56,9 +47,7 @@ SETTINGS
     aws_secret_access_key = '<secret-key>'
 ```
 
-<div id="aws-role">
-  ### Роль AWS
-</div>
+### Роль AWS {#aws-role}
 
 ```sql title="Query"
 CREATE DATABASE glue
@@ -70,9 +59,7 @@ SETTINGS
     aws_role_session_name = 'clickhouse-glue-session' 
 ```
 
-<div id="query-glue-catalog">
-  ## Запросы к каталогу AWS Glue с помощью ClickHouse
-</div>
+## Запросы к каталогу AWS Glue с помощью ClickHouse {#query-glue-catalog}
 
 Теперь, когда подключение настроено, можно начинать выполнять запросы к Glue:
 
@@ -223,9 +210,7 @@ SHOW CREATE TABLE `iceberg-benchmark.hitsiceberg`;
   └─────────────────────────────────────────────────────────┘
 ```
 
-<div id="loading-data-into-clickhouse">
-  ## Загрузка данных из вашего озера данных в ClickHouse
-</div>
+## Загрузка данных из вашего озера данных в ClickHouse {#loading-data-into-clickhouse}
 
 Если вам нужно загрузить данные из Glue в ClickHouse, начните с создания
 локальной таблицы ClickHouse:

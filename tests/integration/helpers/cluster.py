@@ -74,6 +74,8 @@ from .config_cluster import (
     minio_access_key,
     minio_secret_key,
     mongo_pass,
+    mssql_pass,
+    mssql_user,
     mongo_user,
     mysql_pass,
     mysql_user,
@@ -287,6 +289,13 @@ CLICKHOUSE_CI_PRE_ARRAY_COUNT_UINT64_VERSION = "26.7"
 
 ZOOKEEPER_CONTAINERS = ("zoo1", "zoo2", "zoo3")
 
+# The default image tags of `docker_compose_kafka.yml` have no ARM build.
+KAFKA_ARM_IMAGE_TAGS = {
+    "KAFKA_IMAGE_TAG": "7.9.0",
+    "KAFKA_SCHEMA_REGISTRY_IMAGE_TAG": "7.9.0",
+    "KAFKA_ZOOKEEPER_IMAGE_TAG": "3.8",
+}
+
 NET_LOCK_PATH = "/tmp/docker_net.lock"
 try:
     os.remove(NET_LOCK_PATH)
@@ -471,6 +480,24 @@ def subprocess_check_call(
     # Uncomment for debugging
     # logging.info('run:' + ' '.join(args))
     return run_and_check(args, detach=detach, nothrow=nothrow, **kwargs)
+
+
+# dockerd fails a `stop` or `kill` with one of these when the container has not exited 10 s after
+# its SIGKILL; the signal was delivered.
+DOCKER_EXIT_TIMEOUT_ERRORS = (
+    "is zombie and can not be killed",
+    "tried to kill container, but did not receive an exit event",
+)
+
+
+def run_compose_stop_or_kill(args) -> None:
+    # The caller waits with `wait_integration_nodes_stopped`, which decides whether such a container stopped.
+    try:
+        subprocess_check_call(args)
+    except Exception as e:
+        if not any(error in str(e) for error in DOCKER_EXIT_TIMEOUT_ERRORS):
+            raise
+        logging.warning("A container has not exited yet, waiting for it: %s", e)
 
 
 def get_docker_compose_path():
@@ -870,16 +897,21 @@ class ClickHouseCluster:
         self.base_kerberos_kdc_cmd = []
         self.base_rabbitmq_cmd = []
         self.base_nats_cmd = []
+        self.base_pulsar_cmd = []
         self.base_cassandra_cmd = []
+        self.base_oracle_cmd = []
         self.base_jdbc_bridge_cmd = []
         self.base_postgres_cmd = []
         self.base_mongo_cmd = []
         self.base_redis_cmd = []
         self.base_elasticsearch_cmd = []
+        self.base_mssql_cmd = []
         self.base_azurite_cmd = []
         self.base_gcs_cmd = []
         self.base_nginx_cmd = []
+        self.base_sftp_cmd = []
         self.base_hdfs_cmd = []
+        self.base_hdfs3_cmd = []
         self.base_prometheus_cmd = []
         self.pre_zookeeper_commands = []
         self.instances: dict[str, ClickHouseInstance] = {}
@@ -905,16 +937,21 @@ class ClickHouseCluster:
         self.with_kerberos_kdc = False
         self.with_rabbitmq = False
         self.with_nats = False
+        self.with_pulsar = False
         self.with_odbc_drivers = False
         self.with_hdfs = False
+        self.with_hdfs3 = False
         self.with_mongo = False
         self.with_net_trics = False
         self.with_redis = False
         self.with_elasticsearch = False
+        self.with_mssql = False
         self.with_cassandra = False
+        self.with_oracle = False
         self.with_ldap = False
         self.with_jdbc_bridge = False
         self.with_nginx = False
+        self.with_sftp = False
         self.with_hive = False
         self.with_coredns = False
         self.with_ytsaurus = False
@@ -1017,6 +1054,14 @@ class ClickHouseCluster:
         self.cassandra_ip = None
         self.cassandra_id = self.get_instance_docker_id(self.cassandra_host)
 
+        # available when with_oracle == True
+        self.oracle_host = "oracle1"
+        self.oracle_port = 1521
+        self.oracle_service_name = "FREEPDB1"
+        self.oracle_user = "clickhouse"
+        self.oracle_password = "ClickHouse_Oracle_Passw0rd"
+        self.oracle_id = self.get_instance_docker_id(self.oracle_host)
+
         # available when with_ldap == True
         self.ldap_host = "openldap"
         self.ldap_container = None
@@ -1044,6 +1089,10 @@ class ClickHouseCluster:
         self.nats_cert_dir = os.path.join(self.nats_dir, "cert")
         self.nats_ssl_context = None
 
+        self.pulsar_host = "pulsar1"
+        self._pulsar_port = 0
+        self.pulsar_docker_id = None
+
         # available when with_hdfs == True
         self.hdfs_host = "hdfs1"
         self.hdfs_ip = None
@@ -1053,11 +1102,24 @@ class ClickHouseCluster:
         self.hdfs_logs_dir = os.path.join(self.hdfs_dir, "logs")
         self.hdfs_api = None
 
+        # available when with_hdfs3 == True: Hadoop 3 with five datanodes
+        self.hdfs3_namenode_host = "hdfs3-nn"
+        self.hdfs3_datanodes = 5
+
         # available when with_nginx == True
         self.nginx_host = "nginx"
         self.nginx_ip = None
         self._nginx_port = None
         self.nginx_id = self.get_instance_docker_id(self.nginx_host)
+
+        # available when with_sftp == True: an OpenSSH server, the files of `sftp_user` are in `sftp_home`
+        self.sftp_host = "sftp1"
+        self.sftp_port = 2222
+        # The same as in `compose/docker_compose_sftp.yml`, where they are fixed.
+        self.sftp_user = "clickhouse"
+        self.sftp_password = "p@ss:w/rd"
+        self.sftp_home = "/config"
+        self.sftp_ip = None
 
         # available when with_redis == True
         self.redis_host = "redis1"
@@ -1066,6 +1128,11 @@ class ClickHouseCluster:
         # available when with_elasticsearch == True
         self.elasticsearch_host = "elasticsearch1"
         self._elasticsearch_port = 0
+
+        # available when with_mssql == True
+        self.mssql_host = "mssql1"
+        self.mssql_internal_port = 1433
+        self._mssql_port = 0
 
         # available when with_postgres == True
         self.postgres_host = "postgres1"
@@ -1319,6 +1386,13 @@ class ClickHouseCluster:
         return self._elasticsearch_port
 
     @property
+    def mssql_port(self):
+        if self._mssql_port:
+            return self._mssql_port
+        self._mssql_port = self.port_pool.get_port()
+        return self._mssql_port
+
+    @property
     def ldap_external_port(self):
         if self._ldap_external_port:
             return self._ldap_external_port
@@ -1331,6 +1405,13 @@ class ClickHouseCluster:
             return self._nats_port
         self._nats_port = self.port_pool.get_port()
         return self._nats_port
+
+    @property
+    def pulsar_port(self):
+        if self._pulsar_port:
+            return self._pulsar_port
+        self._pulsar_port = self.port_pool.get_port()
+        return self._pulsar_port
 
     @property
     def arrowflight_port(self):
@@ -1853,9 +1934,7 @@ class ClickHouseCluster:
             self.schema_registry_auth_port
         )
         if is_arm():
-            env_variables["KAFKA_IMAGE_TAG"] = "7.9.0"
-            env_variables["KAFKA_SCHEMA_REGISTRY_IMAGE_TAG"] = "7.9.0"
-            env_variables["KAFKA_ZOOKEEPER_IMAGE_TAG"] = "3.8"
+            env_variables.update(KAFKA_ARM_IMAGE_TAGS)
             # The `zookeeper:3.4.9` image put `clientPort=2181` into zoo.cfg itself,
             # but starting from 3.5 the only way to set it is the `;<port>` suffix in
             # ZOO_SERVERS. Without it the client port is not bound and Kafka cannot
@@ -1948,6 +2027,23 @@ class ClickHouseCluster:
         )
         return self.base_redis_cmd
 
+    def setup_mssql_cmd(self, instance, env_variables, docker_compose_yml_dir):
+        self.with_mssql = True
+        env_variables["MSSQL_HOST"] = self.mssql_host
+        env_variables["MSSQL_EXTERNAL_PORT"] = str(self.mssql_port)
+        env_variables["MSSQL_INTERNAL_PORT"] = str(self.mssql_internal_port)
+
+        self.base_cmd.extend(
+            ["--file", p.join(docker_compose_yml_dir, "docker_compose_mssql.yml")]
+        )
+        self.base_mssql_cmd = self.compose_cmd(
+            "--env-file",
+            instance.env_file,
+            "--file",
+            p.join(docker_compose_yml_dir, "docker_compose_mssql.yml"),
+        )
+        return self.base_mssql_cmd
+
     def setup_elasticsearch_cmd(self, instance, env_variables, docker_compose_yml_dir):
         self.with_elasticsearch = True
         env_variables["ELASTICSEARCH_HOST"] = self.elasticsearch_host
@@ -2006,6 +2102,22 @@ class ClickHouseCluster:
             p.join(docker_compose_yml_dir, "docker_compose_nats.yml"),
         )
         return self.base_nats_cmd
+
+    def setup_pulsar_cmd(self, instance, env_variables, docker_compose_yml_dir):
+        self.with_pulsar = True
+        env_variables["PULSAR_HOST"] = self.pulsar_host
+        env_variables["PULSAR_EXTERNAL_PORT"] = str(self.pulsar_port)
+
+        self.base_cmd.extend(
+            ["--file", p.join(docker_compose_yml_dir, "docker_compose_pulsar.yml")]
+        )
+        self.base_pulsar_cmd = self.compose_cmd(
+            "--env-file",
+            instance.env_file,
+            "--file",
+            p.join(docker_compose_yml_dir, "docker_compose_pulsar.yml"),
+        )
+        return self.base_pulsar_cmd
 
     def setup_mongo_cmd(self, instance, env_variables, docker_compose_yml_dir):
         self.with_mongo = True
@@ -2069,6 +2181,8 @@ class ClickHouseCluster:
         env_variables["MINIO_CERTS_DIR"] = cert_d
         env_variables["MINIO_DATA_DIR"] = self.minio_data_dir
         env_variables["MINIO_PORT"] = str(self.minio_port)
+        env_variables["MINIO_UID"] = str(os.getuid())
+        env_variables["MINIO_GID"] = str(os.getgid())
         env_variables["SSL_CERT_FILE"] = p.join(self.base_dir, cert_d, "public.crt")
         env_variables["RESOLVER_LOGS"] = self.resolver_logs_dir
         env_variables["RESOLVER_LOGS_FS"] = "bind"
@@ -2206,6 +2320,22 @@ class ClickHouseCluster:
         )
         return self.base_cassandra_cmd
 
+    def setup_oracle_cmd(self, instance, env_variables, docker_compose_yml_dir):
+        self.with_oracle = True
+        env_variables["ORACLE_PORT"] = str(self.oracle_port)
+        env_variables["ORACLE_APP_USER"] = self.oracle_user
+        env_variables["ORACLE_APP_PASSWORD"] = self.oracle_password
+        self.base_cmd.extend(
+            ["--file", p.join(docker_compose_yml_dir, "docker_compose_oracle.yml")]
+        )
+        self.base_oracle_cmd = self.compose_cmd(
+            "--env-file",
+            instance.env_file,
+            "--file",
+            p.join(docker_compose_yml_dir, "docker_compose_oracle.yml"),
+        )
+        return self.base_oracle_cmd
+
     def setup_ldap_cmd(self, instance, env_variables, docker_compose_yml_dir):
         self.with_ldap = True
         env_variables["LDAP_EXTERNAL_PORT"] = str(self.ldap_external_port)
@@ -2252,6 +2382,28 @@ class ClickHouseCluster:
             p.join(docker_compose_yml_dir, "docker_compose_hdfs.yml"),
         )
         return self.base_hdfs_cmd
+
+    def setup_hdfs3_cmd(self, instance, env_variables, docker_compose_yml_dir):
+        self.with_hdfs3 = True
+        compose_file = p.join(docker_compose_yml_dir, "docker_compose_hdfs3.yml")
+        self.base_cmd.extend(["--file", compose_file])
+        self.base_hdfs3_cmd = self.compose_cmd(
+            "--env-file", instance.env_file, "--file", compose_file
+        )
+        return self.base_hdfs3_cmd
+
+    def setup_sftp_cmd(self, instance, env_variables, docker_compose_yml_dir):
+        self.with_sftp = True
+        self.base_cmd.extend(
+            ["--file", p.join(docker_compose_yml_dir, "docker_compose_sftp.yml")]
+        )
+        self.base_sftp_cmd = self.compose_cmd(
+            "--env-file",
+            instance.env_file,
+            "--file",
+            p.join(docker_compose_yml_dir, "docker_compose_sftp.yml"),
+        )
+        return self.base_sftp_cmd
 
     def setup_nginx_cmd(self, instance, env_variables, docker_compose_yml_dir):
         self.with_nginx = True
@@ -2377,6 +2529,7 @@ class ClickHouseCluster:
         with_secrets=False,
         with_rabbitmq=False,
         with_nats=False,
+        with_pulsar=False,
         clickhouse_path_dir=None,
         with_odbc_drivers=False,
         with_postgres=False,
@@ -2388,10 +2541,13 @@ class ClickHouseCluster:
         clickhouse_error_log_file=CLICKHOUSE_ERROR_LOG_FILE,
         with_arrowflight=False,
         with_hdfs=False,
+        with_hdfs3=False,
         with_mongo=False,
         with_nginx=False,
+        with_sftp=False,
         with_redis=False,
         with_elasticsearch=False,
+        with_mssql=False,
         with_minio=False,
         # The config is defined in tests/integration/helpers/remote_database_disk.xml
         # However, some tests cannot use with_remote_database_disk by their configs: e.g using secure keeper
@@ -2400,6 +2556,7 @@ class ClickHouseCluster:
         with_azurite=False,
         with_gcs=False,
         with_cassandra=False,
+        with_oracle=False,
         with_ldap=False,
         with_jdbc_bridge=False,
         with_hive=False,
@@ -2457,7 +2614,10 @@ class ClickHouseCluster:
         exported to the CI Logs cluster in CI (see helpers/ci_logs_export.py).
         Turn it off for a server whose memory or CPU budget the test measures:
         the export materialises every log table at startup and keeps a sender
-        per table running.
+        per table running. Turn it off as well for a server whose `system.errors`
+        the test checks for errors that it does not expect: the errors that the
+        senders receive from the CI Logs cluster (it does not answer, it is short
+        of memory) are counted there.
 
         name - the name of the instance directory and the value of the 'instance' macro in ClickHouse.
         base_config_dir - a directory with config.xml and users.xml files which will be copied to /etc/clickhouse-server/ directory
@@ -2542,6 +2702,7 @@ class ClickHouseCluster:
             with_kerberos_kdc=with_kerberos_kdc,
             with_rabbitmq=with_rabbitmq,
             with_nats=with_nats,
+            with_pulsar=with_pulsar,
             with_nginx=with_nginx,
             with_secrets=with_secrets
             or with_kerberos_kdc
@@ -2550,6 +2711,7 @@ class ClickHouseCluster:
             with_mongo=with_mongo,
             with_redis=with_redis,
             with_elasticsearch=with_elasticsearch,
+            with_mssql=with_mssql,
             with_minio=with_minio,
             with_remote_database_disk=with_remote_database_disk,
             with_azurite=with_azurite,
@@ -2558,6 +2720,7 @@ class ClickHouseCluster:
             with_hive=with_hive,
             with_coredns=with_coredns,
             with_cassandra=with_cassandra,
+            with_oracle=with_oracle,
             with_ldap=with_ldap,
             with_iceberg_catalog=with_iceberg_catalog,
             with_glue_catalog=with_glue_catalog,
@@ -2747,14 +2910,29 @@ class ClickHouseCluster:
                 self.setup_nats_cmd(instance, env_variables, docker_compose_yml_dir)
             )
 
+        if with_pulsar and not self.with_pulsar:
+            cmds.append(
+                self.setup_pulsar_cmd(instance, env_variables, docker_compose_yml_dir)
+            )
+
         if with_hdfs and not self.with_hdfs:
             cmds.append(
                 self.setup_hdfs_cmd(instance, env_variables, docker_compose_yml_dir)
             )
 
+        if with_hdfs3 and not self.with_hdfs3:
+            cmds.append(
+                self.setup_hdfs3_cmd(instance, env_variables, docker_compose_yml_dir)
+            )
+
         if with_nginx and not self.with_nginx:
             cmds.append(
                 self.setup_nginx_cmd(instance, env_variables, docker_compose_yml_dir)
+            )
+
+        if with_sftp and not self.with_sftp:
+            cmds.append(
+                self.setup_sftp_cmd(instance, env_variables, docker_compose_yml_dir)
             )
 
         if with_mongo and not self.with_mongo:
@@ -2782,6 +2960,11 @@ class ClickHouseCluster:
                 self.setup_elasticsearch_cmd(
                     instance, env_variables, docker_compose_yml_dir
                 )
+            )
+
+        if with_mssql and not self.with_mssql:
+            cmds.append(
+                self.setup_mssql_cmd(instance, env_variables, docker_compose_yml_dir)
             )
 
         # Iceberg/Glue/HMS catalogs use the standard MinIO (minio1) for S3 storage.
@@ -2842,6 +3025,11 @@ class ClickHouseCluster:
                 self.setup_cassandra_cmd(
                     instance, env_variables, docker_compose_yml_dir
                 )
+            )
+
+        if with_oracle and not self.with_oracle:
+            cmds.append(
+                self.setup_oracle_cmd(instance, env_variables, docker_compose_yml_dir)
             )
 
         if with_ldap and not self.with_ldap:
@@ -3564,6 +3752,41 @@ class ClickHouseCluster:
                 logging.debug("Waiting for NATS to start up")
                 time.sleep(1)
 
+    def wait_pulsar_is_available(self, max_retries=60):
+        retries = 0
+        while True:
+            result = subprocess.run(
+                ["docker", "exec", self.pulsar_docker_id, "bin/pulsar-admin", "brokers", "healthcheck"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            if result.returncode == 0:
+                break
+            # Nothing starts the container again, so a broker that has exited will not become available:
+            # report why it exited instead of polling a stopped container until the retries run out.
+            state = subprocess.run(
+                ["docker", "inspect", "--format", "{{.State.Status}}", self.pulsar_docker_id],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                check=False,
+            ).stdout.strip()
+            if state == "exited":
+                log_tail = subprocess.run(
+                    ["docker", "logs", "--tail", "20", self.pulsar_docker_id],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    check=False,
+                ).stdout
+                raise Exception(f"Pulsar has exited, the end of its log:\n{log_tail}")
+            retries += 1
+            if retries > max_retries:
+                raise Exception("Pulsar is not available")
+            logging.debug("Waiting for Pulsar to start up")
+            time.sleep(2)
+
     def wait_zookeeper_secure_to_start(self, timeout=20):
         logging.debug("Wait ZooKeeper Secure to start")
         self.wait_zookeeper_nodes_to_start(ZOOKEEPER_CONTAINERS, timeout)
@@ -3575,8 +3798,11 @@ class ClickHouseCluster:
     def wait_zookeeper_nodes_to_start(
         self,
         nodes: List[str],
-        timeout: float = 60,
+        timeout: float = 180,
     ) -> None:
+        # The timeout covers the leader election too: a Keeper node does not listen for clients before it,
+        # and after a restart of a part of the ensemble it can take many rounds, each one as long as
+        # the election timeout.
         start = time.time()
         err = Exception("")
         while time.time() - start < timeout:
@@ -3626,6 +3852,28 @@ class ClickHouseCluster:
                 time.sleep(1)
 
         raise Exception("Can't wait HDFS to start")
+
+    def hdfs3_command(self, command, nothrow=False):
+        """Runs a command of the Hadoop 3 cluster, such as `hdfs dfs -ls /`, on its namenode."""
+        return self.exec_in_container(
+            self.get_container_id(self.hdfs3_namenode_host),
+            ["bash", "-c", command],
+            nothrow=nothrow,
+        )
+
+    def wait_hdfs3_to_start(self, timeout=300):
+        """Waits until all datanodes are live and the namenode leaves the safe mode."""
+        start = time.time()
+        expected = f"Live datanodes ({self.hdfs3_datanodes})"
+        while time.time() - start < timeout:
+            report = self.hdfs3_command(
+                "hdfs dfsadmin -safemode get 2>/dev/null; hdfs dfsadmin -report 2>/dev/null",
+                nothrow=True,
+            )
+            if "Safe mode is OFF" in report and expected in report:
+                return
+            time.sleep(1)
+        raise Exception("Can't wait HDFS 3 to start")
 
     def wait_kafka_is_available(self, kafka_docker_id, kafka_port, max_retries=120):
         retries = 0
@@ -3681,6 +3929,38 @@ class ClickHouseCluster:
             except Exception as ex:
                 logging.debug("Can't connect to Mongo " + str(ex))
                 time.sleep(1)
+
+    def get_mssql_connection(self, database="master", timeout=60):
+        # Imported here, so that the tests of everything else do not need this package.
+        import pytds
+
+        return pytds.connect(
+            dsn="localhost",
+            port=self.mssql_port,
+            user=mssql_user,
+            password=mssql_pass,
+            database=database,
+            autocommit=True,
+            login_timeout=timeout,
+            timeout=timeout,
+        )
+
+    def wait_mssql_to_start(self, timeout=300):
+        start = time.time()
+        errors = []
+        while time.time() - start < timeout:
+            try:
+                connection = self.get_mssql_connection(timeout=10)
+                connection.close()
+                logging.debug("SQL Server started")
+                return
+            except Exception as ex:
+                errors += [str(ex)]
+                time.sleep(1)
+
+        run_and_check(["docker", "ps", "--all"])
+        logging.error("Can't connect to SQL Server: {}".format(errors[-5:]))
+        raise Exception("Cannot wait SQL Server container")
 
     def wait_elasticsearch_to_start(self, timeout=180):
         password = urllib.parse.quote_plus(elasticsearch_pass)
@@ -3978,6 +4258,60 @@ class ClickHouseCluster:
 
         raise Exception("Can't wait Cassandra to start")
 
+    def wait_sftp_to_start(self, timeout=120, port=None):
+        self.sftp_ip = self.get_instance_ip(self.sftp_host)
+        port = port or self.sftp_port
+        start = time.time()
+        while time.time() - start < timeout:
+            try:
+                # An SSH server introduces itself first.
+                with socket.create_connection(
+                    (self.sftp_ip, port), timeout=5
+                ) as sock:
+                    sock.settimeout(5)
+                    if sock.recv(4) == b"SSH-":
+                        logging.debug("SFTP server is up")
+                        return
+            except Exception as ex:
+                logging.debug("Can't connect to SFTP server: %s", str(ex))
+            time.sleep(0.5)
+
+        raise Exception("Can't wait SFTP server to start")
+
+    def run_oracle_sql(self, sql, timeout=120, as_sysdba=False):
+        """Runs a script with `sqlplus` inside the Oracle container and returns its output. The script is run
+        as the application user, or as `SYS` in the root container of the database if `as_sysdba` is set."""
+        script = "WHENEVER SQLERROR EXIT FAILURE\nSET ECHO OFF FEEDBACK OFF HEADING OFF PAGESIZE 0 LINESIZE 32767 TRIMSPOOL ON DEFINE OFF\n" + sql + "\nEXIT\n"
+        logon = (
+            "/ AS SYSDBA"
+            if as_sysdba
+            else f"{self.oracle_user}/{self.oracle_password}@//localhost:{self.oracle_port}/{self.oracle_service_name}"
+        )
+        return self.exec_in_container(
+            self.oracle_id,
+            [
+                "bash",
+                "-c",
+                f"NLS_LANG=AMERICAN_AMERICA.AL32UTF8 sqlplus -S -L {logon} <<'ORACLE_SQL_EOF'\n{script}ORACLE_SQL_EOF",
+            ],
+            timeout=timeout,
+        )
+
+    def wait_oracle_to_start(self, timeout=600):
+        start = time.time()
+        while time.time() - start < timeout:
+            try:
+                # The script of the image; it succeeds when the pluggable database is open.
+                self.exec_in_container(self.oracle_id, ["bash", "-c", "healthcheck.sh"])
+                self.run_oracle_sql("SELECT 1 FROM dual;")
+                logging.info("Oracle Online")
+                return
+            except Exception as ex:
+                logging.warning("Can't connect to Oracle: %s", str(ex))
+                time.sleep(1)
+
+        raise Exception("Can't wait Oracle to start")
+
     def wait_ldap_to_start(self, timeout=180):
         self.ldap_container = self.get_docker_handle(self.ldap_id)
         start = time.time()
@@ -4246,12 +4580,15 @@ class ClickHouseCluster:
                                         f"{indentation}{feature_flag}: {get_feature_flag_value(feature_flag)}\n"
                                     )
 
+                                indentation = 4 * " "
+                                ff_config.write(
+                                    f"{indentation}coordination_settings:\n"
+                                )
+                                indentation *= 2
+                                ff_config.write(
+                                    f"{indentation}changelog_prefill_next_file: 1\n"
+                                )
                                 if self.keeper_randomize_feature_flags:
-                                    indentation = 4 * " "
-                                    ff_config.write(
-                                        f"{indentation}coordination_settings:\n"
-                                    )
-                                    indentation *= 2
                                     ff_config.write(
                                         f"{indentation}nuraft_streaming_mode: {nuraft_streaming_mode}\n"
                                     )
@@ -4487,6 +4824,13 @@ class ClickHouseCluster:
                 self.up_called = True
                 self.wait_nats_is_available()
 
+            if self.with_pulsar and self.base_pulsar_cmd:
+                logging.debug("Setup Pulsar")
+                subprocess_check_call(self.base_pulsar_cmd + common_opts)
+                self.pulsar_docker_id = self.get_instance_docker_id("pulsar1")
+                self.up_called = True
+                self.wait_pulsar_is_available()
+
             if self.with_hdfs and self.base_hdfs_cmd:
                 logging.debug("Setup HDFS")
                 os.makedirs(self.hdfs_logs_dir)
@@ -4496,6 +4840,12 @@ class ClickHouseCluster:
                 self.make_hdfs_api()
                 self.wait_hdfs_to_start()
 
+            if self.with_hdfs3 and self.base_hdfs3_cmd:
+                logging.debug("Setup HDFS 3")
+                subprocess_check_call(self.base_hdfs3_cmd + common_opts)
+                self.up_called = True
+                self.wait_hdfs3_to_start()
+
             if self.with_nginx and self.base_nginx_cmd:
                 logging.debug("Setup nginx")
                 subprocess_check_call(
@@ -4503,6 +4853,12 @@ class ClickHouseCluster:
                 )
                 self.up_called = True
                 self.nginx_docker_id = self.get_instance_docker_id("nginx")
+
+            if self.with_sftp and self.base_sftp_cmd:
+                logging.debug("Setup SFTP")
+                subprocess_check_call(self.base_sftp_cmd + common_opts)
+                self.up_called = True
+                self.wait_sftp_to_start()
 
             if self.with_mongo and self.base_mongo_cmd:
                 logging.debug("Setup Mongo")
@@ -4527,6 +4883,12 @@ class ClickHouseCluster:
                 subprocess_check_call(self.base_elasticsearch_cmd + common_opts)
                 self.up_called = True
                 self.wait_elasticsearch_to_start()
+
+            if self.with_mssql and self.base_mssql_cmd:
+                logging.debug("Setup SQL Server")
+                subprocess_check_call(self.base_mssql_cmd + common_opts)
+                self.up_called = True
+                self.wait_mssql_to_start()
 
             if self.with_hive and self.base_hive_cmd:
                 logging.debug("Setup hive")
@@ -4643,6 +5005,11 @@ class ClickHouseCluster:
                 subprocess_check_call(self.base_cassandra_cmd + ["up", "-d"])
                 self.up_called = True
                 self.wait_cassandra_to_start()
+
+            if self.with_oracle and self.base_oracle_cmd:
+                subprocess_check_call(self.base_oracle_cmd + ["up", "-d"])
+                self.up_called = True
+                self.wait_oracle_to_start()
 
             if self.with_ldap and self.base_ldap_cmd:
                 ldap_start_cmd = self.base_ldap_cmd + common_opts
@@ -4924,13 +5291,20 @@ class ClickHouseCluster:
                 self.docker_logs_proc.kill()
 
             if not sanitizer_assert_instance and not ignore_sanitizer:
-                # Search for sinitizer signs in docker.log if it's still empty
+                # Search for sanitizer signs in docker.log if it's still empty
                 with open(self.docker_logs_path, "r", errors="replace") as f:
                     for line in f:
                         # Only the banner: other containers log Go panics with `runtime error:`.
-                        if SANITIZER_SIGNS[0] in line:
-                            sanitizer_assert_instance = line.split("|")[0].strip()
-                            break
+                        if SANITIZER_SIGNS[0] not in line:
+                            continue
+                        # Only the ClickHouse instances: other containers print lines of `=` in
+                        # their own logs, for example, the alert log of Oracle.
+                        # `docker compose logs` names a container as `<service>-<index>`.
+                        container = line.split("|")[0].strip()
+                        if container.rsplit("-", 1)[0] not in self.instances:
+                            continue
+                        sanitizer_assert_instance = container
+                        break
 
             if not sanitizer_assert_instance and not ignore_sanitizer and self.use_keeper:
                 # Keeper (zooN) containers are not in self.instances, so the per-instance
@@ -5322,7 +5696,7 @@ class ClickHouseCluster:
     def stop_zookeeper_nodes(self, zk_nodes):
         for n in zk_nodes:
             logging.info("Stopping zookeeper node: %s", n)
-            subprocess_check_call(self.base_zookeeper_cmd + ["stop", n])
+            run_compose_stop_or_kill(self.base_zookeeper_cmd + ["stop", n])
         self.wait_integration_nodes_stopped(zk_nodes)
 
     def process_integration_nodes(self, integration: str, nodes: list, action: str):
@@ -5331,9 +5705,11 @@ class ClickHouseCluster:
         # the same project race on shared project state and can silently drop a node's
         # action. compose parallelizes the services internally.
         logging.info("%sing %s nodes: %s", action.capitalize(), integration, nodes)
-        subprocess_check_call(base_cmd + [action] + list(nodes))
         if action in ("stop", "kill"):
+            run_compose_stop_or_kill(base_cmd + [action] + list(nodes))
             self.wait_integration_nodes_stopped(nodes)
+        else:
+            subprocess_check_call(base_cmd + [action] + list(nodes))
         logging.info("%sed %s nodes: %s", action.capitalize(), integration, nodes)
 
     # Faster than waiting for clean stop
@@ -5463,11 +5839,13 @@ class ClickHouseInstance:
         with_kerberos_kdc,
         with_rabbitmq,
         with_nats,
+        with_pulsar,
         with_nginx,
         with_secrets,
         with_mongo,
         with_redis,
         with_elasticsearch,
+        with_mssql,
         with_minio,
         with_remote_database_disk,
         with_azurite,
@@ -5476,6 +5854,7 @@ class ClickHouseInstance:
         with_hive,
         with_coredns,
         with_cassandra,
+        with_oracle,
         with_ldap,
         with_iceberg_catalog,
         with_glue_catalog,
@@ -5596,6 +5975,7 @@ class ClickHouseInstance:
         self.with_kerberos_kdc = with_kerberos_kdc
         self.with_rabbitmq = with_rabbitmq
         self.with_nats = with_nats
+        self.with_pulsar = with_pulsar
         self.with_nginx = with_nginx
         self.with_secrets = with_secrets
         self.with_mongo = with_mongo
@@ -5605,11 +5985,13 @@ class ClickHouseInstance:
         self.with_arrowflight = with_arrowflight
         self.with_redis = with_redis
         self.with_elasticsearch = with_elasticsearch
+        self.with_mssql = with_mssql
         self.with_minio = with_minio
         self.with_remote_database_disk = with_remote_database_disk
         self.with_azurite = with_azurite
         self.with_gcs = with_gcs
         self.with_cassandra = with_cassandra
+        self.with_oracle = with_oracle
         self.with_ldap = with_ldap
         self.with_jdbc_bridge = with_jdbc_bridge
         self.with_hive = with_hive
@@ -7491,6 +7873,9 @@ class ClickHouseInstance:
 
         if self.with_nats:
             depends_on.append("nats1")
+
+        if self.with_pulsar:
+            depends_on.append("pulsar1")
 
         if self.with_zookeeper:
             depends_on += list(ZOOKEEPER_CONTAINERS)

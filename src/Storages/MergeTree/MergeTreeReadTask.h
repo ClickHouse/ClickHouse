@@ -31,10 +31,11 @@ using MergeTreeReaderPtr = std::unique_ptr<IMergeTreeReader>;
 class DeserializationPrefixesCache;
 using DeserializationPrefixesCachePtr = std::shared_ptr<DeserializationPrefixesCache>;
 
-class MergedPartOffsets;
-using MergedPartOffsetsPtr = std::shared_ptr<MergedPartOffsets>;
+class IMergedPartOffsets;
+using MergedPartOffsetsPtr = std::shared_ptr<IMergedPartOffsets>;
 
 struct MergeTreeIndexReadResult;
+struct SkipIndexReadersOfPart;
 using MergeTreeIndexReadResultPtr = std::shared_ptr<MergeTreeIndexReadResult>;
 
 struct MergeTreeIndexBuildContext;
@@ -186,6 +187,9 @@ public:
         std::vector<MergeTreeReaderPtr> prewhere;
         MergeTreePatchReaders patches;
         MergeTreeReaderPtr prepared_index;
+        /// With `MergeTreeIndexBuildContext::evaluate_skip_indexes_per_task`: the readers of the skip indexes over the part,
+        /// which the next tasks of the part on this thread take over with the other readers.
+        std::shared_ptr<SkipIndexReadersOfPart> skip_index_readers;
 
         void updateAllMarkRanges(const MarkRanges & ranges, const std::vector<MarkRanges> & patches_ranges);
         void updateReadRequestMap(const MarkRangesPtr & request_map, const std::vector<MarkRangesPtr> & patch_request_maps);
@@ -209,6 +213,8 @@ public:
         /// Superset of what addPrewhereUnmatchedMarks recorded with the old coarse approach,
         /// because it captures individual filtered-out granules even in partially-passing batches.
         MarkRanges unmatched_mark_ranges;
+        /// Granules the query PREWHERE emptied on its own, see `MergeTreeReadersChain::takePrewhereDroppedMarks`.
+        MarkRanges prewhere_dropped_mark_ranges;
         size_t row_count = 0;
         size_t num_read_rows = 0;
         size_t num_read_bytes = 0;
@@ -258,8 +264,10 @@ public:
     [[nodiscard]] bool appliesMutationsBeforePrewhere() const;
 
     Readers releaseReaders() { return std::move(readers); }
+    [[nodiscard]] SkipIndexReadersOfPart * getSkipIndexReaders() const { return readers.skip_index_readers.get(); }
 
     [[nodiscard]] size_t getNumMarksToRead() const { return mark_ranges.getNumberOfMarks(); }
+    [[nodiscard]] const MarkRanges & getMarkRanges() const { return mark_ranges; }
 
     /// `read_request_map` narrows the part's map; `patch_read_request_maps` then holds the matching patch maps.
     static Readers createReaders(

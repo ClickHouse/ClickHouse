@@ -87,6 +87,10 @@ public:
 
     void shutdown(bool is_drop) override;
 
+    /// A standalone table stops its replication here and keeps the nested table writable until `shutdown`.
+    void stopBackgroundWrites() override;
+    bool hasBackgroundWrites() const override { return !is_materialized_postgresql_database; }
+
     /// Used only for single MaterializedPostgreSQL storage.
     void dropInnerTableIfAny(bool sync, ContextPtr local_context) override;
 
@@ -96,6 +100,10 @@ public:
     void checkTableSizeBelowDropLimit(ContextPtr query_context) const override;
 
     bool needRewriteQueryWithFinal(const Names & column_names) const override;
+
+    /// `_sign` and `_version` decide which rows `read` returns: reading `_sign` keeps the deleted rows,
+    /// and reading `_version` turns off `FINAL`. A query that needs no column must count its rows by another column.
+    NameSet getUnreadableColumns(const ContextPtr & query_context) const override;
 
     /// The read is delegated to the nested `ReplacingMergeTree` (see `read`), which receives the very same
     /// `SelectQueryInfo`, so the wrapper must advertise the capabilities and the statistics of the nested
@@ -172,7 +180,7 @@ public:
 
 private:
     static boost::intrusive_ptr<ASTColumnDeclaration> getMaterializedColumnsDeclaration(
-            String name, String type, UInt64 default_value);
+            String name, const String & type, UInt64 default_value);
 
     static VirtualColumnsDescription createVirtuals();
 
@@ -183,6 +191,8 @@ private:
     /// Not nullptr only for single MaterializedPostgreSQL storage, because for MaterializedPostgreSQL
     /// database engine there is one replication handler for all tables.
     std::unique_ptr<PostgreSQLReplicationHandler> replication_handler;
+    /// Server shutdown can stop the handler while a concurrent `DROP TABLE` resets it.
+    std::mutex replication_handler_mutex;
 
     /// Distinguish between single MaterilizePostgreSQL table engine and MaterializedPostgreSQL database engine,
     /// because table with engine MaterilizePostgreSQL acts differently in each case.
@@ -202,6 +212,9 @@ private:
     /// Save nested storageID to be able to fetch it. It is set once nested is created and will be
     /// updated only when nested is reloaded or renamed.
     std::optional<StorageID> nested_table_id;
+    /// The nested table with its UUID, found by the first attempt of `dropInnerTableIfAny` (empty if there was none),
+    /// so that a later attempt does not drop another table that took its name.
+    std::optional<StorageID> nested_table_id_to_drop TSA_GUARDED_BY(replication_handler_mutex);
 
     /// Needed only for the case of single MaterializedPostgreSQL storage - in order to make
     /// delayed storage forwarding into replication handler.
