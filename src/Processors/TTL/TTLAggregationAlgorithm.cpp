@@ -323,8 +323,9 @@ void TTLAggregationAlgorithm::execute(Block & block)
             else
             {
                 /// A row the rule leaves in place: it is not expired, so the rule is not retired
-                /// and the bounds must cover it even when this block aggregates nothing.
-                if (where_filter_passed)
+                /// and the bounds must cover it even when this block aggregates nothing. A zero TTL
+                /// never expires and contributes no bound, so it does not keep the rule schedulable.
+                if (where_filter_passed && cur_ttl != 0)
                 {
                     new_ttl_info.update(cur_ttl);
                     new_ttl_info.ttl_finished = false;
@@ -359,7 +360,8 @@ void TTLAggregationAlgorithm::execute(Block & block)
             {
                 new_ttl_info.update(timestamps[i]);
                 /// SET can move an aggregated row's TTL into the future, and then the rule is not retired.
-                if (!isTTLExpired(timestamps[i]))
+                /// A zero TTL never expires and contributes no bound, so it does not keep the rule schedulable.
+                if (timestamps[i] != 0 && !isTTLExpired(timestamps[i]))
                     new_ttl_info.ttl_finished = false;
             }
         }
@@ -600,8 +602,8 @@ void TTLAggregationAlgorithm::updateTTLInfoFromBlock(const Block & block)
 
         new_ttl_info.update(timestamps[i]);
         /// A final row that is not expired keeps the rule schedulable even when this rule's own output
-        /// had already moved its TTL past the expiry.
-        if (!isTTLExpired(timestamps[i]))
+        /// had already moved its TTL past the expiry. A zero TTL never expires and contributes no bound.
+        if (timestamps[i] != 0 && !isTTLExpired(timestamps[i]))
             new_ttl_info.ttl_finished = false;
     }
 }

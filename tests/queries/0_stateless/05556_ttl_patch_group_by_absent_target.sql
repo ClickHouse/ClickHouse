@@ -8,7 +8,6 @@ DROP TABLE IF EXISTS t_ttl_patch_rollup SYNC;
 
 CREATE TABLE t_ttl_patch_rollup (k UInt64, x UInt64, v UInt64, d DateTime)
 ENGINE = MergeTree ORDER BY k
-TTL d + INTERVAL 1 DAY GROUP BY k SET v = sum(x)
 SETTINGS min_bytes_for_wide_part = 0, enable_block_number_column = 1, enable_block_offset_column = 1;
 
 INSERT INTO t_ttl_patch_rollup SELECT number % 10, 1, 0, now() + INTERVAL 1 HOUR FROM numbers(100);
@@ -16,7 +15,11 @@ INSERT INTO t_ttl_patch_rollup SELECT number % 10, 1, 0, now() + INTERVAL 1 HOUR
 -- The rollup target is no longer stored in the part.
 ALTER TABLE t_ttl_patch_rollup CLEAR COLUMN v IN PARTITION tuple();
 
+-- A lightweight update of the TTL input is refused once a TTL depends on it, so the TTL is
+-- added after the patch: the merge still carries a patch part and must recalculate the infos.
 UPDATE t_ttl_patch_rollup SET d = now() - INTERVAL 2 DAY WHERE 1;
+
+ALTER TABLE t_ttl_patch_rollup MODIFY TTL d + INTERVAL 1 DAY GROUP BY k SET v = sum(x);
 
 OPTIMIZE TABLE t_ttl_patch_rollup FINAL;
 
