@@ -541,19 +541,8 @@ NamesAndTypesList collect(const NamesAndTypesList & names_and_types)
 
 NamesAndTypesList convertToSubcolumns(const NamesAndTypesList & names_and_types)
 {
-    if (auto res = tryConvertToSubcolumns(names_and_types))
-        return std::move(*res);
-    return names_and_types;
-}
-
-std::optional<NamesAndTypesList> tryConvertToSubcolumns(const NamesAndTypesList & names_and_types)
-{
     auto nested_types = getSubcolumnsOfNested(names_and_types);
-    if (nested_types.empty())
-        return std::nullopt;
-
     auto res = names_and_types;
-    bool changed = false;
 
     for (auto & name_type : res)
     {
@@ -579,10 +568,7 @@ std::optional<NamesAndTypesList> tryConvertToSubcolumns(const NamesAndTypesList 
                 {
                     auto new_subcolumn = concatenateName(storage_split.second, name_type.getSubcolumnName());
                     if (auto subcolumn_type = it->second->tryGetSubcolumnType(new_subcolumn))
-                    {
                         name_type = NameAndTypePair{storage_split.first, new_subcolumn, it->second, subcolumn_type};
-                        changed = true;
-                    }
                 }
             }
             continue;
@@ -591,16 +577,14 @@ std::optional<NamesAndTypesList> tryConvertToSubcolumns(const NamesAndTypesList 
         auto it = nested_types.find(split.first);
         if (it != nested_types.end())
         {
-            /// The subcolumn type of a Nested member is `Array(<element type>)`, which is exactly the type of this
-            /// plain entry (the element type was taken from it); asking the Nested type would build its
-            /// whole serialization tree only to reconstruct the same thing.
-            name_type = NameAndTypePair{split.first, split.second, it->second, name_type.type};
-            changed = true;
+            /// The type of the subcolumn is the type of this entry: the element type was taken from it. Asking the `Nested`
+            /// type would build the serializations of all its elements, for every entry, only to arrive at the same type.
+            /// An entry that is itself `Nested` contributed no element, so it is left to `getSubcolumnType`, which throws.
+            auto subcolumn_type = isNested(name_type.type) ? it->second->getSubcolumnType(split.second) : name_type.type;
+            name_type = NameAndTypePair{split.first, split.second, it->second, subcolumn_type};
         }
     }
 
-    if (!changed)
-        return std::nullopt;
     return res;
 }
 
