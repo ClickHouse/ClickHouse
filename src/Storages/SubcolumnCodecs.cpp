@@ -244,7 +244,7 @@ ASTPtr getSubstreamCodecDescription(const ISerialization::SubstreamPath & substr
 namespace
 {
 
-/// Whether the codec chain `codec` encrypts with some data type: any alternative of a `FirstApplicable` can be selected.
+/// Whether the codec chain `codec` can encrypt a stream whose data type is not known yet.
 bool canEncryptWithSomeType(const ASTPtr & codec, const CompressionCodecPtr & current_default)
 {
     const auto & factory = CompressionCodecFactory::instance();
@@ -253,7 +253,18 @@ bool canEncryptWithSomeType(const ASTPtr & codec, const CompressionCodecPtr & cu
         const auto [name, arguments] = CompressionCodecFactory::getCodecNameAndArguments(element);
         if (equalsCaseInsensitive(name, DEFAULT_CODEC_NAME))
             return canEncryptWithSomeType(current_default->getFullCodecDescription(), factory.getDefaultCodec());
-        if (CompressionCodecFirstApplicable::isFirstApplicable(element) || equalsCaseInsensitive(name, "Multiple"))
+        if (CompressionCodecFirstApplicable::isFirstApplicable(element))
+        {
+            for (const auto & alternative : arguments->children)
+            {
+                if (element_can_encrypt(alternative))
+                    return true;
+                if (CompressionCodecFirstApplicable::isApplicableToAllTypes(alternative))
+                    break;
+            }
+            return false;
+        }
+        if (equalsCaseInsensitive(name, "Multiple"))
             return std::ranges::any_of(arguments->children, element_can_encrypt);
         return factory.get(makeASTFunction("CODEC", element), nullptr, current_default, /*only_generic=*/ true)->isEncryption();
     };

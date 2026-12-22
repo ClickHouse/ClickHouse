@@ -42,7 +42,13 @@ CREATE TABLE t_as_copied_engine AS t_as_stripelog;
 CREATE TABLE t_as_s3 AS t_mt_zstd ENGINE = S3('http://localhost:11111/test/06071_as.tsv', NOSIGN, 'TSV');
 CREATE TABLE t_as_kafka AS t_mt_zstd ENGINE = Kafka SETTINGS kafka_broker_list = 'localhost:10000', kafka_topic_list = 'test', kafka_group_name = 'test', kafka_format = 'JSONEachRow';
 CREATE TABLE t_as_sub AS t_mt_sub ENGINE = StripeLog;
-CREATE TABLE t_mt_dynamic (x Dynamic CODEC(FirstApplicable(T64, ZSTD))) ENGINE = MergeTree ORDER BY tuple();
+-- `ZSTD` matches every remaining type, so the encryption alternative is unreachable.
+CREATE TABLE t_mt_dynamic
+(
+    x Dynamic CODEC(FirstApplicable(T64, ZSTD, AES_128_GCM_SIV)),
+    j JSON CODEC(FirstApplicable(ZSTD, AES_128_GCM_SIV))
+)
+ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE t_mt_default (x UInt64 CODEC(Delta, Default)) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE t_as_dynamic AS t_mt_dynamic ENGINE = File(JSONEachRow);
 CREATE TABLE t_as_default AS t_mt_default ENGINE = StripeLog;
@@ -63,12 +69,14 @@ CREATE TABLE t_as AS t_mt_sub_aes ENGINE = StripeLog; -- { serverError ILLEGAL_C
 -- codec of the source table.
 CREATE TABLE t_mt_dynamic_aes (x Dynamic CODEC(FirstApplicable(Multiple(T64, AES_128_GCM_SIV), ZSTD))) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE t_mt_json_aes (j JSON CODEC(FirstApplicable(Multiple(T64, AES_128_GCM_SIV), ZSTD))) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE t_mt_fallback_aes (x Dynamic CODEC(FirstApplicable(T64, AES_128_GCM_SIV))) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE t_mt_default_aes (x UInt64 CODEC(Delta, Default)) ENGINE = MergeTree ORDER BY tuple()
     SETTINGS default_compression_codec = 'LZ4, AES_128_GCM_SIV';
 CREATE TABLE t_mt_recompress_aes (d Date, x UInt64 CODEC(Delta, Default)) ENGINE = MergeTree ORDER BY tuple()
     TTL d + INTERVAL 1 DAY RECOMPRESS CODEC(AES_128_GCM_SIV);
 CREATE TABLE t_as AS t_mt_dynamic_aes ENGINE = File(JSONEachRow); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_as AS t_mt_json_aes ENGINE = File(JSONEachRow); -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_as AS t_mt_fallback_aes ENGINE = File(JSONEachRow); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_as AS t_mt_default_aes ENGINE = File(TSV); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_as AS t_mt_recompress_aes ENGINE = File(TSV); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_alias_default_aes ENGINE = Alias('t_mt_default_aes');
@@ -161,6 +169,7 @@ DROP TABLE t_merge_default_aes;
 DROP TABLE t_alias_default_aes;
 DROP TABLE t_mt_recompress_aes;
 DROP TABLE t_mt_default_aes;
+DROP TABLE t_mt_fallback_aes;
 DROP TABLE t_mt_json_aes;
 DROP TABLE t_mt_dynamic_aes;
 DROP TABLE t_mt_sub_aes;

@@ -38,6 +38,9 @@ public:
     /// True if the chain element `element` is the combinator.
     static bool isFirstApplicable(const ASTPtr & element);
 
+    /// True if the alternative matches every data type, so no later alternative can be selected.
+    static bool isApplicableToAllTypes(const ASTPtr & element);
+
     /// True if the codec chain `codec` (a `CODEC(...)` function) has the combinator, so that the codec depends on the
     /// data type of every substream.
     static bool isInChain(const ASTPtr & codec);
