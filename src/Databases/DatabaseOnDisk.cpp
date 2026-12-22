@@ -342,8 +342,8 @@ void DatabaseOnDisk::createTable(
             /*fsync_metadata=*/settings[Setting::fsync_metadata]);
     }
 
-    /// Replicated tables only, so that a system log table created in the background cannot consume these faults.
-    const bool inject_faults = table->supportsReplication();
+    /// Not in the system database, so that a system log table created in the background cannot consume these faults.
+    const bool inject_faults = getDatabaseName() != DatabaseCatalog::SYSTEM_DATABASE;
 
     /// Emulates a failure of the metadata write, before the table is published to the database.
     if (inject_faults)
