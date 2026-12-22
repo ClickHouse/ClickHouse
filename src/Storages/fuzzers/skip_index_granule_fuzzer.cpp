@@ -3,6 +3,7 @@
 #include <IO/ReadHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
+#include <Parsers/SecretArguments.h>
 #include <Storages/IndicesDescription.h>
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
@@ -11,6 +12,8 @@
 #include <Common/CurrentThread.h>
 #include <Common/MemoryTracker.h>
 #include <Common/ThreadStatus.h>
+
+#include <Poco/Util/MapConfiguration.h>
 
 
 /// The file of a skip index, which a server reads granule by granule from its disk, from a replica
@@ -25,6 +28,10 @@
 ///     the index file
 
 using namespace DB;
+
+/// No engine is registered, so the secrets of their arguments are shown.
+[[maybe_unused]] static const bool secret_arguments_finder_installed
+    = (DB::setSecretArgumentsFinder(&DB::NoSecretArgumentsFinder::instance()), true);
 
 namespace
 {
@@ -72,6 +79,8 @@ extern "C" int LLVMFuzzerInitialize(int *, char ***)
     static SharedContextHolder shared_context = Context::createShared();
     context = Context::createGlobal(shared_context.get());
     context->makeGlobalContext();
+    /// No Poco application provides a configuration here, and the analysis of an index expression reads it.
+    context->setConfig(new Poco::Util::MapConfiguration);
 
     MainThreadStatus::getInstance();
 
