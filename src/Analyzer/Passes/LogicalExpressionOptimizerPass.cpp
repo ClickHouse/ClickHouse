@@ -1012,12 +1012,13 @@ static ValueComparisonResult compareComparisonFilters(const ComparisonFilterInfo
 /// They do not for other pairs: a `String` is padded with zero bytes for a `FixedString`, and a value inside a `Dynamic`
 /// has lost its type. And a `Bool` is `true` or `false` for the function, which is `'true'` in a list for a `String`
 /// and 1 in a list for a number, while the constant itself can hold another number (`reinterpret(toUInt8(2), 'Bool')`).
-/// Such a list is not used.
+/// A type with a custom name, which `Bool` is, can convert a constant in its own way, and it can be a `Bool` inside,
+/// as `SimpleAggregateFunction(any, Bool)` is. Such a list is not used.
 static bool isListElementConvertedAsBySet(const DataTypePtr & expression_type, const DataTypePtr & element_type)
 {
     const auto expression = removeNullable(removeLowCardinality(expression_type));
     const auto element = removeNullable(removeLowCardinality(element_type));
-    if (isBool(expression) || isBool(element))
+    if (expression->hasCustomName() || element->hasCustomName())
         return false;
     if (expression->equals(*element) && expression->getName() == element->getName())
         return true;
@@ -1146,7 +1147,9 @@ static QueryTreeNodePtr tryGetExpressionOfInList(const QueryTreeNodePtr & node)
 
     /// A `Bool` can hold a number that is not 0 or 1 (`reinterpret(toUInt8(2), 'Bool')`). A comparison sees the number,
     /// and the `IN` function makes it `true`, so a list for such an expression is not what its comparisons are.
-    if (!isTotallyOrderedType(expression->getResultType()) || isBool(removeLowCardinality(expression->getResultType())))
+    /// The same goes for every type with a custom name: it can be a `Bool` inside (`SimpleAggregateFunction(any, Bool)`),
+    /// and a constant of it, which is what a new list is made of, is converted in the way of that type.
+    if (!isTotallyOrderedType(expression->getResultType()) || removeLowCardinality(expression->getResultType())->hasCustomName())
         return {};
     return expression;
 }

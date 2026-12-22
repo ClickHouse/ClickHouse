@@ -49,6 +49,10 @@ WHERE (__table1.x IN (true, 2, 3)) AND (__table1.x IN (1, 2))
 -- nor the comparisons of a Bool expression, which see the number that it holds
 [2,3]
 [1,2]
+-- nor an expression of a type with a custom name, which can be a Bool inside
+[]
+[]
+[2]
 -- repeated values, and long lists: the values are not compared each with each
 WHERE __table1.x IN (2, 3)
 5

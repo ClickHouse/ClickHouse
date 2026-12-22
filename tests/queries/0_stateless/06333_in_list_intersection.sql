@@ -69,6 +69,10 @@ SELECT groupArray(x) FROM values('x UInt8', 1, 2, 3) WHERE x IN [reinterpret(toU
 SELECT '-- nor the comparisons of a Bool expression, which see the number that it holds';
 SELECT groupArray(toUInt8(b)) FROM (SELECT reinterpret(toUInt8(number), 'Bool') AS b FROM numbers(5)) WHERE (b = 1 OR b = 2 OR b = 3) AND (b = 2 OR b = 3 OR b = 4) SETTINGS optimize_min_equality_disjunction_chain_length = 4;
 SELECT groupArray(toUInt8(b)) FROM (SELECT reinterpret(toUInt8(number), 'Bool') AS b FROM numbers(5)) WHERE (b = 1 OR b = 2) AND b IN (true, false);
+SELECT '-- nor an expression of a type with a custom name, which can be a Bool inside';
+SELECT groupArray(toUInt8(b)) FROM values('b SimpleAggregateFunction(any, Bool)', false, true) WHERE b IN (2, 3, 4) AND b IN (2, 3, 5);
+SELECT groupArray(toUInt8(b)) FROM values('b SimpleAggregateFunction(any, Bool)', false, true) WHERE (b = 2 OR b = 3) AND (b = 3 OR b = 4);
+SELECT groupArray(x) FROM values('x SimpleAggregateFunction(max, UInt8)', 1, 2, 3) WHERE x IN (1, 2) AND x IN (2, 3);
 SELECT '-- repeated values, and long lists: the values are not compared each with each';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2, 3, 2, 1) AND x IN (3, 2, 4, 2)) WHERE explain LIKE 'WHERE%';
 SELECT count() FROM numbers(10) WHERE number IN range(100000) AND number % 2 = 0;
