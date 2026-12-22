@@ -1,6 +1,8 @@
 #pragma once
 #include <Common/HashTable/HashMap.h>
+#include <Common/HashTable/Prefetching.h>
 #include <Common/ArenaUtils.h>
+#include <Common/CacheLine.h>
 #include <Coordination/ParallelScatter.h>
 #include <Common/AllocatorWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -9,6 +11,7 @@
 #include <base/scope_guard.h>
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <iterator>
 #include <list>
 #include <memory>
@@ -104,12 +107,28 @@ private:
     using List = std::list<ListElem>;
     using Mapped = typename List::iterator;
 
-    /// The index, with the access to the cells that `insertBatchesParallel` needs.
+    /// `HashMap` with the access to the cells that `insertBatchesParallel` needs. It also gives the home
+    /// cell of a hash: the cell where the lookup of a key with this hash starts. (With linear probing, a key
+    /// can also be in a later cell.) A thin subclass, because `buf`, `grower` and the `Cell::State` base of
+    /// `HashTable` are protected.
     struct IndexMap : public HashMap<std::string_view, Mapped>
     {
         using Base = HashMap<std::string_view, Mapped>;
         using Cell = typename Base::cell_type;
         using Base::Base;
+
+        /// The address of the home cell. Reads no memory of the cell.
+        [[nodiscard]] const Cell * homeCellAddress(size_t hash_value) const
+        {
+            return &this->buf[this->grower.place(hash_value)];
+        }
+
+        /// The home cell, or `nullptr` if it is empty.
+        [[nodiscard]] const Cell * homeCellIfNotEmpty(size_t hash_value) const
+        {
+            const auto * cell = &this->buf[this->grower.place(hash_value)];
+            return cell->isZero(*this) ? nullptr : cell;
+        }
 
         [[nodiscard]] size_t sizeDegreeForLoad() const { return this->grower.sizeDegree(); }
         [[nodiscard]] size_t placeForLoad(size_t hash_value) const { return this->grower.place(hash_value); }
@@ -777,6 +796,40 @@ public:
     }
 
 
+    /// Hash of `key`, for `find(key, hash_value)`, `prefetchCell` and `prefetchCellTargets`.
+    size_t hash(std::string_view key) const { return map.hash(key); }
+
+    /// Same as `find(key)`, with the precomputed `hash_value` = `hash(key)`.
+    const_iterator find(std::string_view key, size_t hash_value) const
+    {
+        auto map_it = map.find(key, hash_value);
+        if (map_it != map.end())
+            return map_it->getMapped();
+        return list.end();
+    }
+
+    /// Prefetches the home cell of `hash_value`. Reads no memory. A cell is 24 bytes, so it can cross a cache
+    /// line: prefetch all of its lines.
+    void prefetchCell(size_t hash_value) const
+    {
+        prefetchRange(map.homeCellAddress(hash_value), sizeof(typename IndexMap::Cell));
+    }
+
+    /// Prefetches the key and the value that the home cell of `hash_value` points to.
+    /// Reads the cell, so call `prefetchCell` some time before. Compares no keys: on a collision
+    /// it prefetches the wrong element, which is harmless.
+    void prefetchCellTargets(size_t hash_value) const
+    {
+        const auto * cell = map.homeCellIfNotEmpty(hash_value);
+        if (!cell)
+            return;
+        /// A non-empty cell always points to a live list element: the map holds no erased or superseded one.
+        chassert(cell->getMapped()->isActiveInMap());
+        const std::string_view key = cell->getKey();
+        prefetchRange(key.data(), key.size());
+        prefetchRange(&cell->getMapped()->value, sizeof(V));
+    }
+
     const V & getValue(std::string_view key) const
     {
         auto it = map.find(key);
@@ -786,6 +839,15 @@ public:
     }
 
 private:
+    /// Prefetches every cache line of `[begin, begin + size)`.
+    static void prefetchRange(const void * begin, size_t size)
+    {
+        const uintptr_t first = reinterpret_cast<uintptr_t>(begin) & ~(uintptr_t{CH_CACHE_LINE_SIZE} - 1);
+        const uintptr_t last = reinterpret_cast<uintptr_t>(begin) + size;
+        for (uintptr_t line = first; line < last; line += CH_CACHE_LINE_SIZE)
+            prefetchAddress(reinterpret_cast<const void *>(line));
+    }
+
     void clearStaleNodes() noexcept
     {
         chassert(outstanding.empty());

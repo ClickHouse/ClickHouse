@@ -119,6 +119,28 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
 
     std::vector<std::string> listCommittedChildrenNames(std::string_view path, const Node * node) const;
 
+    /// Prefetching of committed nodes. A lookup of a committed node is a chain of cache misses: the hash
+    /// table cell, the key that the cell points to, the node, then its data. These functions let a caller start
+    /// the misses of a group of lookups before it does any of them, in stages: `hashCommittedPath` and
+    /// `prefetchCommittedCell` for every lookup of the group, then `prefetchCommittedNode` for every lookup,
+    /// then, where the data is needed, `prefetchCommittedData`. They are hints only: they change nothing, and
+    /// the caller then looks the nodes up as usual. The caller must hold `storage_mutex`, as for every read.
+    size_t hashCommittedPath(std::string_view path) const { return container.hash(path); }
+    void prefetchCommittedCell(size_t path_hash) const { container.prefetchCell(path_hash); }
+    void prefetchCommittedNode(size_t path_hash) const { container.prefetchCellTargets(path_hash); }
+    void prefetchCommittedData(std::string_view path, size_t path_hash) const
+    {
+        auto it = container.find(path, path_hash);
+        if (it != container.end() && it->value.stats.data_size > 0)
+            prefetchAddress(it->value.data.get());
+    }
+
+    /// The largest group of read requests whose nodes `KeeperStorageImpl::processLocalRequests` prefetches together.
+    static constexpr size_t max_read_prefetch_batch_size = 64;
+
+    /// The `read_prefetch_batch_size` setting, at most `max_read_prefetch_batch_size`. 0 and 1 mean no prefetching.
+    size_t getReadPrefetchBatchSize() const;
+
     /// Traverses subtree in pre-order (parent before children). Stops early and returns false
     /// if callback returns false or if more than `limit` nodes are found.
     /// Returns true if the whole subtree was visited (reported to check_node).

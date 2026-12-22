@@ -10,11 +10,14 @@
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/Stopwatch.h>
+#include <IO/WriteBufferFromString.h>
 
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <array>
 #include <map>
+#include <tuple>
 #include <unordered_set>
 
 namespace HistogramMetrics
@@ -26,6 +29,8 @@ namespace DB::CoordinationSetting
 {
     extern const CoordinationSettingsUInt64 parallel_read_threads;
     extern const CoordinationSettingsUInt64 parallel_read_min_batch;
+    extern const CoordinationSettingsUInt64 parallel_read_chunk_size;
+    extern const CoordinationSettingsUInt64 read_prefetch_batch_size;
 }
 
 TEST_P(CoordinationTest, TestSystemNodeModify)
@@ -3753,6 +3758,259 @@ TEST_P(CoordinationTest, ReadViewStableCountAndRepeatedNext)
     EXPECT_EQ(view->getNodeCount(), count_before);
     EXPECT_FALSE(view->next(path, node_data, stats));
     EXPECT_FALSE(view->next(path, node_data, stats));
+}
+
+/// The prefetch stages of `processLocalRequests` only issue hints: they cannot change a response. So this test
+/// looks only for faults of the new code: a crash or a bad read (a wrong cast in `readRequestPath`, group bounds),
+/// a task that is run twice or skipped (the responses differ from the ones without prefetching), and the elements
+/// that are copies because of a read view. It runs the same batches with different `read_prefetch_batch_size`,
+/// on the serial path and on the read pool, and compares the serialized responses with the ones for the size 1.
+TEST_P(CoordinationTest, TestReadBatchPrefetchGroups)
+{
+    using namespace DB;
+    using namespace Coordination;
+
+    /// Only the in-memory storage prefetches. Also, the LSMT storage collects the children of a node into a new hash set
+    /// for every listing, so their order can change between two runs, and its responses cannot be compared byte by byte.
+    if (this->use_lsmt_storage)
+        GTEST_SKIP() << "Read prefetching is implemented only for the in-memory storage";
+
+    constexpr size_t num_children = 300;
+    constexpr size_t num_new_nodes = 30;
+    constexpr size_t num_kinds = 11;
+
+    this->keeper_context->setServerState(KeeperContext::Phase::RUNNING);
+    const auto storage_ptr = KeeperStorage::create(500, "", this->keeper_context);
+    KeeperStorage & storage = *storage_ptr;
+
+    int64_t zxid = 0;
+    const auto write_ok = [&](const ZooKeeperRequestPtr & request)
+    {
+        ++zxid;
+        storage.preprocessRequest(request, 1, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+        const auto responses = storage.processRequest(request, 1, zxid);
+        ASSERT_EQ(responses.size(), 1u);
+        EXPECT_EQ(responses[0].response->error, Error::ZOK) << request->toString(/*short_format=*/true);
+    };
+    /// Empty, 10 bytes or 5000 bytes, by `i % 3`.
+    const auto node_data = [](size_t i) -> String
+    {
+        return i % 3 == 0 ? String{} : String(i % 3 == 1 ? 10 : 5000, static_cast<char>('a' + i % 26));
+    };
+    const auto create = [&](const String & path, const String & data, bool ephemeral)
+    {
+        auto request = std::make_shared<ZooKeeperCreateRequest>();
+        request->path = path;
+        request->data = data;
+        request->is_ephemeral = ephemeral;
+        write_ok(request);
+    };
+
+    /// Every node with `i % 3 == 1` is ephemeral; the persistent nodes among `/t/n0` .. `/t/n9` have 3 children.
+    create("/t", "", false);
+    for (size_t i = 0; i < num_children; ++i)
+    {
+        create(fmt::format("/t/n{}", i), node_data(i), i % 3 == 1);
+        for (size_t j = 0; j < 3 && i < 10 && i % 3 != 1; ++j)
+            create(fmt::format("/t/n{}/c{}", i, j), "child", false);
+    }
+
+    /// One request for each op that the prefetching covers.
+    constexpr OpNum expected_ops[num_kinds]{
+        OpNum::Get, OpNum::Exists, OpNum::List, OpNum::FilteredList, OpNum::FilteredListWithStatsAndData, OpNum::SimpleList,
+        OpNum::ListWithOptions, OpNum::Check, OpNum::CheckNotExists, OpNum::CheckStat, OpNum::GetACL};
+    const auto make_request = [](size_t kind, const String & path) -> ZooKeeperRequestPtr
+    {
+        const auto with_path = [&](auto request) -> ZooKeeperRequestPtr
+        {
+            request->path = path;
+            return request;
+        };
+        auto list = std::make_shared<ZooKeeperListRequest>();
+        auto list_with_options = std::make_shared<ZooKeeperListWithOptionsRequest>();
+        auto check = std::make_shared<ZooKeeperCheckRequest>();
+        switch (kind)
+        {
+            case 0:
+                return with_path(std::make_shared<ZooKeeperGetRequest>());
+            case 1:
+                return with_path(std::make_shared<ZooKeeperExistsRequest>());
+            case 2:
+                return with_path(list);
+            case 3:
+                list->list_request_type = ListRequestType::EPHEMERAL_ONLY;
+                return with_path(list);
+            case 4:
+                list->list_request_type = ListRequestType::PERSISTENT_ONLY;
+                list->with_stat = true;
+                list->with_data = true;
+                return with_path(list);
+            case 5:
+                return with_path(std::make_shared<ZooKeeperSimpleListRequest>());
+            case 6:
+                list_with_options->options.with_stat = true;
+                list_with_options->options.with_data = true;
+                return with_path(list_with_options);
+            case 7:
+                return with_path(check);
+            case 8:
+                check->not_exists = true;
+                return with_path(check);
+            case 9:
+                check->stat_to_check = Coordination::Stat{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1}; /// -1 means "any".
+                return with_path(check);
+            default:
+                return with_path(std::make_shared<ZooKeeperGetACLRequest>());
+        }
+    };
+    for (size_t kind = 0; kind < num_kinds; ++kind)
+        ASSERT_EQ(make_request(kind, "/t/n0")->getOpNum(), expected_ops[kind]);
+
+    /// A read request that is not thread-safe: the groups skip it, phase 2 of `processLocalRequests` runs it.
+    const auto make_list_recursive = [](const String & path) -> ZooKeeperRequestPtr
+    {
+        auto request = std::make_shared<ZooKeeperListRecursiveRequest>();
+        request->path = path;
+        return request;
+    };
+    ASSERT_EQ(make_list_recursive("/t")->getOpNum(), OpNum::ListRecursive);
+
+    /// The path of request `k`: mostly an existing node, sometimes a missing one, a node with children, a node that is
+    /// created later (missing now), or the path of the previous request.
+    const auto make_path = [&](size_t k)
+    {
+        const auto new_path = [&](size_t i)
+        {
+            if (i % 5 == 4)
+                return fmt::format("/t/missing{}", i);
+            if (i % 9 == 8)
+                return fmt::format("/t/n{}", i / 9 % 4 * 3); /// `/t/n0`, `/t/n3`, `/t/n6`, `/t/n9`
+            if (i % 7 == 6)
+                return fmt::format("/t/new{}", i % num_new_nodes);
+            return fmt::format("/t/n{}", i * 7 % num_children);
+        };
+        return new_path(k % 4 == 3 ? k - 1 : k);
+    };
+
+    /// A batch is built again for every run: a request keeps the state of its processing.
+    ///   0: a `MultiRead` of 200 subrequests;
+    ///   1: 300 top-level requests from sessions 1-4 in turn, every 13th is a `ListRecursive` (the read pool);
+    ///   2: 20 top-level requests, one `ListRecursive` (the serial path: fewer than `parallel_read_min_batch`).
+    constexpr size_t num_batches = 3;
+    const auto make_batch = [&](size_t batch)
+    {
+        Coordination::XID xid = 0;
+        KeeperRequestsForSessions requests;
+        if (batch == 0)
+        {
+            auto multi = std::make_shared<ZooKeeperMultiRequest>();
+            multi->operation_type = ZooKeeperMultiRequest::OperationType::Read;
+            for (size_t k = 0; k < 200; ++k)
+            {
+                multi->requests.push_back(make_request(k % num_kinds, make_path(k)));
+                multi->requests.back()->xid = ++xid;
+            }
+            multi->xid = ++xid;
+            requests.push_back(KeeperRequestForSession{.session_id = 1, .request = multi});
+            return requests;
+        }
+        for (size_t k = 0; k < (batch == 1 ? 300 : 20); ++k)
+        {
+            const bool recursive = batch == 1 ? k % 13 == 6 : k == 6;
+            auto request = recursive ? make_list_recursive(k / 13 % 2 == 0 ? "/t" : "/t/n3") : make_request(k % num_kinds, make_path(k));
+            request->xid = ++xid;
+            requests.push_back(KeeperRequestForSession{.session_id = static_cast<int64_t>(1 + k % 4), .request = request});
+        }
+        return requests;
+    };
+
+    /// The parameters of the read pool are set each time: `updateSettings` takes all the hot-reloadable values of the new object.
+    const auto set_settings = [&](UInt64 prefetch_batch_size, UInt64 parallel_read_threads = 4)
+    {
+        auto settings = std::make_shared<CoordinationSettings>();
+        (*settings)[CoordinationSetting::read_prefetch_batch_size] = prefetch_batch_size;
+        (*settings)[CoordinationSetting::parallel_read_threads] = parallel_read_threads;
+        (*settings)[CoordinationSetting::parallel_read_chunk_size] = 16;
+        (*settings)[CoordinationSetting::parallel_read_min_batch] = 128;
+        this->keeper_context->updateSettings(settings);
+
+        auto * memory_storage = dynamic_cast<KeeperMemoryStorage *>(&storage);
+        ASSERT_NE(memory_storage, nullptr);
+        EXPECT_EQ(
+            memory_storage->nodes.getReadPrefetchBatchSize(),
+            std::min<UInt64>(prefetch_batch_size, KeeperMemNodesStorage::max_read_prefetch_batch_size));
+    };
+
+    /// The responses of a batch as the server would send them. Counts their errors in `errors`, if it is given.
+    const auto run_batch = [&](size_t batch, std::map<Error, size_t> * errors = nullptr)
+    {
+        std::vector<String> bytes;
+        for (const auto & response : storage.processLocalRequests(make_batch(batch), /*check_acl=*/true))
+        {
+            if (errors)
+                ++(*errors)[response.response->error];
+            WriteBufferFromOwnString out;
+            response.response->write(out, /*use_xid_64=*/false);
+            bytes.push_back(out.str());
+        }
+        return bytes;
+    };
+
+    /// Runs `batch` with each of `prefetch_batch_sizes` and compares the responses with `reference`.
+    const auto compare_with_reference = [&](
+        size_t batch, const std::vector<String> & reference, const std::vector<UInt64> & prefetch_batch_sizes, UInt64 parallel_read_threads = 4)
+    {
+        for (const UInt64 prefetch_batch_size : prefetch_batch_sizes)
+        {
+            SCOPED_TRACE(fmt::format("batch {}, prefetch {}, threads {}", batch, prefetch_batch_size, parallel_read_threads));
+            set_settings(prefetch_batch_size, parallel_read_threads);
+            const auto result = run_batch(batch);
+            ASSERT_EQ(result.size(), reference.size());
+            for (size_t i = 0; i < result.size(); ++i)
+                EXPECT_TRUE(result[i] == reference[i]) << "response " << i << " differs";
+        }
+    };
+
+    std::array<std::vector<String>, num_batches> references;
+    std::map<Error, size_t> errors;
+    for (size_t batch = 0; batch < num_batches; ++batch)
+    {
+        set_settings(1);
+        references[batch] = run_batch(batch, batch == 1 ? &errors : nullptr);
+    }
+    /// The comparison must not be between runs of only errors: the responses of batch 1 have both.
+    EXPECT_GT(errors[Error::ZOK], 0u);
+    EXPECT_GT(errors[Error::ZNONODE], 0u);
+    for (size_t batch = 0; batch < num_batches; ++batch)
+        ASSERT_NO_FATAL_FAILURE(compare_with_reference(batch, references[batch], {0, 3, 16, 64, 1000}));
+    /// Without the read pool, `KeeperReadThreadPool::execute` runs all the tasks as one range, so the groups are not
+    /// cut at chunk boundaries.
+    for (size_t batch = 0; batch < 2; ++batch)
+        ASSERT_NO_FATAL_FAILURE(compare_with_reference(batch, references[batch], {3, 16, 64, 1000}, /*parallel_read_threads=*/0));
+
+    /// Change the tree while a read view is outstanding, so that the elements of the changed nodes are copies.
+    auto read_view = storage.issueReadView();
+    for (size_t j = 0; j < 50; ++j)
+    {
+        auto set = std::make_shared<ZooKeeperSetRequest>();
+        set->path = fmt::format("/t/n{}", 6 * j);
+        set->data = node_data(j);
+        write_ok(set);
+        if (j < num_new_nodes)
+        {
+            auto remove = std::make_shared<ZooKeeperRemoveRequest>(); /// A persistent node without children.
+            remove->path = fmt::format("/t/n{}", 11 + 3 * j);
+            write_ok(remove);
+            create(fmt::format("/t/new{}", j), node_data(j + 1), false);
+        }
+    }
+
+    for (size_t batch = 0; batch < num_batches; ++batch)
+    {
+        set_settings(1);
+        ASSERT_NO_FATAL_FAILURE(compare_with_reference(batch, run_batch(batch), {16, 64}));
+    }
+    read_view.reset();
 }
 
 /// `removeCommittedNode` without an outstanding read view, which frees the key of the erased node. The set of children

@@ -1,7 +1,7 @@
 #include <Coordination/KeeperMemNodesStorage.h>
 
-#include <Coordination/KeeperStorage.h>
 #include <Coordination/CoordinationSettings.h>
+#include <Coordination/KeeperStorage.h>
 #include <Coordination/KeeperContext.h>
 #include <Coordination/KeeperSnapshotManager.h>
 #include <Coordination/ParallelScatter.h>
@@ -17,6 +17,7 @@
 
 #include <fmt/ranges.h>
 
+#include <algorithm>
 #include <atomic>
 #include <filesystem>
 #include <optional>
@@ -33,6 +34,11 @@ namespace CurrentMetrics
 
 namespace DB
 {
+
+namespace CoordinationSetting
+{
+    extern const CoordinationSettingsUInt64 read_prefetch_batch_size;
+}
 
 namespace ErrorCodes
 {
@@ -226,6 +232,11 @@ KeeperMemNode KeeperMemNode::copyFromSnapshotNode()
     node_copy.children = std::move(children);
     children.clear();
     return node_copy;
+}
+
+size_t KeeperMemNodesStorage::getReadPrefetchBatchSize() const
+{
+    return std::min<UInt64>(keeper_context->getCoordinationSettings()[CoordinationSetting::read_prefetch_batch_size], max_read_prefetch_batch_size);
 }
 
 KeeperMemNodesStorage::NodeHolder KeeperMemNodesStorage::getCommittedNode(std::string_view path)

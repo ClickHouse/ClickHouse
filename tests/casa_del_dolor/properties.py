@@ -2960,6 +2960,7 @@ keeper_settings = {
         "quorum_reads": true_false_lambda,
         "raft_limits_reconnect_limit": threshold_generator(0.2, 0.2, 0, 100),
         "raft_limits_response_limit": threshold_generator(0.2, 0.2, 0, 40),
+        "read_prefetch_batch_size": threshold_generator(0.2, 0.2, 0, 128),
         "reserved_log_items": threshold_generator(0.2, 0.2, 0, 100000),
         "rotate_log_storage_interval": threshold_generator(0.2, 0.2, 1, 100000),
         "session_shutdown_timeout": threshold_generator(
