@@ -19,6 +19,7 @@
 #include <Storages/MergeTree/ReplicatedMergeTreeAddress.h>
 #include <Common/SipHash.h>
 #include <Common/ZooKeeper/KeeperException.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
@@ -131,6 +132,8 @@ StorageDistributedMergeTree::StorageDistributedMergeTree(
 
 StorageDistributedMergeTree::~StorageDistributedMergeTree()
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageDistributedMergeTree::~StorageDistributedMergeTree");
+
     try
     {
         StorageDistributedMergeTree::shutdown(false);
@@ -148,6 +151,8 @@ StorageDistributedMergeTree::~StorageDistributedMergeTree()
 
 void StorageDistributedMergeTree::startup()
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageDistributedMergeTree::startup");
+
     if (shutdown_called)
         return;
 
@@ -168,6 +173,8 @@ void StorageDistributedMergeTree::startup()
 
 void StorageDistributedMergeTree::shutdown(bool is_drop)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageDistributedMergeTree::shutdown");
+
     if (placement_task)
         placement_task->deactivate();
 
@@ -258,6 +265,9 @@ void StorageDistributedMergeTree::activateReplica(const zkutil::ZooKeeperPtr & z
 
 void StorageDistributedMergeTree::deactivateReplica()
 {
+    /// The nodes are removed from Keeper here, whoever has called it.
+    auto component_guard = Coordination::setCurrentComponent("StorageDistributedMergeTree::deactivateReplica");
+
     {
         /// The nodes are removed if the session is still alive.
         MapWithMemoryTracking<String, zkutil::EphemeralNodeHolderPtr> locks;
@@ -574,6 +584,8 @@ void StorageDistributedMergeTree::onSyncedWithKeeper(const zkutil::ZooKeeperPtr 
 
 void StorageDistributedMergeTree::placementTask()
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageDistributedMergeTree::placementTask");
+
     if (shutdown_called)
         return;
 
@@ -1159,6 +1171,8 @@ MergeTreeData::DataPartPtr StorageDistributedMergeTree::tryGetSharedDiskPart(con
 
 void StorageDistributedMergeTree::drop()
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageDistributedMergeTree::drop");
+
     /// The parts that this replica has written to the shared disks are deleted along with the table:
     /// the other replicas must not look for them there.
     const NameSet shared_disks = getSharedDisks();
