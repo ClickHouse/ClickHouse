@@ -385,6 +385,15 @@ struct TokenPostingsInfo
         return ranges[idx].toStored(coarse_shift);
     }
     [[nodiscard]] size_t bytesAllocated() const;
+
+    /// The most row ids a segment can hold: distinct row ids of its closed row range, and no more than the token has.
+    /// Both checks compare stored values, which are ids of blocks of rows for a coarse index (see `getStoredRange`).
+    /// Readers bound the cardinality of a segment by it before they decode the segment or allocate for it.
+    [[nodiscard]] UInt64 getMaxSegmentCardinality(size_t segment_idx) const;
+
+    /// Throws `CORRUPTED_DATA` unless a decoded segment starts and ends at the row ids of its range and fits into it.
+    /// The postings cache shares a segment by its offset in the .pst file, so a cached one is checked by each token.
+    void checkSegmentRowRange(size_t segment_idx, UInt64 segment_cardinality, UInt64 first_row_id, UInt64 last_row_id) const;
 };
 
 using TokenPostingsInfoPtr = std::shared_ptr<TokenPostingsInfo>;

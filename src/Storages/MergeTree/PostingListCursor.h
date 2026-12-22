@@ -158,8 +158,8 @@ private:
     /// without decoding block data yet. No-op for shared-array cursors, which already hold the array.
     void prepareSegment(size_t segment_idx);
 
-    /// Reads and parses one compressed segment from `stream` into an immutable `PostingListSegment`.
-    /// Invoked on a cache miss (or directly when no posting cache is available).
+    /// Reads and parses one compressed segment from `stream` into an immutable `PostingListSegment`, checking only the segment
+    /// itself: `prepareSegment` compares it with the row range of the token. Invoked on a cache miss (or when there is no cache).
     PostingListSegment buildPostingSegment(size_t segment_idx);
 
     /// Advance to the first stored value >= target: a row id, or a block id of a coarse posting list.
