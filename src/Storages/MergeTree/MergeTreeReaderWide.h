@@ -2,10 +2,8 @@
 
 #include <cstdint>
 #include <functional>
-#include <mutex>
 #include <optional>
 #include <span>
-#include <unordered_map>
 
 #include <Core/NamesAndTypes.h>
 #include <Storages/MergeTree/ColumnsCache.h>
@@ -201,24 +199,10 @@ private:
     /// Only the part's own serialization tells a stream it lacks by design from a subcolumn its type lacks.
     bool isReadWithTypeInPart(const NameAndTypePair & name_and_type) const;
 
-    /// The positions of the part's columns dropped by a pending mutation. Empty for a part without recorded substreams.
-    std::vector<size_t> getPositionsOfDroppedColumns() const;
-
-    /// Whether only columns dropped by a pending mutation use the stream, so the mutation will remove it.
-    bool isStreamOnlyOfDroppedColumns(
-        const NameAndTypePair & name_and_type, const ISerialization::SubstreamPath & substream_path, const String & stream_name) const;
-
-    /// The name of the stream in the part, or nothing if the part doesn't have it or only dropped columns use it.
+    /// The name of the stream of the part, or nothing if the part doesn't have it. A column read in place of one that
+    /// a pending mutation drops has only the array sizes it shares with the columns of its `Nested` that stay: the
+    /// other streams named after it are the dropped column's.
     std::optional<String> getStreamName(const NameAndTypePair & name_and_type, const ISerialization::SubstreamPath & substream_path) const;
-
-    /// Only a stream that one of them records needs the counts below.
-    std::vector<size_t> positions_of_dropped_columns;
-
-    /// Read as if the part doesn't have them, the same as after the mutation. Counting the streams of all columns
-    /// costs a pass over all recorded substreams (every JSON path), so it is done once, only when a read meets
-    /// a stream of a dropped column. The prefixes thread pool resolves streams too, hence the `once_flag`.
-    mutable std::once_flag streams_only_of_dropped_columns_flag;
-    mutable NameSet streams_only_of_dropped_columns;
 
     /// `resolved` is the substream of `substream_path`, see `resolveSubstream`.
     ReadBuffer * getStream(

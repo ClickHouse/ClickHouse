@@ -47,6 +47,29 @@ namespace MergeTreeSetting
 namespace
 {
     using OffsetColumns = std::map<std::string, ColumnPtr>;
+
+    /// The columns of the part without those that pending mutations drop, or nothing if it has none of them.
+    std::optional<ColumnsDescription> getStoredColumnsWithoutDropped(const IMergeTreeDataPartInfoForReader & part, bool share_nested_offsets)
+    {
+        /// Projection parts take no mutations into account, see `isColumnDroppedByPendingMutation`.
+        auto alter_conversions = part.getAlterConversions();
+        if (!alter_conversions || !alter_conversions->hasDroppedColumns() || part.isProjectionPart())
+            return {};
+
+        NamesAndTypesList columns;
+        bool has_dropped = false;
+        for (const auto & column : part.getColumns())
+        {
+            if (alter_conversions->isColumnDropped(column.name, share_nested_offsets))
+                has_dropped = true;
+            else
+                columns.push_back(column);
+        }
+
+        if (!has_dropped)
+            return {};
+        return ColumnsDescription(std::move(columns));
+    }
 }
 namespace ErrorCodes
 {
@@ -69,8 +92,15 @@ IMergeTreeReader::IMergeTreeReader(
     const ValueSizeMap & avg_value_size_hints_)
     : data_part_info_for_read(data_part_info_for_read_)
     , avg_value_size_hints(avg_value_size_hints_)
-    , part_columns(data_part_info_for_read->isWidePart()
-        ? data_part_info_for_read->getColumnsDescriptionWithCollectedNested()
+    , stored_columns_without_dropped(getStoredColumnsWithoutDropped(
+        *data_part_info_for_read, (*storage_settings_)[MergeTreeSetting::share_nested_offsets]))
+    , part_columns_without_dropped(stored_columns_without_dropped && data_part_info_for_read->isWidePart()
+        && (*storage_settings_)[MergeTreeSetting::share_nested_offsets]
+        ? std::optional<ColumnsDescription>(Nested::collect(stored_columns_without_dropped->getAllPhysical()))
+        : std::nullopt)
+    , part_columns(part_columns_without_dropped ? *part_columns_without_dropped
+        : stored_columns_without_dropped ? *stored_columns_without_dropped
+        : data_part_info_for_read->isWidePart() ? data_part_info_for_read->getColumnsDescriptionWithCollectedNested()
         : data_part_info_for_read->getColumnsDescription())
     , uncompressed_cache(uncompressed_cache_)
     , columns_cache(columns_cache_)
@@ -111,6 +141,8 @@ IMergeTreeReader::IMergeTreeReader(
         auto column_and_serialization_in_part = getColumnAndSerializationInPart(column);
         const auto & column_to_read = columns_to_read.emplace_back(std::move(column_and_serialization_in_part.column));
         auto & serialization = column_and_serialization_in_part.serialization;
+        if (column_and_serialization_in_part.in_place_of_dropped)
+            columns_read_in_place_of_dropped.insert(column_to_read.name);
 
         /// DROP/CLEAR invalidates both the physical and the current name; such a column is not filled from the marker.
         const bool dropped = alter_conversions
@@ -224,6 +256,11 @@ const ValueSizeMap & IMergeTreeReader::getAvgValueSizeHints() const
 bool IMergeTreeReader::isColumnDroppedByPendingMutation(size_t pos) const
 {
     return isColumnDroppedByPendingMutation(columns_to_read[pos].getNameInStorage());
+}
+
+const ColumnsDescription & IMergeTreeReader::getStoredColumns() const
+{
+    return stored_columns_without_dropped ? *stored_columns_without_dropped : data_part_info_for_read->getColumnsDescription();
 }
 
 bool IMergeTreeReader::isColumnDroppedByPendingMutation(const String & name_in_part) const
@@ -675,12 +712,8 @@ std::optional<NameAndTypePair> IMergeTreeReader::tryGetColumnInPart(
     bool requested_as_nested,
     const std::optional<String> & nested_leaf_in_part) const
 {
-    /// A `Nested` leaf dropped by a pending mutation is read as if it is not in the part, as the mutation will leave it.
-    if (requested_as_nested && nested_leaf_in_part && isColumnDroppedByPendingMutation(*nested_leaf_in_part))
-        return {};
-
     auto name_in_part = Nested::concatenateName(name_in_storage, subcolumn_name);
-    const auto & stored_columns = data_part_info_for_read->getColumnsDescription();
+    const auto & stored_columns = getStoredColumns();
 
     /// The lookup goes through subcolumns because for a wide part the flattened columns of a `Nested` column are
     /// collected back into one column, whose subcolumns they become. A column of the table must not be answered that
@@ -791,22 +824,15 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
     std::optional<String> nested_leaf_in_part;
     auto name_pair = getStorageAndSubcolumnNameInPart(required_column, &nested_leaf_in_part);
     const bool requested_as_nested = isNested(required_column.getTypeInStorage());
-
-    /// A column `a.x` added again with a type that is not an array is not a member of `Nested`. While the `DROP` of the
-    /// old `a.x` is pending, that one must not be read as the subcolumn `x` of `a`: the column is missing from the part.
-    auto name_in_part = Nested::concatenateName(name_pair.first, name_pair.second);
-    if (!requested_as_nested && !part_columns.tryGetPhysical(name_in_part) && isColumnDroppedByPendingMutation(name_in_part))
-    {
-        NameAndTypePair missed_column{name_in_part, required_column.type};
-        return {missed_column, IDataType::getSerialization(missed_column)};
-    }
-
     auto column_in_part = tryGetColumnInPart(name_pair.first, name_pair.second, requested_as_nested, nested_leaf_in_part);
 
     const auto & infos = data_part_info_for_read->getSerializationInfos();
 
     if (!column_in_part)
     {
+        const bool in_place_of_dropped = stored_columns_without_dropped
+            && isColumnDroppedByPendingMutation(nested_leaf_in_part ? *nested_leaf_in_part : name_pair.first);
+
         /// A column `a.x` requested as the subcolumn `x` of a `Nested` column `a` is missing from a part that has another
         /// kind of column `a`, such as a `JSON` column. The streams of the `Nested` column, like its shared sizes `a.size0`,
         /// must not be looked up in that column, so the column is read as the missing column `a.x` in its own right.
@@ -816,7 +842,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
             if (parent_in_part && !isNested(parent_in_part->type))
             {
                 NameAndTypePair missed_column{Nested::concatenateName(name_pair.first, name_pair.second), required_column.type};
-                return {missed_column, IDataType::getSerialization(missed_column)};
+                return {missed_column, IDataType::getSerialization(missed_column), false, in_place_of_dropped};
             }
         }
 
@@ -835,7 +861,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
         }
 
         NameAndTypePair missed_column{name_pair.first, name_pair.second, type_in_part, requested_type_in_part};
-        return {missed_column, IDataType::getSerialization(missed_column), frozen};
+        return {missed_column, IDataType::getSerialization(missed_column), frozen, in_place_of_dropped};
     }
 
     /// The `Quantize` codec attaches a custom serialization that exposes companion subcolumns (`quantized`,
@@ -1201,14 +1227,10 @@ IMergeTreeReader::findColumnForOffsets(const NameAndTypePair & required_column) 
 
     /// Find column that has maximal number of matching
     /// offsets columns with required_column.
-    for (const auto & part_column : Nested::convertToSubcolumns(data_part_info_for_read->getColumns()))
+    for (const auto & part_column : Nested::convertToSubcolumns(getStoredColumns().getAllPhysical()))
     {
         auto name_in_storage = Nested::extractTableName(part_column.name);
         if (name_in_storage != required_name_in_storage)
-            continue;
-
-        /// A `Nested` leaf dropped by a pending mutation is not in the part as the mutation will leave it, so it has no sizes to lend.
-        if (part_column.isSubcolumn() && isColumnDroppedByPendingMutation(part_column.name))
             continue;
 
         auto serialization = data_part_info_for_read->getSerialization(part_column);

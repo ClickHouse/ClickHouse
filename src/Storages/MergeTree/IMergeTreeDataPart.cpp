@@ -4396,61 +4396,6 @@ std::optional<String> IMergeTreeDataPart::getStreamNameOrHashResolved(const Stri
     return getStreamNameOrHash(stream_name, extension, getDataPartStorage());
 }
 
-const String IMergeTreeDataPart::NOT_YET_WRITTEN_COLUMN_SUBSTREAM_PLACEHOLDER = "dummy";
-
-std::unordered_map<String, size_t> IMergeTreeDataPart::getStreamCounts(const Checksums & source_part_checksums, const Names & column_names) const
-{
-    std::unordered_map<String, size_t> stream_counts;
-    const auto & substreams_of_columns = getColumnsSubstreams();
-
-    for (const auto & column_name : column_names)
-    {
-        /// When columns_substreams.txt is available, prefer its recorded substreams over
-        /// enumerateStreams. The file is the ground truth of what streams exist on disk, and
-        /// for columns with a data-dependent dynamic structure (Dynamic, JSON) a state-less
-        /// enumerateStreams is incomplete: it stops after `dynamic_structure` and never reports
-        /// data-dependent substreams like `variant_discr`.
-        const auto * recorded_substreams = substreams_of_columns.tryGetColumnSubstreams(column_name);
-
-        /// A not-yet-written column in a new part carries only a single placeholder substream
-        /// (see getColumnsForNewDataPart). It has no real streams on disk yet, so we fall back
-        /// to enumerateStreams to preserve correct shared-stream accounting for regular columns
-        /// (e.g. Nested array sizes).
-        if (recorded_substreams && !(recorded_substreams->size() == 1 && (*recorded_substreams)[0] == NOT_YET_WRITTEN_COLUMN_SUBSTREAM_PLACEHOLDER))
-        {
-            for (const auto & substream : *recorded_substreams)
-            {
-                if (auto stream_name = getStreamNameOrHash(substream, ".bin", source_part_checksums))
-                    ++stream_counts[*stream_name];
-            }
-            continue;
-        }
-
-        /// Only a column the part physically holds has streams to count. The name of an absent
-        /// column must not be looked up in the part's serializations: a column named like a
-        /// subcolumn of another column (`a.size0` next to an `Array` column `a`) resolves to that
-        /// subcolumn's serialization, and the streams enumerated from it are the other column's.
-        /// Counting them here would mark the array's offsets as rewritten by the mutation and
-        /// skip hardlinking them, leaving the new part without them.
-        if (!getColumns().contains(column_name))
-            continue;
-
-        if (auto serialization = tryGetSerialization(column_name))
-        {
-            auto callback = [&](const ISerialization::SubstreamPath & substream_path)
-            {
-                auto stream_name = getStreamNameForColumn(column_name, substream_path, ".bin", source_part_checksums, storage.getSettings());
-                if (stream_name)
-                    ++stream_counts[*stream_name];
-            };
-
-            serialization->enumerateStreams(callback);
-        }
-    }
-
-    return stream_counts;
-}
-
 std::optional<String> IMergeTreeDataPart::getStreamNameForColumn(
     const String & column_name,
     const ISerialization::SubstreamPath & substream_path,

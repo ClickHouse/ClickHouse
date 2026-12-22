@@ -468,6 +468,12 @@ static MutationCommands coalesceSingletonRowMaskUpdates(
     return result;
 }
 
+/// Placeholder substream that `getColumnsForNewDataPart` records for a column that will be written
+/// later by the mutation and is therefore not yet present in the part. It is not a real stream and
+/// must never be resolved against the source part's checksums (a part may happen to contain a real
+/// column whose name collides with this sentinel).
+static const String NOT_YET_WRITTEN_COLUMN_SUBSTREAM_PLACEHOLDER = "dummy";
+
 /// The names are names of columns of the table, so they are looked up in the part with the identity that the
 /// table gives them (see `IMergeTreeDataPart::tryGetColumnForTable`): a column `a.x` that the part does not
 /// hold is not the path `x` of a `JSON` column `a`.
@@ -1881,7 +1887,7 @@ getColumnsForNewDataPart(
             if (fill_columns_substreams)
             {
                 new_columns_substreams.addColumn(it->name);
-                new_columns_substreams.addSubstreamToLastColumn(IMergeTreeDataPart::NOT_YET_WRITTEN_COLUMN_SUBSTREAM_PLACEHOLDER);
+                new_columns_substreams.addSubstreamToLastColumn(NOT_YET_WRITTEN_COLUMN_SUBSTREAM_PLACEHOLDER);
             }
 
             ++it;
@@ -2055,6 +2061,61 @@ static std::set<ProjectionDescriptionRawPtr> getProjectionsToRecalculate(
     return projections_to_recalc;
 }
 
+static std::unordered_map<String, size_t> getStreamCounts(
+    const MergeTreeDataPartPtr & data_part,
+    const MergeTreeDataPartChecksums & source_part_checksums,
+    const Names & column_names)
+{
+    std::unordered_map<String, size_t> stream_counts;
+    const auto & columns_substreams = data_part->getColumnsSubstreams();
+
+    for (const auto & column_name : column_names)
+    {
+        /// When columns_substreams.txt is available, prefer its recorded substreams over
+        /// enumerateStreams. The file is the ground truth of what streams exist on disk, and
+        /// for columns with a data-dependent dynamic structure (Dynamic, JSON) a state-less
+        /// enumerateStreams is incomplete: it stops after `dynamic_structure` and never reports
+        /// data-dependent substreams like `variant_discr`.
+        const auto * recorded_substreams = columns_substreams.tryGetColumnSubstreams(column_name);
+
+        /// A not-yet-written column in a new part carries only a single placeholder substream
+        /// (see getColumnsForNewDataPart). It has no real streams on disk yet, so we fall back
+        /// to enumerateStreams to preserve correct shared-stream accounting for regular columns
+        /// (e.g. Nested array sizes).
+        if (recorded_substreams && !(recorded_substreams->size() == 1 && (*recorded_substreams)[0] == NOT_YET_WRITTEN_COLUMN_SUBSTREAM_PLACEHOLDER))
+        {
+            for (const auto & substream : *recorded_substreams)
+            {
+                if (auto stream_name = IMergeTreeDataPart::getStreamNameOrHash(substream, ".bin", source_part_checksums))
+                    ++stream_counts[*stream_name];
+            }
+            continue;
+        }
+
+        /// Only a column the part physically holds has streams to count. The name of an absent
+        /// column must not be looked up in the part's serializations: a column named like a
+        /// subcolumn of another column (`a.size0` next to an `Array` column `a`) resolves to that
+        /// subcolumn's serialization, and the streams enumerated from it are the other column's.
+        /// Counting them here would mark the array's offsets as rewritten by the mutation and
+        /// skip hardlinking them, leaving the new part without them.
+        if (!data_part->getColumns().contains(column_name))
+            continue;
+
+        if (auto serialization = data_part->tryGetSerialization(column_name))
+        {
+            auto callback = [&](const ISerialization::SubstreamPath & substream_path)
+            {
+                auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(column_name, substream_path, ".bin", source_part_checksums, data_part->storage.getSettings());
+                if (stream_name)
+                    ++stream_counts[*stream_name];
+            };
+
+            serialization->enumerateStreams(callback);
+        }
+    }
+
+    return stream_counts;
+}
 
 /// Files of the columns that a mutation rewrites: they are not hardlinked from the source part.
 static NameSet collectFilesOfRewrittenColumns(
@@ -2068,9 +2129,9 @@ static NameSet collectFilesOfRewrittenColumns(
     if (!isWidePart(source_part))
         return files;
 
-    auto new_stream_counts = new_part->getStreamCounts(source_part->checksums, new_part->getColumns().getNames());
-    auto source_updated_stream_counts = source_part->getStreamCounts(source_part->checksums, updated_header.getNames());
-    auto new_updated_stream_counts = new_part->getStreamCounts(source_part->checksums, updated_header.getNames());
+    auto new_stream_counts = getStreamCounts(new_part, source_part->checksums, new_part->getColumns().getNames());
+    auto source_updated_stream_counts = getStreamCounts(source_part, source_part->checksums, updated_header.getNames());
+    auto new_updated_stream_counts = getStreamCounts(new_part, source_part->checksums, updated_header.getNames());
 
     /// Columns updated in patches should be rewritten by mutation.
     for (const auto & stream_name : updated_columns_in_patches)
@@ -2226,7 +2287,7 @@ static void registerCarriedColumnBases(
         if (updated_header.has(column.name))
             continue;
 
-        for (const auto & [stream_name, _] : new_part->getStreamCounts(source_part->checksums, Names{column.name}))
+        for (const auto & [stream_name, _] : getStreamCounts(new_part, source_part->checksums, Names{column.name}))
         {
             const String data_file = stream_name + ".bin";
             const bool renamed = std::any_of(
@@ -2258,7 +2319,7 @@ static NameToNameVector collectFilesForRenames(
     const StreamBaseManifestPtr & stream_base_manifest)
 {
     /// Collect counts for shared streams of different columns. As an example, Nested columns have shared stream with array sizes.
-    auto stream_counts = source_part->getStreamCounts(source_part->checksums, source_part->getColumns().getNames());
+    auto stream_counts = getStreamCounts(source_part, source_part->checksums, source_part->getColumns().getNames());
 
     NameToNameVector rename_vector;
     NameSet collected_names;
@@ -2307,7 +2368,7 @@ static NameToNameVector collectFilesForRenames(
         /// enumerateStreams misses the data-dependent streams of a column with dynamic subcolumns, which would stay
         /// in the part.
         const auto * substreams = source_part->getColumnsSubstreams().tryGetColumnSubstreams(column_name);
-        if (substreams && !(substreams->size() == 1 && (*substreams)[0] == IMergeTreeDataPart::NOT_YET_WRITTEN_COLUMN_SUBSTREAM_PLACEHOLDER))
+        if (substreams && !(substreams->size() == 1 && (*substreams)[0] == NOT_YET_WRITTEN_COLUMN_SUBSTREAM_PLACEHOLDER))
         {
             for (const auto & substream : *substreams)
                 remove_stream(IMergeTreeDataPart::getStreamNameOrHash(substream, ".bin", source_part->checksums));
@@ -2499,8 +2560,8 @@ static NameToNameVector collectFilesForRenames(
                 /// Remove files for streams that exist in source_part,
                 /// but were removed in new_part by MODIFY COLUMN or MATERIALIZE COLUMN from
                 /// type with higher number of streams (e.g. LowCardinality -> String).
-                auto old_streams = source_part->getStreamCounts(source_part->checksums, source_part->getColumns().getNames());
-                auto new_streams = new_part->getStreamCounts(source_part->checksums, source_part->getColumns().getNames());
+                auto old_streams = getStreamCounts(source_part, source_part->checksums, source_part->getColumns().getNames());
+                auto new_streams = getStreamCounts(new_part, source_part->checksums, source_part->getColumns().getNames());
 
                 for (const auto & [old_stream, _] : old_streams)
                 {
@@ -2546,8 +2607,8 @@ static NameToNameVector collectFilesForRenames(
 
         if (!columns_not_stored.empty())
         {
-            auto streams_of_new_part = new_part->getStreamCounts(source_part->checksums, new_part_columns.getNames());
-            for (const auto & [stream_name, _] : source_part->getStreamCounts(source_part->checksums, columns_not_stored))
+            auto streams_of_new_part = getStreamCounts(new_part, source_part->checksums, new_part_columns.getNames());
+            for (const auto & [stream_name, _] : getStreamCounts(source_part, source_part->checksums, columns_not_stored))
             {
                 if (!streams_of_new_part.contains(stream_name))
                 {

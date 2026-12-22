@@ -636,6 +636,9 @@ public:
     static String getFileNameForStream(const NameAndTypePair & column, const SubstreamPath & path, const StreamFileNameSettings & settings);
     static String getFileNameForStream(const String & name_in_storage, const SubstreamPath & path, const StreamFileNameSettings & settings);
 
+    /// Whether the stream is the array sizes of a column of a `Nested`, which its columns share (named after the `Nested`).
+    static bool isPossibleOffsetsOfNested(const SubstreamPath & path);
+
     /// The part of a stream file name that depends on the column only. A part writer asks for the streams of
     /// one column for every granule, and makes this part once.
     struct StreamFileNamePrefix

@@ -88,7 +88,6 @@ MergeTreeReaderWide::MergeTreeReaderWide(
 
     try
     {
-        positions_of_dropped_columns = getPositionsOfDroppedColumns();
         column_kinds.resize(columns_to_read.size());
         for (size_t i = 0; i < columns_to_read.size(); ++i)
         {
@@ -1126,65 +1125,23 @@ void MergeTreeReaderWide::addStreams(
         kind.absent_from_part = true;
 }
 
-std::vector<size_t> MergeTreeReaderWide::getPositionsOfDroppedColumns() const
-{
-    if (!alter_conversions || data_part_info_for_read->isProjectionPart())
-        return {};
-
-    /// A borrowed part has no `IMergeTreeDataPart` (see `getDataPart`), and a part without `columns_substreams.txt`
-    /// has no exact list of its streams: both are read as before.
-    auto data_part = data_part_info_for_read->getDataPart();
-    if (!data_part || data_part->getColumnsSubstreams().empty())
-        return {};
-
-    std::vector<size_t> result;
-    for (const auto & column : data_part_info_for_read->getColumns())
-        if (isColumnDroppedByPendingMutation(column.name))
-            result.push_back(*data_part->getColumnPosition(column.name));
-
-    return result;
-}
-
-bool MergeTreeReaderWide::isStreamOnlyOfDroppedColumns(
-    const NameAndTypePair & name_and_type, const ISerialization::SubstreamPath & substream_path, const String & stream_name) const
-{
-    const auto & columns_substreams = data_part_info_for_read->getColumnsSubstreams();
-    auto is_substream_of_column = [&](size_t position)
-    {
-        return columns_substreams.tryGetSubstreamPosition(position, name_and_type, substream_path, storage_settings).has_value();
-    };
-
-    if (!std::ranges::any_of(positions_of_dropped_columns, is_substream_of_column))
-        return false;
-
-    /// The same streams as the mutation removes: those that no other column of the part uses.
-    std::call_once(streams_only_of_dropped_columns_flag, [&]
-    {
-        auto data_part = data_part_info_for_read->getDataPart();
-        const auto & checksums = data_part_info_for_read->getChecksums();
-        auto column_names = data_part->getColumns().getNames();
-        Names dropped_columns;
-        for (size_t position : positions_of_dropped_columns)
-            dropped_columns.push_back(column_names[position]);
-
-        auto stream_counts_of_dropped_columns = data_part->getStreamCounts(checksums, dropped_columns);
-        auto stream_counts = data_part->getStreamCounts(checksums, column_names);
-        for (const auto & [name, count] : stream_counts_of_dropped_columns)
-            if (count == stream_counts[name])
-                streams_only_of_dropped_columns.insert(name);
-    });
-
-    return streams_only_of_dropped_columns.contains(stream_name);
-}
-
 std::optional<String> MergeTreeReaderWide::getStreamName(
     const NameAndTypePair & name_and_type, const ISerialization::SubstreamPath & substream_path) const
 {
-    auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(
+    if (!columns_read_in_place_of_dropped.empty() && columns_read_in_place_of_dropped.contains(name_and_type.name))
+    {
+        /// The only streams shared by several columns are the array sizes of a `Nested` column, named after it.
+        /// They stay while it has a column in the part.
+        if (!ISerialization::isPossibleOffsetsOfNested(substream_path))
+            return {};
+
+        auto nested_in_part = part_columns.tryGetPhysical(Nested::extractTableName(name_and_type.getNameInStorage()));
+        if (!nested_in_part || !isNested(nested_in_part->type))
+            return {};
+    }
+
+    return IMergeTreeDataPart::getStreamNameForColumn(
         name_and_type, substream_path, DATA_FILE_EXTENSION, data_part_info_for_read->getChecksums(), storage_settings);
-    if (stream_name && isStreamOnlyOfDroppedColumns(name_and_type, substream_path, *stream_name))
-        return {};
-    return stream_name;
 }
 
 bool MergeTreeReaderWide::isReadWithTypeInPart(const NameAndTypePair & name_and_type) const

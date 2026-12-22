@@ -499,7 +499,7 @@ String ISerialization::getFileNameForStream(const NameAndTypePair & column, cons
     return getFileNameForStream(column.getNameInStorage(), path, settings);
 }
 
-static bool isPossibleOffsetsOfNested(const ISerialization::SubstreamPath & path)
+bool ISerialization::isPossibleOffsetsOfNested(const SubstreamPath & path)
 {
     /// Arrays of Nested cannot be inside other types.
     /// So it's ok to check only first element of path.
