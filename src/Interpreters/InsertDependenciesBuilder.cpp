@@ -22,6 +22,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageValues.h>
 
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/ProcessList.h>
@@ -2081,7 +2082,8 @@ Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) cons
         auto type = description->type;
         if (isNullableOrLowCardinalityNullable(column.type) && !isNullableOrLowCardinalityNullable(type))
         {
-            type = makeNullableOrLowCardinalityNullableSafe(type);
+            /// `SimpleAggregateFunction` cannot be inside `Nullable`, so the NULL-carrying type uses its storage type.
+            type = makeNullableOrLowCardinalityNullableSafe(removeSimpleAggregateFunction(type, column.type));
             nulls_from_source_only[i] = true;
         }
         column = ColumnWithTypeAndName(type, column.name);
