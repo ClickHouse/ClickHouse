@@ -329,11 +329,16 @@ def test_filtering_files_multinode(started_cluster, mode):
     else:
         log_line = lambda failed_file: f"StorageS3Queue (r.{table_name}): Skipping file {failed_file}: Failed"
 
-    skips = [node.contains_in_log(log_line(failed_files[i])) for i, node in enumerate(nodes)]
-    if mode == "exclusive":
-        assert all(skips)
-    else:
-        assert any(skips)
+    def failed_files_skipped():
+        skips = [node.contains_in_log(log_line(failed_files[i])) for i, node in enumerate(nodes)]
+        return all(skips) if mode == "exclusive" else any(skips)
+
+    # The skip is logged by a later listing, on the node the hash ring assigns the file to.
+    for _ in range(30):
+        if failed_files_skipped():
+            break
+        time.sleep(1)
+    assert failed_files_skipped()
 
 
 def test_exclusive_replica_macro_after_restart(started_cluster):
