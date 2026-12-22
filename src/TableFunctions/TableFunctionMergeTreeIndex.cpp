@@ -235,7 +235,9 @@ ColumnsDescription TableFunctionMergeTreeIndex::getColumns(const ResolvedSource 
             Names{"offset_in_compressed_file", "offset_in_decompressed_block"});
 
         auto data_parts = merge_tree->getDataPartsVectorForInternalUsage();
-        auto columns_list = Nested::convertToSubcolumns(metadata_snapshot->getColumns().getAllPhysical());
+        /// The physical columns, as the parts are written: a collected Nested column would render other stream names
+        /// than its flattened members have.
+        auto columns_list = metadata_snapshot->getColumns().getAllPhysical();
         const auto & storage_settings = merge_tree->getSettings();
 
         for (const auto & column : columns_list)
