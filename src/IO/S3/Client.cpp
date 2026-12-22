@@ -1400,7 +1400,14 @@ void Client::checkHttpRequestDestination(const Aws::AmazonWebServiceRequest & re
 
     if (!bucket.empty())
     {
-        if (remote_host_filter.isBucketAllowed(host, port, bucket))
+        /// A path-style request goes to `<endpoint host>/<bucket>/<key>`. Accept it only when the bucket
+        /// on the wire is the bucket of the request: an SDK authority rewrite keeps the original path, so a
+        /// virtual-hosted request for `root` with key `secret/key` becomes a request for bucket `secret`.
+        const String & path = destination.getPath();
+        const String path_bucket_prefix = "/" + bucket;
+        const bool path_addresses_bucket = path.starts_with(path_bucket_prefix)
+            && (path.size() == path_bucket_prefix.size() || path[path_bucket_prefix.size()] == '/');
+        if (path_addresses_bucket && remote_host_filter.isBucketAllowed(host, port, bucket))
             return;
 
         /// A virtual-hosted style request goes to `<bucket>.<endpoint host>`.

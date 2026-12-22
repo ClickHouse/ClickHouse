@@ -8,6 +8,9 @@
         <host>path_style.s3.resolver:8080</host>
         <host>s3.amazonaws.com:8080</host>
         <host_regexp>.*\.amazonaws\.com</host_regexp>
+        <host>scoped.s3.resolver:8080</host>
+        <!-- Only bucket `scoped` is allowed on `bucketpolicy`. -->
+        <s3_bucket>bucketpolicy:8080/scoped</s3_bucket>
     </remote_url_allow_hosts>
     <!-- Keep retries low so the test fails fast. -->
     <s3_retry_attempts>1</s3_retry_attempts>

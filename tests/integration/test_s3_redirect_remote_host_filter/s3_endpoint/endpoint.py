@@ -16,6 +16,9 @@
 # with the authority taken from `Location`, keeping the original path and port.
 # `fragment` does the same with an authority `<own IP>#s3.amazonaws.com`, which matches the
 # allow-listed `.*\.amazonaws\.com` as a whole, while the transport connects to `<own IP>`.
+# A virtual-hosted request for bucket `scoped` with key `secret/key` is redirected with a region hint
+# to `bucketpolicy`, where only bucket `scoped` is allowed. The AWS SDK keeps the original path, so
+# its retry would address bucket `secret` path-style there.
 import socket
 
 from bottle import request, response, route, run
@@ -31,6 +34,8 @@ VIRTUAL_HOSTED_RETRY_TARGET = "virtual.s3.resolver:8080"
 PATH_STYLE_RETRY_TARGET = "s3.resolver:8080"
 AWS_ENDPOINT = "s3.amazonaws.com:8080"
 AWS_REGION_ENDPOINT = "s3.me-south-1.amazonaws.com:8080"
+BUCKET_SCOPED_INITIAL = "scoped.s3.resolver:8080"
+BUCKET_SCOPED_REDIRECT_TARGET = "bucketpolicy:8080"
 
 followed_redirect = {"hit": False}
 initial_requests = {"network": 0}
@@ -71,7 +76,12 @@ def server(_bucket, _path=""):
             response.set_header("ETag", '"etag"')
             return ""
 
-    if request.urlparts.netloc in (VIRTUAL_HOSTED_RETRY_TARGET, PATH_STYLE_RETRY_TARGET, REDIRECT_TARGET):
+    if request.urlparts.netloc in (
+        VIRTUAL_HOSTED_RETRY_TARGET,
+        PATH_STYLE_RETRY_TARGET,
+        REDIRECT_TARGET,
+        BUCKET_SCOPED_REDIRECT_TARGET,
+    ):
         followed_redirect["hit"] = True
         return "followed"
 
@@ -83,6 +93,15 @@ def server(_bucket, _path=""):
         response.status = 403
         response.content_type = "application/xml"
         return "<Error><Code>AccessDenied</Code><Message>AccessDenied</Message></Error>"
+
+    if request.urlparts.netloc == BUCKET_SCOPED_INITIAL:
+        response.set_header("x-amz-bucket-region", "eu-west-1")
+        response.set_header("Location", "http://" + BUCKET_SCOPED_REDIRECT_TARGET + request.urlparts.path)
+        response.status = 301
+        response.content_type = "application/xml"
+        return "<Error><Code>PermanentRedirect</Code><Endpoint>{}</Endpoint></Error>".format(
+            BUCKET_SCOPED_REDIRECT_TARGET
+        )
 
     if _bucket in initial_requests:
         initial_requests[_bucket] += 1
