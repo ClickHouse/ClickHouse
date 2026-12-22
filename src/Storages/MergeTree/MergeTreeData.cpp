@@ -9694,8 +9694,30 @@ void MergeTreeData::checkPartDuplicate(MutableDataPartPtr & part, Transaction & 
     }
 }
 
+/// See `MergeTreeData::takeover_publication_mutex`: the lock under which a part is published in the leadership
+/// epoch `epoch`. Throws if this server is taking over the lease, or is not the writable leader of that epoch.
+static std::shared_lock<SharedMutex> lockPublicationAtEpoch(const MergeTreeData & data, UInt64 epoch, const String & part_name)
+{
+    std::shared_lock publication_lock(data.takeover_publication_mutex, std::try_to_lock);
+    if (!publication_lock.owns_lock())
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+            "Cannot publish part {}: this instance is taking over the leader lease, "
+            "and the operation was admitted in an earlier leadership epoch",
+            part_name);
+
+    data.assertWritableLeaderAtEpoch(epoch);
+    return publication_lock;
+}
+
 void MergeTreeData::preparePartForCommit(MutableDataPartPtr & part, Transaction & out_transaction, DataPartsLock &, bool need_rename, bool rename_in_transaction)
 {
+    /// A part that is renamed right here is published like the ones of `Transaction::renameParts`: the epoch is
+    /// checked and the directory is renamed under one lock. Before anything of the part is changed, so that
+    /// a refused publication leaves a temporary part.
+    std::shared_lock<SharedMutex> publication_lock;
+    if (need_rename && !rename_in_transaction && out_transaction.publish_fence_epoch)
+        publication_lock = lockPublicationAtEpoch(*this, *out_transaction.publish_fence_epoch, part->name);
+
     part->is_temp = false;
     part->setState(DataPartState::PreActive);
 
@@ -15192,14 +15214,7 @@ void MergeTreeData::Transaction::renameParts()
             /// the fence before each rename, and undo the renames already done if it fails.
             try
             {
-                publication_lock = std::shared_lock(data.takeover_publication_mutex, std::try_to_lock);
-                if (!publication_lock.owns_lock())
-                    throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
-                        "Cannot publish part {}: this instance is taking over the leader lease, "
-                        "and the operation was admitted in an earlier leadership epoch",
-                        part_need_rename->name);
-
-                data.assertWritableLeaderAtEpoch(*publish_fence_epoch);
+                publication_lock = lockPublicationAtEpoch(data, *publish_fence_epoch, part_need_rename->name);
             }
             catch (...)
             {

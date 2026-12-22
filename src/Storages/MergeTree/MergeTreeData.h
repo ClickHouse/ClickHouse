@@ -911,7 +911,8 @@ public:
     virtual void stepDownFromLeadershipEpoch(UInt64 /*epoch*/) const noexcept {}
 
     /// Under `leader_election`. A publication of a part holds it shared from the check of the leadership epoch
-    /// until the temporary directory has the name of the part (`Transaction::renameParts`). A node that has
+    /// until the temporary directory has the name of the part (`Transaction::renameParts`, and
+    /// `preparePartForCommit` for a part that is renamed outside the transaction). A node that has
     /// acquired the lease holds it exclusively from before it lists the parts of the shared storage until it has
     /// renamed the temporary directories of the earlier leaders (see `renameTemporaryDirectoriesOfEarlierLeaders`).
     ///
