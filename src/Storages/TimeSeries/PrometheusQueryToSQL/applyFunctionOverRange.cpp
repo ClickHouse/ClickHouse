@@ -314,7 +314,7 @@ SQLQueryPiece makeInstantVectorGridFromRange(
     if (from_scalar)
     {
         /// A scalar has no metric name.
-        res.metric_name_dropped = true;
+        res.metric_name_count = MetricNameCount::ZERO;
     }
     else if (drop_metric_name)
     {
