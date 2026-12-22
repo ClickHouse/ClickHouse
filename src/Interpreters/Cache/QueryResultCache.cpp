@@ -406,9 +406,6 @@ bool isSubquerySpecificSetting(const String & setting_name)
 bool settingDoesNotAffectQueryResultCache(const String & setting_name)
 {
     return setting_name == "log_comment"
-        /// As of today, the output format settings only affect the final output.
-        /// However, it should be taken with caution - we should not use these settings in deterministic SQL functions.
-        || setting_name.starts_with("output_format_")
         /// This setting is used to tune the server response, but does not affect the query behavior.
         /// An example why it should not affect query caching:
         /// - if you run a query as usual, and then run the same query with asking the server
