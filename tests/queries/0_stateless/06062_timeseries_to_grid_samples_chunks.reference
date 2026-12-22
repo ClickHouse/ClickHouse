@@ -1,0 +1,11 @@
+samples	78264
+cases	48
+scalar add, one thread	48	48
+scalar add, parallel, small blocks	48	48
+addMany, one array per run	48	48
+addMany, arrays of 7 samples	48	48
+addMany, one array per case	48	48
+merge of partial states, ascending	48	48
+merge of partial states, descending	48	48
+serialization of a whole state	48	48
+merge of deserialized states	48	48

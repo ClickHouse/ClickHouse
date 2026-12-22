@@ -180,11 +180,20 @@ private:
         DataLakeStorageSettingsPtr storage_settings,
         DataLake::DataLakeTableFormat table_format) const;
 
-    static std::string
-    getStorageEndpointForTable(const DatabaseDataLakeSettings & settings, const DataLake::TableMetadata & table_metadata);
+    struct TableLocation
+    {
+        String url;
+        String endpoint;
+    };
 
-    NamedCollectionPtr
-    checkNewTableCredentials(const DatabaseDataLakeSettings & settings, std::optional<DatabaseDataLakeStorageType> type) const;
+    static TableLocation getTableLocation(
+        const DatabaseDataLakeSettings & settings, const DataLake::ICatalog & catalog, const DataLake::TableMetadata & table_metadata);
+
+    /// Returns the collection if its URL still needs to be checked against the namespace location.
+    NamedCollectionPtr checkNewTableCredentials(
+        const DatabaseDataLakeSettings & settings,
+        const DataLake::ICatalog & catalog,
+        std::optional<DatabaseDataLakeStorageType> type) const;
 
     struct TableEngineArgs
     {

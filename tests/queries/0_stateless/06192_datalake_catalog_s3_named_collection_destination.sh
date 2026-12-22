@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 created = []
 drops = []
+overrides = {}
 
 
 class Catalog(BaseHTTPRequestHandler):
@@ -49,7 +50,7 @@ class Catalog(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.partition("?")[0]
         if path == "/v1/config":
-            self.reply({"defaults": {"default-base-location": "abfss://wh@lake.dfs.core.windows.net/"}, "overrides": {}})
+            self.reply({"defaults": {"default-base-location": "abfss://wh@lake.dfs.core.windows.net/"}, "overrides": overrides})
         elif path == "/v1/namespaces/ns":
             self.reply({"namespace": ["ns"], "properties": {"location": "s3://bucket/ns"}})
         elif path == "/v1/namespaces/ns/tables/existing":
@@ -101,7 +102,8 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Catalog) as server:
         query(cleanup)
         query(f"CREATE NAMED COLLECTION {nc} AS url='s3://bucket/ns/existing' NOT OVERRIDABLE, "
               "access_key_id='key', secret_access_key='secret'")
-        query(f"CREATE DATABASE {db} ENGINE = DataLakeCatalog('{url}', {nc}) SETTINGS catalog_type='rest', warehouse='demo'")
+        create_database = f"CREATE DATABASE {db} ENGINE = DataLakeCatalog('{url}', {nc}) SETTINGS catalog_type='rest', warehouse='demo'"
+        query(create_database)
         # The table is on S3 despite the Azure default. Its endpoint takes precedence over its matching location.
         query(f"DESCRIBE TABLE {db}.`ns.existing`", reject=True)
         # Without an explicit endpoint the new table's location comes from the namespace.
@@ -113,6 +115,17 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Catalog) as server:
         query(create)
         assert created == ["new"], created
         print("Created at the allowed location")
+        # Reload the catalog with a default endpoint. A matching S3 location no longer suffices.
+        query(f"DROP DATABASE {db} SYNC")
+        overrides["s3.endpoint"] = f"{url}/storage"
+        query(create_database)
+        query(f"DESCRIBE TABLE {db}.`ns.new`", reject=True)
+        query(f"ALTER NAMED COLLECTION {nc} SET url='s3://bucket/ns/another' NOT OVERRIDABLE")
+        query(f"CREATE TABLE {db}.`ns.another` (id Int64) ENGINE = IcebergS3", reject=True)
+        assert created == ["new"], created
+        # The table-specific endpoint still takes precedence over the catalog default.
+        query(f"ALTER NAMED COLLECTION {nc} SET url='{url}/storage' NOT OVERRIDABLE")
+        query(f"DESCRIBE TABLE {db}.`ns.existing`", reject=True)
         query(f"EXISTS TABLE {db}.`ns.held`")
         assert len(drops) == 1 and drops[0].returncode == 0, drops
         print("Released collection while a reader holds the database")
