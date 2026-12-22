@@ -6067,8 +6067,8 @@ void StorageMergeTree::removeCommittingBlock(CommittingBlock block)
 
 std::unique_ptr<PlainCommittingBlockHolder> StorageMergeTree::allocateBlockNumber(CommittingBlock::Op op)
 {
-    /// Declared before the lock: if the insertion below throws, the destructor of the holder locks the mutex again,
-    /// so it must run after the unlock.
+    /// Declared before the lock: if the insertion below throws, the holder's destructor calls `removeCommittingBlock`,
+    /// which locks `committing_blocks_mutex` again, so it must be destroyed after the lock is released.
     std::unique_ptr<PlainCommittingBlockHolder> block_holder;
     std::lock_guard lock(committing_blocks_mutex);
 
