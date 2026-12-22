@@ -83,3 +83,10 @@ WHERE (toUInt8(__table1.x + 2) AND toUInt8(__table1.x + 2))
 0		0	1
 1	1	1	1
 2	2	0	1
+-- an ASOF join takes its keys and its inequality out of the operands of ON: they are kept as they are written
+3
+0
+3
+-- the other joins take a constant
+3
+0

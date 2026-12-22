@@ -2178,6 +2178,9 @@ public:
     TableExpressionNodes preserved_join_tables;
     /// the join evaluates an input-less conjunct of ON with its left side
     bool join_left_side_preserved = false;
+    /// The ON expression of an ASOF join is visited. The join takes its keys and its inequality out of the expression,
+    /// so the expression has to keep them: it is not a constant even if it cannot hold.
+    bool is_asof_join_expression = false;
 
     /// Whether the join may evaluate `node` with a preserved side: it reads a column of `preserved_join_tables` (constant folding in the
     /// join can drop every other column), or no column outside lambda and `indexHint` arguments, as the join evaluates that on the left.
@@ -2217,13 +2220,15 @@ public:
         return !reads_other_table;
     }
 
-    void visitWithPreservedJoinSides(QueryTreeNodePtr & node, TableExpressionNodes tables, bool left_side_preserved)
+    void visitWithPreservedJoinSides(QueryTreeNodePtr & node, TableExpressionNodes tables, bool left_side_preserved, bool is_asof)
     {
         std::swap(preserved_join_tables, tables);
         std::swap(join_left_side_preserved, left_side_preserved);
+        std::swap(is_asof_join_expression, is_asof);
         visit(node);
         std::swap(preserved_join_tables, tables);
         std::swap(join_left_side_preserved, left_side_preserved);
+        std::swap(is_asof_join_expression, is_asof);
     }
 
     bool needChildVisit(QueryTreeNodePtr & parent, QueryTreeNodePtr & child)
@@ -2237,7 +2242,7 @@ public:
         /// a subquery is a separate query, the sides of a join around it do not apply
         if (isQueryOrUnionNode(child))
         {
-            visitWithPreservedJoinSides(child, {}, false);
+            visitWithPreservedJoinSides(child, {}, false, false);
             return false;
         }
 
@@ -2259,7 +2264,7 @@ public:
                 || (join_node->getKind() == JoinKind::Right && isGlobalJoin(*join_node, getSettings()));
         }
 
-        visitWithPreservedJoinSides(child, std::move(tables), left_side_preserved);
+        visitWithPreservedJoinSides(child, std::move(tables), left_side_preserved, join_node->getStrictness() == JoinStrictness::Asof);
         return false;
     }
 
@@ -2401,6 +2406,11 @@ private:
 
         /// No value has the type `Nothing`, so there is no constant to fold such a function to.
         if (arguments.size() < 2 || isNothing(removeNullable(result_type)))
+            return;
+
+        /// An ASOF join finds its keys and its inequality among the operands of its ON expression, and refuses
+        /// an expression without them, so the operands stay as they are written there.
+        if (is_asof_join_expression)
             return;
 
         /// What was seen of an expression: bit 0 is set for the expression itself, bit 1 for its negation,

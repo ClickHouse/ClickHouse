@@ -98,4 +98,12 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT x, s,
 SELECT x, s, x = 1 AND s LIKE '%1%' AND s LIKE '%1%' AS c, count() FROM t_boolean_laws WHERE id IN (1, 2) GROUP BY GROUPING SETS ((x, s), (x = 1 AND s LIKE '%1%')) ORDER BY ALL SETTINGS optimize_redundant_logical_operands = 1;
 SELECT x, s, x = 1 AND s LIKE '%1%' AND s LIKE '%1%' AS c, count() FROM t_boolean_laws WHERE id IN (1, 2) GROUP BY GROUPING SETS ((x, s), (x = 1 AND s LIKE '%1%')) ORDER BY ALL SETTINGS optimize_redundant_logical_operands = 0;
 
+SELECT '-- an ASOF join takes its keys and its inequality out of the operands of ON: they are kept as they are written';
+SELECT count() FROM (SELECT number AS k, number AS ts, toBool(number % 2) AS p FROM numbers(3)) AS l ASOF LEFT JOIN (SELECT number AS k, number AS ts FROM numbers(3)) AS r ON l.k = r.k AND l.ts >= r.ts AND l.p AND NOT l.p;
+SELECT count() FROM (SELECT number AS k, number AS ts, toBool(number % 2) AS p FROM numbers(3)) AS l ASOF INNER JOIN (SELECT number AS k, number AS ts FROM numbers(3)) AS r ON l.k = r.k AND l.ts >= r.ts AND l.p AND NOT l.p;
+SELECT count() FROM (SELECT number AS k, number AS ts, toBool(number % 2) AS p FROM numbers(3)) AS l ASOF LEFT JOIN (SELECT number AS k, number AS ts FROM numbers(3)) AS r ON l.k = r.k AND l.ts >= r.ts AND l.p AND l.p AND 5;
+SELECT '-- the other joins take a constant';
+SELECT count() FROM (SELECT number AS k, number AS ts, toBool(number % 2) AS p FROM numbers(3)) AS l LEFT JOIN (SELECT number AS k, number AS ts FROM numbers(3)) AS r ON l.k = r.k AND l.p AND NOT l.p;
+SELECT count() FROM (SELECT number AS k, number AS ts, toBool(number % 2) AS p FROM numbers(3)) AS l INNER JOIN (SELECT number AS k, number AS ts FROM numbers(3)) AS r ON l.k = r.k AND l.p AND NOT l.p;
+
 DROP TABLE t_boolean_laws;
