@@ -81,12 +81,34 @@ bool injectRequiredColumnsRecursively(
     const GetColumnsOptions & options,
     Names & columns,
     NameSet & required_columns,
-    NameSet & injected_columns)
+    NameSet & injected_columns,
+    bool is_default_dependency)
 {
     /// This is needed to prevent stack overflow in case of cyclic defaults or
     /// huge AST which for some reason was not validated on parsing/interpreter
     /// stages.
     checkStackSize();
+
+    /// In a default expression a name of an `EPHEMERAL` column means that column, as on insert, not a stored subcolumn
+    /// of the same name, which `StorageSnapshot` resolves it to. The column is not stored: it is evaluated from its own
+    /// default, so the inputs of that are read instead.
+    if (is_default_dependency)
+    {
+        if (auto ephemeral_default = storage_snapshot->metadata->getColumns().getDefault(column_name);
+            ephemeral_default && ephemeral_default->kind == ColumnDefaultKind::Ephemeral)
+        {
+            IdentifierNameSet identifiers;
+            if (ephemeral_default->expression)
+                ephemeral_default->expression->collectIdentifierNames(identifiers);
+
+            bool result = false;
+            for (const auto & identifier : identifiers)
+                result |= injectRequiredColumnsRecursively(
+                    identifier, storage_snapshot, alter_conversions, data_part_info_for_reader, index_read_tasks,
+                    options, columns, required_columns, injected_columns, /*is_default_dependency=*/ true);
+            return result;
+        }
+    }
 
     auto add_column = [&](const String & name)
     {
@@ -185,7 +207,7 @@ bool injectRequiredColumnsRecursively(
     for (const auto & identifier : identifiers)
         result |= injectRequiredColumnsRecursively(
             identifier, storage_snapshot, alter_conversions, data_part_info_for_reader, index_read_tasks,
-            options, columns, required_columns, injected_columns);
+            options, columns, required_columns, injected_columns, /*is_default_dependency=*/ true);
 
     return result;
 }
@@ -260,7 +282,8 @@ NameSet injectRequiredColumns(
             options,
             columns,
             required_columns,
-            injected_columns);
+            injected_columns,
+            /*is_default_dependency=*/ false);
     }
 
     /** Add a column of the minimum size.

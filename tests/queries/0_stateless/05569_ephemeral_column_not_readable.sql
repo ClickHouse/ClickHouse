@@ -72,3 +72,29 @@ DROP TABLE t_eph_join;
 DROP TABLE t_eph_mv;
 DROP TABLE t_eph_mv_src;
 DROP TABLE t_eph_mv_dst;
+
+-- A stored `DEFAULT` added later reads the `EPHEMERAL` column, as on insert, not the stored subcolumn of the same name.
+DROP TABLE IF EXISTS t_eph_default_collision;
+CREATE TABLE t_eph_default_collision (id UInt8, b UInt64, a Array(UInt64), `a.size0` UInt64 EPHEMERAL b + 1) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_eph_default_collision (id, b, a) VALUES (1, 7, [10, 20]);
+ALTER TABLE t_eph_default_collision ADD COLUMN v UInt64 DEFAULT `a.size0`;
+SELECT id, b, v FROM t_eph_default_collision;
+SELECT id, b, v, `a.size0` FROM t_eph_default_collision;
+SELECT id, `a.size0`, v FROM t_eph_default_collision;
+INSERT INTO t_eph_default_collision (id, b, a) VALUES (2, 7, [10, 20]);
+SELECT id, b, v, `a.size0` FROM t_eph_default_collision ORDER BY id;
+OPTIMIZE TABLE t_eph_default_collision FINAL;
+SELECT id, b, v, `a.size0` FROM t_eph_default_collision ORDER BY id;
+DROP TABLE t_eph_default_collision;
+
+-- The same, when the array is missing in the part too.
+DROP TABLE IF EXISTS t_eph_default_collision_missing;
+CREATE TABLE t_eph_default_collision_missing (id UInt8, b UInt64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_eph_default_collision_missing VALUES (1, 7);
+ALTER TABLE t_eph_default_collision_missing ADD COLUMN a Array(UInt64) DEFAULT [1, 2, 3];
+ALTER TABLE t_eph_default_collision_missing ADD COLUMN `a.size0` UInt64 EPHEMERAL b + 1;
+ALTER TABLE t_eph_default_collision_missing ADD COLUMN v UInt64 DEFAULT `a.size0`;
+SELECT id, v, `a.size0`, a FROM t_eph_default_collision_missing;
+SELECT id, `a.size0`, v FROM t_eph_default_collision_missing;
+SELECT id, v FROM t_eph_default_collision_missing;
+DROP TABLE t_eph_default_collision_missing;
