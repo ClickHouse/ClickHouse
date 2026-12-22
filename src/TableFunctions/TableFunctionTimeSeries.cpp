@@ -327,7 +327,7 @@ All the arguments given by name:
 SELECT id, samples
 FROM timeSeriesSelector(database = 'mydb', table = 'mytable', selector = 'up{instance="worker"}', min_time = now() - INTERVAL 5 MINUTE, max_time = now(), return_columns = 'samples')
 ```
-)DOCS_MD", .category = FunctionDocumentation::Category::Internal}, SecretArgumentsSpec{});
+)DOCS_MD", .category = FunctionDocumentation::Category::Internal}, SecretArgumentsSpec{}, read_only_properties);
 
     factory.registerFunction<TableFunctionPrometheusQuery</* range = */ false>>(
         {.description = R"DOCS_MD(

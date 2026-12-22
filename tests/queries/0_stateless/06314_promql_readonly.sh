@@ -35,7 +35,7 @@ for user in default "${reader}"; do
         SELECT 'prometheusQueryRange', tags, arrayMap(s -> (toUnixTimestamp(s.1), s.2), samples)
         FROM prometheusQueryRange(${CLICKHOUSE_DATABASE}.ts, 'up', 100, 110, 10)"
     readonly_client --user "${user}" -q "
-        SELECT 'timeSeriesSelector', count() FROM timeSeriesSelector('${CLICKHOUSE_DATABASE}', 'ts', 'up', 0, 110, 'timestamp_and_value')"
+        SELECT 'timeSeriesSelector', count() FROM timeSeriesSelector(database = '${CLICKHOUSE_DATABASE}', table = 'ts', selector = 'up', min_time = 0, max_time = 110, return_columns = 'timestamp_and_value')"
     echo "promql dialect"
     readonly_client --user "${user}" --dialect promql --promql_database "${CLICKHOUSE_DATABASE}" --promql_table ts \
         --promql_evaluation_time 110 -q "up" | cut -f1,3
