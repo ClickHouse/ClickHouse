@@ -4,6 +4,7 @@
 #include <IO/WriteBufferFromVector.h>
 #include <IO/WriteHelpers.h>
 #include <IO/writeValidUTF8.h>
+#include <Common/HashTable/Hash.h>
 #include <Common/isValidUTF8.h>
 
 #include <cstring>
@@ -84,10 +85,32 @@ struct ToValidUTF8Impl
                     ++invalid_rows;
                 }
             }
-            if (invalid_rows > (block_end - block) / 4)
+            const size_t rows = block_end - block;
+            const size_t by_row_end = std::min(input_rows_count, row + rows_by_row_after_invalid);
+            bool by_row = invalid_rows > rows / 4;
+            /// `writeValidUTF8` converts the non-ASCII characters of a short row with scalar code, while the block checks them
+            /// with vectors, so on rows with few non-ASCII bytes row mode pays off from fewer invalid rows.
+            if (!by_row && invalid_rows > rows / 7 && by_row_end - row >= 64 * 64)
+            {
+                const size_t step = (by_row_end - row) / 64;
+                size_t sampled_invalid = 0;
+                by_row = true;
+                for (size_t k = 0; by_row && k < 64; ++k)
+                {
+                    /// A pseudo-random row of each 1/64 of the span: a fixed stride would oversample periodic invalid rows.
+                    const size_t i = row + k * step + intHash64(k) % step;
+                    size_t non_ascii = 0;
+                    for (size_t j = row_begin(i); j < offsets[i]; ++j)
+                        non_ascii += static_cast<UInt8>(chars[j]) >> 7;
+                    by_row = non_ascii <= 16;
+                    if (by_row)
+                        sampled_invalid += !UTF8::isValidUTF8(data.data() + row_begin(i), offsets[i] - row_begin(i));
+                }
+                by_row = by_row && sampled_invalid >= 64 / 8;
+            }
+            if (by_row)
             {
                 block_rows = min_block_rows;
-                const size_t by_row_end = std::min(input_rows_count, row + rows_by_row_after_invalid);
                 for (; row < by_row_end; ++row)
                 {
                     writeValidUTF8(chars + row_begin(row), chars + offsets[row], write_buffer);
