@@ -205,13 +205,15 @@ private:
     [[nodiscard]] DataPartsVector getPartsToProcessForAnotherReplica(const String & parts) const;
 
     /// The parts that the replicas have to process, so that every part is processed by one replica
-    /// and the query is sent to as few replicas as possible.
+    /// and the query is sent to as few replicas as possible. The replicas that are working by the records
+    /// in Keeper, but to which there is no connection, are not asked.
     struct ReplicaToAsk
     {
         const Replica * replica = nullptr;
         Strings parts;
     };
-    [[nodiscard]] VectorWithMemoryTracking<ReplicaToAsk> chooseReplicasToAsk(const Replicas & replicas_snapshot, const VectorWithMemoryTracking<RemotePartToRead> & parts) const;
+    [[nodiscard]] VectorWithMemoryTracking<ReplicaToAsk> chooseReplicasToAsk(
+        const Replicas & replicas_snapshot, const VectorWithMemoryTracking<RemotePartToRead> & parts, const NameSet & unreachable_replicas) const;
 
     void readOnReplicas(
         QueryPlan & query_plan,

@@ -5452,6 +5452,10 @@ of the `distributed_queries_cluster` setting: with a secret, they run as the use
 
 A replica finds out about the parts that the other replicas have added asynchronously, as the replicas of `ReplicatedMergeTree` do.
 
+A replica that has stopped is considered working until its session in ClickHouse Keeper expires. The connections to the replicas
+are established before the query is sent: when there is no connection to a replica, its parts are processed by the other replicas
+that have them, and the query fails only when no such replica is left for a part.
+
 ## Merges and mutations {#merges-and-mutations}
 
 The parts to merge are selected by what is recorded in ClickHouse Keeper about the parts (the node of a part has its size), because a replica
