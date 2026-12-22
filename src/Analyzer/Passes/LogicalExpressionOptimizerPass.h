@@ -8,18 +8,19 @@ namespace DB
 /**
  * This pass tries to do optimizations on logical expression:
  *
- * 0. Rewrites NOT of a condition to a condition without the negation, before everything else,
- * so that the optimizations below see the comparisons. Controlled by `optimize_push_down_not`.
- * NOT is pushed through AND and OR by De Morgan's laws, and a function is replaced by the one with the opposite result.
- * The rewrite is done if no NOT is left, and `NOT (a < b)` becomes `a >= b` only for types whose values are all ordered
- * (both are false for a NaN).
+ * 0. Pushes NOT down, before everything else, where the result is better for the optimizations below and for
+ * whatever reads the filter. Controlled by `optimize_push_down_not`.
+ * NOT of a disjunction is a conjunction of negations (De Morgan's law), whose operands are handled one by one.
+ * NOT of a function with a negation in its name is the function without it, and NOT of an order comparison is the other
+ * order comparison, but only for types whose values are all ordered (both `a < b` and `a >= b` are false for a NaN).
+ * NOT of a conjunction, and of `equals`, `in` and the like, stays as it is.
  * -------------------------------
- * SELECT * FROM table WHERE NOT (a = 1 AND b IN (2, 3));
- * SELECT * FROM table WHERE NOT (NOT (a > 5) OR NOT (a < 3));
+ * SELECT * FROM table WHERE NOT (a = 1 OR b NOT IN (2, 3) OR c < 5);
+ * SELECT * FROM table WHERE NOT (a <= 5 OR NOT (a < 3));
  *
  * will be transformed into
  *
- * SELECT * FROM table WHERE a != 1 OR b NOT IN (2, 3);
+ * SELECT * FROM table WHERE NOT (a = 1) AND b IN (2, 3) AND c >= 5;
  * SELECT * FROM table WHERE a > 5 AND a < 3; -- which is `false` by the optimization 8
  * -------------------------------
  *

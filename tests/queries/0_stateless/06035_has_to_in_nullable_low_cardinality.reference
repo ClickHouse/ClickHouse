@@ -2,7 +2,8 @@
 function_name: nullIn, function_type: ordinary, result_type: UInt8
 function_name: notIn, function_type: ordinary, result_type: UInt8
 function_name: _CAST, function_type: ordinary, result_type: String
-function_name: notNullIn, function_type: ordinary, result_type: UInt8
+function_name: not, function_type: ordinary, result_type: UInt8
+function_name: nullIn, function_type: ordinary, result_type: UInt8
 function_name: _CAST, function_type: ordinary, result_type: Nullable(String)
 UInt8	UInt8	UInt8
 -- SELECT list, transform_null_in = 0
@@ -32,7 +33,8 @@ NOT has ln	[3,4]
 function_name: nullIn, function_type: ordinary, result_type: UInt8
 function_name: notNullIn, function_type: ordinary, result_type: UInt8
 function_name: _CAST, function_type: ordinary, result_type: String
-function_name: notNullIn, function_type: ordinary, result_type: UInt8
+function_name: not, function_type: ordinary, result_type: UInt8
+function_name: nullIn, function_type: ordinary, result_type: UInt8
 function_name: _CAST, function_type: ordinary, result_type: Nullable(String)
 -- SELECT list, transform_null_in = 1
 1	1	0	0	1	0	0	1	0	0

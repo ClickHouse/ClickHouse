@@ -456,6 +456,17 @@ static std::string_view tryGetOppositeFunctionName(std::string_view name)
     return it == opposite_functions.end() ? std::string_view{} : it->second;
 }
 
+/// Whether `NOT f(...)` is written as the opposite function. It is for a function with a negation in its name, which
+/// becomes the function without it, and for an order comparison, which becomes the other one. The other way round is
+/// not done: `NOT (x = 1)` and `NOT (x IN (1, 2))` stay. Whatever takes a filter (an index, an external database,
+/// a data lake) knows `equals` and `in` best, and can do less with `notEquals` or `notIn` than with their negation.
+static bool isNegationPushedIntoFunction(std::string_view name)
+{
+    return name == "notEquals" || name == "less" || name == "lessOrEquals" || name == "greater" || name == "greaterOrEquals"
+        || name == "notIn" || name == "globalNotIn" || name == "notNullIn" || name == "globalNotNullIn"
+        || name == "isNull" || name == "isNotNull" || name == "notLike" || name == "notILike" || name == "notEmpty";
+}
+
 static bool isLessThanCompare(ComparisonFunction f)
 {
     return f == ComparisonFunction::LESS || f == ComparisonFunction::LESS_OR_EQUALS;
@@ -2303,11 +2314,14 @@ private:
         });
     }
 
-    /** Rewrites `NOT x` to an expression without the negation, if there is one:
-      *   `NOT (a AND b)` -> `NOT a OR NOT b`, `NOT (a OR b)` -> `NOT a AND NOT b` (De Morgan's laws),
-      *   `NOT f(...)` -> `g(...)` for the function `g` with the opposite result, e.g. `notEquals` for `equals`,
+    /** Pushes the negation of `NOT x` down where the result is better for what reads the expression:
+      *   `NOT (a OR b)` -> `NOT a AND NOT b` (De Morgan's law): the operands of a conjunction are moved to PREWHERE,
+      *       pushed down to the sides of a join and analyzed by the comparison rewrites one by one;
+      *   `NOT f(...)` -> `g(...)` for a function `f` with a negation in its name or an order comparison:
+      *       `NOT (a != b)` -> `a = b`, `NOT (a NOT IN s)` -> `a IN s`, `NOT (a < b)` -> `a >= b`;
       *   `NOT NOT a` -> `a` for `a` that is 0 or 1.
-      * The negation has to disappear from every operand: `NOT (a AND b)` stays if `NOT a` has no such expression.
+      * It is not pushed down where the result is not better: `NOT (a AND b)` stays, as a disjunction gives nothing,
+      * and so do `NOT (a = b)` and `NOT (a IN s)`, see `isNegationPushedIntoFunction`.
       * The result has the type and the value of the original function, so it applies outside of filters too.
       */
     void tryPushDownNot(QueryTreeNodePtr & node)
@@ -2328,8 +2342,8 @@ private:
             node = std::move(negation);
     }
 
-    /// Returns an expression without `not` that has the value of `NOT node`, or nullptr if there is none.
-    /// Only the type of the outermost one is checked by the caller: inside `and`/`or` only the truth value matters.
+    /// Returns an expression that has the value of `NOT node` with the negation pushed down, or nullptr if it is not
+    /// pushed into `node`. Only the type of the outermost one is checked by the caller: inside `and` only the truth value matters.
     QueryTreeNodePtr tryNegate(const QueryTreeNodePtr & node)
     {
         checkStackSize();
@@ -2353,20 +2367,29 @@ private:
 
         QueryTreeNodes negated_arguments;
         String negated_function_name;
-        if (function_name == "and" || function_name == "or")
+        if (function_name == "or")
         {
-            negated_function_name = function_name == "and" ? "or" : "and";
+            negated_function_name = "and";
             negated_arguments.reserve(arguments.size());
             for (const auto & argument : arguments)
             {
                 auto negated_argument = tryNegate(argument);
                 if (!negated_argument)
-                    return nullptr;
+                {
+                    /// The negation stays in front of the operand.
+                    auto not_node = std::make_shared<FunctionNode>("not");
+                    not_node->markAsOperator();
+                    not_node->getArguments().getNodes().push_back(argument);
+                    resolveOrdinaryFunctionNodeByName(*not_node, "not", getContext());
+                    negated_argument = std::move(not_node);
+                }
                 negated_arguments.push_back(std::move(negated_argument));
             }
         }
         else
         {
+            if (!isNegationPushedIntoFunction(function_name))
+                return nullptr;
             negated_function_name = tryGetOppositeFunctionName(function_name);
             if (negated_function_name.empty())
                 return nullptr;

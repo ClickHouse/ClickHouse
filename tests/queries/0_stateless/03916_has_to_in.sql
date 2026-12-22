@@ -199,7 +199,7 @@ SELECT COUNT(*) FROM tab_lc WHERE has(['abc', 'x9999'], p);
 -- The rewrite happens for LowCardinality(non-nullable) needles.
 SELECT COUNT(*) FROM (
     EXPLAIN actions=1,header=1 SELECT COUNT(*) FROM tab_lc WHERE NOT has(['abc', 'x9999'], p)
-    ) t WHERE explain like '%FUNCTION in%' OR explain like '%FUNCTION notIn%'; -- `NOT (p IN ...)` is `p NOT IN ...`
+    ) t WHERE explain like '%FUNCTION in%';
 
 DROP TABLE tab_lc;
 
