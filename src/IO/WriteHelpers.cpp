@@ -682,10 +682,10 @@ constexpr auto json_string_stop_sets = []
 
 void writeJSONString(const char * begin, const char * end, WriteBuffer & buf, const FormatSettings & settings)
 {
-    writeJSONString(begin, end, buf, settings.json.escape_forward_slashes);
+    writeJSONStringWithSlashEscaping(begin, end, buf, settings.json.escape_forward_slashes);
 }
 
-void writeJSONString(const char * begin, const char * end, WriteBuffer & buf, bool escape_forward_slashes)
+void writeJSONStringWithSlashEscaping(const char * begin, const char * end, WriteBuffer & buf, bool escape_forward_slashes)
 {
     const auto & stop = json_string_stop_sets[escape_forward_slashes];
 

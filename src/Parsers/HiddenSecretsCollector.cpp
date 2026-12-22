@@ -73,7 +73,7 @@ void HiddenSecretsCollector::addJSONString(std::string_view value)
         if (!escape_forward_slashes && !value.contains('/'))
             break;
         WriteBufferFromOwnString json;
-        writeJSONString(value, json, escape_forward_slashes);
+        writeJSONStringWithSlashEscaping(value, json, escape_forward_slashes);
         addValue(std::string_view(json.str()).substr(1, json.str().size() - 2));
     }
 }
