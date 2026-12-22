@@ -1632,113 +1632,58 @@ bool MergeTreeData::hasBucketedMapSerialization() const
 namespace
 {
 
-const IAST * tryGetAliasExpression(const ColumnsDescription & columns, const String & name)
-{
-    if (!columns.has(name))
-        return nullptr;
-    const auto & desc = columns.get(name);
-    return desc.default_desc.kind == ColumnDefaultKind::Alias ? desc.default_desc.expression.get() : nullptr;
-}
-
-/// Checks whether `ast` (following `ALIAS` chains) refers to a top-level normalizable
-/// `Map(String, V)` column; when `allow_keys` is true, also accepts `m.keys` and `mapKeys(m)`.
-bool isTopLevelNormalizedMapOrKeysRef(const IAST & ast, const ColumnsDescription & columns, bool allow_keys, NameSet & visiting)
-{
-    if (allow_keys)
-    {
-        if (const auto * fn = ast.as<ASTFunction>();
-            fn && fn->name == "mapKeys" && fn->arguments && fn->arguments->children.size() == 1)
-            return isTopLevelNormalizedMapOrKeysRef(*fn->arguments->children[0], columns, /*allow_keys=*/ false, visiting);
-    }
-
-    const auto * ident = ast.as<ASTIdentifier>();
-    if (!ident)
-        return false;
-
-    const String & name = ident->name();
-    if (const auto * alias_expr = tryGetAliasExpression(columns, name))
-    {
-        if (!visiting.insert(name).second)
-            return false;
-        const bool res = isTopLevelNormalizedMapOrKeysRef(*alias_expr, columns, allow_keys, visiting);
-        visiting.erase(name);
-        return res;
-    }
-
-    const auto col = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
-    if (!col || !DataTypeMap::isNormalizableMapType(*col->getTypeInStorage()))
-        return false;
-    return !col->isSubcolumn() || (allow_keys && col->getSubcolumnName() == "keys");
-}
-
-/// Validates that `ast` only references top-level `Map(String, V)` columns through operations
-/// invariant under key sorting and keep-first deduplication (`m[k]`, `mapContains`/`mapContainsKey`,
-/// `has`/`notHas`, `m.key_<k>`).
-void checkNormalizedMapExpression(
-    const IAST * ast, const ColumnsDescription & columns, std::string_view clause, bool has_normalizable_map, NameSet & visiting)
+/// Rejects any direct or `ALIAS`-indirect reference to a top-level `Map(String, V)` column
+/// (as well as wildcard / `COLUMNS` matchers) inside DDL clauses when `map_normalize_keys` is enabled.
+void checkNoNormalizedMapRef(
+    const IAST * ast, const ColumnsDescription & columns, std::string_view clause, NameSet & visiting)
 {
     if (!ast)
         return;
 
-    if (const auto * func = ast->as<ASTFunction>())
-    {
-        /// `count(*)` counts rows without inspecting column values.
-        if (Poco::toLower(func->name) == "count" && func->arguments && func->arguments->children.size() == 1
-            && func->arguments->children[0]->as<ASTAsterisk>())
-            return;
+    /// `count(*)` counts rows without inspecting column values.
+    if (const auto * func = ast->as<ASTFunction>();
+        func && Poco::toLower(func->name) == "count" && func->arguments && func->arguments->children.size() == 1
+        && func->arguments->children[0]->as<ASTAsterisk>())
+        return;
 
-        if (func->arguments && func->arguments->children.size() == 2)
-        {
-            const bool is_has = func->name == "has" || func->name == "notHas";
-            if (is_has || func->name == "arrayElement" || func->name == "mapContains" || func->name == "mapContainsKey")
-            {
-                NameSet alias_guard;
-                if (isTopLevelNormalizedMapOrKeysRef(*func->arguments->children[0], columns, is_has, alias_guard))
-                {
-                    checkNormalizedMapExpression(func->arguments->children[1].get(), columns, clause, has_normalizable_map, visiting);
-                    return;
-                }
-            }
-        }
-    }
-    else if (has_normalizable_map
-        && (ast->as<ASTAsterisk>() || ast->as<ASTQualifiedAsterisk>()
-            || ast->as<ASTColumnsRegexpMatcher>() || ast->as<ASTColumnsListMatcher>()
-            || ast->as<ASTQualifiedColumnsRegexpMatcher>() || ast->as<ASTQualifiedColumnsListMatcher>()))
+    if (ast->as<ASTAsterisk>() || ast->as<ASTQualifiedAsterisk>()
+        || ast->as<ASTColumnsRegexpMatcher>() || ast->as<ASTColumnsListMatcher>()
+        || ast->as<ASTQualifiedColumnsRegexpMatcher>() || ast->as<ASTQualifiedColumnsListMatcher>())
     {
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "{} cannot use wildcard or `COLUMNS` matcher on a `map_normalize_keys` table with normalizable `Map` columns",
             clause);
     }
-    else if (const auto * ident = ast->as<ASTIdentifier>())
+
+    if (const auto * ident = ast->as<ASTIdentifier>())
     {
         const String & name = ident->name();
-        if (const auto * alias_expr = tryGetAliasExpression(columns, name))
+        if (columns.has(name))
         {
-            if (visiting.insert(name).second)
+            const auto & desc = columns.get(name);
+            if (desc.default_desc.kind == ColumnDefaultKind::Alias && desc.default_desc.expression)
             {
-                checkNormalizedMapExpression(alias_expr, columns, clause, has_normalizable_map, visiting);
-                visiting.erase(name);
+                if (visiting.insert(name).second)
+                {
+                    checkNoNormalizedMapRef(desc.default_desc.expression.get(), columns, clause, visiting);
+                    visiting.erase(name);
+                }
+                return;
             }
-            return;
         }
 
         if (const auto col = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
             col && DataTypeMap::isNormalizableMapType(*col->getTypeInStorage()))
-        {
-            if (col->isSubcolumn() && col->getSubcolumnName().starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX))
-                return;
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
-                "{} cannot reference `map_normalize_keys` `Map` column `{}` except through key lookup (`m[k]`) or key presence (`mapContains`/`mapContainsKey`/`has`/`notHas`)",
+                "{} cannot reference `map_normalize_keys` `Map` column `{}`",
                 clause, col->getNameInStorage());
-        }
         return;
     }
 
     for (const auto & child : ast->children)
-        checkNormalizedMapExpression(child.get(), columns, clause, has_normalizable_map, visiting);
+        checkNoNormalizedMapRef(child.get(), columns, clause, visiting);
 }
 
 void checkNormalizedMapKeysProperties(
@@ -1755,23 +1700,24 @@ void checkNormalizedMapKeysProperties(
         [](const auto & col) { return DataTypeMap::isNormalizableMapType(*col.type); });
 
     NameSet visiting;
-    auto check_ast = [&](const ASTPtr & ast, std::string_view clause)
+    auto check_ast = [&](const IAST * ast, std::string_view clause)
     {
-        checkNormalizedMapExpression(ast.get(), metadata.columns, clause, has_normalizable_map, visiting);
+        if (has_normalizable_map)
+            checkNoNormalizedMapRef(ast, metadata.columns, clause, visiting);
     };
 
     for (const auto & col : metadata.columns)
         if (col.default_desc.expression && col.default_desc.kind != ColumnDefaultKind::Alias)
-            check_ast(col.default_desc.expression, "Column default");
+            check_ast(col.default_desc.expression.get(), "Column default");
 
-    check_ast(metadata.partition_key.expression_list_ast, "PARTITION BY");
-    check_ast(metadata.sorting_key.expression_list_ast, "ORDER BY");
-    check_ast(metadata.primary_key.expression_list_ast, "PRIMARY KEY");
-    check_ast(metadata.unique_key.expression_list_ast, "UNIQUE KEY");
-    check_ast(metadata.sampling_key.expression_list_ast, "SAMPLE BY");
+    check_ast(metadata.partition_key.expression_list_ast.get(), "PARTITION BY");
+    check_ast(metadata.sorting_key.expression_list_ast.get(), "ORDER BY");
+    check_ast(metadata.primary_key.expression_list_ast.get(), "PRIMARY KEY");
+    check_ast(metadata.unique_key.expression_list_ast.get(), "UNIQUE KEY");
+    check_ast(metadata.sampling_key.expression_list_ast.get(), "SAMPLE BY");
 
     for (const auto & index : metadata.secondary_indices)
-        check_ast(index.expression_list_ast, "INDEX");
+        check_ast(index.expression_list_ast.get(), "INDEX");
 
     for (const auto & projection : metadata.projections)
     {
@@ -1785,7 +1731,7 @@ void checkNormalizedMapKeysProperties(
                     "PROJECTION `{}` with `map_normalize_keys` requires `serialization_info_version >= 'with_types'`",
                     projection.name);
         }
-        check_ast(projection.query_ast ? projection.query_ast : projection.definition_ast, "PROJECTION");
+        check_ast((projection.query_ast ? projection.query_ast : projection.definition_ast).get(), "PROJECTION");
         if (projection.metadata)
         {
             for (const auto & col : projection.metadata->getColumns().getAllPhysical())
@@ -1797,13 +1743,13 @@ void checkNormalizedMapKeysProperties(
         }
     }
 
-    check_ast(metadata.table_ttl.definition_ast, "TTL");
+    check_ast(metadata.table_ttl.definition_ast.get(), "TTL");
     for (const auto & [_, ttl] : metadata.column_ttls_by_name)
-        check_ast(ttl.expression_ast, "TTL");
+        check_ast(ttl.expression_ast.get(), "TTL");
 
     for (const auto & constraint_ast : metadata.constraints.getConstraints())
         if (const auto * constraint = constraint_ast->as<ASTConstraintDeclaration>())
-            checkNormalizedMapExpression(constraint->expr, metadata.columns, "CONSTRAINT", has_normalizable_map, visiting);
+            check_ast(constraint->expr, "CONSTRAINT");
 }
 
 }

@@ -263,20 +263,28 @@ CREATE TABLE t_ddl_bad_ver (id UInt64, m Map(String, Int64))
 ENGINE = MergeTree ORDER BY id
 SETTINGS serialization_info_version = 'basic', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
 
--- 6b. Non-invariant references rejected on CREATE
+-- 6b. Any DDL clause reference to normalized `Map` columns (direct, key lookup, subcolumn, ALIAS, or wildcard/COLUMNS) is rejected on CREATE
 CREATE TABLE t_ddl_bad_ord (id UInt64, m Map(String, Int64))
 ENGINE = MergeTree ORDER BY m
+SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
+
+CREATE TABLE t_ddl_bad_ord_elem (id UInt64, m Map(String, Int64))
+ENGINE = MergeTree ORDER BY (id, m['k'])
 SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
 
 CREATE TABLE t_ddl_bad_part (id UInt64, m Map(String, Int64))
 ENGINE = MergeTree PARTITION BY toString(m) ORDER BY id
 SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
 
-CREATE TABLE t_ddl_bad_idx (id UInt64, m Map(String, Int64), INDEX i mapKeys(m) TYPE bloom_filter GRANULARITY 1)
+CREATE TABLE t_ddl_bad_idx (id UInt64, m Map(String, Int64), INDEX i m['k'] TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY id
 SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
 
-CREATE TABLE t_ddl_bad_alias (id UInt64, m Map(String, Int64), a Map(String, Int64) ALIAS m, INDEX i toString(a) TYPE bloom_filter GRANULARITY 1)
+CREATE TABLE t_ddl_bad_idx_subcol (id UInt64, m Map(String, Int64), INDEX i m.key_k TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY id
+SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
+
+CREATE TABLE t_ddl_bad_alias (id UInt64, m Map(String, Int64), a Map(String, Int64) ALIAS m, INDEX i mapContains(a, 'k') TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY id
 SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
 
@@ -288,7 +296,11 @@ CREATE TABLE t_ddl_bad_proj2 (id UInt64, m Map(String, Int64), PROJECTION p (SEL
 ENGINE = MergeTree ORDER BY id
 SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
 
-CREATE TABLE t_ddl_bad_mat (id UInt64, m Map(String, Int64), mk Array(String) MATERIALIZED mapKeys(m))
+CREATE TABLE t_ddl_bad_proj_elem (id UInt64, m Map(String, Int64), PROJECTION p (SELECT id, m['k'] ORDER BY id))
+ENGINE = MergeTree ORDER BY id
+SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
+
+CREATE TABLE t_ddl_bad_mat (id UInt64, m Map(String, Int64), mk Int64 MATERIALIZED m['k'])
 ENGINE = MergeTree ORDER BY id
 SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
 
@@ -300,7 +312,7 @@ CREATE TABLE t_ddl_bad_eph (id UInt64, m Map(String, Int64), mk Array(String) EP
 ENGINE = MergeTree ORDER BY id
 SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
 
-CREATE TABLE t_ddl_bad_proj_set (id UInt64, m Map(String, Int64), PROJECTION p (SELECT id, m['k'] ORDER BY id) WITH SETTINGS (serialization_info_version = 'basic'))
+CREATE TABLE t_ddl_bad_proj_set (id UInt64, m Map(String, Int64), PROJECTION p (SELECT id ORDER BY id) WITH SETTINGS (serialization_info_version = 'basic'))
 ENGINE = MergeTree ORDER BY id
 SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
 
@@ -309,10 +321,10 @@ ENGINE = MergeTree ORDER BY id; -- { serverError BAD_ARGUMENTS }
 
 CREATE TABLE t_ddl_bad_ttl (id UInt64, d DateTime, m Map(String, Int64))
 ENGINE = MergeTree ORDER BY id
-TTL d + INTERVAL 1 DAY GROUP BY id SET m = any(m)
+TTL d + INTERVAL 1 DAY DELETE WHERE mapContains(m, 'expired')
 SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
 
-CREATE TABLE t_ddl_bad_constraint (id UInt64, m Map(String, Int64), CONSTRAINT c CHECK length(m) > 0)
+CREATE TABLE t_ddl_bad_constraint (id UInt64, m Map(String, Int64), CONSTRAINT c CHECK mapContains(m, 'req'))
 ENGINE = MergeTree ORDER BY id
 SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
 
@@ -324,7 +336,7 @@ CREATE TABLE t_ddl_bad_asterisk (id UInt64, m Map(String, Int64), CONSTRAINT c C
 ENGINE = MergeTree ORDER BY id
 SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
 
--- 6c. Invariant references & non-eligible Map types are ALLOWED, and ALTER downgrade to basic is rejected.
+-- 6c. Non-referencing DDL clauses, query-time ALIAS, and non-eligible Map types are ALLOWED; ALTER downgrade/bad index is rejected.
 DROP TABLE IF EXISTS t_ddl_ok;
 CREATE TABLE t_ddl_ok
 (
@@ -332,33 +344,28 @@ CREATE TABLE t_ddl_ok
     d DateTime,
     m Map(String, Int64),
     a Map(String, Int64) ALIAS m,
-    mk Int64 MATERIALIZED m['k'],
-    dk Int64 DEFAULT m['k'],
     mi Map(Int64, String),
     tup Tuple(m Map(String, Int64)),
-    INDEX idx_val m['k'] TYPE minmax GRANULARITY 1,
-    INDEX idx_has mapContains(a, 'k') TYPE minmax GRANULARITY 1,
-    INDEX idx_keys_has has(m.keys, 'k') TYPE minmax GRANULARITY 1,
-    PROJECTION p_agg (SELECT id, m['k'], count() GROUP BY id, m['k']),
+    INDEX idx_mi mi[1] TYPE bloom_filter GRANULARITY 1,
     PROJECTION p_cnt (SELECT id, count(*) GROUP BY id),
-    CONSTRAINT c_ok CHECK mapContains(m, 'req') OR m['k'] >= 0
+    CONSTRAINT c_ok CHECK id > 0
 )
 ENGINE = MergeTree
-ORDER BY (id, m['k'], mk, mi, tup)
-TTL d + INTERVAL 1 DAY DELETE WHERE mapContains(m, 'expired')
+ORDER BY (id, mi, tup)
+TTL d + INTERVAL 1 DAY DELETE
 SETTINGS serialization_info_version = 'with_missing_columns', map_serialization_version = 'basic', map_serialization_version_for_zero_level_parts = 'basic', map_normalize_keys = 1;
 
 ALTER TABLE t_ddl_ok MODIFY SETTING serialization_info_version = 'basic'; -- { serverError BAD_ARGUMENTS }
-ALTER TABLE t_ddl_ok ADD INDEX idx_bad toString(m) TYPE bloom_filter GRANULARITY 1; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_ddl_ok ADD INDEX idx_bad m['k'] TYPE minmax GRANULARITY 1; -- { serverError BAD_ARGUMENTS }
 
 INSERT INTO t_ddl_ok (id, d, m, mi, tup) VALUES (1, '2099-01-01 00:00:00', {'z': 2, 'k': 5, 'a': 1}, {2: 'b', 1: 'a'}, ({'z': 1, 'a': 2},));
-SELECT id, mapKeys(m), m['k'], mk, mapKeys(mi), mapKeys(tup.m) FROM t_ddl_ok;
+SELECT id, mapKeys(m), m['k'], a['k'], mapKeys(mi), mapKeys(tup.m) FROM t_ddl_ok;
 DROP TABLE t_ddl_ok;
 
--- 6d. Enabling map_normalize_keys on existing table with non-invariant ORDER BY is rejected on ALTER.
+-- 6d. Enabling map_normalize_keys on existing table with DDL reference to m is rejected on ALTER.
 DROP TABLE IF EXISTS t_ddl_alter;
 CREATE TABLE t_ddl_alter (id UInt64, m Map(String, Int64))
-ENGINE = MergeTree ORDER BY m
+ENGINE = MergeTree ORDER BY (id, m['k'])
 SETTINGS serialization_info_version = 'with_types';
 ALTER TABLE t_ddl_alter MODIFY SETTING map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
 DROP TABLE t_ddl_alter;
