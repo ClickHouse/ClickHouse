@@ -178,6 +178,7 @@ MCAPSummary readMCAPSummary(SeekableReadBuffer & in, size_t file_size)
 
     MCAPSummary summary;
     summary.data_end = footer_offset;
+    summary.tail_offset = tail_offset;
 
     /// Zero if the file has no summary section.
     if (const auto summary_offset = unalignedLoadLittleEndian<UInt64>(footer + mcap_record_header_size))
@@ -200,6 +201,7 @@ MCAPSummary readMCAPSummary(SeekableReadBuffer & in, size_t file_size)
         }
     }
 
+    summary.tail = std::move(tail);
     return summary;
 }
 

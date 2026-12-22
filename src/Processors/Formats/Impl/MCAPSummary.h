@@ -66,6 +66,10 @@ struct MCAPSummary
     VectorWithMemoryTracking<MCAPChunkIndex> chunks;
     VectorWithMemoryTracking<MCAPAttachmentIndex> attachments;
     VectorWithMemoryTracking<MCAPMetadataIndex> metadata;
+
+    /// The end of the file that was read to get the summary section, and its offset in the file.
+    PaddedPODArray<char> tail;
+    UInt64 tail_offset = 0;
 };
 
 /// Returns the input if it supports seek and has a known size, which goes to `file_size`.

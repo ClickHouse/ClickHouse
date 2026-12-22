@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/castColumnToRequestedType.h>
+#include <IO/ReadBufferFromMemory.h>
 #include <IO/SeekableReadBuffer.h>
 #include <Processors/Formats/Impl/MCAPSummary.h>
 
@@ -28,6 +29,8 @@ namespace ErrorCodes
 
 namespace
 {
+
+constexpr size_t header_read_size = 4096;
 
 enum MCAPMetadataColumn : size_t
 {
@@ -139,19 +142,39 @@ Chunk MCAPMetadataInputFormat::read()
     for (size_t column : column_indexes)
         need[column] = true;
 
+    /// The start of the file, where the Header record is.
+    PaddedPODArray<char> head;
     PaddedPODArray<char> buffer;
+
+    /// A read from a remote storage has an end, because without it the storage sends a whole buffer of the file.
+    auto get_bytes = [&](UInt64 offset, UInt64 size) -> std::string_view
+    {
+        if (offset + size <= head.size())
+            return {head.data() + offset, size};
+        if (offset >= summary.tail_offset && offset + size <= summary.tail_offset + summary.tail.size())
+            return {summary.tail.data() + (offset - summary.tail_offset), size};
+
+        seekable->setReadUntilPosition(std::min<UInt64>(file_size, offset + size));
+        seekable->seek(offset, SEEK_SET);
+        return readMCAPRecord(*in, size, buffer);
+    };
 
     Field profile;
     Field library;
     if (need[COL_PROFILE] || need[COL_LIBRARY])
     {
+        head.resize(std::min(file_size, header_read_size));
+        seekable->setReadUntilPosition(head.size());
         seekable->seek(0, SEEK_SET);
-        readMCAPMagic(*in, "start");
-        const MCAPRecordHeader header = readMCAPRecordHeader(*in);
+        in->readStrict(head.data(), head.size());
+
+        ReadBufferFromMemory head_in(head.data(), head.size());
+        readMCAPMagic(head_in, "start");
+        const MCAPRecordHeader header = readMCAPRecordHeader(head_in);
         if (header.opcode != MCAPOpcode::Header || header.size > summary.data_end)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Damaged MCAP file: it does not start with the Header record");
 
-        MCAPRecordFields fields(readMCAPRecord(*in, header.size, buffer), "Header");
+        MCAPRecordFields fields(get_bytes(mcap_magic.size() + mcap_record_header_size, header.size), "Header");
         profile = toField(fields.readPrefixed());
         library = toField(fields.readPrefixed());
     }
@@ -166,17 +189,19 @@ Chunk MCAPMetadataInputFormat::read()
                 throw Exception(ErrorCodes::INCORRECT_DATA,
                     "Damaged MCAP file: a Metadata Index record refers to {} bytes at {}", length, offset);
 
-            seekable->seek(offset, SEEK_SET);
-            const MCAPRecordHeader header = readMCAPRecordHeader(*in);
+            const std::string_view record = get_bytes(offset, length);
+            const MCAPRecordHeader header = parseMCAPRecordHeader(record.substr(0, mcap_record_header_size));
             if (header.opcode != MCAPOpcode::Metadata || header.size != length - mcap_record_header_size)
                 throw Exception(ErrorCodes::INCORRECT_DATA,
                     "Damaged MCAP file: a Metadata Index record refers to {} bytes at {}, which are not a Metadata record", length, offset);
 
-            MCAPRecordFields fields(readMCAPRecord(*in, header.size, buffer), "Metadata");
+            MCAPRecordFields fields(record.substr(mcap_record_header_size), "Metadata");
             const std::string_view name = fields.readPrefixed();
             metadata.push_back(Tuple{toField(name), toField(fields.readMap())});
         }
     }
+
+    seekable->setReadUntilEnd();
 
     const auto & statistics = summary.statistics;
     const bool has_messages = statistics && statistics->message_count != 0;
