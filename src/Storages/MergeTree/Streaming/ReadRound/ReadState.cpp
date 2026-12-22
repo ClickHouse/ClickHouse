@@ -6,6 +6,7 @@
 #include <Interpreters/Streaming/Utils.h>
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 
 namespace DB
@@ -117,21 +118,22 @@ int64_t ReadState::calculateTimeToNextIdle(const StreamSettings & stream_setting
     if (!watermark || watermark->idle_timeout.count() == 0 || partition_last_read_time.empty())
         return -1;
 
-    std::chrono::time_point<std::chrono::steady_clock> next_idle_time;
-    for (const auto & [_, last_read_time] : partition_last_read_time)
+    std::optional<std::chrono::steady_clock::time_point> next_idle_time;
+    for (const auto & [partition_id, last_read_time] : partition_last_read_time)
     {
-        const auto deadline = last_read_time + watermark->idle_timeout;
-        if (deadline < now)
+        if (reported_idle_partitions.contains(partition_id))
             continue;
 
-        if (next_idle_time.time_since_epoch().count() == 0 || next_idle_time > deadline)
+        const auto deadline = last_read_time + watermark->idle_timeout;
+        if (!next_idle_time || deadline < *next_idle_time)
             next_idle_time = deadline;
     }
 
-    if (next_idle_time.time_since_epoch().count() == 0)
+    if (!next_idle_time)
         return -1;
 
-    return std::chrono::duration_cast<std::chrono::milliseconds>(next_idle_time - now).count();
+    const auto time_to_idle = std::chrono::ceil<std::chrono::milliseconds>(*next_idle_time - now);
+    return std::max<int64_t>(0, time_to_idle.count());
 }
 
 bool ReadState::isSourceMarkedIdle() const

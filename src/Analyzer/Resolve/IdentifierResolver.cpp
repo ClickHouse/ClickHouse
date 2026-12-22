@@ -440,8 +440,9 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
         if (database)
             storage = database->tryGetTable(storage_id.table_name, context);
         /// Adopt the replacement's identity so TableNode stays resolvable by UUID.
+        /// Copy only uuid since table_name might be meanwhile replaced in very rare scenario by renameInMemory
         if (storage)
-            storage_id = storage->getStorageID();
+            storage_id.uuid = storage->getStorageID().uuid;
     }
     if (!storage)
         return {};
