@@ -155,3 +155,18 @@ SELECT 'nested', sum(id + a), avg(id + b) FROM merge(currentDatabase(), '^t_(a|n
 CREATE VIEW t_v_b AS SELECT id, _shard_num AS shard FROM t_dist_b;
 SELECT 'view', id, a, shard FROM merge(currentDatabase(), '^t_(dist_a|v_b)$') ORDER BY id;
 SELECT 'view', id, a, shard FROM merge(currentDatabase(), '^t_(dist_a|v_b)$') ORDER BY id SETTINGS analyzer_inline_views = 1;
+
+DROP TABLE t_v_b;
+DROP TABLE t_nested;
+DROP TABLE t_buf_c;
+DROP TABLE t_dist_c;
+DROP TABLE t_c;
+DROP TABLE t_m1;
+DROP TABLE t_dist_s;
+DROP TABLE t_dist_r;
+DROP TABLE t_s;
+DROP TABLE t_r;
+DROP TABLE t_dist_b;
+DROP TABLE t_dist_a;
+DROP TABLE t_b;
+DROP TABLE t_a;
