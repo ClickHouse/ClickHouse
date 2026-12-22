@@ -751,6 +751,11 @@ protected:
         const zkutil::ZooKeeperPtr & /*zookeeper*/, const MergeTreePartInfo & /*info*/, const String & /*part_name*/,
         const PartEntryInKeeper & /*entry_in_keeper*/, String & /*reason*/) { return true; }
     virtual void stopProducingPart(const String & /*part_name*/) {}
+    /// Adds the requests that record where this replica has the part, besides its name, to the transaction that registers
+    /// the replica for the part: `DistributedMergeTree` records the disk of the part if the disk is shared between the replicas.
+    virtual void addRequestsOfRegisteredPart(
+        Coordination::Requests & /*ops*/, const String & /*path*/, const PartEntryInKeeper & /*current*/,
+        const MergeTreePartInfo & /*info*/, const String & /*part_name*/) const {}
     /// Whether it is known without asking Keeper that all these replicas of the table exist (they were not removed).
     [[nodiscard]] virtual bool areReplicasKnownToExist(const Strings & /*replicas*/) const { return false; }
     /// Whether a part of the common set can be replaced with the result of a merge or of a mutation.
