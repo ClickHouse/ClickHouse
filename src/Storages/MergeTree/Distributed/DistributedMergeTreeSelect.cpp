@@ -30,6 +30,7 @@
 #include <Storages/buildQueryTreeForShard.h>
 #include <Storages/removeGroupingFunctionSpecializations.h>
 #include <Common/NetException.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 
@@ -551,6 +552,9 @@ void StorageDistributedMergeTree::read(
     size_t max_block_size,
     size_t num_streams)
 {
+    /// The parts to read are chosen by what is recorded in Keeper.
+    auto component_guard = Coordination::setCurrentComponent("StorageDistributedMergeTree::read");
+
     const auto & settings = local_context->getSettingsRef();
 
     if (settings[Setting::select_sequential_consistency])

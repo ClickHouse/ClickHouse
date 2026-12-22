@@ -10,6 +10,7 @@
 #include <Common/MemoryTracker.h>
 #include <Common/SipHash.h>
 #include <Common/ZooKeeper/KeeperException.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
@@ -181,6 +182,9 @@ bool StorageDistributedMergeTree::tryStartProducingPart(
 
 void StorageDistributedMergeTree::stopProducingPart(const String & part_name)
 {
+    /// The node is removed from Keeper here, whoever has called it.
+    auto component_guard = Coordination::setCurrentComponent("StorageDistributedMergeTree::stopProducingPart");
+
     /// The node is removed without the mutex.
     zkutil::EphemeralNodeHolderPtr holder;
     {
