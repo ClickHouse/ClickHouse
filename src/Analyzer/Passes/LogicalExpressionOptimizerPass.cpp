@@ -438,6 +438,24 @@ static bool isTotallyOrderedType(const DataTypePtr & type)
         || which.isStringOrFixedString() || which.isEnum() || which.isUUID() || which.isIPv4() || which.isIPv6();
 }
 
+/// The comparison rewrites convert the constant to the type of the expression and compare the values of this type.
+/// The comparison functions do something else for some pairs of types: a `FixedString` is padded with zero bytes to the
+/// length of the other `FixedString` or `String` (`'a' < toFixedString('a', 2)` is false, and so is `'a' >= 'a\0'`),
+/// the name of an `Enum` is compared with a `FixedString` without its padding, and a `String` is converted to the `Enum`
+/// it is compared with. A comparison of such a pair decides nothing in the rewrites.
+static bool isConstantComparedInTypeOfExpression(const DataTypePtr & expression_type, const DataTypePtr & constant_type)
+{
+    const auto expression = removeNullable(removeLowCardinality(expression_type));
+    const auto constant = removeNullable(removeLowCardinality(constant_type));
+    const WhichDataType which_expression(expression);
+    const WhichDataType which_constant(constant);
+    if (which_expression.isFixedString() || which_constant.isFixedString() || which_constant.isEnum())
+        return expression->equals(*constant);
+    if (which_expression.isString())
+        return which_constant.isString();
+    return true;
+}
+
 static ComparisonFunction flipComparisonFunction(ComparisonFunction f)
 {
     switch (f)
@@ -3077,18 +3095,9 @@ private:
                 }
             }
 
-            /// A `String` is compared with a `FixedString` after padding with zero bytes, which is not the order of
-            /// the `String` values: `'a' < toFixedString('a', 2)` is false, and so is `'a' >= 'a\0'`.
-            const auto is_padded_comparison = [&]
-            {
-                const auto expression_type = removeLowCardinality(expression->getResultType());
-                const auto constant_type = removeLowCardinality(constant->getResultType());
-                return isStringOrFixedString(expression_type) && isStringOrFixedString(constant_type)
-                    && isFixedString(expression_type) != isFixedString(constant_type);
-            };
-
             /// Like in AND chains, operands with non-deterministic or aggregate functions are kept as they are.
-            if (!constant || !isTotallyOrderedType(expression->getResultType()) || is_padded_comparison()
+            if (!constant || !isTotallyOrderedType(expression->getResultType())
+                || !isConstantComparedInTypeOfExpression(expression->getResultType(), constant->getResultType())
                 || hasNonDeterministicFunction(expression) || hasAggregateFunctionNodes(expression))
             {
                 /// A comparison with a constant that does not convert to the type of the expression can throw,

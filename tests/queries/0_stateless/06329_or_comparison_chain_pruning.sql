@@ -53,6 +53,14 @@ SELECT count() FROM values('s String', ('a')) WHERE s < toFixedString('a', 2) OR
 SELECT count() FROM values('s String', ('a')) WHERE s < toFixedString('a', 2) OR s = 'a';
 SELECT count() FROM values('s LowCardinality(String)', ('a')) WHERE s < toFixedString('a', 2) OR s >= 'a\0';
 SELECT count() FROM values('s FixedString(2)', ('a')) WHERE s < 'a' OR s >= 'a\0';
+SELECT '-- a FixedString is padded to the length of another FixedString, and it is compared with the name of an Enum';
+SELECT '-- without the padding: these chains are kept, and they are false for the row';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM values('s FixedString(2), e Enum8(\'a\' = 1, \'b\' = 2)', ('a', 'a')) WHERE s != toFixedString('a', 2) OR s != toFixedString('a', 3)) WHERE explain LIKE 'WHERE%';
+SELECT count() FROM values('s FixedString(2)', ('a')) WHERE s != toFixedString('a', 2) OR s != toFixedString('a', 3);
+SELECT count() FROM values('s FixedString(2)', ('a')) WHERE s = CAST('a\0' AS Enum8('a\0' = 1)) OR s != toFixedString('a', 2);
+SELECT '-- constants of the type of a FixedString, and names for an Enum, are compared as its values';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM values('s FixedString(2), e Enum8(\'a\' = 1, \'b\' = 2)', ('a', 'a')) WHERE s != toFixedString('a', 2) OR s != toFixedString('b', 2)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM values('s FixedString(2), e Enum8(\'a\' = 1, \'b\' = 2)', ('a', 'a')) WHERE e != 'a' OR e != 'b') WHERE explain LIKE 'WHERE%';
 
 SELECT '-- the values are the same with and without the optimization';
 SELECT

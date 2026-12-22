@@ -36,6 +36,14 @@ WHERE (__table1.s < _CAST(\'a\\0\', \'FixedString(2)\')) OR (__table1.s >= \'a\\
 1
 0
 1
+-- a FixedString is padded to the length of another FixedString, and it is compared with the name of an Enum
+-- without the padding: these chains are kept, and they are false for the row
+WHERE (__table1.s != _CAST(\'a\\0\', \'FixedString(2)\')) OR (__table1.s != _CAST(\'a\\0\\0\', \'FixedString(3)\'))
+0
+0
+-- constants of the type of a FixedString, and names for an Enum, are compared as its values
+WHERE 1
+WHERE 1
 -- the values are the same with and without the optimization
 600	551	600	950	1000	500	50	450	450	0	1000	1000	1000	1000	0	0	888	622	800	950	['UInt8']	['UInt8']	['UInt8']
 600	551	600	950	1000	500	50	450	450	0	1000	1000	1000	1000	0	0	888	622	800	950	['UInt8']	['UInt8']	['UInt8']
