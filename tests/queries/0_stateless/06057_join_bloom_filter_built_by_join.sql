@@ -77,7 +77,7 @@ SELECT 'INNER fs', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom_probe AS p
 SELECT 'INNER fs3', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom_probe AS p INNER JOIN join_bloom_build AS b ON p.fs3 = b.fs3 SETTINGS log_comment = 'join_bloom';
 SELECT 'INNER fs40', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom_probe AS p INNER JOIN join_bloom_build AS b ON p.fs40 = b.fs40 SETTINGS log_comment = 'join_bloom';
 SELECT 'INNER lcs', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom_probe AS p INNER JOIN join_bloom_build AS b ON p.lcs = b.lcs SETTINGS log_comment = 'join_bloom';
--- A nullable key cannot use a Bloom filter.
+-- A nullable key gets the Bloom filter of its nested values.
 SELECT 'INNER nk', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom_probe AS p INNER JOIN join_bloom_build AS b ON p.nk = b.nk SETTINGS log_comment = 'join_bloom_nullable';
 
 SELECT 'parallel INNER k', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom_probe AS p INNER JOIN join_bloom_build AS b ON p.k = b.k SETTINGS hash_join_layout = 'parallel', log_comment = 'join_bloom';

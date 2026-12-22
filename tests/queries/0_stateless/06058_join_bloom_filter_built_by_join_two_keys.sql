@@ -65,7 +65,7 @@ SELECT '-- key types and their places in the packed key';
 SELECT 'INNER k32 k', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom2_probe AS p INNER JOIN join_bloom2_build AS b ON p.k32 = b.k32 AND p.k = b.k SETTINGS log_comment = 'join_bloom2';
 SELECT 'INNER fs3 k32', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom2_probe AS p INNER JOIN join_bloom2_build AS b ON p.fs3 = b.fs3 AND p.k32 = b.k32 SETTINGS log_comment = 'join_bloom2';
 SELECT 'INNER fs16 k', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom2_probe AS p INNER JOIN join_bloom2_build AS b ON p.fs16 = b.fs16 AND p.k = b.k SETTINGS log_comment = 'join_bloom2';
--- The join builds a filter only for the non-nullable key.
+-- The join builds the filter of the first key, also when it is nullable.
 SELECT 'INNER nk k', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom2_probe AS p INNER JOIN join_bloom2_build AS b ON p.nk = b.nk AND p.k = b.k SETTINGS log_comment = 'join_bloom2_nullable';
 -- The table stores only hashes for this pair, so the streams keep their filters.
 SELECT 'INNER s k', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom2_probe AS p INNER JOIN join_bloom2_build AS b ON p.s = b.s AND p.k = b.k SETTINGS log_comment = 'join_bloom2_hashed';
