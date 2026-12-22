@@ -43,6 +43,7 @@ namespace
 
 namespace ErrorCodes
 {
+    extern const int CORRUPTED_DATA;
     extern const int LOGICAL_ERROR;
 }
 
@@ -1340,7 +1341,7 @@ ReadBuffer * MergeTreeReaderWide::getStream(
         if (column && (!name_and_type.isSubcolumn() || column->type->hasSubcolumn(name_and_type.getSubcolumnName())))
         {
             throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
+                ErrorCodes::CORRUPTED_DATA,
                 "Stream {} for column {} with type {} is not found",
                 ISerialization::getFileNameForStream(
                     name_and_type.name, substream_path, ISerialization::StreamFileNameSettings(*storage_settings)),
@@ -1669,7 +1670,7 @@ void MergeTreeReaderWide::readData(
 
         auto * stream = streams.find(*stream_name);
         if (!stream)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Stream {} for column {} is not found", *stream_name, name_and_type.name);
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Stream {} for column {} is not found", *stream_name, name_and_type.name);
 
         stream->seekToMark(mark);
     };
