@@ -9,9 +9,10 @@ SELECT length(encrypt('aes-128-ecb', 'x', {k:String})), {v:String}
 SETTINGS param_k = 'K06323_SETTING16', param_v = 'visible_06323', log_formatted_queries = 1
 FORMAT Null;
 
--- The settings of `INSERT ... SELECT` are also formatted before the `SELECT`.
+-- The settings of an `INSERT` are formatted before its `SELECT`, and those of the `SELECT` after it.
 CREATE TABLE t_06323 (s String) ENGINE = Memory;
-INSERT INTO t_06323 SELECT encrypt('aes-128-ecb', 'x', {k:String}) SETTINGS param_k = 'K06323_INSERT_16';
+INSERT INTO t_06323 SETTINGS param_k = 'K06323_INSERT_16' SELECT encrypt('aes-128-ecb', 'x', {k:String});
+INSERT INTO t_06323 SELECT encrypt('aes-128-ecb', 'x', {k:String}) SETTINGS param_k = 'K06323_SELECT_16';
 DROP TABLE t_06323;
 
 -- A query that fails because another parameter is not set.
