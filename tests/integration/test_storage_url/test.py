@@ -1739,6 +1739,9 @@ SERVER_CREDENTIALS_CONFIG_PATH = "/etc/clickhouse-server/users.d/s3_server_crede
 
 
 def test_stored_delta_lake_table_request_payer_forbidden_on_restart():
+    if int(node1.query("SELECT count() FROM system.table_engines WHERE name = 'DeltaLake'").strip()) == 0:
+        pytest.skip("DeltaLake engine is not available")
+
     # delta-kernel sends the requests of a `DeltaLake` table with its own client, which gets the request payer header.
     def request_payer_requests():
         return get_index_page_server_stats().get("x-amz-request-payer", 0)
