@@ -400,10 +400,19 @@ TEST(AWSResourceClient, RequestForURL)
     auto request = AWS::ResourceClient::createRequest(AWS::HTTPMethod::Get, "http://169.254.169.254/latest/meta-data/iam/security-credentials/my%20role?a=b");
     EXPECT_EQ(request.scheme, "http");
     EXPECT_EQ(request.host, "169.254.169.254");
-    EXPECT_EQ(request.path, "/latest/meta-data/iam/security-credentials/my%20role");
-    ASSERT_TRUE(request.query.contains("a"));
-    EXPECT_EQ(request.query.at("a"), "b");
+    EXPECT_EQ(request.path, "/latest/meta-data/iam/security-credentials/my%20role?a=b");
+    EXPECT_TRUE(request.query.empty());
     EXPECT_EQ(request.getURL(), "http://169.254.169.254/latest/meta-data/iam/security-credentials/my%20role?a=b");
+}
+
+/// The query string is sent as it is written: a plus sign is not a space, and the escape sequences are kept.
+TEST(AWSResourceClient, RequestForURLKeepsQueryString)
+{
+    auto request = AWS::ResourceClient::createRequest(AWS::HTTPMethod::Get, "http://127.0.0.1:8080/credentials?token=a+b&x=%2F%20y#fragment");
+    EXPECT_EQ(request.getTarget(), "/credentials?token=a+b&x=%2F%20y");
+
+    auto without_path = AWS::ResourceClient::createRequest(AWS::HTTPMethod::Get, "http://127.0.0.1:8080?token=a+b");
+    EXPECT_EQ(without_path.getTarget(), "/?token=a+b");
 }
 
 /// The endpoint of the instance metadata service is given without a scheme as well, as `host:port`.

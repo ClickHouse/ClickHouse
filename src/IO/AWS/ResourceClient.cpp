@@ -23,7 +23,8 @@ String encodeInvalidPathCharacters(std::string_view path)
     res.reserve(path.size());
     for (char c : path)
     {
-        bool is_path_character = isAlphaNumericASCII(c) || std::string_view("-._~!$&'()*+,;=:@/%").contains(c);
+        /// The question mark is for a query string, which is kept as it is in the same way.
+        bool is_path_character = isAlphaNumericASCII(c) || std::string_view("-._~!$&'()*+,;=:@/%?").contains(c);
         if (is_path_character)
         {
             res += c;
@@ -64,17 +65,25 @@ HTTPRequest ResourceClient::createRequest(HTTPMethod method, const String & url_
     Poco::URI uri(url);
     request.setEndpoint(uri.getScheme() + "://" + uri.getAuthority());
 
-    /// The path of the URL as it is written, not the one that the parser of URLs has decoded.
+    /// The path and the query string of the URL as they are written, not the ones that the parser of URLs has decoded.
+    /// The query string is not split into parameters either: decoding and encoding them again would change it,
+    /// such as a plus sign in `AWS_CONTAINER_CREDENTIALS_FULL_URI=http://host/credentials?token=a+b`, which a decoder
+    /// of forms takes for a space. The AWS SDK sent it as it is too. So it becomes a part of the path, which is sent
+    /// as it is, and the parameters of `request.query` are only for a URL without a query string.
     size_t authority_begin = url.find("://") + 3;
     size_t authority_end = url.find_first_of("/?#", authority_begin);
-    if (authority_end != String::npos && url[authority_end] == '/')
+    if (authority_end != String::npos && url[authority_end] != '#')
     {
-        size_t path_end = url.find_first_of("?#", authority_end);
-        request.path = encodeInvalidPathCharacters(std::string_view(url).substr(authority_end, path_end - authority_end));
+        size_t target_end = url.find('#', authority_end);
+        std::string_view target = std::string_view(url).substr(authority_end, target_end - authority_end);
+        size_t query_begin = target.find('?');
+        String path = encodeInvalidPathCharacters(target.substr(0, query_begin));
+        if (path.empty())
+            path = "/";
+        if (query_begin != std::string_view::npos && query_begin + 1 < target.size())
+            path += "?" + encodeInvalidPathCharacters(target.substr(query_begin + 1));
+        request.path = std::move(path);
     }
-
-    for (const auto & [name, value] : uri.getQueryParameters())
-        request.query[name] = value;
 
     return request;
 }
