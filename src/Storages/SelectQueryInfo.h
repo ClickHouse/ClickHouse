@@ -7,7 +7,7 @@
 #include <Core/SortDescription.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <QueryPipeline/StreamLocalLimits.h>
 
 #include <memory>
