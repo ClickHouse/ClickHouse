@@ -11,10 +11,12 @@
 #include <Server/HTTP/HTMLForm.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Common/NetException.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <Poco/Net/HTTPRequest.h>
+#include <Poco/Net/NetException.h>
 #include <Poco/URI.h>
 
 #include <chrono>
@@ -426,16 +428,70 @@ DistributedMergeTreeRemotePartFiles listFilesOfRemotePart(
 }
 
 
+void DistributedMergeTreeUnreachableReplicas::add(const String & replica)
+{
+    const UInt64 now_ms = nowMilliseconds();
+
+    std::lock_guard lock(mutex);
+    std::erase_if(replicas, [&](const auto & elem) { return elem.second + TIME_MS < now_ms; });
+    replicas[replica] = now_ms;
+}
+
+void DistributedMergeTreeUnreachableReplicas::remove(const String & replica)
+{
+    std::lock_guard lock(mutex);
+    replicas.erase(replica);
+}
+
+NameSet DistributedMergeTreeUnreachableReplicas::get() const
+{
+    const UInt64 now_ms = nowMilliseconds();
+
+    NameSet res;
+    std::lock_guard lock(mutex);
+    for (const auto & [replica, failed_ms] : replicas)
+        if (failed_ms + TIME_MS >= now_ms)
+            res.insert(replica);
+    return res;
+}
+
+bool DistributedMergeTreeUnreachableReplicas::isCurrentExceptionAboutConnection()
+{
+    try
+    {
+        throw;
+    }
+    catch (const NetException &)
+    {
+        return true;
+    }
+    catch (const Poco::Net::NetException &)
+    {
+        return true;
+    }
+    catch (const Poco::TimeoutException &)
+    {
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
+
 DiskDistributedMergeTreeRemotePart::DiskDistributedMergeTreeRemotePart(
     const String & root_path_,
     DistributedMergeTreeRemoteIOAddress address_,
     const String & part_name_,
-    DistributedMergeTreeRemotePartFiles files_)
+    DistributedMergeTreeRemotePartFiles files_,
+    DistributedMergeTreeUnreachableReplicasPtr unreachable_replicas_)
     : IDisk("remote_replica_" + address_.replica)
     , root_path(root_path_)
     , address(std::move(address_))
     , part_name(part_name_)
     , files(std::move(files_))
+    , unreachable_replicas(std::move(unreachable_replicas_))
 {
 }
 
@@ -574,8 +630,8 @@ void DiskDistributedMergeTreeRemotePart::prepareRead(
     }
     else
     {
-        range_reader = [address_copy = address, part_name_copy = part_name, file = *path_in_part, settings, failed = read_failed](
-            size_t offset, size_t size, char * to)
+        range_reader = [address_copy = address, part_name_copy = part_name, file = *path_in_part, settings,
+            failed = read_failed, unreachable = unreachable_replicas](size_t offset, size_t size, char * to)
         {
             try
             {
@@ -586,6 +642,8 @@ void DiskDistributedMergeTreeRemotePart::prepareRead(
                 /// The replica has stopped or it does not have the part anymore. This read fails,
                 /// and the part is opened again for the next ones, from a replica that has it.
                 failed->store(true, std::memory_order_relaxed);
+                if (DistributedMergeTreeUnreachableReplicas::isCurrentExceptionAboutConnection())
+                    unreachable->add(address_copy.replica);
                 throw;
             }
         };

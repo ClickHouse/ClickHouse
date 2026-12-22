@@ -113,6 +113,7 @@ StorageDistributedMergeTree::StorageDistributedMergeTree(
           need_check_structure,
           PartReplicasLayout::InChildNodes)
     , replicas(std::make_shared<const Replicas>())
+    , recently_unreachable_replicas(std::make_shared<DistributedMergeTreeUnreachableReplicas>())
 {
     /// The names of the parts are made of the common set of parts, without the parts themselves, and a name in the old format
     /// has the dates of the rows of the part.
@@ -323,6 +324,9 @@ void StorageDistributedMergeTree::syncReplicasWithKeeper(const zkutil::ZooKeeper
             state.replica = Replica::parse(names_to_read[i], response.data);
             new_replicas->replicas.emplace(names_to_read[i], std::move(state));
             changed = true;
+
+            /// The replica has started (again).
+            recently_unreachable_replicas->remove(names_to_read[i]);
         }
     }
 
@@ -1211,7 +1215,8 @@ StorageDistributedMergeTree::RemotePart StorageDistributedMergeTree::openRemoteP
     /// (the replicas can compress the data differently, so the marks of the same part can differ between the replicas).
     const String root_path = fmt::format("/distributed_merge_tree_remote/{}/{}/", getStorageID().getFullTableName(), replica.name);
 
-    auto disk = std::make_shared<DiskDistributedMergeTreeRemotePart>(root_path, std::move(io_address), part_name, std::move(files));
+    auto disk = std::make_shared<DiskDistributedMergeTreeRemotePart>(
+        root_path, std::move(io_address), part_name, std::move(files), recently_unreachable_replicas);
     auto volume = std::make_shared<SingleDiskVolume>("remote_" + part_name, disk);
 
     MergeTreeDataPartBuilder builder(*this, part_name, volume, /*root_path=*/ "", part_name, getReadSettings(), PartDirIntent::OpenExisting);
@@ -1229,6 +1234,7 @@ MergeTreeData::DataPartPtr StorageDistributedMergeTree::getRemotePart(const Remo
 {
     const UInt64 now_ms = nowMilliseconds();
     const auto replicas_snapshot = getReplicas();
+    const NameSet recently_unreachable = recently_unreachable_replicas->get();
 
     RemotePart part_to_destroy;
     {
@@ -1238,7 +1244,8 @@ MergeTreeData::DataPartPtr StorageDistributedMergeTree::getRemotePart(const Remo
         {
             if (std::ranges::find(part_to_read.replicas, it->second.replica) != part_to_read.replicas.end()
                 && replicas_snapshot->tryGetActive(it->second.replica)
-                && !it->second.disk->hasReadFailed())
+                && !it->second.disk->hasReadFailed()
+                && !recently_unreachable.contains(it->second.replica))
             {
                 it->second.last_used_ms = now_ms;
                 return it->second.part;
@@ -1252,9 +1259,10 @@ MergeTreeData::DataPartPtr StorageDistributedMergeTree::getRemotePart(const Remo
     }
     part_to_destroy = {};
 
-    /// The replicas are tried in random order.
+    /// The replicas are tried in random order, and the ones to which a request has failed recently are the last.
     Strings replicas_to_try = part_to_read.replicas;
     std::shuffle(replicas_to_try.begin(), replicas_to_try.end(), thread_local_rng);
+    std::stable_partition(replicas_to_try.begin(), replicas_to_try.end(), [&](const String & name) { return !recently_unreachable.contains(name); });
 
     String errors;
     for (const auto & name : replicas_to_try)
@@ -1275,6 +1283,9 @@ MergeTreeData::DataPartPtr StorageDistributedMergeTree::getRemotePart(const Remo
         {
             if (shutdown_called)
                 throw;
+
+            if (DistributedMergeTreeUnreachableReplicas::isCurrentExceptionAboutConnection())
+                recently_unreachable_replicas->add(name);
 
             const String message = getCurrentExceptionMessage(false);
             LOG_DEBUG(log, "Cannot read the part {} from the replica {}: {}", part_to_read.name, name, message);

@@ -5456,6 +5456,7 @@ A replica that has stopped is considered working until its session in ClickHouse
 are established before the query is sent: when there is no connection to a replica, its parts are processed by the other replicas
 that have them, and the query fails only when no such replica is left for a part. A query that reads a part by the remote IO
 fails when the replica stops in the meantime, and the next queries read the part from another replica that has it.
+A replica to which there was no connection is asked during the next minute only for the parts that no other replica has.
 
 ## Merges and mutations {#merges-and-mutations}
 

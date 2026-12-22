@@ -12,6 +12,7 @@ namespace DB
 
 class DistributedMergeTreeRemoteIOService;
 class DiskDistributedMergeTreeRemotePart;
+class DistributedMergeTreeUnreachableReplicas;
 
 /** The table engine `DistributedMergeTree`: a `MergeTree` table whose replicas observe one common set of data parts,
   * while every part is stored only by some of the replicas.
@@ -214,7 +215,7 @@ private:
         Strings parts;
     };
     [[nodiscard]] VectorWithMemoryTracking<ReplicaToAsk> chooseReplicasToAsk(
-        const Replicas & replicas_snapshot, const VectorWithMemoryTracking<RemotePartToRead> & parts, const NameSet & unreachable_replicas) const;
+        const Replicas & replicas_snapshot, const VectorWithMemoryTracking<RemotePartToRead> & parts, const NameSet & replicas_without_connection) const;
 
     void readOnReplicas(
         QueryPlan & query_plan,
@@ -328,6 +329,9 @@ private:
     UInt64 last_placement_refresh_ms = 0;
 
     std::shared_ptr<DistributedMergeTreeRemoteIOService> remote_io_endpoint;
+
+    /// The replicas to which a query or a request for a part has failed recently because there is no connection.
+    const std::shared_ptr<DistributedMergeTreeUnreachableReplicas> recently_unreachable_replicas;
 
     struct CachedEntry
     {
