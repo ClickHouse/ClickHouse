@@ -38,7 +38,7 @@ function login_expect_error()
 function cleanup()
 {
     # The user cannot be dropped while it is the definer of a view.
-    admin "DROP TABLE IF EXISTS ${db}.v_full, ${db}.v_named, ${db}.v_current, ${db}.v_restored"
+    admin "DROP TABLE IF EXISTS ${db}.v_full, ${db}.v_named, ${db}.v_current, ${db}.v_restored, ${db}.secret"
     admin "DROP USER IF EXISTS ${user}"
 }
 trap cleanup EXIT
