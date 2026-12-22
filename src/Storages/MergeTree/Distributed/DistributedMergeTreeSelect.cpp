@@ -37,6 +37,9 @@
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/split.hpp>
 
+#include <set>
+#include <tuple>
+
 
 namespace DB
 {
@@ -190,7 +193,7 @@ QueryProcessingStage::Enum StorageDistributedMergeTree::getQueryProcessingStage(
     return MergeTreeData::getQueryProcessingStage(query_context, to_stage, storage_snapshot, query_info);
 }
 
-MergeTreeData::DataPartsVector StorageDistributedMergeTree::getPartsToProcessForAnotherReplica(const String & parts) const
+MergeTreeData::DataPartsVector StorageDistributedMergeTree::getPartsToProcessForAnotherReplica(const String & parts)
 {
     if (parts.starts_with(LOCAL_PARTS_MARK))
     {
@@ -212,11 +215,20 @@ MergeTreeData::DataPartsVector StorageDistributedMergeTree::getPartsToProcessFor
     DataPartsVector res;
     res.reserve(part_names.size());
 
+    const NameSet shared_disks_set = getSharedDisks();
+    const Strings shared_disks(shared_disks_set.begin(), shared_disks_set.end());
+
     for (const auto & part_name : part_names)
     {
         /// The replica that has sent the query has decided what to read by the common set of parts as it was at some moment.
         /// A part could be replaced after that: then it is outdated, and it is still on the disk for some time.
         auto part = getPartIfExists(part_name, {DataPartState::Active, DataPartState::Outdated});
+
+        /// A part on a disk that is shared between the replicas is processed by any replica: it reads the part from the disk.
+        if (!part && !shared_disks.empty())
+            part = tryGetSharedDiskPart(tryGetZooKeeper(), SharedDiskPartToRead{
+                .name = part_name, .info = MergeTreePartInfo::fromPartName(part_name, format_version), .disks = shared_disks, .replicas = {}});
+
         if (!part)
             throw Exception(ErrorCodes::NO_SUCH_DATA_PART,
                 "The replica {} of the table {} does not have the part {} that it is asked to process: the part was removed. "
@@ -270,11 +282,55 @@ StorageDistributedMergeTree::DividedParts StorageDistributedMergeTree::chooseRep
     };
     MapWithMemoryTracking<String, PartsOfReplica> parts_of_replicas;
 
+    /// A part on a shared disk can be processed by every working replica: these are the replicas by the number of rows
+    /// they have got so far, to take the one with the fewest.
+    std::set<std::pair<UInt64, String>> all_replicas_by_rows;
+    const bool has_parts_on_shared_disks = std::ranges::any_of(
+        parts_to_read.local_of_other_replicas, [](const auto & part) { return part.is_on_shared_disk; });
+    if (has_parts_on_shared_disks)
+    {
+        for (const auto & [name, state] : replicas_snapshot.replicas)
+            if (name != replica_name && !state.inactive_since_ms && !replicas_without_connection.contains(name) && !recently_unreachable.contains(name))
+                all_replicas_by_rows.emplace(0, name);
+    }
+
+    auto give_part = [&](const String & name, const String & part_name, UInt64 rows)
+    {
+        auto & parts_of_replica = parts_of_replicas[name];
+        if (has_parts_on_shared_disks)
+        {
+            auto it = all_replicas_by_rows.find({parts_of_replica.rows, name});
+            if (it != all_replicas_by_rows.end())
+            {
+                all_replicas_by_rows.erase(it);
+                all_replicas_by_rows.emplace(parts_of_replica.rows + rows, name);
+            }
+        }
+        parts_of_replica.rows += rows;
+        parts_of_replica.parts.push_back(part_name);
+    };
+
     DividedParts res;
     Strings replicas_of_last_resort;
 
     for (const auto & part : parts)
     {
+        if (part.is_local && parts_to_read.local_of_other_replicas[part.index].is_on_shared_disk)
+        {
+            const auto & shared_part = parts_to_read.local_of_other_replicas[part.index].part;
+            if (all_replicas_by_rows.empty() || rows_of_this_replica <= all_replicas_by_rows.begin()->first)
+            {
+                res.local.push_back(shared_part);
+                rows_of_this_replica += part.rows;
+            }
+            else
+            {
+                const String name = all_replicas_by_rows.begin()->second;
+                give_part(name, shared_part->name, part.rows);
+            }
+            continue;
+        }
+
         const Strings & replicas_with_part = part.is_local
             ? parts_to_read.local_of_other_replicas[part.index].replicas
             : parts_to_read.remote[part.index].replicas;
@@ -327,10 +383,10 @@ StorageDistributedMergeTree::DividedParts StorageDistributedMergeTree::chooseRep
                     : fmt::format(", and there is no connection to the replicas [{}]", fmt::join(replicas_without_connection, ", ")));
         }
 
-        auto & parts_of_replica = parts_of_replicas[*best_replica];
-        parts_of_replica.rows += part.rows;
-        parts_of_replica.parts.push_back(
-            part.is_local ? parts_to_read.local_of_other_replicas[part.index].part->name : parts_to_read.remote[part.index].name);
+        give_part(
+            *best_replica,
+            part.is_local ? parts_to_read.local_of_other_replicas[part.index].part->name : parts_to_read.remote[part.index].name,
+            part.rows);
     }
 
     res.replicas.reserve(parts_of_replicas.size());

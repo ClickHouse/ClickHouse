@@ -2527,6 +2527,8 @@ bool StorageSimpleReplicatedMergeTree::registerReplicaForPart(
         if (!addUpdatePartRequests(ops, path, current, entry))
             return true;
 
+        addRequestsOfRegisteredPart(ops, path, current, info, part_name);
+
         /// The fault is injected only for the callers that make the part visible after the request.
         if (may_be_registered != nullptr)
         {

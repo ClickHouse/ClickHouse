@@ -171,11 +171,13 @@ private:
         UInt64 rows = 0;
     };
 
-    /// A part of this replica that other replicas have too.
+    /// A part of this replica that other replicas can process too: they have it,
+    /// or the part is on a disk that is shared between the replicas, and then every replica reads it from there.
     struct LocalPartOfOtherReplicas
     {
         DataPartPtr part;
         Strings replicas;
+        bool is_on_shared_disk = false;
     };
 
     /// A part to read from a disk that is shared between the replicas.
@@ -218,7 +220,7 @@ private:
 
     /// The parts of this replica that a query of another replica (or of this one) asks to process: `parts` is what follows
     /// the path of the table in the `distributed_merge_tree_parts_to_read` setting.
-    [[nodiscard]] DataPartsVector getPartsToProcessForAnotherReplica(const String & parts) const;
+    [[nodiscard]] DataPartsVector getPartsToProcessForAnotherReplica(const String & parts);
 
     /// The parts that the replicas have to process, so that every part is processed by one replica that has it
     /// and the replicas, this one included, process about the same number of rows: the time of a query is the time
@@ -255,6 +257,10 @@ private:
     [[nodiscard]] String getSharedDiskNodeValue(const DataPartPtr & part) const;
     /// A part that the replica writes to a shared disk is recorded there by the transaction that adds the part to the common set.
     void fillSharedDisksOfNewPart(PartEntry & entry, const DataPartPtr & part) const override;
+    /// A part that the replica has produced or fetched is recorded on its shared disk by the transaction that registers the replica.
+    void addRequestsOfRegisteredPart(
+        Coordination::Requests & ops, const String & path, const PartEntryInKeeper & current,
+        const MergeTreePartInfo & info, const String & part_name) const override;
     /// Tells in Keeper about the parts of this replica that are on the shared disks: creates the nodes `disk:{disk}` of the parts.
     /// The value of the node is the replica that has written the part and the path of the part on the disk.
     void registerPartsOnSharedDisks(const zkutil::ZooKeeperPtr & zookeeper);
