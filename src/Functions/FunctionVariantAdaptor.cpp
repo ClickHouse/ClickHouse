@@ -6,7 +6,9 @@
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeVariant.h>
+#include <Functions/FunctionDynamicAdaptor.h>
 #include <Functions/FunctionVariantAdaptor.h>
+#include <Functions/IFunctionAdaptors.h>
 #include <Functions/TypeMismatchStrictness.h>
 #include <Functions/castNestedResult.h>
 
@@ -756,6 +758,20 @@ FunctionBaseVariantAdaptor::FunctionBaseVariantAdaptor(
         }
         return_type = make_intrusive<DataTypeVariant>(flattened_types);
     }
+}
+
+bool comparesVariantValues(const IFunctionBase & equals)
+{
+    if (typeid_cast<const FunctionBaseVariantAdaptor *>(&equals))
+        return true;
+    if (const auto * adaptor = typeid_cast<const FunctionBaseDynamicAdaptor *>(&equals))
+    {
+        if (const auto * resolver = typeid_cast<const FunctionToOverloadResolverAdaptor *>(&adaptor->getFunctionOverloadResolver()))
+            return resolver->useDefaultImplementationForVariant();
+    }
+    if (const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(&equals))
+        return adaptor->getFunction()->useDefaultImplementationForVariant();
+    return true;
 }
 
 }

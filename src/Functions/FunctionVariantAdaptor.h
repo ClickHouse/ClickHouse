@@ -95,5 +95,7 @@ private:
     size_t variant_argument_index;
 };
 
+/// Whether a built `equals` compares the values held by `Variant` arguments, by the setting of the query it was built in.
+bool comparesVariantValues(const IFunctionBase & equals);
 
 }

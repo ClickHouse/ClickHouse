@@ -21,11 +21,13 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/getLeastSupertype.h>
 
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionVariantAdaptor.h>
 #include <Functions/IFunction.h>
 
 #include <Interpreters/ActionsDAG.h>
@@ -1075,6 +1077,10 @@ QueryPlan decorrelateQueryPlan(
                 /// requires the identifier to have no uses outside the recorded equalities
                 /// (see `identifiers_used_outside_equalities`).
                 if (!isRecordableEquivalencePair(lhs_type, rhs_type))
+                    continue;
+
+                /// `equals` matches `Variant` values held by different alternatives, which a JOIN key does not.
+                if ((hasVariantType(lhs_type) || hasVariantType(rhs_type)) && comparesVariantValues(*conjunct->function_base))
                     continue;
 
                 context.scope_stack.back().equivalence_classes.add(
