@@ -630,13 +630,24 @@ void StorageObjectStorage::resolveHivePartitioningSamplePathIfDeferred(const Con
     inference_context->setSetting("use_hive_partitioning", true);
 
     std::string sample_path;
+    bool checking_headers = false;
     try
     {
         configuration->update(object_storage, access_context);
+
+        /// After `update`, which can replace the client with one built from the current endpoint settings.
+        checking_headers = true;
+        configuration->checkHeaders(access_context, *object_storage);
+        checking_headers = false;
+
         sample_path = getPathSample(access_context);
     }
     catch (...)
     {
+        /// A forbidden header refuses the query: it is not an endpoint failure.
+        if (checking_headers)
+            throw;
+
         /// A query running without hive partitioning may silently return different results.
         if (query_context->getSettingsRef()[Setting::throw_on_hive_partitioning_resolution_failure])
             throw;
