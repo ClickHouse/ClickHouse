@@ -1195,7 +1195,23 @@ static bool shouldSplitNullSafeKeys(const VectorWithMemoryTracking<JoinKey> & ke
     return has_null_safe_nullable_key && keys_bytes <= HashJoin::max_packed_keys_bytes;
 }
 
-static bool addJoinPredicatesToTableJoin(VectorWithMemoryTracking<JoinActionRef> & predicates, TableJoin::JoinOnClause & table_join_clause,
+/// One disjunct of `ON` by the nodes of the join expression. The columns get their positions later, when the pre-join
+/// actions are built.
+struct JoinClauseNodes
+{
+    struct Key
+    {
+        const ActionsDAG::Node * left = nullptr;
+        const ActionsDAG::Node * right = nullptr;
+        bool null_safe = false;
+    };
+
+    VectorWithMemoryTracking<Key> keys;
+    const ActionsDAG::Node * left_condition = nullptr;
+    const ActionsDAG::Node * right_condition = nullptr;
+};
+
+static bool addJoinPredicatesToClause(VectorWithMemoryTracking<JoinActionRef> & predicates, JoinClauseNodes & clause,
     VectorWithMemoryTracking<JoinActionRef> & used_expressions, const JoinSettings & join_settings, const JoinPlanningContext & planning_context,
     VectorWithMemoryTracking<SharedRuntimeFilterDescriptor> & shared_runtime_filter_descriptors)
 {
@@ -1242,7 +1258,7 @@ static bool addJoinPredicatesToTableJoin(VectorWithMemoryTracking<JoinActionRef>
             auto [lhs_null, lhs_value] = splitNullSafeKey(lhs);
             auto [rhs_null, rhs_value] = splitNullSafeKey(rhs);
             /// The value key goes first: merge joins skip runs of rows only by the first key, and `isNull` is constant on non-NULL rows.
-            table_join_clause.addKey(lhs_value.getColumnName(), rhs_value.getColumnName(), /*null_safe_comparison=*/ false);
+            clause.keys.push_back({lhs_value.getNode(), rhs_value.getNode(), /*null_safe=*/ false});
             used_expressions.insert(used_expressions.end(), {lhs_value, rhs_value});
             lhs = std::move(lhs_null);
             rhs = std::move(rhs_null);
@@ -1267,7 +1283,7 @@ static bool addJoinPredicatesToTableJoin(VectorWithMemoryTracking<JoinActionRef>
             rhs = JoinActionRef::transform({rhs}, wrap_nullsafe_function);
         }
 
-        table_join_clause.addKey(lhs.getColumnName(), rhs.getColumnName(), null_safe_comparison);
+        clause.keys.push_back({lhs.getNode(), rhs.getNode(), null_safe_comparison});
         used_expressions.push_back(lhs);
         used_expressions.push_back(rhs);
     }
@@ -1720,7 +1736,7 @@ static JoinActionRef concatConditions(
 
 static bool tryAddDisjunctiveConditions(
     VectorWithMemoryTracking<JoinActionRef> & join_expressions,
-    TableJoin::Clauses & table_join_clauses,
+    VectorWithMemoryTracking<JoinClauseNodes> & join_clauses,
     VectorWithMemoryTracking<JoinActionRef> & used_expressions,
     const JoinSettings & join_settings,
     const JoinPlanningContext & planning_context,
@@ -1735,7 +1751,7 @@ static bool tryAddDisjunctiveConditions(
     if (!join_expression.isFunction(JoinConditionOperator::Or))
         return false;
 
-    size_t initial_clauses_num = table_join_clauses.size();
+    size_t initial_clauses_num = join_clauses.size();
     /// Rolled back together with the clauses: the casts and pre-filters of the disjuncts processed
     /// before the attempt was abandoned would otherwise stay in the pre-join actions, and the
     /// operator that takes the join over would materialize columns nothing reads.
@@ -1748,12 +1764,12 @@ static bool tryAddDisjunctiveConditions(
         if (expr.isFunction(JoinConditionOperator::And))
             join_condition = expr.getArguments();
 
-        auto & table_join_clause = table_join_clauses.emplace_back();
-        bool has_keys = addJoinPredicatesToTableJoin(
-            join_condition, table_join_clause, used_expressions, join_settings, planning_context, shared_runtime_filter_descriptors);
+        auto & clause = join_clauses.emplace_back();
+        bool has_keys = addJoinPredicatesToClause(
+            join_condition, clause, used_expressions, join_settings, planning_context, shared_runtime_filter_descriptors);
         if (!has_keys)
         {
-            table_join_clauses.resize(initial_clauses_num);
+            join_clauses.resize(initial_clauses_num);
             used_expressions.erase(used_expressions.begin() + initial_used_expressions_num, used_expressions.end());
             if (!throw_on_error)
                 return false;
@@ -1764,13 +1780,13 @@ static bool tryAddDisjunctiveConditions(
 
         if (auto left_pre_filter_condition = concatConditions(join_condition, JoinTableSide::Left))
         {
-            table_join_clause.analyzer_left_filter_condition_column_name = left_pre_filter_condition.getColumnName();
+            clause.left_condition = left_pre_filter_condition.getNode();
             used_expressions.push_back(left_pre_filter_condition);
         }
 
         if (auto right_pre_filter_condition = concatConditions(join_condition, JoinTableSide::Right))
         {
-            table_join_clause.analyzer_right_filter_condition_column_name = right_pre_filter_condition.getColumnName();
+            clause.right_condition = right_pre_filter_condition.getNode();
             used_expressions.push_back(right_pre_filter_condition);
         }
 
@@ -2220,6 +2236,21 @@ static void outputFromProbe(
     }
 }
 
+/// The algorithms read the keys and the conditions of the temporary `TableJoin` by name.
+static void fillTableJoinClauses(TableJoin::Clauses & table_join_clauses, const VectorWithMemoryTracking<JoinClauseNodes> & join_clauses)
+{
+    for (const auto & clause : join_clauses)
+    {
+        auto & table_join_clause = table_join_clauses.emplace_back();
+        for (const auto & key : clause.keys)
+            table_join_clause.addKey(key.left->result_name, key.right->result_name, key.null_safe);
+        if (clause.left_condition)
+            table_join_clause.analyzer_left_filter_condition_column_name = clause.left_condition->result_name;
+        if (clause.right_condition)
+            table_join_clause.analyzer_right_filter_condition_column_name = clause.right_condition->result_name;
+    }
+}
+
 static QueryPlanNode buildPhysicalJoinImpl(
     VectorWithMemoryTracking<QueryPlanNode *> children,
     JoinOperator join_operator,
@@ -2278,7 +2309,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
     /// When we do JOIN ON NULL or JOIN ON 1 we create dummy columns and in fact joining on 1 = 0 or 1 = 1.
     /// For INNER JOIN we could just do CROSS, but for OUTER result depends on whether any table is empty or not.
     /// ASOF JOIN is excluded: a constant expression cannot contain the required inequality predicate,
-    /// and marking the join as a join with constant would leave `table_join_clauses` empty.
+    /// and marking the join as a join with constant would leave `join_clauses` empty.
     /// Instead, it is rejected below with INVALID_JOIN_ON_EXPRESSION.
     std::optional<bool> folded_predicate_value;
     if (join_operator.strictness != JoinStrictness::Asof && (is_always_true_predicate || is_always_false_predicate))
@@ -2333,7 +2364,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
     bool is_disjunctive_condition = false;
     bool use_block_nested_loop = false;
     std::optional<InequalityJoinPlanDescription> inequality_join_description;
-    auto & table_join_clauses = table_join->getClauses();
+    VectorWithMemoryTracking<JoinClauseNodes> join_clauses;
     if (!is_join_without_expression && !folded_predicate_value)
     {
         /// The position of `inequality` in the `join_algorithm` list sets its priority: listed first,
@@ -2346,15 +2377,15 @@ static QueryPlanNode buildPhysicalJoinImpl(
                 join_expression, join_operator, used_expressions, join_settings, planning_context);
 
         bool has_keys = !inequality_join_description
-            && addJoinPredicatesToTableJoin(
-                join_expression, table_join_clauses.emplace_back(), used_expressions, join_settings, planning_context,
+            && addJoinPredicatesToClause(
+                join_expression, join_clauses.emplace_back(), used_expressions, join_settings, planning_context,
                 join_operator.shared_runtime_filter_descriptors);
 
         if (!inequality_join_description && !has_keys && join_operator.strictness != JoinStrictness::Asof)
         {
             /// No equality keys were found: drop the empty clause added above; the disjunctive
             /// path below builds its own clauses, InequalityJoin does not use them at all.
-            table_join_clauses.pop_back();
+            join_clauses.pop_back();
 
             if (TableJoin::isEnabledAlgorithm(join_settings.join_algorithms, JoinAlgorithm::INEQUALITY))
                 inequality_join_description = tryExtractInequalityJoinDescription(
@@ -2384,7 +2415,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
                     : "";
 
                 is_disjunctive_condition = tryAddDisjunctiveConditions(
-                    join_expression, table_join_clauses, used_expressions, join_settings, planning_context,
+                    join_expression, join_clauses, used_expressions, join_settings, planning_context,
                     join_operator.shared_runtime_filter_descriptors, !can_convert_to_cross && !can_use_block_nested_loop,
                     error_hint);
 
@@ -2417,7 +2448,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
             throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION, "ASOF join does not support multiple disjuncts in JOIN ON expression");
 
         /// Find strictly only one inequality in predicate list for ASOF join
-        chassert(table_join_clauses.size() == 1);
+        chassert(join_clauses.size() == 1);
         auto found_asof_predicate_it = join_expression.end();
         for (auto it = join_expression.begin(); it != join_expression.end(); ++it)
         {
@@ -2446,7 +2477,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
             used_expressions.push_back(rhs);
 
             table_join->setAsofInequality(*asof_inequality_op);
-            table_join_clauses.front().addKey(lhs.getColumnName(), rhs.getColumnName(), /* null_safe_comparison = */ false);
+            join_clauses.front().keys.push_back({lhs.getNode(), rhs.getNode(), /*null_safe=*/ false});
         }
         if (found_asof_predicate_it == join_expression.end())
         {
@@ -2455,7 +2486,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
             /// left to print is nothing, and the message used to end in ", in .".
             const auto remaining_condition = formatJoinCondition(join_expression);
             /// Equality predicates are optional for an ASOF join, so mention them only when there are some.
-            const bool has_equality_keys = table_join_clauses.front().keysCount() != 0;
+            const bool has_equality_keys = !join_clauses.front().keys.empty();
             throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
                 "ASOF join requires one inequality predicate (<, <=, > or >=) in the JOIN ON expression{}{}",
                 has_equality_keys ? ", in addition to the equality predicates" : "",
@@ -2473,7 +2504,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
     {
         if (auto left_pre_filter_condition = concatConditions(join_expression, JoinTableSide::Left))
         {
-            table_join_clauses.at(table_join_clauses.size() - 1).analyzer_left_filter_condition_column_name = left_pre_filter_condition.getColumnName();
+            join_clauses.at(join_clauses.size() - 1).left_condition = left_pre_filter_condition.getNode();
             used_expressions.push_back(left_pre_filter_condition);
         }
 
@@ -2487,7 +2518,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
         {
             if (auto right_pre_filter_condition = concatConditions(join_expression, JoinTableSide::Right))
             {
-                table_join_clauses.at(table_join_clauses.size() - 1).analyzer_right_filter_condition_column_name = right_pre_filter_condition.getColumnName();
+                join_clauses.at(join_clauses.size() - 1).right_condition = right_pre_filter_condition.getNode();
                 used_expressions.push_back(right_pre_filter_condition);
             }
         }
@@ -2769,7 +2800,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
     ActionsDAG residual_dag = ActionsDAG::foldActionsByProjection(actions_after_join_fold, required_output_nodes);
 
     /// Neither the InequalityJoin nor the block nested loop path reaches chooseJoinAlgorithm, so
-    /// `table_join` (consumed only there) is left untouched.
+    /// `table_join` (consumed only there) gets no clauses.
     if (use_block_nested_loop)
     {
         QueryPlanNode node;
@@ -2802,6 +2833,8 @@ static QueryPlanNode buildPhysicalJoinImpl(
             optimization_settings.max_step_description_length, nodes);
         return node;
     }
+
+    fillTableJoinClauses(table_join->getClauses(), join_clauses);
 
     table_join->setInputColumns(
         left_dag.getNamesAndTypesList(),
