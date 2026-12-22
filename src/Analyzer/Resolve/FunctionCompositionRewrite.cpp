@@ -768,7 +768,6 @@ QueryTreeNodePtr fuseCompositionToLambda(
     fused_argument_names.reserve(left_argument_names.size());
 
     auto left_body = left_lambda.getExpression();
-    chargeCompositionWork(left_body, left_argument_names.size(), max_tree_size, charged_nodes);
     for (size_t i = 0; i < left_argument_names.size(); ++i)
     {
         String fresh_name = composedArgumentName(i + 1);
@@ -778,6 +777,7 @@ QueryTreeNodePtr fuseCompositionToLambda(
 
         fused_argument_names.push_back(fresh_name);
         auto fresh_argument = std::make_shared<IdentifierNode>(Identifier(std::move(fresh_name)));
+        chargeCompositionWork(left_body, 1, max_tree_size, charged_nodes);
         substituteIdentifier(left_body, left_argument_names[i], fresh_argument, nullptr /*charge*/);
     }
 
