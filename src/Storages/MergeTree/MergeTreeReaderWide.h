@@ -201,17 +201,17 @@ private:
     /// Only the part's own serialization tells a stream it lacks by design from a subcolumn its type lacks.
     bool isReadWithTypeInPart(const NameAndTypePair & name_and_type) const;
 
-    /// The streams of the part that columns dropped by a pending mutation use, with their counts.
-    /// Empty for a part without recorded substreams.
-    std::unordered_map<String, size_t> getStreamCountsOfDroppedColumns() const;
+    /// The columns of the part dropped by a pending mutation. Empty for a part without recorded substreams.
+    Names getDroppedColumns() const;
 
     /// Whether only columns dropped by a pending mutation use the stream, so the mutation will remove it.
-    bool isStreamOnlyOfDroppedColumns(const String & stream_name) const;
+    bool isStreamOnlyOfDroppedColumns(
+        const NameAndTypePair & name_and_type, const ISerialization::SubstreamPath & substream_path, const String & stream_name) const;
 
     /// The name of the stream in the part, or nothing if the part doesn't have it or only dropped columns use it.
     std::optional<String> getStreamName(const NameAndTypePair & name_and_type, const ISerialization::SubstreamPath & substream_path) const;
 
-    std::unordered_map<String, size_t> stream_counts_of_dropped_columns;
+    Names dropped_columns;
 
     /// Read as if the part doesn't have them, the same as after the mutation. Counting the streams of all columns
     /// costs a pass over all recorded substreams (every JSON path), so it is done once, only when a read meets
