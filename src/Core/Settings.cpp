@@ -10432,7 +10432,7 @@ When enabled, `if`/`multiIf`/`coalesce`/`ifNull`/`array`/`map` over a set of num
 )", 0, \
         {"26.8", false, false, "New setting that lets if/multiIf/coalesce/ifNull/array/map resolve all-numeric branches with no lossless common type (e.g. Decimal + Float64) to a numeric supertype (Float64, with possible precision loss), so the result can be aggregated. Independent of use_variant_as_common_type: with it off such branches previously raised NO_COMMON_TYPE, with it on they became a Variant; either way they now resolve to Float64."}) \
     DECLARE(Bool, use_variant_as_common_type_for_tuple_elements, true, R"(
-Applies where `Tuple`s have no common type and their common type would be a `Variant`: with `use_variant_as_common_type` enabled, and always for the columns of `Merge` tables and of the `merge` table function. Named `Tuple`s are matched by name, and the common type has the union of their elements: `Tuple(x UInt64)` and `Tuple(x UInt64, y UInt64)` give `Tuple(x UInt64, y UInt64)`, and a row without `y` gets the default value of its type. Other `Tuple`s of the same size are matched by position. Each element gets the common type of its elements (recursively for nested tuples), so only the elements without a common type become a `Variant`. When disabled, the common type is a `Variant` of the whole tuples (the behavior before 27.1).
+Applies where `Tuple`s, `Array`s or `Map`s have no common type and their common type would be a `Variant`: with `use_variant_as_common_type` enabled, and always for the columns of `Merge` tables and of the `merge` table function. Named `Tuple`s are matched by name, and the common type has the union of their elements: `Tuple(x UInt64)` and `Tuple(x UInt64, y UInt64)` give `Tuple(x UInt64, y UInt64)`, and a row without `y` gets the default value of its type. Other `Tuple`s of the same size are matched by position. Each element gets the common type of its elements (recursively), so only the elements without a common type become a `Variant`. `Array`s get the common type of their elements and `Map`s with a common key type that of their values, in the same way (`[[1], ['a']]` gives `Array(Array(Variant(String, UInt8)))`). When disabled, the common type is a `Variant` of the whole values (the behavior before 27.1).
 
 Example:
 
@@ -10441,8 +10441,14 @@ SELECT toTypeName([(1, 2), (3, '4')]);
 ```
 
 Enabled: `Array(Tuple(UInt8, Variant(String, UInt8)))`. Disabled: `Array(Variant(Tuple(UInt8, String), Tuple(UInt8, UInt8)))`.
+
+```sql
+SELECT toTypeName([[1], ['a']]);
+```
+
+Enabled: `Array(Array(Variant(String, UInt8)))`. Disabled: `Array(Variant(Array(String), Array(UInt8)))`.
 )", 0, \
-        {"27.1", false, true, "The common type of `Tuple`s without a common type is computed per element: only the elements without a common type become a `Variant`. Named `Tuple`s are matched by name, with the union of their elements."}) \
+        {"27.1", false, true, "The common type of `Tuple`s without a common type is computed per element, and of `Array`s and `Map`s per element too: only the elements without a common type become a `Variant`. Named `Tuple`s are matched by name, with the union of their elements."}) \
     DECLARE(Bool, enable_order_by_all, true, R"(
 Enables or disables sorting with `ORDER BY ALL` syntax, see [ORDER BY](/reference/statements/select/order-by).
 

@@ -56,6 +56,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types, bool allow_lossy_numeric)
 /// With per_tuple_element, Tuples of one size get the common type of each element without the lossy numeric
 /// fallback, so only the elements without a common type become a Variant: (Tuple(UInt8, UInt8), Tuple(UInt8, String)) -> Tuple(UInt8, Variant(String, UInt8)).
 /// Named Tuples are matched by name, with the union of their elements: (Tuple(x UInt64), Tuple(x UInt64, y String)) -> Tuple(x UInt64, y String).
+/// Arrays get the common type of their elements and Maps with a common key type that of their values: (Array(UInt8), Array(String)) -> Array(Variant(String, UInt8)).
 DataTypePtr getLeastSupertypeOrVariant(const DataTypes & types, bool allow_lossy_numeric, bool per_tuple_element);
 
 /// Same as above but return nullptr instead of throwing exception.

@@ -171,6 +171,83 @@ INSERT INTO tvc_c2 VALUES (2, tuple((20, 'twenty')));
 SELECT toTypeName(t) FROM merge(currentDatabase(), '^tvc_c[12]$') LIMIT 1;
 SELECT id, t, t.a.x, t.a.y FROM merge(currentDatabase(), '^tvc_c[12]$') ORDER BY id;
 
+SELECT '-- inside Array and Map';
+SELECT toTypeName([CAST(tuple([(1, 2)]), 'Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64)))'), CAST(tuple([(1, 2, 3)]), 'Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64, output_cardinality UInt64)))')]),
+    [CAST(tuple([(1, 2)]), 'Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64)))'), CAST(tuple([(1, 2, 3)]), 'Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64, output_cardinality UInt64)))')];
+SELECT toTypeName(if(number = 0, CAST(tuple([(number, 2)]), 'Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64)))'), CAST(tuple([(number, 2, 3), (4, 5, 6)]), 'Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64, output_cardinality UInt64)))'))),
+    if(number = 0, CAST(tuple([(number, 2)]), 'Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64)))'), CAST(tuple([(number, 2, 3), (4, 5, 6)]), 'Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64, output_cardinality UInt64)))')) FROM numbers(2);
+SELECT toTypeName(t), t FROM (SELECT CAST(tuple([(number + 1, 2)]), 'Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64)))') AS t FROM numbers(1) UNION ALL SELECT CAST(tuple([(number + 4, 5, 6)]), 'Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64, output_cardinality UInt64)))') AS t FROM numbers(1)) ORDER BY t.joins.build_rows;
+SELECT toTypeName([CAST(tuple(map(1, 2)), 'Tuple(x Map(UInt64, UInt64))'), CAST((map(1, 'a'), map(2, 'b')), 'Tuple(x Map(UInt64, String), y Map(UInt64, String))')]),
+    [CAST(tuple(map(1, 2)), 'Tuple(x Map(UInt64, UInt64))'), CAST((map(1, 'a'), map(2, 'b')), 'Tuple(x Map(UInt64, String), y Map(UInt64, String))')];
+SELECT toTypeName([[1], ['a']]), array([1], ['a']);
+SELECT toTypeName([[1], ['a'], []]), array([1], ['a'], []);
+SELECT toTypeName([[[1]], [['a']], []]), array([[1]], [['a']], []);
+SELECT toTypeName([[], [1]]), array([], [1]);
+SELECT toTypeName([[toNullable(1), NULL], ['a']]), array([toNullable(1), NULL], ['a']);
+SELECT toTypeName([NULL, [1], ['a']]), array(NULL, [1], ['a']);
+SELECT toTypeName([[1], [[1]]]), array([1], [[1]]);
+SELECT toTypeName([[[1]], [1]]), array([[1]], [1]);
+SELECT toTypeName(array([[]], [[[1]]], [[['a']]])), array([[]], [[[1]]], [[['a']]]);
+SELECT toTypeName(array(materialize(CAST(([[]], 1), 'Tuple(x Array(Array(Nothing)), y UInt8)')), materialize(CAST(([[[1]]], 'a'), 'Tuple(x Array(Array(Array(UInt8))), y String)')))),
+    array(materialize(CAST(([[]], 1), 'Tuple(x Array(Array(Nothing)), y UInt8)')), materialize(CAST(([[[1]]], 'a'), 'Tuple(x Array(Array(Array(UInt8))), y String)')));
+SELECT toTypeName([CAST(([[]], 'x'), 'Tuple(a Array(Array(Nothing)), b String)'), CAST(([[1]], 1), 'Tuple(a Array(Array(UInt8)), b UInt8)')]),
+    [CAST(([[]], 'x'), 'Tuple(a Array(Array(Nothing)), b String)'), CAST(([[1]], 1), 'Tuple(a Array(Array(UInt8)), b UInt8)')];
+SELECT toTypeName(array(CAST(([[]], 1), 'Tuple(Array(Array(Nothing)), UInt8)'), CAST((1::Dynamic, 'a'), 'Tuple(Dynamic, String)'))),
+    array(CAST(([[]], 1), 'Tuple(Array(Array(Nothing)), UInt8)'), CAST((1::Dynamic, 'a'), 'Tuple(Dynamic, String)'));
+SELECT toTypeName([[[]], [[1]], [['a']]]), array([[]], [[1]], [['a']]);
+SELECT toTypeName([[map('k', 1)], [1]]), array([map('k', 1)], [1]);
+SELECT toTypeName([map('k', 1), map('k', 'a')]), array(map('k', 1), map('k', 'a'));
+SELECT toTypeName([map(toUInt8(1), 1), map(toUInt16(2), 'a')]), array(map(toUInt8(1), 1), map(toUInt16(2), 'a'));
+SELECT toTypeName([map(1, 1), map('a', 1)]), array(map(1, 1), map('a', 1));
+SELECT toTypeName(if(number = 0, [number], [toString(number)])), if(number = 0, [number], [toString(number)]) FROM numbers(2);
+SELECT toTypeName(if(number = 0, [toUInt64(number)], [1.5])), if(number = 0, [toUInt64(number)], [1.5]) FROM numbers(2);
+SELECT toTypeName(if(number = 0, map('k', number), map('k', toString(number)))), if(number = 0, map('k', number), map('k', toString(number))) FROM numbers(2);
+SELECT toTypeName(multiIf(number = 0, [number], number = 1, ['a'], [toDate('2020-01-01')])), multiIf(number = 0, [number], number = 1, ['a'], [toDate('2020-01-01')]) FROM numbers(3);
+SELECT toTypeName(CASE number WHEN 0 THEN [1] ELSE ['a'] END), CASE number WHEN 0 THEN [1] ELSE ['a'] END FROM numbers(2);
+SELECT toTypeName(array([number], [toString(number)])), array([number], [toString(number)]) FROM numbers(2);
+SELECT toTypeName(map('a', [number], 'b', [toString(number)])), map('a', [number], 'b', [toString(number)]) FROM numbers(2);
+SELECT toTypeName(if(number = 0, [CAST('a', 'Enum8(\'a\' = 1)')], [CAST('b', 'Enum8(\'b\' = 2)')])), if(number = 0, [CAST('a', 'Enum8(\'a\' = 1)')], [CAST('b', 'Enum8(\'b\' = 2)')]) FROM numbers(2);
+SELECT toTypeName(a), variantType(a[1]), a FROM (SELECT [toDate('1970-01-01')] AS a UNION ALL SELECT [toUInt64(0)] AS a) ORDER BY 2;
+SELECT toTypeName(m), variantType(m['k']), m FROM (SELECT map('k', toDate('1970-01-01')) AS m UNION ALL SELECT map('k', toUInt64(0)) AS m) ORDER BY 2;
+
+SELECT '-- inside Array and Map: Merge';
+DROP TABLE IF EXISTS tvc_jmerge;
+DROP TABLE IF EXISTS tvc_j1;
+DROP TABLE IF EXISTS tvc_j2;
+DROP TABLE IF EXISTS tvc_p1;
+DROP TABLE IF EXISTS tvc_p2;
+DROP TABLE IF EXISTS tvc_l1;
+DROP TABLE IF EXISTS tvc_l2;
+DROP TABLE IF EXISTS tvc_d1;
+DROP TABLE IF EXISTS tvc_d2;
+CREATE TABLE tvc_j1 (id UInt8, t Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64)))) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE tvc_j2 (id UInt8, t Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64, output_cardinality UInt64)))) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tvc_j1 VALUES (1, tuple([])), (2, tuple([(10, 11), (12, 13)]));
+INSERT INTO tvc_j2 VALUES (3, tuple([(20, 21, 22)])), (4, tuple([(30, 31, 32), (33, 34, 35)]));
+SELECT toTypeName(t) FROM merge(currentDatabase(), '^tvc_j[12]$') LIMIT 1;
+SELECT id, t, t.joins.build_rows, t.joins.output_cardinality FROM merge(currentDatabase(), '^tvc_j[12]$') ORDER BY id;
+CREATE TABLE tvc_jmerge ENGINE = Merge(currentDatabase(), '^tvc_j[12]$');
+SELECT toTypeName(t) FROM tvc_jmerge LIMIT 1;
+SELECT id, t, t.joins.build_rows, t.joins.output_cardinality FROM tvc_jmerge ORDER BY id;
+CREATE TABLE tvc_p1 (id UInt8, m Map(String, UInt64)) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE tvc_p2 (id UInt8, m Map(String, String)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tvc_p1 VALUES (1, {'k': 1});
+INSERT INTO tvc_p2 VALUES (2, {'k': 'v'});
+SELECT toTypeName(m) FROM merge(currentDatabase(), '^tvc_p[12]$') LIMIT 1;
+SELECT id, m, m['k'] FROM merge(currentDatabase(), '^tvc_p[12]$') ORDER BY id;
+CREATE TABLE tvc_l1 (id UInt8, a Array(LowCardinality(String))) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE tvc_l2 (id UInt8, a Array(UInt64)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tvc_l1 VALUES (1, ['x', 'y']);
+INSERT INTO tvc_l2 VALUES (2, [5]);
+SELECT toTypeName(a) FROM merge(currentDatabase(), '^tvc_l[12]$') LIMIT 1;
+SELECT id, a FROM merge(currentDatabase(), '^tvc_l[12]$') ORDER BY id;
+CREATE TABLE tvc_d1 (id UInt8, a Array(UInt64)) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE tvc_d2 (id UInt8, a Array(Array(UInt64))) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tvc_d1 VALUES (1, [1, 2]);
+INSERT INTO tvc_d2 VALUES (2, [[3], [4, 5]]);
+SELECT toTypeName(a) FROM merge(currentDatabase(), '^tvc_d[12]$') LIMIT 1;
+SELECT id, a FROM merge(currentDatabase(), '^tvc_d[12]$') ORDER BY id;
+
 SELECT '-- use_variant_as_common_type_for_tuple_elements = 0';
 SELECT toTypeName([(1, 2), (3, '4')]) SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
 SELECT toTypeName(if(number = 0, (1, 2), (3, toString(number)))) FROM numbers(1) SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
@@ -191,10 +268,19 @@ SELECT toTypeName(t) FROM merge(currentDatabase(), '^tvc_b[12]$') LIMIT 1 SETTIN
 SELECT toTypeName([CAST(tuple(1), 'Tuple(x UInt64)'), CAST((1, 'a'), 'Tuple(x UInt64, y String)')]) SETTINGS compatibility = '26.12';
 SELECT toTypeName([CAST(tuple(map(1, 2)), 'Tuple(x Map(UInt64, UInt64))'), CAST((map(1, 2), map('a', 'b')), 'Tuple(x Map(UInt64, UInt64), y Map(String, String))')]) SETTINGS compatibility = '26.12';
 SELECT toTypeName(t) FROM merge(currentDatabase(), '^tvc_b[12]$') LIMIT 1 SETTINGS compatibility = '26.12';
+SELECT toTypeName([CAST(tuple([(1, 2)]), 'Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64)))'), CAST(tuple([(1, 2, 3)]), 'Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64, output_cardinality UInt64)))')]) SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
+SELECT toTypeName([[1], ['a']]) SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
+SELECT toTypeName([map('k', 1), map('k', 'a')]) SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
+SELECT toTypeName(t) FROM merge(currentDatabase(), '^tvc_j[12]$') LIMIT 1 SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
+SELECT toTypeName([CAST(tuple([(1, 2)]), 'Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64)))'), CAST(tuple([(1, 2, 3)]), 'Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64, output_cardinality UInt64)))')]) SETTINGS compatibility = '26.12';
+SELECT toTypeName([[1], ['a']]) SETTINGS compatibility = '26.12';
+SELECT toTypeName([map('k', 1), map('k', 'a')]) SETTINGS compatibility = '26.12';
+SELECT toTypeName(t) FROM merge(currentDatabase(), '^tvc_j[12]$') LIMIT 1 SETTINGS compatibility = '26.12';
 
 SELECT '-- use_variant_as_common_type = 0';
 SELECT [(1, 2), (3, '4')] SETTINGS use_variant_as_common_type = 0; -- { serverError NO_COMMON_TYPE }
 SELECT [CAST(tuple(1), 'Tuple(x UInt64)'), CAST((1, 'a'), 'Tuple(x UInt64, y String)')] SETTINGS use_variant_as_common_type = 0; -- { serverError NO_COMMON_TYPE }
+SELECT [[1], ['a']] SETTINGS use_variant_as_common_type = 0; -- { serverError NO_COMMON_TYPE }
 SELECT toTypeName(t) FROM merge(currentDatabase(), '^tvc_b[12]$') LIMIT 1 SETTINGS use_variant_as_common_type = 0;
 
 DROP TABLE tvc_merge;
@@ -211,3 +297,12 @@ DROP TABLE tvc_b1;
 DROP TABLE tvc_b2;
 DROP TABLE tvc_c1;
 DROP TABLE tvc_c2;
+DROP TABLE tvc_jmerge;
+DROP TABLE tvc_j1;
+DROP TABLE tvc_j2;
+DROP TABLE tvc_p1;
+DROP TABLE tvc_p2;
+DROP TABLE tvc_l1;
+DROP TABLE tvc_l2;
+DROP TABLE tvc_d1;
+DROP TABLE tvc_d2;

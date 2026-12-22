@@ -62,7 +62,7 @@ Array(Tuple(a Tuple(b UInt64, c Variant(String, UInt64))))	[((1,'a')),((0,2))]
 Array(Tuple(a Tuple(b Tuple(x UInt64, y String))))	[(((1,''))),(((2,'z')))]
 Array(Tuple(a Tuple(UInt64, Variant(String, UInt64)), c UInt8))	[((1,2),0),((3,'x'),5)]
 Array(Tuple(UInt8, Tuple(x UInt64, y UInt64)))	[(1,(1,0)),(2,(1,2))]
-Array(Tuple(a Variant(Array(Tuple(x UInt64)), Array(Tuple(x UInt64, y UInt64)))))
+Array(Tuple(a Array(Tuple(x UInt64, y UInt64))))
 Array(Nullable(Tuple(x UInt64, y UInt64)))	[(1,0),(1,2),NULL]
 Tuple(a UInt64, b Tuple(x UInt64, y UInt64))	(0,(0,0))
 Tuple(a UInt64, b Tuple(x UInt64, y UInt64))	(1,(1,1))
@@ -121,6 +121,71 @@ Tuple(x UInt64, y UInt64)
 Tuple(a Tuple(x UInt64, y String))
 1	((10,''))	10	
 2	((20,'twenty'))	20	twenty
+-- inside Array and Map
+Array(Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64, output_cardinality UInt64))))	[([(1,2,0)]),([(1,2,3)])]
+Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64, output_cardinality UInt64)))	([(0,2,0)])
+Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64, output_cardinality UInt64)))	([(1,2,3),(4,5,6)])
+Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64, output_cardinality UInt64)))	([(1,2,0)])
+Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64, output_cardinality UInt64)))	([(4,5,6)])
+Array(Tuple(x Map(UInt64, Variant(String, UInt64)), y Map(UInt64, String)))	[({1:2},{}),({1:'a'},{2:'b'})]
+Array(Array(Variant(String, UInt8)))	[[1],['a']]
+Array(Array(Variant(String, UInt8)))	[[1],['a'],[]]
+Array(Array(Array(Variant(String, UInt8))))	[[[1]],[['a']],[]]
+Array(Array(UInt8))	[[],[1]]
+Array(Array(Variant(String, UInt8)))	[[1,NULL],['a']]
+Array(Variant(Array(String), Array(UInt8)))	[NULL,[1],['a']]
+Array(Variant(Array(Array(UInt8)), Array(UInt8)))	[[1],[[1]]]
+Array(Variant(Array(Array(UInt8)), Array(UInt8)))	[[[1]],[1]]
+Array(Variant(Array(Array(Array(String))), Array(Array(Array(UInt8))), Array(Array(Nothing))))	[[[]],[[[1]]],[[['a']]]]
+Array(Tuple(x Variant(Array(Array(Array(UInt8))), Array(Array(Nothing))), y Variant(String, UInt8)))	[([[]],1),([[[1]]],'a')]
+Array(Tuple(a Array(Array(UInt8)), b Variant(String, UInt8)))	[([[]],'x'),([[1]],1)]
+Array(Tuple(Dynamic, Variant(String, UInt8)))	[([[]],1),('1','a')]
+Array(Array(Array(Variant(String, UInt8))))	[[[]],[[1]],[['a']]]
+Array(Array(Variant(Map(String, UInt8), UInt8)))	[[{'k':1}],[1]]
+Array(Map(String, Variant(String, UInt8)))	[{'k':1},{'k':'a'}]
+Array(Map(UInt16, Variant(String, UInt8)))	[{1:1},{2:'a'}]
+Array(Variant(Map(String, UInt8), Map(UInt8, UInt8)))	[{1:1},{'a':1}]
+Array(Variant(String, UInt64))	[0]
+Array(Variant(String, UInt64))	['1']
+Array(Variant(Float64, UInt64))	[0]
+Array(Variant(Float64, UInt64))	[1.5]
+Map(String, Variant(String, UInt64))	{'k':0}
+Map(String, Variant(String, UInt64))	{'k':'1'}
+Array(Variant(Date, String, UInt64))	[0]
+Array(Variant(Date, String, UInt64))	['a']
+Array(Variant(Date, String, UInt64))	['2020-01-01']
+Array(Variant(String, UInt8))	[1]
+Array(Variant(String, UInt8))	['a']
+Array(Array(Variant(String, UInt64)))	[[0],['0']]
+Array(Array(Variant(String, UInt64)))	[[1],['1']]
+Map(String, Array(Variant(String, UInt64)))	{'a':[0],'b':['0']}
+Map(String, Array(Variant(String, UInt64)))	{'a':[1],'b':['1']}
+Array(Int8)	[1]
+Array(Int8)	[2]
+Array(Variant(Date, UInt64))	Date	['1970-01-01']
+Array(Variant(Date, UInt64))	UInt64	[0]
+Map(String, Variant(Date, UInt64))	Date	{'k':'1970-01-01'}
+Map(String, Variant(Date, UInt64))	UInt64	{'k':0}
+-- inside Array and Map: Merge
+Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64, output_cardinality UInt64)))
+1	([])	[]	[]
+2	([(10,11,0),(12,13,0)])	[10,12]	[0,0]
+3	([(20,21,22)])	[20]	[22]
+4	([(30,31,32),(33,34,35)])	[30,33]	[32,35]
+Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64, output_cardinality UInt64)))
+1	([])	[]	[]
+2	([(10,11,0),(12,13,0)])	[10,12]	[0,0]
+3	([(20,21,22)])	[20]	[22]
+4	([(30,31,32),(33,34,35)])	[30,33]	[32,35]
+Map(String, Variant(String, UInt64))
+1	{'k':1}	1
+2	{'k':'v'}	v
+Array(Variant(LowCardinality(String), UInt64))
+1	['x','y']
+2	[5]
+Variant(Array(Array(UInt64)), Array(UInt64))
+1	[1,2]
+2	[[3],[4,5]]
 -- use_variant_as_common_type_for_tuple_elements = 0
 Array(Variant(Tuple(UInt8, String), Tuple(UInt8, UInt8)))
 Variant(Tuple(UInt8, String), Tuple(UInt8, UInt8))
@@ -141,5 +206,13 @@ Variant(Tuple(x UInt64), Tuple(x UInt64, y UInt64))
 Array(Variant(Tuple(x UInt64), Tuple(x UInt64, y String)))
 Array(Variant(Tuple(x Map(UInt64, UInt64)), Tuple(x Map(UInt64, UInt64), y Map(String, String))))
 Variant(Tuple(x UInt64), Tuple(x UInt64, y UInt64))
+Array(Variant(Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64))), Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64, output_cardinality UInt64)))))
+Array(Variant(Array(String), Array(UInt8)))
+Array(Variant(Map(String, String), Map(String, UInt8)))
+Variant(Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64))), Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64, output_cardinality UInt64))))
+Array(Variant(Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64))), Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64, output_cardinality UInt64)))))
+Array(Variant(Array(String), Array(UInt8)))
+Array(Variant(Map(String, String), Map(String, UInt8)))
+Variant(Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64))), Tuple(joins Array(Tuple(build_rows UInt64, probe_rows UInt64, output_cardinality UInt64))))
 -- use_variant_as_common_type = 0
 Tuple(x UInt64, y UInt64)
