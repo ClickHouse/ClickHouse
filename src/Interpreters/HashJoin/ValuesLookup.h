@@ -7,7 +7,6 @@
 
 #include <memory>
 #include <type_traits>
-#include <utility>
 
 namespace ProfileEvents
 {
@@ -29,32 +28,19 @@ namespace DB::JoinProbe
 /// during the probe, so cached matches remain valid across output batches.
 struct ValuesLookup
 {
-    static constexpr bool retires_rows_in_order = true;
-    template <HashJoin::Type, typename>
-    static constexpr bool supports = true;
+    template <typename Maps>
+    using Result = ColumnsHashing::columns_hashing_impl::FindResultImpl<
+        std::conditional_t<Maps::has_mapped, const typename Maps::MappedType, void>, use_offset>;
 
-    template <HashJoin::Type TYPE, typename Maps, bool fast_path, bool row_list, typename OnRow>
-    ALWAYS_INLINE static size_t run(const FindKeysArgs & args, OnRow && on_row)
+    template <typename Maps, bool fast_path, typename OnRow>
+    ALWAYS_INLINE static void run(const FindKeysArgs & args, OnRow && on_row)
     {
-        using FindResult = typename KeyGetterForType<TYPE, const JoinMapOf<TYPE, Maps>>::Type::FindResult;
-
-        /// Locals, so that the stores in `on_row` do not make the loop reload them.
+        using FindResult = Result<Maps>;
         const size_t size = args.rows.size;
-        const size_t first [[maybe_unused]] = args.rows.first;
-        const UInt64 * const list [[maybe_unused]] = args.rows.rows;
-        const auto row_of = [&](size_t i) ALWAYS_INLINE -> size_t
-        {
-            if constexpr (row_list)
-                return list[i];
-            else
-                return first + i;
-        };
-        if (!size)
-            return 0;
-
+        const size_t first = args.rows.first;
         std::shared_ptr<void> & kept = args.disjunct.value_results;
         if (!kept)
-            kept = findValues<TYPE, Maps>(args);
+            kept = findValues<Maps>(args);
         const FindResult * const results = static_cast<const VectorWithMemoryTracking<FindResult> *>(kept.get())->data();
         const ColumnIndexView value_of(*args.keys().key_value_indexes);
 
@@ -63,37 +49,35 @@ struct ValuesLookup
         if constexpr (!fast_path)
             skip_data = skipBytesOf(args);
 
-        /// `on_row` can stop the search, at the row limit, only if it returns `bool`.
-        constexpr bool can_stop_early = std::is_same_v<decltype(on_row(size_t{}, size_t{}, std::declval<const FindResult &>())), bool>;
-
         const FindResult not_found;
         for (size_t i = 0; i < size; ++i)
         {
-            const size_t ind = row_of(i);
-
-            bool skip_row = false;
-            if constexpr (!fast_path)
-                skip_row = skip_data && skip_data[ind];
-
-            const FindResult & result = skip_row ? not_found : results[value_of[ind]];
-            if constexpr (can_stop_early)
-            {
-                if (!on_row(i, ind, result))
-                    return i + 1;
-            }
-            else
-                on_row(i, ind, result);
+            const size_t ind = first + i;
+            const FindResult & result = skip_data && skip_data[ind] ? not_found : results[value_of[ind]];
+            on_row(i, ind, result);
         }
-        return size;
     }
 
 private:
-    /// Build one result per stored position. The concrete result type depends on
-    /// the join method, so `DisjunctState` keeps the vector behind a type-erased pointer.
-    template <HashJoin::Type TYPE, typename Maps>
+    template <typename Maps>
     static NO_INLINE std::shared_ptr<void> findValues(const FindKeysArgs & args)
     {
-        using FindResult = typename KeyGetterForType<TYPE, const JoinMapOf<TYPE, Maps>>::Type::FindResult;
+        switch (args.table.type())
+        {
+#define M(TYPE) \
+            case HashJoin::Type::TYPE: \
+                return findValues<HashJoin::Type::TYPE, Maps>(args);
+            APPLY_FOR_JOIN_VARIANTS(M)
+#undef M
+        }
+        UNREACHABLE();
+    }
+
+    template <HashJoin::Type TYPE, typename Maps>
+    static NO_INLINE std::shared_ptr<VectorWithMemoryTracking<Result<Maps>>> findValues(const FindKeysArgs & args)
+    {
+        using FindResult = Result<Maps>;
+        static_assert(std::is_same_v<FindResult, typename KeyGetterForType<TYPE, const JoinMapOf<TYPE, Maps>>::Type::FindResult>);
 
         /// Probe the compact keys as ordinary rows using their own null map.
         DisjunctState values(args.keys().ofValues());

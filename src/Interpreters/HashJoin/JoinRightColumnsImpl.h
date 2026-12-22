@@ -868,17 +868,16 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
 
 /// One disjunct and no additional filter: finds the keys and adds the output of each row in one pass, so that nothing is
 /// stored and loaded again. It searches the block in search batches, with one adder for the whole block.
-template <HashJoin::Type TYPE, bool fast_path, typename Handling, typename Lookup>
-NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
+template <typename Handling, typename Lookup>
+ALWAYS_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data, Lookup lookup)
 {
     using Maps = typename Handling::Maps;
-    static_assert(Lookup::retires_rows_in_order, "`MatchAdder` adds rows in row order");
     MatchAdder<Handling> adder(data);
     for (size_t begin = 0; begin < data.batch_rows; begin += data.search_batch_rows)
     {
         const size_t size = std::min(data.search_batch_rows, data.batch_rows - begin);
         const size_t first = data.batch_first_row + begin;
-        Lookup::template run<TYPE, Maps, fast_path, /*row_list=*/false>(
+        lookup(
             {.table = *data.tables[0],
              .disjunct = data.left_block_state.disjuncts[0],
              .rows = {.first = first, .rows = nullptr, .size = size},
@@ -897,14 +896,34 @@ NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
     return adder.finish();
 }
 
-template <typename Handling, bool fast_path, typename Lookup = PrefetchingLookup>
+template <HashJoin::Type TYPE, bool fast_path, typename Handling>
+NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
+{
+    return findKeysAndAddMatches<Handling>(data, [](const FindKeysArgs & args, auto on_row) ALWAYS_INLINE
+    {
+        PrefetchingLookup::run<TYPE, typename Handling::Maps, fast_path, /*row_list=*/false>(args, on_row);
+    });
+}
+
+/// The key type only matters when filling the cache. All key types with the same mapped
+/// value share the loop that delivers matches in row order.
+template <bool fast_path, typename Handling>
+NO_INLINE size_t addValueMatches(JoinRightColumnsData & data)
+{
+    return findKeysAndAddMatches<Handling>(data, [](const FindKeysArgs & args, auto on_row) ALWAYS_INLINE
+    {
+        ValuesLookup::run<typename Handling::Maps, fast_path>(args, on_row);
+    });
+}
+
+template <typename Handling, bool fast_path>
 AddMatchesFn selectFindKeysAndAddMatches(HashJoin::Type key_type)
 {
     switch (key_type)
     {
 #define M(TYPE) \
     case HashJoin::Type::TYPE: \
-        return &findKeysAndAddMatches<HashJoin::Type::TYPE, fast_path, Handling, Lookup>;
+        return &findKeysAndAddMatches<HashJoin::Type::TYPE, fast_path, Handling>;
         APPLY_FOR_JOIN_VARIANTS(M)
 #undef M
     }
@@ -1044,8 +1063,7 @@ Functions selectFunctions(
     {
         if (keys_are_values)
         {
-            functions.add_matches = fast_path ? selectFindKeysAndAddMatches<Handling, true, ValuesLookup>(key_type)
-                                              : selectFindKeysAndAddMatches<Handling, false, ValuesLookup>(key_type);
+            functions.add_matches = fast_path ? &addValueMatches<true, Handling> : &addValueMatches<false, Handling>;
             return functions;
         }
     }
