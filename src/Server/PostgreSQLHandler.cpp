@@ -752,7 +752,8 @@ std::optional<String> classifyNoOpDriverCommand(const String & query)
         /// PostgreSQL accepts only `DISCARD { ALL | PLANS | SEQUENCES | TEMP | TEMPORARY }`
         /// (with `TEMPORARY` normalized to `TEMP`). Reject a bare `DISCARD` or an unknown
         /// subcommand such as `DISCARD FOO` instead of claiming success for a command we were
-        /// never asked to emulate.
+        /// never asked to emulate. `DISCARD ALL` is not a pure no-op: it includes `DEALLOCATE ALL`,
+        /// which `processSessionCommand` does.
         String arg = take_word();
         if (arg == "TEMPORARY")
             arg = "TEMP";
@@ -2277,17 +2278,11 @@ void PostgreSQLHandler::processQuery()
 
             /// Accept driver-specific session-management commands (e.g. `RESET ALL`, `UNLISTEN *`, the
             /// JDBC handshake's `SET application_name` / `SET extra_float_digits`) as no-ops instead of
-            /// failing them with a syntax error.
-            if (auto noop_command_tag = classifyNoOpDriverCommand(sql_query))
-            {
-                message_transport->send(PostgreSQLProtocol::Messaging::CommandComplete(std::move(*noop_command_tag)), true);
+            /// failing them with a syntax error, and `DEALLOCATE`.
+            if (processSessionCommand(sql_query))
                 continue;
-            }
 
             if (processPrepareStatement(sql_query))
-                continue;
-
-            if (processDeallocate(sql_query))
                 continue;
 
             const auto copy_result = processCopyQuery(sql_query);
@@ -2468,22 +2463,44 @@ bool PostgreSQLHandler::processExecute(const String & query, ContextMutablePtr q
     return true;
 }
 
+namespace
+{
+
+/// Does not throw on other queries, because it runs for every statement.
+ASTPtr tryParseDeallocate(const String & query)
+{
+    ParserDeallocate parser;
+    const char * pos = query.data();
+    String error_message;
+    return tryParseQuery(parser, pos, query.data() + query.size(), error_message, /* hilite = */ false, /* description = */ "",
+        /* allow_multi_statements = */ false, /* max_query_size = */ 0, DBMS_DEFAULT_MAX_PARSER_DEPTH,
+        DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, /* skip_insignificant = */ true);
+}
+
+}
+
+bool PostgreSQLHandler::processSessionCommand(const String & query)
+{
+    if (auto command_tag = classifyNoOpDriverCommand(query))
+    {
+        if (*command_tag == "DISCARD ALL")
+            prepared_statements_manager.deleteAllNamedStatements();
+        message_transport->send(PostgreSQLProtocol::Messaging::CommandComplete(std::move(*command_tag)), true);
+        return true;
+    }
+
+    return processDeallocate(query);
+}
+
 bool PostgreSQLHandler::processDeallocate(const String & query)
 {
-    auto parser = ParserDeallocate();
-    ASTPtr deallocate;
-    try
-    {
-        deallocate = parseQuery(parser, query, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-    }
-    catch (const Exception &)
-    {
+    const ASTPtr deallocate = tryParseDeallocate(query);
+    if (!deallocate)
         return false;
-    }
 
     const auto & statement = deallocate->as<ASTDeallocate &>();
     if (statement.all)
-        prepared_statements_manager.deleteAllStatements();
+        prepared_statements_manager.deleteAllNamedStatements();
     else
         prepared_statements_manager.deleteStatement(statement.function_name);
 
@@ -2516,9 +2533,12 @@ void PostgreSQLHandler::processParseQuery()
 
         /// PostgreSQL rejects an invalid statement at `Parse` time. Validate it
         /// before registering its name so an invalid parse cannot poison a named
-        /// prepared statement slot.
-        ParserQuery parser(query->sql_query.data() + query->sql_query.size());
-        parseQuery(parser, query->sql_query, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+        /// prepared statement slot. The session commands are not ClickHouse SQL; `Execute` handles them.
+        if (!classifyNoOpDriverCommand(query->sql_query) && !tryParseDeallocate(query->sql_query))
+        {
+            ParserQuery parser(query->sql_query.data() + query->sql_query.size());
+            parseQuery(parser, query->sql_query, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+        }
 
         auto statement = make_intrusive<ASTPreparedStatement>();
         statement->function_name = query->function_name;
@@ -2595,10 +2615,13 @@ void PostgreSQLHandler::processExecuteQuery()
         if (query->max_rows != 0)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Bounded Execute is not supported in the PostgreSQL wire protocol");
 
+        auto sql_query = prepared_statements_manager.getStatmentFromBind();
+        if (processSessionCommand(sql_query))
+            return;
+
         auto query_context = session->makeQueryContext();
         assignStatementQueryId(query_context);
 
-        auto sql_query = prepared_statements_manager.getStatmentFromBind();
         prepareSystemTables(query_context, sql_query);
 
         QueryScope query_scope = QueryScope::create(query_context);

@@ -125,7 +125,11 @@ bool ParserDeallocate::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     if (!s_deallocate.ignore(pos, expected))
         return false;
 
-    ParserKeyword(Keyword::PREPARE).ignore(pos, expected);
+    /// `PREPARE` is optional and not reserved: if nothing follows it, it is the name of the statement.
+    const auto name_pos = pos;
+    if (ParserKeyword(Keyword::PREPARE).ignore(pos, expected) && (!pos.isValid() || pos->type == TokenType::Semicolon))
+        pos = name_pos;
+
     if (ParserKeyword(Keyword::ALL).ignore(pos, expected))
     {
         result->all = true;

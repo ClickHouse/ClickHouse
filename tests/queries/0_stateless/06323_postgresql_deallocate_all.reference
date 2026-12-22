@@ -8,8 +8,29 @@ DEALLOCATE
 DEALLOCATE
 PREPARE
 7
+DISCARD PLANS
+7
+DEALLOCATE
+PREPARE
+DEALLOCATE
+PREPARE
+9
 DEALLOCATE
 Unknown statement
 Unknown statement
 Unknown statement
 Unknown statement
+Unknown statement
+Unknown statement
+DEALLOCATE ALL -> DEALLOCATE | DEALLOCATE
+EXECUTE s -> Unknown statement
+DEALLOCATE PREPARE ALL -> DEALLOCATE | DEALLOCATE
+EXECUTE s -> Unknown statement
+DISCARD ALL -> DISCARD ALL | DISCARD ALL
+EXECUTE s -> Unknown statement
+DEALLOCATE s -> DEALLOCATE
+EXECUTE s -> Unknown statement
+DEALLOCATE PREPARE s -> DEALLOCATE
+EXECUTE s -> Unknown statement
+DEALLOCATE missing -> Unknown statement
+SELECT 1 -> 1 | SELECT 1
