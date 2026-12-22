@@ -88,15 +88,15 @@ MergeTreeReaderWide::MergeTreeReaderWide(
 
     try
     {
+        streams_of_dropped_columns = getStreamsOfDroppedColumns();
         column_kinds.resize(columns_to_read.size());
         for (size_t i = 0; i < columns_to_read.size(); ++i)
         {
             /// Column was dropped by a pending mutation or invalidated. Don't read stale data;
             auto & kind = column_kinds[i];
-            const bool offsets_only = isOnlyNestedLeafDroppedByPendingMutation(i);
-            kind.skipped = (isColumnDroppedByPendingMutation(i) && !offsets_only) || isSystemColumnInvalidated(i);
+            kind.skipped = isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i);
             if (!kind.skipped)
-                addStreams(columns_to_read[i], serializations[i], kind, offsets_only);
+                addStreams(columns_to_read[i], serializations[i], kind);
             has_columns_read_only_from_part = has_columns_read_only_from_part || kind.read_only_from_part;
             kind.regular = !kind.skipped && !kind.absent_from_part && !kind.read_only_from_part;
             num_regular_columns += kind.regular;
@@ -1024,7 +1024,7 @@ const MergeTreeReaderWide::ResolvedSubstream & MergeTreeReaderWide::resolveSubst
 
     /// The hint slot stays empty: taking it inserts into `avg_value_size_hints`, and the prefix callbacks
     /// resolve on the prefixes thread pool. The hint callbacks take it themselves, see `avgValueSizeHintSlot`.
-    computed.stream_name = IMergeTreeDataPart::getStreamNameForColumn(name_and_type, substream_path, DATA_FILE_EXTENSION, data_part_info_for_read->getChecksums(), storage_settings);
+    computed.stream_name = getStreamName(name_and_type, substream_path);
     computed.cache_key = std::move(cache_key);
     return computed;
 }
@@ -1056,8 +1056,7 @@ double * MergeTreeReaderWide::avgValueSizeHintSlot(const ResolvedSubstream & res
 void MergeTreeReaderWide::addStreams(
     const NameAndTypePair & name_and_type,
     const SerializationPtr & serialization,
-    ColumnKind & kind,
-    bool offsets_only)
+    ColumnKind & kind)
 {
     bool has_any_stream = false;
     bool has_all_streams = true;
@@ -1079,20 +1078,7 @@ void MergeTreeReaderWide::addStreams(
             return;
         }
 
-        auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(name_and_type, substream_path, ".bin", data_part_info_for_read->getChecksums(), storage_settings);
-        /// Only the outermost sizes are shared with the sibling members of the `Nested`. The sizes nested deeper
-        /// (an array inside a tuple or an array) belong to the dropped leaf and must not be read.
-        if (offsets_only)
-        {
-            bool is_sizes_stream = !substream_path.empty()
-                && (substream_path.back().type == ISerialization::Substream::ArraySizes
-                    || (substream_path.size() == 2 && substream_path[0].type == ISerialization::Substream::NamedOffsets));
-            bool is_outer_sizes = is_sizes_stream
-                && std::none_of(substream_path.begin(), substream_path.end(),
-                    [](const auto & elem) { return elem.type == ISerialization::Substream::ArrayElements; });
-            if (!is_outer_sizes)
-                stream_name.reset();
-        }
+        auto stream_name = getStreamName(name_and_type, substream_path);
 
         /// Resolved for the callbacks of `readData` whether the part has the file or not: a missing file is an answer too.
         /// A stream shared by several substreams of the column is enumerated more than once and resolved the same.
@@ -1119,8 +1105,7 @@ void MergeTreeReaderWide::addStreams(
     {
         enumerate_settings.check_stream_exists_callback = [&](const ISerialization::SubstreamPath & substream_path)
         {
-            return IMergeTreeDataPart::getStreamNameForColumn(
-                name_and_type, substream_path, ".bin", data_part_info_for_read->getChecksums(), storage_settings).has_value();
+            return getStreamName(name_and_type, substream_path).has_value();
         };
     }
     serialization->enumerateStreams(enumerate_settings, callback, ISerialization::SubstreamData(serialization));
@@ -1139,6 +1124,41 @@ void MergeTreeReaderWide::addStreams(
     /// derived substreams its type has besides (the element null maps of a `Variant`).
     if (!has_any_stream && (!has_derived_stream || !has_all_streams))
         kind.absent_from_part = true;
+}
+
+NameSet MergeTreeReaderWide::getStreamsOfDroppedColumns() const
+{
+    if (!alter_conversions || data_part_info_for_read->isProjectionPart())
+        return {};
+
+    Names dropped_columns;
+    for (const auto & column : data_part_info_for_read->getColumns())
+        if (isColumnDroppedByPendingMutation(column.name))
+            dropped_columns.push_back(column.name);
+
+    if (dropped_columns.empty())
+        return {};
+
+    /// The same streams as the mutation removes: those that no other column of the part uses.
+    auto data_part = data_part_info_for_read->getDataPart();
+    const auto & checksums = data_part_info_for_read->getChecksums();
+    auto stream_counts = data_part->getStreamCounts(checksums, data_part->getColumns().getNames());
+
+    NameSet streams;
+    for (const auto & [stream_name, count] : data_part->getStreamCounts(checksums, dropped_columns))
+        if (count == stream_counts[stream_name])
+            streams.insert(stream_name);
+    return streams;
+}
+
+std::optional<String> MergeTreeReaderWide::getStreamName(
+    const NameAndTypePair & name_and_type, const ISerialization::SubstreamPath & substream_path) const
+{
+    auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(
+        name_and_type, substream_path, DATA_FILE_EXTENSION, data_part_info_for_read->getChecksums(), storage_settings);
+    if (stream_name && streams_of_dropped_columns.contains(*stream_name))
+        return {};
+    return stream_name;
 }
 
 bool MergeTreeReaderWide::isReadWithTypeInPart(const NameAndTypePair & name_and_type) const
@@ -1435,13 +1455,13 @@ void MergeTreeReaderWide::deserializePrefix(
             if (ISerialization::isEphemeralSubcolumn(substream_path, substream_path.size()))
                 return;
 
-            auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(name_and_type, substream_path, ".bin", data_part_info_for_read->getChecksums(), storage_settings);
+            auto stream_name = getStreamName(name_and_type, substream_path);
             if (stream_name)
                 getOrAddStream(substream_path, *stream_name);
         };
         deserialize_settings.release_stream_callback = [&](const ISerialization::SubstreamPath & substream_path)
         {
-            auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(name_and_type, substream_path, ".bin", data_part_info_for_read->getChecksums(), storage_settings);
+            auto stream_name = getStreamName(name_and_type, substream_path);
             if (stream_name)
                 streams.release(*stream_name);
         };
@@ -1449,9 +1469,7 @@ void MergeTreeReaderWide::deserializePrefix(
         {
             deserialize_settings.check_stream_exists_callback = [&](const ISerialization::SubstreamPath & substream_path) -> bool
             {
-                auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(
-                    name_and_type, substream_path, ".bin",
-                    data_part_info_for_read->getChecksums(), storage_settings);
+                auto stream_name = getStreamName(name_and_type, substream_path);
                 return stream_name.has_value();
             };
         }
@@ -1479,9 +1497,7 @@ void MergeTreeReaderWide::deserializePrefix(
                     ? max_transitions
                     : max_transitions - 1;
 
-                auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(
-                    name_and_type, substream_path, ".bin",
-                    data_part_info_for_read->getChecksums(), storage_settings);
+                auto stream_name = getStreamName(name_and_type, substream_path);
                 if (!stream_name)
                     return false;
 
@@ -1505,7 +1521,7 @@ void MergeTreeReaderWide::deserializePrefixForAllColumnsImpl(size_t num_columns,
         DeserializeBinaryBulkStateMap deserialize_state_map;
         for (size_t pos = 0; pos < num_columns; ++pos)
         {
-            if (column_kinds[pos].skipped)
+            if (isColumnDroppedByPendingMutation(pos) || isSystemColumnInvalidated(pos))
                 continue;
 
             try
@@ -1766,7 +1782,7 @@ std::unordered_map<String, std::vector<StreamWithSizeHint>> MergeTreeReaderWide:
             if (ISerialization::isEphemeralSubcolumn(substream_path, substream_path.size()))
                 return;
 
-            auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(name_and_type, substream_path, ".bin", data_part_info_for_read->getChecksums(), storage_settings);
+            auto stream_name = getStreamName(name_and_type, substream_path);
             if (!stream_name)
                 return;
 

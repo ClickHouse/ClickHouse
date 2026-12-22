@@ -190,16 +190,23 @@ private:
 
     struct ColumnKind;
 
-    /// Open the streams of a column that is read, and classify it in `kind`. With `offsets_only` only the array sizes
-    /// are taken from the part, as for a column the part lacks.
+    /// Open the streams of a column that is read, and classify it in `kind`.
     void addStreams(
         const NameAndTypePair & name_and_type,
         const SerializationPtr & serialization,
-        ColumnKind & kind,
-        bool offsets_only = false);
+        ColumnKind & kind);
 
     /// Only the part's own serialization tells a stream it lacks by design from a subcolumn its type lacks.
     bool isReadWithTypeInPart(const NameAndTypePair & name_and_type) const;
+
+    /// The streams of the part that only columns dropped by a pending mutation use, so the mutation will remove them.
+    NameSet getStreamsOfDroppedColumns() const;
+
+    /// The name of the stream in the part, or nothing if the part doesn't have it or it is in `streams_of_dropped_columns`.
+    std::optional<String> getStreamName(const NameAndTypePair & name_and_type, const ISerialization::SubstreamPath & substream_path) const;
+
+    /// Read as if the part doesn't have them, the same as after the mutation.
+    NameSet streams_of_dropped_columns;
 
     /// `resolved` is the substream of `substream_path`, see `resolveSubstream`.
     ReadBuffer * getStream(

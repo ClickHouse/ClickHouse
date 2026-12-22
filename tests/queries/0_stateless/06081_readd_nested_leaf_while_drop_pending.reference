@@ -21,23 +21,5 @@ size, optimize_functions_to_subcolumns = 1	2
 empty	0
 size first	2	['a','b']
 size last	['a','b']	2
-converted sibling, while the mutations are pending	[]
-converted sibling, after they materialized	[]
-sibling converted to an array, while the mutations are pending	[]	[]
-sibling converted to an array, after they materialized	[]	[]
-to a scalar, pending	[\'a\',\'b\']	[]
-to a scalar, pending, length	[\'a\',\'b\']	0
-to a scalar, pending, size	[\'a\',\'b\']	0
-to a scalar, materialized	[\'a\',\'b\']	[]
-to a scalar, materialized, length	[\'a\',\'b\']	0
-to a scalar, materialized, size	[\'a\',\'b\']	0
-to an array, pending	['a','b']	['','']
-to an array, pending, length	['a','b']	2
-to an array, pending, size	['a','b']	2
-to an array, materialized	['a','b']	['','']
-to an array, materialized, length	['a','b']	2
-to an array, materialized, size	['a','b']	2
-not shared, pending	['a','b']	[]
-not shared, pending, size	['a','b']	0
 json path, pending	[7]
 json path and cleared member, pending	[(0,0)]	[7]

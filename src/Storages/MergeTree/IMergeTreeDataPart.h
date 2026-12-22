@@ -401,6 +401,10 @@ public:
     bool is_temp = false;
     std::atomic<bool> is_removed = false;
 
+    /// The commit records the removal of the parts this one replaces, so it syncs this part first, under the parts lock.
+    /// The merge or mutation that sets it syncs the files it writes itself, so that the commit finds them clean.
+    bool sync_before_commit = false;
+
     /// This type and the field remove_tmp_policy is used as a hint
     /// to help avoid communication with keeper when temporary part is deleting.
     /// The common procedure is to ask the keeper with unlock request to release a references to the blobs.
@@ -714,6 +718,10 @@ public:
     }
 
     void setBrokenReason(const String & message, int code) const;
+    /// The code passed to `setBrokenReason`, 0 if the part is not broken.
+    int getBrokenExceptionCode() const;
+    /// The message passed to `setBrokenReason`, empty if the part is not broken.
+    String getBrokenReason() const;
 
     /// Return set of metadata file names without checksums. For example,
     /// columns.txt or checksums.txt itself.
@@ -850,6 +858,16 @@ public:
     /// (no I/O), then the storage, which also resolves streams with no checksums entry (e.g. a
     /// substream bundled in skp_idx.packed). Mirrors getFileSizeOrZeroResolved.
     std::optional<String> getStreamNameOrHashResolved(const String & name, const String & extension) const;
+
+    /// Placeholder substream that `getColumnsForNewDataPart` records for a column that will be written
+    /// later by the mutation and is therefore not yet present in the part. It is not a real stream and
+    /// must never be resolved against the source part's checksums (a part may happen to contain a real
+    /// column whose name collides with this sentinel).
+    static const String NOT_YET_WRITTEN_COLUMN_SUBSTREAM_PLACEHOLDER;
+
+    /// The number of columns among @column_names that use each stream of the part, the streams resolved against @checksums_.
+    /// A stream used only by the columns that a mutation drops is removed with them.
+    std::unordered_map<String, size_t> getStreamCounts(const Checksums & checksums_, const Names & column_names) const;
 
     static std::optional<String> getStreamNameForColumn(
         const String & column_name,
