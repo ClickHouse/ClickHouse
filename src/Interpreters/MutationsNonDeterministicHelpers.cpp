@@ -135,6 +135,7 @@ public:
         if (worthConvertingScalarToLiteral(scalar, data.max_literal_size))
         {
             auto literal = make_intrusive<ASTLiteral>(std::move(field));
+            literal->alias = function.alias;
             ast = addTypeConversionToAST(std::move(literal), type->getName());
         }
     }
