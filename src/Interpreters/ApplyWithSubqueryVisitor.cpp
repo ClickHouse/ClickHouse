@@ -63,13 +63,6 @@ ContextPtr getSetOperationContext(const ASTs & operands, const ASTPtr & settings
     return result;
 }
 
-/// Whether `name` is one of the two tables that the recursive members of the common table expression
-/// `keyed_cte_name` with `USING KEY` read: the working table and the accumulated state.
-bool isTableOfKeyedRecursiveCTE(const String & keyed_cte_name, const String & name)
-{
-    return !keyed_cte_name.empty() && (name == keyed_cte_name || name == keyed_cte_name + "_settled");
-}
-
 }
 
 void ApplyWithSubqueryVisitor::visit(ASTPtr & ast, size_t max_expanded_ast_elements)
@@ -139,18 +132,18 @@ void ApplyWithSubqueryVisitor::visit(ASTSelectQuery & ast, const Data & data)
 {
     /// Both marks are about this select query, not about the ones inside it. A body that is a single
     /// select query is not recursive, so nothing in it reads the tables of a recursive member.
-    if (!data.keyed_body_of.empty() || !data.keyed_recursive_member_of.empty())
+    if (!data.recursive_body_tables.empty() || !data.recursive_member_tables.empty())
     {
         Data select_data = data;
-        select_data.keyed_body_of.clear();
-        select_data.keyed_recursive_member_of.clear();
-        visitSelectQuery(ast, select_data, data.keyed_recursive_member_of);
+        select_data.recursive_body_tables.clear();
+        select_data.recursive_member_tables.clear();
+        visitSelectQuery(ast, select_data, data.recursive_member_tables);
     }
     else
         visitSelectQuery(ast, data, {});
 }
 
-void ApplyWithSubqueryVisitor::visitSelectQuery(ASTSelectQuery & ast, const Data & data, const String & keyed_recursive_member_of)
+void ApplyWithSubqueryVisitor::visitSelectQuery(ASTSelectQuery & ast, const Data & data, const Names & recursive_member_tables)
 {
     /// The elements this select declares itself are registered below either way: only the inherited
     /// ones are out of scope here.
@@ -182,12 +175,14 @@ void ApplyWithSubqueryVisitor::visitSelectQuery(ASTSelectQuery & ast, const Data
         for (auto & child : with->children)
         {
             auto * ast_with_elem = child->as<ASTWithElement>();
-            if (ast_with_elem && ast_with_elem->key_columns)
+            if (ast_with_elem && ast.recursive_with)
             {
-                /// The recursive members of the body read the working table and the accumulated state.
-                Data keyed_body_data = new_data ? *new_data : scope;
-                keyed_body_data.keyed_body_of = ast_with_elem->name;
-                visit(child, keyed_body_data);
+                /// The recursive members of the body read the working table, and with `USING KEY` the accumulated state.
+                Data recursive_body_data = new_data ? *new_data : scope;
+                recursive_body_data.recursive_body_tables = {ast_with_elem->name};
+                if (ast_with_elem->key_columns)
+                    recursive_body_data.recursive_body_tables.push_back(ast_with_elem->name + "_settled");
+                visit(child, recursive_body_data);
             }
             else
                 visit(child, new_data ? *new_data : scope);
@@ -203,9 +198,9 @@ void ApplyWithSubqueryVisitor::visitSelectQuery(ASTSelectQuery & ast, const Data
                 /// the name hide a common table expression of the same name of an enclosing query.
                 if (ast_with_elem)
                 {
-                    /// In the scope of a recursive member the two tables it reads have priority over what the
+                    /// In the scope of a recursive member the tables it reads have priority over what the
                     /// member declares itself, so such a declaration is not reachable by its name.
-                    if (!isTableOfKeyedRecursiveCTE(keyed_recursive_member_of, ast_with_elem->name))
+                    if (!std::ranges::contains(recursive_member_tables, ast_with_elem->name))
                     {
                         /// A copy does not carry MATERIALIZED, so marking the copy of a materialized element would bypass
                         /// the refusal of a materialized recursive CTE: such a copy is left unmarked.
@@ -245,15 +240,15 @@ void ApplyWithSubqueryVisitor::visit(ASTSelectWithUnionQuery & ast, const Data &
     }
 }
 
-/// The operands of a set operation are visited alike, unless it is the body of a common table expression with
-/// `USING KEY`. Then, by the rule of `QueryTreeBuilder`, the first operand is the seed and the others are the
-/// recursive members. Only the recursive members read the working table as `<name>` and the accumulated state
-/// as `<name>_settled`, which hide the common table expressions of the same names there, like the analyzer
-/// resolves them.
+/// The operands of a set operation are visited alike, unless it is the body of a recursive common table
+/// expression. Then, by the rule of `QueryTreeBuilder`, the first operand is the seed and the others are the
+/// recursive members. Only the recursive members read the working table as `<name>` and, with `USING KEY`, the
+/// accumulated state as `<name>_settled`, which hide the common table expressions of the same names there,
+/// like the analyzer resolves them.
 void ApplyWithSubqueryVisitor::visitSetOperationOperands(ASTs & operands, const Data & data)
 {
     /// A single operand is a query in parentheses: the marks are about what is inside it.
-    if (operands.size() == 1 || (data.keyed_body_of.empty() && data.keyed_recursive_member_of.empty()))
+    if (operands.size() == 1 || (data.recursive_body_tables.empty() && data.recursive_member_tables.empty()))
     {
         for (auto & operand : operands)
             visit(operand, data);
@@ -262,20 +257,20 @@ void ApplyWithSubqueryVisitor::visitSetOperationOperands(ASTs & operands, const 
 
     /// A recursive member that is a set operation itself: each of its operands has a scope of its own.
     Data operand_data = data;
-    operand_data.keyed_recursive_member_of.clear();
-    if (data.keyed_body_of.empty())
+    operand_data.recursive_member_tables.clear();
+    if (data.recursive_body_tables.empty())
     {
         for (auto & operand : operands)
             visit(operand, operand_data);
         return;
     }
 
-    operand_data.keyed_body_of.clear();
+    operand_data.recursive_body_tables.clear();
     visit(operands.front(), operand_data);
 
-    operand_data.subqueries[data.keyed_body_of] = {};
-    operand_data.subqueries[data.keyed_body_of + "_settled"] = {};
-    operand_data.keyed_recursive_member_of = data.keyed_body_of;
+    for (const auto & table : data.recursive_body_tables)
+        operand_data.subqueries[table] = {};
+    operand_data.recursive_member_tables = data.recursive_body_tables;
     for (size_t i = 1; i < operands.size(); ++i)
         visit(operands[i], operand_data);
 }

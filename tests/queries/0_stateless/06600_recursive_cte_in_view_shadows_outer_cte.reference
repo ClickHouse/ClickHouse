@@ -1,0 +1,36 @@
+an enclosing query declares the name of the recursive CTE
+1
+2
+3
+1
+2
+3
+1
+2
+3
+the seed reads the CTE of the enclosing query
+100
+101
+102
+100
+101
+102
+an enclosing query declares a recursive CTE of the same name
+1
+2
+3
+1
+2
+3
+the member declares the name of the recursive CTE
+1
+2
+3
+1
+2
+3
+an enclosing query declares the name with the suffix of the accumulated state
+1
+2
+1
+2
