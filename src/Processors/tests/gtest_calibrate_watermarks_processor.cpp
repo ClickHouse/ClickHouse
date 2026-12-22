@@ -60,9 +60,9 @@ String describe(const Chunk & chunk)
 
 struct CalibratorRun
 {
-    CalibratorRun(size_t num_inputs, Field initial_watermark, bool initial_idle)
+    CalibratorRun(size_t num_inputs, Field initial_watermark, bool initial_idle, bool ended_input_is_idle)
         : header(makeHeader())
-        , processor(std::make_shared<CalibrateWatermarksProcessor>(header, num_inputs, /*num_outputs=*/1, std::move(initial_watermark), initial_idle))
+        , processor(std::make_shared<CalibrateWatermarksProcessor>(header, num_inputs, /*num_outputs=*/1, std::move(initial_watermark), initial_idle, ended_input_is_idle))
         , sink(header)
     {
         for (auto & input : processor->getInputs())
@@ -115,7 +115,7 @@ struct CalibratorRun
 
 TEST(CalibrateWatermarksProcessor, SmallestOfActiveInputs)
 {
-    CalibratorRun run(/*num_inputs=*/2, Field{}, /*initial_idle=*/false);
+    CalibratorRun run(/*num_inputs=*/2, Field{}, /*initial_idle=*/false, /*ended_input_is_idle=*/true);
     const auto & header = *run.header;
 
     run.push(0, watermark(header, 30));
@@ -129,7 +129,7 @@ TEST(CalibrateWatermarksProcessor, AllIdleGivesLargestInAnyOrder)
 {
     for (const size_t first_idle : {size_t{0}, size_t{1}})
     {
-        CalibratorRun run(/*num_inputs=*/2, Field{}, /*initial_idle=*/false);
+        CalibratorRun run(/*num_inputs=*/2, Field{}, /*initial_idle=*/false, /*ended_input_is_idle=*/true);
         const auto & header = *run.header;
 
         run.push(0, watermark(header, 30));
@@ -143,7 +143,7 @@ TEST(CalibrateWatermarksProcessor, AllIdleGivesLargestInAnyOrder)
 
 TEST(CalibrateWatermarksProcessor, ActiveAgainHoldsTheWatermark)
 {
-    CalibratorRun run(/*num_inputs=*/2, Field{}, /*initial_idle=*/false);
+    CalibratorRun run(/*num_inputs=*/2, Field{}, /*initial_idle=*/false, /*ended_input_is_idle=*/true);
     const auto & header = *run.header;
 
     run.push(0, watermark(header, 10));
@@ -159,7 +159,7 @@ TEST(CalibrateWatermarksProcessor, ActiveAgainHoldsTheWatermark)
 
 TEST(CalibrateWatermarksProcessor, StartsFromInitialState)
 {
-    CalibratorRun run(/*num_inputs=*/2, Field(UInt64(30)), /*initial_idle=*/true);
+    CalibratorRun run(/*num_inputs=*/2, Field(UInt64(30)), /*initial_idle=*/true, /*ended_input_is_idle=*/false);
     const auto & header = *run.header;
 
     run.push(0, watermark(header, 10));
@@ -173,7 +173,7 @@ TEST(CalibrateWatermarksProcessor, StartsFromInitialState)
 
 TEST(CalibrateWatermarksProcessor, EndedInputKeepsItsWatermark)
 {
-    CalibratorRun run(/*num_inputs=*/2, Field{}, /*initial_idle=*/false);
+    CalibratorRun run(/*num_inputs=*/2, Field{}, /*initial_idle=*/false, /*ended_input_is_idle=*/false);
     const auto & header = *run.header;
 
     run.pushAndFinish(0, watermark(header, 10));
@@ -187,7 +187,7 @@ TEST(CalibrateWatermarksProcessor, EndedInputKeepsItsWatermark)
 
 TEST(CalibrateWatermarksProcessor, BarrierWaitsForAllInputs)
 {
-    CalibratorRun run(/*num_inputs=*/2, Field{}, /*initial_idle=*/false);
+    CalibratorRun run(/*num_inputs=*/2, Field{}, /*initial_idle=*/false, /*ended_input_is_idle=*/true);
     const auto & header = *run.header;
 
     run.push(0, BarrierMarker::create(header, "s1"));
@@ -201,7 +201,7 @@ TEST(CalibrateWatermarksProcessor, BarrierWaitsForAllInputs)
 
 TEST(CalibrateWatermarksProcessor, WatermarkAfterBarrierComesAfterIt)
 {
-    CalibratorRun run(/*num_inputs=*/2, Field{}, /*initial_idle=*/false);
+    CalibratorRun run(/*num_inputs=*/2, Field{}, /*initial_idle=*/false, /*ended_input_is_idle=*/true);
     const auto & header = *run.header;
 
     run.push(0, watermark(header, 10));
@@ -216,7 +216,7 @@ TEST(CalibrateWatermarksProcessor, WatermarkAfterBarrierComesAfterIt)
 
 TEST(CalibrateWatermarksProcessor, EndedInputCompletesBarrierWait)
 {
-    CalibratorRun run(/*num_inputs=*/2, Field{}, /*initial_idle=*/false);
+    CalibratorRun run(/*num_inputs=*/2, Field{}, /*initial_idle=*/false, /*ended_input_is_idle=*/true);
     const auto & header = *run.header;
 
     run.push(0, BarrierMarker::create(header, "s1"));
@@ -226,6 +226,48 @@ TEST(CalibrateWatermarksProcessor, EndedInputCompletesBarrierWait)
     EXPECT_EQ(run.output, (Strings{"barrier s1"}));
 
     run.pushAndFinish(0, BarrierMarker::create(header, "s2"));
-    EXPECT_EQ(run.output, (Strings{"barrier s1", "barrier s2"}));
+    EXPECT_EQ(run.output, (Strings{"barrier s1", "barrier s2", "idle"}));
     EXPECT_EQ(run.status, IProcessor::Status::Finished);
+}
+
+TEST(CalibrateWatermarksProcessor, EndedInputStopsHolding)
+{
+    CalibratorRun run(/*num_inputs=*/2, Field{}, /*initial_idle=*/false, /*ended_input_is_idle=*/true);
+    const auto & header = *run.header;
+
+    run.push(0, watermark(header, 10));
+    run.push(1, watermark(header, 30));
+    EXPECT_EQ(run.output, (Strings{"watermark 10"}));
+
+    run.finish(0);
+    EXPECT_EQ(run.output, (Strings{"watermark 10", "watermark 30"}));
+}
+
+TEST(CalibrateWatermarksProcessor, AllInputsEndWithLargestWatermark)
+{
+    CalibratorRun run(/*num_inputs=*/2, Field{}, /*initial_idle=*/false, /*ended_input_is_idle=*/true);
+    const auto & header = *run.header;
+
+    run.push(0, watermark(header, 10));
+    run.push(1, watermark(header, 20));
+    run.pushAndFinish(1, watermark(header, 40));
+    EXPECT_EQ(run.output, (Strings{"watermark 10"}));
+
+    run.finish(0);
+    EXPECT_EQ(run.output, (Strings{"watermark 10", "watermark 40", "idle"}));
+    EXPECT_EQ(run.status, IProcessor::Status::Finished);
+}
+
+TEST(CalibrateWatermarksProcessor, EndOfInputComesAfterItsBarrier)
+{
+    CalibratorRun run(/*num_inputs=*/2, Field{}, /*initial_idle=*/false, /*ended_input_is_idle=*/true);
+    const auto & header = *run.header;
+
+    run.push(0, watermark(header, 10));
+    run.push(1, watermark(header, 30));
+    run.pushAndFinish(0, BarrierMarker::create(header, "s1"));
+    EXPECT_EQ(run.output, (Strings{"watermark 10"}));
+
+    run.push(1, BarrierMarker::create(header, "s1"));
+    EXPECT_EQ(run.output, (Strings{"watermark 10", "barrier s1", "watermark 30"}));
 }

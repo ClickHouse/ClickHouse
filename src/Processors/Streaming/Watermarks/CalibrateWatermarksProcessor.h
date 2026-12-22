@@ -35,6 +35,7 @@ class CalibrateWatermarksProcessor final : public IProcessor
 
     void handleOutputUpdate(OutputPort * output, OutputState & state);
     void handleInputUpdate(InputPort * input, InputState & state);
+    void handleInputEnd(InputState & state);
 
     size_t getPendingQueuesCount() const;
     void broadcastMarker(const Chunk & marker);
@@ -44,12 +45,13 @@ class CalibrateWatermarksProcessor final : public IProcessor
     void releaseBarrier();
 
 public:
-    CalibrateWatermarksProcessor(SharedHeader header, size_t num_inputs, size_t num_outputs, Field initial_watermark, bool initial_idle);
+    CalibrateWatermarksProcessor(SharedHeader header, size_t num_inputs, size_t num_outputs, Field initial_watermark, bool initial_idle, bool ended_input_is_idle_);
 
     String getName() const override { return "CalibrateWatermarks"; }
     Status prepare(const UpdatedInputPorts & updated_input_ports, const UpdatedOutputPorts & updated_output_ports) override;
 
 private:
+    const bool ended_input_is_idle;
     const LoggerPtr log;
 
     /// State information.

@@ -27,8 +27,10 @@
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SortingStep.h>
+#include <Processors/ResizeProcessor.h>
 #include <Processors/Sources/SourceFromChunks.h>
 #include <Processors/Streaming/Markers.h>
+#include <Processors/Streaming/Watermarks/CalibrateWatermarksProcessor.h>
 
 #include <Core/Block.h>
 #include <Core/SortDescription.h>
@@ -229,10 +231,11 @@ std::optional<ReadRoundPipeline> buildReadRoundPipeline(
 
     result.pipe = Pipe::unitePipes(std::move(pipes));
 
+    const bool is_bounded_read = !stream_settings.subscribe_for_updates;
     if (stream_settings.watermark)
-        result.pipe.calibrateWatermarks(1, state.getGlobalWatermark(), state.isSourceIdle());
+        result.pipe.addTransform(std::make_shared<CalibrateWatermarksProcessor>(result.pipe.getSharedHeader(), result.pipe.numOutputPorts(), /*num_outputs=*/1, state.getGlobalWatermark(), state.isSourceIdle(), is_bounded_read));
     else
-        result.pipe.resize(1);
+        result.pipe.addTransform(std::make_shared<ResizeProcessor>(result.pipe.getSharedHeader(), result.pipe.numOutputPorts(), /*num_outputs=*/1));
 
     return result;
 }

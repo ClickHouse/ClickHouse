@@ -55,7 +55,7 @@ void CalibrateWatermarksProcessor::handleInputUpdate(InputPort * input, InputSta
 
     if (input->isFinished())
     {
-        input_state.finished = true;
+        handleInputEnd(input_state);
         return;
     }
 
@@ -63,7 +63,6 @@ void CalibrateWatermarksProcessor::handleInputUpdate(InputPort * input, InputSta
         return;
 
     Chunk chunk = input->pull(/*set_not_needed=*/true);
-    input_state.finished = input->isFinished();
 
     if (chunk.getChunkInfos().has<IdleMarker>())
     {
@@ -106,12 +105,25 @@ void CalibrateWatermarksProcessor::handleInputUpdate(InputPort * input, InputSta
             }
         }
 
-        if (!picked_output)
-            return;
-
-        picked_output_state->queue.push_back(std::move(chunk));
-        drainQueue(picked_output, picked_output_state->queue);
+        if (picked_output)
+        {
+            picked_output_state->queue.push_back(std::move(chunk));
+            drainQueue(picked_output, picked_output_state->queue);
+        }
     }
+
+    if (input->isFinished() && !input_state.gave_barrier)
+        handleInputEnd(input_state);
+}
+
+void CalibrateWatermarksProcessor::handleInputEnd(InputState & input_state)
+{
+    input_state.finished = true;
+
+    if (ended_input_is_idle)
+        input_state.idle = true;
+
+    mergeInputStates();
 }
 
 size_t CalibrateWatermarksProcessor::getPendingQueuesCount() const
@@ -203,8 +215,9 @@ void CalibrateWatermarksProcessor::releaseBarrier()
             handleInputUpdate(input, input_state);
 }
 
-CalibrateWatermarksProcessor::CalibrateWatermarksProcessor(SharedHeader header, size_t num_inputs, size_t num_outputs, Field initial_watermark, bool initial_idle)
+CalibrateWatermarksProcessor::CalibrateWatermarksProcessor(SharedHeader header, size_t num_inputs, size_t num_outputs, Field initial_watermark, bool initial_idle, bool ended_input_is_idle_)
     : IProcessor(InputPorts(num_inputs, header), OutputPorts(num_outputs, header))
+    , ended_input_is_idle(ended_input_is_idle_)
     , log(getLogger("CalibrateWatermarks"))
     , last_emitted_watermark(std::move(initial_watermark))
     , emitted_idle(initial_idle)

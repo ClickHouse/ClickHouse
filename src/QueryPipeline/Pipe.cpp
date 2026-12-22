@@ -854,12 +854,12 @@ void Pipe::resize(size_t num_streams, bool strict, UInt64 min_outstreams_per_res
     addTransform(std::move(resize));
 }
 
-void Pipe::calibrateWatermarks(size_t num_streams, const Field & initial_watermark, bool initial_idle)
+void Pipe::calibrateWatermarks(size_t num_streams, const Field & initial_watermark)
 {
     if (output_ports.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot calibrate watermarks of an empty Pipe");
 
-    addTransform(std::make_shared<CalibrateWatermarksProcessor>(getSharedHeader(), numOutputPorts(), num_streams, initial_watermark, initial_idle));
+    addTransform(std::make_shared<CalibrateWatermarksProcessor>(getSharedHeader(), numOutputPorts(), num_streams, initial_watermark, /*initial_idle=*/false, /*ended_input_is_idle_=*/true));
 }
 
 void Pipe::setSinks(const Pipe::ProcessorGetterSharedHeaderWithStreamKind & getter)
