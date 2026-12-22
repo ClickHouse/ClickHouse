@@ -387,3 +387,49 @@ def test_binary_truncate_partition_with_an_int_field_recorded_by_older_versions(
         row["id"]
         for row in catalog.load_table(identifier).scan().to_arrow().to_pylist()
     ] == [1]
+
+
+def test_binary_truncate_partition_delete_in_a_file_recorded_by_older_versions(
+    started_cluster_iceberg_no_spark,
+):
+    """Older ClickHouse versions recorded `€A` for `truncate[2]` of the `binary` value `€A1`.
+    The first two bytes of `€` are not valid UTF-8, and a position delete file records `€A` as its data file does.
+    """
+    cluster = started_cluster_iceberg_no_spark
+    instance = cluster.instances["node1"]
+    namespace = f"clickhouse_{uuid.uuid4()}"
+    catalog = load_catalog_impl(cluster)
+
+    identifier = f"{namespace}.t_binary_truncate_delete"
+    table = create_binary_truncate_table(catalog, identifier, namespace)
+    table.append(binary_rows([(1, b"abc")]))
+    append_with_partition(
+        catalog.load_table(identifier),
+        binary_rows([(2, b"\xe2\x82\xacA1"), (3, b"\xe2\x82\xacA2")]),
+        b"\xe2\x82\xacA",
+    )
+
+    table_expression = f"{create_database(instance)}.`{identifier}`"
+    instance.query(
+        f"DELETE FROM {table_expression} WHERE id = 2", settings=WRITE_SETTINGS
+    )
+
+    table = catalog.load_table(identifier)
+    assert partition_values(table, ManifestContent.DELETES) == [b"\xe2\x82\xacA"]
+    assert (
+        instance.query(
+            f"SELECT arraySort(groupArray(id)) FROM {table_expression}"
+        ).strip()
+        == "[1,3]"
+    )
+    assert sorted(row["id"] for row in table.scan().to_arrow().to_pylist()) == [1, 3]
+
+    # The new row of `€A2` takes the partition `E2 82`, which an Avro `string` cannot hold. No change is committed.
+    error = instance.query_and_get_error(
+        f"ALTER TABLE {table_expression} UPDATE id = 30 WHERE id = 3",
+        settings=WRITE_SETTINGS,
+    )
+    assert "INCORRECT_DATA" in error, error
+    table = catalog.load_table(identifier)
+    assert partition_values(table, ManifestContent.DELETES) == [b"\xe2\x82\xacA"]
+    assert sorted(row["id"] for row in table.scan().to_arrow().to_pylist()) == [1, 3]

@@ -33,7 +33,17 @@ public:
         mutable std::hash<String> hasher;
     };
 
-    std::vector<std::pair<PartitionKey, Chunk>> partitionChunk(const Chunk & chunk);
+    /// `ByCaller`: the caller writes other partition values than the computed ones, and checks them with `checkPartitionValues`.
+    enum class ValueCheck
+    {
+        WhenPartitioning,
+        ByCaller,
+    };
+
+    std::vector<std::pair<PartitionKey, Chunk>> partitionChunk(const Chunk & chunk, ValueCheck value_check = ValueCheck::WhenPartitioning);
+
+    /// String partition values are stored as Avro strings in the manifest, which must be UTF-8.
+    void checkPartitionValues(const PartitionKey & key) const;
 
     [[nodiscard]] const std::vector<String> & getColumns() const { return columns_to_apply; }
 

@@ -162,10 +162,10 @@ static Block getNonVirtualColumns(const Block & block, bool remove_low_cardinali
 }
 
 static std::vector<std::pair<ChunkPartitioner::PartitionKey, Chunk>>
-getPartitionedChunks(const Chunk & chunk, std::optional<ChunkPartitioner> & chunk_partitioner)
+getPartitionedChunks(const Chunk & chunk, std::optional<ChunkPartitioner> & chunk_partitioner, ChunkPartitioner::ValueCheck value_check)
 {
     if (chunk_partitioner.has_value())
-        return chunk_partitioner->partitionChunk(chunk);
+        return chunk_partitioner->partitionChunk(chunk, value_check);
     auto unpartitioned_result = std::vector<std::pair<ChunkPartitioner::PartitionKey, Chunk>>{};
     unpartitioned_result.emplace_back(ChunkPartitioner::PartitionKey{}, chunk.clone());
     return unpartitioned_result;
@@ -450,7 +450,7 @@ static UpdatedDataFiles writeUpdatedDataFiles(
         if (preserve_row_lineage)
             addRowLineageColumns(data_block, block);
         Chunk chunk(data_block.getColumns(), data_block.rows());
-        auto partition_result = getPartitionedChunks(chunk, chunk_partitioner);
+        auto partition_result = getPartitionedChunks(chunk, chunk_partitioner, ChunkPartitioner::ValueCheck::WhenPartitioning);
 
         for (const auto & [partition_key, partition_chunk] : partition_result)
         {
@@ -587,7 +587,7 @@ static std::optional<DataFileWriteResultWithStats> writePositionDeleteFiles(
 
         has_any_rows = true;
         Chunk chunk(block.getColumns(), block.rows());
-        auto partition_result = getPartitionedChunks(chunk, chunk_partitioner);
+        auto partition_result = getPartitionedChunks(chunk, chunk_partitioner, ChunkPartitioner::ValueCheck::ByCaller);
 
         size_t col_data_filename_index = block.getPositionByName(block_datafile_path);
         size_t col_position_index = block.getPositionByName(block_row_number);
@@ -660,6 +660,13 @@ static std::optional<DataFileWriteResultWithStats> writePositionDeleteFiles(
 
     if (!has_any_rows)
         return std::nullopt;
+
+    /// A delete file takes the partition value that its data file records: it is checked here, before any file is written.
+    if (chunk_partitioner.has_value())
+    {
+        for (const auto & partition : deleted_positions)
+            chunk_partitioner->checkPartitionValues(partition.first);
+    }
 
     static constexpr size_t max_pending_uploads = 16;
     std::deque<PendingDeleteFileUpload> pending_uploads;
