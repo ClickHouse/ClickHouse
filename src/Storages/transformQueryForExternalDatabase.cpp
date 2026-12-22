@@ -1046,13 +1046,14 @@ bool isCompatible(
 
         if (literal->value.getType() == Field::Types::Tuple)
         {
-            /// Represent a tuple with zero or one elements as (x) instead of tuple(x).
             auto tuple_value = literal->value.safeGet<Tuple>();
-            /// Only the outer tuple is unwrapped, a nested one like in `tuple(x) IN (tuple(1), tuple(2))`
-            /// can only be written as tuple(x) (see `fieldRequiresClickHouseOnlySyntax`).
+            /// Only the outer tuple is unwrapped: a nested tuple with fewer than two elements, as in
+            /// `tuple(x) IN (tuple(1), tuple(2))`, can only be written as `tuple(x)` (see `fieldRequiresClickHouseOnlySyntax`).
             for (const auto & element : tuple_value)
                 if (fieldRequiresClickHouseOnlySyntax(element))
                     return false;
+
+            /// Represent a tuple with zero or one elements as (x) instead of tuple(x).
             if (tuple_value.size() == 1)
             {
                 node = makeASTFunction("", make_intrusive<ASTLiteral>(tuple_value[0]));

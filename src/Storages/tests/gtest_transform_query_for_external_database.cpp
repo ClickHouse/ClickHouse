@@ -1005,6 +1005,8 @@ TEST(TransformQueryForExternalDatabase, ArrayLiteral)
 TEST(TransformQueryForExternalDatabase, SingleElementTupleInINSet)
 {
     const State & state = State::instance();
+    /// The State context is shared between tests; make sure strict mode (set by the Strict test)
+    /// is off here, so non-compatible predicates are dropped rather than throwing.
     state.context->setSetting("external_table_strict_query", false);
 
     /// The analyzer folds the set into a tuple of one-element tuples, which have no plain
