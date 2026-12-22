@@ -24,8 +24,8 @@ ENGINE = ReplicatedMergeTree('$zk_prefix/t_restore_try_src', 'r1') ORDER BY k;
 CREATE TABLE t_restore_try_dst (k UInt64, v String)
 ENGINE = ReplicatedMergeTree('$zk_prefix/t_restore_try_dst', 'r1') ORDER BY k;
 
-INSERT INTO t_restore_try_src VALUES (1, 'foreign'), (2, 'foreign');
-INSERT INTO t_restore_try_dst VALUES (1, 'live');
+INSERT INTO t_restore_try_src SETTINGS insert_keeper_fault_injection_probability = 0 VALUES (1, 'foreign'), (2, 'foreign');
+INSERT INTO t_restore_try_dst SETTINGS insert_keeper_fault_injection_probability = 0 VALUES (1, 'live');
 
 ALTER TABLE t_restore_try_dst FETCH PART 'all_0_0_0' FROM '$zk_prefix/t_restore_try_src';
 "
