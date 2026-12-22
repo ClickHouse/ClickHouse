@@ -36,6 +36,8 @@ FROM
 WHERE tupleElement(path, 1) IN ('t.a', 't.b')
 ORDER BY tupleElement(path, 1);
 
+SELECT countIf(j.t.a = 'rare'), countIf(j.t.b = 0), count() FROM json_sparse_tuple_evolution;
+
 ALTER TABLE json_sparse_tuple_evolution
     MODIFY COLUMN j JSON(t Tuple(a Nullable(String)), max_dynamic_paths = 0)
     SETTINGS mutations_sync = 2;
@@ -51,5 +53,7 @@ FROM
         AND column = 'j'
 )
 WHERE tupleElement(path, 1) = 't.a';
+
+SELECT countIf(j.t.a = 'rare'), count() FROM json_sparse_tuple_evolution;
 
 DROP TABLE json_sparse_tuple_evolution;

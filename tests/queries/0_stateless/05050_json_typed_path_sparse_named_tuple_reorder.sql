@@ -36,4 +36,6 @@ FROM
 WHERE tupleElement(path, 1) IN ('t.a', 't.b')
 ORDER BY tupleElement(path, 1);
 
+SELECT countIf(j.t.a = 'rare'), countIf(j.t.b = 'dense'), count() FROM json_sparse_named_tuple_reorder;
+
 DROP TABLE json_sparse_named_tuple_reorder;
