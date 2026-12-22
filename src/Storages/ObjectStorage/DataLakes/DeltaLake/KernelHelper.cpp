@@ -117,8 +117,10 @@ std::mutex task_executor_mutex;
 ::SharedTaskExecutor * task_executor TSA_GUARDED_BY(task_executor_mutex) = nullptr;
 
 /// The blocking pool runs the reads through the object storage of ClickHouse, local file I/O and DNS lookups.
-/// Its idle threads exit after 10 seconds, so the limit bounds only the peak; the default of Tokio is 512.
-constexpr size_t task_executor_max_blocking_threads = 64;
+/// A read holds a blocking thread, and a listing holds one until its stream is consumed, so a small limit shared
+/// by all tables would queue the reads of one table behind the listings of others. The default of Tokio;
+/// idle threads exit after 10 seconds, so the limit bounds only the peak.
+constexpr size_t task_executor_max_blocking_threads = 512;
 
 }
 

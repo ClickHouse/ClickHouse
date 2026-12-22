@@ -1285,8 +1285,7 @@ TableSnapshot::KernelExternEngine TableSnapshot::KernelSnapshotState::createQuer
 {
     if (!helper_.readsThroughObjectStorage())
         return {};
-    return KernelExternEngine(KernelUtils::unwrapResult(
-        ::builder_build(helper_.createReadBuilder(object_metadata_cache)), "builder_build"));
+    return KernelExternEngine(buildEngine(helper_.createReadBuilder(object_metadata_cache)));
 }
 
 DB::ObjectIterator TableSnapshot::iterate(
