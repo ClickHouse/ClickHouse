@@ -88,7 +88,7 @@ MergeTreeReaderWide::MergeTreeReaderWide(
 
     try
     {
-        streams_of_dropped_columns = getStreamsOfDroppedColumns();
+        stream_counts_of_dropped_columns = getStreamCountsOfDroppedColumns();
         column_kinds.resize(columns_to_read.size());
         for (size_t i = 0; i < columns_to_read.size(); ++i)
         {
@@ -1126,7 +1126,7 @@ void MergeTreeReaderWide::addStreams(
         kind.absent_from_part = true;
 }
 
-NameSet MergeTreeReaderWide::getStreamsOfDroppedColumns() const
+std::unordered_map<String, size_t> MergeTreeReaderWide::getStreamCountsOfDroppedColumns() const
 {
     if (!alter_conversions || data_part_info_for_read->isProjectionPart())
         return {};
@@ -1145,16 +1145,25 @@ NameSet MergeTreeReaderWide::getStreamsOfDroppedColumns() const
     if (dropped_columns.empty())
         return {};
 
+    return data_part->getStreamCounts(data_part_info_for_read->getChecksums(), dropped_columns);
+}
+
+bool MergeTreeReaderWide::isStreamOnlyOfDroppedColumns(const String & stream_name) const
+{
+    if (!stream_counts_of_dropped_columns.contains(stream_name))
+        return false;
+
     /// The same streams as the mutation removes: those that no other column of the part uses.
-    const auto & checksums = data_part_info_for_read->getChecksums();
-    auto stream_counts = data_part->getStreamCounts(checksums, data_part->getColumns().getNames());
+    std::call_once(streams_only_of_dropped_columns_flag, [&]
+    {
+        auto data_part = data_part_info_for_read->getDataPart();
+        auto stream_counts = data_part->getStreamCounts(data_part_info_for_read->getChecksums(), data_part->getColumns().getNames());
+        for (const auto & [name, count] : stream_counts_of_dropped_columns)
+            if (count == stream_counts[name])
+                streams_only_of_dropped_columns.insert(name);
+    });
 
-    NameSet dropped_streams;
-    for (const auto & [stream_name, count] : data_part->getStreamCounts(checksums, dropped_columns))
-        if (count == stream_counts[stream_name])
-            dropped_streams.insert(stream_name);
-
-    return dropped_streams;
+    return streams_only_of_dropped_columns.contains(stream_name);
 }
 
 std::optional<String> MergeTreeReaderWide::getStreamName(
@@ -1162,7 +1171,7 @@ std::optional<String> MergeTreeReaderWide::getStreamName(
 {
     auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(
         name_and_type, substream_path, DATA_FILE_EXTENSION, data_part_info_for_read->getChecksums(), storage_settings);
-    if (stream_name && streams_of_dropped_columns.contains(*stream_name))
+    if (stream_name && isStreamOnlyOfDroppedColumns(*stream_name))
         return {};
     return stream_name;
 }
