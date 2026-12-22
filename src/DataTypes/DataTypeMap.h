@@ -83,15 +83,5 @@ private:
     MutableColumnPtr tryParseSubcolumnKey(std::string_view subcolumn_name) const;
 };
 
-class Block;
-class NamesAndTypesList;
-
-/// Sorts keys ascending by raw UTF-8 bytes and drops duplicate keys (keeping first value)
-/// for a top-level `Map(String, V)` column. No-op for all other column types.
-ColumnPtr normalizeMapColumnKeys(const ColumnPtr & column, const IDataType & type);
-
-/// Normalizes all physical top-level `Map(String, V)` columns (present in `physical_columns`) in `block`.
-void normalizeBlockMapKeys(Block & block, const NamesAndTypesList & physical_columns);
-
 }
 

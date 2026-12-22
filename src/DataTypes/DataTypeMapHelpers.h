@@ -37,4 +37,15 @@ using IsShadowingColumn = std::function<bool(const String &)>;
 std::optional<std::pair<String, String>> tryParseMapSubcolumnName(
     const String & column_name, const IsShadowingColumn & is_shadowing_column);
 
+class Block;
+class IDataType;
+class NamesAndTypesList;
+
+/// Sorts keys ascending by raw UTF-8 bytes and drops duplicate keys (keeping first value)
+/// for a top-level `Map(String, V)` column. No-op for all other column types.
+ColumnPtr normalizeMapColumnKeys(const ColumnPtr & column, const IDataType & type);
+
+/// Normalizes all physical top-level `Map(String, V)` columns (present in `physical_columns`) in `block`.
+void normalizeBlockMapKeys(Block & block, const NamesAndTypesList & physical_columns);
+
 }

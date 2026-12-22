@@ -1,18 +1,11 @@
-#include <algorithm>
 #include <Common/StringUtils.h>
 #include <Formats/FormatSettings.h>
 #include <Columns/ColumnArray.h>
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnMap.h>
-#include <Columns/ColumnReplicated.h>
-#include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
-#include <Columns/ColumnsNumber.h>
-#include <Core/Block.h>
 #include <Core/Field.h>
-#include <Core/NamesAndTypes.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeArray.h>
@@ -40,7 +33,6 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
     extern const int ILLEGAL_COLUMN;
-    extern const int LOGICAL_ERROR;
 }
 
 DataTypeMap::DataTypeMap(const DataTypePtr & nested_)
@@ -158,111 +150,6 @@ SerializationPtr DataTypeMap::doGetSerialization(const SerializationInfoSettings
     auto nested_serialization = SerializationArray::create(SerializationTuple::create(SerializationTuple::ElementSerializations{key_serialization_named, value_serialization_named}, DataTypes{key_type, value_type}, true), getNestedDataType());
     const bool sorted_keys = settings.map_normalize_keys && isString(key_type);
     return SerializationMap::create(key_serialization, value_serialization, key_type, value_type, nested_serialization, settings.map_serialization_version, sorted_keys);
-}
-
-namespace
-{
-
-ColumnPtr normalizeMapRows(const ColumnPtr & column)
-{
-    const auto & map = checkAndGetColumn<ColumnMap>(*column);
-    ColumnPtr full_keys_ptr = map.getNestedData().getColumnPtr(0)->convertToFullIfWrapped();
-    const auto & keys = checkAndGetColumn<ColumnString>(*full_keys_ptr);
-    const auto & offsets = map.getNestedColumn().getOffsets();
-
-    auto is_canonical = [&](size_t begin, size_t end)
-    {
-        for (size_t i = begin + 1; i < end; ++i)
-            if (keys.getDataAt(i - 1) >= keys.getDataAt(i))
-                return false;
-        return true;
-    };
-
-    size_t first_unordered = 0;
-    while (first_unordered < offsets.size() && is_canonical(offsets[ssize_t(first_unordered) - 1], offsets[first_unordered]))
-        ++first_unordered;
-    if (first_unordered == offsets.size())
-        return column;
-
-    auto perm = ColumnUInt64::create();
-    auto & positions = perm->getData();
-    positions.reserve(keys.size());
-    auto new_offsets = ColumnArray::ColumnOffsets::create(offsets.size());
-    std::vector<std::pair<std::string_view, size_t>> row_entries;
-
-    for (size_t row = 0; row < offsets.size(); ++row)
-    {
-        const size_t begin = offsets[ssize_t(row) - 1];
-        const size_t end = offsets[row];
-        if (row < first_unordered || (row > first_unordered && is_canonical(begin, end)))
-        {
-            for (size_t i = begin; i < end; ++i)
-                positions.push_back(i);
-        }
-        else
-        {
-            row_entries.clear();
-            row_entries.reserve(end - begin);
-            for (size_t i = begin; i < end; ++i)
-                row_entries.emplace_back(keys.getDataAt(i), i);
-            /// Break ties by original position so the first occurrence supplies the value.
-            std::ranges::sort(row_entries);
-            for (size_t k = 0; k < row_entries.size(); ++k)
-                if (k == 0 || row_entries[k].first != row_entries[k - 1].first)
-                    positions.push_back(row_entries[k].second);
-        }
-        new_offsets->getData()[row] = positions.size();
-    }
-
-    const auto & values = map.getNestedData().getColumn(1);
-    return ColumnMap::create(keys.index(*perm, 0), values.index(*perm, 0), std::move(new_offsets));
-}
-
-ColumnPtr normalizeMapColumnImpl(const ColumnPtr & column, const IDataType & type)
-{
-    if (const auto * col_const = typeid_cast<const ColumnConst *>(column.get()))
-    {
-        auto normalized = normalizeMapColumnImpl(col_const->getDataColumnPtr(), type);
-        if (normalized.get() == col_const->getDataColumnPtr().get())
-            return column;
-        return ColumnConst::create(normalized, col_const->size());
-    }
-    if (const auto * col_sparse = typeid_cast<const ColumnSparse *>(column.get()))
-    {
-        auto normalized = normalizeMapColumnImpl(col_sparse->getValuesPtr(), type);
-        if (normalized.get() == col_sparse->getValuesPtr().get())
-            return column;
-        return ColumnSparse::create(normalized, col_sparse->getOffsetsPtr(), col_sparse->size());
-    }
-    if (const auto * col_replicated = typeid_cast<const ColumnReplicated *>(column.get()))
-    {
-        auto normalized = normalizeMapColumnImpl(col_replicated->getNestedColumn(), type);
-        if (normalized.get() == col_replicated->getNestedColumn().get())
-            return column;
-        return ColumnReplicated::create(normalized, col_replicated->getIndexesColumn());
-    }
-
-    if (!typeid_cast<const ColumnMap *>(column.get()))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected ColumnMap for {}, got {}", type.getName(), column->getName());
-
-    return normalizeMapRows(column);
-}
-
-}
-
-ColumnPtr normalizeMapColumnKeys(const ColumnPtr & column, const IDataType & type)
-{
-    if (!column || !DataTypeMap::isNormalizableMapType(type))
-        return column;
-
-    return normalizeMapColumnImpl(column, type);
-}
-
-void normalizeBlockMapKeys(Block & block, const NamesAndTypesList & physical_columns)
-{
-    for (auto & col : block)
-        if (col.column && col.type && DataTypeMap::isNormalizableMapType(*col.type) && physical_columns.contains(col.name))
-            col.column = normalizeMapColumnImpl(col.column, *col.type);
 }
 
 bool DataTypeMap::equals(const IDataType & rhs) const

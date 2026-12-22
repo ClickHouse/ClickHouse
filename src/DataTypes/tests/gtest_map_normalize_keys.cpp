@@ -327,3 +327,115 @@ TEST(MapNormalizeKeys, NormalizeAndSortedLookupMatchesLinear)
             EXPECT_EQ(val_srt->getData()[2], 10);
     }
 }
+
+TEST(MapNormalizeKeys, MonotonicAndFallbackKeepFirst)
+{
+    using KeyValueRow = std::vector<std::pair<String, Int64>>;
+
+    auto map_type = make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeInt64>());
+    auto raw_keys = ColumnString::create();
+    auto raw_vals = ColumnInt64::create();
+    auto raw_offsets = ColumnArray::ColumnOffsets::create();
+
+    std::vector<KeyValueRow> expected_rows;
+    auto add_case = [&](const KeyValueRow & input, KeyValueRow expected)
+    {
+        for (const auto & [k, v] : input)
+        {
+            raw_keys->insertData(k.data(), k.size());
+            raw_vals->insertValue(v);
+        }
+        raw_offsets->getData().push_back(raw_keys->size());
+        expected_rows.push_back(std::move(expected));
+    };
+
+    /// Canonical prefix copied in bulk.
+    add_case({{"a", 1}, {"b", 2}}, {{"a", 1}, {"b", 2}});
+
+    /// Weakly ascending with duplicates at start, middle, and end (`first_unordered`).
+    add_case(
+        {{"a", 10}, {"a", 11}, {"b", 20}, {"b", 21}, {"c", 30}, {"c", 31}},
+        {{"a", 10}, {"b", 20}, {"c", 30}});
+
+    /// All identical keys.
+    add_case({{"x", 100}, {"x", 101}, {"x", 102}}, {{"x", 100}});
+
+    /// Strictly descending.
+    add_case({{"z", 1}, {"m", 2}, {"a", 3}}, {{"a", 3}, {"m", 2}, {"z", 1}});
+
+    /// Weakly descending starting with an equal pair (`["b", "b", "a"]`).
+    add_case({{"b", 10}, {"b", 11}, {"a", 20}}, {{"a", 20}, {"b", 10}});
+
+    /// Weakly descending with duplicates at start, middle, and end (including empty string and embedded NUL).
+    add_case(
+        {{"c", 1}, {"c", 2}, {String("b\0x", 3), 3}, {String("b\0x", 3), 4}, {"", 5}, {"", 6}},
+        {{"", 5}, {String("b\0x", 3), 3}, {"c", 1}});
+
+    /// Non-monotonic after equal prefix (`["a", "a", "b", "a"]`): must fall back to `::stableSort`.
+    add_case(
+        {{"a", 10}, {"a", 11}, {"b", 20}, {"a", 12}},
+        {{"a", 10}, {"b", 20}});
+
+    /// Non-monotonic after ascending + equal (`["a", "b", "b", "a"]`): must fall back to `::stableSort`.
+    add_case(
+        {{"a", 10}, {"b", 20}, {"b", 21}, {"a", 11}},
+        {{"a", 10}, {"b", 20}});
+
+    /// Empty, single-element (empty string), 2-element reversed/equal, and strictly-ascending rows after unordered rows.
+    add_case({}, {});
+    add_case({{"", 99}}, {{"", 99}});
+    add_case({{"b", 1}, {"a", 2}}, {{"a", 2}, {"b", 1}});
+    add_case({{"k", 7}, {"k", 8}}, {{"k", 7}});
+    add_case({{"a", 1}, {"b", 2}, {"c", 3}}, {{"a", 1}, {"b", 2}, {"c", 3}});
+
+    /// Wide row (> 4 KiB stack buffer threshold) in non-monotonic order with duplicate keys (heap spill + keep-first).
+    {
+        constexpr size_t unique_keys = 150;
+        KeyValueRow wide_in;
+        KeyValueRow wide_expected;
+        wide_in.reserve(unique_keys * 2);
+        wide_expected.reserve(unique_keys);
+
+        auto fmt_key = [](size_t i)
+        {
+            return "k_" + std::string(i < 10 ? "00" : (i < 100 ? "0" : "")) + std::to_string(i);
+        };
+
+        /// Insert keys in shuffled-like deterministic order first (first occurrence has value `1000 + i`),
+        /// then append duplicates in reverse order (later occurrence has value `9000 + i`).
+        for (size_t step = 0; step < unique_keys; ++step)
+        {
+            const size_t i = (step * 37 + 13) % unique_keys;
+            wide_in.emplace_back(fmt_key(i), static_cast<Int64>(1000 + i));
+        }
+        for (size_t i = unique_keys; i-- > 0;)
+            wide_in.emplace_back(fmt_key(i), static_cast<Int64>(9000 + i));
+        for (size_t i = 0; i < unique_keys; ++i)
+            wide_expected.emplace_back(fmt_key(i), static_cast<Int64>(1000 + i));
+
+        add_case(wide_in, std::move(wide_expected));
+    }
+
+    ColumnPtr raw_map = ColumnMap::create(std::move(raw_keys), std::move(raw_vals), std::move(raw_offsets));
+    ColumnPtr normalized = normalizeMapColumnKeys(raw_map, *map_type);
+    EXPECT_EQ(normalizeMapColumnKeys(normalized, *map_type).get(), normalized.get());
+
+    const auto & norm_nested = assert_cast<const ColumnMap &>(*normalized).getNestedColumn();
+    const auto & norm_tuple = assert_cast<const ColumnTuple &>(norm_nested.getData());
+    const auto & norm_keys = assert_cast<const ColumnString &>(norm_tuple.getColumn(0));
+    const auto & norm_vals = assert_cast<const ColumnInt64 &>(norm_tuple.getColumn(1)).getData();
+    const auto & norm_offs = norm_nested.getOffsets();
+
+    ASSERT_EQ(norm_offs.size(), expected_rows.size());
+    for (size_t row = 0; row < expected_rows.size(); ++row)
+    {
+        const size_t begin = norm_offs[ssize_t(row) - 1];
+        const size_t end = norm_offs[row];
+        ASSERT_EQ(end - begin, expected_rows[row].size()) << "row=" << row;
+        for (size_t j = 0; j < expected_rows[row].size(); ++j)
+        {
+            EXPECT_EQ(norm_keys.getDataAt(begin + j), expected_rows[row][j].first) << "row=" << row << " j=" << j;
+            EXPECT_EQ(norm_vals[begin + j], expected_rows[row][j].second) << "row=" << row << " j=" << j;
+        }
+    }
+}
