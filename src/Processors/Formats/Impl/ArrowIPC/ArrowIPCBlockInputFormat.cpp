@@ -1542,7 +1542,7 @@ DataTypePtr typeConvertedByHint(const DataTypePtr & type, const DataTypePtr & hi
 /// name as the serialized key (`key_a.b` looks up `a.b`), and `keys` / `values` of a map are arrays of its keys
 /// and values, below which a lookup applies to each element (`t.values.key_1` for a map of maps).
 /// `subcolumn_type` is null when the type of the looked-up values is not known from the request (a lookup below
-/// an array requested as `String`).
+/// an array requested as `String`): the values keep the decoded type then.
 /// `requested` (may be null) is the type requested for the column at this level, when it is requested too
 /// (otherwise it is looked up by its dotted name `path` with `find_requested`, which has an `Array` for each of
 /// the `array_depth` arrays above): the keys of a map are converted to the key type of the map or of its `keys`
@@ -1663,15 +1663,11 @@ DataTypePtr keyLookupSourceHint(
             if (lookup_name_size)
                 *lookup_name_size = subcolumn.size();
             /// The whole rest of the name is the serialized key, so the looked-up value has the requested type.
-            /// When it is not known (see the case of an array above), the values get the type requested for them,
-            /// or keep the decoded one.
-            DataTypePtr value_hint = subcolumn_type;
-            if (!value_hint)
-                value_hint = requestedTypeOrSubcolumns(
-                    map->getValueType(), child_path("values"), array_depth + 1, find_requested, case_insensitive,
-                    requested_map ? requested_map->getValueType() : nullptr);
-            if (!value_hint)
-                value_hint = map->getValueType();
+            /// When it is not known (see the case of an array above), the values keep the decoded type, and the
+            /// extracted column is cast to the requested type as it is: a type requested for the values by another
+            /// column (`t Array(Map(UInt8, IPv6))` next to `t.key_1 String`) is not the one of this column, and
+            /// would make the cast format the converted values instead of keeping their bytes.
+            const DataTypePtr value_hint = subcolumn_type ? subcolumn_type : map->getValueType();
             return make_intrusive<DataTypeMap>(mapKeyHint(key_hint), value_hint);
         }
         if ((component == "keys" || component == "values") && !rest.empty())
