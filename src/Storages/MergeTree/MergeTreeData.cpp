@@ -14,6 +14,7 @@
 #include <Storages/SubcolumnCodecs.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/PartitionCommands.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/CurrentThread.h>
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/ThreadGroupSwitcher.h>
