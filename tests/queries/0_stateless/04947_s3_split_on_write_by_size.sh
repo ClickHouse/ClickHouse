@@ -36,9 +36,10 @@ ${CLICKHOUSE_CLIENT} --query "
 
 echo '--- All the split objects are visible for the S3 engine table'
 ${CLICKHOUSE_CLIENT} --query "
-    CREATE TABLE test (x UInt64) ENGINE = S3(s3_conn, filename='${PREFIX}/engine/data.tsv', format=TSV);
-    INSERT INTO test SELECT number FROM numbers(1000) SETTINGS ${SETTINGS};
-    SELECT count(), sum(x), uniqExact(_file) FROM test;
+    CREATE TABLE test_04947 (x UInt64) ENGINE = S3(s3_conn, filename='${PREFIX}/engine/data.tsv', format=TSV);
+    INSERT INTO test_04947 SELECT number FROM numbers(1000) SETTINGS ${SETTINGS};
+    SELECT count(), sum(x), uniqExact(_file) FROM test_04947;
+    DROP TABLE test_04947;
 "
 
 echo '--- An exception if the key is already taken'
