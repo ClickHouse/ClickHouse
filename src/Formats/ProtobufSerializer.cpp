@@ -3753,6 +3753,8 @@ namespace
             {
                 matching_length = field_descriptor.name().length();
             }
+            if (!matching_length)
+                return false;
             if (column_name.length() == matching_length)
                 return true;
             if ((column_name.length() < matching_length + 2) || !field_descriptor.message_type())
