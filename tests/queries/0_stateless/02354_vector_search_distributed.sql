@@ -99,11 +99,12 @@ SETTINGS
 
 SYSTEM FLUSH LOGS query_log;
 
--- Each shard reads two marks of three rows. The initiator's `SelectedRows`
--- includes both shards. Check that the worker actually searched the index.
+-- Each shard reads two of four marks. `SelectedMarks` is counted per shard,
+-- unlike `SelectedRows`, which the initiator also sums from the progress packets
+-- of the remote shard and may miss the last of them. Check that the worker
+-- actually searched the index.
 SELECT
     is_initial_query,
-    ProfileEvents['SelectedRows'],
     ProfileEvents['SelectedMarks'],
     ProfileEvents['USearchSearchCount'] > 0
 FROM system.query_log
