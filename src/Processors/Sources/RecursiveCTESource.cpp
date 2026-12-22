@@ -269,7 +269,7 @@ private:
         auto & query_to_execute = is_recursive_member ? recursive_query : non_recursive_query;
         ++recursive_step;
 
-        SelectQueryOptions select_query_options;
+        SelectQueryOptions select_query_options(QueryProcessingStage::Complete, 1);
 
         const auto & recursive_table_name = recursive_cte_union_node->as<UnionNode &>().getCTEName();
         recursive_query_context->addOrUpdateExternalTable(recursive_table_name, working_temporary_table_holder);
