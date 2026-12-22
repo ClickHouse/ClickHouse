@@ -2055,8 +2055,10 @@ void IMergeTreeDataPart::loadColumnsChecksumsIndexes(bool require_columns_checks
     }
     catch (...)
     {
-        /// Don't scare people with broken part error if it's retryable or an I/O error.
-        if (!isRetryableException(std::current_exception()) && !isIOErrorException(std::current_exception()))
+        auto load_exception = std::current_exception();
+
+        /// Don't scare people with broken part error if it's retryable, an I/O error or an object store not-found.
+        if (!isRetryableException(load_exception) && !isIOErrorException(load_exception) && !isObjectStorageNotFoundException(load_exception))
         {
             if (Exception * e = current_exception_cast<Exception *>())
             {
@@ -2894,9 +2896,17 @@ void IMergeTreeDataPart::loadChecksums(bool require)
         /// them to disk. Check the data while we are at it.
         LOG_WARNING(storage.log, "Checksums for part {} not found or empty. Will calculate them from data on disk.", name);
 
-        /// An empty checksums.txt on disk would be re-read (and rejected) by checkDataPart, so
-        /// drop it first. Any leftover .tmp from an interrupted rewrite is skipped by checkDataPart.
-        if (buf && !getDataPartStorage().isReadonly())
+        /// Drop an empty checksums.txt before it is rewritten below. Any leftover .tmp from an
+        /// interrupted rewrite is skipped by checkDataPart.
+        /// Under `leader_election` a part does not repair its files while it is loaded, on the leader either.
+        /// The removal and the write below open the directory by its name, and the part may no longer be the
+        /// one that has this name: the load keeps running across the changes of the leadership, so by the
+        /// time this node holds the lease, another leader may have removed the directory and reused its name
+        /// for other data. A check of the lease does not tell that, and the file would end up in the
+        /// directory of another part. `checkDataPart` ignores an empty checksums.txt when the checksums are
+        /// not required, so the file can stay in place, and `checksums.txt` is optional for a part.
+        const bool may_repair_files = !storage.hasLeaderElection();
+        if (buf && !getDataPartStorage().isReadonly() && may_repair_files)
         {
             buf.reset();
             getDataPartStorage().removeFileIfExists("checksums.txt");
@@ -2910,7 +2920,10 @@ void IMergeTreeDataPart::loadChecksums(bool require)
 
         bool noop = false;
         checksums = checkDataPart(shared_from_this(), false, noop, /* is_cancelled */[]{ return false; }, /* throw_on_broken_projection */false);
-        writeChecksums(checksums, {});
+        /// The recomputed `checksums` is used in memory below. Under `leader_election` it is not
+        /// persisted, see above.
+        if (may_repair_files)
+            writeChecksums(checksums, {});
 
         bytes_on_disk = checksums.getTotalSizeOnDisk();
         bytes_uncompressed_on_disk = checksums.getTotalSizeUncompressedOnDisk();
@@ -3237,8 +3250,8 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
         loadColumnsSubstreams(/*validate_against_loaded_columns=*/false);
 
         /// The file is only ever written non-empty, so present-but-empty means its content was
-        /// discarded as corrupted. Presence would then be inferred from the default serialization,
-        /// dropping every column stored in another layout.
+        /// discarded as corrupted or the file itself is empty. Presence would then be inferred from
+        /// the default serialization, dropping every column stored in another layout.
         if (getColumnsSubstreams().empty() && getDataPartStorage().existsFile(COLUMNS_SUBSTREAMS_FILE_NAME))
             throw Exception(ErrorCodes::NO_FILE_IN_DATA_PART,
                 "Cannot rebuild columns.txt of part {}: {} was discarded as corrupted",
@@ -3293,7 +3306,9 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
                 "Cannot rebuild columns.txt of part {}: it stores columns [{}], the list rebuilt from the table metadata is [{}]",
                 name, fmt::join(recorded_columns, ", "), fmt::join(loaded_columns.getNames(), ", "));
 
-        if (!is_readonly_storage)
+        /// Same as for `checksums.txt` in `loadChecksums`: under `leader_election` a part does not repair
+        /// its files while it is loaded, and the rebuilt list is used in memory only.
+        if (!is_readonly_storage && !storage.hasLeaderElection())
             writeColumns(loaded_columns, {});
     }
 
@@ -3371,7 +3386,22 @@ void IMergeTreeDataPart::moveMetadataToDedicatedArena()
 
 void IMergeTreeDataPart::loadColumnsSubstreams(bool validate_against_loaded_columns)
 {
-    if (auto in = readFileIfExists(COLUMNS_SUBSTREAMS_FILE_NAME))
+    auto in = readFileIfExists(COLUMNS_SUBSTREAMS_FILE_NAME);
+
+    /** Like `columns.txt` and `metadata_version.txt` (see `loadColumns`), this file is not covered by the
+      * part checksums, so a power loss can leave it at length zero while the rest of the part survives.
+      * It is only ever written non-empty, and an empty one carries exactly as much as an absent one, so
+      * take the same path for it instead of failing to parse it and detaching the whole part as broken.
+      * Where the file is mandatory (a compact part with substream marks), that path still fails.
+      */
+    if (in && in->eof())
+    {
+        LOG_WARNING(storage.log, "Ignoring empty {} in part {}, treating it as absent",
+            COLUMNS_SUBSTREAMS_FILE_NAME, name);
+        in.reset();
+    }
+
+    if (in)
     {
         ColumnsSubstreams loaded_columns_substreams;
         loaded_columns_substreams.readText(*in);
@@ -3494,7 +3524,7 @@ bool IMergeTreeDataPart::shallParticipateInMerges(const StoragePolicyPtr & stora
 void IMergeTreeDataPart::renameTo(const String & new_relative_path, bool remove_new_dir_if_exists)
 {
     std::string relative_path = storage.relative_data_path;
-    bool fsync_dir = (*storage.getSettings())[MergeTreeSetting::fsync_part_directory];
+    bool fsync_dir = sync_before_commit || (*storage.getSettings())[MergeTreeSetting::fsync_part_directory];
 
     if (parent_part)
     {
@@ -4159,6 +4189,9 @@ std::optional<std::vector<std::pair<String, ColumnSize>>> IMergeTreeDataPart::ge
     const Names & column_names, const ColumnsDescription & table_columns, bool with_columns, bool only_from_memory) const
 {
     std::vector<std::pair<String, ColumnSize>> sizes;
+    /// A compact part publishes no sizes of its columns, so every size here would be zero.
+    if (part_type == MergeTreeDataPartType::Compact)
+        return sizes;
     sizes.reserve(column_names.size());
     /// One reader per column: a reader reads the prefixes of all its columns as soon as one of them needs its prefix.
     std::vector<NamesAndTypesList> subcolumns_to_calculate;
@@ -4500,6 +4533,18 @@ void IMergeTreeDataPart::setBrokenReason(const String & message, int code) const
     is_broken = true;
     exception = message;
     exception_code = code;
+}
+
+int IMergeTreeDataPart::getBrokenExceptionCode() const
+{
+    std::lock_guard lock(broken_reason_mutex);
+    return exception_code;
+}
+
+String IMergeTreeDataPart::getBrokenReason() const
+{
+    std::lock_guard lock(broken_reason_mutex);
+    return exception;
 }
 
 ColumnPtr IMergeTreeDataPart::getColumnSample(const NameAndTypePair & column) const
