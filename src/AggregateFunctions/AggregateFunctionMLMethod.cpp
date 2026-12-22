@@ -245,8 +245,8 @@ So in the example above the query will return a column with 3 values.
 )";
     FunctionDocumentation::Syntax syntax_linear = "stochasticLinearRegression([learning_rate, l2_regularization_coef, mini_batch_size, method])(target, x1, x2, ...)";
     FunctionDocumentation::Arguments arguments_linear = {
-        {"learning_rate", "The coefficient on step length when gradient descent step is performed. A learning rate that is too big may cause infinite weights of the model. Default is `0.00001`.", {"Float64"}},
-        {"l2_regularization_coef", "L2 regularization coefficient which may help to prevent overfitting. Default is `0.1`.", {"Float64"}},
+        {"learning_rate", "The coefficient on step length when gradient descent step is performed. A learning rate that is too big may cause infinite weights of the model. Default is `1.0`.", {"Float64"}},
+        {"l2_regularization_coef", "L2 regularization coefficient which may help to prevent overfitting. Default is `0.5`.", {"Float64"}},
         {"mini_batch_size", "Sets the number of elements which gradients will be computed and summed to perform one step of gradient descent. Pure stochastic descent uses one element, however having small batches (about 10 elements) makes gradient steps more stable. Default is `15`.", {"UInt64"}},
         {"method", "Method for updating weights: `Adam` (by default), `SGD`, `Momentum`, `Nesterov`. `Momentum` and `Nesterov` require slightly more computations and memory, however they happen to be useful in terms of speed of convergence and stability of stochastic gradient methods.", {"const String"}},
         {"target", "Target value (dependent variable) to learn to predict. Must be numeric.", {"Float*"}},
@@ -393,8 +393,8 @@ Then the result will be labels.
 )";
     FunctionDocumentation::Syntax syntax_logistic = "stochasticLogisticRegression([learning_rate, l2_regularization_coef, mini_batch_size, method])(target, x1, x2, ...)";
     FunctionDocumentation::Arguments arguments_logistic = {
-        {"learning_rate", "The coefficient on step length when gradient descent step is performed. A learning rate that is too big may cause infinite weights of the model. Default is `0.00001`.", {"Float64"}},
-        {"l2_regularization_coef", "L2 regularization coefficient which may help to prevent overfitting. Default is `0.1`.", {"Float64"}},
+        {"learning_rate", "The coefficient on step length when gradient descent step is performed. A learning rate that is too big may cause infinite weights of the model. Default is `1.0`.", {"Float64"}},
+        {"l2_regularization_coef", "L2 regularization coefficient which may help to prevent overfitting. Default is `0.5`.", {"Float64"}},
         {"mini_batch_size", "Sets the number of elements which gradients will be computed and summed to perform one step of gradient descent. Pure stochastic descent uses one element, however having small batches (about 10 elements) makes gradient steps more stable. Default is `15`.", {"UInt64"}},
         {"method", "Method for updating weights: `Adam` (by default), `SGD`, `Momentum`, `Nesterov`. `Momentum` and `Nesterov` require a little bit more computations and memory, however they happen to be useful in terms of speed of convergence and stability of stochastic gradient methods.", {"String"}},
         {"target", "Target binary classification labels. Must be in range [-1, 1].", {"Float"}},
