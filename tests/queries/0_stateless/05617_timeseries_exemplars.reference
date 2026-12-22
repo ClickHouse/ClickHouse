@@ -75,7 +75,11 @@ write ts_ns 400
 other_metric	{'__name__':'other_metric','job':'a'}	[('2024-08-20 00:00:06.000',7.25,{'span_id':'s1','trace_id':'c1'})]
 test_exemplars	{'__name__':'test_exemplars','instance':'1','job':'a'}	[('2024-08-20 00:00:00.001',1,{'trace_id':'t1'}),('2024-08-20 00:00:00.002',2,{'trace_id':'t2'}),('2024-08-20 00:00:00.003',3,{'trace_id':'t7'}),('2024-08-20 00:00:00.003',3,{'trace_id':'tie_2'}),('2024-08-20 00:00:00.003',3,{'trace_id':'tie_a'}),('2024-08-20 00:00:00.003',3,{'trace_id':'tie_b'}),('2024-08-20 00:00:00.004',4,{}),('2024-08-20 00:00:00.007',6,{'trace_id':'r2'})]
 test_exemplars	{'__name__':'test_exemplars','job':'b'}	[('2024-08-20 00:00:05.000',10,{'trace_id':'b1'})]
-no_exemplars	2	0
-other_metric	2	1
-test_exemplars	3	8
-test_exemplars	2	1
+no_exemplars	1	0
+no_exemplars	1	0
+other_metric	1	1
+other_metric	1	1
+test_exemplars	1	8
+test_exemplars	2	8
+test_exemplars	1	1
+test_exemplars	1	1
