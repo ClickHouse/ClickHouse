@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-fasttest
+# Tag no-fasttest: requires S3
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -10,6 +12,6 @@ FILTER='AQEDbGFtJAABAAMBcgEAAAACAQJzMSEAAwFBQkNERUZHSElKS0xNTk9QAQFyAQADBwABAQAA
 
 ${CLICKHOUSE_CLIENT} --query_kind secondary_query --query "
     SELECT n FROM s3Cluster('test_shard_localhost', 'http://localhost:11111/test/06849_no_such_file.csv', NOSIGN, 'CSV', 'n UInt8')
-    SETTINGS cluster_table_function_pushed_down_filter = '${FILTER}', compile_expressions = 1" 2>&1 | grep -o -m1 'INCORRECT_DATA'
+    SETTINGS cluster_table_function_pushed_down_filter = '${FILTER}'" 2>&1 | grep -o -m1 'INCORRECT_DATA'
 
 ${CLICKHOUSE_CLIENT} --query "SELECT 1"
