@@ -464,8 +464,8 @@ TEST(IcebergSchemaProcessor, WidenDecimalAcrossSchemaIdsWithInnerWhitespace)
     EXPECT_EQ(outputs[0]->result_type->getName(), "Nullable(Decimal(20, 2))");
 }
 
-/// Iceberg v3 allows promoting a date to a timestamp, so the change is not rejected.
-TEST(IcebergSchemaProcessor, PromoteDateToTimestampAcrossSchemaIdsNotRejected)
+/// Iceberg v3 allows promoting a date to a timestamp, so the change is not rejected. The column keeps its old type.
+TEST(IcebergSchemaProcessor, PromoteDateToTimestampAcrossSchemaIds)
 {
     auto old_schema = parseSchema(R"json({"schema-id":0,"fields":[{"id":1,"name":"c0","required":false,"type":"date"}]})json");
     auto new_schema = parseSchema(R"json({"schema-id":1,"fields":[{"id":1,"name":"c0","required":false,"type":"timestamp"}]})json");
@@ -475,11 +475,13 @@ TEST(IcebergSchemaProcessor, PromoteDateToTimestampAcrossSchemaIdsNotRejected)
 
     auto dag = processor.getSchemaTransformationDagByIds(0, 1);
     ASSERT_TRUE(dag);
-    EXPECT_EQ(dag->getOutputs().size(), 1u);
+    const auto & outputs = dag->getOutputs();
+    ASSERT_EQ(outputs.size(), 1u);
+    EXPECT_EQ(outputs[0]->result_type->getName(), "Nullable(Date32)");
 }
 
-/// `bigint` is another name of `long`, so changing one to the other is not a type change.
-TEST(IcebergSchemaProcessor, LongToBigintAcrossSchemaIds)
+/// `bigint` is another name of `long`: changing `long` to `bigint` is not a type change, and `int` to `bigint` is the promotion to `long`.
+TEST(IcebergSchemaProcessor, LongAndIntToBigintAcrossSchemaIds)
 {
     auto old_schema = parseSchema(R"json({"schema-id":0,"fields":[{"id":1,"name":"c0","required":false,"type":"long"},{"id":2,"name":"c1","required":false,"type":"int"}]})json");
     auto new_schema = parseSchema(R"json({"schema-id":1,"fields":[{"id":1,"name":"c0","required":false,"type":"bigint"},{"id":2,"name":"c1","required":false,"type":"bigint"}]})json");

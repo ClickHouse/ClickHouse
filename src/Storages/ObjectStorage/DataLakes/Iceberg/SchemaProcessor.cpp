@@ -251,7 +251,7 @@ String canonicalizeTypeSpacing(const String & s)
 /// canonicalizeTypeSpacing, then resolve the names catalogs report instead of the spec ones: AWS Glue
 /// reports `binary` as the Redshift `varbyte` / `varbyte(N)` (a maximum length, no ClickHouse
 /// counterpart), and Hive 3 reports `timestamptz` as `timestamp with local time zone`.
-/// Also resolve `bigint` to `long`, and `geometry(OGC:CRS84)`, which spells out the default CRS, to `geometry`.
+/// Also resolve `bigint` to `long`, and the geo types that spell out the default CRS (and algorithm) to the short name.
 String canonicalizeTypeName(const String & s)
 {
     String result = canonicalizeTypeSpacing(s);
@@ -263,14 +263,16 @@ String canonicalizeTypeName(const String & s)
         return f_long;
     if (result == "geometry(OGC:CRS84)")
         return f_geometry;
+    if (result == "geography(OGC:CRS84)" || result == "geography(OGC:CRS84,spherical)")
+        return f_geography;
     return result;
 }
 
-/// Iceberg v3 also allows promoting a date to a timestamp. Such a change is not rejected, and it is read as before.
+/// Iceberg v3 also allows promoting a date to a timestamp. Such a change is not rejected; the column keeps its old type and is read without a cast.
 bool isDateToTimestampPromotion(const String & old_type, const String & new_type)
 {
-    const String new_type_name = canonicalizeTypeSpacing(new_type);
-    return canonicalizeTypeSpacing(old_type) == f_date && (new_type_name == f_timestamp || new_type_name == f_timestamp_ns);
+    const String new_type_name = canonicalizeTypeName(new_type);
+    return canonicalizeTypeName(old_type) == f_date && (new_type_name == f_timestamp || new_type_name == f_timestamp_ns);
 }
 
 /// Calls `callback(id, type)` for `field_id` and for the ids of the fields, list elements and map keys/values nested in it.
@@ -1915,8 +1917,8 @@ std::shared_ptr<ActionsDAG> IcebergSchemaProcessor::getSchemaTransformationDag(
 
                 const ActionsDAG::Node * node = old_node;
                 /// Parameterized primitive types (decimal, geography, ...) can be serialized with
-                /// different spacing across metadata files, so compare ignoring ASCII whitespace:
-                /// a whitespace-only difference is the same type and needs only a rename, not a cast.
+                /// different spacing across metadata files, and some types have other names, so compare
+                /// canonical names: such a difference is the same type and needs only a rename, not a cast.
                 if (canonicalizeTypeName(old_type) == canonicalizeTypeName(new_type))
                 {
                     /// Nullability is carried by the separate `required` key, so equal type strings

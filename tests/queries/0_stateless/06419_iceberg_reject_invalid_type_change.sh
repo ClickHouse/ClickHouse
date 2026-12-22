@@ -15,8 +15,8 @@ trap 'rm -rf "${TABLE_DIR}"' EXIT
 
 LOCAL="${CLICKHOUSE_LOCAL} --allow_insert_into_iceberg=1"
 
-# Writes a table with `v` holding 5000000000, then adds a schema where `v` is an `int`.
-# $1 is the table directory, $2 the type of `v`, $3 the path to the `long` in the type of `v`, $4 the inserted value.
+# Writes a table with one row, then adds a schema where the `long` in `v` is an `int`.
+# $1 is the table directory, $2 the type of `v`, $3 the path to the `long` in the type of `v`, $4 the value of `v`.
 make_table()
 {
     mkdir -p "$1"
@@ -53,6 +53,7 @@ PYTHON
 make_table "${TABLE_DIR}/top/" "Int64" "type" "5000000000"
 make_table "${TABLE_DIR}/nested/" "Tuple(x Int64)" "type/fields/0/type" "tuple(5000000000)"
 
+# 705032704 is 5000000000 truncated to `int`, printed if the change is not rejected.
 for table in top nested; do
     echo "--- ${table}"
     ${LOCAL} --query "
