@@ -73,55 +73,11 @@ void FileLogSource::close()
     storage.closeFilesAndStoreMeta(start, end);
 }
 
-void FileLogSource::closeAndRestoreReadPositions(const std::vector<ReadPosition> & positions)
-{
-    closed = true;
-    SCOPE_EXIT(storage.reduceStreams());
-
-    auto & file_infos = storage.getFileInfos();
-    for (size_t i = start; i < end; ++i)
-    {
-        auto & file_ctx = StorageFileLog::findInMap(file_infos.context_by_name, file_infos.file_names[i]);
-        if (file_ctx.reader && file_ctx.reader->is_open())
-            file_ctx.reader->close();
-
-        const auto & position = positions[i - start];
-        StorageFileLog::findInMap(file_infos.meta_by_inode, file_ctx.inode).last_writen_position = position.offset;
-        file_ctx.status = position.status;
-    }
-}
-
 Chunk FileLogSource::generate()
 {
     /// Store metas of last written chunk into disk
     storage.storeMetas(start, end);
 
-    auto & file_infos = storage.getFileInfos();
-    std::vector<ReadPosition> stored_read_positions;
-    stored_read_positions.reserve(end - start);
-    for (size_t i = start; i < end; ++i)
-    {
-        const auto & file_ctx = StorageFileLog::findInMap(file_infos.context_by_name, file_infos.file_names[i]);
-        const auto & meta = StorageFileLog::findInMap(file_infos.meta_by_inode, file_ctx.inode);
-        stored_read_positions.push_back({meta.last_writen_position, file_ctx.status});
-    }
-
-    try
-    {
-        return generateImpl();
-    }
-    catch (...)
-    {
-        /// `FileLogConsumer` moves the read positions of the files as soon as it reads their records, before they are parsed.
-        /// Move them back to the ones just stored, so that the next read starts with the records of the failed chunk.
-        if (!closed)
-            closeAndRestoreReadPositions(stored_read_positions);
-        throw;
-    }
-}
-
-Chunk FileLogSource::generateImpl()
-{
     if (!consumer || consumer->noRecords())
     {
         /// There is no close for ISource, we call it
@@ -133,18 +89,14 @@ Chunk FileLogSource::generateImpl()
     MutableColumns virtual_columns = virtual_header.cloneEmptyColumns();
 
     EmptyReadBuffer empty_buf;
-    auto parser_shared_resources = FormatParserSharedResources::singleThreaded(context->getSettingsRef());
-    auto create_format = [&]
-    {
-        return FormatFactory::instance().getInput(
-            storage.getFormatName(),
-            empty_buf,
-            non_virtual_header,
-            context,
-            max_block_size,
-            parsing_format_settings,
-            parser_shared_resources);
-    };
+    auto input_format = FormatFactory::instance().getInput(
+        storage.getFormatName(),
+        empty_buf,
+        non_virtual_header,
+        context,
+        max_block_size,
+        std::nullopt,
+        FormatParserSharedResources::singleThreaded(context->getSettingsRef()));
 
     std::optional<String> exception_message;
     size_t total_rows = 0;
@@ -168,7 +120,7 @@ Chunk FileLogSource::generateImpl()
                 result_columns[i]->rollback(*checkpoints[i]);
 
                 // All data columns will get default value in case of error.
-                non_virtual_header.getByPosition(i).type->insertDefaultInto(*result_columns[i]);
+                result_columns[i]->insertDefault();
             }
 
             return 1;
@@ -185,9 +137,7 @@ Chunk FileLogSource::generateImpl()
         throw std::move(e);
     };
 
-    StreamingFormatExecutor executor(non_virtual_header, std::move(create_format), on_error);
-
-    const Field table_name = storage.getStorageID().getTableName();
+    StreamingFormatExecutor executor(non_virtual_header, input_format, on_error);
 
     size_t failed_poll_attempts = 0;
 
@@ -207,7 +157,7 @@ Chunk FileLogSource::generateImpl()
             {
                 virtual_columns[0]->insert(file_name);
                 virtual_columns[1]->insert(offset);
-                virtual_columns[2]->insert(table_name);
+                virtual_columns[2]->insert(storage.getStorageID().getTableName());
                 if (handle_error_mode == StreamingHandleErrorMode::STREAM)
                 {
                     if (exception_message)

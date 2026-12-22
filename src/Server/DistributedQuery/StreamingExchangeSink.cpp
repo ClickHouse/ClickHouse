@@ -6,8 +6,7 @@
 
 #include <Server/DistributedQuery/StreamingExchangeSink.h>
 #include <Server/DistributedQuery/StreamingExchangeProtocol.h>
-#include <Columns/ColumnString.h>
-#include <Common/assert_cast.h>
+#include <Columns/IColumn.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteBufferFromPocoSocket.h>
 #include <Common/Epoll.h>
@@ -23,7 +22,6 @@ namespace ProfileEvents
 {
     extern const Event RuntimeFilterDeliveriesAbandoned;
     extern const Event StreamingExchangeSendBytes;
-    extern const Event StreamingExchangeSendCalls;
     extern const Event StreamingExchangePacketsSent;
     extern const Event StreamingExchangeSendQueueFullMicroseconds;
     extern const Event StreamingExchangeConnectionWaitMicroseconds;
@@ -65,7 +63,7 @@ void StreamingExchangeSink::extractSocket()
 
     /// Set socket to non-blocking mode after handshake is finished.
     socket->setBlocking(false);
-    StreamingExchangeProtocol::applySocketBufferSizes(*socket);
+    socket->setSendBufferSize(1 * 1024 * 1024);
 
     /// Register the socket so the sink hears an inbound `NoMoreDataNeeded` while it waits.
     updateSocketWaitEvents();
@@ -144,7 +142,6 @@ void StreamingExchangeSink::sendToSocket()
             send_queue_bytes -= sent;
             total_bytes_sent += sent;
             ProfileEvents::increment(ProfileEvents::StreamingExchangeSendBytes, sent);
-            ProfileEvents::increment(ProfileEvents::StreamingExchangeSendCalls);
             if (send_position == buffer.size())
             {
                 ProfileEvents::increment(ProfileEvents::StreamingExchangePacketsSent, send_queue.front().packets);
@@ -196,11 +193,7 @@ void StreamingExchangeSink::enqueueBuffer(SendBuffer buffer)
 std::string_view StreamingExchangeSink::SendBuffer::bytes() const
 {
     if (const auto * column = std::get_if<ColumnPtr>(&data))
-    {
-        /// The rows of the column are whole packets one after another, so its bytes are sent as they are.
-        const auto & chars = assert_cast<const ColumnString &>(**column).getChars();
-        return {reinterpret_cast<const char *>(chars.data()), chars.size()};
-    }
+        return (*column)->getDataAt(0);
     return std::get<String>(data);
 }
 
@@ -382,14 +375,14 @@ void StreamingExchangeSink::consume(Chunk chunk)
 
     ++chunks_written;
 
-    /// The packets are sent from their own column, which the sinks of the other destinations of a
+    /// A packet is sent from its own column, which the sinks of the other destinations of a
     /// broadcast share.
-    if (chunk.getNumColumns() != 1)
+    if (chunk.getNumRows() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "Exchange stream {} expects one column of packets, got a chunk with {} columns", stream_name, chunk.getNumColumns());
+            "Exchange stream {} expects one packet per chunk, got a chunk with {} rows", stream_name, chunk.getNumRows());
 
-    LOG_TEST(log, "Writing {} packets to exchange stream {}", chunk.getNumRows(), stream_name);
-    enqueueBuffer(SendBuffer{.data = chunk.getColumns().front(), .packets = chunk.getNumRows()});
+    LOG_TEST(log, "Writing a packet of {} bytes to exchange stream {}", chunk.getColumns().front()->getDataAt(0).size(), stream_name);
+    enqueueBuffer(SendBuffer{.data = chunk.getColumns().front(), .packets = 1});
     sendToSocket();
 }
 

@@ -18,7 +18,9 @@ doc_type: 'reference'
   لن يؤدي هذا الاستعلام إلى تحسين أداء النظام، ويجب ألا تنفذه إذا لم تكن متأكدًا مما تفعله.
 </Warning>
 
-## الصيغة {#syntax}
+<div id="syntax">
+  ## الصيغة
+</div>
 
 الصيغة الأساسية للاستعلام كما يلي:
 
@@ -40,8 +42,8 @@ CHECK TABLE table_name [PARTITION partition_expression | PART part_name] [FORMAT
 عند استخدام `check_query_single_value_result = 0`، يعيد الاستعلام الأعمدة التالية:
 
 * `part_path`: يشير إلى المسار إلى جزء البيانات أو اسم الملف.
-* `is_passed`: يعيد 1 إذا نجح الفحص لهذا الجزء، وإلا 0.
-* `message`: أي رسائل إضافية مرتبطة بالفحص، مثل رسائل الخطأ أو النجاح.
+  * `is_passed`: يعيد 1 إذا نجح الفحص لهذا الجزء، وإلا 0.
+  * `message`: أي رسائل إضافية مرتبطة بالفحص، مثل رسائل الخطأ أو النجاح.
 
 يدعم الاستعلام `CHECK TABLE` محركات الجداول التالية:
 
@@ -54,7 +56,9 @@ CHECK TABLE table_name [PARTITION partition_expression | PART part_name] [FORMAT
 
 لا توفّر المحركات من عائلة `*Log` استعادة تلقائية للبيانات عند الفشل. استخدم الاستعلام `CHECK TABLE` لاكتشاف فقدان البيانات في الوقت المناسب.
 
-## أمثلة {#examples}
+<div id="examples">
+  ## أمثلة
+</div>
 
 يعرض استعلام `CHECK TABLE`، بشكل افتراضي، حالة التحقق العامة للجدول:
 
@@ -109,13 +113,15 @@ CHECK TABLE t0 PART '201003_111_222_0'
 DB::Exception: No such data part '201003_111_222_0' to check in table 'default.t0'. (NO_SUCH_DATA_PART)
 ```
 
-### تلقّي نتيجة &#39;تالف&#39; {#receiving-a-corrupted-result}
+<div id="receiving-a-corrupted-result">
+  ### تلقّي نتيجة &#39;Corrupted&#39;
+</div>
 
 <Warning>
   إخلاء مسؤولية: الإجراء الموضّح هنا، بما في ذلك التلاعب اليدوي بالملفات أو حذفها مباشرةً من دليل البيانات، مخصّص فقط للبيئات التجريبية أو الخاصة بالتطوير. **لا** تحاول تنفيذ ذلك على خادم في بيئة إنتاج، إذ قد يؤدي إلى فقدان البيانات أو عواقب أخرى غير مقصودة.
 </Warning>
 
-احذف ملف قيمة التحقق الحالي:
+احذف ملف checksum الحالي:
 
 ```bash
 rm /var/lib/clickhouse-server/data/default/t0/201003_3_3_0/checksums.txt
@@ -134,9 +140,9 @@ SETTINGS check_query_single_value_result = 0
 └──────────────┴───────────┴──────────────────────────────────────────┘
 ```
 
-إذا كان الملف checksums.txt مفقودًا، فيمكن استعادته. سيُعاد حسابه وكتابته أثناء تنفيذ الأمر `CHECK TABLE` للقسم المحدد، وسيظل يُبلَّغ عن الحالة على أنها &#39;is&#95;passed = 1&#39;.
+إذا كان الملف checksums.txt مفقودًا، فيمكن استعادته. سيُعاد حسابه وكتابته أثناء تنفيذ الأمر `CHECK TABLE` للقسم المحدد، وسيظل يُبلَّغ عن الحالة على أنها &#39;is&#95;passed = 1&#39;.
 
-يمكنك التحقق من جميع جداول `(Replicated)MergeTree` الموجودة دفعةً واحدة باستخدام الاستعلام `CHECK ALL TABLES`. وتُتجاهَل الجداول التي لا يملك المستخدم امتياز `CHECK` عليها.
+يمكنك التحقق من جميع جداول `(Replicated)MergeTree` الموجودة دفعةً واحدة باستخدام الاستعلام `CHECK ALL TABLES`.
 
 ```sql
 CHECK ALL TABLES
@@ -161,7 +167,9 @@ SETTINGS check_query_single_value_result = 0
 
 للتحقق من حالة قاعدة بيانات كاملة بدلًا من سلامة الجداول الفردية، استخدم استعلام [`CHECK DATABASE`](/ar/reference/statements/check-database). وهو مخصّص أساسًا لقواعد البيانات التي تستخدم المحرك [`DataLakeCatalog`](/ar/reference/engines/database-engines/datalake)، حيث يتحقق من إمكانية الوصول إلى الكتالوج الخارجي.
 
-## إذا كانت البيانات تالفة {#if-the-data-is-corrupted}
+<div id="if-the-data-is-corrupted">
+  ## إذا كانت البيانات تالفة
+</div>
 
 إذا كان الجدول تالفًا، يمكنك نسخ البيانات غير التالفة إلى جدول آخر. للقيام بذلك:
 

@@ -1,7 +1,6 @@
 import time
 
 import pytest
-import requests
 
 from helpers.cluster import ClickHouseCluster
 
@@ -76,15 +75,6 @@ def test_same_credentials(same_credentials_cluster):
 
     assert node1.query("SELECT id FROM test_table order by id") == "111\n222\n"
     assert node2.query("SELECT id FROM test_table order by id") == "111\n222\n"
-
-
-def test_basic_credentials_not_base64(same_credentials_cluster):
-    response = requests.post(
-        f"http://{same_credentials_cluster.get_instance_ip(node1.name)}:9009/",
-        headers={"Authorization": "Basic ****"},
-    )
-    assert response.status_code == 401
-    assert not node1.contains_in_log("Bad data format")
 
 
 node3 = cluster.add_instance(
