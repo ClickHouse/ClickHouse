@@ -261,6 +261,9 @@ DROP TABLE c1;
 -- resolved over the left side of the join with the flag off, like PREWHERE, so a matcher there keeps each
 -- table's own columns of an inner USING join instead of the merged key. A lambda body must do the same as
 -- the direct form. Both keys have the same type, so only the number of expanded columns differs.
+-- Parallel replicas are disabled: the query sent to a replica drops the unused `k` alias from the projection,
+-- so the replica cannot resolve the USING key (a remote query losing a USING alias key, like
+-- https://github.com/ClickHouse/ClickHouse/issues/136746).
 
 DROP TABLE IF EXISTS k1;
 DROP TABLE IF EXISTS k2;
@@ -277,11 +280,11 @@ INSERT INTO k3 VALUES
 SELECT 'USING key from a SELECT alias, lambda';
 SELECT u FROM (SELECT concat(toString(v), ' ', toTypeName(arrayMap(z -> tuple(* EXCEPT w), [1]))) AS k, u
     FROM k1 INNER JOIN k2 USING (a) INNER JOIN k3 USING (k)
-    SETTINGS analyzer_compatibility_join_using_top_level_identifier = 1);
+    SETTINGS analyzer_compatibility_join_using_top_level_identifier = 1) SETTINGS enable_parallel_replicas = 0;
 SELECT 'USING key from a SELECT alias, direct oracle';
 SELECT u FROM (SELECT concat(toString(v), ' ', toTypeName(tuple(* EXCEPT w))) AS k, u
     FROM k1 INNER JOIN k2 USING (a) INNER JOIN k3 USING (k)
-    SETTINGS analyzer_compatibility_join_using_top_level_identifier = 1);
+    SETTINGS analyzer_compatibility_join_using_top_level_identifier = 1) SETTINGS enable_parallel_replicas = 0;
 
 DROP TABLE k1;
 DROP TABLE k2;
