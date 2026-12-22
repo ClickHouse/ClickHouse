@@ -2,7 +2,7 @@
 
 #include "config.h"
 
-#if USE_EMBEDDED_COMPILER
+#if USE_EXPRESSION_JIT
 #    include <Common/CacheBase.h>
 #    include <Common/HashTable/Hash.h>
 

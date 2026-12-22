@@ -2,7 +2,7 @@
 
 #include "config.h"
 
-#if USE_EMBEDDED_COMPILER
+#if USE_EXPRESSION_JIT
 
 #include <vector>
 
@@ -15,11 +15,13 @@
 
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
+#if USE_EMBEDDED_COMPILER
 namespace llvm
 {
     class Value;
     class IRBuilderBase;
 }
+#endif
 
 namespace DB
 {
@@ -58,7 +60,9 @@ public:
         std::vector<size_t> arguments;
     };
 
+#if USE_EMBEDDED_COMPILER
     ValueWithType compile(llvm::IRBuilderBase & builder, const ValuesWithType & input_nodes_values_with_type) const;
+#endif
 
     [[nodiscard]] std::string dump() const;
 
