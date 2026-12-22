@@ -2268,7 +2268,7 @@ class GH:
             shown = [r for r in self.failed_results if r.status != Result.Status.DROPPED]
             dropped = [r for r in self.failed_results if r.status == Result.Status.DROPPED]
             n_failed = sum(r.status in (Result.Status.FAIL, Result.Status.ERROR) for r in shown)
-            counts = [f"{n} {what}" for n, what in ((n_failed, "failed"), (len(dropped), "dropped")) if n]
+            counts = [f"{n} {what}" for n, what in ((n_failed, "failed"), (len(dropped), "skipped")) if n]
             body = " · ".join([badge, *counts]) + "\n\n"
             # Render each extra_links group as a plain bullet under the badge
             # line. Keeping the (un-bolded) job-name prefix tells the reader
@@ -2331,7 +2331,7 @@ class GH:
             if dropped:
                 # Names only: a dropped job has no report, and a link each would bloat the comment.
                 names = ", ".join(job.name for job in dropped)
-                body += f"\n<details><summary>Dropped · {len(dropped)}</summary>\n\n{names}\n\n</details>\n"
+                body += f"\n<details><summary>Skipped · {len(dropped)}</summary>\n\n{names}\n\n</details>\n"
             return body
 
 

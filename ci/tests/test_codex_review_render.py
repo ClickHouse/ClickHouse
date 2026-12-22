@@ -14,10 +14,31 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from ci.jobs import codex_review_job as job
 from ci.jobs.scripts.workflow_hooks.review_threads import NON_BLOCKING_THREAD_PATTERN
+from ci.praktika import gh
 
 INFO = types.SimpleNamespace(
     pr_url="https://github.com/ClickHouse/ClickHouse/pull/1", repo_name="ClickHouse/ClickHouse", sha="04d139a7aaaabbbb"
 )
+
+
+class CiJob(gh.Info):
+    """The CI job context of a PR at `INFO.sha` that changes `changed_files`, for the badges."""
+
+    sha = INFO.sha
+    changed_files = []
+
+    def __init__(self):
+        pass
+
+    def get_changed_files(self):
+        return self.changed_files
+
+
+def ci_job(changed_files):
+    CiJob.changed_files = changed_files
+
+
+gh.Info = CiJob
 
 CHANGES_REQUESTED = """\
 ##### Summary
@@ -113,12 +134,12 @@ def test_ci_summary_table():
     long_name = "test_prometheus_protocols/test_evaluation.py::test_range_functions_with_varying_scalar_on_float32_table"
     integration = summary(name="Integration tests", status="FAIL", failed_results=[summary(name=long_name, status="FAIL")])
     text = summary(name="PR", status=Result.Status.FAIL, failed_results=[build, fast, integration, dropped]).to_markdown(1, "abc", "PR", "")
-    assert " · 3 failed · 1 dropped\n" in text
+    assert " · 3 failed · 1 skipped\n" in text
     assert f'|<span title="{long_name}">test_prometheus_protocols…_scalar_on_float32_table</span>|' in text
     assert "|Job|Test|Details|" in text and "|Build ClickHouse|[cidb](x)|" in text
     assert "|[+3 more](" in text
     assert "|[Fast test](" in text and "|`ERROR`||" in text
-    assert "<details><summary>Dropped · 1</summary>\n\nBuild (amd_debug)\n" in text and "DROPPED" not in text
+    assert "<details><summary>Skipped · 1</summary>\n\nBuild (amd_debug)\n" in text and "DROPPED" not in text
 
 
 def test_ci_summary_counts_and_job_notes():
@@ -131,7 +152,7 @@ def test_ci_summary_counts_and_job_notes():
     skipped = summary(name="Targeted tests", status="SKIPPED", comment="CIDB timeout")
     dropped = [summary(name=f"Dropped {i}", status="DROPPED") for i in range(12)]
     text = summary(name="PR", status=Result.Status.FAIL, failed_results=[errored, *failed, skipped, *dropped]).to_markdown(1, "abc", "PR", "")
-    assert " · 12 failed · 12 dropped\n" in text
+    assert " · 12 failed · 12 skipped\n" in text
     assert "|[Integration tests](" in text and ") `ERROR`||ISSUE EXISTS|\n||test_x||\n" in text
     assert "|+3 more jobs|||" in text
     skip_only = summary(name="PR", status=Result.Status.OK, failed_results=[skipped]).to_markdown(1, "abc", "PR", "")
@@ -207,12 +228,7 @@ def test_approval_ignores_quoted_code_and_needs_an_unconditional_verdict():
 
 
 def test_badges_of_a_pr_that_changes_them_come_from_its_commit():
-    from ci.praktika import gh
-
-    real = gh.Info
-    try:
-        for changed, ref in ((["ci/assets/badges/nit.svg"], "abc123"), (["src/a.cpp"], "master")):
-            gh.Info = lambda: types.SimpleNamespace(sha="abc123", get_changed_files=lambda: changed)
-            assert f"/ClickHouse/ClickHouse/{ref}/ci/assets/badges/nit.svg" in gh.status_badge("nit", "Nit")
-    finally:
-        gh.Info = real
+    for changed, ref in ((["ci/assets/badges/nit.svg"], INFO.sha), (["src/a.cpp"], "master")):
+        ci_job(changed)
+        assert f"/ClickHouse/ClickHouse/{ref}/ci/assets/badges/nit.svg" in gh.status_badge("nit", "Nit")
+    ci_job([])
