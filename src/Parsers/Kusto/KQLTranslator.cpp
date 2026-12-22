@@ -266,6 +266,14 @@ public:
     {
         if (stage >= Stage::Limit)
             nest();
+        /// `LIMIT` needs a constant. A lambda, as in deeply nested `startofmonth`, does not fold into one,
+        /// but a scalar subquery does.
+        if (!limit->as<ASTLiteral>())
+        {
+            SelectBuilder scalar;
+            scalar.setProjection({limit});
+            limit = make_intrusive<ASTSubquery>(scalar.build());
+        }
         select->setExpression(ASTSelectQuery::Expression::LIMIT_LENGTH, std::move(limit));
         stage = Stage::Limit;
     }
