@@ -63,3 +63,18 @@ CREATE TABLE t_composite_enum_bool_nullable (t Nullable(Tuple(Enum8('z' = 1), Bo
 INSERT INTO t_composite_enum_bool_nullable VALUES ((CAST('z' AS Enum8('z' = 1)), toUInt8(2)));
 SELECT toUInt8(t.2), t.2 = true FROM t_composite_enum_bool_nullable;
 DROP TABLE t_composite_enum_bool_nullable;
+
+-- An already typed sibling of an Enum element is kept as it is.
+DROP TABLE IF EXISTS t_composite_enum_datetime64;
+CREATE TABLE t_composite_enum_datetime64
+(
+    v Tuple(Enum8('z' = 1), DateTime64(0, 'America/New_York')),
+    a Array(Tuple(Enum8('z' = 1), DateTime64(0, 'America/New_York'))),
+    m Map(String, Tuple(Enum8('z' = 1), DateTime64(0, 'America/New_York')))
+) ENGINE = Memory;
+INSERT INTO t_composite_enum_datetime64 SETTINGS input_format_values_deduce_templates_of_expressions = 0 VALUES
+    ((CAST('z' AS Enum8('z' = 1)), toDateTime64('9999-12-31 23:59:59', 0, 'America/New_York')),
+     [(CAST('z' AS Enum8('z' = 1)), toDateTime64('9999-12-31 23:59:59', 0, 'America/New_York'))],
+     map('k', (CAST('z' AS Enum8('z' = 1)), toDateTime64('9999-12-31 23:59:59', 0, 'America/New_York'))));
+SELECT v.2, a[1].2, m['k'].2 FROM t_composite_enum_datetime64;
+DROP TABLE t_composite_enum_datetime64;
