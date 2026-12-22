@@ -6,6 +6,8 @@
 -- wrote it empty, whatever `last_processed_path` was. Such a queue must still attach after an upgrade.
 -- The tables live in a Memory database, whose tables a restart never loads.
 
+-- Keep the keeper rewrites and DDL out of the AST fuzzer: a fuzzed rewrite can leave a `metadata` node that is not JSON,
+-- and a replayed `CREATE` is another queue on the same `keeper_path`.
 SET ast_fuzzer_any_query = 0;
 
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
@@ -17,7 +19,7 @@ ENGINE = S3Queue('http://localhost:11111/test/06964/*.csv', NOSIGN, CSV)
 SETTINGS mode = 'ordered', processing_threads_num = 1, last_processed_path = '06964/b.csv',
          keeper_path = '/clickhouse/{database}/06964';
 
-SELECT 'pointer', JSONExtractString(value, 'file_path') FROM system.zookeeper
+SELECT 'pointer before', JSONExtractString(value, 'file_path') FROM system.zookeeper
 WHERE path = '/clickhouse/' || currentDatabase() || '/06964' AND name = 'processed';
 
 -- The metadata as 24.5 wrote it: no `last_processed_file`.
@@ -38,7 +40,7 @@ ATTACH TABLE q_path;
 DETACH TABLE q_path;
 ATTACH TABLE q_path;
 
-SELECT 'pointer', JSONExtractString(value, 'file_path') FROM system.zookeeper
+SELECT 'pointer after', JSONExtractString(value, 'file_path') FROM system.zookeeper
 WHERE path = '/clickhouse/' || currentDatabase() || '/06964' AND name = 'processed';
 
 -- A path stored in keeper is still compared.
