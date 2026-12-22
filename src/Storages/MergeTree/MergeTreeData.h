@@ -589,6 +589,13 @@ public:
 
         void abandonPublishedParts(std::string_view reason) noexcept;
 
+        /// Called when the parts of the transaction have been taken out of the working set, before the journal
+        /// is cleared. If the journal was abandoned, the parts are on the shared storage and no longer in the
+        /// memory of this node. The takeover of a leadership epoch that began meanwhile has seen them in memory
+        /// and so has not loaded them, and the request of `abandonPublishedParts` names the epoch of the
+        /// publish, which that takeover has already replaced. So the epoch that is current now ends as well.
+        void endLeadershipAfterAbandonedPublish() noexcept;
+
         /// `undoPublishedRenames` for the rollback paths. A failure to rename a part back does not stop the
         /// rollback: the entries that remain in the journal are abandoned (left published, and the leadership
         /// of the epoch of the publish ends), so the rollback can take the parts out of the working set, and
@@ -1082,6 +1089,20 @@ public:
     /// from a background operation of the table. A no-op for every engine but `StorageMergeTree` with
     /// `leader_election`.
     virtual void stepDownFromLeadershipEpoch(UInt64 /*epoch*/) const noexcept {}
+
+    /// Under `leader_election`. A publication of a part holds it shared from the check of the leadership epoch
+    /// until the temporary directory has the name of the part (`Transaction::renameParts`). A node that has
+    /// acquired the lease holds it exclusively from before it lists the parts of the shared storage until it has
+    /// renamed the temporary directories of the earlier leaders (see `renameTemporaryDirectoriesOfEarlierLeaders`).
+    ///
+    /// The check of the epoch alone does not order a publication of this server with its own takeover: an
+    /// operation of an earlier epoch can pass the check, wait, and rename its directory after the takeover has
+    /// listed the storage and left that directory alone, because the operation still works in it. The new epoch
+    /// would then write next to a part that it does not know. With this mutex, a publication that has passed the
+    /// check is finished before the takeover lists the storage, and a publication that comes later is refused:
+    /// it does not wait (it may hold the lock of the parts, which the takeover needs), and when the takeover
+    /// is over, the epoch is another one.
+    mutable SharedMutex takeover_publication_mutex;
 
     /// Whether this table coordinates writes via `leader_election`. Write paths that publish
     /// parts outside `Transaction::renameParts` (insert, merge, mutation) use it to decide
@@ -1706,7 +1727,8 @@ public:
     /// A directory that an earlier leader creates after the listing cannot be published: its lease is checked after
     /// the directory is created, and this node holds the lease by then.
     /// A temporary directory that an operation of this server still works in (it was admitted in an earlier
-    /// leadership epoch of this server) keeps its name: the operation is refused by its epoch.
+    /// leadership epoch of this server) keeps its name: the operation is refused by its epoch, and it is not
+    /// between the check of the epoch and the rename while the takeover runs (see `takeover_publication_mutex`).
     /// Returns the number of renamed directories.
     size_t renameTemporaryDirectoriesOfEarlierLeaders();
 
