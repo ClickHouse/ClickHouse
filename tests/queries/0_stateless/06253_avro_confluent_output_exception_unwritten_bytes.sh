@@ -112,6 +112,9 @@ fetch "${DATA} SETTINGS output_format_avro_codec = 'null', max_block_size = 6553
 ${CLICKHOUSE_CURL} -sS "${INPUT_URL}&query=INSERT%20INTO%20avro_back%20FORMAT%20Avro" --data-binary @"$BODY"
 ${CLICKHOUSE_CLIENT} -q "SELECT 'Avro', ${CHECK} FROM avro_back"
 
+${CLICKHOUSE_CLIENT} -q "DROP TABLE confluent_back"
+${CLICKHOUSE_CLIENT} -q "DROP TABLE avro_back"
+
 # An output error while a block is written must not hang the writer's destructor.
 ERR=$(mktemp "${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.XXXXXX.err")
 # shellcheck disable=SC2086
