@@ -99,6 +99,25 @@ public:
         IObjectStorage & object_storage_to,
         std::optional<ObjectAttributes> object_to_attributes = {}) override;
 
+    /// Whether the requests of this storage go to `endpoint` (scheme, host and port, without a bucket), so that an
+    /// object of a bucket addressed through that endpoint, e.g. by the S3-compatible API, can be copied server-side.
+    bool isSameEndpoint(const String & endpoint) const;
+
+    /// Copies a whole object between two buckets of the endpoint of this storage on the server side, with the
+    /// credentials of this storage. For a bucket that is not behind an `IObjectStorage`, e.g. a backup destination.
+    /// An empty `storage_class` means the default one of the destination bucket.
+    /// Returns false if the service refuses the copy to these credentials: they may have no access to the other bucket,
+    /// which the caller can still reach with its own ones. Other errors are thrown.
+    bool tryCopyObjectBetweenBuckets(
+        const String & src_bucket,
+        const String & src_key,
+        const String & dest_bucket,
+        const String & dest_key,
+        size_t size,
+        const String & storage_class,
+        const std::optional<ObjectAttributes> & attributes,
+        const BlobStorageLogWriterPtr & blob_storage_log) const;
+
     void shutdown() override { }
     void startup() override { }
 

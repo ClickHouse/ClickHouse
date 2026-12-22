@@ -77,6 +77,11 @@ private:
                         bool encrypted_in_backup, DiskPtr destination_disk, const String & destination_path,
                         WriteMode write_mode);
 
+    /// Restores a whole file to a disk on the native Google Cloud Storage client with a server-side copy.
+    /// Returns false, having written nothing, if that is not possible.
+    bool tryCopyFileToGCSDisk(const String & path_in_backup, size_t file_size, bool encrypted_in_backup,
+                              DiskPtr destination_disk, const String & destination_path, WriteMode write_mode);
+
     const S3::URI s3_uri;
     const DataSourceDescription data_source_description;
     S3Settings s3_settings;
@@ -140,6 +145,11 @@ public:
 private:
     std::unique_ptr<ReadBuffer> readFile(const String & file_name, size_t expected_file_size) override;
     std::unique_ptr<WriteBuffer> writeFileImpl(const String & file_name, const WriteSettings & file_write_settings);
+
+    /// Backs up a whole object of a disk on the native Google Cloud Storage client with a server-side copy.
+    /// Returns false if that is not possible.
+    bool tryCopyObjectFromGCSDisk(const String & path_in_backup, DiskPtr src_disk, const String & src_bucket, const String & src_key,
+                                  bool copy_encrypted, UInt64 size);
 
     const S3::URI s3_uri;
     const DataSourceDescription data_source_description;

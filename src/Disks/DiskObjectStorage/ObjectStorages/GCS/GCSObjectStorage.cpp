@@ -11,6 +11,8 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/copyData.h>
+#include <Poco/String.h>
+#include <Poco/URI.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
@@ -572,6 +574,80 @@ void GCSObjectStorage::copyObjectToAnotherObjectStorage( /// NOLINT
 
     IObjectStorage::copyObjectToAnotherObjectStorage(
         object_from, object_to, read_settings, write_settings, object_storage_to, object_to_attributes);
+}
+
+bool GCSObjectStorage::isSameEndpoint(const String & endpoint) const
+{
+    const Poco::URI ours(resolveGCSEndpoint(getClientWithSettings()->settings.endpoint_override));
+    const Poco::URI other(endpoint);
+    auto has_path = [](const Poco::URI & uri) { return !uri.getPath().empty() && uri.getPath() != "/"; };
+
+    /// The hosts must be equal: `<bucket>.storage.googleapis.com` is not the same endpoint, because the first component
+    /// of the path is not a bucket there.
+    return Poco::toLower(ours.getScheme()) == Poco::toLower(other.getScheme())
+        && Poco::toLower(ours.getHost()) == Poco::toLower(other.getHost())
+        && ours.getPort() == other.getPort()
+        && !has_path(ours) && !has_path(other);
+}
+
+bool GCSObjectStorage::tryCopyObjectBetweenBuckets(
+    const String & src_bucket,
+    const String & src_key,
+    const String & dest_bucket,
+    const String & dest_key,
+    size_t size,
+    const String & storage_class,
+    const std::optional<ObjectAttributes> & attributes,
+    const BlobStorageLogWriterPtr & blob_storage_log) const
+{
+    /// A copy to another location or storage class really moves the data, and one request must not take longer than
+    /// the request timeout. The limit does not apply to the other copies, which are a single request of any size.
+    static constexpr std::int64_t max_bytes_per_request = 256 * 1024 * 1024;
+
+    /// The metadata of the source is copied only if the request does not have its own.
+    gcs::WithObjectMetadata metadata_option;
+    if (!storage_class.empty() || (attributes && !attributes->empty()))
+    {
+        gcs::ObjectMetadata new_metadata;
+        if (!storage_class.empty())
+            new_metadata.set_storage_class(storage_class);
+        if (attributes)
+        {
+            for (const auto & [name, value] : *attributes)
+                new_metadata.upsert_metadata(name, value);
+        }
+        metadata_option = gcs::WithObjectMetadata(std::move(new_metadata));
+    }
+
+    auto snapshot = getClientWithSettings();
+    countRequest(ProfileEvents::GCSCopyObject, ProfileEvents::DiskGCSCopyObject, snapshot->settings.for_disk);
+
+    Stopwatch watch;
+    auto result = snapshot->client->RewriteObjectBlocking(
+        src_bucket, src_key, dest_bucket, dest_key, gcs::MaxBytesRewrittenPerCall(max_bytes_per_request), metadata_option);
+
+    if (blob_storage_log)
+        blob_storage_log->addCopyEvent(
+            src_bucket, src_key, dest_bucket, dest_key, size, watch.elapsedMicroseconds(),
+            result ? 0 : static_cast<Int32>(result.status().code()),
+            result ? "" : result.status().message());
+
+    if (result)
+        return true;
+
+    /// `kInvalidArgument` is the answer when the other bucket needs something this client does not send, e.g. a project
+    /// to bill for a "requester pays" bucket. `copyS3File` treats the same errors the same way.
+    const auto code = result.status().code();
+    if (code == google::cloud::StatusCode::kPermissionDenied || code == google::cloud::StatusCode::kUnauthenticated
+        || code == google::cloud::StatusCode::kInvalidArgument)
+    {
+        LOG_INFO(log, "Server-side copy of '{}' in bucket '{}' to '{}' in bucket '{}' was refused: {}",
+            src_key, src_bucket, dest_key, dest_bucket, result.status().message());
+        return false;
+    }
+
+    throwFromGCSStatus(result.status(),
+        fmt::format("while copying '{}' in bucket '{}' to '{}' in bucket '{}'", src_key, src_bucket, dest_key, dest_bucket));
 }
 
 ObjectStoragePtr GCSObjectStorage::cloneImpl() const

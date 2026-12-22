@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+# Tags: no-fasttest
+# Tag no-fasttest: the native GCS backend is not in the fast-test build.
+#
+# `BACKUP` of a table on a native GCS disk to an `S3(...)` destination of the same service, and `RESTORE` from it, copy
+# the files inside the service (`objects.rewrite`) instead of streaming them through the server.
+#
+# A fake GCS serves both of its APIs, the JSON one to the disk and the S3-compatible XML one to the backup, over the same
+# objects. It counts the server-side copies, and the objects of at least 1 MB (the data file of the table) that were
+# downloaded from it and uploaded to it.
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+BUILT=$(${CLICKHOUSE_LOCAL} -q "SELECT value FROM system.build_options WHERE name = 'USE_GOOGLE_CLOUD'")
+if [ "$BUILT" != "1" ]; then
+    cat "${CUR_DIR}/$(basename "${BASH_SOURCE[0]}" .sh).reference"
+    exit 0
+fi
+
+DIR="$(cd "${CLICKHOUSE_TMP}" && pwd)/${CLICKHOUSE_TEST_UNIQUE_NAME}"
+rm -rf "${DIR}"
+mkdir -p "${DIR}"
+
+FIFO="${DIR}/port"
+mkfifo "${FIFO}"
+python3 - > "${FIFO}" 2>/dev/null <<'PY' &
+import base64, hashlib, json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Lock
+from urllib.parse import parse_qs, unquote, urlsplit
+from xml.sax.saxutils import escape
+
+BIG = 1000000
+lock = Lock()
+objects = {}  # (bucket, name) -> data
+uploads = {}  # id of a resumable or multipart upload -> [bucket, name, data or parts]
+stats = {"copied": 0, "refused": 0, "downloaded": set(), "uploaded": set()}
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *args):  # the fake service is silent, the test owns stderr
+        return
+    def reply(self, code, body=b"", content_type="application/json", headers=()):
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        for name, value in headers:
+            self.send_header(name, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+    def json(self, value):
+        self.reply(200, json.dumps(value).encode())
+    def refuse(self, code, reason):
+        self.reply(code, json.dumps({"error": {"code": code, "message": reason, "errors": [{"reason": reason}]}}).encode())
+    def body(self):
+        if self.headers.get("Transfer-Encoding", "").lower() != "chunked":
+            return self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        data = b""
+        while size := int(self.rfile.readline().split(b";")[0], 16):
+            data += self.rfile.read(size)
+            self.rfile.readline()
+        self.rfile.readline()
+        return data
+    def metadata(self, bucket, name):
+        data = objects[bucket, name]
+        return {"kind": "storage#object", "name": name, "bucket": bucket, "generation": "1", "metageneration": "1",
+            "size": str(len(data)), "etag": "etag1", "updated": "2020-01-01T00:00:00Z",
+            "timeCreated": "2020-01-01T00:00:00Z", "contentType": "application/octet-stream",
+            "md5Hash": base64.b64encode(hashlib.md5(data).digest()).decode()}
+    def store(self, bucket, name, data):
+        with lock:
+            objects[bucket, name] = data
+            if len(data) >= BIG:
+                stats["uploaded"].add(name)
+    def send_object(self, bucket, name, headers=()):
+        data = objects[bucket, name]
+        if len(data) >= BIG and self.command == "GET":
+            with lock:
+                stats["downloaded"].add(name)
+        span = self.headers.get("Range")
+        if span:
+            begin, _, end = span[len("bytes="):].partition("-")
+            low, high = int(begin), min(len(data), int(end) + 1) if end else len(data)
+            if low >= len(data):
+                return self.reply(416)
+            headers = [*headers, ("Content-Range", "bytes %d-%d/%d" % (low, high - 1, len(data)))]
+            data = data[low:high]
+        self.reply(206 if span else 200, data, "application/octet-stream", headers)
+
+    def handle_json(self, path, query):
+        parts = path.split("/")  # [upload|download,] storage, v1, b, <bucket>, o[, <object>[, rewriteTo, b, <bucket>, o, <object>]]
+        parts = [unquote(part) for part in parts[parts.index("b") + 1:]]
+        bucket, name = parts[0], parts[2] if len(parts) > 2 else ""
+        upload = query.get("uploadType", [""])[0]
+        if upload:
+            data = self.body()
+            if "upload_id" in query:
+                session = uploads[query["upload_id"][0]]
+                session[2] += data
+                if self.headers.get("Content-Range", "").endswith("/*"):
+                    return self.reply(308, headers=[("Range", "bytes=0-%d" % (len(session[2]) - 1))])
+                self.store(*session)
+                return self.json(self.metadata(*session[:2]))
+            name = query.get("name", [""])[0]
+            if upload == "resumable":
+                name = name or json.loads(data)["name"]
+                with lock:
+                    upload_id = str(len(uploads))
+                    uploads[upload_id] = [bucket, name, b""]
+                return self.reply(200, headers=[("Location", "http://%s%s?uploadType=resumable&upload_id=%s"
+                    % (self.headers["Host"], path, upload_id))])
+            if upload == "multipart":  # the metadata, then the data
+                boundary = b"--" + self.headers["Content-Type"].split("boundary=")[1].strip('"').encode()
+                chunks = data.split(boundary, 2)
+                name = name or json.loads(chunks[1].split(b"\r\n\r\n", 1)[1])["name"]
+                data = chunks[2].split(b"\r\n\r\n", 1)[1].rsplit(b"\r\n" + boundary + b"--", 1)[0]
+            self.store(bucket, name, data)
+            return self.json(self.metadata(bucket, name))
+        self.body()
+        if not name:
+            prefix = query.get("prefix", [""])[0]
+            return self.json({"kind": "storage#objects",
+                "items": [self.metadata(*key) for key in sorted(objects) if key[0] == bucket and key[1].startswith(prefix)]})
+        if (bucket, name) not in objects:
+            return self.refuse(404, "notFound")
+        if len(parts) > 3:
+            dest_bucket, dest_name = parts[5], parts[7]
+            with lock:
+                if "forbidden" in (bucket, dest_bucket):  # the bucket that the credentials of the disk have no access to
+                    stats["refused"] += 1
+                else:
+                    stats["copied"] += 1
+                    objects[dest_bucket, dest_name] = objects[bucket, name]
+            if "forbidden" in (bucket, dest_bucket):
+                return self.refuse(403, "forbidden")
+            size = str(len(objects[bucket, name]))
+            return self.json({"kind": "storage#rewriteResponse", "done": True, "objectSize": size,
+                "totalBytesRewritten": size, "resource": self.metadata(dest_bucket, dest_name)})
+        if self.command == "DELETE":
+            with lock:
+                objects.pop((bucket, name), None)
+            return self.reply(204)
+        if query.get("alt") == ["media"]:
+            return self.send_object(bucket, name, [("x-goog-generation", "1")])
+        self.json(self.metadata(bucket, name))
+
+    def handle_xml(self, path, query):
+        bucket, _, name = unquote(path[1:]).partition("/")
+        data = self.body()
+        etag = [("ETag", '"etag"')]
+        if self.command == "POST":  # a multipart upload
+            if "uploads" in query:
+                with lock:
+                    upload_id = str(len(uploads))
+                    uploads[upload_id] = [bucket, name, {}]
+                return self.reply(200, ("<InitiateMultipartUploadResult><Bucket>%s</Bucket><Key>%s</Key><UploadId>%s</UploadId>"
+                    "</InitiateMultipartUploadResult>" % (bucket, escape(name), upload_id)).encode(), "application/xml")
+            parts = uploads[query["uploadId"][0]][2]
+            self.store(bucket, name, b"".join(parts[number] for number in sorted(parts)))
+            return self.reply(200, b"<CompleteMultipartUploadResult><ETag>etag</ETag></CompleteMultipartUploadResult>", "application/xml")
+        if self.command == "PUT":
+            if "partNumber" in query:
+                uploads[query["uploadId"][0]][2][int(query["partNumber"][0])] = data
+            else:
+                self.store(bucket, name, data)
+            return self.reply(200, headers=etag)
+        if (bucket, name) not in objects:
+            return self.reply(404, b"<Error><Code>NoSuchKey</Code></Error>", "application/xml")
+        if self.command == "DELETE":
+            with lock:
+                objects.pop((bucket, name), None)
+            return self.reply(204)
+        # The access key `limited` does not allow to read the data file.
+        if len(objects[bucket, name]) >= BIG and "Credential=limited/" in self.headers.get("Authorization", ""):
+            return self.reply(403, b"<Error><Code>AccessDenied</Code></Error>", "application/xml")
+        self.send_object(bucket, name, etag)
+
+    def handle_request(self):
+        url = urlsplit(self.path)
+        query = parse_qs(url.query, keep_blank_values=True)
+        if url.path == "/stats":  # for the test itself: what has happened since the last such request
+            with lock:
+                line = "server-side copies: %s, refused: %s, data files downloaded: %d, uploaded: %d\n" % (
+                    "yes" if stats["copied"] else "no", "yes" if stats["refused"] else "no",
+                    len(stats["downloaded"]), len(stats["uploaded"]))
+                stats.update({"copied": 0, "refused": 0, "downloaded": set(), "uploaded": set()})
+            return self.reply(200, line.encode(), "text/plain")
+        if "/storage/v1/b/" in url.path:
+            return self.handle_json(url.path, query)
+        self.handle_xml(url.path, query)
+    do_GET = do_HEAD = do_PUT = do_POST = do_DELETE = handle_request
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+print(server.server_address[1], flush=True)
+server.serve_forever()
+PY
+FAKE_PID=$!
+trap 'kill ${FAKE_PID} 2>/dev/null; wait ${FAKE_PID} 2>/dev/null; rm -rf "${DIR}"' EXIT
+read -r PORT < "${FIFO}"   # blocks until the fake service is bound and has announced its port
+URL="http://127.0.0.1:${PORT}"
+
+# The tables and the disk are kept in `--path` between the calls.
+run() {
+    env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
+        ${CLICKHOUSE_LOCAL} --path "${DIR}/local" --use_native_gcs 1 --async_insert 0 --query "$1" 2>&1
+}
+
+# Arguments: the title, the query. Prints the outcome of the query and what the fake service saw meanwhile.
+check() {
+    local out
+    out=$(run "$2")
+    echo "$1: $(echo "${out}" | grep -o -m 1 -E 'BACKUP_CREATED|RESTORED|S3_ERROR' || echo "${out}")"
+    echo "    $(${CLICKHOUSE_CURL} -sS "${URL}/stats")"
+}
+
+run "
+CREATE TABLE data (n UInt64, s String CODEC(NONE)) ENGINE = MergeTree ORDER BY n
+SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, disk = disk(name = 'native_gcs', type = object_storage,
+    object_storage_type = gcs, metadata_type = local, endpoint = '${URL}/bucket/disk/', no_sign_request = true);
+INSERT INTO data SELECT number, randomString(1000) FROM numbers(2000);
+"
+${CLICKHOUSE_CURL} -sS "${URL}/stats" > /dev/null
+
+check "backup" "BACKUP TABLE data TO S3('${URL}/bucket/backup', 'key', 'secret')"
+check "restore" "RESTORE TABLE data AS restored FROM S3('${URL}/bucket/backup', 'key', 'secret')"
+
+check "backup, allow_s3_native_copy = 0" \
+    "BACKUP TABLE data TO S3('${URL}/bucket/streamed', 'key', 'secret') SETTINGS allow_s3_native_copy = 0"
+
+# The credentials of the disk have no access to the bucket of the backup, the credentials of the backup do.
+check "backup to a bucket the disk cannot access" "BACKUP TABLE data TO S3('${URL}/forbidden/backup', 'key', 'secret')"
+check "restore from a bucket the disk cannot access" \
+    "RESTORE TABLE data AS restored_through_buffers FROM S3('${URL}/forbidden/backup', 'key', 'secret')"
+
+# The disk can read the data file, but the credentials of the query cannot: the disk must not read it for the query.
+check "restore with credentials that cannot read the data" \
+    "RESTORE TABLE data AS stolen FROM S3('${URL}/bucket/backup', 'limited', 'secret')" | head -1
+
+echo "the restored tables are equal to the original one:"
+run "
+SELECT (SELECT (count(), sum(cityHash64(n, s))) FROM data) = (SELECT (count(), sum(cityHash64(n, s))) FROM restored),
+       (SELECT (count(), sum(cityHash64(n, s))) FROM data) = (SELECT (count(), sum(cityHash64(n, s))) FROM restored_through_buffers)"

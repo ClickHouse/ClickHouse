@@ -1,0 +1,13 @@
+backup: BACKUP_CREATED
+    server-side copies: yes, refused: no, data files downloaded: 0, uploaded: 0
+restore: RESTORED
+    server-side copies: yes, refused: no, data files downloaded: 0, uploaded: 0
+backup, allow_s3_native_copy = 0: BACKUP_CREATED
+    server-side copies: no, refused: no, data files downloaded: 1, uploaded: 1
+backup to a bucket the disk cannot access: BACKUP_CREATED
+    server-side copies: no, refused: yes, data files downloaded: 1, uploaded: 1
+restore from a bucket the disk cannot access: RESTORED
+    server-side copies: no, refused: yes, data files downloaded: 1, uploaded: 1
+restore with credentials that cannot read the data: S3_ERROR
+the restored tables are equal to the original one:
+1	1
