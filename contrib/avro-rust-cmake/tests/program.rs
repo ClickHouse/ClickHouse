@@ -637,6 +637,11 @@ fn decimals_fixture_matches_fastavro() {
         std::fs::read(dir.join("ocf/tests/queries/0_stateless/data_avro/decimals.avro")),
         std::fs::read_to_string(dir.join("values/decimals.txt")),
     ) else {
+        assert!(
+            std::env::var_os("AVRO_REQUIRE_FIXTURES").is_none(),
+            "fixtures are missing: run tests/gen_fixtures.py <repo root> {}",
+            dir.display()
+        );
         eprintln!("SKIPPED: fixtures are missing");
         return;
     };

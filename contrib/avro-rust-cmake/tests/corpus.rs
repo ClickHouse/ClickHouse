@@ -159,6 +159,11 @@ fn primitive_avro_values() {
     let out = fixtures_out_dir().join("ocf");
     let Ok(bytes) = std::fs::read(out.join("tests/queries/0_stateless/data_avro/primitive.avro"))
     else {
+        assert!(
+            std::env::var_os("AVRO_REQUIRE_FIXTURES").is_none(),
+            "fixtures are missing: run tests/gen_fixtures.py <repo root> {}",
+            fixtures_out_dir().display()
+        );
         eprintln!("SKIPPED: fixtures are missing");
         return;
     };
