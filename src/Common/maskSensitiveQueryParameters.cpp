@@ -4,12 +4,6 @@
 #include <Common/maskURIPassword.h>
 #include <Common/StringUtils.h>
 #include <Common/Hex.h>
-#include <Formats/FormatSettings.h>
-#include <IO/ReadBufferFromMemory.h>
-#include <IO/ReadHelpers.h>
-#include <IO/WriteBufferFromString.h>
-#include <IO/WriteHelpers.h>
-#include <base/find_symbols.h>
 
 #include <algorithm>
 #include <array>
@@ -40,17 +34,11 @@ constexpr std::array sensitive_exact_names{
     std::string_view{"sig"},
 };
 
-char asciiToLower(char c)
-{
-    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c | 0x20) : c;
-}
-
 /// The name as a peer interprets it: percent-decoded and in lower case.
 String normalizeParameterName(std::string_view raw_name)
 {
     String name = decodeQueryComponent(raw_name);
-    for (char & c : name)
-        c = asciiToLower(c);
+    toLowerASCII(name);
     return name;
 }
 
@@ -146,38 +134,6 @@ String maskSensitiveQueryParametersInURI(const String & uri, const std::function
     }
 
     return result;
-}
-
-std::string maskCredentialsInURI(const std::string & uri)
-{
-    std::string result = maskSensitiveQueryParametersInURI(uri);
-    maskURIPassword(result);
-    return result;
-}
-
-std::string maskCredentialsInJSONStrings(std::string_view json)
-{
-    const FormatSettings settings;
-    ReadBufferFromMemory in(json.data(), json.size());
-    WriteBufferFromOwnString out;
-    std::string value;
-    while (!in.eof())
-    {
-        char * quote = find_first_symbols<'"'>(in.position(), in.buffer().end());
-        out.write(in.position(), quote - in.position());
-        in.position() = quote;
-        if (in.eof())
-            break;
-
-        const char * token_begin = in.position();
-        readJSONString(value, in, settings.json);
-        std::string masked = maskCredentialsInURI(value);
-        if (masked == value)
-            out.write(token_begin, in.position() - token_begin);
-        else
-            writeJSONString(masked, out, settings);
-    }
-    return out.str();
 }
 
 /// The query parameters of an S3 or GCS presigned URL. The prefixes are header names, so any case: SigV2 sends

@@ -4,7 +4,6 @@
 #include <Access/ContextAccess.h>
 #include <Core/Settings.h>
 #include <Common/RemoteHostFilter.h>
-#include <Common/maskSensitiveQueryParameters.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
 #include <Common/filesystemHelpers.h>
@@ -65,6 +64,7 @@ namespace S3AuthSetting
 namespace Setting
 {
 extern const SettingsUInt64 hdfs_replication;
+extern const SettingsUInt64 remote_read_min_bytes_for_seek;
 extern const SettingsBool object_storage_propagate_credentials_to_other_storages;
 }
 
@@ -483,18 +483,20 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
         if (context->getApplicationType() != Context::ApplicationType::SERVER || for_storage_identity)
             return;
 
-        const auto target_path = std::filesystem::path(local_path).lexically_normal();
         const auto user_files_path = std::filesystem::path(context->getUserFilesPath()).lexically_normal();
 
-        /// The lexical check permits a symlink at the leaf; the canonical check prevents escapes through parent symlinks.
+        /// Opening the path resolves a `..` against the target of a preceding symlink, so neither check folds it lexically.
+        /// The first check permits a symlink at the leaf; the canonical check prevents escapes through any symlink.
+        std::error_code ec;
         if (user_files_path.empty()
-            || !fileOrSymlinkPathStartsWith(target_path.string(), user_files_path.string())
-            || !pathStartsWith(target_path.string(), user_files_path.string()))
+            || !fileOrSymlinkPathStartsWithResolvingDotDot(local_path, user_files_path.string(), ec)
+            || !pathStartsWith(local_path, user_files_path.string()))
             throw DB::Exception(
                 DB::ErrorCodes::PATH_ACCESS_DENIED,
-                "File URI '{}' is outside of allowed `user_files` path '{}'",
+                "File URI '{}' is outside of allowed `user_files` path '{}'{}",
                 local_path,
-                user_files_path.string());
+                user_files_path.string(),
+                ec ? ": " + ec.message() : "");
     };
 
     /// Grants must match the file that is actually opened, so symlinks are resolved; `user_files` keeps its configured spelling.
@@ -521,7 +523,7 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
         throw DB::Exception(
             DB::ErrorCodes::ACCESS_DENIED,
             "Iceberg path '{}' outside the table location is not read by background operations",
-            maskCredentialsInURI(path));
+            path);
     };
 
     /// Local paths are already normal; a URI is normalized as source grant filters are matched against.
@@ -567,13 +569,26 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
                 DB::ErrorCodes::BAD_ARGUMENTS,
                 "Unsupported storage scheme '{}' in path '{}'",
                 target_scheme_normalized,
-                maskCredentialsInURI(path));
+                path);
         }
 
         if (target_scheme_normalized == "file")
+        {
             check_grant(*source, local_path_for_grant_check(target_decomposed.key));
+        }
+        else if (target_scheme_normalized == "abfs")
+        {
+            /// A filtered `AZURE` grant names the URL of the blob, as for the `azureBlobStorage` table function.
+            const auto service_url = azureServiceUrlFromAbfsAuthority(target_decomposed.authority);
+            const auto container_name = splitAbfsAuthority(target_decomposed.authority).first;
+            check_grant(
+                *source,
+                service_url.empty() ? "" : DB::ITableFunction::getAzureURIForAccessCheck(service_url + "/" + container_name, target_decomposed.key));
+        }
         else
+        {
             check_grant(*source, object_uri_for_grant_check(path, target_decomposed.key));
+        }
     };
 
     /// Whether `path` names the object `key` of the base storage, so that the grant is checked on the path as it is spelled.
@@ -644,10 +659,19 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
                     check_local_path_inside_user_files(local_path);
                 return;
             }
-            /// These keys have no URI spelling that grants are written for, so only an unfiltered grant allows them.
+            /// A filtered `AZURE` grant names the URL of the blob, as for the `azureBlobStorage` table function.
             case ObjectStorageType::Azure:
-                check_grant(AccessTypeObjects::Source::AZURE, "");
+            {
+                String subject;
+#if USE_AZURE_BLOB_STORAGE
+                if (auto azure_storage = std::dynamic_pointer_cast<AzureObjectStorage>(base_storage))
+                    subject = DB::ITableFunction::getAzureURIForAccessCheck(
+                        azure_storage->getConnectionParameters().getContainerURLWithoutSAS(), key);
+#endif
+                check_grant(AccessTypeObjects::Source::AZURE, subject);
                 return;
+            }
+            /// These keys have no URI spelling that grants are written for, so only an unfiltered grant allows them.
             case ObjectStorageType::HDFS:
                 check_grant(AccessTypeObjects::Source::HDFS, "");
                 return;
@@ -657,6 +681,7 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
                 return;
             case ObjectStorageType::None:
             case ObjectStorageType::Web:
+            case ObjectStorageType::SFTP:
             case ObjectStorageType::Max:
                 break;
         }
@@ -669,7 +694,7 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
         throw DB::Exception(
             DB::ErrorCodes::NOT_IMPLEMENTED,
             "Iceberg path '{}' outside the table directory is not supported for storage '{}'",
-            maskCredentialsInURI(path),
+            path,
             base_storage->getName());
     };
 
@@ -706,7 +731,7 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
                 DB::ErrorCodes::BAD_ARGUMENTS,
                 "File URI '{}' refers to host '{}', but `file://` paths are always read from the local "
                 "filesystem. Only an empty authority (`file:///path`) or `localhost` is supported",
-                maskCredentialsInURI(path),
+                path,
                 remote_authority);
         }
     }
@@ -725,7 +750,7 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
             throw DB::Exception(
                 DB::ErrorCodes::NOT_IMPLEMENTED,
                 "Iceberg metadata references a specific version of S3 object '{}', reading S3 object versions is not supported",
-                maskCredentialsInURI(path));
+                path);
         }
     }
 #endif
@@ -1061,7 +1086,7 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
             DB::ErrorCodes::BAD_ARGUMENTS,
             "Unsupported storage scheme '{}' in path '{}'",
             target_scheme_normalized,
-            maskCredentialsInURI(path));
+            path);
     }
 
     /// The container of an Azure path is the user information of its authority, so `user:password@` there names no container,
@@ -1076,7 +1101,7 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
         throw DB::Exception(
             DB::ErrorCodes::BAD_ARGUMENTS,
             "Azure path '{}' has credentials in its authority, which names only a container and an account",
-            maskCredentialsInURI(path));
+            path);
     }
 
     /// Each local storage is rooted at one parent directory, so the directory must be part of its cache key.
@@ -1216,7 +1241,7 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
             if (for_storage_identity)
                 return std::nullopt;
             throw DB::Exception(
-                DB::ErrorCodes::BAD_ARGUMENTS, "Azure path '{}' does not specify a storage account", maskCredentialsInURI(path));
+                DB::ErrorCodes::BAD_ARGUMENTS, "Azure path '{}' does not specify a storage account", path);
         }
     }
 
@@ -1227,7 +1252,7 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
             DB::ErrorCodes::ACCESS_DENIED,
             "Iceberg metadata references Azure path '{}' outside the table's storage, which can only be read with the server's own "
             "identity. User queries are not allowed to use it (`s3_allow_server_credentials_in_user_queries` = 0)",
-            maskCredentialsInURI(path));
+            path);
 
     if (!azure_service_url.empty())
         check_remote_host(azure_service_url);
@@ -1246,10 +1271,11 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
             external_storages,
             [&](const std::string & storage_name) -> ObjectStoragePtr
             {
+                const auto & settings = context->getSettingsRef();
                 auto hdfs_settings = std::make_unique<HDFSObjectStorageSettings>(
-                    /*min_bytes_for_seek*/ 1024 * 1024, context->getSettingsRef()[Setting::hdfs_replication]);
+                    settings[Setting::remote_read_min_bytes_for_seek], settings[Setting::hdfs_replication]);
                 return std::make_shared<HDFSObjectStorage>(
-                    cache_key, std::move(hdfs_settings), context->getConfigRef(), /*lazy_initialize*/ false, storage_name);
+                    cache_key, std::move(hdfs_settings), context->getConfigRefSlow(), /*lazy_initialize*/ false, storage_name);
             });
     }
 #endif

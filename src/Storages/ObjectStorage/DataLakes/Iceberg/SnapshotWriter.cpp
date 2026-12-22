@@ -16,7 +16,6 @@
 #include <base/arithmeticOverflow.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <Common/Exception.h>
-#include <Common/maskSensitiveQueryParameters.h>
 
 #include <Compiler.hh>
 #include <DataFile.hh>
@@ -287,7 +286,7 @@ void Snapshot::writeManifestList(
                                         ErrorCodes::NOT_IMPLEMENTED,
                                         "Cannot carry manifest {} of manifest list {} over into a format-version {} manifest list: it has "
                                         "no '{}', and recomputing it from the manifest is not supported",
-                                        maskCredentialsInURI(old_manifest_path.value<std::string>()),
+                                        old_manifest_path.value<std::string>(),
                                         resolved_manifest_list_path,
                                         version,
                                         field);

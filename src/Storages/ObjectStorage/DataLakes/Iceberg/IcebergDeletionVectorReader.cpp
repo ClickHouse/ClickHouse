@@ -8,7 +8,6 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <Common/Exception.h>
-#include <Common/maskSensitiveQueryParameters.h>
 
 #include <roaring/roaring64map.hh>
 
@@ -123,7 +122,7 @@ void checkIcebergDeletionVectorBlob(
         data_file,
         content_offset,
         puffin_file,
-        maskCredentialsInURI(referenced_data_file));
+        referenced_data_file);
 }
 
 }

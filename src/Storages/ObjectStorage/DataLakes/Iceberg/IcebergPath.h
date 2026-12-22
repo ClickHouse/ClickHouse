@@ -3,8 +3,6 @@
 #include <base/types.h>
 #include <fmt/format.h>
 
-#include <Common/maskSensitiveQueryParameters.h>
-
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
 #include <functional>
 #include <optional>
@@ -255,9 +253,8 @@ struct std::hash<DB::Iceberg::IcebergPathFromMetadata>
 template <>
 struct fmt::formatter<DB::Iceberg::IcebergPathFromMetadata> : fmt::formatter<std::string>
 {
-    /// This formatter is only for diagnostics; I/O and hashing use the unmasked `serialize` result.
     auto format(const DB::Iceberg::IcebergPathFromMetadata & p, fmt::format_context & ctx) const
     {
-        return fmt::formatter<std::string>::format(DB::maskCredentialsInURI(p.serialize()), ctx);
+        return fmt::formatter<std::string>::format(p.serialize(), ctx);
     }
 };

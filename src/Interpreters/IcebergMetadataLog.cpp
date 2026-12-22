@@ -14,7 +14,7 @@
 #include <Storages/ObjectStorage/DataLakes/DataLakeConfiguration.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/ErrnoException.h>
-#include <Common/maskSensitiveQueryParameters.h>
+#include <Common/maskURIPassword.h>
 #include <base/getFQDNOrHostName.h>
 #include <Common/config_version.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -113,6 +113,9 @@ void insertRowToLogTableImpl(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg metadata log table is not configured");
     }
 
+    String masked_file_path = file_path.serialize();
+    maskURICredentials(masked_file_path);
+
     String normalized_table_path = table_path;
     while (normalized_table_path.size() > 1 && normalized_table_path.back() == '/')
         normalized_table_path.pop_back();
@@ -124,7 +127,7 @@ void insertRowToLogTableImpl(
             .query_id = local_context->getCurrentQueryId(),
             .content_type = row_log_level,
             .table_path = normalized_table_path,
-            .file_path = maskCredentialsInURI(file_path.serialize()),
+            .file_path = masked_file_path,
             .metadata_content = row,
             .row_in_file = row_in_file,
             .pruning_status = pruning_status};

@@ -51,7 +51,7 @@ NameToNameMap getSchemeMapper()
     if (!context)
         return mapper;
 
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
     if (config.has("url_scheme_mappers"))
     {
         Strings config_keys;

@@ -15,7 +15,6 @@
 #include <Storages/ObjectStorage/Utils.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ExternalPathResolver.h>
 #include <Common/Exception.h>
-#include <Common/maskSensitiveQueryParameters.h>
 
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
@@ -162,7 +161,7 @@ void IcebergDataObjectInfo::addPositionDeleteFile(
         reference_data_file_path = info.data_object_file_path_key.serialize();
     info.position_deletes_objects.emplace_back(
         resolved_storage_path, position_delete_file->parsed_entry->file_format, std::move(reference_data_file_path),
-        position_delete_file->sequence_number);
+        position_delete_file->sequence_number, position_delete_file->parsed_entry->file_size_in_bytes);
 }
 
 void IcebergDataObjectInfo::addDeletionVector(const Iceberg::ProcessedManifestFileEntryPtr & deletion_vector, const String & resolved_storage_path)
@@ -223,7 +222,7 @@ void IcebergObjectSerializableInfo::serializeForClusterFunctionProtocol(WriteBuf
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
                 "Iceberg delete file '{}' has no resolved key for cluster processing protocol version {}",
-                maskCredentialsInURI(path),
+                path,
                 protocol_version);
         return it->second;
     };

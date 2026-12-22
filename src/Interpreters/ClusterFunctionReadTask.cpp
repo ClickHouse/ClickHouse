@@ -104,6 +104,15 @@ void ClusterFunctionReadTaskResponse::serialize(WriteBuffer & out, size_t worker
     auto protocol_version
         = std::min(static_cast<UInt64>(worker_protocol_version), static_cast<UInt64>(DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION));
 
+    /// An older worker keeps the row count and the query condition cache per file, so it must not read a part of one.
+    if (file_bucket_info && protocol_version < DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_FILE_BUCKET_BYTE_RANGE)
+        throw Exception(
+            ErrorCodes::UNKNOWN_PROTOCOL,
+            "Worker protocol version {} cannot read a part of a file (minimum protocol version: {}). "
+            "Set `cluster_table_function_split_granularity = 'file'` until all servers of the cluster are upgraded",
+            protocol_version,
+            DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_FILE_BUCKET_BYTE_RANGE);
+
     /// Older protocols carry only the key, which the worker would open in the table's base storage.
     if (iceberg_info && iceberg_info->requires_external_storage
         && protocol_version < DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_ICEBERG_ABSOLUTE_PATH)
@@ -122,9 +131,9 @@ void ClusterFunctionReadTaskResponse::serialize(WriteBuffer & out, size_t worker
     {
         SerializedSetsRegistry registry;
         if (data_lake_metadata.schema_transform)
-            data_lake_metadata.schema_transform->serialize(out, registry);
+            data_lake_metadata.schema_transform->serialize(out, ActionsDAGSerializationVersion(0), registry);
         else
-            ActionsDAG().serialize(out, registry);
+            ActionsDAG().serialize(out, ActionsDAGSerializationVersion(0), registry);
 
         if (protocol_version >= DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_EXCLUDED_ROWS)
         {
@@ -234,7 +243,7 @@ void ClusterFunctionReadTaskResponse::deserialize(ReadBuffer & in, const Context
     {
         DeserializedSetsRegistry registry;
         auto transform = std::make_shared<ActionsDAG>(
-            ActionsDAG::deserialize(in, registry, context, getBinaryTypeDecodingComplexityLimit(context)));
+            ActionsDAG::deserialize(in, ActionsDAGSerializationVersion(0), registry, context, getBinaryTypeDecodingComplexityLimit(context)));
 
         if (!path.empty() && !transform->getInputs().empty())
         {

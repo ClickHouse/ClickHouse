@@ -1,7 +1,6 @@
 #include <Storages/ObjectStorage/StorageObjectStorageStableTaskDistributor.h>
 #include <Interpreters/ProcessList.h>
 #include <Common/SipHash.h>
-#include <Common/maskSensitiveQueryParameters.h>
 #include <consistent_hashing.h>
 #include <optional>
 
@@ -22,10 +21,8 @@ constexpr auto cancellation_check_interval = std::chrono::milliseconds(100);
 
 size_t getTaskWeight(const ObjectInfoPtr & object_info)
 {
-    if (auto size = object_info->getFileSizeHint())
+    if (auto size = getKnownObjectSize(*object_info))
         return std::max<size_t>(1, *size);
-    if (auto metadata = object_info->getObjectMetadata(); metadata && metadata->is_size_known && metadata->size_bytes)
-        return metadata->size_bytes;
     return 1;
 }
 
@@ -134,7 +131,7 @@ ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getPreQueuedFile(size_t
         LOG_TRACE(
             log,
             "Assigning pre-queued file {} to replica {}",
-            maskCredentialsInURI(getSchedulingIdentifier(next_file, send_over_whole_archive)),
+            getSchedulingIdentifier(next_file, send_over_whole_archive),
             number_of_current_replica
         );
 
@@ -190,7 +187,7 @@ ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getMatchingFileFromIter
             placement_identifier = file_identifier;
             LOG_TEST(log, "Will send over the whole archive {} to replicas. "
                      "This will be suboptimal, consider turning on "
-                     "cluster_function_process_archive_on_multiple_nodes setting", maskCredentialsInURI(file_identifier));
+                     "cluster_function_process_archive_on_multiple_nodes setting", file_identifier);
 
             std::lock_guard lock(mutex);
             if (!scheduled_archives.insert(file_identifier).second)
@@ -207,7 +204,7 @@ ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getMatchingFileFromIter
         {
             LOG_TRACE(
                 log, "Found file {} for replica {}",
-                maskCredentialsInURI(file_identifier), number_of_current_replica
+                file_identifier, number_of_current_replica
             );
 
             return object_info;
@@ -215,7 +212,7 @@ ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getMatchingFileFromIter
         LOG_TEST(
             log,
             "Found file {} for replica {} (number of current replica: {})",
-            maskCredentialsInURI(file_identifier),
+            file_identifier,
             file_replica_idx,
             number_of_current_replica
         );
@@ -328,7 +325,7 @@ ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getAnyUnprocessedFile(s
             LOG_TRACE(
                 log,
                 "Iterator exhausted. Assigning unprocessed file {} of replica {} to replica {}",
-                maskCredentialsInURI(getSchedulingIdentifier(next_file, send_over_whole_archive)),
+                getSchedulingIdentifier(next_file, send_over_whole_archive),
                 *owner,
                 number_of_current_replica);
 

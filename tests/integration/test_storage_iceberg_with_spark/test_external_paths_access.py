@@ -657,7 +657,7 @@ def test_reference_bound_userinfo_not_in_logs(started_cluster_iceberg_with_spark
     content = instance.query(
         f"SELECT content FROM system.iceberg_metadata_log "
         f"WHERE query_id = '{query_id}' AND content_type = 'ManifestFileEntry'")
-    assert "reader:[HIDDEN]@account" in content, content
+    assert "wasbs://[HIDDEN]@account" in content, content
     assert secret not in content, content
 
 
