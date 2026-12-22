@@ -231,6 +231,12 @@ avro_rust_tests_digest_config = Job.CacheDigestConfig(
         "./contrib/Cargo.lock",
         "./contrib/rust-contrib-workspace/Cargo.toml",
         "./contrib/rust_vendor",
+        # Cargo loads the whole workspace of `contrib/Cargo.toml`, so the job also builds the path
+        # dependencies of its other members, which come from these submodules.
+        "./contrib/pcodec",
+        "./contrib/wasmtime",
+        "./contrib/delta-kernel-rs",
+        "./contrib/chdig",
         "./.gitmodules",
         "./tests/fuzz",
         "./tests/queries/0_stateless/data_avro",
