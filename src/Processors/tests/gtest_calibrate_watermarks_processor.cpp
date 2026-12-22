@@ -31,6 +31,16 @@ Chunk watermark(const Block & header, UInt64 value)
     return WatermarkMarker::create(header, Field(value));
 }
 
+Chunk rows(UInt64 value)
+{
+    auto column = ColumnUInt64::create();
+    column->insertValue(value);
+
+    Columns columns;
+    columns.emplace_back(std::move(column));
+    return Chunk(std::move(columns), 1);
+}
+
 String describe(const Chunk & chunk)
 {
     if (const auto marker = chunk.getChunkInfos().get<WatermarkMarker>())
@@ -42,7 +52,10 @@ String describe(const Chunk & chunk)
     if (chunk.getChunkInfos().has<ActiveMarker>())
         return "active";
 
-    return "rows";
+    if (const auto marker = chunk.getChunkInfos().get<BarrierMarker>())
+        return fmt::format("barrier {}", marker->snapshot_id);
+
+    return fmt::format("rows {}", chunk.getColumns().front()->getUInt(0));
 }
 
 struct CalibratorRun
@@ -69,6 +82,12 @@ struct CalibratorRun
     void pushAndFinish(size_t input_number, Chunk chunk)
     {
         std::next(sources.begin(), input_number)->push(std::move(chunk));
+        std::next(sources.begin(), input_number)->finish();
+        prepare({&*std::next(processor->getInputs().begin(), input_number)});
+    }
+
+    void finish(size_t input_number)
+    {
         std::next(sources.begin(), input_number)->finish();
         prepare({&*std::next(processor->getInputs().begin(), input_number)});
     }
@@ -163,5 +182,50 @@ TEST(CalibrateWatermarksProcessor, EndedInputKeepsItsWatermark)
 
     run.pushAndFinish(1, watermark(header, 30));
     EXPECT_EQ(run.output, (Strings{"watermark 10"}));
+    EXPECT_EQ(run.status, IProcessor::Status::Finished);
+}
+
+TEST(CalibrateWatermarksProcessor, BarrierWaitsForAllInputs)
+{
+    CalibratorRun run(/*num_inputs=*/2, Field{}, /*initial_idle=*/false);
+    const auto & header = *run.header;
+
+    run.push(0, BarrierMarker::create(header, "s1"));
+    run.push(0, rows(1));
+    run.push(1, rows(2));
+    EXPECT_EQ(run.output, (Strings{"rows 2"}));
+
+    run.push(1, BarrierMarker::create(header, "s1"));
+    EXPECT_EQ(run.output, (Strings{"rows 2", "barrier s1", "rows 1"}));
+}
+
+TEST(CalibrateWatermarksProcessor, WatermarkAfterBarrierComesAfterIt)
+{
+    CalibratorRun run(/*num_inputs=*/2, Field{}, /*initial_idle=*/false);
+    const auto & header = *run.header;
+
+    run.push(0, watermark(header, 10));
+    run.push(1, watermark(header, 10));
+    run.push(0, BarrierMarker::create(header, "s1"));
+    run.push(0, watermark(header, 30));
+    run.push(1, watermark(header, 20));
+    run.push(1, BarrierMarker::create(header, "s1"));
+
+    EXPECT_EQ(run.output, (Strings{"watermark 10", "barrier s1", "watermark 20"}));
+}
+
+TEST(CalibrateWatermarksProcessor, EndedInputCompletesBarrierWait)
+{
+    CalibratorRun run(/*num_inputs=*/2, Field{}, /*initial_idle=*/false);
+    const auto & header = *run.header;
+
+    run.push(0, BarrierMarker::create(header, "s1"));
+    EXPECT_EQ(run.output, (Strings{}));
+
+    run.finish(1);
+    EXPECT_EQ(run.output, (Strings{"barrier s1"}));
+
+    run.pushAndFinish(0, BarrierMarker::create(header, "s2"));
+    EXPECT_EQ(run.output, (Strings{"barrier s1", "barrier s2"}));
     EXPECT_EQ(run.status, IProcessor::Status::Finished);
 }
