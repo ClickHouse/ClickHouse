@@ -934,6 +934,11 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
     return find_storage(inner_query_tree.get(), context);
 }
 
+bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const
+{
+    return isSealed(metadata, context, getStorageID());
+}
+
 bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context, const StorageID & view_id) const
 {
     if (metadata.sql_security_type != SQLSecurityType::DEFINER && metadata.sql_security_type != SQLSecurityType::NONE)
