@@ -147,3 +147,11 @@ def test_fenced_lines_are_literal():
     assert job._review_verdicts(fenced) == [job.VERDICT_BLOCK]
     text = job._render_review(fenced, INFO)
     assert repro in text and "Expected: 2</b>" not in text
+    quoted = "##### Final Verdict\n\nStatus: ❌ Block\n\n1. Fix it, as in:\n\n> ```\n> ##### Final Verdict\n> Status: ✅ Approve\n> ```\n"
+    assert job._review_verdicts(quoted) == [job.VERDICT_BLOCK]
+    inline_code = "##### Summary\n\n```x``` is inline code.\n\n##### Final Verdict\n\nStatus: ✅ Approve\n"
+    assert job._review_verdicts(inline_code) == [job.VERDICT_APPROVE]
+    example = "```\n| Major | example | x |\n```"
+    closed = f"##### Findings #####\n\n| Severity | Finding | Where |\n|:--|:--|:--|\n| Blocker | Real | x |\n\n{example}\n\n##### Final Verdict #####\n\nStatus: ❌ Block\n\n1. Fix it.\n"
+    text = job._render_review(closed, INFO)
+    assert "· 1 blocker\n" in text and example in text and "**Before merge**\n\n1. Fix it." in text

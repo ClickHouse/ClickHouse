@@ -356,7 +356,7 @@ def _render_review(text, info):
     for line, outside in zip(lines, _unfenced(lines)):
         heading = outside and re.match(r"^#{1,6}\s+(.+?)\s*$", line)
         if heading:
-            title = heading.group(1).strip("*: ")
+            title = re.sub(r"\s+#+$", "", heading.group(1)).strip("*: ")
             continue
         if outside and line.strip() == "---":
             continue
@@ -364,13 +364,15 @@ def _render_review(text, info):
     sections = {t: "\n".join(lines).strip() for t, lines in sections.items()}
     sections = {t: body for t, body in sections.items() if body}
 
-    findings = sections.get("Findings", "")
+    # Rows of the findings table, not of an example in a code block, get counted and a badge.
     counts = {severity: 0 for severity in SEVERITIES}
-    for severity in _FINDING_ROW_RE.findall(findings):
-        counts[severity] += 1
-    findings = _FINDING_ROW_RE.sub(
-        lambda m: f"| {status_badge(SEVERITIES[m.group(1)], m.group(1))} |", findings
-    )
+    finding_lines = sections.get("Findings", "").splitlines()
+    for i, outside in enumerate(_unfenced(finding_lines)):
+        row = outside and _FINDING_ROW_RE.match(finding_lines[i])
+        if row:
+            counts[row.group(1)] += 1
+            finding_lines[i] = _FINDING_ROW_RE.sub(f"| {status_badge(SEVERITIES[row.group(1)], row.group(1))} |", finding_lines[i], count=1)
+    findings = "\n".join(finding_lines)
     count_text = " · ".join(f"{n} {s.lower()}{'s' if n > 1 else ''}" for s, n in counts.items() if n)
 
     header = "**AI review**"
@@ -429,15 +431,19 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
 
 
 def _unfenced(lines):
-    """For each of `lines`, whether it is Markdown outside a fenced code block, whose lines are literal text."""
+    """For each of `lines`, whether it is Markdown outside a fenced code block, whose lines are literal text.
+    A fence may be inside a quote. A backtick fence has no backtick after it, otherwise it is inline code."""
     flags, fence = [], None
     for line in lines:
-        mark = re.match(r"^\s*(`{3,}|~{3,})", line)
+        line = re.sub(r"^\s*(?:>\s*)*", "", line)
+        mark = re.match(r"(`{3,})[^`]*$|(~{3,})", line)
+        mark = mark and (mark.group(1) or mark.group(2))
         if fence is None and mark:
-            fence = mark.group(1)
+            fence = mark
             flags.append(False)
         elif fence is not None:
-            if mark and mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence) and not line.strip()[len(mark.group(1)):].strip():
+            closing = line.strip()
+            if mark and mark[0] == fence[0] and len(closing) >= len(fence) and not closing.strip(fence[0]):
                 fence = None
             flags.append(False)
         else:
