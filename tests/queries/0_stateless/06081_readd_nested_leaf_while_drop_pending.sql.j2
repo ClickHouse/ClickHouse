@@ -2,9 +2,13 @@
 -- ordinary column. The reader asks for the leaf as a subcolumn of its parent (`n.d` as the subcolumn `d` of `n`),
 -- while the drop is recorded under the flattened name `n.d`, so the stale values were read from the part.
 
+{% for part_type, part_settings in [('Wide', 'min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0'), ('Compact', 'min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000')] %}
+
+SELECT '{{ part_type }} parts';
+
 DROP TABLE IF EXISTS t_readd_nested;
 CREATE TABLE t_readd_nested (id UInt64, x String, `n.a` Array(String), `n.d` Array(String))
-ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id SETTINGS {{ part_settings }};
 
 INSERT INTO t_readd_nested VALUES (1, 'old', ['a', 'b'], ['old1', 'old2']);
 
@@ -28,7 +32,7 @@ DROP TABLE t_readd_nested;
 -- A leaf holding a tuple with an array has a second, private level of sizes: it must read as defaults too.
 DROP TABLE IF EXISTS t_readd_nested_tuple;
 CREATE TABLE t_readd_nested_tuple (id UInt64, `n.a` Array(String), `n.d` Array(Tuple(s String, a Array(UInt64))))
-ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id SETTINGS {{ part_settings }};
 
 INSERT INTO t_readd_nested_tuple VALUES (1, ['a', 'b'], [('old1', [1, 2]), ('old2', [3])]);
 
@@ -49,7 +53,7 @@ DROP TABLE t_readd_nested_tuple;
 -- No member of the group survives the drop (the only leaf, or all of them): the old lengths must not be kept.
 DROP TABLE IF EXISTS t_readd_nested_only;
 CREATE TABLE t_readd_nested_only (id UInt64, `n.d` Array(String))
-ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id SETTINGS {{ part_settings }};
 
 INSERT INTO t_readd_nested_only VALUES (1, ['old1', 'old2']);
 
@@ -72,7 +76,7 @@ DROP TABLE t_readd_nested_only;
 
 DROP TABLE IF EXISTS t_readd_nested_all;
 CREATE TABLE t_readd_nested_all (id UInt64, `n.a` Array(String), `n.d` Array(String))
-ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id SETTINGS {{ part_settings }};
 
 INSERT INTO t_readd_nested_all VALUES (1, ['a', 'b'], ['old1', 'old2']);
 
@@ -92,7 +96,7 @@ DROP TABLE t_readd_nested_all;
 -- The only other member is a scalar: it has no array sizes, so the leaf is read as an ordinary dropped column.
 DROP TABLE IF EXISTS t_readd_nested_scalar;
 CREATE TABLE t_readd_nested_scalar (id UInt64, `n.a` String, `n.d` Array(String))
-ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id SETTINGS {{ part_settings }};
 
 INSERT INTO t_readd_nested_scalar VALUES (1, 'scalar', ['old1', 'old2']);
 
@@ -113,7 +117,7 @@ DROP TABLE t_readd_nested_scalar;
 -- An array sibling survives: the size of the re-added leaf is the sibling's, whatever the read order and optimizer setting.
 DROP TABLE IF EXISTS t_readd_nested_size;
 CREATE TABLE t_readd_nested_size (id UInt64, `n.a` Array(String), `n.d` Array(String))
-ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id SETTINGS {{ part_settings }};
 
 INSERT INTO t_readd_nested_size VALUES (1, ['a', 'b'], ['old1', 'old2']);
 
@@ -135,7 +139,7 @@ DROP TABLE t_readd_nested_size;
 -- A JSON path of a surviving member (`n.x.y.z` of `n.x`) is not the cleared member `n.x.y`.
 DROP TABLE IF EXISTS t_clear_nested_json_path;
 CREATE TABLE t_clear_nested_json_path (`n.x` Array(JSON(y.z UInt64)), `n.x.y` Array(Tuple(old UInt64, z UInt64)))
-ENGINE = MergeTree ORDER BY tuple() SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_level_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY tuple() SETTINGS {{ part_settings }}, min_level_for_wide_part = 0;
 
 INSERT INTO t_clear_nested_json_path VALUES (['{"y":{"z":7}}'], [(1, 5)]);
 
@@ -150,7 +154,7 @@ DROP TABLE t_clear_nested_json_path;
 -- A dropped member added again as a scalar is not a member of the group: it is read as a missing column.
 DROP TABLE IF EXISTS t_readd_nested_as_scalar;
 CREATE TABLE t_readd_nested_as_scalar (id UInt64, `n.a` Array(String), `n.d` Array(String))
-ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY id SETTINGS {{ part_settings }};
 
 INSERT INTO t_readd_nested_as_scalar VALUES (1, ['a', 'b'], ['old1', 'old2']);
 
@@ -167,3 +171,25 @@ ALTER TABLE t_readd_nested_as_scalar DELETE WHERE 0 SETTINGS mutations_sync = 2;
 SELECT 'as scalar, after it materialized', `n.a`, `n.d` FROM t_readd_nested_as_scalar;
 
 DROP TABLE t_readd_nested_as_scalar;
+
+-- The name of the dropped member is taken by a renamed one while both mutations are pending: it is read from that one.
+DROP TABLE IF EXISTS t_rename_into_dropped_nested;
+CREATE TABLE t_rename_into_dropped_nested (id UInt64, `n.a` Array(String), `n.d` Array(String), `n.x` Array(String))
+ENGINE = MergeTree ORDER BY id SETTINGS {{ part_settings }};
+
+INSERT INTO t_rename_into_dropped_nested VALUES (1, ['a', 'b'], ['old1', 'old2'], ['x1', 'x2']);
+
+SYSTEM STOP MERGES t_rename_into_dropped_nested;
+ALTER TABLE t_rename_into_dropped_nested DROP COLUMN `n.d`, RENAME COLUMN `n.x` TO `n.d` SETTINGS mutations_sync = 0, alter_sync = 0;
+
+SELECT 'rename, while the drop is pending', `n.a`, `n.d` FROM t_rename_into_dropped_nested;
+SELECT 'rename, alone', `n.d`, `n.d`.size0 FROM t_rename_into_dropped_nested;
+
+SYSTEM START MERGES t_rename_into_dropped_nested;
+ALTER TABLE t_rename_into_dropped_nested DELETE WHERE 0 SETTINGS mutations_sync = 2;
+
+SELECT 'rename, after it materialized', `n.a`, `n.d` FROM t_rename_into_dropped_nested;
+
+DROP TABLE t_rename_into_dropped_nested;
+
+{% endfor %}

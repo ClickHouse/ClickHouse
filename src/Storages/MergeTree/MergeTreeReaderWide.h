@@ -200,23 +200,14 @@ private:
     bool isReadWithTypeInPart(const NameAndTypePair & name_and_type) const;
 
     /// The streams of the part that only columns dropped by a pending mutation use, so the mutation will remove them.
-    /// Empty if no column read can meet streams of a dropped one. Also fills `stream_prefixes_of_dropped_columns`.
-    NameSet getStreamsOfDroppedColumns();
+    /// Empty for a part without recorded substreams.
+    NameSet getStreamsOfDroppedColumns() const;
 
     /// The name of the stream in the part, or nothing if the part doesn't have it or it is in `streams_of_dropped_columns`.
     std::optional<String> getStreamName(const NameAndTypePair & name_and_type, const ISerialization::SubstreamPath & substream_path) const;
 
-    /// `file_name` is `prefix` or a substream of it.
-    static bool isStreamNamedAfter(const String & file_name, const String & prefix);
-
-    /// `name_and_type` is read from a column of the part that a pending mutation drops.
-    bool isOfDroppedColumn(const NameAndTypePair & name_and_type) const;
-
     /// Read as if the part doesn't have them, the same as after the mutation.
     NameSet streams_of_dropped_columns;
-
-    /// Escaped names of dropped columns with a dynamic structure the part has no recorded substreams for.
-    Names stream_prefixes_of_dropped_columns;
 
     /// `resolved` is the substream of `substream_path`, see `resolveSubstream`.
     ReadBuffer * getStream(
