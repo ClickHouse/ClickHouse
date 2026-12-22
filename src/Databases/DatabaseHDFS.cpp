@@ -139,7 +139,8 @@ StoragePtr DatabaseHDFS::getTableImpl(const String & name, ContextPtr context_) 
             return it->second;
     }
 
-    /// The engine only reads files, and its tables are shared with every later caller, so their HDFS client refuses writes.
+    /// The engine only reads files, and its tables are shared with every later caller, so their HDFS
+    /// client refuses writes.
     auto & hdfs_function = typeid_cast<TableFunctionHDFS &>(*table_function);
     typeid_cast<StorageHDFSConfiguration &>(*hdfs_function.getConfiguration(context_)).setReadOnly();
 

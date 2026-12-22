@@ -118,8 +118,8 @@ def test_hdfs_database_cache_is_checked(started_cluster):
 
 
 def test_hdfs_database_is_read_only(started_cluster):
-    # The engine is documented as read-only, so a write through one of its tables is refused, also for a user
-    # that holds `WRITE ON HDFS`, and the file is left as it was.
+    # The engine is documented as read-only, so a write through one of its tables is refused, also for
+    # the default user, who holds `WRITE ON HDFS`, and the file is left as it was.
     hdfs_api = started_cluster.hdfs_api
     hdfs_api.write_data("/read_only.csv", "1\n")
 
