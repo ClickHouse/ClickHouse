@@ -122,6 +122,14 @@ public:
             return true;
         }
 
+        // FFT round-off can produce nonzero magnitudes even for a constant series.
+        const T first = src_vec[start];
+        if (std::isfinite(first) && std::all_of(src_vec.begin() + start + 1, src_vec.begin() + end, [first](T value) { return value == first; }))
+        {
+            period = 0;
+            return true;
+        }
+
         VectorWithMemoryTracking<Float64> src;
         src.reserve(len);
         double peak = 0;
@@ -178,8 +186,6 @@ public:
             }
         }
 
-        // In case all FFT values are zero, it means the input signal is flat.
-        // It implies the period of the series should be 0.
         if (max_mag == 0)
         {
             period = 0;
