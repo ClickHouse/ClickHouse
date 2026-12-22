@@ -102,8 +102,7 @@ private:
     postgres::ConnectionInfo connection_info;
     std::unique_ptr<MaterializedPostgreSQLSettings> settings;
 
-    /// Shared with every replication handler of the database. `stopLoading` interrupts it at server shutdown, before
-    /// `stopReplication` deactivates the startup task, which runs the handler's startup and can wait for PostgreSQL.
+    /// Shared with every replication handler of the database; interrupted in `stopLoading`, which runs before `stopReplication`.
     const postgres::ConnectionInterrupterPtr connection_interrupter = std::make_shared<postgres::ConnectionInterrupter>();
 
     std::shared_ptr<PostgreSQLReplicationHandler> replication_handler;
