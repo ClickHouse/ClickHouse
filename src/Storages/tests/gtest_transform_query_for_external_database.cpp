@@ -1002,6 +1002,26 @@ TEST(TransformQueryForExternalDatabase, ArrayLiteral)
           R"(SELECT "a", "arr" FROM "test"."table" WHERE "a" > 0)");
 }
 
+TEST(TransformQueryForExternalDatabase, SingleElementTupleInINSet)
+{
+    const State & state = State::instance();
+    state.context->setSetting("external_table_strict_query", false);
+
+    /// The analyzer folds the set into a tuple of one-element tuples, which have no plain
+    /// parenthesized form, so the predicate is evaluated locally instead.
+    checkNewAnalyzer(state, 1, {"a"},
+          "SELECT a FROM table WHERE tuple(a) NOT IN (tuple(1), tuple(2))",
+          R"(SELECT "a" FROM "test"."table")",
+          "",
+          LiteralEscapingStyle::PostgreSQL);
+
+    checkNewAnalyzer(state, 1, {"a"},
+          "SELECT a FROM table WHERE tuple(a) NOT IN (tuple(1), tuple(2)) AND a > 0",
+          R"(SELECT "a" FROM "test"."table" WHERE "a" > 0)",
+          "",
+          LiteralEscapingStyle::PostgreSQL);
+}
+
 TEST(TransformQueryForExternalDatabase, RowValueOutsideComparison)
 {
     const State & state = State::instance();
