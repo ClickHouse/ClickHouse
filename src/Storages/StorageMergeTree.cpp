@@ -1069,8 +1069,10 @@ void StorageMergeTree::checkAlterIsPossible(const AlterCommands & commands, Cont
     MergeTreeData::checkAlterIsPossible(commands, local_context);
 }
 
-void StorageMergeTree::checkTableCanBeRenamed(const StorageID & /*new_name*/) const
+void StorageMergeTree::checkTableCanBeRenamed(const StorageID & new_name) const
 {
+    /// The checks of `MergeTreeData` (e.g. of `ClusteredVectorMergeTree` tables) apply as well.
+    MergeTreeData::checkTableCanBeRenamed(new_name);
     if (leader_election_ptr)
     {
         /// The data directory lives on shared object storage and the lease path is fixed
@@ -1088,8 +1090,10 @@ void StorageMergeTree::checkTableCanBeRenamed(const StorageID & /*new_name*/) co
     }
 }
 
-void StorageMergeTree::checkTableCanBeRenamedByDatabaseRename(const String & /*new_database_name*/) const
+void StorageMergeTree::checkTableCanBeRenamedByDatabaseRename(const String & new_database_name) const
 {
+    /// The checks of `MergeTreeData` (e.g. of `ClusteredVectorMergeTree` tables) apply as well.
+    MergeTreeData::checkTableCanBeRenamedByDatabaseRename(new_database_name);
     if (leader_election_ptr)
     {
         /// Same invariant as `checkTableCanBeRenamed`, reached via the `RENAME DATABASE` path:
