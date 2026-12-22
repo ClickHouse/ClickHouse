@@ -259,6 +259,7 @@ struct DataLakeStorageSettings
     [[nodiscard]] bool isChanged(std::string_view name) const;
 
     static bool hasBuiltin(std::string_view name);
+    static bool isObsolete(std::string_view name);
     /// Returns the canonical name of a setting given under one of its aliases.
     static std::string_view resolveName(std::string_view name);
 

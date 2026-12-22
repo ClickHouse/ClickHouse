@@ -1119,7 +1119,6 @@ void IcebergMetadata::checkAlterIsPossible(const AlterCommands & commands)
             "iceberg_read_with_snapshot_lease",
             "iceberg_snapshot_lease_seconds",
             "iceberg_outdated_snapshot_lifetime_seconds",
-            "iceberg_compaction_commit_batch_size",
             "iceberg_max_number_datafiles_to_compact",
             "iceberg_data_file_size_lower_threshold_compaction",
             "iceberg_compaction_max_bytes_to_merge",
@@ -1132,7 +1131,8 @@ void IcebergMetadata::checkAlterIsPossible(const AlterCommands & commands)
 
         auto check_setting = [](std::string_view setting_name)
         {
-            if (std::find(modifiable_settings.begin(), modifiable_settings.end(), setting_name) == modifiable_settings.end())
+            /// Obsolete settings have no effect, but can still appear in table definitions after an upgrade.
+            if (!std::ranges::contains(modifiable_settings, setting_name) && !DataLakeStorageSettings::isObsolete(setting_name))
                 throw Exception(
                     ErrorCodes::NOT_IMPLEMENTED,
                     "Setting '{}' cannot be modified for Iceberg storage. Modifiable settings: {}",
