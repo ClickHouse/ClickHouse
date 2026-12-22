@@ -1,0 +1,50 @@
+-- a redundant comparison in AND, GROUPING SETS
+0	0	0	1
+0	0	0	1
+1	1	1	1
+2	2	0	1
+0	0	0	1
+0	0	0	1
+1	1	1	1
+2	2	0	1
+-- a chain of equalities in OR, GROUPING SETS
+0	0	1
+0	0	2
+1	1	1
+2	1	1
+3	0	1
+0	0	1
+0	0	2
+1	1	1
+2	1	1
+3	0	1
+-- a chain of inequalities in AND, ROLLUP
+0	1	3
+1	0	1
+1	0	1
+2	0	1
+2	0	1
+3	1	1
+3	1	1
+0	1	3
+1	0	1
+1	0	1
+2	0	1
+2	0	1
+3	1	1
+3	1	1
+-- a chain of inequalities in AND, CUBE, in HAVING
+0	1
+0	2
+0	3
+3	1
+3	1
+0	1
+0	2
+0	3
+3	1
+3	1
+-- the filter of such a query is still rewritten: it is evaluated before the keys are filled in
+WHERE (__table1.x = 1) AND (__table1.y = 1)
+-- and so is a query whose keys are not filled in
+    (__table1.x = 1) AND (__table1.y = 1) AS c,

@@ -2054,7 +2054,7 @@ public:
     /// Shared nodes (identifier resolve cache) are rewritten once, after their arguments, and every reference reuses the result.
     std::unordered_map<QueryTreeNodePtr, QueryTreeNodePtr> visited_nodes;
 
-    /// Per enclosing query: the nodes where a redundant comparison is kept, since removing it can make an expression equal to a key.
+    /// Per enclosing query: the nodes that are kept as they are, since a rewrite can make an expression equal to a key.
     VectorWithMemoryTracking<UnorderedSetWithMemoryTracking<const IQueryTreeNode *>> nodes_keeping_redundant_equals;
 
     /// a conjunct over these can't leave ON, and full_sorting_merge rejects it there
@@ -2182,6 +2182,12 @@ public:
         if (chainReadsGroupByKey(*function_node, node))
             return;
 
+        /// With filled-in keys every rewrite below can make an expression equal to a key, which then reads the filled-in
+        /// value instead of computing its own: `x = 1 AND y = 1 AND x = 1` without its redundant comparison is the key
+        /// `x = 1 AND y = 1`, and `x = 1 OR x = 2` as `x IN (1, 2)` is the key `x IN (1, 2)`.
+        if (!nodes_keeping_redundant_equals.empty() && nodes_keeping_redundant_equals.back().contains(node.get()))
+            return;
+
         if (function_node->getFunctionName() == "or")
         {
             tryReplaceOrEqualsChainWithIn(node);
@@ -2194,8 +2200,7 @@ public:
             return;
         }
 
-        if (nodes_keeping_redundant_equals.empty() || !nodes_keeping_redundant_equals.back().contains(node.get()))
-            tryOptimizeOutRedundantEquals(node);
+        tryOptimizeOutRedundantEquals(node);
     }
 
     void leaveImpl(QueryTreeNodePtr & node)

@@ -1,0 +1,36 @@
+-- ROLLUP, CUBE and GROUPING SETS fill in the keys that are not in a grouping set. An expression that is equal to a key
+-- is read from the key after aggregation, so it has the filled-in value there, while an expression that is not a key is
+-- computed. The rewrites of `AND` and `OR` must not turn the second kind into the first:
+--   `x = 1 AND y = 1 AND x = 1` without the redundant comparison is the key `x = 1 AND y = 1`,
+--   `x = 1 OR x = 2` as `x IN (1, 2)` is the key `x IN (1, 2)`,
+--   `x != 1 AND x != 2` as `x NOT IN (1, 2)` is the key `x NOT IN (1, 2)`.
+-- Every query is run with the rewrite and without it: the results are the same.
+
+SET enable_analyzer = 1;
+
+DROP TABLE IF EXISTS t_filled_in_keys;
+CREATE TABLE t_filled_in_keys (id UInt32, x Int32, y Int32) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_filled_in_keys SELECT number, number % 10, number % 7 FROM numbers(100);
+
+SELECT '-- a redundant comparison in AND, GROUPING SETS';
+SELECT x, y, x = 1 AND y = 1 AND x = 1 AS c, count() FROM t_filled_in_keys WHERE id IN (1, 2) GROUP BY GROUPING SETS ((x, y), (x = 1 AND y = 1)) ORDER BY ALL SETTINGS optimize_redundant_comparisons = 1;
+SELECT x, y, x = 1 AND y = 1 AND x = 1 AS c, count() FROM t_filled_in_keys WHERE id IN (1, 2) GROUP BY GROUPING SETS ((x, y), (x = 1 AND y = 1)) ORDER BY ALL SETTINGS optimize_redundant_comparisons = 0;
+
+SELECT '-- a chain of equalities in OR, GROUPING SETS';
+SELECT x, x = 1 OR x = 2 AS c, count() FROM t_filled_in_keys WHERE id IN (1, 2, 3) GROUP BY GROUPING SETS ((x), (x IN (1, 2))) ORDER BY ALL SETTINGS optimize_min_equality_disjunction_chain_length = 2;
+SELECT x, x = 1 OR x = 2 AS c, count() FROM t_filled_in_keys WHERE id IN (1, 2, 3) GROUP BY GROUPING SETS ((x), (x IN (1, 2))) ORDER BY ALL SETTINGS optimize_min_equality_disjunction_chain_length = 100;
+
+SELECT '-- a chain of inequalities in AND, ROLLUP';
+SELECT x, x != 1 AND x != 2 AS c, count() FROM t_filled_in_keys WHERE id IN (1, 2, 3) GROUP BY ROLLUP (x, x NOT IN (1, 2)) ORDER BY ALL SETTINGS optimize_min_inequality_conjunction_chain_length = 2;
+SELECT x, x != 1 AND x != 2 AS c, count() FROM t_filled_in_keys WHERE id IN (1, 2, 3) GROUP BY ROLLUP (x, x NOT IN (1, 2)) ORDER BY ALL SETTINGS optimize_min_inequality_conjunction_chain_length = 100;
+
+SELECT '-- a chain of inequalities in AND, CUBE, in HAVING';
+SELECT x, count() FROM t_filled_in_keys WHERE id IN (1, 2, 3) GROUP BY CUBE (x, x NOT IN (1, 2)) HAVING x != 1 AND x != 2 ORDER BY ALL SETTINGS optimize_min_inequality_conjunction_chain_length = 2;
+SELECT x, count() FROM t_filled_in_keys WHERE id IN (1, 2, 3) GROUP BY CUBE (x, x NOT IN (1, 2)) HAVING x != 1 AND x != 2 ORDER BY ALL SETTINGS optimize_min_inequality_conjunction_chain_length = 100;
+
+SELECT '-- the filter of such a query is still rewritten: it is evaluated before the keys are filled in';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT x, count() FROM t_filled_in_keys WHERE x = 1 AND y = 1 AND x = 1 GROUP BY GROUPING SETS ((x, y), (x = 1 AND y = 1)) SETTINGS optimize_and_compare_chain = 1) WHERE explain LIKE 'WHERE%';
+SELECT '-- and so is a query whose keys are not filled in';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT x, y, x = 1 AND y = 1 AND x = 1 AS c, count() FROM t_filled_in_keys GROUP BY x, y SETTINGS optimize_and_compare_chain = 1) WHERE explain LIKE '%AS c,';
+
+DROP TABLE t_filled_in_keys;
