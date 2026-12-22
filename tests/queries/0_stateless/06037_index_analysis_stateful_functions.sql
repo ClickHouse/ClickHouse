@@ -91,9 +91,9 @@ CREATE TABLE t_rmt (k UInt64, v UInt8) ENGINE = ReplacingMergeTree ORDER BY k SE
 SYSTEM STOP MERGES t_rmt;
 INSERT INTO t_rmt SELECT number, number = 7 FROM numbers(10);
 INSERT INTO t_rmt SELECT number, number = 7 FROM numbers(10);
-SELECT sum(n) FROM (SELECT k, v, rowNumberInAllBlocks() AS n FROM t_rmt FINAL) WHERE v = 1 SETTINGS query_plan_optimize_lazy_final = 1;
+SELECT sum(n) FROM (SELECT k, v, rowNumberInAllBlocks() AS n FROM t_rmt FINAL) WHERE v = 1 SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0;
 SELECT sum(n) FROM (SELECT k, v, rowNumberInAllBlocks() AS n FROM t_rmt FINAL) WHERE v = 1 SETTINGS query_plan_optimize_lazy_final = 0;
-SELECT count() FROM t_rmt FINAL PREWHERE rowNumberInAllBlocks() >= 15 SETTINGS query_plan_optimize_lazy_final = 1;
+SELECT count() FROM t_rmt FINAL PREWHERE rowNumberInAllBlocks() >= 15 SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0;
 SELECT count() FROM t_rmt FINAL PREWHERE rowNumberInAllBlocks() >= 15 SETTINGS query_plan_optimize_lazy_final = 0;
 
 -- Vector search, with the function in PREWHERE and in WHERE.
@@ -117,7 +117,7 @@ FROM (SELECT * FROM t_l10 WHERE k = 7) AS l
 ALL INNER JOIN (SELECT * FROM t) AS q ON l.k = q.k
 SETTINGS enable_join_runtime_filters = 0, join_algorithm = 'hash', query_plan_propagate_predicate_across_join = 1,
     query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = 'false') WHERE explain ILIKE '%Condition: (k in [7, 7])%';
-SELECT count() FROM (EXPLAIN actions = 0 SELECT k FROM t_rmt FINAL WHERE v = 1 SETTINGS query_plan_optimize_lazy_final = 1) WHERE explain ILIKE '%InputSelector%';
+SELECT count() FROM (EXPLAIN actions = 0 SELECT k FROM t_rmt FINAL WHERE v = 1 SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0) WHERE explain ILIKE '%InputSelector%';
 SELECT count() FROM (EXPLAIN indexes = 1 SELECT id FROM t_vec ORDER BY L2Distance(vec, [7.0, 0.0]) LIMIT 1
 SETTINGS vector_search_filter_strategy = 'postfilter', vector_search_index_fetch_multiplier = 1, vector_search_with_rescoring = 1) WHERE explain ILIKE '%vector_similarity%';
 SELECT sum(q.k) FROM (SELECT k FROM t) AS q INNER JOIN t_l1 AS l ON q.k = l.k

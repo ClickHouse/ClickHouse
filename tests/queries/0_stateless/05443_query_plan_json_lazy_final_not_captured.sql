@@ -11,7 +11,7 @@
 -- step is captured with no children at all.
 
 SET enable_analyzer = 1;                   -- lazy FINAL requires the analyzer
-SET query_plan_optimize_lazy_final = 1;    -- off by default
+SET query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0;    -- off by default
 SET min_filtered_ratio_for_lazy_final = 0; -- do not fall back to a regular FINAL
 
 DROP TABLE IF EXISTS t_05443;

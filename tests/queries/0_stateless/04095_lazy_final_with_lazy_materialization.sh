@@ -76,7 +76,7 @@ $CLICKHOUSE_CLIENT -q "
     SELECT key, value, substring(payload, 1, 1) AS p FROM t_lazy_both FINAL
     WHERE key >= 500 AND key < 5500 AND status = 'active'
     ORDER BY sipHash64(value) LIMIT 5
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10000000,
              min_filtered_ratio_for_lazy_final = 0,
              query_plan_optimize_lazy_materialization = 1
@@ -90,7 +90,7 @@ $CLICKHOUSE_CLIENT -q "
     SELECT key, value, substring(payload, 1, 1) AS p FROM t_lazy_both FINAL
     WHERE key >= 500 AND key < 5500 AND status = 'active'
     ORDER BY sipHash64(value) LIMIT 5
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10000000,
              min_filtered_ratio_for_lazy_final = 0,
              query_plan_optimize_lazy_materialization = 1
@@ -101,7 +101,7 @@ $CLICKHOUSE_CLIENT -q "
     SELECT key, value, substring(payload, 1, 1) AS p FROM t_lazy_both FINAL
     WHERE key >= 500 AND key < 5500 AND status = 'active'
     ORDER BY sipHash64(value) LIMIT 5
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10000000,
              min_filtered_ratio_for_lazy_final = 0,
              query_plan_optimize_lazy_materialization = 1
@@ -114,7 +114,7 @@ $CLICKHOUSE_CLIENT -q "
     SELECT key, value, substring(payload, 1, 1) AS p FROM t_lazy_both FINAL
     WHERE key >= 500 AND key < 5500 AND status = 'active'
     ORDER BY sipHash64(value) LIMIT 5
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10000000,
              min_filtered_ratio_for_lazy_final = 0,
              query_plan_optimize_lazy_materialization = 1

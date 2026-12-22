@@ -31,7 +31,7 @@ INSERT INTO t_set_adjacent_final SELECT toDateTime('2020-01-01 00:00:00', 'UTC')
 INSERT INTO t_set_adjacent_final SELECT toDateTime('2020-01-01 00:00:00', 'UTC'), number, 'updated' FROM numbers(2);
 
 SELECT max(x) FROM t_set_adjacent_final FINAL WHERE s = 'updated'
-SETTINGS query_plan_optimize_lazy_final = 1, use_partition_minmax_for_primary_key_pruning = 1;
+SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, use_partition_minmax_for_primary_key_pruning = 1;
 
 -- A granule boundary equal to a String partition bound gives an empty half-open key range.
 DROP TABLE IF EXISTS t_set_equal_bound;

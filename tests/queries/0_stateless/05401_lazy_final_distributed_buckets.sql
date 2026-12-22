@@ -15,25 +15,25 @@ INSERT INTO t_lazy SELECT number, number + 5, 2 FROM numbers(20000);
 
 SELECT 'lazy WHERE local', count(), sum(v) FROM t_lazy FINAL WHERE k % 3 = 0 SETTINGS make_distributed_plan = 0;
 SELECT 'lazy WHERE distributed buckets 2', count(), sum(v) FROM t_lazy FINAL WHERE k % 3 = 0
-SETTINGS make_distributed_plan = 1, distributed_plan_default_reader_bucket_count = 2, query_plan_optimize_lazy_final = 1, min_filtered_ratio_for_lazy_final = 0.0;
+SETTINGS make_distributed_plan = 1, distributed_plan_default_reader_bucket_count = 2, query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, min_filtered_ratio_for_lazy_final = 0.0;
 SELECT 'lazy WHERE distributed buckets 4', count(), sum(v) FROM t_lazy FINAL WHERE k % 3 = 0
-SETTINGS make_distributed_plan = 1, distributed_plan_default_reader_bucket_count = 4, query_plan_optimize_lazy_final = 1, min_filtered_ratio_for_lazy_final = 0.0;
+SETTINGS make_distributed_plan = 1, distributed_plan_default_reader_bucket_count = 4, query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, min_filtered_ratio_for_lazy_final = 0.0;
 SELECT 'lazy WHERE distributed buckets 8', count(), sum(v) FROM t_lazy FINAL WHERE k % 3 = 0
-SETTINGS make_distributed_plan = 1, distributed_plan_default_reader_bucket_count = 8, query_plan_optimize_lazy_final = 1, min_filtered_ratio_for_lazy_final = 0.0;
+SETTINGS make_distributed_plan = 1, distributed_plan_default_reader_bucket_count = 8, query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, min_filtered_ratio_for_lazy_final = 0.0;
 SELECT 'lazy WHERE read distributes', countIf(explain LIKE '%GatherExchange%') > 0
 FROM (EXPLAIN PLAN SELECT k, v FROM t_lazy FINAL WHERE k % 3 = 0
-SETTINGS make_distributed_plan = 1, query_plan_optimize_lazy_final = 1, min_filtered_ratio_for_lazy_final = 0.0);
+SETTINGS make_distributed_plan = 1, query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, min_filtered_ratio_for_lazy_final = 0.0);
 
 SELECT 'lazy PREWHERE distributed', count(), sum(v) FROM t_lazy FINAL PREWHERE k % 3 = 0
-SETTINGS make_distributed_plan = 1, query_plan_optimize_lazy_final = 1, min_filtered_ratio_for_lazy_final = 0.0;
+SETTINGS make_distributed_plan = 1, query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, min_filtered_ratio_for_lazy_final = 0.0;
 SELECT 'lazy PREWHERE read distributes', countIf(explain LIKE '%GatherExchange%') > 0
 FROM (EXPLAIN PLAN SELECT k, v FROM t_lazy FINAL PREWHERE k % 3 = 0
-SETTINGS make_distributed_plan = 1, query_plan_optimize_lazy_final = 1, min_filtered_ratio_for_lazy_final = 0.0);
+SETTINGS make_distributed_plan = 1, query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, min_filtered_ratio_for_lazy_final = 0.0);
 
 -- Without a filter the rewrite declines on its own, so this arm must be unaffected by the guard.
 SELECT 'lazy no filter local', count(), sum(v) FROM t_lazy FINAL SETTINGS make_distributed_plan = 0;
 SELECT 'lazy no filter distributed', count(), sum(v) FROM t_lazy FINAL
-SETTINGS make_distributed_plan = 1, query_plan_optimize_lazy_final = 1, min_filtered_ratio_for_lazy_final = 0.0;
+SETTINGS make_distributed_plan = 1, query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, min_filtered_ratio_for_lazy_final = 0.0;
 
 -- The non-lazy distributed path must keep working: bucketing itself is correct.
 SELECT 'lazy off distributed', count(), sum(v) FROM t_lazy FINAL WHERE k % 3 = 0
@@ -42,8 +42,8 @@ SETTINGS make_distributed_plan = 1, query_plan_optimize_lazy_final = 0;
 -- A local FINAL must still be rewritten by lazy FINAL.
 SELECT 'lazy local still rewrites', countIf(explain LIKE '%LazyFinalKeyAnalysis%' OR explain LIKE '%LazyReadReplacingFinal%') > 0
 FROM (EXPLAIN PLAN SELECT count() FROM t_lazy FINAL WHERE k % 3 = 0
-SETTINGS make_distributed_plan = 0, query_plan_optimize_lazy_final = 1, min_filtered_ratio_for_lazy_final = 0.0);
+SETTINGS make_distributed_plan = 0, query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, min_filtered_ratio_for_lazy_final = 0.0);
 SELECT 'lazy local result', count(), sum(v) FROM t_lazy FINAL WHERE k % 3 = 0
-SETTINGS make_distributed_plan = 0, query_plan_optimize_lazy_final = 1, min_filtered_ratio_for_lazy_final = 0.0;
+SETTINGS make_distributed_plan = 0, query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, min_filtered_ratio_for_lazy_final = 0.0;
 
 DROP TABLE t_lazy;

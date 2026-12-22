@@ -28,7 +28,7 @@ SELECT count() > 0
 FROM (
     EXPLAIN
     SELECT count() FROM rmt_04517 FINAL WHERE status = 'target'
-    SETTINGS query_plan_optimize_lazy_final = 1, max_rows_for_lazy_final = 10000000
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, max_rows_for_lazy_final = 10000000
 )
 WHERE explain ILIKE '%InputSelector%';
 
@@ -40,7 +40,7 @@ FROM (
     FROM rmt_04517 AS f FINAL
     INNER JOIN dim_04517 AS d ON f.id = d.id
     WHERE f.status = 'target'
-    SETTINGS query_plan_optimize_lazy_final = 1, max_rows_for_lazy_final = 10000000,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, max_rows_for_lazy_final = 10000000,
              use_statistics = 1, collect_hash_table_stats_during_joins = 0
 )
 WHERE explain ILIKE '%InputSelector%';
@@ -54,7 +54,7 @@ FROM (
     FROM rmt_04517 AS f FINAL
     INNER JOIN dim_04517 AS d ON f.id = d.id
     WHERE f.status = 'target'
-    SETTINGS query_plan_optimize_lazy_final = 1, max_rows_for_lazy_final = 10000000,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, max_rows_for_lazy_final = 10000000,
              use_statistics = 0, collect_hash_table_stats_during_joins = 0
 )
 WHERE explain ILIKE '%InputSelector%';
@@ -70,7 +70,7 @@ SELECT count()
 FROM rmt_04517 AS f FINAL
 INNER JOIN dim_04517 AS d ON f.id = d.id
 WHERE f.status = 'target'
-SETTINGS query_plan_optimize_lazy_final = 1, max_rows_for_lazy_final = 10000000;
+SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, max_rows_for_lazy_final = 10000000;
 
 DROP TABLE rmt_04517;
 DROP TABLE dim_04517;

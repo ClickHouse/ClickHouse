@@ -49,7 +49,8 @@ public:
         const MergeTreeData & data,
         PartitionIdToMaxBlockPtr max_block_numbers_to_read,
         RangesInDataPartsPtr ranges,
-        ContextPtr query_context);
+        ContextPtr query_context,
+        const LazyFinalFilter * filter);
 
 private:
     FutureSetPtr future_set;

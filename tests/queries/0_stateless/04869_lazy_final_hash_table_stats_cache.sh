@@ -46,7 +46,7 @@ $CLICKHOUSE_LOCAL \
 
     -- The lazy FINAL dedup aggregation is the first aggregation in this process.
     SELECT count(), sum(length(payload)) FROM t_lazy_final FINAL WHERE status = 'target'
-    SETTINGS query_plan_optimize_lazy_final = 1, max_rows_for_lazy_final = 10000000, min_filtered_ratio_for_lazy_final = 0;
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, max_rows_for_lazy_final = 10000000, min_filtered_ratio_for_lazy_final = 0;
 
     CREATE TABLE t_victim (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
     INSERT INTO t_victim SELECT number, number FROM numbers(650000);
