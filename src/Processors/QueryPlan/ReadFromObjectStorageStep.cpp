@@ -239,6 +239,31 @@ void ReadFromObjectStorageStep::updatePrewhereInfo(const PrewhereInfoPtr & prewh
     data_lake_read_estimate.reset();
 }
 
+bool ReadFromObjectStorageStep::canRemoveUnusedColumns() const
+{
+    /// A data lake applies deletes after the format: with no column returned, a chunk they empty
+    /// would end the read (see `StorageObjectStorageSource::generate`).
+    if (configuration->isDataLakeConfiguration())
+        return false;
+    return canRemoveUnusedPrewhereInputsFromFormatInfo(info, query_info.row_level_filter);
+}
+
+ReadFromObjectStorageStep::RemoveUnusedColumnsResult ReadFromObjectStorageStep::removeUnusedColumns(
+    const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & /*inputs*/)
+{
+    if (configuration->isDataLakeConfiguration())
+        return {};
+
+    auto dropped_output_positions = removeUnusedPrewhereInputsFromFormatInfo(info, query_info.row_level_filter, unneeded_output_positions);
+    if (!dropped_output_positions)
+        return {};
+
+    query_info.prewhere_info = info.prewhere_info;
+    output_header = std::make_shared<const Block>(info.source_header);
+    data_lake_read_estimate.reset();
+    return {true, std::move(*dropped_output_positions)};
+}
+
 std::shared_ptr<const DataLakeReadEstimate> ReadFromObjectStorageStep::getOrCreateDataLakeReadEstimate() const
 {
     /// The initiator assigns the files of this replica, so its own metadata may describe other files.
