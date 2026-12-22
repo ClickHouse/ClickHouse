@@ -221,6 +221,19 @@ Cloud default value: `1`.
 Consider pushing partial aggregation below a join (eager aggregation) as a cost-based alternative in the Cascades optimizer.
 Takes effect only together with `enable_cascades_optimizer = 1` and `make_distributed_plan = 1`.
 
+## cascades_distinct_aggregation_split {#cascades_distinct_aggregation_split}
+
+<BetaBadge/>
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "New setting to compute a `uniqExact` without `GROUP BY` as a count over an aggregation by its argument in the Cascades optimizer."}]}]}/>
+
+Consider computing a `uniqExact(x)` without `GROUP BY` (so also a `count(DISTINCT x)`) as a count over an aggregation by `x`, as a cost-based alternative in the Cascades optimizer. The nodes then shuffle the distinct values by their hash and each node counts its own, so no single node merges all the values.
+Applies to arguments that are integers, `Date`, `Date32`, `DateTime`, enums, `UUID` or `IPv4`.
+The query can have the aggregate functions `count`, `sum`, `min`, `max` and `avg` of numbers beside the `uniqExact`, also with the `-If` combinator. The aggregation by `x` then computes their states for each value of `x`.
+Takes effect only together with `enable_cascades_optimizer = 1` and `make_distributed_plan = 1`.
+
 ## checksum_on_read {#checksum_on_read}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -1098,6 +1111,23 @@ Possible values:
 - 1 — Throw an exception.
 - 0 — Do not throw an exception.
 
+## lag_lead_use_nulls {#lag_lead_use_nulls}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "New setting to make `lag` and `lead` without the `default` argument return `NULL` for a row outside the partition, as the SQL standard requires."}]}]}/>
+
+Changes what the window functions [`lag`](/reference/functions/window-functions/lag) and [`lead`](/reference/functions/window-functions/lead) return for a row outside the partition when they are called without the `default` argument.
+
+Possible values:
+
+- 0 - The default value of the argument type is returned.
+- 1 - The functions behave as the SQL standard says: the result type is converted to [Nullable](/reference/data-types/nullable) and [NULL](/reference/syntax#null) is returned. A type that cannot be inside `Nullable`, such as `Array` or `Map`, keeps the default value of the type.
+
+An explicit `default` argument and the functions `lagInFrame` and `leadInFrame` are not affected.
+
+Available since version 27.1.
+
 ## least_greatest_legacy_null_behavior {#least_greatest_legacy_null_behavior}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -1770,7 +1800,10 @@ You can use functions `timeZone()` and `serverTimeZone()` to get the session tim
 Possible values:
 
 -    Any time zone name from `system.time_zones`, e.g. `Europe/Berlin`, `UTC` or `Zulu`
--    A fixed offset from UTC, spelled `Fixed/UTC±HH:MM:SS`, e.g. `Fixed/UTC+05:30:00`. The offset has to be a whole number of quarters of an hour and no further from UTC than 14 hours, which covers every offset a real time zone has.
+-    An offset from UTC, e.g. `+05:30`, `-0800` or `UTC+3`. A positive offset is east of Greenwich. The offset has to be a whole number of quarters of an hour and no further from UTC than 14 hours, which covers every offset a real time zone has.
+-    An abbreviation that stands for a fixed offset from UTC, e.g. `PST` or `CEST`
+
+An offset and an abbreviation are aliases of the time zone with this fixed offset, whose name is spelled `Fixed/UTC±HH:MM:SS`, e.g. `Fixed/UTC+05:30:00`. The setting keeps this name, which is accepted as well. See [Time zone names](/reference/data-types/datetime#time-zone-names) for the details and for the list of the abbreviations.
 
 Only these names are accepted. A name that only the operating system's time zone database has is not, because ClickHouse ships its own copy of the time zone database so that results do not depend on the host.
 
