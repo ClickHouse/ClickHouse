@@ -111,6 +111,13 @@ public:
     /// ended it has read the parts from the storage.
     void stepDownFromEpoch(UInt64 epoch) noexcept;
 
+    /// The disk has left on the shared storage a change of a transaction that failed in `epoch`, see
+    /// `ISharedPathWriter::onRollbackAbandoned`. The leadership of that epoch ends as by `stepDownFromEpoch`, and
+    /// the event is counted: an operation whose rename of a part has thrown meanwhile learns from the count that
+    /// the part may be under its new name all the same (`MergeTreeData::Transaction::onPublishingRenameFailed`).
+    void onStorageRollbackAbandoned(UInt64 epoch) noexcept;
+    [[nodiscard]] UInt64 getAbandonedStorageRollbacks() const { return abandoned_storage_rollbacks.load(std::memory_order_acquire); }
+
     /// Returns true if this instance currently holds the leader lease
     /// and the heartbeat thread has renewed it recently enough.
     /// Normally the freshness threshold is `2 * heartbeat_interval`, which protects against
@@ -342,6 +349,9 @@ private:
     /// The newest leadership epoch that `stepDownFromEpoch` asked to end, or 0 if there was no such request
     /// (the epochs of a leader start from 1).
     std::atomic<UInt64> step_down_epoch{0};
+
+    /// See `onStorageRollbackAbandoned`.
+    std::atomic<UInt64> abandoned_storage_rollbacks{0};
 
     /// Whether the current leadership epoch was asked to end.
     bool isStepDownRequested() const;
