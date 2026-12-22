@@ -27,6 +27,11 @@ Polygon2	\N	None
 2	[(3,4)]	['Point']
 1	(NULL)	None
 2	((3,4))	Point
+--- NULL struct read as Tuple(g Geometry) and Nullable(Tuple(g Geometry))
+1	\N
+2	((3,4))
+1	(NULL)
+2	((3,4))
 === input_format_null_as_default = 0
 --- Geometry DEFAULT
 1	\N	None
@@ -56,6 +61,10 @@ Polygon2	\N	None
 2	[(3,4)]	['Point']
 1	(NULL)	None
 2	((3,4))	Point
+--- NULL struct read as Tuple(g Geometry) and Nullable(Tuple(g Geometry))
+1	\N
+2	((3,4))
+CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN
 === Point cannot hold NULL
 Point1	(1,1)
 Point2	(7,7)

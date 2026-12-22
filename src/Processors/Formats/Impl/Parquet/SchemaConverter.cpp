@@ -1776,7 +1776,7 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
     /// Read a leaf for the group null map when no requested element is in the file or no element read rejects group NULLs.
     bool no_leaf_rejects_group_nulls = !nullable_group && tuple_type_hint;
     for (size_t i = primitive_start; i < primitive_columns.size() && no_leaf_rejects_group_nulls; ++i)
-        no_leaf_rejects_group_nulls = primitive_columns[i].output_nullable;
+        no_leaf_rejects_group_nulls = primitive_columns[i].output_nullable || primitive_columns[i].output_holds_null;
     if (group_null_map_from_leaf && (primitive_start == primitive_columns.size() || no_leaf_rejects_group_nulls))
         addLevelsOnlyPrimitive(leaves_start, leaves_in_arrays.size(), levels.back().rep, node.name, /*group_nulls=*/ true);
     /// A group without a decodable leaf has no null map in the file.
