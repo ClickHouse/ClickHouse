@@ -61,6 +61,8 @@ private:
 
     void add(const Connection * connection, int socket);
     void remove(const Connection * connection) noexcept;
+    void release(const Connection * connection);
+    void removeLocked(const Connection * connection) noexcept TSA_REQUIRES(mutex);
 
     mutable std::mutex mutex;
     bool interrupted TSA_GUARDED_BY(mutex) = false;
@@ -90,6 +92,9 @@ public:
     void updateConnection();
 
     void tryUpdateConnection();
+
+    /// Takes this connection out of its interrupter. Throws if the interrupter was already interrupted.
+    void makeUninterruptible();
 
     [[nodiscard]] bool isConnected() const { return connection != nullptr && connection->is_open(); }
 

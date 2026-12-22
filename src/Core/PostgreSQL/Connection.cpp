@@ -74,6 +74,19 @@ void ConnectionInterrupter::add(const Connection * connection, int socket)
 void ConnectionInterrupter::remove(const Connection * connection) noexcept
 {
     std::lock_guard lock(mutex);
+    removeLocked(connection);
+}
+
+void ConnectionInterrupter::release(const Connection * connection)
+{
+    std::lock_guard lock(mutex);
+    if (interrupted)
+        throw pqxx::broken_connection("The initial synchronization with PostgreSQL is not started, because the replication is being stopped");
+    removeLocked(connection);
+}
+
+void ConnectionInterrupter::removeLocked(const Connection * connection) noexcept
+{
     auto it = sockets.find(connection);
     if (it == sockets.end())
         return;
@@ -176,6 +189,15 @@ void Connection::connect()
 {
     if (!connection || !connection->is_open())
         updateConnection();
+}
+
+void Connection::makeUninterruptible()
+{
+    if (!interrupter)
+        return;
+
+    interrupter->release(this);
+    interrupter.reset();
 }
 
 }

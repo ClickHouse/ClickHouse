@@ -562,8 +562,8 @@ void PostgreSQLReplicationHandler::adoptLegacyReplicationIdentityIfNeeded(pqxx::
 
 void PostgreSQLReplicationHandler::startSynchronization(bool throw_on_error)
 {
-    postgres::Connection connection(connection_info, /* replication */false, connection_interrupter);
-    pqxx::nontransaction tx(connection.getRef());
+    postgres::Connection replication_connection(connection_info, /* replication */true, connection_interrupter);
+    pqxx::nontransaction tx(replication_connection.getRef());
     adoptLegacyReplicationIdentityIfNeeded(tx);
     createPublicationIfNeeded(tx);
 
@@ -587,10 +587,8 @@ void PostgreSQLReplicationHandler::startSynchronization(bool throw_on_error)
     {
         LOG_DEBUG(log, "Starting tables sync load");
 
-        /// The initial snapshot is not interrupted: a slot whose snapshot was not fully loaded is taken as synchronized
-        /// on the next attach. The connection that created the slot keeps the snapshot exported until the loads finish.
-        std::optional<postgres::Connection> snapshot_connection;
-        std::optional<pqxx::nontransaction> snapshot_tx;
+        /// A slot whose snapshot was not fully loaded is taken as synchronized on the next attach, so no stop cuts the snapshot.
+        replication_connection.makeUninterruptible();
 
         if (user_managed_slot)
         {
@@ -603,9 +601,7 @@ void PostgreSQLReplicationHandler::startSynchronization(bool throw_on_error)
         }
         else
         {
-            snapshot_connection.emplace(connection_info, /* replication */true);
-            snapshot_tx.emplace(snapshot_connection->getRef());
-            createReplicationSlot(*snapshot_tx, start_lsn, snapshot_name);
+            createReplicationSlot(tx, start_lsn, snapshot_name);
         }
 
         for (const auto & [table_name, storage] : materialized_storages)
