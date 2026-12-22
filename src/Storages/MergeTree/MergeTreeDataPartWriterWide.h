@@ -8,13 +8,15 @@
 namespace DB
 {
 
-struct StreamNameAndMark
+struct MergeTreeWriterStream;
+
+struct StreamAndMark
 {
-    String stream_name;
+    MergeTreeWriterStream * stream = nullptr;
     MarkInCompressedFile mark{};
 };
 
-using StreamsWithMarks = std::vector<StreamNameAndMark>;
+using StreamsWithMarks = std::vector<StreamAndMark>;
 using ColumnNameToMark = std::unordered_map<String, StreamsWithMarks>;
 
 /// Writes data part in wide format.
@@ -66,15 +68,6 @@ private:
         WrittenOffsetSubstreams & offset_substreams,
         const Granules & granules);
 
-    /// Write single granule of one column.
-    void writeSingleGranule(
-        const NameAndTypePair & name_and_type,
-        const IColumn & column,
-        const WrittenOffsetSubstreams & offset_substreams,
-        ISerialization::SerializeBinaryBulkStatePtr & serialization_state,
-        ISerialization::SerializeBinaryBulkSettings & serialize_settings,
-        const Granule & granule);
-
     /// Take offsets from column and return as MarkInCompressed file with stream name.
     /// `offset_substreams` are the offsets streams already written in this block, skipped here.
     StreamsWithMarks getCurrentMarksForColumn(
@@ -82,7 +75,7 @@ private:
         const WrittenOffsetSubstreams & offset_substreams);
 
     /// Write mark to disk using stream and rows count
-    void flushMarkToFile(const StreamNameAndMark & stream_with_mark, size_t rows_in_mark);
+    void flushMarkToFile(const StreamAndMark & stream_with_mark, size_t rows_in_mark);
 
     /// Write mark for column taking offsets from column stream
     void writeSingleMark(
@@ -147,9 +140,43 @@ private:
 
     [[nodiscard]] const ResolvedStreams & getResolvedStreams(const String & column_name) const;
 
-    /// The stream of `substream_path` of `column`, or null for an offsets stream written before this writer
+    /// What is needed for every block, and for every granule, of a column, found once by the name of the column.
+    /// The serialization asks for the streams of a column for every granule.
+    struct ColumnStreamNames
+    {
+        /// The name of the column: the key of `stream_names_by_column`.
+        const String * column_name = nullptr;
+        ISerialization::StreamFileNameSettings settings;
+        ISerialization::StreamFileNamePrefix prefix;
+        /// The stream of the path that is a single `Regular` substream, the only one of a plain column. Its name
+        /// is the escaped name of the column. Set by the first `resolveStream` that finds it.
+        const ResolvedStream * regular_stream = nullptr;
+        /// `getEffectiveMinCompressBlockSize` of the column, set by the first `getSerializationSettingsForColumn`.
+        std::optional<UInt64> min_compress_block_size;
+    };
+
+    [[nodiscard]] ColumnStreamNames & getColumnStreamNames(const NameAndTypePair & column) const;
+
+    [[nodiscard]] ISerialization::OutputStreamGetter createStreamGetter(ColumnStreamNames & stream_names,
+        const WrittenOffsetSubstreams & offset_substreams) const;
+
+    /// Write single granule of one column: `serialization` is its serialization, `resolved_streams` its streams.
+    void writeSingleGranule(
+        const ISerialization & serialization,
+        const ResolvedStreams & resolved_streams,
+        const IColumn & column,
+        const WrittenOffsetSubstreams & offset_substreams,
+        ISerialization::SerializeBinaryBulkStatePtr & serialization_state,
+        ISerialization::SerializeBinaryBulkSettings & serialize_settings,
+        const Granule & granule);
+
+    StreamsWithMarks getCurrentMarksForColumn(
+        const ResolvedStreams & resolved_streams,
+        const WrittenOffsetSubstreams & offset_substreams);
+
+    /// The stream of `substream_path` of a column, or null for an offsets stream written before this writer
     /// (`written_offset_substreams`). Throws for a stream `addStreams` did not register.
-    [[nodiscard]] const ResolvedStream * resolveStream(const NameAndTypePair & column, const ISerialization::SubstreamPath & substream_path) const;
+    [[nodiscard]] const ResolvedStream * resolveStream(ColumnStreamNames & stream_names, const ISerialization::SubstreamPath & substream_path) const;
 
     using SerializationState = ISerialization::SerializeBinaryBulkStatePtr;
     using SerializationStates = std::unordered_map<String, SerializationState>;
@@ -166,6 +193,12 @@ private:
 
     /// The same streams by full stream name, for the getters the serialization calls with a substream path.
     std::unordered_map<String, ResolvedStream> resolved_streams_by_full_name;
+
+    /// By column name; filled when the getters of a column are created for the first time.
+    mutable std::unordered_map<String, ColumnStreamNames> stream_names_by_column;
+
+    /// The full stream name that `resolveStream` builds, kept for its memory.
+    mutable String full_stream_name_buffer;
 
     /// Full names of the offsets streams written before this writer (`written_offset_substreams`). They have no
     /// stream in this writer, and `resolveStream` returns null for them instead of failing.

@@ -6,7 +6,6 @@ set(LLVMVECTORIZE_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Transforms/Vectorize/LoopVectorizationPlanner.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Vectorize/LoopVectorize.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Vectorize/SandboxVectorizer/DependencyGraph.cpp
-    ${LLVM_SOURCE_DIR}/lib/Transforms/Vectorize/SandboxVectorizer/InstrMaps.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Vectorize/SandboxVectorizer/Interval.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Vectorize/SandboxVectorizer/Legality.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Vectorize/SandboxVectorizer/Passes/BottomUpVec.cpp
@@ -19,7 +18,6 @@ set(LLVMVECTORIZE_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Transforms/Vectorize/SandboxVectorizer/Passes/TransactionSave.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Vectorize/SandboxVectorizer/RegionWithScore.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Vectorize/SandboxVectorizer/SandboxVectorizer.cpp
-    ${LLVM_SOURCE_DIR}/lib/Transforms/Vectorize/SandboxVectorizer/SandboxVectorizerIR.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Vectorize/SandboxVectorizer/SandboxVectorizerPassBuilder.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Vectorize/SandboxVectorizer/Scheduler.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Vectorize/SandboxVectorizer/SeedCollector.cpp
@@ -27,7 +25,6 @@ set(LLVMVECTORIZE_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Transforms/Vectorize/SLPVectorizer/SLPUtils.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Vectorize/SLPVectorizer.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Vectorize/VectorCombine.cpp
-    ${LLVM_SOURCE_DIR}/lib/Transforms/Vectorize/Vectorize.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Vectorize/VPlanAnalysis.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Vectorize/VPlanConstruction.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Vectorize/VPlan.cpp
