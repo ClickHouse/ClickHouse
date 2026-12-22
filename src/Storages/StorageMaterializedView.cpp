@@ -352,32 +352,12 @@ StorageMaterializedView::StorageMaterializedView(
         validateIncrementalDefinition(select.select_query, mv_db_context);
     }
 
-    storage_metadata.setSelectQuery(select);
-    if (!comment.empty())
-        storage_metadata.setComment(comment);
-    if (query.refresh_strategy)
-        storage_metadata.setRefresh(query.refresh_strategy->clone());
-
-    setInMemoryMetadata(storage_metadata);
-
-    bool point_to_itself_by_uuid = has_inner_table && to_inner_uuid != UUIDHelpers::Nil
-                                                   && to_inner_uuid == table_id_.uuid;
-    bool point_to_itself_by_name = !has_inner_table && to_table_id.database_name == table_id_.database_name
-                                                    && to_table_id.table_name == table_id_.table_name;
-    if (point_to_itself_by_uuid || point_to_itself_by_name)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Materialized view {} cannot point to itself", table_id_.getFullTableName());
-
     auto db_engine = DatabaseCatalog::instance().getDatabase(table_id_.database_name)->getEngineName();
     bool is_replicated_db = db_engine == "Replicated";
 
     if (query.refresh_strategy)
     {
         fixed_uuid = query.refresh_strategy->isAppend();
-
-        /// The temporary view of a CREATE OR REPLACE shares the target with the view being replaced.
-        /// Start its refresh paused so it cannot touch the target before the rename commits.
-        const bool is_create_or_replace_temp = (query.create_or_replace || query.replace_view)
-            && TemporaryReplaceTableName::fromString(table_id_.table_name).has_value();
 
         /// Decide whether to enable coordination.
         if (is_replicated_db)
@@ -396,6 +376,33 @@ StorageMaterializedView::StorageMaterializedView(
                 refresh_coordinated = true;
             }
         }
+
+        /// Before `setRefresh`, so that the in-memory definition has it too.
+        if (refresh_coordinated && !expectsExistingState(mode) && !local_context->isRecoveryFromStoredMetadata())
+            RefreshTask::storeKeeperPathInDefinition(*query.refresh_strategy, table_id_, getContext());
+    }
+
+    storage_metadata.setSelectQuery(select);
+    if (!comment.empty())
+        storage_metadata.setComment(comment);
+    if (query.refresh_strategy)
+        storage_metadata.setRefresh(query.refresh_strategy->clone());
+
+    setInMemoryMetadata(storage_metadata);
+
+    bool point_to_itself_by_uuid = has_inner_table && to_inner_uuid != UUIDHelpers::Nil
+                                                   && to_inner_uuid == table_id_.uuid;
+    bool point_to_itself_by_name = !has_inner_table && to_table_id.database_name == table_id_.database_name
+                                                    && to_table_id.table_name == table_id_.table_name;
+    if (point_to_itself_by_uuid || point_to_itself_by_name)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Materialized view {} cannot point to itself", table_id_.getFullTableName());
+
+    if (query.refresh_strategy)
+    {
+        /// The temporary view of a CREATE OR REPLACE shares the target with the view being replaced.
+        /// Start its refresh paused so it cannot touch the target before the rename commits.
+        const bool is_create_or_replace_temp = (query.create_or_replace || query.replace_view)
+            && TemporaryReplaceTableName::fromString(table_id_.table_name).has_value();
 
         if (is_fresh_definition && !fixed_uuid)
         {
@@ -454,7 +461,7 @@ StorageMaterializedView::StorageMaterializedView(
                 refresh_settings_overrides = *overrides;
 #endif
 
-        refresher = RefreshTask::create(this, getContext(), *query.refresh_strategy, std::move(refresh_settings_overrides), expectsExistingState(mode), refresh_coordinated, query.is_create_empty, is_create_or_replace_temp, is_restore_from_backup);
+        refresher = RefreshTask::create(this, getContext(), *query.refresh_strategy, std::move(refresh_settings_overrides), expectsExistingState(mode), is_fresh_definition, refresh_coordinated, query.is_create_empty, is_create_or_replace_temp, is_restore_from_backup);
     }
 
     if (!fixed_uuid)
@@ -1070,6 +1077,8 @@ void StorageMaterializedView::alter(
     mv_db_context->setCurrentDatabase(table_id.database_name);
 
     params.apply(new_metadata, mv_db_context);
+    if (refresher && view_metadata->refresh && new_metadata.refresh)
+        RefreshTask::keepStoredKeeperPath(view_metadata->refresh->as<const ASTRefreshStrategy &>(), new_metadata.refresh);
 
     const auto & new_select = new_metadata.select;
     bool modifies_query = std::ranges::any_of(params, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_QUERY; });
@@ -1173,8 +1182,8 @@ SettingsChanges StorageMaterializedView::prepareLocalGroupSettings(
 
     for (const auto & change : overrides)
     {
-        /// Whether the replicas coordinate the refreshes is decided when the view is created.
-        if (change.name == "all_replicas")
+        /// Whether and where the replicas coordinate the refreshes is decided when the view is created.
+        if (change.name == "all_replicas" || change.name == "keeper_path" || change.name == "replica_name")
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting '{}' cannot be set `ON LOCAL GROUP`", change.name);
     }
 

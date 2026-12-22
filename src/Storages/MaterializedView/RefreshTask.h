@@ -148,19 +148,27 @@ public:
     };
 
     /// Never call it manually, public for shared_ptr construction only
-    RefreshTask(StorageMaterializedView * view_, ContextPtr context, const ASTRefreshStrategy & strategy, SettingsChanges settings_overrides_, std::vector<StorageID> initial_dependencies_, bool attach, bool coordinated, bool empty, bool start_paused_, bool is_restore_from_backup);
+    RefreshTask(StorageMaterializedView * view_, ContextPtr context, const ASTRefreshStrategy & strategy, SettingsChanges settings_overrides_, std::vector<StorageID> initial_dependencies_, bool attach, bool fresh_definition, bool coordinated, bool empty, bool start_paused_, bool is_restore_from_backup);
 
     /// If !attach, creates coordination znodes if needed.
+    /// With `fresh_definition && !attach` (CREATE, RESTORE), refuses a replica znode that another view created.
     static OwnedRefreshTask create(
         StorageMaterializedView * view,
         ContextMutablePtr context,
         const DB::ASTRefreshStrategy & strategy,
         SettingsChanges settings_overrides,
         bool attach,
+        bool fresh_definition,
         bool coordinated,
         bool empty,
         bool start_paused,
         bool is_restore_from_backup);
+
+    /// For a new definition of a coordinated view: stores the coordination path and replica name templates that
+    /// contain `{database}` or `{table}`, with these macros expanded, as its `keeper_path` and `replica_name`.
+    static void storeKeeperPathInDefinition(ASTRefreshStrategy & strategy, const StorageID & view_id, const ContextPtr & context);
+    /// For `MODIFY REFRESH`: adds the `keeper_path` and `replica_name` of the old definition that the new one omits.
+    static void keepStoredKeeperPath(const ASTRefreshStrategy & old_strategy, ASTPtr & new_refresh);
 
     /// Called at most once. A target that keeps its data only in memory is empty after a restart,
     /// so the schedule that filled it is not persisted either. `nullopt` if it is not known yet, see
@@ -302,6 +310,17 @@ private:
         bool read_only = false;
         String path;
         String replica_name;
+        /// The data of our znode in "replicas": the view's UUID. Empty in a znode created by an older version.
+        String replica_owner;
+
+        /// Znodes created by a CREATE or RESTORE whose view did not start yet; shutdown() before startup() removes them.
+        enum class CreatedZnodes : uint8_t
+        {
+            None,
+            Replica,
+            ReplicaAndRoot,
+        };
+        CreatedZnodes created_by_unstarted_view = CreatedZnodes::None;
 
         DependencyRefreshInfo notified_dependents;
     };
@@ -518,8 +537,15 @@ private:
     /// is attached/restored on a Keeper that lacks the feature flags coordination requires.
     void markCoordinationUnavailable();
 
-    /// Creates the coordination znodes of this replica unless its replica znode exists.
-    void createCoordinationZnodesIfNeeded(zkutil::ZooKeeper & zookeeper, const String & root_znode_data, bool is_restore_from_backup) const;
+    /// Creates the coordination znodes of this replica unless its replica znode exists, and returns what it created.
+    /// Refuses as `create` does. Sets `attempted` to what the final multi request creates, before sending it.
+    CoordinationState::CreatedZnodes createCoordinationZnodesIfNeeded(
+        zkutil::ZooKeeper & zookeeper, const String & root_znode_data, bool is_restore_from_backup, bool attach, bool fresh_definition,
+        CoordinationState::CreatedZnodes & attempted) const;
+
+    /// Never throws: removes the znodes `created` by a failed CREATE or RESTORE, the replica znode only if it is ours.
+    void removeZnodesOfUnstartedView(const ContextPtr & context, CoordinationState::CreatedZnodes created);
+    void removeCoordinationRootIfUnused(zkutil::ZooKeeper & zookeeper);
 
     /// Children of the coordination znode, one per replica with a pending `SYSTEM REFRESH VIEW`, see `run`.
     static constexpr std::string_view request_znode_prefix = "requested-";

@@ -14,6 +14,8 @@ namespace DB
     DECLARE(Bool, prefer_dependency_replica, false, "Deprecated and ignored.", 0) \
     DECLARE(UInt64, prefer_dependency_replica_delay_ms, 2000, "Deprecated and ignored.", 0) \
     DECLARE(Bool, allow_refresh, true, "If false, this replica does not start refreshes of the view. A replica group overrides this with MODIFY SETTING allow_refresh ON LOCAL GROUP.", 0) \
+    DECLARE(String, keeper_path, "", "Keeper path of the refresh coordination of a view in a Replicated database. Empty means the default_replica_path server setting. CREATE sets it when default_replica_path contains {database} or {table}, so that RENAME does not change the path. Cannot be changed after the view is created.", 0) \
+    DECLARE(String, replica_name, "", "Replica name of the refresh coordination of a view in a Replicated database. Empty means the default_replica_name server setting. CREATE sets it when default_replica_name contains {database} or {table}. Cannot be changed after the view is created.", 0) \
 
 DECLARE_SETTINGS_TRAITS(RefreshSettingsTraits, LIST_OF_REFRESH_SETTINGS, REFRESH_SETTINGS_SUPPORTED_TYPES)
 IMPLEMENT_SETTINGS_TRAITS(RefreshSettingsTraits, LIST_OF_REFRESH_SETTINGS, RefreshSettings, RefreshSetting)

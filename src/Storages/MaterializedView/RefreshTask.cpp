@@ -85,10 +85,12 @@ namespace RefreshSetting
 {
     extern const RefreshSettingsBool all_replicas;
     extern const RefreshSettingsBool allow_refresh;
+    extern const RefreshSettingsString keeper_path;
     extern const RefreshSettingsUInt64 refresh_coordination_jitter_ms;
     extern const RefreshSettingsInt64 refresh_retries;
     extern const RefreshSettingsUInt64 refresh_retry_initial_backoff_ms;
     extern const RefreshSettingsUInt64 refresh_retry_max_backoff_ms;
+    extern const RefreshSettingsString replica_name;
 }
 
 namespace ErrorCodes
@@ -104,6 +106,7 @@ namespace ErrorCodes
     extern const int ABORTED;
     extern const int TABLE_UUID_MISMATCH;
     extern const int KEEPER_EXCEPTION;
+    extern const int REPLICA_ALREADY_EXISTS;
 }
 
 namespace FailPoints
@@ -203,7 +206,7 @@ std::vector<StorageID> parseRefreshDependencies(const ASTRefreshStrategy & strat
 }
 
 RefreshTask::RefreshTask(
-    StorageMaterializedView * view_, ContextPtr context, const DB::ASTRefreshStrategy & strategy, SettingsChanges settings_overrides_, std::vector<StorageID> initial_dependencies_, bool attach, bool coordinated, bool empty, bool start_paused_, bool is_restore_from_backup)
+    StorageMaterializedView * view_, ContextPtr context, const DB::ASTRefreshStrategy & strategy, SettingsChanges settings_overrides_, std::vector<StorageID> initial_dependencies_, bool attach, bool fresh_definition, bool coordinated, bool empty, bool start_paused_, bool is_restore_from_backup)
     : view(view_)
     , refresh_schedule(strategy)
     , settings_overrides(std::move(settings_overrides_))
@@ -247,11 +250,16 @@ RefreshTask::RefreshTask(
 
         const auto & server_settings = context->getServerSettings();
         const auto macros = context->getMacros();
+        const String & stored_path = refresh_settings[RefreshSetting::keeper_path].value;
+        const String & stored_replica_name = refresh_settings[RefreshSetting::replica_name].value;
         Macros::MacroExpansionInfo info;
         info.table_id = view->getStorageID();
-        coordination.path = macros->expand(server_settings[ServerSetting::default_replica_path], info);
-        coordination.replica_name = context->getMacros()->expand(server_settings[ServerSetting::default_replica_name], info);
+        coordination.path = macros->expand(stored_path.empty() ? server_settings[ServerSetting::default_replica_path].value : stored_path, info);
+        coordination.replica_name = context->getMacros()->expand(
+            stored_replica_name.empty() ? server_settings[ServerSetting::default_replica_name].value : stored_replica_name, info);
+        coordination.replica_owner = toString(view->getStorageID().uuid);
 
+        auto attempted = CoordinationState::CreatedZnodes::None;
         try
         {
             auto zookeeper = context->getZooKeeper();
@@ -276,13 +284,21 @@ RefreshTask::RefreshTask(
                 return;
             }
 
-            createCoordinationZnodesIfNeeded(*zookeeper, coordination.root_znode.toString(), is_restore_from_backup);
+            auto created = createCoordinationZnodesIfNeeded(
+                *zookeeper, coordination.root_znode.toString(), is_restore_from_backup, attach, fresh_definition, attempted);
+            if (fresh_definition && !attach)
+                coordination.created_by_unstarted_view = created;
         }
         catch (const Coordination::Exception & e)
         {
             /// Server startup must not depend on Keeper being reachable; `doScheduling` retries.
             if (!attach || is_restore_from_backup || !Coordination::isHardwareError(e.code))
+            {
+                /// After a timeout, the multi request may have created its znodes.
+                if (fresh_definition && !attach)
+                    removeZnodesOfUnstartedView(context, attempted);
                 throw;
+            }
             LOG_WARNING(getLogger(), "Keeper is unavailable, will set up refresh coordination when it is reachable: {}", e.message());
             coordination.znodes_setup_pending = true;
         }
@@ -309,19 +325,51 @@ void RefreshTask::markCoordinationUnavailable()
     scheduling.unexpected_error = "Keeper server doesn't have all feature flags required by refreshable materialized view: MULTI_READ, CREATE_IF_NOT_EXISTS. The view is stopped.";
 }
 
-void RefreshTask::createCoordinationZnodesIfNeeded(zkutil::ZooKeeper & zookeeper, const String & root_znode_data, bool is_restore_from_backup) const
+RefreshTask::CoordinationState::CreatedZnodes RefreshTask::createCoordinationZnodesIfNeeded(
+    zkutil::ZooKeeper & zookeeper, const String & root_znode_data, bool is_restore_from_backup, bool attach, bool fresh_definition,
+    CoordinationState::CreatedZnodes & attempted) const
 {
     String replica_path = coordination.path + "/replicas/" + coordination.replica_name;
-    if (zookeeper.exists(replica_path))
-        return;
+    String existing_owner;
+    if (zookeeper.tryGet(replica_path, existing_owner))
+    {
+        /// A replay or an ATTACH reuses the znode: the initiator checked it, or the view existed before.
+        if (existing_owner == coordination.replica_owner || !fresh_definition || attach)
+            return CoordinationState::CreatedZnodes::None;
+
+        throw Exception(ErrorCodes::REPLICA_ALREADY_EXISTS,
+            "Cannot create refreshable materialized view {}: its refresh coordination replica znode {} already exists and "
+            "belongs to {}. It is used by another view (for example, the view that had this name before RENAME), by a "
+            "detached view, or by a dropped view that is not removed from Keeper yet (DROP ... SYNC avoids that). "
+            "Use another name or set `keeper_path` in the refresh settings, or remove the znode if no view uses it",
+            view->getStorageID().getNameForLogs(), replica_path,
+            existing_owner.empty() ? "a view created by an older version" : fmt::format("the view with UUID {}", existing_owner));
+    }
 
     /// Create znodes even if it's ATTACH query. This seems weird, possibly incorrect, but
     /// currently both DatabaseReplicated and DatabaseShared seem to require this behavior.
     zookeeper.createAncestors(coordination.path);
+    bool root_existed = zookeeper.exists(coordination.path);
+    if (fresh_definition && !attach && root_existed)
+    {
+        Strings replicas;
+        zookeeper.tryGetChildren(coordination.path + "/replicas", replicas);
+        for (const auto & replica : replicas)
+        {
+            String owner;
+            if (zookeeper.tryGet(coordination.path + "/replicas/" + replica, owner) && owner != coordination.replica_owner)
+                throw Exception(ErrorCodes::REPLICA_ALREADY_EXISTS,
+                    "Cannot create refreshable materialized view {}: its refresh coordination znode {} is used by {} (replica {}). "
+                    "Use another name or another `keeper_path` in the refresh settings, or remove the znode if no view uses it",
+                    view->getStorageID().getNameForLogs(), coordination.path,
+                    owner.empty() ? "a view created by an older version" : fmt::format("the view with UUID {}", owner), replica);
+        }
+    }
+
     Coordination::Requests ops;
     ops.emplace_back(zkutil::makeCreateRequest(coordination.path, root_znode_data, zkutil::CreateMode::Persistent, /*ignore_if_exists*/ true));
     ops.emplace_back(zkutil::makeCreateRequest(coordination.path + "/replicas", "", zkutil::CreateMode::Persistent, true));
-    ops.emplace_back(zkutil::makeCreateRequest(replica_path, "", zkutil::CreateMode::Persistent));
+    ops.emplace_back(zkutil::makeCreateRequest(replica_path, coordination.replica_owner, zkutil::CreateMode::Persistent));
 
     /// When restoring multiple tables from backup (e.g. a RESTORE DATABASE), the restored
     /// refreshable materialized views shouldn't start refreshing on any replica until all
@@ -338,7 +386,9 @@ void RefreshTask::createCoordinationZnodesIfNeeded(zkutil::ZooKeeper & zookeeper
     if (is_restore_from_backup)
         ops.emplace_back(zkutil::makeCreateRequest(coordination.path + "/paused", "restored from backup", zkutil::CreateMode::Persistent, /*ignore_if_exists*/ true));
 
+    attempted = root_existed ? CoordinationState::CreatedZnodes::Replica : CoordinationState::CreatedZnodes::ReplicaAndRoot;
     zookeeper.multi(ops);
+    return attempted;
 }
 
 void RefreshTask::createLogger(const StorageID & storage_id)
@@ -359,6 +409,7 @@ OwnedRefreshTask RefreshTask::create(
     const DB::ASTRefreshStrategy & strategy,
     SettingsChanges settings_overrides,
     bool attach,
+    bool fresh_definition,
     bool coordinated,
     bool empty,
     bool start_paused,
@@ -366,20 +417,98 @@ OwnedRefreshTask RefreshTask::create(
 {
     std::vector<StorageID> deps = parseRefreshDependencies(strategy, view->getStorageID().database_name);
 
-    auto task = std::make_shared<RefreshTask>(view, context, strategy, std::move(settings_overrides), std::move(deps), attach, coordinated, empty, start_paused, is_restore_from_backup);
+    auto task = std::make_shared<RefreshTask>(view, context, strategy, std::move(settings_overrides), std::move(deps), attach, fresh_definition, coordinated, empty, start_paused, is_restore_from_backup);
 
-    task->scheduling_task = context->getSchedulePool()->createTask(view->getStorageID(), "RefreshSched",
-        [self = task.get()] { self->doScheduling(/*is_shutdown=*/ false); });
-    task->execution_task = context->getSchedulePool()->createTask(view->getStorageID(), "RefreshExec",
-        [self = task.get()] { self->executeRefresh(); });
-
-    task->watch_callback = std::make_shared<Coordination::WatchCallback>([w = task->coordination.watches, task_waker = task->scheduling_task->getWatchCallback()](const Coordination::WatchResponse & response)
+    try
     {
-        w->should_reread_znodes.store(true);
-        (*task_waker)(response);
-    });
+        task->scheduling_task = context->getSchedulePool()->createTask(view->getStorageID(), "RefreshSched",
+            [self = task.get()] { self->doScheduling(/*is_shutdown=*/ false); });
+        task->execution_task = context->getSchedulePool()->createTask(view->getStorageID(), "RefreshExec",
+            [self = task.get()] { self->executeRefresh(); });
+
+        task->watch_callback = std::make_shared<Coordination::WatchCallback>([w = task->coordination.watches, task_waker = task->scheduling_task->getWatchCallback()](const Coordination::WatchResponse & response)
+        {
+            w->should_reread_znodes.store(true);
+            (*task_waker)(response);
+        });
+    }
+    catch (...)
+    {
+        task->removeZnodesOfUnstartedView(context, std::exchange(task->coordination.created_by_unstarted_view, CoordinationState::CreatedZnodes::None));
+        throw;
+    }
 
     return OwnedRefreshTask(task);
+}
+
+namespace
+{
+
+/// A setting assigned more than once takes its last value, as in `RefreshSettings::applyChanges`.
+const Field * tryGetRefreshSetting(const SettingsChanges & changes, std::string_view name)
+{
+    auto it = std::find_if(changes.rbegin(), changes.rend(), [&](const SettingChange & change) { return change.name == name; });
+    return it == changes.rend() ? nullptr : &it->value;
+}
+
+void setRefreshSetting(ASTRefreshStrategy & strategy, const String & name, const Field & value)
+{
+    if (!strategy.settings)
+    {
+        auto settings_ast = make_intrusive<ASTSetQuery>();
+        settings_ast->is_standalone = false;
+        strategy.set(strategy.settings, settings_ast);
+    }
+    auto & changes = strategy.settings->changes;
+    std::erase_if(changes, [&](const SettingChange & change) { return change.name == name; });
+    changes.emplace_back(name, value);
+}
+
+}
+
+void RefreshTask::storeKeeperPathInDefinition(ASTRefreshStrategy & strategy, const StorageID & view_id, const ContextPtr & context)
+{
+    RefreshSettings definition;
+    if (strategy.settings)
+        definition.applyChanges(strategy.settings->changes);
+
+    const auto & server_settings = context->getServerSettings();
+    auto store_unfolded = [&](const String & name, const String & value)
+    {
+        /// Only `{database}` and `{table}`: a stored `{replica}` keeps the replica name different on each replica.
+        Macros::MacroExpansionInfo info;
+        info.expand_special_macros_only = true;
+        info.table_id = view_id;
+        info.table_id.uuid = UUIDHelpers::Nil;
+        String unfolded = context->getMacros()->expand(value, info);
+        if (unfolded != value)
+            setRefreshSetting(strategy, name, unfolded);
+    };
+
+    const String & path_template = definition[RefreshSetting::keeper_path].value;
+    store_unfolded("keeper_path", path_template.empty() ? server_settings[ServerSetting::default_replica_path].value : path_template);
+    const String & name_template = definition[RefreshSetting::replica_name].value;
+    store_unfolded("replica_name", name_template.empty() ? server_settings[ServerSetting::default_replica_name].value : name_template);
+}
+
+void RefreshTask::keepStoredKeeperPath(const ASTRefreshStrategy & old_strategy, ASTPtr & new_refresh)
+{
+    if (!old_strategy.settings)
+        return;
+
+    bool cloned = false;
+    for (const char * name : {"keeper_path", "replica_name"})
+    {
+        const Field * old_value = tryGetRefreshSetting(old_strategy.settings->changes, name);
+        if (!old_value)
+            continue;
+        const auto & new_strategy = new_refresh->as<const ASTRefreshStrategy &>();
+        if (new_strategy.settings && new_strategy.settings->changes.tryGet(name))
+            continue;
+        if (!std::exchange(cloned, true))
+            new_refresh = new_refresh->clone();
+        setRefreshSetting(new_refresh->as<ASTRefreshStrategy &>(), name, *old_value);
+    }
 }
 
 bool RefreshTask::canCreateOrDropOtherTables() const
@@ -422,6 +551,7 @@ void RefreshTask::startup(std::optional<bool> target_keeps_data_only_in_memory)
         if (!view)
             return;
 
+        coordination.created_by_unstarted_view = CoordinationState::CreatedZnodes::None;
         context = view->getContext();
         view_id = view->getStorageID();
 
@@ -515,6 +645,7 @@ void RefreshTask::shutdown()
     /// (Also, RefreshSet holds a shared_ptr to us.)
     ContextPtr context;
     StorageID storage_id = StorageID::createEmpty();
+    auto created_znodes = CoordinationState::CreatedZnodes::None;
     {
         std::lock_guard guard(mutex);
         storage_id = set_handle.getID();
@@ -522,7 +653,11 @@ void RefreshTask::shutdown()
         if (view)
             context = view->getContext();
         view = nullptr;
+        created_znodes = std::exchange(coordination.created_by_unstarted_view, CoordinationState::CreatedZnodes::None);
     }
+
+    if (context)
+        removeZnodesOfUnstartedView(context, created_znodes);
 
     /// Wake up any threads blocked in wait(), so they can see !view and throw TABLE_IS_DROPPED.
     /// Without this, wait() would block forever after deactivate() prevents the background task
@@ -549,29 +684,59 @@ void RefreshTask::drop(ContextPtr context, bool is_shared_db)
     if (is_shared_db)
         return;
 
+    removeCoordinationRootIfUnused(*zookeeper);
+}
+
+void RefreshTask::removeCoordinationRootIfUnused(zkutil::ZooKeeper & zookeeper)
+{
     /// If no replicas left, remove the coordination znode.
     Coordination::Requests ops;
     ops.emplace_back(zkutil::makeRemoveRequest(coordination.path + "/replicas", -1));
     String paused_path = coordination.path + "/paused";
-    if (zookeeper->exists(paused_path))
+    if (zookeeper.exists(paused_path))
         ops.emplace_back(zkutil::makeRemoveRequest(paused_path, -1));
     String running_path = coordination.path + "/running";
-    if (zookeeper->exists(running_path))
+    if (zookeeper.exists(running_path))
     {
         /// shutdown() was supposed to delete it.
         LOG_ERROR(getLogger(), "Unexpected 'running' znode when dropping refreshable materialized view.");
         ops.emplace_back(zkutil::makeRemoveRequest(running_path, -1));
     }
     Strings children;
-    zookeeper->tryGetChildren(coordination.path, children);
+    zookeeper.tryGetChildren(coordination.path, children);
     for (const String & child : children)
         if (child.starts_with(request_znode_prefix))
             ops.emplace_back(zkutil::makeRemoveRequest(coordination.path + "/" + child, -1));
     ops.emplace_back(zkutil::makeRemoveRequest(coordination.path, -1));
     Coordination::Responses responses;
-    auto code = zookeeper->tryMulti(ops, responses);
+    auto code = zookeeper.tryMulti(ops, responses);
     if (responses[0]->error != Coordination::Error::ZNOTEMPTY && responses[0]->error != Coordination::Error::ZNONODE)
         zkutil::KeeperMultiException::check(code, ops, responses);
+}
+
+void RefreshTask::removeZnodesOfUnstartedView(const ContextPtr & context, CoordinationState::CreatedZnodes created)
+{
+    try
+    {
+        if (created == CoordinationState::CreatedZnodes::None)
+            return;
+
+        auto component_guard = Coordination::setCurrentComponent("RefreshTask::removeZnodesOfUnstartedView");
+        /// Not the caller's session: `getZooKeeper` reconnects if the one that failed has expired.
+        auto zookeeper = context->getZooKeeper();
+        String replica_path = coordination.path + "/replicas/" + coordination.replica_name;
+        String owner;
+        Coordination::Stat stat;
+        if (zookeeper->tryGet(replica_path, owner, &stat) && owner == coordination.replica_owner)
+            zookeeper->tryRemove(replica_path, stat.version);
+
+        if (created == CoordinationState::CreatedZnodes::ReplicaAndRoot)
+            removeCoordinationRootIfUnused(*zookeeper);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(getLogger(), "Failed to remove the coordination znodes of a view that was not created");
+    }
 }
 
 void RefreshTask::rename(StorageID new_id, StorageID new_inner_table_id)
@@ -623,6 +788,11 @@ void RefreshTask::checkAlterIsPossible(const DB::ASTRefreshStrategy & new_strate
         s.applyChanges(new_strategy.settings->changes);
     if (s[RefreshSetting::all_replicas] != refresh_settings[RefreshSetting::all_replicas])
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Altering setting 'all_replicas' is not supported.");
+    for (const auto & [name, setting] : {std::pair{"keeper_path", RefreshSetting::keeper_path}, std::pair{"replica_name", RefreshSetting::replica_name}})
+    {
+        if (new_strategy.settings && new_strategy.settings->changes.tryGet(name) && s[setting].value != refresh_settings[setting].value)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Altering setting '{}' is not supported.", name);
+    }
     if (new_strategy.mode != refresh_mode)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Changing APPEND or INCREMENTAL is not supported.");
 }
@@ -1259,7 +1429,9 @@ void RefreshTask::doScheduling(bool is_shutdown)
             {
                 String root_znode_data = coordination.root_znode.toString();
                 lock.unlock();
-                createCoordinationZnodesIfNeeded(*zookeeper, root_znode_data, /*is_restore_from_backup=*/ false);
+                auto attempted = CoordinationState::CreatedZnodes::None;
+                createCoordinationZnodesIfNeeded(
+                    *zookeeper, root_znode_data, /*is_restore_from_backup=*/ false, /*attach=*/ true, /*fresh_definition=*/ false, attempted);
                 lock.lock();
                 coordination.znodes_setup_pending = false;
             }
