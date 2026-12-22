@@ -34,6 +34,7 @@ EXPLAIN SYNTAX SELECT key, a FROM test ORDER BY key, exp(key + a);
 EXPLAIN QUERY TREE run_passes=1 SELECT key, a FROM test ORDER BY key, exp(key + a);
 EXPLAIN QUERY TREE run_passes=1 SELECT key FROM test GROUP BY key ORDER BY avg(a), key;
 EXPLAIN QUERY TREE run_passes=1 SELECT key, a FROM test ORDER BY (key, a), toString(key);
+EXPLAIN QUERY TREE run_passes=1 SELECT key, a FROM test ORDER BY (key, (key, a)), toString(key);
 
 DROP TABLE IF EXISTS t1;
 DROP TABLE IF EXISTS t2;
