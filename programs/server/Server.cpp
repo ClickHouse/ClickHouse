@@ -353,6 +353,8 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 parquet_metadata_cache_size;
     extern const ServerSettingsUInt64 parquet_metadata_cache_max_entries;
     extern const ServerSettingsDouble parquet_metadata_cache_size_ratio;
+    extern const ServerSettingsUInt64 vortex_metadata_cache_size;
+    extern const ServerSettingsUInt64 vortex_metadata_cache_max_entries;
     extern const ServerSettingsUInt64 io_thread_pool_queue_size;
     extern const ServerSettingsBool jemalloc_enable_global_profiler;
     extern const ServerSettingsBool jemalloc_collect_global_profile_samples_in_trace_log;
@@ -1268,8 +1270,7 @@ try
         /// through Server::main is logged by a fully running logger (a stopped channel falls back to
         /// synchronous delivery, but anything already queued waits until the threads run again).
         /// The remap exception is stashed rather than rethrown directly, so the restart happens outside the
-        /// signal-blocking scope: the mask is restored first, and the logging threads get the same mask as
-        /// during a normal startup.
+        /// signal-blocking scope: the mask is restored first, and the logging threads inherit this thread's mask.
         std::exception_ptr remap_exception;
         size_t remapped_size = 0;
 #if USE_JEMALLOC
@@ -1278,8 +1279,7 @@ try
         {
             /// `BaseDaemon::initializeTerminationAndSignalProcessing` has already installed the signal handlers
             /// and started the signal listener thread. Block the asynchronously delivered handled signals in this
-            /// thread first, so that no new record can be queued into the signal pipe from here on. Nothing is
-            /// lost: the signal stays pending for the process and is delivered once the mask is restored below.
+            /// thread first. Once the listener is stopped below, they stay pending for the process: nothing is lost.
             BlockSignalsScope block_signals(asynchronousHandledSignals());
 
 #if USE_JEMALLOC
@@ -1336,8 +1336,8 @@ try
         startAsyncLoggingThreads();
 
         /// Restarted after the logging threads, so that if this throws, the exception is still logged normally.
-        /// A pending signal delivered when the mask was restored above only writes a record into the signal
-        /// pipe; the record waits there until the restarted listener thread picks it up, so it is not lost.
+        /// A pending process-directed signal waits for the restarted listener thread to take it, and a `SIGTSTP`
+        /// delivered when the mask was restored above only queues a record for it, so nothing is lost.
         startSignalListener();
 
         if (remap_exception)
@@ -2648,6 +2648,15 @@ try
     }
     global_context->setParquetMetadataCache(parquet_metadata_cache_policy, parquet_metadata_cache_size, parquet_metadata_cache_max_entries, parquet_metadata_cache_size_ratio);
 #endif
+#if USE_VORTEX
+    size_t vortex_metadata_cache_size = server_settings[ServerSetting::vortex_metadata_cache_size];
+    if (vortex_metadata_cache_size > max_cache_size)
+    {
+        vortex_metadata_cache_size = max_cache_size;
+        LOG_INFO(log, "Lowered Vortex metadata cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(vortex_metadata_cache_size));
+    }
+    global_context->setVortexMetadataCache(vortex_metadata_cache_size, server_settings[ServerSetting::vortex_metadata_cache_max_entries]);
+#endif
 
     Names allowed_disks_table_engines;
     splitInto<','>(allowed_disks_table_engines, server_settings[ServerSetting::allowed_disks_for_table_engines].value);
@@ -3324,6 +3333,9 @@ try
 #endif
 #if USE_PARQUET
                 global_context->updateParquetMetadataCacheConfiguration(config(), max_cache_size_in_bytes);
+#endif
+#if USE_VORTEX
+                global_context->updateVortexMetadataCacheConfiguration(config(), max_cache_size_in_bytes);
 #endif
             }
 

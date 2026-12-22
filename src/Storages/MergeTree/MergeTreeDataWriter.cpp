@@ -102,6 +102,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 max_bytes_to_buffer_for_packed_part;
     extern const MergeTreeSettingsBool fsync_after_insert;
     extern const MergeTreeSettingsBool fsync_part_directory;
+    extern const MergeTreeSettingsUniqueKeyConflictAction unique_key_conflict_action;
     extern const MergeTreeSettingsBool materialize_skip_indexes_on_merge;
     extern const MergeTreeSettingsString exclude_materialize_skip_indexes_on_merge;
     extern const MergeTreeSettingsUInt64 min_free_disk_bytes_to_perform_insert;
@@ -998,6 +999,26 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         expr_after_merge->execute(block);
     }
 
+    /// A key the block repeats keeps one row here, so everything below sees only the rows the part keeps.
+    SSTIndexWriter::SortedKeys unique_keys;
+    if (metadata_snapshot->hasUniqueKey())
+    {
+        const size_t rows = block.rows();
+        temp_part->unique_key_conflict_action = (*data_settings)[MergeTreeSetting::unique_key_conflict_action];
+        unique_keys = SSTIndexWriter::sortKeysOnInsert(
+            block,
+            perm_ptr,
+            metadata_snapshot,
+            global_settings[Setting::unique_key_max_encoded_size],
+            temp_part->unique_key_conflict_action);
+        /// As after the merge above, the min/max index may hold values of a removed row.
+        if (block.rows() != rows)
+        {
+            minmax_idx = std::make_shared<IMergeTreeDataPart::MinMaxIndex>();
+            minmax_idx->update(block, minmax_columns, metadata_snapshot->getColumns());
+        }
+    }
+
     ColumnsStatistics statistics;
     if (global_settings[Setting::materialize_statistics_on_insert] && metadata_snapshot->hasStatistics())
     {
@@ -1250,10 +1271,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     {
         SSTIndexWriter::writeDenseIndexOnInsert(
             *data_part_storage,
-            metadata_snapshot,
-            block,
-            perm_ptr,
-            context->getSettingsRef()[Setting::unique_key_max_encoded_size],
+            unique_keys,
             gathered_data.checksums,
             (*data_settings)[MergeTreeSetting::fsync_after_insert] && !defer_fsync,
             context);

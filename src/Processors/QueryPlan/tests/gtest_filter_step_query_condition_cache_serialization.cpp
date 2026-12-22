@@ -3,6 +3,7 @@
 #include <optional>
 
 #include <Core/Block.h>
+#include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
@@ -30,7 +31,7 @@ namespace
 {
 
 constexpr auto step_name = "Filter";
-constexpr UInt64 plan_version_with_condition = 23;
+constexpr UInt64 plan_version_with_condition = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILTER_QUERY_CONDITION_CACHE;
 constexpr UInt8 condition_flag = 8;
 
 /// A registry holding just the step under test, registered the way `registerPlanSteps` registers it.
