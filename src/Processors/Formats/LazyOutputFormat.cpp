@@ -13,7 +13,7 @@ namespace DB
 NullWriteBuffer LazyOutputFormat::out;
 
 LazyOutputFormat::LazyOutputFormat(SharedHeader header, bool buffer_small_chunks)
-    : IOutputFormat(header, out)
+    : IOutputFormat(std::move(header), out)
     , queue(buffer_small_chunks ? buffered_chunks : 2, buffer_small_chunks ? buffered_bytes : 0)
 {
 }

@@ -47,7 +47,7 @@ class FunctionFormatQuery final : public IFunction
 {
 public:
     FunctionFormatQuery(ContextPtr context, String name_, OutputFormatting output_formatting_, ErrorHandling error_handling_)
-        : name(name_), output_formatting(output_formatting_), error_handling(error_handling_)
+        : name(std::move(name_)), output_formatting(output_formatting_), error_handling(error_handling_)
     {
         const Settings & settings = context->getSettingsRef();
         max_query_size = settings[Setting::max_query_size];
@@ -105,8 +105,8 @@ public:
 
 private:
     void formatVector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         ColumnUInt8::MutablePtr & res_null_map,

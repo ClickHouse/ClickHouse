@@ -4,7 +4,8 @@
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/PostingListSegment.h>
 
-#include <absl/container/flat_hash_map.h>
+#include <Common/AbslFlatHashMap.h>
+#include <Common/AbslFlatHashSet.h>
 
 #include <utility>
 #include <variant>
@@ -133,7 +134,7 @@ public:
     {}
 
     template <typename... Args>
-    static UInt128 hash(Args... args)
+    static UInt128 hash(const Args &... args)
     {
         SipHash hasher;
         (hasher.update(args),...);
@@ -158,12 +159,14 @@ enum class TextIndexPostingsCacheKind : UInt8
     Roaring = 0,
     Segment = 1,
     Phrase = 2, /// phrase-search result of an aligned chunk of rows, a sorted array of row ids
+    FlatList = 3, /// a whole posting list without a block index, a sorted array of row ids
 };
 
 /// A single cell of TextIndexPostingsCache. It holds one of:
 ///   - PostingListPtr:        a decoded Roaring bitmap of one posting-list block;
-///   - PaddedPODArrayPtr:     a sorted array of row ids of a phrase-search result;
-///   - PostingListSegmentPtr: a decoded segment (payload + per-block index) of a compressed posting list (lazy cursor).
+///   - PaddedPODArrayPtr:     a sorted array of row ids of a posting list without a block index;
+///   - PostingListSegmentPtr: a decoded segment (payload + per-block index) of a compressed posting list (lazy cursor);
+///   - PODArrayPtr:           a sorted array of row ids of a phrase-search result.
 /// Every payload is held by shared_ptr, so a consumer keeps its data alive by copying the inner pointer
 /// out of the cell — the data then outlives eviction of the (bounded) cache independently of the cell.
 struct TextIndexPostingsCacheCell
@@ -183,7 +186,12 @@ struct TextIndexPostingsCacheCell
     {
     }
 
-    std::variant<PostingListPtr, PaddedPODArrayPtr, PostingListSegmentPtr> value;
+    explicit TextIndexPostingsCacheCell(PODArrayPtr array)
+        : value(std::move(array))
+    {
+    }
+
+    std::variant<PostingListPtr, PaddedPODArrayPtr, PostingListSegmentPtr, PODArrayPtr> value;
 };
 
 /// Estimate of the memory usage (bytes) of a posting cache cell
@@ -200,7 +208,7 @@ struct TextIndexPostingsWeightFunction
 
             if constexpr (std::is_same_v<T, PostingListPtr>)
                 return payload->getSizeInBytes();
-            else if constexpr (std::is_same_v<T, PaddedPODArrayPtr>)
+            else if constexpr (std::is_same_v<T, PaddedPODArrayPtr> || std::is_same_v<T, PODArrayPtr>)
                 return sizeof(*payload) + payload->allocated_bytes();
             else if constexpr (std::is_same_v<T, PostingListSegmentPtr>)
                 return payload->bytesAllocated();
@@ -235,6 +243,14 @@ public:
             ProfileEvents::increment(ProfileEvents::TextIndexPostingsCacheHits);
         return std::move(cache_entry);
     }
+
+    /// The phrase-search result of a chunk without matches, shared by all such chunks, so they allocate nothing.
+    /// Like the negative entries of `TextIndexTokensCache`, it has a nonzero weight and counts against both limits.
+    static const MappedPtr & emptyPhraseEntry()
+    {
+        static const auto entry = std::make_shared<TextIndexPostingsCacheCell>(std::make_shared<const PODArray<UInt32>>());
+        return entry;
+    }
 };
 
 using TextIndexTokensCachePtr = std::shared_ptr<TextIndexTokensCache>;
@@ -246,7 +262,7 @@ class TokensCardinalitiesCache
 public:
     explicit TokensCardinalitiesCache(std::vector<String> all_search_tokens_);
 
-    void update(const TokenToPostingsInfosMap & token_infos, const absl::flat_hash_set<String> & missing_tokens, size_t total_rows);
+    void update(const TokenToPostingsInfosMap & token_infos, const AbslFlatHashSet<String> & missing_tokens, size_t total_rows);
     void sortTokens(std::vector<String> & tokens) const;
 
 private:

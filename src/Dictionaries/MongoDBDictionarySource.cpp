@@ -137,7 +137,8 @@ void registerDictionarySourceMongoDB(DictionarySourceFactory & factory)
     factory.registerSource("mongodb", create_dictionary_source,
         SecretArgumentsSpec{
             .secret_keys = {"password"},
-            .partial = {{"uri", maskQuotedMongoDBConnectionString}, {"options", maskQuotedMongoDBConnectionString}}},
+            .partial = {{"uri", maskQuotedMongoDBConnectionString}, {"options", maskQuotedMongoDBConnectionString}},
+            .destination_keys = {"uri", "host", "port"}},
         Documentation{
         .description = R"DOCS_MD(
 # MongoDB dictionary source
@@ -234,7 +235,7 @@ MongoDBDictionarySource::MongoDBDictionarySource(
     const RemoteHostFilter * remote_host_filter_)
     : dict_struct{dict_struct_}
     , configuration{configuration_}
-    , sample_block{sample_block_}
+    , sample_block{std::move(sample_block_)}
     , remote_host_filter{remote_host_filter_}
 {
 }
