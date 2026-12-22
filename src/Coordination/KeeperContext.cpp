@@ -722,15 +722,12 @@ void KeeperContext::updateSettings(CoordinationSettingsPtr new_settings)
 bool KeeperContext::setShutdownCalled()
 {
     std::unique_lock local_logs_preprocessed_lock(local_logs_preprocessed_cv_mutex);
-    std::unique_lock last_committed_log_idx_lock(last_committed_log_idx_cv_mutex);
 
     if (!shutdown_called.exchange(true))
     {
         local_logs_preprocessed_lock.unlock();
-        last_committed_log_idx_lock.unlock();
 
         local_logs_preprocessed_cv.notify_all();
-        last_committed_log_idx_cv.notify_all();
         return true;
     }
 
@@ -876,29 +873,7 @@ uint64_t KeeperContext::lastCommittedIndex() const
 
 void KeeperContext::setLastCommitIndex(uint64_t commit_index)
 {
-    bool should_notify = false;
-    {
-        std::lock_guard lock(last_committed_log_idx_cv_mutex);
-        last_committed_log_idx.store(commit_index, std::memory_order_relaxed);
-
-        should_notify = wait_commit_upto_idx.has_value() && commit_index >= wait_commit_upto_idx;
-    }
-
-    if (should_notify)
-        last_committed_log_idx_cv.notify_all();
-}
-
-bool KeeperContext::waitCommittedUpto(uint64_t log_idx, uint64_t wait_timeout_ms)
-{
-    std::unique_lock lock(last_committed_log_idx_cv_mutex);
-    wait_commit_upto_idx = log_idx;
-    bool success = last_committed_log_idx_cv.wait_for(
-        lock,
-        saturatedWaitMilliseconds(wait_timeout_ms),
-        [&] { return shutdown_called || lastCommittedIndex() >= wait_commit_upto_idx; });
-
-    wait_commit_upto_idx.reset();
-    return success;
+    last_committed_log_idx.store(commit_index, std::memory_order_relaxed);
 }
 
 bool KeeperContext::shouldLogRequests() const
