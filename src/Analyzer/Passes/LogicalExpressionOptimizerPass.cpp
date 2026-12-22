@@ -159,13 +159,20 @@ static UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodesReadin
 }
 
 /// Does an expression that the query fills in have an `and` function, also inside a subquery? The expressions are
-/// the `GROUP BY` keys (for `ROLLUP`, `CUBE`, `GROUPING SETS` and `WITH TOTALS`) and the ones of `ORDER BY ... WITH FILL`.
+/// the `GROUP BY` keys (for `ROLLUP`, `CUBE`, `GROUPING SETS` and `WITH TOTALS`), and for `WITH FILL` every expression
+/// of `ORDER BY` and of `INTERPOLATE`: in the rows that are added, the expressions before the one that is filled keep
+/// their values (`use_with_fill_by_sorting_prefix`), and the ones of `INTERPOLATE` are calculated.
 static bool filledInExpressionsHaveAnd(QueryNode & query_node)
 {
     QueryTreeNodes nodes_to_process = getGroupByKeys(query_node);
-    for (const auto & sort_node : query_node.getOrderBy().getNodes())
-        if (const auto & sort = sort_node->as<const SortNode &>(); sort.withFill())
-            nodes_to_process.push_back(sort.getExpression());
+    const auto & sort_nodes = query_node.getOrderBy().getNodes();
+    if (std::ranges::any_of(sort_nodes, [](const auto & sort_node) { return sort_node->template as<const SortNode &>().withFill(); }))
+    {
+        for (const auto & sort_node : sort_nodes)
+            nodes_to_process.push_back(sort_node->as<const SortNode &>().getExpression());
+        if (query_node.hasInterpolate())
+            nodes_to_process.push_back(query_node.getInterpolate());
+    }
 
     while (!nodes_to_process.empty())
     {

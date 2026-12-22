@@ -66,6 +66,20 @@
 0	0
 11	1
 0	0
+-- the derived comparison makes the expression the one before WITH FILL, which keeps its value in the rows that are added
+0	0
+1	1
+0	2
+0	0
+1	1
+0	2
+-- or an expression of INTERPOLATE, which is calculated for them
+0	0	0
+1	1	1
+0	1	2
+0	0	0
+1	1	1
+0	1	2
 -- the same, ROLLUP and WITH TOTALS
 0	0	10	1
 1	0	10	1
