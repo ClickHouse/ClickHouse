@@ -101,11 +101,31 @@ struct HashMapCell
 
     void setMapped(const value_type & value_) { value.second = value_.second; }
 
+    /// Numbers are little-endian in the binary form, on every platform: it is what the states of aggregate functions
+    /// are stored and sent to other servers in.
+    template <typename T>
+    static void writeBinaryPortable(const T & x, DB::WriteBuffer & wb)
+    {
+        if constexpr (requires (T & number) { DB::transformEndianness<std::endian::little, std::endian::native>(number); })
+            DB::writeBinaryLittleEndian(x, wb);
+        else
+            DB::writeBinary(x, wb);
+    }
+
+    template <typename T>
+    static void readBinaryPortable(T & x, DB::ReadBuffer & rb)
+    {
+        if constexpr (requires (T & number) { DB::transformEndianness<std::endian::little, std::endian::native>(number); })
+            DB::readBinaryLittleEndian(x, rb);
+        else
+            DB::readBinary(x, rb);
+    }
+
     /// Serialization, in binary and text form.
     void write(DB::WriteBuffer & wb) const
     {
-        DB::writeBinary(value.first, wb);
-        DB::writeBinary(value.second, wb);
+        writeBinaryPortable(value.first, wb);
+        writeBinaryPortable(value.second, wb);
     }
 
     void writeText(DB::WriteBuffer & wb) const
@@ -118,8 +138,8 @@ struct HashMapCell
     /// Deserialization, in binary and text form.
     void read(DB::ReadBuffer & rb)
     {
-        DB::readBinary(value.first, rb);
-        DB::readBinary(value.second, rb);
+        readBinaryPortable(value.first, rb);
+        readBinaryPortable(value.second, rb);
     }
 
     void readText(DB::ReadBuffer & rb)
