@@ -4250,6 +4250,15 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::createActionsFor
     if (unplaced_inputs)
         return {};
 
+    /// The callers find the filter column by its name, so a column that is the filter must be the first of its name.
+    if (!remove_filter)
+    {
+        const auto & filter_name = actions.outputs[filter_pos]->result_name;
+        for (size_t i = 0; i < filter_pos; ++i)
+            if (actions.outputs[i]->result_name == filter_name)
+                return {};
+    }
+
     if (cloned_nodes_mapping)
         *cloned_nodes_mapping = std::move(nodes_mapping);
 

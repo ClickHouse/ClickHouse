@@ -28,4 +28,7 @@ TEST(ActionsDAGPushedFilterInputs, CopyOfAnInputReadsTheColumnOfTheSameRank)
     /// The header has one `x`, so the second input has no column: the builder declines.
     const ColumnsWithTypeAndName one_x{{nullptr, type, "k"}, {nullptr, type, "x"}};
     EXPECT_FALSE(ActionsDAG::createActionsForConjunction({&filter}, one_x, nullptr, &dag.getInputs()));
+
+    /// The filter is the second `x` itself. A caller would find the first `x` by the name: the builder declines.
+    EXPECT_FALSE(ActionsDAG::createActionsForConjunction({&second_x}, all_inputs, nullptr, &dag.getInputs()));
 }
