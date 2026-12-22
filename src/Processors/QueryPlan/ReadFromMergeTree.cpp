@@ -8966,14 +8966,6 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     readStringBinary(database_name, ctx.in);
     readStringBinary(table_name, ctx.in);
 
-    /// The initiator never ships a table whose own name has the suffix, see `mergeTreeReadCanBeShipped`.
-    String parallel_replicas_read_suffix;
-    if (const size_t pos = findParallelReplicasReadSuffix(table_name); pos != std::string_view::npos)
-    {
-        parallel_replicas_read_suffix = table_name.substr(pos);
-        table_name.resize(pos);
-    }
-
     size_t num_columns = 0;
     readVarUInt(num_columns, ctx.in);
     Names column_names;
@@ -9000,6 +8992,18 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     const bool has_prewhere_info = flags & 16;
     const bool enable_parallel_reading = flags & 32;
     const bool query_condition_cache_disabled = flags & 64;
+
+    /// Only a parallel replicas read has the suffix, the initiator never ships a table whose own name has it,
+    /// see `mergeTreeReadCanBeShipped`. `make_distributed_plan` ships the table name as is.
+    String parallel_replicas_read_suffix;
+    if (enable_parallel_reading)
+    {
+        if (const size_t pos = findParallelReplicasReadSuffix(table_name); pos != std::string_view::npos)
+        {
+            parallel_replicas_read_suffix = table_name.substr(pos);
+            table_name.resize(pos);
+        }
+    }
 
     std::optional<TableExpressionModifiers::Rational> sample_size_ratio;
     std::optional<TableExpressionModifiers::Rational> sample_offset_ratio;
