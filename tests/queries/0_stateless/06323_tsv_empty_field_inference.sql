@@ -25,3 +25,9 @@ SETTINGS input_format_tsv_empty_as_default = 1;
 SELECT c1, c2 FROM format(TSV, '\tfoo\n42\tbar\n') SETTINGS input_format_tsv_detect_header = 1;
 
 SELECT c1, c2 FROM format(TSVRaw, '\tfoo\n42\tbar\n') SETTINGS input_format_tsv_detect_header = 1;
+
+SELECT sum(c1) FROM format(TSV, '1\n\n\n')
+SETTINGS input_format_tsv_skip_trailing_empty_lines = 1;
+
+SELECT sum(c1) FROM format(TSVRaw, '1\n\n\n')
+SETTINGS input_format_tsv_skip_trailing_empty_lines = 1;

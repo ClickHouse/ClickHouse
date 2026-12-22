@@ -477,7 +477,7 @@ TabSeparatedSchemaReader::TabSeparatedSchemaReader(
 
 std::optional<std::pair<VectorWithMemoryTracking<String>, DataTypes>> TabSeparatedSchemaReader::readRowAndGetFieldsAndDataTypes()
 {
-    if (buf.eof())
+    if (reader.checkForSuffix())
         return {};
 
     auto fields = reader.readRow();
