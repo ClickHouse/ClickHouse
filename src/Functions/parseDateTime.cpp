@@ -1470,9 +1470,23 @@ namespace
 
                 Int32 hour = 0;
                 ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumber2<Int32, NeedCheckSpace::No>(cur, end, fragment, hour)))
+                if (hour < 0 || hour > 23)
+                    RETURN_ERROR(
+                        ErrorCodes::CANNOT_PARSE_DATETIME,
+                        "Unable to parse fragment {} from {} because the hour of time zone offset not in range [0, 23]: {}",
+                        fragment,
+                        std::string_view(cur, end - cur),
+                        hour)
 
                 Int32 minute = 0;
                 ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumber2<Int32, NeedCheckSpace::No>(cur, end, fragment, minute)))
+                if (minute < 0 || minute > 59)
+                    RETURN_ERROR(
+                        ErrorCodes::CANNOT_PARSE_DATETIME,
+                        "Unable to parse fragment {} from {} because the minute of time zone offset not in range [0, 59]: {}",
+                        fragment,
+                        std::string_view(cur, end - cur),
+                        minute)
 
                 parsed_value.has_time_zone_offset = true;
                 parsed_value.time_zone_offset = sign * (hour * 3600 + minute * 60);
@@ -1979,6 +1993,9 @@ namespace
             static PosOrError jodaTimezone(size_t, Pos cur, Pos end, const String &, ParsedValue<error_handling, return_type> & parsed_value)
             {
                 std::string_view read_time_zone{cur, end};
+                if (read_time_zone.empty())
+                    RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Expected a time zone name for Joda pattern 'z'")
+
                 const DateLUTImpl * date_time_zone = DateLUT::tryInstance(read_time_zone);
                 if (!date_time_zone)
                     RETURN_ERROR(

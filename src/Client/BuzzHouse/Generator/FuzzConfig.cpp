@@ -1551,9 +1551,11 @@ void FuzzConfig::validateClickHouseHealth()
         /// A replicated CLEANUP merge assigned while `allow_experimental_replacing_merge_with_cleanup` was on
         /// fails on every retry once the setting is turned off, which BuzzHouse does with `ALTER ... MODIFY SETTING`
         + R"(AND NOT (startsWith("last_exception", 'Code: 344.') AND "last_exception" LIKE '%merges with CLEANUP are not allowed%'))"
-        /// A Keeper interruption fails the tasks until the session is back, and a replica that never reconnects fails check 6
+        /// A Keeper interruption fails the tasks until the session is back, and a replica that never reconnects fails check 6.
+        /// `fault_probability_before_part_commit` and `fault_probability_after_part_commit` inject one into each part commit
         + R"( AND NOT (startsWith("last_exception", 'Code: 999.') AND )"
-          R"(match("last_exception", 'Coordination error: (Connection loss|Session expired|Operation timeout)')))"
+          R"(match("last_exception", 'Coordination error: (Connection loss|Session expired|Operation timeout)|)"
+          R"(Fault injected [(](before|after) part commit[)]')))"
         + R"( AND NOT ("type" = 'MERGE_PARTS' AND startsWith("last_exception", 'Code: 234.') AND )" + always_fetch_merged_part_table + ")"
         /// Temporary data only in a filesystem cache fails the tasks while the cache has no space for the temporary file
         + R"( AND NOT (startsWith("last_exception", 'Code: 243.') AND )"
@@ -1565,18 +1567,23 @@ void FuzzConfig::validateClickHouseHealth()
     static const String unexpected_part_error = "exception != '' AND error NOT IN (236, 710) AND error NOT IN " + data_conversion_errors
         + " AND NOT (error IN " + data_function_errors + " AND exception LIKE '%while executing%FUNCTION%')"
         + " AND NOT (error = 241 AND exception LIKE '%fault injected%')"
+        /// A merge or mutation that fetches its result logs the Keeper faults injected into its part commit
+        + " AND NOT (error = 999 AND match(exception, 'Fault injected [(](before|after) part commit[)]'))"
         + " AND NOT (error = 900 AND exception LIKE '%no server is available%')"
         + " AND NOT (error = 243 AND exception LIKE '%Failed to reserve % bytes for temporary file: reason cannot evict enough space %')"
         + " AND NOT (error = 234 AND event_type = 'MergeParts' AND " + always_fetch_merged_part_logged_table + ")"
         + " AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')";
     /// `SYSTEM RESTORE DATABASE REPLICA` on a healthy database with tables fails on its replica's `digest` node, which is expected.
     /// So does the refresh of a view without APPEND into a replicated table whose Keeper path has no `{uuid}`: it creates a copy
-    /// of the target at the same path. `SYSTEM WAIT VIEW` repeats that error as `REFRESH_FAILED`
+    /// of the target at the same path. `SYSTEM WAIT VIEW` repeats that error as `REFRESH_FAILED`.
+    /// So does a `RESTORE` that creates a replicated database or table at the Keeper path stored in its backup while the
+    /// original still holds it, e.g. after a `RENAME`
     static const String expected_replica_already_exists
         = "msg NOT ILIKE '%/digest%already exists and contains unexpected value%'"
           " AND NOT (msg ILIKE '%Replica /%/replicas/% already exists.%' AND ("
           "(msg ILIKE '%(comment: refresh of %' AND message ILIKE '%(in query: (create target table))%')"
-          " OR (msg ILIKE '%Refresh failed%' AND msg ILIKE '%(REFRESH_FAILED)%')))";
+          " OR (msg ILIKE '%Refresh failed%' AND msg ILIKE '%(REFRESH_FAILED)%')))"
+          " AND NOT (msg ILIKE '%already exists%: While creating database %' OR msg ILIKE '%already exists: While creating table %')";
 
     if (processServerQuery(
             false,

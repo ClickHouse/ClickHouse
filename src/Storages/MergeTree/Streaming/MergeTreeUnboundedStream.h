@@ -26,12 +26,9 @@ class MergeTreeUnboundedStream final : public IProcessor
 {
     Status handleRunningPipeline();
     Status handleShutdown();
-    Status handleReconfiguration(const ClassifiedPartitions & partitions);
+    Status handleReconfiguration(bool has_work);
     void startRound();
     void finishRound();
-
-    bool needToEmitGlobalIdle(const ClassifiedPartitions & partitions, bool subscription_updated);
-    Status handleEmitGlobalIdle();
 
 public:
     MergeTreeUnboundedStream(
