@@ -1,0 +1,37 @@
+-- plain
+0	0
+0.2	0.4
+0.5	1
+0.8	2.8000000000000003
+1	4
+-- NaN value
+0	nan
+0.2	nan
+0.5	0
+0.8	0.6000000000000001
+1	1
+-- only NaN values
+nan
+-- level out of range
+-1	-inf
+2	inf
+nan	nan
+-- infinite values
+finite after -Inf	2
+finite before +Inf	2
+mixed infinities	nan
+negative infinity	-inf
+positive infinity	inf
+-- grouping
+1	-674702.4000000001
+-- ForEach
+[nan,1,0]
+-- ForEach with NULLs
+[-inf,inf,nan,4,NULL]	Array(Nullable(Float64))
+-- stored state
+0.6000000000000001
+-- different levels
+-- wrong calls
+-- table setting only
+0.6000000000000001
+-- settings off
