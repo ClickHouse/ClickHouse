@@ -3,7 +3,7 @@ Read-through populates the cache
 10000	49995000
 1
 10000	49995000
-Rewrite of a file at the same path is not served stale from the cache
+Replacement of files at the same paths is not served stale from the cache
 10000	1049995000
 Mutation and merge after priming
 10000	1049995010

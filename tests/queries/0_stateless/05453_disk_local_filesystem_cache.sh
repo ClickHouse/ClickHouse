@@ -27,18 +27,45 @@ ${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(v) FROM t_cached_a SETTINGS $R
 ${CLICKHOUSE_CLIENT} --query "SELECT count() > 0 FROM system.filesystem_cache WHERE cache_name = '$CACHE_NAME'"
 ${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(v) FROM t_cached_a SETTINGS $READ_CACHED"
 
-echo 'Rewrite of a file at the same path is not served stale from the cache'
+echo 'Replacement of files at the same paths is not served stale from the cache'
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE t_cached_b (x UInt64, v UInt64) ENGINE = MergeTree ORDER BY x
     SETTINGS storage_policy = 'local_disk_cached'"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM STOP MERGES t_cached_b"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO t_cached_b SELECT number, number + 100000 FROM numbers(10000)"
 
-part_a=$(${CLICKHOUSE_CLIENT} --query "SELECT path FROM system.parts WHERE database = currentDatabase() AND table = 't_cached_a' AND name = 'all_1_1_0'")
-part_b=$(${CLICKHOUSE_CLIENT} --query "SELECT path FROM system.parts WHERE database = currentDatabase() AND table = 't_cached_b' AND name = 'all_1_1_0'")
-${CLICKHOUSE_CLIENT} --query "ALTER TABLE t_cached_a DETACH PART 'all_1_1_0'"
-cp -f "${part_b}"/* "$(dirname "$part_a")/detached/all_1_1_0/"
-${CLICKHOUSE_CLIENT} --query "ALTER TABLE t_cached_a ATTACH PART 'all_1_1_0'"
+if ! part_a=$(${CLICKHOUSE_CLIENT} --query "SELECT path FROM system.parts WHERE database = currentDatabase() AND table = 't_cached_a' AND name = 'all_1_1_0'") || [ -z "$part_a" ] || [ ! -d "$part_a" ]; then
+    echo 'Cannot find source part for same-path replacement' >&2
+    exit 1
+fi
+if ! part_b=$(${CLICKHOUSE_CLIENT} --query "SELECT path FROM system.parts WHERE database = currentDatabase() AND table = 't_cached_b' AND name = 'all_1_1_0'") || [ -z "$part_b" ] || [ ! -d "$part_b" ]; then
+    echo 'Cannot find replacement source part' >&2
+    exit 1
+fi
+if ! ${CLICKHOUSE_CLIENT} --query "ALTER TABLE t_cached_a DETACH PART 'all_1_1_0'"; then
+    echo 'Cannot detach part for same-path replacement' >&2
+    exit 1
+fi
+detached_part="$(dirname "$part_a")/detached/all_1_1_0"
+if [ ! -d "$detached_part" ]; then
+    echo 'Detached destination directory is missing' >&2
+    exit 1
+fi
+staging_dir=$(mktemp -d "$(dirname "$detached_part")/.all_1_1_0.XXXXXX") || { echo 'Cannot create staging directory for part replacement' >&2; exit 1; }
+# Allocate every replacement inode before unlinking any of the original files.
+if ! cp -p "$part_b"/* "$staging_dir"/ || ! mv -f "$staging_dir"/* "$detached_part"/; then
+    echo 'Cannot replace detached part files' >&2
+    rm -rf "$staging_dir"
+    exit 1
+fi
+if ! rmdir "$staging_dir"; then
+    echo 'Cannot remove part replacement staging directory' >&2
+    exit 1
+fi
+if ! ${CLICKHOUSE_CLIENT} --query "ALTER TABLE t_cached_a ATTACH PART 'all_1_1_0'"; then
+    echo 'Cannot attach replaced part' >&2
+    exit 1
+fi
 ${CLICKHOUSE_CLIENT} --query "SYSTEM CLEAR MARK CACHE"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM CLEAR UNCOMPRESSED CACHE"
 # t_cached_a now holds the data of t_cached_b (sum(v) = sum(number + 100000)).

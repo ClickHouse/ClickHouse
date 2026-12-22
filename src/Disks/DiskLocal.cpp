@@ -14,7 +14,6 @@
 #include <Common/formatReadable.h>
 #include <Disks/IO/createReadBufferFromFileBase.h>
 #include <IO/ReadBufferFromFile.h>
-#include <IO/ReadBufferFromFileDescriptor.h>
 #include <IO/ReadPipeline.h>
 #include <Disks/loadLocalDiskConfig.h>
 #include <Disks/TemporaryFileOnDisk.h>
@@ -65,6 +64,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int UNKNOWN_ELEMENT_IN_CONFIG;
     extern const int PATH_ACCESS_DENIED;
     extern const int LOGICAL_ERROR;
@@ -90,12 +90,9 @@ namespace
 
 std::atomic<UInt64> unsettled_file_reads{0};
 
-FileCacheKey makeLocalFileCacheKey(const struct stat & file_stat)
+FileCacheKey makeLocalFileCacheKey(const PlatformFileVersion & file_version)
 {
-    return FileCacheKey::fromPath(fmt::format(
-        "local:{}:{}",
-        static_cast<UInt64>(file_stat.st_dev),
-        static_cast<UInt64>(file_stat.st_ino)));
+    return FileCacheKey::fromPath(fmt::format("local:{}:{}", file_version.device_id, file_version.file_id));
 }
 
 /// Frozen clones created by `ALTER TABLE ... FREEZE` live under a `shadow` directory component.
@@ -515,17 +512,22 @@ void DiskLocal::invalidateCacheEntry(const String & path) const
 {
     if (!filesystem_cache || !filesystem_cache->isInitialized())
         return;
-    struct stat file_stat{};
-    if (0 != ::stat((fs::path(disk_path) / path).c_str(), &file_stat) || !S_ISREG(file_stat.st_mode))
+    const auto full_path = absolutePath(path);
+    PlatformFileVersion file_version;
+    if (platformFileVersion(pathToString(full_path), file_version) != 0 || !file_version.is_regular_file)
         return;
 
     /// A frozen clone is a hard link to the live part: removing it (`UNFREEZE`) keeps the content and identity of the live
     /// file, so its entry must survive. Any other removal evicts even if `st_nlink > 1`: another link (e.g. a backup copy
     /// deleted outside the server) may outlive this one without this disk observing its unlink.
-    if (file_stat.st_nlink > 1 && isFrozenClonePath(path))
-        return;
+    if (isFrozenClonePath(path))
+    {
+        std::error_code error;
+        if (fs::hard_link_count(full_path, error) > 1 && !error)
+            return;
+    }
 
-    filesystem_cache->removeKeyIfExists(makeLocalFileCacheKey(file_stat), FileCache::getCommonOrigin().user_id);
+    filesystem_cache->removeKeyIfExists(makeLocalFileCacheKey(file_version), FileCache::getCommonOrigin().user_id);
 }
 
 void DiskLocal::invalidateCacheTree(const String & path) const
@@ -569,7 +571,7 @@ void DiskLocal::prepareRead(
         cached_settings.filesystem_cache_settings.allow_background_download_during_fetch = false;
 
         pipeline.setSource(
-            [file_path = full_path.string(), read_hint, file_stat](const StoredObject & object, const ReadSettings & read_settings, bool, bool)
+            [file_path = full_path_string, read_hint, file_version_info](const StoredObject & object, const ReadSettings & read_settings, bool, bool)
             {
                 /// Same buffer sizing as `createReadBufferFromFileBase` for the `pread` method without `O_DIRECT`.
                 const size_t hint = read_hint.value_or(0);
@@ -579,7 +581,7 @@ void DiskLocal::prepareRead(
                 if (object.bytes_size < buffer_size)
                     buffer_size = object.bytes_size;
 
-                std::unique_ptr<ReadBufferFromFileBase> buffer = std::make_unique<DropReadPagesReadBuffer>(
+                auto buffer = std::make_unique<DropReadPagesReadBuffer>(
                     file_path,
                     buffer_size,
                     O_RDONLY | O_CLOEXEC,
@@ -588,12 +590,11 @@ void DiskLocal::prepareRead(
                     object.bytes_size,
                     read_settings.local_throttler);
 
-                /// The cache key was derived from `file_stat`; make sure the path was not replaced in between.
-                const auto & fd_buffer = dynamic_cast<const ReadBufferFromFileDescriptor &>(*buffer);
-                struct stat opened_stat{};
-                if (0 != ::fstat(fd_buffer.getFD(), &opened_stat))
+                /// The cache key was derived from `file_version_info`; make sure the path was not replaced in between.
+                PlatformFileVersion opened_file_version;
+                if (platformFileVersionOfDescriptor(buffer->getFD(), opened_file_version) != 0)
                     ErrnoException::throwFromPath(ErrorCodes::CANNOT_STAT, file_path, "Cannot fstat {}", file_path);
-                if (opened_stat.st_dev != file_stat.st_dev || opened_stat.st_ino != file_stat.st_ino)
+                if (opened_file_version.device_id != file_version_info.device_id || opened_file_version.file_id != file_version_info.file_id)
                     throw Exception(ErrorCodes::CANNOT_STAT, "File {} was replaced while being read", file_path);
 
                 return buffer;
@@ -603,8 +604,8 @@ void DiskLocal::prepareRead(
 
         pipeline.needFilesystemCache(
             filesystem_cache,
-            makeLocalFileCacheKey(file_stat),
-            filesystem_cache->getCommonOriginWithSegmentKeyType(full_path.string()),
+            makeLocalFileCacheKey(file_version_info),
+            filesystem_cache->getCommonOriginWithSegmentKeyType(full_path_string),
             cached_settings.filesystem_cache_settings,
             Context::getGlobalContextInstance()->getFilesystemCacheLog());
         return;
@@ -666,10 +667,11 @@ DiskLocal::writeFile(const String & path, size_t buf_size, WriteMode mode, const
 {
     invalidateCacheEntry(path);
 
-    auto full_path = pathToGenericString(absolutePath(path));
+    auto full_path = absolutePath(path);
+    auto full_path_string = pathToString(full_path);
     int flags = (mode == WriteMode::Append) ? (O_APPEND | O_CREAT | O_WRONLY) : -1;
     auto buffer = std::make_unique<WriteBufferFromFile>(
-        full_path,
+        full_path_string,
         buf_size,
         flags,
         settings.local_throttler,
@@ -684,18 +686,18 @@ DiskLocal::writeFile(const String & path, size_t buf_size, WriteMode mode, const
         || settings.is_initial_access_check || full_path.extension() == ".tmp")
         return buffer;
 
-    struct stat file_stat{};
-    if (0 != ::fstat(buffer->getFD(), &file_stat))
-        ErrnoException::throwFromPath(ErrorCodes::CANNOT_STAT, full_path, "Cannot fstat {}", full_path);
+    PlatformFileVersion file_version;
+    if (platformFileVersionOfDescriptor(buffer->getFD(), file_version) != 0)
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_STAT, full_path_string, "Cannot fstat {}", full_path_string);
 
     return std::make_unique<CachedOnDiskWriteBufferFromFile>(
         std::move(buffer),
         filesystem_cache,
-        full_path.string(),
-        makeLocalFileCacheKey(file_stat),
+        full_path_string,
+        makeLocalFileCacheKey(file_version),
         CurrentThread::isInitialized() && CurrentThread::get().tryGetQueryContext() ? std::string(CurrentThread::getQueryId()) : "",
         settings,
-        filesystem_cache->getCommonOriginWithSegmentKeyType(full_path.string()),
+        filesystem_cache->getCommonOriginWithSegmentKeyType(full_path_string),
         Context::getGlobalContextInstance()->getFilesystemCacheLog(),
         /* is_distributed_cache */ false);
 }
@@ -1078,10 +1080,6 @@ void registerDiskLocal(DiskFactory & factory, bool global_skip_access_check)
         if (custom_disk && !attach)
             checkCustomLocalDiskPath(path, context);
 
-        for (const auto & [disk_name, disk_ptr] : map)
-            if (path == disk_ptr->getPath())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Disk {} and disk {} cannot have the same path ({})", name, disk_name, path);
-
         /// Optional filesystem cache on a second (faster) disk, a nested section of the disk:
         /// <filesystem_cache><path>/nvme/cache/</path><max_size>...</max_size></filesystem_cache>
         FileCachePtr filesystem_cache;
@@ -1096,7 +1094,7 @@ void registerDiskLocal(DiskFactory & factory, bool global_skip_access_check)
             /// runs, and a different prefix in the two builds makes `FileCacheFactory::getOrCreate` reject the second one.
             String cache_path_prefix = context->getServerSettings()[ServerSetting::filesystem_caches_path].value;
             if (cache_path_prefix.empty())
-                cache_path_prefix = pathToGenericString(absolutePath(path)) / "caches";
+                cache_path_prefix = pathToGenericString(pathFromString(context->getPath()) / "caches");
 
             /// Write-through by default: the cache is meant for a fast disk next to a slow one, and files written
             /// by `INSERT`, merges and fetches are read soon after. A cache of a local disk can opt out explicitly.
