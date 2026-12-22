@@ -2,6 +2,7 @@
 #include <Databases/TablesDependencyGraph.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/InterpreterFactory.h>
@@ -1126,7 +1127,12 @@ void InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind kind, ContextPtr 
             /// For Replicated database
             drop_context->setQueryKindReplicatedDatabaseInternal();
             if (!propagate_metadata_transaction)
+            {
+                /// Without the transaction the size check can't see that this replica follows the initiator's decision.
+                if (isSecondaryDDLReplay(current_context) && !current_context->isRecoveryFromStoredMetadata())
+                    drop_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
                 drop_context->resetZooKeeperMetadataTransaction();
+            }
         }
         InterpreterDropQuery drop_interpreter(ast_drop_query, drop_context);
         drop_interpreter.execute();
