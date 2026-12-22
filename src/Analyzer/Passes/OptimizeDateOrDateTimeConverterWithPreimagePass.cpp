@@ -32,9 +32,9 @@ extern const int LOGICAL_ERROR;
 namespace
 {
 
-/// The argument of a function takes the place of the function, and it does so twice in `x >= 3 AND x < 4`:
-/// it must be an expression that is the same wherever it is written.
-bool canBeWrittenTwice(const QueryTreeNodePtr & node)
+/// Is the expression the same value wherever it is written in a filter? Only then a condition on one occurrence
+/// says something about another one.
+bool isSameWhereverWritten(const QueryTreeNodePtr & node)
 {
     std::vector<const IQueryTreeNode *> nodes_to_process{node.get()};
     while (!nodes_to_process.empty())
@@ -54,6 +54,122 @@ bool canBeWrittenTwice(const QueryTreeNodePtr & node)
                 nodes_to_process.push_back(child.get());
     }
     return true;
+}
+
+/// A set of floating-point values without NaN: an interval, whose ends may be infinite.
+struct FloatInterval
+{
+    Float64 lower = -std::numeric_limits<Float64>::infinity();
+    Float64 upper = std::numeric_limits<Float64>::infinity();
+    bool is_lower_included = true;
+    bool is_upper_included = true;
+
+    [[nodiscard]] bool isEmpty() const { return lower > upper || (lower == upper && !(is_lower_included && is_upper_included)); }
+
+    [[nodiscard]] bool has(Float64 value) const
+    {
+        return (value > lower || (value == lower && is_lower_included)) && (value < upper || (value == upper && is_upper_included));
+    }
+
+    /// Is every value of `other`, which is not empty, a value of this interval?
+    [[nodiscard]] bool hasAll(const FloatInterval & other) const
+    {
+        return (lower < other.lower || (lower == other.lower && (is_lower_included || !other.is_lower_included)))
+            && (upper > other.upper || (upper == other.upper && (is_upper_included || !other.is_upper_included)));
+    }
+
+    void intersectWith(const FloatInterval & other)
+    {
+        if (other.lower > lower || (other.lower == lower && !other.is_lower_included))
+        {
+            lower = other.lower;
+            is_lower_included = other.is_lower_included;
+        }
+        if (other.upper < upper || (other.upper == upper && !other.is_upper_included))
+        {
+            upper = other.upper;
+            is_upper_included = other.is_upper_included;
+        }
+    }
+};
+
+/// The values `x` with `x <comparator> constant`, for every comparison but `!=`: it is true for a NaN.
+FloatInterval getIntervalOfComparison(const String & comparator, Float64 constant)
+{
+    FloatInterval interval;
+    if (comparator == "equals")
+    {
+        interval.lower = constant;
+        interval.upper = constant;
+    }
+    else if (comparator == "less" || comparator == "lessOrEquals")
+    {
+        interval.upper = constant;
+        interval.is_upper_included = comparator == "lessOrEquals";
+    }
+    else if (comparator == "greater" || comparator == "greaterOrEquals")
+    {
+        interval.lower = constant;
+        interval.is_lower_included = comparator == "greaterOrEquals";
+    }
+    else
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Comparison {} has no interval of values", comparator);
+    return interval;
+}
+
+/// The number as a `Float64`, if it is the same number: a comparison of a float with it is then a comparison of two
+/// `Float64`. Every integer up to 2^53 is a `Float64`.
+std::optional<Float64> tryGetExactFloat(const Field & field)
+{
+    static constexpr UInt64 max_exact_integer = 1ULL << 53;
+    switch (field.getType())
+    {
+        case Field::Types::UInt64:
+        {
+            const auto value = field.safeGet<UInt64>();
+            if (value > max_exact_integer)
+                return {};
+            return static_cast<Float64>(value);
+        }
+        case Field::Types::Int64:
+        {
+            const auto value = field.safeGet<Int64>();
+            if (value > static_cast<Int64>(max_exact_integer) || value < -static_cast<Int64>(max_exact_integer))
+                return {};
+            return static_cast<Float64>(value);
+        }
+        case Field::Types::Float64:
+        {
+            const auto value = field.safeGet<Float64>();
+            if (std::isnan(value))
+                return {};
+            return value;
+        }
+        default:
+            return {};
+    }
+}
+
+/// The values `x` with `f(x) <comparator> constant`, where `preimage` is the left-closed and right-open interval
+/// of `f(x) = constant`: the function does not decrease, so `floor(x) <= 3` is `x < 4`. Not for `!=`.
+std::optional<FloatInterval> getIntervalOfFunctionComparison(const String & comparator, const FieldInterval & preimage)
+{
+    const auto first = tryGetExactFloat(preimage.first);
+    const auto second = tryGetExactFloat(preimage.second);
+    if (!first || !second)
+        return {};
+
+    if (comparator == "equals")
+        return FloatInterval{.lower = *first, .upper = *second, .is_lower_included = true, .is_upper_included = false};
+    if (comparator == "less")
+        return getIntervalOfComparison("less", *first);
+    if (comparator == "lessOrEquals")
+        return getIntervalOfComparison("less", *second);
+    if (comparator == "greater")
+        return getIntervalOfComparison("greaterOrEquals", *second);
+    if (comparator == "greaterOrEquals")
+        return getIntervalOfComparison("greaterOrEquals", *first);
+    return {};
 }
 
 /// The operands of a conjunction, with the operands of the conjunctions inside it in their place.
@@ -214,36 +330,45 @@ public:
     }
 
 private:
-    /** In the conjunction of a filter, replaces a comparison of a function of a float with a constant by comparisons
-      * of the argument of the function, for a function that knows its preimage:
-      *     floor(x) = 3 AND x > 10  ->  x >= 3 AND x < 4 AND x > 10,  which is `false` for the optimizations of comparisons.
+    /** Uses the preimage of a function to simplify a filter that has a comparison of the function of a float with
+      * a constant and comparisons of the argument of the function with constants. `floor(x) = 3` holds for `x` from 3
+      * to 4, which is the preimage of 3, so:
+      *     floor(x) = 3 AND x > 10    ->  false
+      *     floor(x) = 3 AND x >= 2    ->  floor(x) = 3
+      *     floor(x) >= 3 AND x >= 5   ->  x >= 5
       *
-      * It is done only if the conjunction has another comparison of the argument with a constant: then the conditions
-      * on the argument are intersected. Alone, `floor(x) = 3` is kept. The index analysis reads it through the
-      * monotonicity of the function already, two comparisons are slower to calculate than the function with one
-      * comparison, and an index or a projection on `floor(x)` could not be used for the range of `x`.
-      * For the last reason the comparison that is replaced stays in the conjunction as a hint for the indexes.
+      * The comparison of the function is not replaced by the comparisons of the argument that are equal to it,
+      * `x >= 3 AND x < 4`. The index analysis reads `floor(x) = 3` through the monotonicity of the function already,
+      * and the range is slower to calculate: its two comparisons are two steps of a filter, while `floor` is one
+      * vectorized pass. So a condition is only removed here, never added.
+      *
+      * A comparison of the function that is removed stays as a hint for the indexes on the function.
       */
     void optimizeNumericFilter(QueryTreeNodePtr & filter) const
     {
-        const auto * and_node = filter->as<FunctionNode>();
-        if (!and_node || and_node->getFunctionName() != "and")
-            return;
-
         QueryTreeNodes conjuncts;
-        collectConjuncts(*and_node, conjuncts);
+        const auto * and_node = filter->as<FunctionNode>();
+        if (and_node && and_node->getFunctionName() == "and")
+            collectConjuncts(*and_node, conjuncts);
+        else
+            conjuncts.push_back(filter);
 
         struct FunctionComparison
         {
             size_t index;
-            String comparator;
-            FunctionBasePtr function;
+            /// The values of the argument that pass the comparison.
+            FloatInterval interval;
             QueryTreeNodePtr argument;
-            const ConstantNode * literal;
+        };
+        struct ArgumentComparison
+        {
+            size_t index;
+            String comparator;
+            Float64 constant;
         };
         std::vector<FunctionComparison> function_comparisons;
-        /// The expressions that are compared with a constant themselves.
-        QueryTreeNodePtrWithLocalHashSet compared_expressions;
+        /// The comparisons of an expression with constants, for the expressions that are not such functions.
+        QueryTreeNodePtrWithLocalHashMap<std::vector<ArgumentComparison>> argument_comparisons;
 
         for (size_t i = 0; i < conjuncts.size(); ++i)
         {
@@ -259,82 +384,151 @@ private:
                 continue;
 
             const auto * literal = lhs_literal ? lhs_literal : rhs_literal;
+            if (!isNativeNumber(literal->getResultType()))
+                continue;
+
             const auto & expression = lhs_literal ? arguments[1] : arguments[0];
+            const auto comparator = lhs_literal ? swapped_comparison : comparison->getFunctionName();
             const auto * function_node = expression->as<FunctionNode>();
             const auto function = function_node && function_node->isOrdinaryCall() ? function_node->getFunction() : nullptr;
 
-            /// The preimage interface does not receive the constant arguments of a function, such as the scale of `floor`.
-            if (function && function->hasInformationAboutPreimage() && function_node->getArguments().getNodes().size() == 1
-                && isFloat(removeNullable(function_node->getArguments().getNodes().front()->getResultType())))
+            if (function && function->hasInformationAboutPreimage())
             {
-                function_comparisons.push_back(
-                    {i,
-                     lhs_literal ? swapped_comparison : comparison->getFunctionName(),
-                     function,
-                     function_node->getArguments().getNodes().front(),
-                     literal});
+                /// The preimage interface does not receive the constant arguments of a function, such as the scale of `floor`.
+                if (function_node->getArguments().getNodes().size() != 1)
+                    continue;
+
+                /// `floor(x) != 3` is true for a NaN, which is outside of every interval.
+                const auto & argument = function_node->getArguments().getNodes().front();
+                const auto argument_type = removeNullable(argument->getResultType());
+                if (comparator == "notEquals" || !isFloat(argument_type) || !isSameWhereverWritten(argument))
+                    continue;
+
+                const auto preimage = function->getPreimage(*argument_type, literal->getValue());
+                const auto interval = preimage ? getIntervalOfFunctionComparison(comparator, *preimage) : std::nullopt;
+                if (interval)
+                    function_comparisons.push_back({i, *interval, argument});
             }
-            else
-                compared_expressions.insert(expression);
+            else if (isFloat(removeNullable(expression->getResultType())))
+            {
+                if (const auto constant = tryGetExactFloat(literal->getValue()))
+                    argument_comparisons[expression].push_back({i, comparator, *constant});
+            }
         }
 
-        if (function_comparisons.empty() || compared_expressions.empty())
+        if (function_comparisons.empty())
             return;
 
-        std::vector<QueryTreeNodes> replacements(conjuncts.size());
-        bool is_anything_replaced = false;
-        for (const auto & [index, comparator, function, argument, literal] : function_comparisons)
+        /// A comparison of a function either removes comparisons of its argument and stays, or is removed because of
+        /// them. So everything that is removed follows from what stays.
+        std::vector<bool> is_removed(conjuncts.size());
+        std::vector<bool> is_function_removed(conjuncts.size());
+        bool is_anything_removed = false;
+        bool is_always_false = false;
+
+        for (const auto & [index, interval, argument] : function_comparisons)
         {
-            /// `floor(x) != 3` is true for a NaN, which is outside of every interval.
-            if (comparator == "notEquals" || !isNativeNumber(literal->getResultType()))
-                continue;
-
-            if (!compared_expressions.contains(argument) || !canBeWrittenTwice(argument))
-                continue;
-
-            const auto preimage = function->getPreimage(*removeNullable(argument->getResultType()), literal->getValue());
-            if (!preimage)
-                continue;
-
-            const auto first = std::make_shared<ConstantNode>(preimage->first);
-            const auto second = std::make_shared<ConstantNode>(preimage->second);
-            auto & replacement = replacements[index];
-            if (comparator == "equals")
+            /// `floor(x) = 3.5`
+            if (interval.isEmpty())
             {
-                replacement.push_back(createFunctionNode("greaterOrEquals", argument, first));
-                replacement.push_back(createFunctionNode("less", argument, second));
+                is_always_false = true;
+                break;
             }
-            else if (comparator == "greater")
-                replacement.push_back(createFunctionNode("greaterOrEquals", argument, second));
-            else if (comparator == "lessOrEquals")
-                replacement.push_back(createFunctionNode("less", argument, second));
-            else
-                replacement.push_back(createFunctionNode(comparator, argument, first));
 
-            /// An index on the function itself is still asked through the comparison that is replaced.
-            auto index_hint = std::make_shared<FunctionNode>("indexHint");
-            index_hint->getArguments().getNodes().push_back(conjuncts[index]);
-            index_hint->resolveAsFunction(FunctionIndexHint::createImplied());
-            replacement.push_back(std::move(index_hint));
-            is_anything_replaced = true;
+            const auto it = argument_comparisons.find(argument);
+            if (it == argument_comparisons.end())
+                continue;
+
+            /// The values of the argument that pass its own comparisons, but for `!=`.
+            FloatInterval values;
+            bool has_values = false;
+            for (const auto & argument_comparison : it->second)
+            {
+                if (argument_comparison.comparator == "notEquals")
+                    continue;
+                values.intersectWith(getIntervalOfComparison(argument_comparison.comparator, argument_comparison.constant));
+                has_values = true;
+            }
+
+            auto common = interval;
+            common.intersectWith(values);
+            if (common.isEmpty())
+                is_always_false = true;
+
+            /// One value is left, and `!=` does not allow it.
+            for (const auto & argument_comparison : it->second)
+                if (argument_comparison.comparator == "notEquals" && common.lower == common.upper && argument_comparison.constant == common.lower)
+                    is_always_false = true;
+
+            if (is_always_false)
+                break;
+
+            if (has_values && interval.hasAll(values))
+            {
+                is_removed[index] = true;
+                is_function_removed[index] = true;
+                is_anything_removed = true;
+                continue;
+            }
+
+            for (const auto & argument_comparison : it->second)
+            {
+                const bool is_implied = argument_comparison.comparator == "notEquals"
+                    ? !interval.has(argument_comparison.constant)
+                    : getIntervalOfComparison(argument_comparison.comparator, argument_comparison.constant).hasAll(interval);
+                if (is_implied)
+                {
+                    is_removed[argument_comparison.index] = true;
+                    is_anything_removed = true;
+                }
+            }
         }
 
-        if (!is_anything_replaced)
+        const auto type = filter->getResultType();
+        if (is_always_false)
+        {
+            if (isUInt8(removeNullable(type)))
+                filter = std::make_shared<ConstantNode>(0u, type);
+            return;
+        }
+
+        if (!is_anything_removed)
             return;
 
-        auto new_filter = std::make_shared<FunctionNode>("and");
-        new_filter->markAsOperator();
-        auto & new_conjuncts = new_filter->getArguments().getNodes();
+        QueryTreeNodes new_conjuncts;
+        QueryTreeNodes index_hints;
         for (size_t i = 0; i < conjuncts.size(); ++i)
         {
-            if (replacements[i].empty())
-                new_conjuncts.push_back(std::move(conjuncts[i]));
-            else
-                new_conjuncts.append_range(replacements[i]);
+            if (!is_removed[i])
+            {
+                new_conjuncts.push_back(conjuncts[i]);
+            }
+            else if (is_function_removed[i])
+            {
+                /// An index on the function itself is still asked through the comparison that is removed.
+                auto index_hint = std::make_shared<FunctionNode>("indexHint");
+                index_hint->getArguments().getNodes().push_back(conjuncts[i]);
+                index_hint->resolveAsFunction(FunctionIndexHint::createImplied());
+                index_hints.push_back(std::move(index_hint));
+            }
         }
-        resolveOrdinaryFunctionNodeByName(*new_filter, "and", getContext());
+        new_conjuncts.append_range(index_hints);
 
-        const auto & type = filter->getResultType();
+        /// A comparison of a function is what is left alone: the comparisons of its argument are removed because of it.
+        QueryTreeNodePtr new_filter;
+        if (new_conjuncts.size() == 1)
+        {
+            new_filter = new_conjuncts.front();
+        }
+        else
+        {
+            auto new_and_node = std::make_shared<FunctionNode>("and");
+            new_and_node->markAsOperator();
+            new_and_node->getArguments().getNodes() = std::move(new_conjuncts);
+            resolveOrdinaryFunctionNodeByName(*new_and_node, "and", getContext());
+            new_filter = std::move(new_and_node);
+        }
+
         if (new_filter->getResultType()->equals(*type) && new_filter->getResultType()->getName() == type->getName())
             filter = std::move(new_filter);
     }
