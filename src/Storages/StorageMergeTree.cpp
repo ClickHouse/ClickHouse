@@ -298,7 +298,7 @@ public:
         /// server would go on with a disk whose memory lacks what the failed transaction left in the storage. The
         /// takeover that follows the step-down reads the disk again, like after any other change of the leader.
         if (const auto locked = election.lock())
-            locked->stepDownFromEpoch(epoch);
+            locked->onStorageRollbackAbandoned(epoch);
     }
 
 private:
@@ -6350,6 +6350,11 @@ UInt64 StorageMergeTree::currentLeadershipEpoch() const
 String StorageMergeTree::getLeadershipEpochName(UInt64 epoch) const
 {
     return leader_election_ptr ? leader_election_ptr->getLeadershipEpochName(epoch) : String();
+}
+
+UInt64 StorageMergeTree::getAbandonedStorageRollbacks() const
+{
+    return leader_election_ptr ? leader_election_ptr->getAbandonedStorageRollbacks() : 0;
 }
 
 void StorageMergeTree::stepDownFromLeadershipEpoch(UInt64 epoch) const noexcept
