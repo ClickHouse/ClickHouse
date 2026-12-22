@@ -4,6 +4,7 @@
 
 #include <limits>
 #include <optional>
+#include <string_view>
 
 namespace DB
 {
@@ -74,16 +75,29 @@ struct BoundSplit
     BoundActions second;
 };
 
-/// `actions` over `header` is the expression that `split` came from. The step of `split.first` returns the outputs
-/// that `split` gave it, in their order, then the columns that pass through. It does not return
-/// `removed_first_output`, for example the predicate that a filter removes: no input of `split.second` reads it.
-/// The caller accounts for other changes of the outputs of `split.first` and of the inputs of `split.second`.
-/// Returns nothing when the rule of names does not find the binding of a part: such a part cannot be a step.
+/// `actions` over a header of `header_columns` columns is the expression that `split` came from. The step of
+/// `split.first` returns the outputs that `split` gave it, in their order, then the columns that pass through.
+/// It does not return `removed_first_output`, for example the predicate that a filter removes: no input of
+/// `split.second` reads it. The caller accounts for other changes of the outputs of `split.first` and of the
+/// inputs of `split.second`.
+/// The rule of names may not find these bindings, so the parts are for execution by positions only.
+[[nodiscard]] BoundSplit bindSplit(
+    const BoundActions & actions,
+    size_t header_columns,
+    ActionsDAG::SplitResult split,
+    std::optional<size_t> removed_first_output = {});
+
+/// `bindSplit` for parts that become steps. Returns nothing when the rule of names does not find the binding
+/// of a part: such a part cannot be a step.
 [[nodiscard]] std::optional<BoundSplit> tryBindSplit(
     const BoundActions & actions,
     const Block & header,
     ActionsDAG::SplitResult split,
     std::optional<size_t> removed_first_output = {});
+
+/// Throws unless `actual` has the layout of `expected`: the same number of columns, and at each position the same
+/// name and type. A column can differ in representation, for example a constant in place of a full column.
+void checkHeaderLayout(const Block & actual, const Block & expected, std::string_view description);
 
 /// Makes the expression read the columns of `input_header` that pass through, returns them in their order after
 /// its outputs, and returns `node` under `name` after them. So the other columns of the output header keep

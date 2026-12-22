@@ -153,6 +153,10 @@ public:
     /// `executeOnColumns` consumes `columns` (chunk data, in `header` order) and returns the result
     /// columns in `getSampleBlock()` order. It assumes `allow_duplicates_in_input == false`.
     [[nodiscard]] VectorWithMemoryTracking<ssize_t> getInputPositions(const Block & header) const;
+    /// The same mapping for inputs that are bound already: `bound_positions[i]` is the position in `header`
+    /// that input `i` of the DAG reads, if any. Throws unless each position is a column of `header` that one input reads.
+    [[nodiscard]] VectorWithMemoryTracking<ssize_t> getInputPositions(
+        const Block & header, const ActionsDAG::InputPositions & bound_positions) const;
     Columns executeOnColumns(
         Columns columns,
         const Block & header,

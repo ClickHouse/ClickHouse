@@ -44,6 +44,7 @@ namespace ErrorCodes
 {
     extern const int ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER;
     extern const int LOGICAL_ERROR;
+    extern const int UNKNOWN_IDENTIFIER;
 }
 
 namespace Setting
@@ -248,13 +249,12 @@ VectorWithMemoryTracking<ConstantColumnPosition> getConstantColumnPositionsAfter
 
 VectorWithMemoryTracking<ConstantColumnPosition> collectConstantColumnsAfterFilter(
     const ActionsDAG & dag,
-    const String & filter_column_name,
+    const ActionsDAG::Node * filter,
     const Block & transformed_header)
 {
     VectorWithMemoryTracking<ConstantColumnPosition> result;
     UnorderedSetWithMemoryTracking<size_t> added_positions;
 
-    const auto * filter = &dag.findInOutputs(filter_column_name);
     StackWithMemoryTracking<const ActionsDAG::Node *> nodes;
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
     nodes.push(filter);
@@ -318,16 +318,16 @@ auto incrementProfileEvents = [](size_t num_rows, const Columns & columns)
 
 /// The part of transformHeader after the expression: validate the filter column type
 /// and remove the filter column if requested.
-static Block checkAndRemoveFilterColumn(Block result, const String & filter_column_name, bool remove_filter_column)
+static Block checkAndRemoveFilterColumn(Block result, size_t filter_column_position, bool remove_filter_column)
 {
-    auto filter_type = result.getByName(filter_column_name).type;
-    if (!FilterTransform::canUseType(filter_type))
+    const auto & filter_column = result.getByPosition(filter_column_position);
+    if (!FilterTransform::canUseType(filter_column.type))
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER,
             "Illegal type {} of column {} for filter. Must be native integer or float type",
-            filter_type->getName(), filter_column_name);
+            filter_column.type->getName(), filter_column.name);
 
     if (remove_filter_column)
-        result.erase(filter_column_name);
+        result.erase(filter_column_position);
 
     return result;
 }
@@ -400,8 +400,19 @@ Block FilterTransform::transformHeader(
 {
     /// updateHeader (dry-run evaluation) correctly handles constant propagation,
     /// unlike expression->execute() which would fail with not-ready sets.
-    return checkAndRemoveFilterColumn(
-        expression ? expression->updateHeader(header) : header, filter_column_name, remove_filter_column);
+    Block result = expression ? expression->updateHeader(header) : header;
+    const size_t filter_column_position = result.getPositionByName(filter_column_name);
+    return checkAndRemoveFilterColumn(std::move(result), filter_column_position, remove_filter_column);
+}
+
+FilterTransform::Binding FilterTransform::bindByNames(
+    const Block & header, const Block & transformed_header, const ExpressionActions * expression, const String & filter_column_name)
+{
+    Binding binding;
+    if (expression)
+        binding.input_positions = expression->getInputPositions(header);
+    binding.filter_column_position = transformed_header.getPositionByName(filter_column_name);
+    return binding;
 }
 
 FilterTransform::FilterTransform(
@@ -440,15 +451,67 @@ FilterTransform::FilterTransform(
     std::optional<std::pair<UInt64, String>> condition_,
     bool update_row_numbers_info_,
     std::optional<bool> optimize_constant_columns_after_filter_)
+    : FilterTransform(
+            header_,
+            transformed_header_,
+            expression_,
+            bindByNames(*header_, *transformed_header_, expression_.get(), filter_column_name_),
+            remove_filter_column_,
+            on_totals_,
+            std::move(rows_filtered_),
+            std::move(condition_),
+            update_row_numbers_info_,
+            optimize_constant_columns_after_filter_)
+{
+}
+
+FilterTransform::FilterTransform(
+    SharedHeader header_,
+    SharedHeader transformed_header_,
+    ExpressionActionsPtr expression_,
+    const VectorWithMemoryTracking<std::optional<size_t>> & input_positions_,
+    size_t filter_output_,
+    bool remove_filter_column_,
+    bool on_totals_,
+    std::shared_ptr<std::atomic<size_t>> rows_filtered_,
+    std::optional<std::pair<UInt64, String>> condition_,
+    bool update_row_numbers_info_,
+    std::optional<bool> optimize_constant_columns_after_filter_)
+    : FilterTransform(
+            header_,
+            transformed_header_,
+            expression_,
+            Binding{expression_->getInputPositions(*header_, input_positions_), filter_output_},
+            remove_filter_column_,
+            on_totals_,
+            std::move(rows_filtered_),
+            std::move(condition_),
+            update_row_numbers_info_,
+            optimize_constant_columns_after_filter_)
+{
+}
+
+FilterTransform::FilterTransform(
+    SharedHeader header_,
+    SharedHeader transformed_header_,
+    ExpressionActionsPtr expression_,
+    Binding binding_,
+    bool remove_filter_column_,
+    bool on_totals_,
+    std::shared_ptr<std::atomic<size_t>> rows_filtered_,
+    std::optional<std::pair<UInt64, String>> condition_,
+    bool update_row_numbers_info_,
+    std::optional<bool> optimize_constant_columns_after_filter_)
     : ISimpleTransform(
             std::move(header_),
-            std::make_shared<const Block>(checkAndRemoveFilterColumn(*transformed_header_, filter_column_name_, remove_filter_column_)),
+            std::make_shared<const Block>(checkAndRemoveFilterColumn(*transformed_header_, binding_.filter_column_position, remove_filter_column_)),
             true)
     , expression(std::move(expression_))
-    , filter_column_name(std::move(filter_column_name_))
+    , input_positions(std::move(binding_.input_positions))
     , remove_filter_column(remove_filter_column_)
     , on_totals(on_totals_)
     , update_row_numbers_info(update_row_numbers_info_)
+    , filter_column_position(binding_.filter_column_position)
     , rows_filtered(rows_filtered_)
     , condition(std::move(condition_))
     , transformed_header(*transformed_header_)
@@ -456,13 +519,18 @@ FilterTransform::FilterTransform(
 {
     if (expression)
     {
+        /// The header after the expression is its outputs, then the columns that it does not read.
+        const auto & outputs = expression->getActionsDAG().getOutputs();
+        if (filter_column_position >= outputs.size())
+            throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER,
+                "Unknown identifier: '{}'", transformed_header.getByPosition(filter_column_position).name);
+
+        const auto * node = outputs[filter_column_position];
         if (optimize_constant_columns_after_filter.value_or(true))
-            constant_columns_after_filter
-                = collectConstantColumnsAfterFilter(expression->getActionsDAG(), filter_column_name, transformed_header);
+            constant_columns_after_filter = collectConstantColumnsAfterFilter(expression->getActionsDAG(), node, transformed_header);
 
         set_spillables.add(expression->getActionsDAG());
         /// Special check to stop queries like "WHERE ignore(...)"
-        const auto * node = &expression->getActionsDAG().findInOutputs(filter_column_name);
         while (node->type == ActionsDAG::ActionType::ALIAS)
             node = node->children[0];
 
@@ -474,8 +542,6 @@ FilterTransform::FilterTransform(
             [](const ActionsDAG::Node & dag_node)
             { return dag_node.type == ActionsDAG::ActionType::FUNCTION && dag_node.function_base->getName() == "__applyFilter"; });
     }
-
-    filter_column_position = transformed_header.getPositionByName(filter_column_name);
 
     auto & column = transformed_header.getByPosition(filter_column_position).column;
     if (column)
@@ -500,11 +566,16 @@ IProcessor::Status FilterTransform::prepare()
         {
             const auto & actions_dag = expression->getActionsDAG();
             AlwaysFalseByEmptySet checked;
-            always_false = isAlwaysFalseByEmptySet(&actions_dag.findInOutputs(filter_column_name), checked);
+            always_false = isAlwaysFalseByEmptySet(actions_dag.getOutputs()[filter_column_position], checked);
 
             if (!always_false)
             {
-                auto header = actions_dag.updateHeader(getInputPort().getHeader());
+                ActionsDAG::InputPositions bound_positions;
+                bound_positions.reserve(input_positions.size());
+                for (const auto position : input_positions)
+                    bound_positions.push_back(position < 0 ? std::nullopt : std::optional<size_t>(position));
+
+                auto header = actions_dag.updateHeader(getInputPort().getHeader(), bound_positions);
                 auto & column = header.getByPosition(filter_column_position).column;
                 if (column)
                     always_false = ConstantFilterDescription(*column).always_false;
@@ -650,34 +721,27 @@ void FilterTransform::doTransform(Chunk & chunk)
 {
     size_t num_rows_before_filtration = chunk.getNumRows();
     auto columns = chunk.detachColumns();
-    DataTypes types;
 
+    if (isCancelled())
     {
-        Block block = getInputPort().getHeader().cloneWithColumns(columns);
-        columns.clear();
+        stopReading();
+        return;
+    }
 
-        if (isCancelled())
-        {
-            stopReading();
-            return;
-        }
+    if (expression)
+        columns = expression->executeOnColumns(
+            std::move(columns), getInputPort().getHeader(), input_positions, num_rows_before_filtration, false, &getCancellationFlag());
 
-        if (expression)
-            expression->execute(block, num_rows_before_filtration, false, false, &getCancellationFlag());
-
-        if (isCancelled())
-        {
-            stopReading();
-            return;
-        }
-
-        columns = block.getColumns();
-        /// Without the types the loop below picks no column to filter first, so the survivors are counted in the mask.
-        if (!count_rows_before_filtering)
-            types = block.getDataTypes();
+    if (isCancelled())
+    {
+        stopReading();
+        return;
     }
 
     size_t num_columns = columns.size();
+    if (num_columns != transformed_header.columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The filter got {} columns, the header after its expression is [{}]", num_columns, transformed_header.dumpStructure());
     ColumnPtr filter_column = columns[filter_column_position];
     ConstantFilterDescription constant_filter_description(*filter_column);
 
@@ -731,12 +795,15 @@ void FilterTransform::doTransform(Chunk & chunk)
       */
     size_t first_non_constant_column = num_columns;
     size_t min_size_in_memory = std::numeric_limits<size_t>::max();
-    for (size_t i = 0; i < types.size(); ++i)
+    /// Without a candidate the loop below picks no column to filter first, so the survivors are counted in the mask.
+    const size_t num_candidate_columns = count_rows_before_filtering ? 0 : num_columns;
+    for (size_t i = 0; i < num_candidate_columns; ++i)
     {
-        DataTypePtr type_not_null = removeNullableOrLowCardinalityNullable(types[i]);
+        const auto & type = transformed_header.getByPosition(i).type;
+        DataTypePtr type_not_null = removeNullableOrLowCardinalityNullable(type);
         if (i != filter_column_position && !isColumnConst(*columns[i]) && type_not_null->isValueRepresentedByNumber())
         {
-            size_t size_in_memory = type_not_null->getSizeOfValueInMemory() + (isNullableOrLowCardinalityNullable(types[i]) ? 1 : 0);
+            size_t size_in_memory = type_not_null->getSizeOfValueInMemory() + (isNullableOrLowCardinalityNullable(type) ? 1 : 0);
             if (size_in_memory < min_size_in_memory)
             {
                 min_size_in_memory = size_in_memory;

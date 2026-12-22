@@ -180,11 +180,9 @@ BoundActions mergeBoundActions(BoundActions first, const Block & header, BoundAc
     return {std::move(first.dag), std::move(plan.input_positions)};
 }
 
-std::optional<BoundSplit> tryBindSplit(
-    const BoundActions & actions, const Block & header, ActionsDAG::SplitResult split, std::optional<size_t> removed_first_output)
+BoundSplit bindSplit(
+    const BoundActions & actions, size_t header_columns, ActionsDAG::SplitResult split, std::optional<size_t> removed_first_output)
 {
-    const size_t header_columns = header.columns();
-
     InputPositions first_positions;
     VectorWithMemoryTracking<bool> is_read_by_first(header_columns, false);
     for (size_t origin : split.first_input_origins)
@@ -219,9 +217,15 @@ std::optional<BoundSplit> tryBindSplit(
             second_positions.push_back(std::nullopt);
     }
 
-    BoundSplit result{
+    return {
         .first = {std::move(split.first), std::move(first_positions)},
         .second = {std::move(split.second), std::move(second_positions)}};
+}
+
+std::optional<BoundSplit> tryBindSplit(
+    const BoundActions & actions, const Block & header, ActionsDAG::SplitResult split, std::optional<size_t> removed_first_output)
+{
+    auto result = bindSplit(actions, header.columns(), std::move(split), removed_first_output);
 
     if (!result.first.followsNames(header))
         return {};
@@ -234,6 +238,21 @@ std::optional<BoundSplit> tryBindSplit(
         return {};
 
     return result;
+}
+
+void checkHeaderLayout(const Block & actual, const Block & expected, std::string_view description)
+{
+    bool equal = actual.columns() == expected.columns();
+    for (size_t position = 0; equal && position < expected.columns(); ++position)
+    {
+        const auto & actual_column = actual.getByPosition(position);
+        const auto & expected_column = expected.getByPosition(position);
+        equal = actual_column.name == expected_column.name && actual_column.type->equals(*expected_column.type);
+    }
+
+    if (!equal)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The header [{}] of {} does not have the layout [{}]", actual.dumpStructure(), description, expected.dumpStructure());
 }
 
 HeaderColumnsToInputs BoundActions::headerColumns(size_t header_columns) const

@@ -94,6 +94,9 @@ ExpressionStep::ExpressionStep(SharedHeader input_header_, BoundActions actions_
 
 void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
+    /// The inputs read the columns of the pipeline at the positions of the input header of the step.
+    checkHeaderLayout(pipeline.getHeader(), *input_headers.front(), "the pipeline before ExpressionStep");
+
     auto actions_settings = settings.getActionsSettings();
     actions_settings.can_compile_expressions = actions_settings.can_compile_expressions && can_compile_expressions;
     auto expression = std::make_shared<ExpressionActions>(std::move(actions.dag), actions_settings);
@@ -105,12 +108,19 @@ void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
     if (isSameHeader(pipeline.getHeader(), *input_headers.front()) && !headerCanChange(expression->getActionsDAG()))
     {
         transformed_header = output_header;
-        chassert(blocksHaveEqualStructure(*output_header, ExpressionTransform::transformHeader(pipeline.getHeader(), expression->getActionsDAG())));
+        chassert(blocksHaveEqualStructure(
+            *output_header, expression->getActionsDAG().updateHeader(pipeline.getHeader(), actions.input_positions)));
     }
     else
-        transformed_header = std::make_shared<const Block>(ExpressionTransform::transformHeader(pipeline.getHeader(), expression->getActionsDAG()));
+        transformed_header
+            = std::make_shared<const Block>(expression->getActionsDAG().updateHeader(pipeline.getHeader(), actions.input_positions));
     pipeline.addSimpleTransform([&](const SharedHeader & header)
-                                { return std::make_shared<ExpressionTransform>(header, transformed_header, expression, dataflow_cache_updater); });
+    {
+        return std::make_shared<ExpressionTransform>(header, transformed_header, expression, actions.input_positions, dataflow_cache_updater);
+    });
+
+    /// So a conversion below changes only the representation of a column, and it can match the columns by position.
+    checkHeaderLayout(pipeline.getHeader(), *output_header, "the pipeline after ExpressionStep");
 
     if (!blocksHaveEqualStructure(pipeline.getHeader(), *output_header))
     {
@@ -118,7 +128,7 @@ void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
         auto convert_actions_dag = ActionsDAG::makeConvertingActions(
             pipeline.getHeader().getColumnsWithTypeAndName(),
             output_header->getColumnsWithTypeAndName(),
-            ActionsDAG::MatchColumnsMode::Name,
+            ActionsDAG::MatchColumnsMode::Position,
             nullptr, false, false, nullptr,
             &columns_contain_compiled_function);
         auto convert_actions = std::make_shared<ExpressionActions>(std::move(convert_actions_dag), actions_settings);

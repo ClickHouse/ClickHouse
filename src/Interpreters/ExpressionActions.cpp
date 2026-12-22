@@ -1320,6 +1320,37 @@ VectorWithMemoryTracking<ssize_t> ExpressionActions::getInputPositions(const Blo
     return inputs_pos;
 }
 
+VectorWithMemoryTracking<ssize_t> ExpressionActions::getInputPositions(
+    const Block & header, const ActionsDAG::InputPositions & bound_positions) const
+{
+    /// `required_columns` are the inputs of the DAG, in their order.
+    if (bound_positions.size() != required_columns.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "There are {} positions for the {} inputs of the expression", bound_positions.size(), required_columns.size());
+
+    /// The execution moves a column to the input that reads it, so two inputs cannot read one column.
+    VectorWithMemoryTracking<bool> is_read(header.columns(), false);
+    VectorWithMemoryTracking<ssize_t> inputs_pos;
+    inputs_pos.reserve(bound_positions.size());
+    auto required_column = required_columns.begin();
+    for (const auto & position : bound_positions)
+    {
+        if (position)
+        {
+            if (*position >= header.columns() || is_read[*position])
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "Input {} of the expression cannot read position {} of the header [{}]",
+                    required_column->name, *position, header.dumpNames());
+            is_read[*position] = true;
+        }
+
+        inputs_pos.push_back(position ? static_cast<ssize_t>(*position) : -1);
+        ++required_column;
+    }
+
+    return inputs_pos;
+}
+
 Columns ExpressionActions::executeOnColumns(
     Columns columns,
     const Block & header,
