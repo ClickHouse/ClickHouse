@@ -282,36 +282,22 @@ SERVER_SETTINGS_FILE = "src/Core/ServerSettings.cpp"
 
 
 def store_server_settings_added_names(info):
-    """Record the non-obsolete server settings that THIS change adds to `src/Core/ServerSettings.cpp`
-    relative to its merge base, so the reloadability style check (check_style.py) requires only those
-    to be classified. Computed as `head_non_obsolete - base_declared` (the `<base>...<head>` diff),
-    so settings independently added on master are excluded; a run that does not touch the file yields
-    an empty set. Both revisions are fetched through the GitHub API, because the Style container has
-    no .git history and its checkout is the synthetic PR merge commit (which also contains master's
-    changes); the added set must not be derived there. The head is pinned to this run's triggering
-    revision (`info.sha`), not the live PR head, so the diff matches what the Style job checks.
-
-    Stores the added names on success, or the reason under `server_settings_base_fetch_error` on
-    failure. The style check fails OPEN on the error: it prefers a missed classification to blocking
-    a PR on an inability to compute the added set. Never raises - that would break the changed_files
-    storage other merge-queue jobs depend on."""
+    """Record the non-obsolete server settings THIS change adds to `src/Core/ServerSettings.cpp`
+    (`head_non_obsolete - base_declared`, the `<base>...<head>` diff; empty when the file is
+    untouched), so the reloadability style check (check_style.py) requires only those to be
+    classified. Both revisions are fetched through the GitHub API because the Style container has no
+    .git history and checks out the PR merge commit. Stores the names, or the reason under
+    `server_settings_base_fetch_error` on failure (the style check fails open on it). Never raises -
+    that would break the changed_files storage other merge-queue jobs depend on."""
     try:
         pr_number = info.pr_number
         if pr_number <= 0 and info.is_merge_queue_event:
             pr_number = info.linked_pr_number
         if pr_number <= 0:
             raise RuntimeError("could not resolve the PR number for the server-settings diff")
-        # Pin both sides of the diff to THIS workflow's triggering event, so a later update to the
-        # PR cannot change what is compared:
-        #   - head = `info.sha`, the triggering revision (not the live PR head, which a later push
-        #     could advance past the commit the Style job checks), and
-        #   - base = `info.base_branch` (from GITHUB_BASE_REF, fixed by the triggering event), not
-        #     the live PR target, which a retarget could point at a branch that already contains the
-        #     new setting. Its merge base with the pinned head is the fork point; that is stable when
-        #     the base branch merely advances (the head is pinned), and a retarget no longer moves it
-        #     because this run keeps its original base.
-        # The merge-queue event carries no GITHUB_BASE_REF, so fall back to the linked PR's base
-        # there (a retarget is not a concern for a queued entry).
+        # Pin both sides to the triggering event so a later push or retarget cannot change the diff:
+        # head is this run's `info.sha`, base is `info.base_branch` (GITHUB_BASE_REF). The merge
+        # queue carries no GITHUB_BASE_REF, so fall back to the linked PR's base there.
         head = info.sha
         if not _is_commit_sha(head):
             raise RuntimeError(f"the triggering revision is not a commit id: {head!r}")
@@ -401,13 +387,9 @@ if __name__ == "__main__":
     ):
         store_settings_declaration_changes(info, changed_files)
 
-    # For the server-settings reloadability style check (check_style.py): on every PR / merge-queue
-    # run, record the settings this change adds so the check can require only those to be classified.
-    # This is NOT gated on the live changed-file list: that list is keyed on the PR, not on this
-    # run's revision, so a later push could make it disagree with the revision the Style job checks.
-    # Pinning the diff to `info.sha` here (and yielding an empty set when the file is untouched)
-    # keeps the decision and the diff on the same revision. On failure the style check fails open
-    # (see store_server_settings_added_names), so it never blocks a PR on an inability to compute.
+    # For the server-settings reloadability style check (check_style.py): record the settings this
+    # change adds. Run on every PR/merge-queue (not gated on the live changed-file list, which is
+    # keyed on the PR rather than this run's revision); the diff is pinned to `info.sha`.
     if info.pr_number or info.is_merge_queue_event:
         store_server_settings_added_names(info)
 

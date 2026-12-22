@@ -938,39 +938,25 @@ def check_embedded_doc_snippets():
 
 
 def check_server_settings_reloadability():
-    # A server setting newly ADDED by this change must be explicitly classified as reloadable or
-    # restart-required (with a reason) instead of silently defaulting to "needs restart". The gate
-    # is diff-aware: it only requires classification for settings this change adds on top of the
-    # merge base.
-    #
-    # The Style container has no .git history (see `fetch_file_at` in store_data.py) and its checkout
-    # is the synthetic PR merge commit (which also contains master's changes), so the added set
-    # cannot be computed here. Instead, for every PR / merge-queue run the store_data.py workflow
-    # hook records in the kv data either `server_settings_added_names` (the settings this change
-    # adds - head vs merge base, through the GitHub API, pinned to this run's revision; an empty list
-    # when the file is untouched) or `server_settings_base_fetch_error` (the reason it could not be
-    # computed). The decision therefore does NOT consult the live changed-file list, which is keyed
-    # on the PR rather than this run's revision. Non-PR runs (push/master/release) get no added set,
-    # so only the lists are validated. On a local run the kv data is absent; then the script derives
-    # the added set from the working tree and git itself.
+    # Require every server setting a change ADDS to be classified reloadable/restart-required. The
+    # Style job cannot compute the added set itself (no .git history, and its checkout is the PR
+    # merge commit), so the store_data.py hook precomputes it per PR/merge-queue run into the kv
+    # data: `server_settings_added_names` (empty when the file is untouched) or, on failure,
+    # `server_settings_base_fetch_error`. Non-PR runs get no added set; a local run has no kv data
+    # and lets the script compute the added set from the working tree and git.
     info = Info()
     kv = info.get_kv_data() or {}
     extra = ""
     tmp_added_file = None
     if not kv:
-        # Local run outside CI: no recorded data. Let the script derive the added set from the
-        # working tree and the git merge base (a local checkout has history), failing closed if it
-        # cannot.
-        extra = ""
+        extra = ""  # local run: the script computes the added set itself
     elif not (info.pr_number or info.is_merge_queue_event):
-        # Non-PR runs (push/master/release): the hook computes no added set, so only validate lists.
-        extra = " --lists-only"
+        extra = " --lists-only"  # non-PR run: no added set, only validate the lists
     else:
         added_names = kv.get("server_settings_added_names")
         if added_names is None:
-            # Fail open: the hook could not compute the added set (e.g. a transient GitHub API
-            # failure; it logged the reason). Do not block the PR on our own inability to compute -
-            # validate the lists only and skip the added-settings check.
+            # Fail open: the hook could not compute the added set (it logged why). Do not block the
+            # PR on that - validate the lists only.
             extra = " --lists-only"
         else:
             fd, tmp_added_file = tempfile.mkstemp(prefix="server_settings_added_", suffix=".txt")
@@ -984,10 +970,9 @@ def check_server_settings_reloadability():
     finally:
         if tmp_added_file:
             os.remove(tmp_added_file)
-    # The result framework treats a non-empty return as failure, so success must return "". Decide
-    # purely by the exit code: the script exits 0 on the fail-open path too (it only warns on
-    # stderr), so appending stderr unconditionally would turn a fail-open warning into a failed
-    # Style check. On success, surface any warning in the job log but return nothing.
+    # Decide pass/fail by exit code only: the script exits 0 on the fail-open path (warning on
+    # stderr), and the result framework treats any non-empty return as failure, so return "" on
+    # success and log the warning instead; return diagnostics only on a nonzero exit.
     if res == 0:
         if err.strip():
             print(err.rstrip())
