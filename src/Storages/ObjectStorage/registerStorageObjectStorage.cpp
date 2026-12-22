@@ -66,15 +66,14 @@ namespace
 }
 
 /// The Iceberg compaction settings of `DataLakeStorageSettings`, which an Iceberg table that does not state them takes
-/// from the query settings of the same names, as their descriptions say.
+/// from the query settings of the same names, as their descriptions say ("Per-table counterpart of the query-level
+/// setting"). An obsolete setting has no effect, so it is not listed here.
 [[maybe_unused]] bool isIcebergSettingTakenFromQuery(std::string_view name)
 {
     return name == "allow_experimental_iceberg_compaction" || name == "enable_cleanup_old_data_files_compaction"
         || name == "iceberg_compaction_delay_bias" || name == "iceberg_compaction_data_cleanup"
-        || name == "iceberg_compaction_commit_batch_size" || name == "iceberg_compaction_max_rows_in_data_file"
-        || name == "iceberg_compaction_max_bytes_in_data_file" || name == "iceberg_max_number_datafiles_to_compact"
-        || name == "iceberg_data_file_size_lower_threshold_compaction"
-        || name == "iceberg_data_file_size_upper_threshold_compaction";
+        || name == "iceberg_max_number_datafiles_to_compact" || name == "iceberg_data_file_size_lower_threshold_compaction"
+        || name == "iceberg_compaction_max_bytes_to_merge" || name == "iceberg_compaction_max_rows_to_merge";
 }
 
 // LocalObjectStorage is only supported for Iceberg Datalake operations where Avro format is required. For regular file access, use FileStorage instead.
