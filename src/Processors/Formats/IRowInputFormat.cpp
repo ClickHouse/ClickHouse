@@ -230,6 +230,9 @@ Chunk IRowInputFormat::read()
                     total_rows += batch.rows;
                     num_rows += batch.rows;
                     rows += batch.rows - 1;
+                    /// Every row of a batch is emitted.
+                    if (!emitted_row_mask.empty())
+                        emitted_row_mask.resize_fill(total_rows - total_rows_before_read, 1);
                     continue;
                 }
             }
