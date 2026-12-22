@@ -7,8 +7,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # With `rabbitmq_ca_pem`, a broker certificate issued for the IPv6 address is accepted whether the address is given
-# as `rabbitmq_address` or as `rabbitmq_host_port`. The listener answers the handshake with zeros, which the engine
-# rejects as a broken frame only after the certificate has been accepted.
+# as `rabbitmq_address`, also with an interface scope (`%lo`), or as `rabbitmq_host_port`. The listener answers the
+# handshake with zeros, which the engine rejects as a broken frame only after the certificate has been accepted.
 
 dir="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 rm -rf "$dir"

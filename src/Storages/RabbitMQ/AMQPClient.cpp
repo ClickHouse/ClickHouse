@@ -518,7 +518,7 @@ Connection::Connection(const ConnectionSettings & settings_, LoggerPtr log_)
             {
 #if USE_SSL
                 auto secure_socket = std::make_unique<Poco::Net::SecureStreamSocket>(tls_context);
-                /// The interface scope of an IPv6 address (`%lo`) is not a part of the address the certificate is issued for.
+                /// The interface scope of an IPv6 address (`%lo`) is not part of the address the certificate is issued for.
                 secure_socket->setPeerHostName(settings.address.host.substr(0, settings.address.host.find('%')));
                 /// The handshake is done explicitly after connecting.
                 secure_socket->setLazyHandshake(true);
