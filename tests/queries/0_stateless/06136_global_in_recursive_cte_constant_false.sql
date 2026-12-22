@@ -81,6 +81,7 @@ WITH RECURSIVE r AS
 SELECT i FROM r;
 
 -- A keyless aggregate can still emit a row after the optimizer removes the reference.
+-- `LIMIT 2` stops the endless recursion; the rows are sorted outside because their order is not guaranteed.
 WITH RECURSIVE r AS
 (
     SELECT toUInt64(100) AS i
@@ -88,4 +89,4 @@ WITH RECURSIVE r AS
     SELECT count() FROM numbers(10)
     WHERE number GLOBAL IN (SELECT i FROM r) AND number < 0
 )
-SELECT i FROM r LIMIT 2 SETTINGS empty_result_for_aggregation_by_empty_set = 0;
+SELECT i FROM (SELECT i FROM r LIMIT 2) ORDER BY i SETTINGS empty_result_for_aggregation_by_empty_set = 0;
