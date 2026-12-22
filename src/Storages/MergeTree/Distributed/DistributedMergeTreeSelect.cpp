@@ -57,6 +57,8 @@ namespace Setting
 
 namespace MergeTreeSetting
 {
+    extern const MergeTreeSettingsUInt64 distributed_placement_groups;
+    extern const MergeTreeSettingsString distributed_placement_key;
     extern const MergeTreeSettingsString distributed_queries_cluster;
 }
 
@@ -240,9 +242,110 @@ MergeTreeData::DataPartsVector StorageDistributedMergeTree::getPartsToProcessFor
     return res;
 }
 
+bool StorageDistributedMergeTree::isPlacementForFewReplicas() const
+{
+    const auto settings = getSettings();
+    return (*settings)[MergeTreeSetting::distributed_placement_groups] != 0
+        || parseDistributedMergeTreePlacementKey((*settings)[MergeTreeSetting::distributed_placement_key].value) != DistributedMergeTreePlacementKey::Part;
+}
+
+StorageDistributedMergeTree::DividedParts StorageDistributedMergeTree::chooseFewestReplicasToAsk(
+    const Replicas & replicas_snapshot, const VectorWithMemoryTracking<RemotePartToRead> & parts, const NameSet & replicas_without_connection) const
+{
+    /// The working replicas that have the parts, and the parts of each.
+    MapWithMemoryTracking<String, VectorWithMemoryTracking<size_t>> parts_of_replicas;
+
+    /// A replica to which a request has failed recently is asked only for the parts that no other replica has:
+    /// most probably it has stopped, and it takes time to find it out for every query.
+    const NameSet recently_unreachable = recently_unreachable_replicas->get();
+    Strings replicas_of_last_resort;
+
+    for (size_t i = 0; i < parts.size(); ++i)
+    {
+        bool has_replica = false;
+        replicas_of_last_resort.clear();
+
+        for (const auto & name : parts[i].replicas)
+        {
+            if (!replicas_snapshot.tryGetActive(name) || replicas_without_connection.contains(name))
+                continue;
+
+            if (recently_unreachable.contains(name))
+            {
+                replicas_of_last_resort.push_back(name);
+                continue;
+            }
+
+            parts_of_replicas[name].push_back(i);
+            has_replica = true;
+        }
+
+        if (!has_replica)
+        {
+            for (const auto & name : replicas_of_last_resort)
+            {
+                parts_of_replicas[name].push_back(i);
+                has_replica = true;
+            }
+        }
+
+        if (!has_replica)
+            throw Exception(ErrorCodes::NO_REPLICA_HAS_PART,
+                "No working replica has the part {} of the table {}: it is registered on the replicas [{}]{}",
+                parts[i].name, getStorageID().getNameForLogs(), fmt::join(parts[i].replicas, ", "),
+                replicas_without_connection.empty()
+                    ? ""
+                    : fmt::format(", and there is no connection to the replicas [{}]", fmt::join(replicas_without_connection, ", ")));
+    }
+
+    /// The replica that has the most of the remaining parts is taken, until every part has a replica.
+    /// It is the greedy solution of the set cover problem: the number of replicas is close to the minimum.
+    DividedParts res;
+    VectorWithMemoryTracking<bool> is_assigned(parts.size(), false);
+    size_t num_assigned = 0;
+
+    while (num_assigned < parts.size())
+    {
+        const String * best_replica = nullptr;
+        size_t best_count = 0;
+
+        for (const auto & [name, part_indexes] : parts_of_replicas)
+        {
+            const size_t count = static_cast<size_t>(std::ranges::count_if(part_indexes, [&](size_t i) { return !is_assigned[i]; }));
+            if (count > best_count)
+            {
+                best_replica = &name;
+                best_count = count;
+            }
+        }
+
+        chassert(best_replica);
+
+        ReplicaToAsk replica_to_ask;
+        replica_to_ask.replica = replicas_snapshot.tryGetActive(*best_replica);
+        for (size_t i : parts_of_replicas.at(*best_replica))
+        {
+            if (is_assigned[i])
+                continue;
+
+            is_assigned[i] = true;
+            ++num_assigned;
+            replica_to_ask.parts.push_back(parts[i].name);
+        }
+
+        res.replicas.push_back(std::move(replica_to_ask));
+    }
+
+    return res;
+}
+
 StorageDistributedMergeTree::DividedParts StorageDistributedMergeTree::chooseReplicasToAsk(
     const Replicas & replicas_snapshot, const PartsToRead & parts_to_read, const NameSet & replicas_without_connection) const
 {
+    /// The parts of this replica are not divided then, see `read`.
+    if (isPlacementForFewReplicas())
+        return chooseFewestReplicasToAsk(replicas_snapshot, parts_to_read.remote, replicas_without_connection);
+
     /// A replica to which a request has failed recently is asked only for the parts that no other replica has:
     /// most probably it has stopped, and it takes time to find it out for every query.
     const NameSet recently_unreachable = recently_unreachable_replicas->get();
@@ -680,8 +783,9 @@ void StorageDistributedMergeTree::read(
             local_parts.push_back(part_with_ranges.data_part);
 
         /// The query is processed by the replicas that have the parts, or all parts are read by this replica.
+        /// In the former case this replica processes its share of its own parts, unless the query has to ask few replicas.
         const bool process_on_replicas = processed_stage != QueryProcessingStage::FetchColumns;
-        auto parts_to_read = choosePartsToRead(local_parts, /*divide_local_parts=*/ process_on_replicas);
+        auto parts_to_read = choosePartsToRead(local_parts, /*divide_local_parts=*/ process_on_replicas && !isPlacementForFewReplicas());
 
         if (process_on_replicas)
         {
