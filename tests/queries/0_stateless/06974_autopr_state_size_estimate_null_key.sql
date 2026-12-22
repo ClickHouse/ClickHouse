@@ -12,7 +12,10 @@ DROP TABLE IF EXISTS t;
 
 CREATE TABLE t (k Nullable(UInt64), s String) ENGINE = MergeTree ORDER BY tuple();
 
-INSERT INTO t SELECT NULL, randomString(256) FROM numbers(10000);
+-- Two parts, so the aggregation runs in two streams and the second query is converted to two-level.
+SYSTEM STOP MERGES t;
+INSERT INTO t SELECT NULL, randomString(256) FROM numbers(5000);
+INSERT INTO t SELECT NULL, randomString(256) FROM numbers(5000);
 
 SELECT k, groupArray(s) FROM t GROUP BY k FORMAT Null
     SETTINGS log_comment='06974_autopr_state_size_estimate_null_key_single_level', group_by_two_level_threshold=0, group_by_two_level_threshold_bytes=0;
