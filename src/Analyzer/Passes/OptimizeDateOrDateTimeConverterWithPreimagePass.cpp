@@ -307,7 +307,7 @@ private:
     }
 
     template <typename... Args>
-    QueryTreeNodePtr createFunctionNode(const String & function_name, Args &&... args) const
+    [[nodiscard]] QueryTreeNodePtr createFunctionNode(const String & function_name, Args &&... args) const
     {
         auto function = FunctionFactory::instance().get(function_name, getContext());
         const auto function_node = std::make_shared<FunctionNode>(function_name);
