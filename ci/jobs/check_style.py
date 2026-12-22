@@ -984,11 +984,16 @@ def check_server_settings_reloadability():
     finally:
         if tmp_added_file:
             os.remove(tmp_added_file)
-    if err:
-        out += err
-    # A truthy return marks the check failed; make sure a nonzero exit is reported even if the
-    # script produced no output.
-    if res != 0 and not out.strip():
+    # The result framework treats a non-empty return as failure, so success must return "". Decide
+    # purely by the exit code: the script exits 0 on the fail-open path too (it only warns on
+    # stderr), so appending stderr unconditionally would turn a fail-open warning into a failed
+    # Style check. On success, surface any warning in the job log but return nothing.
+    if res == 0:
+        if err.strip():
+            print(err.rstrip())
+        return ""
+    out = (out + err).strip()
+    if not out:
         out = f"check_server_settings_reloadability.py exited with code {res}"
     return out
 

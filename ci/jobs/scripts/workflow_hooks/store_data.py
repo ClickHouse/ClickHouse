@@ -291,8 +291,10 @@ def store_server_settings_added_names(info):
     changes); the added set must not be derived there. The head is pinned to this run's triggering
     revision (`info.sha`), not the live PR head, so the diff matches what the Style job checks.
 
-    Fail-close: the check refuses to pass without one of the two keys. Never raises - that would
-    break the changed_files storage other merge-queue jobs depend on."""
+    Stores the added names on success, or the reason under `server_settings_base_fetch_error` on
+    failure. The style check fails OPEN on the error: it prefers a missed classification to blocking
+    a PR on an inability to compute the added set. Never raises - that would break the changed_files
+    storage other merge-queue jobs depend on."""
     try:
         pr_number = info.pr_number
         if pr_number <= 0 and info.is_merge_queue_event:
@@ -404,7 +406,8 @@ if __name__ == "__main__":
     # This is NOT gated on the live changed-file list: that list is keyed on the PR, not on this
     # run's revision, so a later push could make it disagree with the revision the Style job checks.
     # Pinning the diff to `info.sha` here (and yielding an empty set when the file is untouched)
-    # keeps the decision and the diff on the same revision. Fail-close like the blocks above.
+    # keeps the decision and the diff on the same revision. On failure the style check fails open
+    # (see store_server_settings_added_names), so it never blocks a PR on an inability to compute.
     if info.pr_number or info.is_merge_queue_event:
         store_server_settings_added_names(info)
 

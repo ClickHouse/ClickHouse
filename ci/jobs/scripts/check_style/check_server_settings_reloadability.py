@@ -475,8 +475,8 @@ def _added_names_from_workspace():
         return None, f"cannot find {SERVER_SETTINGS_CPP}"
     try:
         non_obsolete, _obsolete = parse_declared_settings(SERVER_SETTINGS_CPP)
-    except ValueError as e:
-        return None, f"could not parse server settings: {e}"
+    except (OSError, ValueError) as e:  # unreadable file (OSError) or unparseable (ValueError)
+        return None, f"could not read or parse server settings: {e}"
     if not non_obsolete:
         return None, "parsed zero server settings - the parser or the file layout changed"
     base_names, base_err = base_declared_names()
@@ -510,7 +510,7 @@ def main(lists_only=False, added_names_file=None):
         try:
             with open(added_names_file, encoding="utf-8") as f:
                 added = {line.strip() for line in f if line.strip()}
-        except OSError as e:
+        except (OSError, UnicodeDecodeError) as e:  # unreadable or not valid UTF-8
             print(
                 f"warning: could not read the added-names file {added_names_file}: {e}; "
                 "skipping the added-settings check",
