@@ -2,10 +2,13 @@
 
 #include <Functions/FieldInterval.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/indexHint.h>
 
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
+#include <Analyzer/HashUtils.h>
+#include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -53,6 +56,35 @@ bool canBeWrittenTwice(const QueryTreeNodePtr & node)
     return true;
 }
 
+/// The operands of a conjunction, with the operands of the conjunctions inside it in their place.
+void collectConjuncts(const FunctionNode & and_node, QueryTreeNodes & conjuncts)
+{
+    for (const auto & argument : and_node.getArguments().getNodes())
+    {
+        const auto * nested = argument->as<FunctionNode>();
+        if (nested && nested->getFunctionName() == "and")
+            collectConjuncts(*nested, conjuncts);
+        else
+            conjuncts.push_back(argument);
+    }
+}
+
+/// The comparison with the arguments swapped: `3 < x` is `x > 3`. Empty for a function that is not a comparison.
+String getSwappedComparison(const String & name)
+{
+    if (name == "equals" || name == "notEquals")
+        return name;
+    if (name == "less")
+        return "greater";
+    if (name == "greater")
+        return "less";
+    if (name == "lessOrEquals")
+        return "greaterOrEquals";
+    if (name == "greaterOrEquals")
+        return "lessOrEquals";
+    return {};
+}
+
 class OptimizeDateOrDateTimeConverterWithPreimageVisitor
     : public InDepthQueryTreeVisitorWithContext<OptimizeDateOrDateTimeConverterWithPreimageVisitor>
 {
@@ -79,7 +111,7 @@ public:
         return true;
     }
 
-    void enterImpl(QueryTreeNodePtr & node)
+    void enterImpl(QueryTreeNodePtr & node) const
     {
         const static std::unordered_map<String, String> swap_relations = {
             {"equals", "equals"},
@@ -89,6 +121,21 @@ public:
             {"lessOrEquals", "greaterOrEquals"},
             {"greaterOrEquals", "lessOrEquals"},
         };
+
+        if (auto * query_node = node->as<QueryNode>())
+        {
+            if (getSettings()[Setting::optimize_numeric_filter_with_preimage])
+            {
+                if (query_node->hasWhere())
+                    optimizeNumericFilter(query_node->getWhere());
+                if (query_node->hasPrewhere())
+                    optimizeNumericFilter(query_node->getPrewhere());
+            }
+            return;
+        }
+
+        if (!getSettings()[Setting::optimize_time_filter_with_preimage])
+            return;
 
         const auto * function = node->as<FunctionNode>();
 
@@ -115,7 +162,7 @@ public:
         size_t literal_id = 1 - func_id;
         const auto * literal = function->getArguments().getNodes()[literal_id]->as<ConstantNode>();
 
-        if (!literal)
+        if (!literal || !literal->getResultType()->isValueRepresentedByUnsignedInteger())
             return;
 
         String comparator = literal_id > func_id ? function->getFunctionName() : swap_relations.at(function->getFunctionName());
@@ -127,15 +174,6 @@ public:
             return;
 
         const auto & argument_node = func_node->getArguments().getNodes()[0];
-        if (isFloat(removeNullable(argument_node->getResultType())))
-        {
-            optimizeNumericFilter(node, comparator, *func_node, argument_node, *literal);
-            return;
-        }
-
-        if (!getSettings()[Setting::optimize_time_filter_with_preimage] || !literal->getResultType()->isValueRepresentedByUnsignedInteger())
-            return;
-
         const auto * column_id = argument_node->as<ColumnNode>();
         if (!column_id)
             return;
@@ -175,78 +213,130 @@ public:
         node = new_node;
     }
 
-    void leaveImpl(QueryTreeNodePtr & node)
-    {
-        /// `floor(x) = 3 AND x > 10`: the conjunction that replaced the comparison joins the conjunction it is in,
-        /// where the optimizations of comparisons look for the conditions on `x`.
-        auto * function = node->as<FunctionNode>();
-        if (!function || function->getFunctionName() != "and" || created_conjunctions.empty())
-            return;
-
-        auto & arguments = function->getArguments().getNodes();
-        const auto is_created = [&](const QueryTreeNodePtr & argument) { return created_conjunctions.contains(argument.get()); };
-        if (std::ranges::none_of(arguments, is_created))
-            return;
-
-        QueryTreeNodes flattened_arguments;
-        for (auto & argument : arguments)
-        {
-            if (is_created(argument))
-                flattened_arguments.append_range(argument->as<FunctionNode &>().getArguments().getNodes());
-            else
-                flattened_arguments.push_back(std::move(argument));
-        }
-        arguments = std::move(flattened_arguments);
-        resolveOrdinaryFunctionNodeByName(*function, "and", getContext());
-    }
-
 private:
-    /// The conjunctions that `optimizeNumericFilter` created; the nodes are alive in the tree.
-    std::unordered_set<const IQueryTreeNode *> created_conjunctions;
-
-    /// A comparison of a function of a float with a constant, for a function that knows its preimage:
-    /// `floor(x) = 3` is `x >= 3 AND x < 4`, and `floor(x) > 3` is `x >= 4`.
-    void optimizeNumericFilter(
-        QueryTreeNodePtr & node,
-        const String & comparator,
-        const FunctionNode & function_node,
-        const QueryTreeNodePtr & argument_node,
-        const ConstantNode & literal)
+    /** In the conjunction of a filter, replaces a comparison of a function of a float with a constant by comparisons
+      * of the argument of the function, for a function that knows its preimage:
+      *     floor(x) = 3 AND x > 10  ->  x >= 3 AND x < 4 AND x > 10,  which is `false` for the optimizations of comparisons.
+      *
+      * It is done only if the conjunction has another comparison of the argument with a constant: then the conditions
+      * on the argument are intersected. Alone, `floor(x) = 3` is kept. The index analysis reads it through the
+      * monotonicity of the function already, two comparisons are slower to calculate than the function with one
+      * comparison, and an index or a projection on `floor(x)` could not be used for the range of `x`.
+      * For the last reason the comparison that is replaced stays in the conjunction as a hint for the indexes.
+      */
+    void optimizeNumericFilter(QueryTreeNodePtr & filter) const
     {
-        /// `floor(x) != 3` is true for a NaN, which is outside of every interval.
-        if (!getSettings()[Setting::optimize_numeric_filter_with_preimage] || comparator == "notEquals")
+        const auto * and_node = filter->as<FunctionNode>();
+        if (!and_node || and_node->getFunctionName() != "and")
             return;
 
-        const auto function_base = function_node.isOrdinaryCall() ? function_node.getFunction() : nullptr;
-        if (!function_base || !function_base->hasInformationAboutPreimage() || !isNativeNumber(literal.getResultType()))
+        QueryTreeNodes conjuncts;
+        collectConjuncts(*and_node, conjuncts);
+
+        struct FunctionComparison
+        {
+            size_t index;
+            String comparator;
+            FunctionBasePtr function;
+            QueryTreeNodePtr argument;
+            const ConstantNode * literal;
+        };
+        std::vector<FunctionComparison> function_comparisons;
+        /// The expressions that are compared with a constant themselves.
+        QueryTreeNodePtrWithLocalHashSet compared_expressions;
+
+        for (size_t i = 0; i < conjuncts.size(); ++i)
+        {
+            const auto * comparison = conjuncts[i]->as<FunctionNode>();
+            const auto swapped_comparison = comparison ? getSwappedComparison(comparison->getFunctionName()) : String{};
+            if (swapped_comparison.empty() || comparison->getArguments().getNodes().size() != 2)
+                continue;
+
+            const auto & arguments = comparison->getArguments().getNodes();
+            const auto * lhs_literal = arguments[0]->as<ConstantNode>();
+            const auto * rhs_literal = arguments[1]->as<ConstantNode>();
+            if (static_cast<bool>(lhs_literal) == static_cast<bool>(rhs_literal))
+                continue;
+
+            const auto * literal = lhs_literal ? lhs_literal : rhs_literal;
+            const auto & expression = lhs_literal ? arguments[1] : arguments[0];
+            const auto * function_node = expression->as<FunctionNode>();
+            const auto function = function_node && function_node->isOrdinaryCall() ? function_node->getFunction() : nullptr;
+
+            /// The preimage interface does not receive the constant arguments of a function, such as the scale of `floor`.
+            if (function && function->hasInformationAboutPreimage() && function_node->getArguments().getNodes().size() == 1
+                && isFloat(removeNullable(function_node->getArguments().getNodes().front()->getResultType())))
+            {
+                function_comparisons.push_back(
+                    {i,
+                     lhs_literal ? swapped_comparison : comparison->getFunctionName(),
+                     function,
+                     function_node->getArguments().getNodes().front(),
+                     literal});
+            }
+            else
+                compared_expressions.insert(expression);
+        }
+
+        if (function_comparisons.empty() || compared_expressions.empty())
             return;
 
-        if (readsGroupByKey(node) || !canBeWrittenTwice(argument_node))
+        std::vector<QueryTreeNodes> replacements(conjuncts.size());
+        bool is_anything_replaced = false;
+        for (const auto & [index, comparator, function, argument, literal] : function_comparisons)
+        {
+            /// `floor(x) != 3` is true for a NaN, which is outside of every interval.
+            if (comparator == "notEquals" || !isNativeNumber(literal->getResultType()))
+                continue;
+
+            if (!compared_expressions.contains(argument) || !canBeWrittenTwice(argument))
+                continue;
+
+            const auto preimage = function->getPreimage(*removeNullable(argument->getResultType()), literal->getValue());
+            if (!preimage)
+                continue;
+
+            const auto first = std::make_shared<ConstantNode>(preimage->first);
+            const auto second = std::make_shared<ConstantNode>(preimage->second);
+            auto & replacement = replacements[index];
+            if (comparator == "equals")
+            {
+                replacement.push_back(createFunctionNode("greaterOrEquals", argument, first));
+                replacement.push_back(createFunctionNode("less", argument, second));
+            }
+            else if (comparator == "greater")
+                replacement.push_back(createFunctionNode("greaterOrEquals", argument, second));
+            else if (comparator == "lessOrEquals")
+                replacement.push_back(createFunctionNode("less", argument, second));
+            else
+                replacement.push_back(createFunctionNode(comparator, argument, first));
+
+            /// An index on the function itself is still asked through the comparison that is replaced.
+            auto index_hint = std::make_shared<FunctionNode>("indexHint");
+            index_hint->getArguments().getNodes().push_back(conjuncts[index]);
+            index_hint->resolveAsFunction(FunctionIndexHint::createImplied());
+            replacement.push_back(std::move(index_hint));
+            is_anything_replaced = true;
+        }
+
+        if (!is_anything_replaced)
             return;
 
-        const auto preimage = function_base->getPreimage(*removeNullable(argument_node->getResultType()), literal.getValue());
-        if (!preimage)
-            return;
+        auto new_filter = std::make_shared<FunctionNode>("and");
+        new_filter->markAsOperator();
+        auto & new_conjuncts = new_filter->getArguments().getNodes();
+        for (size_t i = 0; i < conjuncts.size(); ++i)
+        {
+            if (replacements[i].empty())
+                new_conjuncts.push_back(std::move(conjuncts[i]));
+            else
+                new_conjuncts.append_range(replacements[i]);
+        }
+        resolveOrdinaryFunctionNodeByName(*new_filter, "and", getContext());
 
-        const auto first = std::make_shared<ConstantNode>(preimage->first);
-        const auto second = std::make_shared<ConstantNode>(preimage->second);
-        QueryTreeNodePtr new_node;
-        if (comparator == "equals")
-            new_node = createFunctionNode(
-                "and", createFunctionNode("greaterOrEquals", argument_node, first), createFunctionNode("less", argument_node, second));
-        else if (comparator == "greater")
-            new_node = createFunctionNode("greaterOrEquals", argument_node, second);
-        else if (comparator == "lessOrEquals")
-            new_node = createFunctionNode("less", argument_node, second);
-        else
-            new_node = createFunctionNode(comparator, argument_node, first);
-
-        if (!new_node->getResultType()->equals(*node->getResultType()))
-            return;
-
-        if (comparator == "equals")
-            created_conjunctions.insert(new_node.get());
-        node = std::move(new_node);
+        const auto & type = filter->getResultType();
+        if (new_filter->getResultType()->equals(*type) && new_filter->getResultType()->getName() == type->getName())
+            filter = std::move(new_filter);
     }
 
     [[nodiscard]] QueryTreeNodePtr generateOptimizedDateFilter(
