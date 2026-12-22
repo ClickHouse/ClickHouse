@@ -103,6 +103,18 @@ void CorrelatedSubtrees::assertEmpty(std::string_view reason) const
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Correlated subqueries {} are not supported", reason);
 }
 
+bool correlatedSubqueryInputIsAlwaysBuffered(const ContextPtr & context)
+{
+    auto buffers = [](const Settings & settings_to_check)
+    {
+        return settings_to_check[Setting::correlated_subqueries_use_in_memory_buffer]
+            && settings_to_check[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT
+            && !settings_to_check[Setting::make_distributed_plan];
+    };
+    return buffers(context->getSettingsRef())
+        && (!context->hasQueryContext() || buffers(context->getQueryContext()->getSettingsRef()));
+}
+
 namespace
 {
 
@@ -426,15 +438,7 @@ bool referencedInputUsesInMemoryBuffer(const DecorrelationContext & context)
 /// (`rand`) or fail for a source that cannot be cloned.
 bool referencedInputAlwaysUsesInMemoryBuffer(const DecorrelationContext & context)
 {
-    auto buffers = [](const Settings & settings_to_check)
-    {
-        return settings_to_check[Setting::correlated_subqueries_use_in_memory_buffer]
-            && settings_to_check[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT
-            && !settings_to_check[Setting::make_distributed_plan];
-    };
-    const auto top_level_context = context.planner_context->getQueryContext();
-    return buffers(top_level_context->getSettingsRef())
-        && (!top_level_context->hasQueryContext() || buffers(top_level_context->getQueryContext()->getSettingsRef()));
+    return correlatedSubqueryInputIsAlwaysBuffered(context.planner_context->getQueryContext());
 }
 
 /// The distinct values of the correlated columns in the outer plan (the domain of the correlated subquery),
