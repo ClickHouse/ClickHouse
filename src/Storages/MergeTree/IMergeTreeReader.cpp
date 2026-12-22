@@ -794,10 +794,10 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
 
     /// A column `a.x` added again with a type that is not an array is not a member of `Nested`. While the `DROP` of the
     /// old `a.x` is pending, that one must not be read as the subcolumn `x` of `a`: the column is missing from the part.
-    if (!requested_as_nested && !name_pair.second.empty()
-        && isColumnDroppedByPendingMutation(Nested::concatenateName(name_pair.first, name_pair.second)))
+    auto name_in_part = Nested::concatenateName(name_pair.first, name_pair.second);
+    if (!requested_as_nested && !part_columns.tryGetPhysical(name_in_part) && isColumnDroppedByPendingMutation(name_in_part))
     {
-        NameAndTypePair missed_column{Nested::concatenateName(name_pair.first, name_pair.second), required_column.type};
+        NameAndTypePair missed_column{name_in_part, required_column.type};
         return {missed_column, IDataType::getSerialization(missed_column)};
     }
 
@@ -1207,8 +1207,8 @@ IMergeTreeReader::findColumnForOffsets(const NameAndTypePair & required_column) 
         if (name_in_storage != required_name_in_storage)
             continue;
 
-        /// A column dropped by a pending mutation is not in the part as the mutation will leave it, so it has no sizes to lend.
-        if (isColumnDroppedByPendingMutation(part_column.name))
+        /// A `Nested` leaf dropped by a pending mutation is not in the part as the mutation will leave it, so it has no sizes to lend.
+        if (part_column.isSubcolumn() && isColumnDroppedByPendingMutation(part_column.name))
             continue;
 
         auto serialization = data_part_info_for_read->getSerialization(part_column);
