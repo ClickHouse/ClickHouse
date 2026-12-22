@@ -980,7 +980,6 @@ struct BackgroundQueryManager::Impl
             if (null_fd < 0)
                 throw std::system_error(errno, std::generic_category(), "Cannot open /dev/null for a background query");
             FileDescriptor input_descriptor(null_fd);
-            std::ifstream input_stream("/dev/null");
 
             std::unique_ptr<WriteBuffer> attached_output;
             RedirectableWriteBuffer * redirectable_output = nullptr;

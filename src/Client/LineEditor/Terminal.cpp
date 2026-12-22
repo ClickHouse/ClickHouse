@@ -467,6 +467,17 @@ void Terminal::beep() const
 
 Terminal::Event Terminal::waitForInput(int timeout_ms)
 {
+    /// A pending resize is reported before the queued input, so the line is redrawn at the new size.
+    if (window_change_handler_installed)
+    {
+        struct pollfd resize_descriptor {.fd = window_change_pipe.fds_rw[0], .events = POLLIN, .revents = 0};
+        if (::poll(&resize_descriptor, 1, 0) > 0 && (resize_descriptor.revents & READY_EVENTS))
+        {
+            char notifications[64];
+            [[maybe_unused]] const ssize_t res = ::read(window_change_pipe.fds_rw[0], notifications, sizeof(notifications));
+            return Event::Resize;
+        }
+    }
     if (pending_input_pos < pending_input.size())
         return Event::Input;
 
