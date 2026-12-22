@@ -296,11 +296,17 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_B
 /// Version 3 added the error code of a failed task to its status reply.
 /// Version 4 added runtime filter receive descriptors to the task.
 /// Version 5 added the batched start of a query's tasks on one worker (`start_tasks`).
-static constexpr auto DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION = 5;
+/// Version 6 added the data that the tasks of a stage share on the worker (`WorkerPayload`), after the tasks of the stage.
+/// Version 6 is also the version of release 26.12, with the backport of the payloads
+/// (https://github.com/ClickHouse/ClickHouse/pull/142125). So the bytes of version 6 do not change anymore, and a later
+/// change of the task takes version 7.
+static constexpr auto DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION = 6;
 /// First distributed-task serialization version that carries the runtime filter receive descriptors.
 static constexpr auto DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_RUNTIME_FILTERS = 4;
 /// First distributed-task serialization version of a `start_tasks` batch.
 static constexpr auto DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_TASK_BATCHES = 5;
+/// First distributed-task serialization version whose batch stages carry the payloads of the worker.
+static constexpr auto DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_WORKER_PAYLOADS = 6;
 
 static constexpr auto DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET = 54441;
 
