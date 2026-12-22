@@ -137,7 +137,7 @@ SetPtr FutureSetFromStorage::buildOrderedSetInplace(const ContextPtr &)
 
 
 FutureSetFromTuple::FutureSetFromTuple(
-    Hash hash_, ASTPtr ast_, const ColumnsWithTypeAndName & block,
+    Hash hash_, ASTPtr ast_, ColumnsWithTypeAndName block,
     bool transform_null_in, SizeLimits size_limits, QueryTreeNodePtr source_node_)
     : hash(hash_), ast(std::move(ast_)), source_node(std::move(source_node_))
 {

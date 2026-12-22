@@ -135,7 +135,7 @@ class FutureSetFromTuple final : public FutureSet
 public:
     /// With source_node_, the source AST is built from it on the first getSourceAST call; only remote filters read it.
     FutureSetFromTuple(
-        Hash hash_, ASTPtr ast_, const ColumnsWithTypeAndName & block, bool transform_null_in, SizeLimits size_limits,
+        Hash hash_, ASTPtr ast_, ColumnsWithTypeAndName block, bool transform_null_in, SizeLimits size_limits,
         QueryTreeNodePtr source_node_ = nullptr);
 
     SetPtr get() const override { return set; }
