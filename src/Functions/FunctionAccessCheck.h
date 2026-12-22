@@ -23,6 +23,9 @@ public:
         access->checkAccess(*privileges_info, args...);
     }
 
+    /// Throws `ACCESS_DENIED` if a SELECT row policy that is not always true applies to the table for the user.
+    void checkNoRowPolicy(std::string_view function_name, const String & database, const String & table) const;
+
 private:
     std::shared_ptr<const ContextAccess> access;
     QueryPrivilegesInfoPtr privileges_info;

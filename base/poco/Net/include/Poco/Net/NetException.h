@@ -44,7 +44,6 @@ namespace Net
     /// A header exceeds one of its limits. Unlike other malformed messages, it is not transient:
     /// the peer sends the same header again.
     POCO_DECLARE_EXCEPTION(Net_API, HTTPHeaderLimitException, MessageException)
-    POCO_DECLARE_EXCEPTION(Net_API, MultipartException, MessageException)
     /// A message whose received bytes violate the protocol, as opposed to one that ends too
     /// early. Sending the same request again gets the same message. A header that exceeds a
     /// limit is `HTTPHeaderLimitException` instead.
