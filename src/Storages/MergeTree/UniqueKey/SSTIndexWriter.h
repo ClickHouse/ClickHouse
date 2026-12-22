@@ -8,6 +8,7 @@
 #include <Core/Block.h>
 #include <Core/Names.h>
 #include <Columns/IColumn.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
 
 #include <memory>
@@ -21,6 +22,7 @@ namespace DB
 
 class IDataPartStorage;
 struct StorageInMemoryMetadata;
+enum class UniqueKeyConflictAction : uint8_t;
 
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 
@@ -72,14 +74,28 @@ public:
         bool fsync,
         ContextPtr context);
 
-    /// INSERT-path wrapper: validates storage type, then delegates to `write`.
+    /// The encoded unique keys in ascending order, with the part offset of each.
+    struct SortedKeys
+    {
+        VectorWithMemoryTracking<String> encoded;
+        std::vector<UInt32> part_offsets;
+    };
+
+    /// INSERT path, before the part's columns are written: encodes and orders the block's unique keys. A key the
+    /// block repeats keeps one row by `action`; the other rows are removed from `block`, which is then left in part
+    /// order with `permutation` null.
+    static SortedKeys sortKeysOnInsert(
+        Block & block,
+        IColumn::Permutation *& permutation,
+        const StorageMetadataPtr & metadata_snapshot,
+        UInt64 max_encoded_size,
+        UniqueKeyConflictAction action);
+
+    /// INSERT-path wrapper: validates storage type, then writes `keys` as `write` does.
     /// The caller (`MergeTreeDataWriter`) must check `hasUniqueKey()` before calling.
     static UInt64 writeDenseIndexOnInsert(
         IDataPartStorage & storage,
-        const StorageMetadataPtr & metadata_snapshot,
-        const Block & block,
-        const IColumn::Permutation * permutation,
-        UInt64 max_encoded_size,
+        const SortedKeys & keys,
         MergeTreeDataPartChecksums & out_checksums,
         bool fsync,
         ContextPtr context);
