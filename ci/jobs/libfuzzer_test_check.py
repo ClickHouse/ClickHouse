@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import subprocess
 import zipfile
 from pathlib import Path
@@ -98,7 +99,8 @@ def get_run_command(
         '-e S3_URL="https://s3.amazonaws.com"',
     ]
 
-    envs += [f"-e {e}" for e in additional_envs]
+    # `FUZZER_TARGETS` is made of downloaded file names, and the command is run by a shell.
+    envs += [f"-e {shlex.quote(e)}" for e in additional_envs]
 
     env_str = " ".join(envs)
     uid = os.getuid()
