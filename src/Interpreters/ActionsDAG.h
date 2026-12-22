@@ -781,11 +781,17 @@ public:
      *   - remove_filter: whether the filter column should be removed from original DAG after evaluation
      *
      * If cloned_nodes_mapping is given, it is filled with a map from every node of the conjunction to its copy in the new actions.
+     *
+     * If source_inputs is given, it is the inputs of the DAG of the conjunction. The copy of the n-th input of a name
+     * then reads the n-th column of that name in all_inputs, also when the conjunction does not read the inputs
+     * before it. Returns nullopt when all_inputs has no such column. Without source_inputs, the copies of a name
+     * take the columns of that name in the order of the copies.
      */
     static std::optional<ActionsForFilterPushDown> createActionsForConjunction(
         NodeRawConstPtrs conjunction,
         const ColumnsWithTypeAndName & all_inputs,
-        UnorderedMapWithMemoryTracking<const Node *, const Node *> * cloned_nodes_mapping = nullptr);
+        UnorderedMapWithMemoryTracking<const Node *, const Node *> * cloned_nodes_mapping = nullptr,
+        const NodeRawConstPtrs * source_inputs = nullptr);
 
 private:
     NodeRawConstPtrs getParents(const Node * target) const;

@@ -4133,7 +4133,8 @@ bool conjunctDependsOnAllowedInput(const ActionsDAG::Node * conjunct, const Unor
 std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::createActionsForConjunction(
     NodeRawConstPtrs conjunction,
     const ColumnsWithTypeAndName & all_inputs,
-    UnorderedMapWithMemoryTracking<const Node *, const Node *> * cloned_nodes_mapping)
+    UnorderedMapWithMemoryTracking<const Node *, const Node *> * cloned_nodes_mapping,
+    const NodeRawConstPtrs * source_inputs)
 {
     if (conjunction.empty())
         return {};
@@ -4157,10 +4158,24 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::createActionsFor
             for (auto & child : node.children)
                 child = nodes_mapping[child];
 
-            if (node.type == ActionType::INPUT)
+            if (node.type == ActionType::INPUT && !source_inputs)
                 required_inputs[node.result_name].push_back(&node);
         },
         [&](const Node * node) { return nodes_mapping.contains(node); });
+
+    /// The n-th input of a name reads the n-th column of that name. So the copy of an input takes the column of
+    /// the same rank in `all_inputs`. An empty entry stands for an input that the conjunction does not read.
+    size_t unplaced_inputs = 0;
+    if (source_inputs)
+    {
+        for (const auto * input : *source_inputs)
+        {
+            const auto it = nodes_mapping.find(input);
+            const bool is_read = it != nodes_mapping.end();
+            required_inputs[input->result_name].push_back(is_read ? it->second : nullptr);
+            unplaced_inputs += is_read;
+        }
+    }
 
     const Node * result_predicate = nodes_mapping[*conjunction.begin()];
 
@@ -4181,14 +4196,19 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::createActionsFor
     {
         const Node * input = nullptr;
         auto & list = required_inputs[col.name];
-        if (list.empty())
-            input = &actions.addInput(col);
-        else
+        if (!list.empty())
         {
             input = list.front();
             list.pop_front();
-            actions.inputs.push_back(input);
         }
+
+        if (input)
+        {
+            actions.inputs.push_back(input);
+            unplaced_inputs -= source_inputs != nullptr;
+        }
+        else
+            input = &actions.addInput(col);
 
         /// We should not add result_predicate into the outputs for the second time.
         /// If the predicate is an input, do not remove it.
@@ -4225,6 +4245,10 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::createActionsFor
         /// If result is a column, it means that predicate is constant. Let's not push it further.
         return {};
     }
+
+    /// `all_inputs` has no column of the rank of an input that the conjunction reads.
+    if (unplaced_inputs)
+        return {};
 
     if (cloned_nodes_mapping)
         *cloned_nodes_mapping = std::move(nodes_mapping);
@@ -4273,7 +4297,7 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::splitActionsForF
 
     chassert(predicate->result_type);
 
-    auto actions = createActionsForConjunction(conjunction.allowed, all_inputs);
+    auto actions = createActionsForConjunction(conjunction.allowed, all_inputs, nullptr, &inputs);
     if (!actions)
         return {};
 
@@ -4304,7 +4328,7 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::splitActionsForF
         if (std::ranges::find(conjunctions_to_push, atom) == conjunctions_to_push.end())
             rejected.push_back(atom);
 
-    auto actions = createActionsForConjunction(conjunctions_to_push, all_inputs);
+    auto actions = createActionsForConjunction(conjunctions_to_push, all_inputs, nullptr, &inputs);
     if (!actions)
         return {};
 
