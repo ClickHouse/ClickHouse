@@ -1118,9 +1118,15 @@ std::string StorageObjectStorageSource::getUniqueStoragePathIdentifier(
 std::optional<ObjectMetadata> StorageObjectStorageSource::tryMakeObjectMetadataFromTableRecords(
     const StorageObjectStorageConfiguration & configuration, const ObjectInfo & object_info, const StorageID & storage_id)
 {
+    return tryMakeObjectMetadataFromTableRecords(
+        configuration, storage_id, object_info.getFileSizeHint(), object_info.getFileFormat().value_or(configuration.format));
+}
+
+std::optional<ObjectMetadata> StorageObjectStorageSource::tryMakeObjectMetadataFromTableRecords(
+    const StorageObjectStorageConfiguration & configuration, const StorageID & storage_id,
+    std::optional<size_t> size_from_table, const String & file_format)
+{
     /// Parquet and ORC locate their footer from the size, so a wrong size fails the read instead of dropping rows.
-    const auto size_from_table = object_info.getFileSizeHint();
-    const auto file_format = object_info.getFileFormat().value_or(configuration.format);
     if (!configuration.dataFilesAreImmutable()
         || storage_id.uuid == UUIDHelpers::Nil
         || !size_from_table
@@ -1131,6 +1137,29 @@ std::optional<ObjectMetadata> StorageObjectStorageSource::tryMakeObjectMetadataF
         size_from_table,
         fmt::format("immutable:{}:{}:{}:{}", toString(storage_id.uuid), storage_id.database_name,
                     configuration.getDataSourceDescription(), *size_from_table));
+}
+
+static void letPositionDeletesUseTableRecords(
+    ObjectInfo & object_info, const StorageObjectStorageConfigurationPtr & configuration, const StorageID & storage_id)
+{
+#if USE_AVRO
+    auto * iceberg_object = dynamic_cast<IcebergDataObjectInfo *>(&object_info);
+    if (!iceberg_object || iceberg_object->info.position_deletes_objects.empty())
+        return;
+
+    iceberg_object->position_delete_metadata_from_table = [configuration, storage_id](const Iceberg::PositionDeleteObject & position_delete)
+    {
+        std::optional<size_t> size_from_table;
+        if (position_delete.file_size_in_bytes > 0)
+            size_from_table = static_cast<size_t>(position_delete.file_size_in_bytes);
+        return StorageObjectStorageSource::tryMakeObjectMetadataFromTableRecords(
+            *configuration, storage_id, size_from_table, position_delete.file_format);
+    };
+#else
+    UNUSED(object_info);
+    UNUSED(configuration);
+    UNUSED(storage_id);
+#endif
 }
 
 /// The object identifier already uses the full path, so files that share a base name in
@@ -2315,6 +2344,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             if (metadata_from_table)
             {
                 object_info->setObjectMetadata(*metadata_from_table);
+                letPositionDeletesUseTableRecords(*object_info, configuration, storage_id);
             }
             else if (query_settings.ignore_non_existent_file)
             {

@@ -1,5 +1,4 @@
 #include <Processors/QueryPlan/FilterStep.h>
-#include <Core/ProtocolDefines.h>
 #include <Formats/FormatSettings.h>
 #include <Interpreters/SetSerialization.h>
 #include <boost/functional/hash.hpp>
@@ -1146,11 +1145,9 @@ QueryPlanStepPtr FilterStep::clone() const
 void registerFilterStep(QueryPlanStepRegistry & registry);
 void registerFilterStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 may carry the query condition cache key.
-    registry.registerStep(
-        "Filter",
-        FilterStep::deserialize,
-        QueryPlanStepRegistry::StepVersions{{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILTER_QUERY_CONDITION_CACHE}});
+    /// Version 1 may carry the query condition cache key. It is tied to plan version 23, the release after 26.12:
+    /// 26.12 is at 22 and knows only version 0.
+    registry.registerStep("Filter", FilterStep::deserialize, QueryPlanStepRegistry::StepVersions{{0, 0}, {1, 23}});
 }
 
 }

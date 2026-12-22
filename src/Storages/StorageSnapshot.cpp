@@ -7,6 +7,7 @@
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Compression/ICompressionCodec.h>
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/quoteString.h>
 
 #include <absl/container/flat_hash_set.h>
@@ -182,8 +183,18 @@ ColumnsDescription StorageSnapshot::getDescriptionForColumns(const Names & colum
 {
     ColumnsDescription res;
     const auto & columns = metadata->getColumns();
+
+    /// In the table's order: a default that names a Nested prefix is resolved in it.
+    UnorderedSetWithMemoryTracking<String> requested(column_names.begin(), column_names.end());
+    for (const auto & column : columns)
+        if (requested.contains(column.name))
+            res.add(column, "", false, false);
+
     for (const auto & name : column_names)
     {
+        if (res.has(name))
+            continue;
+
         auto column = columns.tryGetColumnOrSubcolumnDescription(GetColumnsOptions::All, name);
         if (column)
         {
