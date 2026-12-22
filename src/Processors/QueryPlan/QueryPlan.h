@@ -29,6 +29,11 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 class AnalyzeStepsStats;
 struct ExplainFormatSettings;
 
@@ -338,7 +343,8 @@ private:
         /// The plan format of the stream, set on deserialize from the field after the version.
         QueryPlanSerializationFormat format = QueryPlanSerializationFormat::Binary;
         bool skip_data = false;
-        bool external_data = false;
+        /// The error code of a step header mismatch, `INCORRECT_DATA` for a plan from an untrusted source.
+        int header_mismatch_error_code = ErrorCodes::LOGICAL_ERROR;
         /// See `serializeForDistributedTask`.
         bool sets_must_be_ready = false;
         SizeLimits sets_transfer_limits = {};

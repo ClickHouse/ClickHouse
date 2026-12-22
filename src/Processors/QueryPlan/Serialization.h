@@ -9,6 +9,11 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 struct SerializedSetsRegistry;
 struct DeserializedSetsRegistry;
 
@@ -112,7 +117,7 @@ struct QueryPlanStepDeserialization
         UInt64 step_version_ = 0,
         size_t max_type_complexity_ = 0,
         bool skipping_ = false,
-        bool external_data_ = false)
+        int header_mismatch_error_code_ = ErrorCodes::LOGICAL_ERROR)
         : in(in_)
         , registry(registry_)
         , context(context_)
@@ -124,7 +129,7 @@ struct QueryPlanStepDeserialization
         , actions_dag_version(version_.actionsDAGVersion())
         , step_version(step_version_)
         , skipping(skipping_)
-        , external_data(external_data_)
+        , header_mismatch_error_code(header_mismatch_error_code_)
     {
     }
 
@@ -132,7 +137,7 @@ struct QueryPlanStepDeserialization
     QueryPlanStepDeserialization(
         ReadBuffer &, DeserializedSetsRegistry &, const ContextPtr &, SharedHeaders &&, const SharedHeader &,
         const QueryPlanSerializationSettings &, QueryPlanSerializationVersion = {}, UInt64 = 0, size_t = 0, bool = false,
-        bool = false) = delete;
+        int = ErrorCodes::LOGICAL_ERROR) = delete;
 
     ReadBuffer & in;
     DeserializedSetsRegistry & registry;
@@ -162,9 +167,8 @@ struct QueryPlanStepDeserialization
     /// Steps that are expensive or need execution-only context (index analysis, parallel-replicas
     /// callbacks) may read their bytes but build a lightweight placeholder instead of a real step.
     const bool skipping;
-    /// The plan is from an untrusted source, e.g. a client, so a step reports a malformed plan as `INCORRECT_DATA`,
-    /// not `LOGICAL_ERROR`.
-    const bool external_data;
+    /// The error code of a step header mismatch, `INCORRECT_DATA` for a plan from an untrusted source, e.g. a client.
+    const int header_mismatch_error_code;
 };
 
 }

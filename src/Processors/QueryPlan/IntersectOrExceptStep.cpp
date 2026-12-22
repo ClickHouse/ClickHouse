@@ -181,8 +181,7 @@ QueryPlanStepPtr IntersectOrExceptStep::deserialize(Deserialization & ctx)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected intersect/except operator value {}", static_cast<UInt32>(operator_value));
 
     /// The constructor checks the same, but with `LOGICAL_ERROR`.
-    if (ctx.external_data)
-        checkHeaders(ctx.input_headers, ErrorCodes::INCORRECT_DATA);
+    checkHeaders(ctx.input_headers, ctx.header_mismatch_error_code);
 
     return std::make_unique<IntersectOrExceptStep>(ctx.input_headers, *current_operator, /*max_threads_=*/0);
 }
