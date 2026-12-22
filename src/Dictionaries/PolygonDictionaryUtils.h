@@ -338,14 +338,14 @@ private:
     /// The state of one build of the grid: `bytes` counts the bytes of the cells built so far.
     struct Build
     {
-        const size_t depth_limit;
-        const size_t budget;
+        const size_t depth_limit = 0;
+        const size_t budget = 0;
         std::atomic<size_t> bytes{0};
         std::atomic<size_t> deepest_split{0};
         std::atomic<bool> split{false};
     };
 
-    size_t polygonBytes() const
+    [[nodiscard]] size_t polygonBytes() const
     {
         size_t bytes = polygons.size() * sizeof(Polygon);
         for (const auto & polygon : polygons)
