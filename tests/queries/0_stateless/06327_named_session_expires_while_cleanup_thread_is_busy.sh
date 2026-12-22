@@ -22,7 +22,10 @@ ${CLICKHOUSE_CLIENT} --query "SYSTEM ENABLE FAILPOINT ${failpoint}"
 # When session A expires, the cleanup thread drops its temporary table and stops at the failpoint.
 # Session A is not used again while the failpoint is enabled.
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&session_id=${CLICKHOUSE_DATABASE}_a&session_timeout=1" --data-binary "CREATE TEMPORARY TABLE t (x UInt8) ENGINE = MergeTree ORDER BY x"
-timeout 60 ${CLICKHOUSE_CLIENT} --query "SYSTEM WAIT FAILPOINT ${failpoint} PAUSE"
+if ! timeout 60 ${CLICKHOUSE_CLIENT} --query "SYSTEM WAIT FAILPOINT ${failpoint} PAUSE"; then
+    echo "No thread stopped at ${failpoint}"
+    exit 1
+fi
 # Another drop may have stopped at the failpoint first: session A is closed at most 3 seconds after its request.
 sleep 4
 
