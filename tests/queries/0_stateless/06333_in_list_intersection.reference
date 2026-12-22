@@ -51,6 +51,10 @@ WHERE __table1.x IN (2, 3)
 5
 50000
 49988
+-- kept: the ON expression of a join, which takes its keys out of the operands
+) AS __table3 ON (__table1.k = __table3.k) AND (__table1.ts IN (1, 2)) AND (__table1.ts IN (3, 4))
+3
+3
 -- kept without the setting
 WHERE (__table1.x IN (1, 2)) AND (__table1.x IN (3, 4))
 -- the values are the same with and without the optimization

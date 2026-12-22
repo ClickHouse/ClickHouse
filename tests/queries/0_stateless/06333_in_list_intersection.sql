@@ -71,6 +71,10 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 SELECT count() FROM numbers(10) WHERE number IN range(100000) AND number % 2 = 0;
 SELECT count() FROM numbers(200000) WHERE number IN range(100000) AND number IN range(50000, 150000);
 SELECT count() FROM numbers(200000) WHERE number IN range(100000) AND number NOT IN range(50000, 150000) AND number > 10 AND number != 20;
+SELECT '-- kept: the ON expression of a join, which takes its keys out of the operands';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM (SELECT number AS k, number AS ts FROM numbers(3)) AS l LEFT JOIN (SELECT number AS k, number AS ts FROM numbers(3)) AS r ON l.k = r.k AND l.ts IN (1, 2) AND l.ts IN (3, 4)) WHERE explain LIKE '% ON %';
+SELECT count() FROM (SELECT number AS k, number AS ts FROM numbers(3)) AS l LEFT JOIN (SELECT number AS k, number AS ts FROM numbers(3)) AS r ON l.k = r.k AND l.ts IN (1, 2) AND l.ts IN (3, 4);
+SELECT count() FROM (SELECT number AS k, number AS ts FROM numbers(3)) AS l ASOF LEFT JOIN (SELECT number AS k, number AS ts FROM numbers(3)) AS r ON l.k = r.k AND l.ts >= r.ts AND l.k IN (1, 2) AND l.k IN (3, 4);
 SELECT '-- kept without the setting';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2) AND x IN (3, 4) SETTINGS optimize_redundant_comparisons = 0) WHERE explain LIKE 'WHERE%';
 
