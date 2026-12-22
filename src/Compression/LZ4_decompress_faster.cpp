@@ -4,7 +4,6 @@
 #include <base/types.h>
 #include <base/unaligned.h>
 
-#include <algorithm>
 #include <cstring>
 
 
@@ -245,6 +244,8 @@ bool decompress(const char * const source, char * const dest, size_t source_size
             if (unlikely(length > LONG_COPY_WITHOUT_CHECK))
             {
                 size_t pos = LONG_COPY_WITHOUT_CHECK;
+                /// Unrolled, it takes registers from the rest of the loop, and some of its values go to the stack.
+#pragma clang loop unroll(disable)
                 do
                 {
                     store16(op + pos, load16(ip + pos));
@@ -300,9 +301,20 @@ bool decompress(const char * const source, char * const dest, size_t source_size
 
         /// A match of 17 bytes or more.
 
-        if (length == 15)
+        /// 15 in the token is not predictable, so one more byte of the length is added without a branch.
+        /// It is inside the block: see `ip_match_limit`. Only 15 and 255 give the sum of 270: one comparison.
+        const size_t extra = *ip;
+        const size_t has_extra = length == 15;
+        if (unlikely(length + extra == 15 + 255))
+        {
             if (unlikely(!readLongLength(ip, ip_end, length)))
                 return false;
+        }
+        else
+        {
+            length += extra & (0 - has_extra);
+            ip += has_extra;
+        }
         length += 4;
 
         /// Here `op < op_end`.
@@ -313,17 +325,20 @@ bool decompress(const char * const source, char * const dest, size_t source_size
 
         if (likely(offset >= 32))
         {
-            /// Every load is after the stores of the previous pieces, so it is also correct for the offsets less than 64.
-            store16(op, load16(match));
-            store16(op + 16, load16(match + 16));
+            /// The first 32 bytes of the match are before `op`. Every other load is after the stores of the previous pieces,
+            /// so it is also correct for the offsets less than 64.
+            const Block16 first = load16(match);
+            const Block16 second = load16(match + 16);
+            store16(op, first);
+            store16(op + 16, second);
             if (likely(length <= LONG_COPY_WITHOUT_CHECK))
             {
                 /// Load nothing past the end of the match: with `offset < 64` such a load can wait for the stores above.
-                /// Up to 15 bytes after the end of the match are written.
-                const size_t third = std::min<size_t>(32, length - 16);
-                const size_t fourth = length - 16;
+                /// The pieces at `length / 2` and `length - 16` cover the bytes after the first 32. Up to 15 bytes after
+                /// the end of the match are written.
+                const size_t third = length / 2;
                 store16(op + third, load16(match + third));
-                store16(op + fourth, load16(match + fourth));
+                store16(op + length - 16, load16(match + length - 16));
             }
             else
             {
