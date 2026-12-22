@@ -329,6 +329,7 @@ SQLQueryPiece applyFunctionOverRange(
     else if (should_drop_metric_name)
     {
         res = dropMetricName(std::move(res), context);
+    }
 
     return res;
 }

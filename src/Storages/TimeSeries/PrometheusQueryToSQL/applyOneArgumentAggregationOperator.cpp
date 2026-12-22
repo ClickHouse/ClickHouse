@@ -132,7 +132,7 @@ SQLQueryPiece applyOneArgumentAggregationOperator(
     res.node = operator_node;
 
     ASTPtr new_group = transformGroupASTForAggregationOperator(
-        operator_node, make_intrusive<ASTIdentifier>(ColumnNames::Group), /*drop_metric_name=*/true, res.metric_name_dropped);
+        operator_node, make_intrusive<ASTIdentifier>(ColumnNames::Group), res.metric_name_count, /*drop_metric_name=*/ true);
 
     /// Step 1: aggregate over series, using `new_group` as an intermediate alias to avoid
     /// ambiguity with the input `group` column when the alias and the source column share the same name.
