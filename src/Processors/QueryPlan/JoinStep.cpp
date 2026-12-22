@@ -734,16 +734,47 @@ static ITransformingStep::Traits getStorageJoinTraits()
     };
 }
 
-FilledJoinStep::FilledJoinStep(const SharedHeader & input_header_, JoinPtr join_, size_t max_block_size_)
+FilledJoinStep::FilledJoinStep(const SharedHeader & input_header_, JoinPtr join_, size_t max_block_size_, JoinSpecPtr join_spec_)
     : ITransformingStep(
         input_header_,
         std::make_shared<const Block>(JoiningTransform::transformHeader(*input_header_, join_)),
         getStorageJoinTraits())
     , join(std::move(join_))
+    , join_spec(std::move(join_spec_))
     , max_block_size(max_block_size_)
 {
     if (!join->isFilled())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FilledJoinStep expects Join to be filled");
+    checkOutputHeader();
+}
+
+void FilledJoinStep::checkOutputHeader() const
+{
+    if (!join_spec)
+        return;
+
+    checkHeaderLayout(*input_headers.front(), *join_spec->left_header, "the input of FilledJoinStep");
+
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+    /// Each column of `outputs` is in the result once, with the type of the specification.
+    for (const auto & expected : *join_spec->result_header)
+    {
+        const ColumnWithTypeAndName * found = nullptr;
+        for (const auto & column : *output_header)
+        {
+            if (column.name != expected.name)
+                continue;
+            if (found)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "The result [{}] of a filled join has several columns {}", output_header->dumpNames(), expected.name);
+            found = &column;
+        }
+        if (!found || !found->type->equals(*expected.type))
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "The result [{}] of a filled join does not have column {} of type {}",
+                output_header->dumpStructure(), expected.name, expected.type->getName());
+    }
+#endif
 }
 
 void FilledJoinStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
@@ -771,6 +802,7 @@ void FilledJoinStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
 void FilledJoinStep::updateOutputHeader()
 {
     output_header = std::make_shared<const Block>(JoiningTransform::transformHeader(*input_headers.front(), join));
+    checkOutputHeader();
 }
 
 StepAnalyzer FilledJoinStep::makeAnalyzer() const

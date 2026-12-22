@@ -138,8 +138,9 @@ std::set<JoinTableSide> extractJoinTableSidesFromExpression(
     return table_sides;
 }
 
+/// `right_storage_columns` has the column of the storage for each column of the right header.
 static std::shared_ptr<DirectKeyValueJoin> tryDirectJoin(const std::shared_ptr<TableJoin> & table_join,
-    const PreparedJoinStorage & right_table_expression,
+    const VectorWithMemoryTracking<String> & right_storage_columns,
     SharedHeader & right_table_expression_header)
 {
     if (!table_join->isEnabledAlgorithm(JoinAlgorithm::DIRECT))
@@ -173,13 +174,15 @@ static std::shared_ptr<DirectKeyValueJoin> tryDirectJoin(const std::shared_ptr<T
         return {};
 
     const String & key_name = clauses[0].key_names_right[0];
+    if (!right_table_expression_header->has(key_name))
+        return {};
 
-    auto table_column_name_it = right_table_expression.column_mapping.find(key_name);
-    if (table_column_name_it == right_table_expression.column_mapping.end())
+    const String & key_storage_column = right_storage_columns.at(right_table_expression_header->getPositionByName(key_name));
+    if (key_storage_column.empty())
         return {};
 
     const auto & storage_primary_key = storage->getPrimaryKey();
-    if (storage_primary_key.size() != 1 || storage_primary_key[0] != table_column_name_it->second)
+    if (storage_primary_key.size() != 1 || storage_primary_key[0] != key_storage_column)
         return {};
 
     /// Verify the right join key type matches the storage primary key type.
@@ -192,17 +195,14 @@ static std::shared_ptr<DirectKeyValueJoin> tryDirectJoin(const std::shared_ptr<T
     ///
     /// We strip `Nullable` and `LowCardinality` wrappers on both sides to match the
     /// equivalence semantics used by `getByKeys` itself (e.g. `StorageEmbeddedRocksDB::getByKeys`).
-    if (!right_table_expression_header->has(key_name))
-        return {};
-
     const auto storage_sample_block = storage->getSampleBlock({});
-    if (!storage_sample_block.has(table_column_name_it->second))
+    if (!storage_sample_block.has(key_storage_column))
         return {};
 
     auto right_key_type = removeNullable(recursiveRemoveLowCardinality(
         right_table_expression_header->getByName(key_name).type));
     auto storage_primary_key_type = removeNullable(recursiveRemoveLowCardinality(
-        storage_sample_block.getByName(table_column_name_it->second).type));
+        storage_sample_block.getByName(key_storage_column).type));
 
     if (!right_key_type->equals(*storage_primary_key_type))
         return {};
@@ -223,19 +223,19 @@ static std::shared_ptr<DirectKeyValueJoin> tryDirectJoin(const std::shared_ptr<T
 
     Block right_table_expression_header_ = *right_table_expression_header;
 
-    for (const auto & right_table_expression_column : right_table_expression_header_)
+    for (size_t position = 0; position < right_table_expression_header_.columns(); ++position)
     {
-        auto column_mapping_it = right_table_expression.column_mapping.find(right_table_expression_column.name);
-        if (column_mapping_it == right_table_expression.column_mapping.end())
+        const String & storage_column = right_storage_columns.at(position);
+        if (storage_column.empty())
             return {};
 
         /// `getByKeys` cannot return a column absent from the storage sample block, and its result is
         /// re-indexed against this header by position, so that column's slot would get another's data.
-        if (!storage_sample_block.has(column_mapping_it->second))
+        if (!storage_sample_block.has(storage_column))
             return {};
 
-        auto right_table_expression_column_with_storage_column_name = right_table_expression_column;
-        right_table_expression_column_with_storage_column_name.name = column_mapping_it->second;
+        auto right_table_expression_column_with_storage_column_name = right_table_expression_header_.getByPosition(position);
+        right_table_expression_column_with_storage_column_name.name = storage_column;
         right_table_expression_header_with_storage_column_names.insert(right_table_expression_column_with_storage_column_name);
     }
 
@@ -291,7 +291,7 @@ static bool shouldPackStringJoinKeys(const JoinAlgorithmParams & params, Float64
 static std::shared_ptr<IJoin> tryCreateJoin(
     JoinAlgorithm algorithm,
     std::shared_ptr<TableJoin> & table_join,
-    const PreparedJoinStorage & right_table_expression,
+    const VectorWithMemoryTracking<String> & right_storage_columns,
     SharedHeader & left_table_expression_header,
     SharedHeader & right_table_expression_header,
     const JoinAlgorithmParams & params)
@@ -341,7 +341,7 @@ static std::shared_ptr<IJoin> tryCreateJoin(
     /// Direct JOIN with special storages that support key value access. For example JOIN with Dictionary
     if (algorithm == JoinAlgorithm::DIRECT || algorithm == JoinAlgorithm::DEFAULT)
     {
-        JoinPtr direct_join = tryDirectJoin(table_join, right_table_expression, right_table_expression_header);
+        JoinPtr direct_join = tryDirectJoin(table_join, right_storage_columns, right_table_expression_header);
         if (direct_join)
             return direct_join;
     }
@@ -510,7 +510,7 @@ JoinAlgorithmParams::JoinAlgorithmParams(
 
 std::shared_ptr<IJoin> chooseJoinAlgorithm(
     std::shared_ptr<TableJoin> & table_join,
-    const PreparedJoinStorage & right_table_expression,
+    const VectorWithMemoryTracking<String> & right_storage_columns,
     SharedHeader left_table_expression_header,
     SharedHeader right_table_expression_header,
     const JoinAlgorithmParams & params)
@@ -528,16 +528,16 @@ std::shared_ptr<IJoin> chooseJoinAlgorithm(
     {
         /// The storage column of each column of the right header, with the name of the column in the query.
         NamesWithAliases storage_columns;
-        for (const auto & result_column : *right_table_expression_header)
+        for (size_t position = 0; position < right_table_expression_header->columns(); ++position)
         {
-            auto source_column_name_it = right_table_expression.column_mapping.find(result_column.name);
-            if (source_column_name_it == right_table_expression.column_mapping.end())
-
+            const auto & result_column = right_table_expression_header->getByPosition(position);
+            const String & storage_column = right_storage_columns.at(position);
+            if (storage_column.empty())
                 throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
                     "JOIN with 'Join' table engine should be performed by storage keys [{}], but column '{}' was found",
                     fmt::join(storage->getKeyNames(), ", "), result_column.name);
 
-            storage_columns.emplace_back(source_column_name_it->second, result_column.name);
+            storage_columns.emplace_back(storage_column, result_column.name);
         }
 
         return storage->getJoinLocked(table_join, params.initial_query_id, params.lock_acquire_timeout, storage_columns);
@@ -554,7 +554,7 @@ std::shared_ptr<IJoin> chooseJoinAlgorithm(
         auto join = tryCreateJoin(
             algorithm,
             table_join,
-            right_table_expression,
+            right_storage_columns,
             left_table_expression_header,
             right_table_expression_header,
             params);

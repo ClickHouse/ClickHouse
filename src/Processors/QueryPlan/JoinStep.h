@@ -193,7 +193,7 @@ public:
 class FilledJoinStep : public ITransformingStep
 {
 public:
-    FilledJoinStep(const SharedHeader & input_header_, JoinPtr join_, size_t max_block_size_);
+    FilledJoinStep(const SharedHeader & input_header_, JoinPtr join_, size_t max_block_size_, JoinSpecPtr join_spec_ = nullptr);
 
     [[nodiscard]] String getName() const override { return "FilledJoin"; }
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
@@ -202,18 +202,27 @@ public:
     void describeActions(FormatSettings & settings) const override;
 
     [[nodiscard]] const JoinPtr & getJoin() const { return join; }
+    [[nodiscard]] const JoinSpecPtr & getJoinSpec() const { return join_spec; }
 
     [[nodiscard]] bool isDisjunctionsOptimizationApplied() const { return disjunctions_optimization_applied; }
     void setDisjunctionsOptimizationApplied(bool v) { disjunctions_optimization_applied = v; }
+
+    /// See `JoinStep::hasPrivateLabels`.
+    [[nodiscard]] bool hasPrivateLabels() const { return has_private_labels; }
+    void setHasPrivateLabels(bool value) { has_private_labels = value; }
 
     [[nodiscard]] StepAnalyzer makeAnalyzer() const override;
 
 private:
     void updateOutputHeader() override;
+    void checkOutputHeader() const;
 
     JoinPtr join;
+    /// The step returns the columns of `outputs` in the order of the algorithm, and it can return more columns.
+    JoinSpecPtr join_spec;
     size_t max_block_size;
     bool disjunctions_optimization_applied = false;
+    bool has_private_labels = false;
 };
 
 }

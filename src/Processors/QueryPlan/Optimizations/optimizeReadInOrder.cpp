@@ -238,7 +238,7 @@ QueryPlan::Node * findReadingStep(QueryPlan::Node & node, FindReadingStepContext
         /// A sort column above a join with private labels can have the spelling of a column of the reading step.
         if (const auto * join_step = typeid_cast<const JoinStep *>(step); join_step && !join_step->hasPrivateLabels())
             join_ptr = join_step->getJoin().get();
-        if (const auto * join_step = typeid_cast<const FilledJoinStep *>(step))
+        if (const auto * join_step = typeid_cast<const FilledJoinStep *>(step); join_step && !join_step->hasPrivateLabels())
         {
             join_ptr = join_step->getJoin().get();
             /// FilledJoinStep is expected to preserve left block order, thus no need to call

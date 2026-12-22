@@ -79,10 +79,12 @@ struct JoinAlgorithmParams
   * For example JOIN with Dictionary engine, or JOIN with JOIN engine.
   * The join has keys, or its right side is a table of the `Join` engine. The caller constructs `ConstantJoin` and
   * `PasteJoin` itself: they are the only implementations of their joins.
+  * For a join with a prepared storage, `right_storage_columns` has the column of the storage for each column of
+  * the right header. It is empty for a column that the query computes.
   */
 std::shared_ptr<IJoin> chooseJoinAlgorithm(
     std::shared_ptr<TableJoin> & table_join,
-    const PreparedJoinStorage & right_table_expression,
+    const VectorWithMemoryTracking<String> & right_storage_columns,
     SharedHeader left_table_expression_header,
     SharedHeader right_table_expression_header,
     const JoinAlgorithmParams & params);
