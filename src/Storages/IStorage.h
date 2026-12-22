@@ -5,7 +5,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Interpreters/CancellationCode.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Storages/CheckResults.h>
 #include <Storages/ColumnDependency.h>
 #include <Storages/ColumnSize.h>
@@ -138,6 +138,13 @@ public:
     /// `SelectQueryInfo`, which not every caller of `read` has: a remote read always does, and so does a
     /// read that rewrites the query per underlying table. Wrappers answer for the table they forward to.
     virtual bool readRequiresAnalyzedQuery() const { return isRemote(); }
+
+    /// Returns true if the storage hands back already-processed, mergeable partial state that
+    /// must be combined like a remote shard's output, regardless of data locality.
+    /// The planner and interpreter use it to decide how to merge aggregated data.
+    /// Covers remote storages and `MergeTree` with parallel replicas (hence the context). A storage that
+    /// executes the query itself up to the requested processing stage should return true as well.
+    virtual bool producesMergeableState(const ContextPtr & /*query_context*/) const { return isRemote(); }
 
     /// Returns true for storages that do not store data themselves but read it from other tables,
     /// e.g. `Distributed`, `Merge`, `Buffer`, `Alias`. The `_table` and `_database` virtual columns
@@ -311,6 +318,9 @@ public:
     /// settings of the query does not support, or that change which rows `read` returns when they are read.
     /// A query that needs no column reads another column to count its rows.
     virtual NameSet getUnreadableColumns(const ContextPtr & /*query_context*/) const { return {}; }
+
+    /// `columns` without the unreadable ones, unless no other column is left.
+    NamesAndTypesList removeUnreadableColumns(NamesAndTypesList columns, const ContextPtr & query_context) const;
 
     /// Optional size information of each secondary index.
     /// Valid only for MergeTree family.
@@ -895,6 +905,14 @@ public:
     /// Returns true if Storage may store some data on disk.
     /// NOTE: may not be equivalent to !getDataPaths().empty()
     virtual bool storesDataOnDisk() const { return false; }
+
+    /// Returns true if `DatabaseCatalog::dropTableFinally` should skip the per-disk
+    /// `removeRecursive(getStoreDirPath(uuid))` loop after `drop()` returns. Storages
+    /// whose data lives on shared object storage and is managed externally (for
+    /// example, `MergeTree` with `leader_election = 1`) override this to true so that
+    /// only one node attempts to clean up the shared prefix and the other nodes do
+    /// not retry forever against keys the first node already deleted.
+    virtual bool dropSkipsDataDirectoryCleanup() const { return false; }
 
     /// Returns true if the table can store its own unreplicated data on disk.
     /// Such a table cannot be created in a `Replicated` database while

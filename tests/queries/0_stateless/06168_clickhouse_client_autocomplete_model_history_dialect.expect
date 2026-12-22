@@ -20,7 +20,7 @@ set user "user_06168_$env(CLICKHOUSE_DATABASE)"
 
 log_user 0
 set timeout 60
-match_max 100000
+match_max -d 100000
 expect_after {
     # Do not ignore eof from expect
     -i $any_spawn_id eof { exp_continue }
@@ -65,8 +65,10 @@ while {1} {
 send -- "\003"
 expect ":) "
 
-# The model is ready. The query of `kusto` is not learned, so the literal is not predicted after `print`.
-send -- "print "
+# The model is ready. The query of `kusto` is not learned, so the literal is not predicted after `print`: here
+# `print` is the name of a column, and the literal would be its alias. It is not looked for in a line that begins
+# with `print`: the model predicts only what the parser reads, and such a line is not the beginning of a query.
+send -- "SELECT print "
 expect {
     -timeout 3
     -re {review_literal_06168} { exit 1 }

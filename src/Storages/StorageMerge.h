@@ -19,6 +19,8 @@ using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
 
 struct QueryPlanResourceHolder;
 
+struct DistributedPlanLocalObject;
+
 class ReadFromMergeTree;
 
 struct RowPolicyFilter;
@@ -190,6 +192,8 @@ private:
     ColumnSizeByName getColumnSizes(const Names & columns, bool calculate_subcolumn_sizes) const override;
 
     std::optional<ColumnSizeByName> tryGetColumnSizes(const ContextPtr & query_context) const override;
+
+    NameSet getUnreadableColumns(const ContextPtr & query_context) const override;
 
     ColumnsDescription getColumnsDescriptionFromSourceTables(const ContextPtr & context, SourceMetadata * source_metadata) const;
 
@@ -372,6 +376,8 @@ private:
         bool forget_aggregation_buckets = false;
         /// Set when the child's plan applies the child's row policy itself (interpreter plan, or the read's row-level filter).
         bool applies_row_policy = false;
+        /// The child's own record of the objects of the initiator it resolved, see `getChildPlanOptimizationSettings`.
+        std::shared_ptr<const DistributedPlanLocalObject> distributed_plan_local_object = nullptr;
     };
 
     /// Answer of `getExpandableReads`, unset until it is asked for. The parallel-replicas pass asks first
@@ -421,7 +427,8 @@ private:
         ContextPtr context,
         ChildPlan & child,
         bool is_smallest_column_requested,
-        const Names & column_names_read);
+        const Names & column_names_read,
+        QueryProcessingStage::Enum processed_stage);
 
     [[nodiscard]] StorageMerge::StorageListWithLocks getSelectedTables(
         ContextPtr query_context) const;
