@@ -18,10 +18,11 @@ small_values=$(for i in $(seq 1 30); do printf "randomPrintableASCII(1500), "; d
 empty_values=$(for i in $(seq 1 30); do printf "'', "; done)
 
 # Partition 1 fills the 64Ki cache with many small segments; reading partition 2 must evict them.
+# min_bytes_for_full_part_storage = 0: every file of a part is its own object, so its own key (no packed storage).
 ${CLICKHOUSE_CLIENT} -m --query "
 DROP TABLE IF EXISTS t_evict SYNC;
 CREATE TABLE t_evict (p UInt8, ${small_columns} s String) ENGINE = MergeTree PARTITION BY p ORDER BY tuple()
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
 disk = disk(name = '$disk_name', type = cache, max_size = '64Ki', max_file_segment_size = '64Ki', boundary_alignment = '4Ki',
             path = '$disk_name', disk = 's3_disk', cache_policy = 'LRU',
             keep_free_space_size_ratio = 0, keep_free_space_elements_ratio = 0, background_download_threads = 0);
@@ -49,6 +50,7 @@ evicting=0
 for _ in $(seq 1 600); do
     evicting=$(${CLICKHOUSE_CLIENT} --query "SELECT ProfileEvents['FilesystemCacheEvictionTries'] > 0 FROM system.processes WHERE query_id = '$reader_id'")
     [ "$evicting" = "1" ] && break
+    kill -0 "$reader" 2>/dev/null || break
     sleep 0.1
 done
 echo "reader is evicting: ${evicting:-0}"
