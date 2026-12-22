@@ -204,3 +204,15 @@ def test_approval_ignores_quoted_code_and_needs_an_unconditional_verdict():
     assert not job._approves(nested)
     assert job._approves(f"> <!-- unclosed\n\n{approve}")
     assert "a\u2028b" in job._render_review(f"##### Summary\n\n```sql\nSELECT 'a\u2028b'\n```\n\n{approve}", INFO)
+
+
+def test_badges_of_a_pr_that_changes_them_come_from_its_commit():
+    from ci.praktika import gh
+
+    real = gh.Info
+    try:
+        for changed, ref in ((["ci/assets/badges/nit.svg"], "abc123"), (["src/a.cpp"], "master")):
+            gh.Info = lambda: types.SimpleNamespace(sha="abc123", get_changed_files=lambda: changed)
+            assert f"/ClickHouse/ClickHouse/{ref}/ci/assets/badges/nit.svg" in gh.status_badge("nit", "Nit")
+    finally:
+        gh.Info = real

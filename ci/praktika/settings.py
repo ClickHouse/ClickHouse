@@ -31,6 +31,7 @@ class _Settings:
     FINISH_WORKFLOW_JOB_NAME = "Finish Workflow"
     READY_FOR_MERGE_CUSTOM_STATUS_NAME = ""
     # Base URL of the status badges (`<name>.svg` and `<name>-dark.svg`) in PR comments; empty: bold text.
+    # `{ref}` in it is the commit of a PR that changes the files under its rest, otherwise MAIN_BRANCH.
     GH_STATUS_BADGE_URL = ""
     CI_CONFIG_RUNS_ON: Optional[List[str]] = None
     VALIDATE_FILE_PATHS: bool = True

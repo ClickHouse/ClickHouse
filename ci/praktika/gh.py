@@ -2349,6 +2349,12 @@ def status_badge(name, alt):
     base = Settings.GH_STATUS_BADGE_URL
     if not base:
         return f"<b>{alt}</b>"
+    if "{ref}" in base:
+        # A PR that changes the badges shows its own: the main branch has them only once it is merged.
+        info = Info()
+        directory = base.split("{ref}/", 1)[1]
+        changed = any(f.startswith(f"{directory}/") for f in info.get_changed_files() or [])
+        base = base.replace("{ref}", info.sha if changed else Settings.MAIN_BRANCH)
     return (
         f'<picture><source media="(prefers-color-scheme: dark)" srcset="{base}/{name}-dark.svg">'
         f'<img src="{base}/{name}.svg" alt="{alt}" height="20" align="absmiddle"></picture>'
