@@ -745,10 +745,14 @@ protected:
     /// Otherwise every replica that has the source parts produces the part by itself.
     [[nodiscard]] virtual bool isPartProducedByOneReplica() const { return false; }
     /// If `isPartProducedByOneReplica`: makes this replica the one that produces the part. Returns false if another replica
-    /// is producing it (`reason` is why). It is undone by `stopProducingPart`.
+    /// is producing it (`reason` is why). It is undone by `stopProducingPart`. `entry_in_keeper` is the entry of the part
+    /// as it was read just before: if it tells that another replica is producing the part, nothing is asked from Keeper.
     virtual bool tryStartProducingPart(
-        const zkutil::ZooKeeperPtr & /*zookeeper*/, const MergeTreePartInfo & /*info*/, const String & /*part_name*/, String & /*reason*/) { return true; }
+        const zkutil::ZooKeeperPtr & /*zookeeper*/, const MergeTreePartInfo & /*info*/, const String & /*part_name*/,
+        const PartEntryInKeeper & /*entry_in_keeper*/, String & /*reason*/) { return true; }
     virtual void stopProducingPart(const String & /*part_name*/) {}
+    /// Whether it is known without asking Keeper that all these replicas of the table exist (they were not removed).
+    [[nodiscard]] virtual bool areReplicasKnownToExist(const Strings & /*replicas*/) const { return false; }
     /// Whether a part of the common set can be replaced with the result of a merge or of a mutation.
     /// In `DistributedMergeTree` a part is not merged until enough replicas store it: the merge would make
     /// the replicas that are obtaining the part obtain nothing.

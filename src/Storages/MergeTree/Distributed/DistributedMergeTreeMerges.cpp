@@ -136,12 +136,22 @@ public:
 
 
 bool StorageDistributedMergeTree::tryStartProducingPart(
-    const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, String & reason)
+    const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name,
+    const PartEntryInKeeper & entry_in_keeper, String & reason)
 {
     {
         std::lock_guard lock(production_mutex);
         if (production_locks.contains(part_name))
             return true;
+    }
+
+    /// The entry was read just before: while another replica produces the part, the replicas that wait for it
+    /// check it again and again, and they do not have to ask Keeper to create the node that exists.
+    /// If that replica has stopped in the meantime, the node is created at the next check.
+    if (std::ranges::find(entry_in_keeper.children, PRODUCTION_LOCK_NODE) != entry_in_keeper.children.end())
+    {
+        reason = "Another replica is producing the part";
+        return false;
     }
 
     const String path = zkutil::joinZooKeeperPath(getPartPath(info, part_name), PRODUCTION_LOCK_NODE);

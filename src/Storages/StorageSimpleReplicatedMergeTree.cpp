@@ -3476,7 +3476,7 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
                 other_replicas.push_back(replica);
 
         /// The replicas that were removed can remain in the entry, the part cannot be fetched from them.
-        if (!other_replicas.empty())
+        if (!other_replicas.empty() && !areReplicasKnownToExist(other_replicas))
         {
             if (!existing_replicas)
                 existing_replicas = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
@@ -3567,7 +3567,7 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
             if (can_produce && isPartProducedByOneReplica())
             {
                 String reason;
-                if (!tryStartProducingPart(zookeeper, info, part_name, reason))
+                if (!tryStartProducingPart(zookeeper, info, part_name, entry_in_keeper, reason))
                 {
                     /// The part is fetched soon after the other replica has produced it.
                     postpone(part_name, reason, 0, PRODUCER_CHECK_PERIOD_MS);

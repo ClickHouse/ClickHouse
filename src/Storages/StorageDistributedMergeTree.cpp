@@ -456,6 +456,12 @@ DistributedMergeTreePlacement::Replicas StorageDistributedMergeTree::getOtherSto
     return holders;
 }
 
+bool StorageDistributedMergeTree::areReplicasKnownToExist(const Strings & replica_names) const
+{
+    const auto replicas_snapshot = getReplicas();
+    return std::ranges::all_of(replica_names, [&](const String & name) { return replicas_snapshot->replicas.contains(name); });
+}
+
 UInt64 StorageDistributedMergeTree::getMinPeriodOfSyncTaskMs() const
 {
     const UInt64 per_replica_ms = (*getSettings())[MergeTreeSetting::distributed_sync_period_per_replica_ms];
