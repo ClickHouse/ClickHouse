@@ -2,6 +2,7 @@
 -- A chain comparing an `Array` or a `Tuple` column with strings is not rewritten to `IN`, whose set would take
 -- the strings for one value of the column's type.
 
+SET enable_analyzer = 1;
 SET optimize_min_equality_disjunction_chain_length = 3, optimize_min_inequality_conjunction_chain_length = 3;
 
 DROP TABLE IF EXISTS t_06340;

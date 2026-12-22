@@ -597,13 +597,13 @@ static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant
     return converted;
 }
 
-/// A tuple of strings compared with an `Array`, a `Tuple` or a `Map` is taken by the set for one value of that type,
-/// instead of a value parsed from each string.
+/// For an `Array` or a `Tuple` expression the set takes a tuple of strings for one value of that type,
+/// instead of parsing each string.
 static bool isStringComparedWithCompoundType(const DataTypePtr & constant_type, const DataTypePtr & expr_type)
 {
     const auto expr_type_not_null = removeNullable(expr_type);
     return isStringOrFixedString(removeNullable(removeLowCardinality(constant_type)))
-        && (isArray(expr_type_not_null) || isTuple(expr_type_not_null) || isMap(expr_type_not_null));
+        && (isArray(expr_type_not_null) || isTuple(expr_type_not_null));
 }
 
 /// A comparison of `DateTime` or a lower-scale `DateTime64` with a `DateTime64` widens the former to the latter's scale.
