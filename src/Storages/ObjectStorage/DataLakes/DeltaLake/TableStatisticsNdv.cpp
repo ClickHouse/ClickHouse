@@ -36,6 +36,16 @@ namespace
 {
 
 constexpr Int64 TABLE_STATISTICS_FORMAT_VERSION = 1;
+constexpr std::string_view STATISTICS_DIRECTORY = "_clickhouse_statistics/";
+
+bool isStatisticsFilePath(std::string_view path)
+{
+    if (!path.starts_with(STATISTICS_DIRECTORY))
+        return false;
+    const auto name = path.substr(STATISTICS_DIRECTORY.size());
+    return name.ends_with(".puffin") && !name.starts_with('.') && name.find('/') == std::string_view::npos
+        && name.find('\\') == std::string_view::npos;
+}
 
 struct TableStatisticsNdv
 {
@@ -65,6 +75,11 @@ std::optional<TableStatisticsNdv> parseTableStatistics(const String & configurat
         TableStatisticsNdv result;
         result.snapshot_version = object->getValue<UInt64>("snapshotVersion");
         result.statistics_file = object->getValue<String>("statisticsFile");
+        if (!isStatisticsFilePath(result.statistics_file))
+        {
+            LOG_DEBUG(log, "Table statistics with a statistics file outside of `{}`: {}", STATISTICS_DIRECTORY, configuration);
+            return std::nullopt;
+        }
         const auto columns = object->getObject("columns");
         if (!columns)
             return std::nullopt;
@@ -312,7 +327,7 @@ std::optional<String> TableStatisticsNdvWriter::write()
 
         TableStatisticsNdv statistics;
         statistics.snapshot_version = commit_version;
-        statistics.statistics_file = fmt::format("_clickhouse_statistics/{:020}-{}.puffin", commit_version, DB::toString(DB::UUIDHelpers::generateV4()));
+        statistics.statistics_file = fmt::format("{}{:020}-{}.puffin", STATISTICS_DIRECTORY, commit_version, DB::toString(DB::UUIDHelpers::generateV4()));
 
         DB::WriteBufferFromOwnString out;
         DB::PuffinWriter writer(out);
