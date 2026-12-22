@@ -103,6 +103,18 @@ void CorrelatedSubtrees::assertEmpty(std::string_view reason) const
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Correlated subqueries {} are not supported", reason);
 }
 
+bool correlatedSubqueryInputIsAlwaysBuffered(const ContextPtr & context)
+{
+    auto buffers = [](const Settings & settings_to_check)
+    {
+        return settings_to_check[Setting::correlated_subqueries_use_in_memory_buffer]
+            && settings_to_check[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT
+            && !settings_to_check[Setting::make_distributed_plan];
+    };
+    return buffers(context->getSettingsRef())
+        && (!context->hasQueryContext() || buffers(context->getQueryContext()->getSettingsRef()));
+}
+
 namespace
 {
 
@@ -426,15 +438,7 @@ bool referencedInputUsesInMemoryBuffer(const DecorrelationContext & context)
 /// (`rand`) or fail for a source that cannot be cloned.
 bool referencedInputAlwaysUsesInMemoryBuffer(const DecorrelationContext & context)
 {
-    auto buffers = [](const Settings & settings_to_check)
-    {
-        return settings_to_check[Setting::correlated_subqueries_use_in_memory_buffer]
-            && settings_to_check[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT
-            && !settings_to_check[Setting::make_distributed_plan];
-    };
-    const auto top_level_context = context.planner_context->getQueryContext();
-    return buffers(top_level_context->getSettingsRef())
-        && (!top_level_context->hasQueryContext() || buffers(top_level_context->getQueryContext()->getSettingsRef()));
+    return correlatedSubqueryInputIsAlwaysBuffered(context.planner_context->getQueryContext());
 }
 
 /// The distinct values of the correlated columns in the outer plan (the domain of the correlated subquery),
@@ -1339,27 +1343,24 @@ QueryPlan decorrelateQueryPlan(
         /// The correlated columns are hidden keys: the user's `max_rows_to_group_by` would count groups over all
         /// outer rows at once instead of within one evaluation of the subquery.
         /// Without user keys one evaluation has exactly one group, so the limit can never be exceeded there and is
-        /// dropped: a `LATERAL` subquery without `GROUP BY` must not throw or be truncated because of the outer rows.
+        /// dropped: a correlated subquery without `GROUP BY` must not throw or be truncated because of the outer rows.
         /// With a user `GROUP BY` the limit is not enforced per correlated-key partition. With `throw` it bounds the
         /// total number of groups of all evaluations, which can only throw earlier than a per-evaluation limit and
         /// never changes the result. `any` / `break` would silently drop groups of unrelated outer rows, so they are
         /// rejected.
-        if (context.correlated_subquery.kind == CorrelatedSubqueryKind::LATERAL_JOIN)
+        if (original_aggregator_params.keys.empty())
         {
-            if (original_aggregator_params.keys.empty())
-            {
-                new_aggregator_params.max_rows_to_group_by = 0;
-                new_aggregator_params.group_by_overflow_mode = OverflowMode::THROW;
-            }
-            else if (original_aggregator_params.max_rows_to_group_by != 0
-                && original_aggregator_params.group_by_overflow_mode != OverflowMode::THROW)
-            {
-                throw Exception(
-                    ErrorCodes::NOT_IMPLEMENTED,
-                    "`group_by_overflow_mode` other than `throw` with a nonzero `max_rows_to_group_by` is not supported "
-                    "for a `LATERAL` subquery with `GROUP BY`, because the limit cannot be applied within one evaluation "
-                    "of the subquery");
-            }
+            new_aggregator_params.max_rows_to_group_by = 0;
+            new_aggregator_params.group_by_overflow_mode = OverflowMode::THROW;
+        }
+        else if (original_aggregator_params.max_rows_to_group_by != 0
+            && original_aggregator_params.group_by_overflow_mode != OverflowMode::THROW)
+        {
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "`group_by_overflow_mode` other than `throw` with a nonzero `max_rows_to_group_by` is not supported "
+                "for `GROUP BY` in a correlated subquery, because the limit cannot be applied within one evaluation "
+                "of the subquery");
         }
 
         auto result_step = std::make_unique<AggregatingStep>(

@@ -905,6 +905,14 @@ Possible values:
 - 0 — `SELECT` returns empty result.
 )", 0, \
         {"24.6", false, false, "Allow to throw an error when ListObjects request cannot match any files in HDFS engine instead of empty query result"}) \
+    DECLARE(Bool, sftp_throw_on_zero_files_match, false, R"(
+Throw an error if no files match the globs in the path of the [sftp](/reference/functions/table-functions/sftp) table function or of an [SFTP](/reference/engines/table-engines/integrations/sftp) table.
+
+Possible values:
+- 1 — `SELECT` throws an exception.
+- 0 — `SELECT` returns empty result.
+)", 0, \
+        {"27.1", false, false, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
     DECLARE(Bool, azure_throw_on_zero_files_match, false, R"(
 Throw an error if matched zero files according to glob expansion rules.
 
@@ -929,6 +937,14 @@ Possible values:
 - 0 — `SELECT` throws an exception.
 )", 0, \
         {"24.6", false, false, "Allow to return 0 rows when the requested files don't exist instead of throwing an exception in HDFS table engine"}) \
+    DECLARE(Bool, sftp_ignore_file_doesnt_exist, false, R"(
+Ignore the absence of a file when the [sftp](/reference/functions/table-functions/sftp) table function or an [SFTP](/reference/engines/table-engines/integrations/sftp) table reads a path without globs.
+
+Possible values:
+- 1 — `SELECT` returns empty result.
+- 0 — `SELECT` throws an exception.
+)", 0, \
+        {"27.1", false, false, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
     DECLARE(Bool, azure_ignore_file_doesnt_exist, false, R"(
 Ignore absence of file if it does not exist when reading certain keys.
 
@@ -1036,6 +1052,34 @@ Possible values:
 - 0 — `SELECT` throws an exception if empty file is not compatible with requested format.
 - 1 — `SELECT` returns empty result for empty file.
 )", 0) \
+    DECLARE(Bool, sftp_skip_empty_files, false, R"(
+Enables or disables skipping empty files in the [sftp](/reference/functions/table-functions/sftp) table function and in [SFTP](/reference/engines/table-engines/integrations/sftp) tables.
+
+Possible values:
+- 0 — `SELECT` throws an exception if empty file is not compatible with requested format.
+- 1 — `SELECT` returns empty result for empty file.
+)", 0, \
+        {"27.1", false, false, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
+    DECLARE(Bool, sftp_strict_host_key_checking, true, R"(
+Refuse to connect to an SFTP server whose host key is not known. The host key is known if it is specified in the `host_key` argument of the [sftp](/reference/functions/table-functions/sftp) table function or of the [SFTP](/reference/engines/table-engines/integrations/sftp) table engine, or if the server is in the known hosts file, which is specified by the `sftp_known_hosts_file` server setting.
+
+If disabled, a server with an unknown host key is accepted. Then the server is not authenticated: anyone in the network path can read and replace the data and get the password. A host key that differs from the known one is refused regardless of this setting.
+
+The setting is for the table functions that a query calls. A table, whether it has the `SFTP` engine or is created with `CREATE TABLE ... AS sftp(...)`, is read by other sessions as well, and it always refuses a server with an unknown host key.
+)", 0, \
+        {"27.1", true, true, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
+    DECLARE(UInt64, sftp_max_connections, 8, R"(
+The maximum number of simultaneous connections to an SFTP server that are opened by one [sftp](/reference/functions/table-functions/sftp) table function or by one [SFTP](/reference/engines/table-engines/integrations/sftp) table. Parallel reads of several files, and of several parts of a file in a format such as Parquet, are distributed over these connections. The value is limited to the range from 1 to 64. SSH servers also limit the number of sessions that are being authenticated at the same time (`MaxStartups` in OpenSSH, 10 by default).
+)", 0, \
+        {"27.1", 8, 8, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
+    DECLARE(Milliseconds, sftp_connect_timeout_ms, 10000, R"(
+The timeout in milliseconds for connecting to an SFTP server and for every step of the SSH handshake and of the authentication.
+)", 0, \
+        {"27.1", 10000, 10000, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
+    DECLARE(Milliseconds, sftp_request_timeout_ms, 30000, R"(
+The timeout in milliseconds for waiting for a response of an SFTP server to a request, such as a part of the data of a file or a part of the listing of a directory. When it is exceeded, the connection is closed, and the request is repeated once over a new connection.
+)", 0, \
+        {"27.1", 30000, 30000, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
     DECLARE(Bool, hdfs_skip_hidden_files, false, R"(
 Enables or disables skipping hidden paths when listing files by glob in [HDFS](/reference/engines/table-engines/integrations/hdfs) engine tables: files with a path segment starting with `_` or `.` below the non-glob prefix of the path. A segment containing `=` is a partition directory (such as `_p=1` for a partition column `_p`) and is not hidden. Hive-ecosystem writers (Hive, Spark, Trino) stage in-progress output and write marker files under such paths (`_temporary/`, `.spark-staging-<id>/`, `_SUCCESS`), and reading them races with the writer's commit. Segments within the non-glob prefix are not checked. Tables with `partition_strategy = 'hive'` always skip hidden paths regardless of this setting.
 
@@ -1339,9 +1383,13 @@ Move PREWHERE conditions containing primary key columns to the end of AND chain.
 Only the conditions on a prefix of the primary key columns are moved, and the prefix ends with the first column that has no `=` or `IN` condition.
 )", 0) \
     DECLARE(Bool, allow_reorder_prewhere_conditions, true, R"(
-When moving conditions from WHERE to PREWHERE, allow reordering them to optimize filtering
+When moving conditions from WHERE to PREWHERE, allow reordering them to optimize filtering. With `parquet_adaptive_prewhere_step_order`, also allow the reader to reorder the `PREWHERE` steps it runs.
 )", 0, \
         {"24.10", true, true, "New setting"}) \
+    DECLARE(Bool, parquet_adaptive_prewhere_step_order, true, R"(
+Reorder `PREWHERE` conditions of `Parquet` reads according to runtime measurements.
+)", 0, \
+        {"27.1", false, true, "New setting."}) \
     DECLARE(Bool, optimize_move_to_prewhere_respect_short_circuit, true, R"(
 When moving conditions from WHERE to PREWHERE, keep a condition that can throw behind the conditions written before it
 if short-circuit evaluation would evaluate it only on the rows that these conditions keep.
@@ -1599,7 +1647,7 @@ Allow suspicious `PRIMARY KEY`/`ORDER BY` for MergeTree (i.e. SimpleAggregateFun
 )", FEATURE_GATE, \
         {"24.3", true, false, "Forbid suspicious PRIMARY KEY/ORDER BY for MergeTree (i.e. SimpleAggregateFunction)"}) \
     DECLARE(Bool, allow_reserved_column_names, false, R"(
-Allow a column of a `MergeTree`-family table to have the name of one of the table's virtual columns (for example `_part`, `_part_offset` or `_table`) in `CREATE TABLE`, `ATTACH TABLE` with a full definition, and `ALTER TABLE ... ADD COLUMN` and `RENAME COLUMN`. Such a column hides the virtual column. Tables that already have such a column are loaded regardless of this setting. Names of persistent virtual columns are always rejected.
+Allow a column of a `MergeTree`-family table to have the name of one of the table's virtual columns (for example `_part`, `_part_offset` or `_table`) in `CREATE TABLE`, `ATTACH TABLE` with a full definition, and `ALTER TABLE ... ADD COLUMN` and `RENAME COLUMN`. Such a column hides the virtual column. Tables that already have such a column are loaded regardless of this setting. Names of persistent virtual columns are always rejected. A column of a `MergeTree` table cannot be renamed to `_part`, `_part_offset` or `_part_data_version`.
 )", FEATURE_GATE, \
         {"26.11", true, false, "Reject columns named like a virtual column of a MergeTree table"}) \
     DECLARE(Bool, allow_suspicious_types_in_group_by, false, R"(
@@ -2464,6 +2512,10 @@ Possible values:
 )", 0, \
         {"26.1", false, true, "Default enable"}, \
         {"25.9", false, false, "New setting"}) \
+    DECLARE(Bool, parallel_replicas_evaluate_skip_indexes_per_task, true, R"(
+In reads with parallel replicas, lets the read tasks evaluate the skip indexes applied at data reading time (`use_skip_indexes_on_data_read`) over the marks they read, instead of one thread evaluating them over the whole part while the other threads that read the part wait. Has no effect on reads with `FINAL` or with `use_indexes_refiner_in_read_pools`, and queries that prune by top-K, runtime filters, a text index or a projection index. If disabled, the skip indexes are evaluated once per part.
+)", 0, \
+        {"27.1", false, true, "New setting"}) \
     DECLARE(Bool, use_skip_indexes_for_disjunctions, true, R"(
 Evaluate WHERE filters with mixed AND and OR conditions using skip indexes. Example: WHERE A = 5 AND (B = 5 OR C = 5).
 If disabled, skip indexes are still used to evaluate WHERE conditions but they must only contain AND-ed clauses.
@@ -5697,7 +5749,7 @@ The memory size at which the adaptive aggregator freezes a thread's local hash t
 )", 0, \
         {"26.9", 4194304, 4194304, "New setting bounding the adaptive aggregator's frozen local tables in bytes, whichever of it and the key-count threshold is reached first; 0 disables the byte bound."}) \
     DECLARE(Bool, adaptive_aggregator_disable_thaw, false, R"(
-Disables the per-thread thaw guard of the adaptive aggregator (see `enable_adaptive_aggregator`). By default, a thread whose staged records keep repeating the same keys can thaw its table and resume ordinary aggregation. When at least half of the frozen threads thaw, the verdict is remembered in the hash-table statistics (`collect_hash_table_stats_during_aggregation`), so that later runs of the query do not use the adaptive aggregator. A query of the form `GROUP BY ... ORDER BY count() DESC LIMIT n` merges only the groups that can reach the top (top-K pruning). It remembers its verdict separately from the same aggregation without the `LIMIT`. If `count()` is its only aggregate, a thread also keeps its table frozen while the pruning is expected to discard most of the rows that the table stages.
+Disables the per-thread thaw guard of the adaptive aggregator (see `enable_adaptive_aggregator`). By default, a thread whose staged records keep repeating the same keys can thaw its table and resume ordinary aggregation. When at least half of the frozen threads thaw, the verdict is remembered in the hash-table statistics (`collect_hash_table_stats_during_aggregation`), so that later runs of the query do not use the adaptive aggregator. A query of the form `GROUP BY ... ORDER BY count() DESC LIMIT n`, or with a `max(...) DESC` or `min(...) ASC` that `query_plan_aggregation_bucket_top_k` selects by its value instead of `count() DESC`, merges only the groups that can reach the top (top-K pruning). With `count()`, it remembers its verdict separately from the same aggregation without the `LIMIT`. If `count()` is its only aggregate, a thread also keeps its table frozen while the pruning is expected to discard most of the rows that the table stages.
 
 With this setting, repeated staged keys do not thaw a table, and a remembered verdict is ignored. The external aggregation settings still allow a growing frozen table to be written to disk and replaced with a new learning table.
 )", 0, \
@@ -6749,6 +6801,15 @@ Possible values:
 - 1 — Optimization enabled.
 )", 0, \
         {"24.8", false, true, "Enabled settings by default"}) \
+    DECLARE(Bool, optimize_functions_to_subcolumns_on_shards, true, R"(
+Enables or disables [optimize_functions_to_subcolumns](#optimize_functions_to_subcolumns) inside `WHERE` and `PREWHERE` on shards of distributed queries. Requires `optimize_functions_to_subcolumns` to be enabled.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
+)", 0, \
+        {"27.1", false, true, "New setting to apply `optimize_functions_to_subcolumns` in `WHERE` and `PREWHERE` on shards of distributed queries."}) \
     DECLARE(Bool, optimize_using_constraints, false, R"(
 Use [constraints](/reference/statements/create/table#constraints) for query optimization. The default is `false`.
 
@@ -8665,7 +8726,7 @@ Possible values:
     DECLARE(Bool, query_plan_aggregation_bucket_top_k, true, R"(
 Toggles a query-plan-level optimization which, when a final aggregation feeds `ORDER BY` over the aggregation's outputs with `LIMIT n` and the plan proves the per-bucket selection exact, keeps only each two-level bucket's best n groups during the aggregation's final merge or conversion. The result is exact: a group outside its own bucket's best n has at least n groups ahead of it globally, so it cannot be in the global top n.
 
-For ordering by `count` or `uniqExact`, the optimization can select the best groups during the final conversion by their counts, and for ordering by any other aggregate whose result is comparable (for example `sum`, `avg`, `uniq` or `max`, without `COLLATE`) by that aggregate's finalized result: in every bucket when the limit plus the offset is at most 50, and above that only in a bucket that holds at least 64 times as many groups as the limit plus the offset. For aggregates whose merged values can be bounded from their partial states, it can instead use a threshold merge (Fagin's Threshold Algorithm), which skips merging groups that cannot reach the top n. This supports `count`, `sum` of unsigned integers whose result is `UInt64` (`UInt8` to `UInt64` arguments; wide unsigned integers such as `UInt128` are excluded), and `uniqExact` in descending order, and `max` in descending and `min` in ascending order for integer, date, date-time, decimal, and enum types (floating point, `UUID`, `IPv4`, `IPv6`, `String`, `FixedString`, and other types are excluded). The `If` and `Null` combinators keep the threshold merge only for `count`, unsigned `sum`, and `uniqExact`, and only when the result is not nullable (for example `countIf`, `sumIf` of a non-`Nullable` argument, or `uniqExact` of a `Nullable` argument); `sum` and `sumIf` of a `Nullable` argument (whose result is `Nullable`), `maxIf`, `minIf`, and `max` or `min` of a `Nullable` argument use the ordinary merge. The algorithm is chosen automatically according to the aggregate, query shape, and distribution of partial states.
+For ordering by `count` or `uniqExact`, the optimization can select the best groups during the final conversion by their counts, and for ordering by any other aggregate whose result is comparable (for example `sum`, `avg`, `uniq` or `max`, without `COLLATE`) by that aggregate's finalized result: in every bucket when the limit plus the offset is at most 50, and above that only in a bucket that holds at least 64 times as many groups as the limit plus the offset. A `max` in descending or a `min` in ascending order is selected by its value instead, when it has no combinator and its argument is a non-`Nullable` integer of up to 64 bits, date, date-time, `Decimal32`, `Decimal64`, `Enum` or `IPv4`: in the same buckets, or in every bucket with the adaptive aggregator (see `enable_adaptive_aggregator`), which then also skips merging the groups that cannot reach the top n. For aggregates whose merged values can be bounded from their partial states, it can instead use a threshold merge (Fagin's Threshold Algorithm), which skips merging groups that cannot reach the top n. This supports `count`, `sum` of unsigned integers whose result is `UInt64` (`UInt8` to `UInt64` arguments; wide unsigned integers such as `UInt128` are excluded), and `uniqExact` in descending order, and `max` in descending and `min` in ascending order for integer, date, date-time, decimal, and enum types (floating point, `UUID`, `IPv4`, `IPv6`, `String`, `FixedString`, and other types are excluded). The `If` and `Null` combinators keep the threshold merge only for `count`, unsigned `sum`, and `uniqExact`, and only when the result is not nullable (for example `countIf`, `sumIf` of a non-`Nullable` argument, or `uniqExact` of a `Nullable` argument); `sum` and `sumIf` of a `Nullable` argument (whose result is `Nullable`), `maxIf`, `minIf`, and `max` or `min` of a `Nullable` argument use the ordinary merge. The algorithm is chosen automatically according to the aggregate, query shape, and distribution of partial states.
 
 A group outside its bucket's best n is not finalized, except for the rank aggregate when the selection is by its finalized result, and the threshold merge does not merge it either. So this is not only a performance toggle: the other aggregates of the query can stop being merged or finalized on the groups that cannot reach the top n. A query that raised an exception while merging or finalizing one of those aggregates on such a group can return rows instead. Setting this to 0 keeps the previous behavior.
 
@@ -8827,6 +8888,23 @@ Possible values:
 - 1 - Enable
 )", 0, \
         {"26.8", false, true, "New setting to push volume-reducing functions (`length`, `lengthUTF8`, `empty`, `notEmpty`) below `Sorting` and `Filter` steps, so the wide argument column is replaced by the fixed-size result. previous_value=false so `compatibility` with versions before 26.8 restores the pre-existing behavior (no push down)."}) \
+    DECLARE(Bool, query_plan_push_down_expressions_below_window, true, R"(
+Toggles a query-plan-level optimization which computes the expressions that are computed after window functions
+before them, between the `Window` steps and the `Sorting` step for them, if they read a `String` or `FixedString`
+column and have a small fixed-size result, for example `toUInt64OrZero(splitByString('@', s)[2])` or `length(s)`.
+The window functions buffer their input, so they buffer the result instead of the column.
+
+The rewrite is applied only if nothing else reads the column after the window functions. This is how the old
+query analysis computed such expressions.
+
+Only takes effect if setting [query_plan_enable_optimizations](#query_plan_enable_optimizations) is 1.
+
+Possible values:
+
+- 0 - Disable
+- 1 - Enable
+)", 0, \
+        {"27.1", false, true, "New setting to compute the expressions with a small fixed-size result of a `String` or `FixedString` column before window functions, so that the window functions buffer the result instead of the column. previous_value=false so `compatibility` with versions before 27.1 restores the previous behavior."}) \
     DECLARE(Bool, query_plan_convert_outer_join_to_inner_join, true, R"(
 Allow to convert `OUTER JOIN` to `INNER JOIN` if filter after `JOIN` always filters default values
 )", 0, \
@@ -9720,6 +9798,10 @@ Use cache in schema inference while using azure table function
     DECLARE(Bool, schema_inference_use_cache_for_hdfs, true, R"(
 Use cache in schema inference while using hdfs table function
 )", 0) \
+    DECLARE(Bool, schema_inference_use_cache_for_sftp, true, R"(
+Use cache in schema inference while using the `sftp` table function
+)", 0, \
+        {"27.1", true, true, "New setting for the `sftp` table function and the `SFTP` table engine."}) \
     DECLARE(Bool, schema_inference_use_cache_for_url, true, R"(
 Use cache in schema inference while using url table function
 )", 0) \
@@ -9791,6 +9873,9 @@ To restrict which rows a user can read, use [row policies](/concepts/features/se
     DECLARE(String, additional_result_filter, "", R"(
 An additional filter expression to apply to the result of `SELECT` query.
 This setting is not applied to any subquery.
+In a view with `SQL SECURITY DEFINER` or `NONE`, the value set by the user who runs the query is not applied.
+This includes the query that such a materialized view runs on an `INSERT` into its source.
+A `DEFINER` view uses the value from the settings of its definer.
 
 **Example**
 
@@ -11179,7 +11264,10 @@ You can use functions `timeZone()` and `serverTimeZone()` to get the session tim
 Possible values:
 
 -    Any time zone name from `system.time_zones`, e.g. `Europe/Berlin`, `UTC` or `Zulu`
--    A fixed offset from UTC, spelled `Fixed/UTC±HH:MM:SS`, e.g. `Fixed/UTC+05:30:00`. The offset has to be a whole number of quarters of an hour and no further from UTC than 14 hours, which covers every offset a real time zone has.
+-    An offset from UTC, e.g. `+05:30`, `-0800` or `UTC+3`. A positive offset is east of Greenwich. The offset has to be a whole number of quarters of an hour and no further from UTC than 14 hours, which covers every offset a real time zone has.
+-    An abbreviation that stands for a fixed offset from UTC, e.g. `PST` or `CEST`
+
+An offset and an abbreviation are aliases of the time zone with this fixed offset, whose name is spelled `Fixed/UTC±HH:MM:SS`, e.g. `Fixed/UTC+05:30:00`. The setting keeps this name, which is accepted as well. See [Time zone names](/reference/data-types/datetime#time-zone-names) for the details and for the list of the abbreviations.
 
 Only these names are accepted. A name that only the operating system's time zone database has is not, because ClickHouse ships its own copy of the time zone database so that results do not depend on the host.
 
@@ -11360,33 +11448,45 @@ Both database and table names have to be unquoted - only simple identifiers are 
 Allows a more general join planning algorithm that can handle more complex conditions, but only works with hash join. If hash join is not enabled, then the usual join planning algorithm is used regardless of the value of this setting.
 )", 0, \
         {"25.1", false, true, "Allow more general join planning algorithm when hash join algorithm is enabled."}) \
-    DECLARE(ObjectStorageGranularityLevel, cluster_table_function_split_granularity, ObjectStorageGranularityLevel::FILE, R"(
+    DECLARE(ObjectStorageGranularityLevel, cluster_table_function_split_granularity, ObjectStorageGranularityLevel::BUCKET, R"(
 Controls how data is split into tasks when executing a CLUSTER TABLE FUNCTION.
 
 This setting defines the granularity of work distribution across the cluster:
 - `file` — each task processes an entire file.
 - `bucket` — tasks are created per internal data block within a file (for example, Parquet row groups).
   Formats without internal blocks, such as `CSV`, stay one task per file.
+  A file compressed as a whole, such as `.parquet.gz`, stays one task.
+  A file stays one task if its size is known from the table metadata, the listing or one metadata request and is at most [`cluster_table_function_buckets_batch_size`](#cluster_table_function_buckets_batch_size), or if it would be split into one batch.
+  If a server of the cluster is of a version before 26.11, files are not split.
 
 Choosing finer granularity (like `bucket`) can improve parallelism when working with a small number of large files.
 For instance, if a Parquet file contains multiple row groups, enabling `bucket` granularity allows each group to be processed independently by different workers.
 
 A distributed plan (`make_distributed_plan`) also splits files into buckets with `bucket` granularity, but only when the table metadata records the file size and the row group offsets (`split_offsets` in Iceberg), so that every worker cuts the file into the same byte ranges without reading it. A file is cut into at most one range per reader bucket (`distributed_plan_default_reader_bucket_count`) and per row group, with the same number of row groups in each range, and into fewer ranges if `cluster_table_function_buckets_batch_size` is set and the file is small. Other files are read whole, and so are all files if a worker of the query does not support the split.
+
+The default is `bucket` since version 27.1. Earlier versions use `file`.
 )", 0, \
+        {"27.1", "file", "bucket", "Split large Parquet files into tasks by default. A file of at most `cluster_table_function_buckets_batch_size` bytes stays one task."}, \
         {"25.11", "file", "file", "New setting."}) \
     DECLARE(String, cluster_table_function_pushed_down_filter, "", R"(
 This is an internal setting that should not be used directly. The initiator of a query with a cluster table function sets it for the replicas to the serialized filter on the table, so that the replicas drop the rows that do not pass it before sending them.
 )", 0, \
         {"26.11", "", "", "New internal setting."}) \
-    DECLARE(UInt64, cluster_table_function_buckets_batch_size, 0, R"(
+    DECLARE(UInt64, cluster_table_function_buckets_batch_size, 1_GiB, R"(
 Defines the approximate size of a batch (in bytes) used in distributed processing of tasks in cluster table functions with `bucket` split granularity. The system accumulates data until at least this amount is reached. The actual size may be slightly larger to align with data boundaries.
-)", 0, \
-        {"25.11", 0, 0, "New setting."}) \
-    DECLARE(Bool, cluster_table_function_split_by_split_offsets, false, R"(
-With `bucket` split granularity, when the table metadata records the file size and the row group offsets (`split_offsets` in Iceberg), cut files into byte ranges on these offsets without reading them; each task reads the row groups that start in its range. Otherwise, and on a hit in the query condition cache, the initiator reads the footer of every file.
 
-Requires all servers of the cluster to support it: a task with a byte range cannot be sent to a server of an older version.
+With `0`, each row group is a separate task.
+
+The default is 1 GiB since version 27.1. Earlier versions use `0`.
 )", 0, \
+        {"27.1", 0, 1_GiB, "Batches of about 1 GiB by default instead of one task per row group, for the new `bucket` default of `cluster_table_function_split_granularity`."}, \
+        {"25.11", 0, 0, "New setting."}) \
+    DECLARE(Bool, cluster_table_function_split_by_split_offsets, true, R"(
+With `bucket` split granularity, when the table metadata records the file size and the row group offsets (`split_offsets` in Iceberg), cut files into byte ranges on these offsets without reading them; each task reads the row groups that start in its range. Otherwise, the initiator reads the footer of every file it splits.
+
+The default is `true` since version 27.1. Earlier versions use `false`.
+)", 0, \
+        {"27.1", false, true, "Cut Parquet files on the `split_offsets` of the table metadata by default, so that the initiator does not read their footers."}, \
         {"26.11", false, false, "New setting."}) \
     DECLARE(UInt64, merge_table_max_tables_to_look_for_schema_inference, 1000, R"(
 When creating a `Merge` table without an explicit schema or when using the `merge` table function, infer schema as a union of not more than the specified number of matching tables.
@@ -11605,7 +11705,7 @@ All servers participating in a distributed query must agree on this value: with 
 )", 0, \
         {"26.8", false, true, "New setting to toggle the `PackedStringRef`-based hash table for single-`String`-key GROUP BY. previous_value=false so `compatibility` with versions before 26.8 restores the legacy `StringHashTable`-based method, including its two-level bucketing."}) \
     DECLARE(Bool, enable_fixed_and_packed_string_keys_in_aggregation, true, R"(
-Use a dedicated hash table for `GROUP BY` with fixed-width keys of up to 16 bytes in total and one non-nullable `String` key. Any of these keys can be `LowCardinality`. A key with an empty string is stored by its fixed-width values alone, in cells as narrow as fixed-width keys; the other keys are stored as the fixed-width values and a packed reference to the string, which keeps strings of up to 11 bytes inline, or of up to 15 bytes when the fixed-width values take at most 4 bytes. A `GROUP BY` without aggregate functions stores the keys alone, with no room for aggregate states, so it uses less memory.
+Use a dedicated hash table for `GROUP BY` with fixed-width keys of up to 16 bytes in total and one `String` key. Any of these keys can be `LowCardinality`, and since version 27.1 any can be `Nullable`, in which case the fixed-width keys may take up to 15 bytes and there may be up to 8 keys: a byte of null flags follows the fixed-width values. A key with an empty string is stored by its fixed-width values alone, in cells as narrow as fixed-width keys; the other keys are stored as the fixed-width values and a packed reference to the string, which keeps strings of up to 11 bytes inline, or of up to 15 bytes when the fixed-width values take at most 4 bytes. A `GROUP BY` without aggregate functions stores the keys alone, with no room for aggregate states, so it uses less memory.
 When disabled, the serialized method is used.
 )", 0, \
         {"26.11", false, true, "New setting to use a dedicated hash table for `GROUP BY` with fixed-width keys of up to 16 bytes in total and one non-nullable `String` key. When disabled, the serialized method is used."}) \
@@ -12291,6 +12391,22 @@ On server startup, prevent scheduling of refreshable materialized views, as if w
 Allow to create databases with `Engine = MaterializedPostgreSQL(...)`.
 )", EXPERIMENTAL | FEATURE_GATE, allow_experimental_database_materialized_postgresql, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_database_materialized_postgresql`."}) \
+    \
+    DECLARE(Bool, enable_database_overlay, true, R"(
+Allow to create databases with `Engine = Overlay(...)`.
+
+Enabled by default. In version 26.10 the `Overlay` database engine is experimental, and this setting is disabled by default there.
+A database that already exists is loaded regardless of the setting.
+)", 0, \
+        {"27.1", true, true, "New setting. The `Overlay` database engine stays available by default; the setting is disabled by default only in 26.10, where the engine is experimental."}) \
+    \
+    DECLARE(Bool, enable_database_cluster, true, R"(
+Allow to create databases with `Engine = Cluster(...)`.
+
+Enabled by default. In version 26.10 the `Cluster` database engine is experimental, and this setting is disabled by default there.
+A database that already exists is loaded regardless of the setting.
+)", 0, \
+        {"27.1", true, true, "New setting. The `Cluster` database engine stays available by default; the setting is disabled by default only in 26.10, where the engine is experimental."}) \
     \
     DECLARE(Bool, allow_nullable_tuple_in_extracted_subcolumns, true, R"(
 Controls whether extracted subcolumns of type `Tuple(...)` can be typed as `Nullable(Tuple(...))`.
