@@ -5,6 +5,7 @@
 #include <Common/Scheduler/ResourceLink.h>
 #include <Common/Scheduler/ResourceAllocation.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/ISlotControl.h>
 
 #include <chrono>
 #include <condition_variable>
@@ -23,7 +24,8 @@ namespace DB
 // held while the query runs and released on destruction (when the query execution finishes). Query slots are never evicted.
 // Specified link should point to an allocation queue of some workload within the resource created with:
 //   CREATE RESOURCE query (QUERY)
-class QuerySlot final : public ResourceAllocation
+// A query has a single slot, so `slot_id` is always 0.
+class QuerySlot final : public IAcquiredSlot, public ResourceAllocation
 {
 public:
     /// Blocks until a query slot is acquired or the request fails. `admission_deadline_` is an absolute
@@ -55,6 +57,6 @@ private:
     std::optional<CurrentMetrics::Increment> acquired_slot_increment;
 };
 
-using QuerySlotPtr = std::unique_ptr<QuerySlot>;
+using QuerySlotPtr = AcquiredSlotPtr;
 
 }
