@@ -18,29 +18,49 @@ template <> inline constexpr size_t max_int_width<UInt128> = 39; /// 34028236692
 template <> inline constexpr size_t max_int_width<Int128> = 40;  /// -170141183460469231731687303715884105728
 template <> inline constexpr size_t max_int_width<UInt256> = 78; /// 115792089237316195423570985008687907853269984665640564039457584007913129639935
 template <> inline constexpr size_t max_int_width<Int256> = 78;  /// -57896044618658097711785492504343953926634992332820282019728792003956564819968
+template <> inline constexpr size_t max_int_width<UInt512> = 155; /// 13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006084095
+template <> inline constexpr size_t max_int_width<Int512> = 155;  /// -6703903964971298549787012499102923063739682910296196688861780721860882015036773488400937149083451713845015929093243025426876941405973284973216824503042048
 
 
 namespace DB
 {
 
+/// Integers wider than 128 bits are taken by reference: by value, they are copied to the stack at every call.
+template <typename T>
+using IntTextArgument = std::conditional_t<(sizeof(T) > 16), const T &, T>;
+
 namespace detail
 {
     template <typename T>
-    void NO_INLINE writeUIntTextFallback(T x, WriteBuffer & buf)
+    void NO_INLINE writeUIntTextFallback(IntTextArgument<T> x, WriteBuffer & buf)
     {
         char tmp[max_int_width<T>];
         char * end = itoa(x, tmp);
         buf.write(tmp, end - tmp);
     }
+
+    template <typename T>
+    void writeIntTextImpl(IntTextArgument<T> x, WriteBuffer & buf)
+    {
+        if (likely(reinterpret_cast<uintptr_t>(buf.position()) + max_int_width<T> < reinterpret_cast<uintptr_t>(buf.buffer().end())))
+            buf.position() = itoa(x, buf.position());
+        else
+            writeUIntTextFallback<T>(x, buf);
+    }
 }
 
 template <typename T>
+requires (sizeof(T) <= 16)
 void writeIntText(T x, WriteBuffer & buf)
 {
-    if (likely(reinterpret_cast<uintptr_t>(buf.position()) + max_int_width<T> < reinterpret_cast<uintptr_t>(buf.buffer().end())))
-        buf.position() = itoa(x, buf.position());
-    else
-        detail::writeUIntTextFallback(x, buf);
+    detail::writeIntTextImpl<T>(x, buf);
+}
+
+template <typename T>
+requires (sizeof(T) > 16)
+void writeIntText(const T & x, WriteBuffer & buf)
+{
+    detail::writeIntTextImpl<T>(x, buf);
 }
 
 }

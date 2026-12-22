@@ -4,6 +4,7 @@
 #include <Processors/Port.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
+#include <IO/WriteBufferFromString.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 
@@ -12,47 +13,65 @@ namespace DB
 {
 ODBCDriver2BlockOutputFormat::ODBCDriver2BlockOutputFormat(
     WriteBuffer & out_, SharedHeader header_, const FormatSettings & format_settings_)
-    : IOutputFormat(header_, out_), format_settings(format_settings_), serializations(header_->getSerializations())
+    : IOutputFormat(header_, out_)
+    , format_settings(format_settings_)
+    , serializations(header_->getSerializations())
+    , types(header_->getDataTypes())
 {
 }
 
-static void writeODBCString(WriteBuffer & out, const std::string & str)
+static void writeODBCString(WriteBuffer & out, std::string_view str)
 {
     writeBinaryLittleEndian(Int32(str.size()), out);
     out.write(str.data(), str.size());
 }
 
-void ODBCDriver2BlockOutputFormat::writeRow(const Columns & columns, size_t row_idx, std::string & buffer)
+template <bool with_number_columns>
+void ODBCDriver2BlockOutputFormat::writeRow(size_t row_idx, WriteBufferFromOwnString & text_out)
 {
-    size_t num_columns = columns.size();
-    for (size_t column_idx = 0; column_idx < num_columns; ++column_idx)
+    for (const TextOutputColumn & column : chunk_columns)
     {
-        buffer.clear();
-        const auto & column = columns[column_idx];
-
-        if (column->isNullAt(row_idx))
+        if ((!with_number_columns || column.number_type == TypeIndex::Nothing) && column.column->isNullAt(row_idx))
         {
             writeBinaryLittleEndian(Int32(-1), out);
         }
         else
         {
-            {
-                WriteBufferFromString text_out(buffer);
-                serializations[column_idx]->serializeText(*column, row_idx, text_out, format_settings);
-            }
-            writeODBCString(out, buffer);
+            text_out.restart();
+            if (!with_number_columns || !writeNumberText(column, row_idx, text_out, format_settings))
+                column.serialization->serializeText(*column.column, row_idx, text_out, format_settings);
+            writeODBCString(out, text_out.stringView());
         }
     }
 }
 
 void ODBCDriver2BlockOutputFormat::write(Chunk chunk, PortKind)
 {
-    String text_value;
+    /// One buffer for all the values: creating and finalizing a `WriteBuffer` for each value costs more than
+    /// formatting a number.
+    WriteBufferFromOwnString text_out;
     const auto & columns = chunk.getColumns();
 
+    chunk_columns.resize(columns.size());
+    bool with_number_columns = false;
+    for (size_t i = 0; i < columns.size(); ++i)
+    {
+        chunk_columns[i] = getTextOutputColumn(*columns[i], *serializations[i], *types[i]);
+        with_number_columns |= chunk_columns[i].number_type != TypeIndex::Nothing;
+    }
+
     const size_t rows = chunk.getNumRows();
-    for (size_t i = 0; i < rows; ++i)
-        writeRow(columns, i, text_value);
+    if (with_number_columns)
+    {
+        for (size_t i = 0; i < rows; ++i)
+            writeRow<true>(i, text_out);
+    }
+    else
+    {
+        for (size_t i = 0; i < rows; ++i)
+            writeRow<false>(i, text_out);
+    }
+    text_out.finalize();
 }
 
 void ODBCDriver2BlockOutputFormat::consume(Chunk chunk)

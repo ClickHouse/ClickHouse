@@ -26,10 +26,10 @@ struct Settings;
 class IConnectionPool : private boost::noncopyable
 {
 public:
-    using Entry = PoolEntry<Connection>;
+    using Entry = PoolBase<Connection>::Entry;
 
     IConnectionPool() = default;
-    IConnectionPool(String host_, UInt16 port_, Priority config_priority_);
+    IConnectionPool(String host_, UInt16 port_, String default_database_, Priority config_priority_);
 
     virtual ~IConnectionPool() = default;
 
@@ -54,12 +54,14 @@ public:
     [[nodiscard]] const std::string & getHost() const { return host; }
     [[nodiscard]] UInt16 getPort() const { return port; }
     [[nodiscard]] const String & getAddress() const { return address; }
+    [[nodiscard]] const String & getDefaultDatabase() const { return default_database; }
     [[nodiscard]] Priority getConfigPriority() const { return config_priority; }
 
 protected:
     const String host;
     const UInt16 port = 0;
     const String address;
+    const String default_database;
     const Priority config_priority;
 };
 
@@ -67,52 +69,32 @@ using ConnectionPoolPtr = std::shared_ptr<IConnectionPool>;
 using ConnectionPoolPtrs = std::vector<ConnectionPoolPtr>;
 using ConnectionPoolEntries = std::vector<IConnectionPool::Entry>;
 
-Poco::Timespan::TimeDiff connectionPoolMaxWaitMilliseconds(const Settings & settings);
-
 /** A common connection pool, without fault tolerance.
   */
-template <typename TLocker, typename TWaiter>
-class ConnectionPoolImpl : public IConnectionPool, private PoolBase<Connection, TLocker, TWaiter>
+class ConnectionPool : public IConnectionPool, private PoolBase<Connection>
 {
 public:
     using Entry = IConnectionPool::Entry;
-    using Base = PoolBase<Connection, TLocker, TWaiter>;
+    using Base = PoolBase<Connection>;
 
-    ConnectionPoolImpl(
+    ConnectionPool(
         unsigned max_connections_,
         const String & host_,
         UInt16 port_,
         const String & default_database_,
         const String & user_,
-        const String & password_,
+        std::string_view password_,
         const String & proto_send_chunked_,
         const String & proto_recv_chunked_,
         const String & quota_key_,
         const String & cluster_,
-        const String & cluster_secret_,
+        std::string_view cluster_secret_,
         const String & client_name_,
         Protocol::Compression compression_,
         Protocol::Secure secure_,
         const String & bind_host_,
         Priority config_priority_ = Priority{1},
-        Connection::SocketFactory socket_factory_ = &Connection::defaultSocketFactory)
-        : IConnectionPool(host_, port_, config_priority_)
-        , Base(max_connections_, getLogger("ConnectionPool (" + host_ + ":" + std::to_string(port_) + ")"), /* pool_outlives_query_ = */ true)
-        , default_database(default_database_)
-        , user(user_)
-        , password(password_)
-        , proto_send_chunked(proto_send_chunked_)
-        , proto_recv_chunked(proto_recv_chunked_)
-        , quota_key(quota_key_)
-        , cluster(cluster_)
-        , cluster_secret(cluster_secret_)
-        , client_name(client_name_)
-        , compression(compression_)
-        , secure(secure_)
-        , bind_host(bind_host_)
-        , socket_factory(std::move(socket_factory_))
-    {
-    }
+        Connection::SocketFactory socket_factory_ = &Connection::defaultSocketFactory);
 
     Entry get(const ConnectionTimeouts & timeouts) override
     {
@@ -122,22 +104,11 @@ public:
     }
 
     Entry get(const ConnectionTimeouts & timeouts, /// NOLINT
-              const Settings & settings) override
-    {
-        Entry entry = getUnchecked(timeouts, settings);
-        entry->forceConnected(timeouts);
-        return entry;
-    }
+              const Settings & settings) override;
 
-    Entry getUnchecked(const ConnectionTimeouts &, const Settings & settings) override
-    {
-        return Base::get(connectionPoolMaxWaitMilliseconds(settings));
-    }
+    Entry getUnchecked(const ConnectionTimeouts & timeouts, const Settings & settings) override;
 
-    std::string getDescription() const
-    {
-        return host + ":" + std::to_string(port);
-    }
+    std::string getDescription() const;
 
 protected:
     void releaseObject(Connection & connection) noexcept override { connection.releaseQueryBuffers(); }
@@ -159,16 +130,15 @@ protected:
     }
 
 private:
-    String default_database;
     String user;
-    String password;
+    SecretString password;
     String proto_send_chunked;
     String proto_recv_chunked;
     String quota_key;
 
     /// For inter-server authorization
     String cluster;
-    String cluster_secret;
+    SecretString cluster_secret;
 
     String client_name;
     Protocol::Compression compression; /// Whether to compress data when interacting with the server.
@@ -176,8 +146,6 @@ private:
     String bind_host;
     Connection::SocketFactory socket_factory;
 };
-
-using ConnectionPool = ConnectionPoolImpl<std::mutex, std::condition_variable>;
 
 /**
  * Connection pool factory. Responsible for creating new connection pools and reuse existing ones.
@@ -192,12 +160,12 @@ public:
         UInt16 port;
         String default_database;
         String user;
-        String password;
+        SecretString password;
         String proto_send_chunked;
         String proto_recv_chunked;
         String quota_key;
         String cluster;
-        String cluster_secret;
+        SecretString cluster_secret;
         String client_name;
         Protocol::Compression compression;
         Protocol::Secure secure;
@@ -218,12 +186,12 @@ public:
         UInt16 port,
         String default_database,
         String user,
-        String password,
+        std::string_view password,
         String proto_send_chunked,
         String proto_recv_chunked,
         String quota_key,
         String cluster,
-        String cluster_secret,
+        std::string_view cluster_secret,
         String client_name,
         Protocol::Compression compression,
         Protocol::Secure secure,

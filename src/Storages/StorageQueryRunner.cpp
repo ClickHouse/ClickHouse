@@ -1,7 +1,7 @@
 #include <Storages/StorageQueryRunner.h>
 
 #include <Access/Common/AccessFlags.h>
-#include <Access/DefinerDependencies.h>
+#include <Access/Common/AccessRightsElement.h>
 #include <Client/ConnectionPool.h>
 #include <Client/ConnectionPoolWithFailover.h>
 #include <Columns/ColumnString.h>
@@ -60,10 +60,10 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool allow_ddl;
     extern const SettingsUInt64 distributed_connections_pool_size;
     extern const SettingsURI format_avro_schema_registry_url;
     extern const SettingsLoadBalancing load_balancing;
-    extern const SettingsString log_comment;
     extern const SettingsBool log_queries;
     extern const SettingsMilliseconds log_queries_min_query_duration_ms;
     extern const SettingsLogQueriesType log_queries_min_type;
@@ -369,6 +369,10 @@ public:
                         local_context->getAuthenticationValidUntil());
 
                     job_context->setCurrentRoles(local_context->getCurrentRoles(), /*check_grants=*/ false);
+
+                    /// Like the identity above, a restriction the submitting session cannot lift is kept.
+                    if (!local_context->getSettingsRef()[Setting::allow_ddl])
+                        job_context->setSetting("allow_ddl", false);
                     break;
                 }
 
@@ -395,7 +399,7 @@ public:
 
     void submit(QueryRunnerJob job)
     {
-        if (pool.trySchedule([this, scheduled_job = std::move(job)] { runJob(scheduled_job); }))
+        if (pool.trySchedule(NamedJob{ThreadName::QUERY_RUNNER, [this, scheduled_job = std::move(job)] { runJob(scheduled_job); }}))
             return;
 
         if (shutdown_called)
@@ -475,10 +479,14 @@ private:
 
         if (!job.settings_changes.empty())
         {
+            const bool allow_ddl = job_context->getSettingsRef()[Setting::allow_ddl];
             /// In the cluster mode, the settings constraints are checked by the destination cluster.
             if (cluster_name.empty())
                 job_context->checkSettingsConstraints(job.settings_changes, SettingSource::QUERY);
             job_context->applySettingsChanges(job.settings_changes);
+            /// The destination checks the constraints of the job's user, not `allow_ddl = 0` of the INSERT.
+            if (!allow_ddl)
+                job_context->setSetting("allow_ddl", false);
         }
 
         /// After the job's settings, so the database explicitly recorded for the job wins over a
@@ -610,7 +618,8 @@ private:
         std::swap(format_settings.native.encode_types_in_binary_format, format_settings.native.decode_types_in_binary_format);
         connection->setFormatSettings(format_settings);
 
-        auto registered = RegisteredRemoteQueryExecutor::tryCreate(cluster_executors, *connection, job.query, std::make_shared<const Block>(), job_context);
+        /// No header: the result of the job is read and thrown away, whatever its structure.
+        auto registered = RegisteredRemoteQueryExecutor::tryCreate(cluster_executors, *connection, job.query, SharedHeader{}, job_context);
         if (!registered)
             return;
         auto & executor = *registered;
@@ -672,7 +681,7 @@ private:
             element.query_duration_ms = duration_ms;
             element.query = query_for_logging;
             element.current_database = job.database;
-            element.log_comment = settings[Setting::log_comment];
+            element.log_comment = logCommentForLogging(settings);
             element.client_info = job_context->getClientInfo();
             element.is_internal = true;
 
@@ -804,9 +813,7 @@ StorageQueryRunner::StorageQueryRunner(
     if (sql_security_)
     {
         storage_metadata.setSQLSecurity(sql_security_->as<ASTSQLSecurity &>());
-
-        if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
-            DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
+        storage_metadata.addDefinerDependency(table_id_);
     }
 
     setInMemoryMetadata(storage_metadata);
@@ -823,6 +830,11 @@ StorageQueryRunner::StorageQueryRunner(
 StorageQueryRunner::~StorageQueryRunner() = default;
 
 void StorageQueryRunner::shutdown(bool /*is_drop*/)
+{
+    dispatcher->shutdown();
+}
+
+void StorageQueryRunner::stopBackgroundWrites()
 {
     dispatcher->shutdown();
 }
@@ -844,9 +856,8 @@ SinkToStoragePtr StorageQueryRunner::write(const ASTPtr & /*query*/, const Stora
 
 void StorageQueryRunner::drop()
 {
-    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER)
-        DefinerDependencies::instance().removeDependencies(getStorageID());
+    const auto metadata_handle = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+    metadata_handle->removeDefinerDependency(getStorageID());
 }
 
 
@@ -894,6 +905,16 @@ static void validateColumns(const ColumnsDescription & columns)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "A QueryRunner table requires the 'query String' column");
 }
 
+/// The cluster mode runs the inserted queries on the hosts of a cluster, like the `remote` table function does.
+/// A repeated setting takes its last value, as when the settings are loaded.
+static AccessRightsElements getQueryRunnerCreateAccess(const SettingsChanges & changes)
+{
+    auto last = std::ranges::find_if(changes.rbegin(), changes.rend(), [](const SettingChange & change) { return change.name == "cluster"; });
+    if (last == changes.rend() || (last->value.getType() == Field::Types::String && last->value.safeGet<String>().empty()))
+        return {};
+    return {AccessRightsElement(AccessType::READ | AccessType::WRITE, toStringSource(AccessTypeObjects::Source::REMOTE))};
+}
+
 void registerStorageQueryRunner(StorageFactory & factory);
 void registerStorageQueryRunner(StorageFactory & factory)
 {
@@ -921,7 +942,7 @@ void registerStorageQueryRunner(StorageFactory & factory)
             if (settings[QueryRunnerSetting::shard].changed)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "The 'shard' setting of the QueryRunner engine requires the 'cluster' setting");
         }
-        else if (args.mode <= LoadingStrictnessLevel::CREATE)
+        else if (isFreshDefinition(args.mode))
         {
             args.getLocalContext()->checkAccess(AccessType::READ | AccessType::WRITE, toStringSource(AccessTypeObjects::Source::REMOTE));
             auto cluster = args.getContext()->getCluster(cluster_name);
@@ -955,6 +976,7 @@ void registerStorageQueryRunner(StorageFactory & factory)
         .supports_parallel_insert = true,
         .supports_sql_security = true,
         .has_builtin_setting_fn = QueryRunnerSettings::hasBuiltin,
+        .get_create_access_fn = getQueryRunnerCreateAccess,
     },
     Documentation{.description = R"DOC(A table engine whose write path runs queries instead of storing data. Rows inserted into a `QueryRunner` table are dispatched as queries to be executed (synchronously or asynchronously); it is used to orchestrate and run queries through an `INSERT` interface.)DOC"});
 }

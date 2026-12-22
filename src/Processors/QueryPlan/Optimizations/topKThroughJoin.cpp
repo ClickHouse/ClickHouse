@@ -22,6 +22,7 @@
 #include <base/scope_guard.h>
 
 #include <algorithm>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB::QueryPlanOptimizations
 {
@@ -271,11 +272,18 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     /// the transformation unsound. We additionally require the column to NOT also
     /// appear on the other side: if both inputs carry a column with this name the
     /// analyzer would have renamed one, but defensively avoid ambiguity.
+    const auto & join_output_header = join_node->step->getOutputHeader();
     for (const auto & sort_col : description)
     {
-        if (!preserved_input_header->has(sort_col.column_name))
+        const auto * preserved_column = preserved_input_header->findByName(sort_col.column_name);
+        if (!preserved_column)
             return 0;
         if (other_input_header->has(sort_col.column_name))
+            return 0;
+        /// `USING` outputs its key cast to the supertype of both sides under the input's name, and the input does not sort like
+        /// the cast: `Enum8` sorts by value code, `String` by bytes.
+        const auto * output_column = join_output_header->findByName(sort_col.column_name);
+        if (!output_column || !output_column->type->equals(*preserved_column->type))
             return 0;
     }
 
@@ -388,9 +396,9 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
         /// excludes, because they are created only once. So drop the child plans this probe creates; they are created
         /// again when they are needed. The probe asks a superset of the tables the second pass sees, so its verdict
         /// stays conservative.
-        std::vector<ReadFromMerge *> merges_without_child_plans;
+        VectorWithMemoryTracking<ReadFromMerge *> merges_without_child_plans;
         {
-            std::vector<QueryPlan::Node *> stack{preserved_input_node};
+            VectorWithMemoryTracking<QueryPlan::Node *> stack{preserved_input_node};
             while (!stack.empty())
             {
                 auto * current = stack.back();
