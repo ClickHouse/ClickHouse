@@ -3,6 +3,8 @@
 
 -- A constant key inside a secret argument must not leak into EXPLAIN through the name of the key subcolumn.
 
+SET optimize_functions_to_subcolumns = 1;
+
 DROP TABLE IF EXISTS t_map_key_secret;
 DROP TABLE IF EXISTS t_json_key_secret;
 
