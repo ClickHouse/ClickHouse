@@ -24,6 +24,7 @@
 #include <Storages/Elasticsearch/ElasticsearchConfiguration.h>
 #include <Storages/Elasticsearch/ElasticsearchFieldCatalog.h>
 #include <Storages/Elasticsearch/ElasticsearchSettings.h>
+#include <Storages/Elasticsearch/ElasticsearchSubcolumnPath.h>
 #include <Storages/Elasticsearch/StorageElasticsearch.h>
 #include <Storages/Elasticsearch/ElasticsearchClient.h>
 
@@ -44,14 +45,12 @@
 #include <Storages/VirtualColumnsDescription.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 
-#include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/Operators.h>
 
 #include <Common/Exception.h>
 #include <Common/Macros.h>
-#include <Common/assert_cast.h>
 #include <Common/Documentation.h>
 #include <Common/JSONBuilder.h>
 
@@ -78,53 +77,6 @@ namespace ErrorCodes
 namespace
 {
 
-std::optional<String> tryGetSourcePath(const NameAndTypePair & column, bool escape_dots_in_keys)
-{
-    if (!column.isSubcolumn())
-        return std::nullopt;
-
-    String path = column.getSubcolumnName();
-
-    if (path.size() >= 2 && path[1] == '`'
-        && (path[0] == DataTypeObject::SUB_OBJECT_SUBCOLUMN_PREFIX || path[0] == DataTypeObject::COMBINED_SUBCOLUMN_PREFIX))
-    {
-        ReadBufferFromMemory buf(std::string_view(path).substr(1));
-        String first_element;
-        if (!tryReadBackQuotedString(first_element, buf))
-            return std::nullopt;
-        path = first_element + String(buf.position(), buf.available());
-    }
-
-    if (path.starts_with(":`"))
-        return std::nullopt;
-
-    if (auto pos = path.find(".:`"); pos != String::npos)
-        path.resize(pos);
-
-    if (path.empty() || path.contains('`'))
-        return std::nullopt;
-
-    if (escape_dots_in_keys && path.contains("%2E"))
-        return std::nullopt;
-
-    const auto & typed_paths = assert_cast<const DataTypeObject &>(*column.getTypeInStorage()).getTypedPaths();
-    if (typed_paths.contains(path))
-        return path;
-
-    std::optional<String> enclosing_typed_path;
-    for (const auto & [typed_path, _] : typed_paths)
-    {
-        bool is_inside = path.size() > typed_path.size() && path.starts_with(typed_path) && path[typed_path.size()] == '.';
-        if (is_inside && (!enclosing_typed_path || typed_path.size() < enclosing_typed_path->size()))
-            enclosing_typed_path = typed_path;
-    }
-
-    if (enclosing_typed_path)
-        return enclosing_typed_path;
-
-    return path;
-}
-
 ElasticsearchSourceFilter buildSourceFilter(const NamesAndTypesList & requested_columns, bool escape_dots_in_keys)
 {
     ElasticsearchSourceFilter filter{.kind = ElasticsearchSourceFilter::Kind::None, .includes={}};
@@ -134,7 +86,7 @@ ElasticsearchSourceFilter buildSourceFilter(const NamesAndTypesList & requested_
         if (!isObject(column.getTypeInStorage()))
             continue;
 
-        auto path = tryGetSourcePath(column, escape_dots_in_keys);
+        auto path = tryGetElasticsearchSourcePath(column, escape_dots_in_keys);
         if (!path)
             return {.kind = ElasticsearchSourceFilter::Kind::All, .includes={}};
 
@@ -335,7 +287,7 @@ void ReadFromElasticsearch::applyFilters(ActionDAGNodes added_filter_nodes)
     {
         auto column = requested_columns.tryGetByName(input->result_name); 
 
-        if (!column)
+        if (!column
             continue;
 
         if (column->name == "_index" || column->name == "_id")
