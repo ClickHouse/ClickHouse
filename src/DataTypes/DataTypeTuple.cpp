@@ -152,7 +152,7 @@ DataTypePtr DataTypeTuple::getNormalizedType() const
     normalized_elems.reserve(elems.size());
     for (const auto & elem : elems)
         normalized_elems.emplace_back(elem->getNormalizedType());
-    return std::make_shared<DataTypeTuple>(normalized_elems);
+    return make_intrusive<DataTypeTuple>(normalized_elems);
 }
 
 static inline IColumn & extractElementColumn(IColumn & column, size_t idx)
@@ -187,7 +187,7 @@ static void addElementSafe(const DataTypes & elems, IColumn & column, F && impl)
     }
     catch (...)
     {
-        for (const auto & i : collections::range(0, elems.size()))
+        for (auto i : collections::range(0, elems.size()))
         {
             auto & element_column = extractElementColumn(column, i);
 
@@ -226,7 +226,7 @@ void DataTypeTuple::insertDefaultInto(IColumn & column) const
 
     addElementSafe(elems, column, [&]
     {
-        for (const auto & i : collections::range(0, elems.size()))
+        for (auto i : collections::range(0, elems.size()))
             elems[i]->insertDefaultInto(extractElementColumn(column, i));
     });
 }
@@ -517,8 +517,8 @@ bool DataTypeTuple::hasSparseSerializationSubcolumns(const SerializationInfoSett
 DataTypePtr DataTypeTuple::doCloneWithChildren(const DataTypes & new_children) const
 {
     if (has_explicit_names)
-        return std::make_shared<DataTypeTuple>(new_children, names);
-    return std::make_shared<DataTypeTuple>(new_children);
+        return make_intrusive<DataTypeTuple>(new_children, names);
+    return make_intrusive<DataTypeTuple>(new_children);
 }
 
 void DataTypeTuple::updateHashImpl(SipHash & hash) const
@@ -540,7 +540,7 @@ void DataTypeTuple::updateHashImpl(SipHash & hash) const
 static DataTypePtr create(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
-        return std::make_shared<DataTypeTuple>(DataTypes{});
+        return make_intrusive<DataTypeTuple>(DataTypes{});
 
     DataTypes nested_types;
     nested_types.reserve(arguments->children.size());
@@ -560,10 +560,10 @@ static DataTypePtr create(const ASTPtr & arguments)
     }
 
     if (names.empty())
-        return std::make_shared<DataTypeTuple>(nested_types);
+        return make_intrusive<DataTypeTuple>(nested_types);
     if (names.size() != nested_types.size())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Names are specified not for all elements of Tuple type");
-    return std::make_shared<DataTypeTuple>(nested_types, names);
+    return make_intrusive<DataTypeTuple>(nested_types, names);
 }
 
 

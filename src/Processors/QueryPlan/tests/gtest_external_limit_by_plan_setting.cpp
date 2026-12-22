@@ -46,7 +46,7 @@ constexpr UInt64 pre_setting_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION
 
 SharedHeader makeHeader()
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = make_intrusive<DataTypeUInt64>();
     return std::make_shared<const Block>(Block({ColumnWithTypeAndName(type->createColumn(), type, "k")}));
 }
 
@@ -56,7 +56,7 @@ String serializeStep(const LimitByStep & step, UInt64 version, UInt64 step_versi
     WriteBufferFromOwnString out;
     SerializedSetsRegistry serialized_sets;
     serialized_sets.for_cache_key = for_cache_key;
-    IQueryPlanStep::Serialization serialization{out, serialized_sets, for_cache_key, version, step_version};
+    IQueryPlanStep::Serialization serialization(out, serialized_sets, QueryPlanSerializationVersion(version), step_version, for_cache_key);
     step.serialize(serialization);
     return out.str();
 }
@@ -83,9 +83,9 @@ std::unique_ptr<LimitByStep> deserializeStep(
     ReadBufferFromString in(bytes);
     DeserializedSetsRegistry deserialized_sets;
     const SharedHeaders input_headers{header};
-    IQueryPlanStep::Deserialization deserialization{
-        in, deserialized_sets, {}, getContext().context, input_headers, header, settings,
-        /*max_type_complexity=*/ 0, version, step_version, /*skipping=*/ false};
+    IQueryPlanStep::Deserialization deserialization(
+        in, deserialized_sets, getContext().context, input_headers, header, settings, QueryPlanSerializationVersion(version),
+        step_version);
     QueryPlanStepRegistry registry;
     registerLimitByStep(registry);
     registry.checkVersionReadable("LimitBy", step_version);

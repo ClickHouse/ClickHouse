@@ -1,0 +1,11 @@
+42	String
+42	String
+42	String
+\N	None
+42	String
+\N	None
+42	FixedString(2)
+42	LowCardinality(String)
+['42']
+42	String
+42	UInt64
