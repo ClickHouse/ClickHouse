@@ -242,12 +242,12 @@ QueryPipelineBuilderPtr BlockNestedLoopJoinStep::updatePipeline(QueryPipelineBui
     /// One store, one totals row: a single build stream owns the totals port.
     const size_t num_build_streams = build_has_totals ? 1 : max_streams;
 
-    std::optional<size_t> probe_spatial_key;
-    std::optional<size_t> build_spatial_key;
+    std::optional<SpatialKeyColumn> probe_spatial_key;
+    std::optional<SpatialKeyColumn> build_spatial_key;
     if (spatial_keys)
     {
-        probe_spatial_key = probe_pipeline->getHeader().getPositionByName(spatial_keys->left);
-        build_spatial_key = build_pipeline->getHeader().getPositionByName(spatial_keys->right);
+        probe_spatial_key.emplace(probe_pipeline->getHeader().getPositionByName(spatial_keys->left), spatial_keys->can_match_without_box);
+        build_spatial_key.emplace(build_pipeline->getHeader().getPositionByName(spatial_keys->right), spatial_keys->can_match_without_box);
     }
 
     auto data = std::make_shared<BlockNestedLoopJoinData>(

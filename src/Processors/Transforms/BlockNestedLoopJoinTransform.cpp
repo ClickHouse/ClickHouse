@@ -249,7 +249,7 @@ BlockNestedLoopProbeTransform::BlockNestedLoopProbeTransform(
     JoinAnalyzeMode analyze_mode_,
     size_t num_probe_streams_,
     std::optional<BlockNestedLoopOutputColumns> output_columns_,
-    std::optional<size_t> spatial_key_position_)
+    std::optional<SpatialKeyColumn> spatial_key_)
     : IProcessor({probe_header_}, {output_header_})
     , probe_header(std::move(probe_header_))
     , output_header(std::move(output_header_))
@@ -267,7 +267,7 @@ BlockNestedLoopProbeTransform::BlockNestedLoopProbeTransform(
         || analyze_mode_ == JoinAnalyzeMode::Exact)
     , output_columns(
         output_columns_ ? std::move(*output_columns_) : BlockNestedLoopOutputColumns::all(*probe_header, *data->getHeader()))
-    , spatial_key_position(spatial_key_position_)
+    , spatial_key(spatial_key_)
 {
     if (output_header->columns() != output_columns.probe.size() + output_columns.build.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -350,14 +350,16 @@ void BlockNestedLoopProbeTransform::startProbeChunk(Chunk chunk)
     walk.active_probe_rows.resize_exact(walk.probe_num_rows);
     iota(walk.active_probe_rows.data(), walk.active_probe_rows.size(), UInt64(0));
 
-    if (spatial_key_position)
+    if (spatial_key)
     {
         spatial_index = data->getSpatialIndex();
         if (spatial_index)
         {
             walk.use_spatial_index = true;
             walk.probe_boxes = computeSpatialBoxes(
-                walk.probe_columns[*spatial_key_position], probe_header->getByPosition(*spatial_key_position).type);
+                walk.probe_columns[spatial_key->position],
+                probe_header->getByPosition(spatial_key->position).type,
+                spatial_key->can_match_without_box);
         }
     }
 }

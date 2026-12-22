@@ -1,0 +1,14 @@
+all pairs without the index
+144	79992
+the pairs of intersecting squares
+6	2733
+the same pairs with the index
+6	2733
+6	2733
+a function that is not a spatial predicate
+144	79992
+points, and geometries without a bounding box, which are never skipped
+1	1
+2	1
+2	2
+12

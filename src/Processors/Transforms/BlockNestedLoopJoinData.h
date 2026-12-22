@@ -133,8 +133,8 @@ public:
         const SizeLimits & size_limits_,
         BlockNestedLoopStoreSettings store_settings_ = {},
         size_t num_build_streams_ = 1,
-        /// The position of the geometry column to index, if the join condition has a spatial predicate over it.
-        std::optional<size_t> spatial_key_position_ = {});
+        /// The geometry column to index, if the join condition has a spatial predicate over it.
+        std::optional<SpatialKeyColumn> spatial_key_ = {});
     ~BlockNestedLoopJoinData();
 
     /// Appends one build block; `num_rows` is authoritative, because a block with no columns still
@@ -310,7 +310,7 @@ private:
     const SizeLimits size_limits;
     const BlockNestedLoopStoreSettings store_settings;
     const BlockNestedLoopJoinRules rules;
-    const std::optional<size_t> spatial_key_position;
+    const std::optional<SpatialKeyColumn> spatial_key;
 
     /// The build phase's state, which every build stream appends to concurrently. `finish` moves all
     /// of it into `finished_state` and nothing reads it here afterwards, so the annotation covers

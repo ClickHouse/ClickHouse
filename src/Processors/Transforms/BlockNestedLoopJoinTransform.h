@@ -98,8 +98,8 @@ public:
         size_t num_probe_streams_ = 1,
         /// All columns of both inputs by default.
         std::optional<BlockNestedLoopOutputColumns> output_columns_ = {},
-        /// The position of the probe side's geometry column, if the build side has a spatial index.
-        std::optional<size_t> spatial_key_position_ = {});
+        /// The probe side's geometry column, if the build side has a spatial index.
+        std::optional<SpatialKeyColumn> spatial_key_ = {});
 
     String getName() const override { return "BlockNestedLoopProbe"; }
     std::span<ISpillable * const> getSpillables() override { return set_spillables.get(); }
@@ -248,7 +248,7 @@ private:
     /// Whether the walk records which probe rows have matched.
     const bool track_probe_row_match;
     const BlockNestedLoopOutputColumns output_columns;
-    const std::optional<size_t> spatial_key_position;
+    const std::optional<SpatialKeyColumn> spatial_key;
     /// Set with the first probe chunk, when the build side is complete. Null if the walk goes over all pairs.
     const SpatialJoinIndex * spatial_index = nullptr;
 

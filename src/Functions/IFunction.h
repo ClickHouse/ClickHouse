@@ -292,7 +292,7 @@ public:
       * Specifically: if the bounding boxes of the geometry arguments are disjoint,
       * the function is guaranteed to return 0/false for all such rows.
       * Default: false. Spatial intersection/containment functions override this to return true.
-      * UDFs with spatial semantics can also override this to enable Parquet row group / page pruning.
+      * UDFs with spatial semantics can also override this to enable Parquet row group / page pruning and the spatial index of a JOIN.
       */
     virtual bool isSpatialPredicate() const { return false; }
 

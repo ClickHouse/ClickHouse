@@ -38,20 +38,20 @@ struct NativeGeometryType
 {
     /// 0 for a point, 1 for a ring, 2 for a polygon, 3 for a multipolygon.
     size_t array_depth = 0;
+    bool is_areal = true;
     bool has_float64_coordinates = false;
 };
 
 std::optional<NativeGeometryType> tryGetNativeGeometryType(const DataTypePtr & type)
 {
+    NativeGeometryType result;
     /// These have the same structure as `Ring` and `Polygon`, and only the name tells them apart.
     if (const auto * custom_name = type->getCustomName())
     {
         const auto name = custom_name->getName();
-        if (name == "LineString" || name == "MultiLineString" || name == "MultiPoint")
-            return {};
+        result.is_areal = name != "LineString" && name != "MultiLineString" && name != "MultiPoint";
     }
 
-    NativeGeometryType result;
     const IDataType * current = type.get();
     while (const auto * array = typeid_cast<const DataTypeArray *>(current))
     {
@@ -67,6 +67,7 @@ std::optional<NativeGeometryType> tryGetNativeGeometryType(const DataTypePtr & t
     if (!isNativeNumber(elements[0]) || !isNativeNumber(elements[1]))
         return {};
 
+    result.is_areal &= result.array_depth != 0;
     result.has_float64_coordinates = WhichDataType(elements[0]).isFloat64() && WhichDataType(elements[1]).isFloat64();
     return result;
 }
@@ -118,19 +119,25 @@ bool isIndexableSpatialPredicate(const ActionsDAG::Node & node)
 
     const auto left = tryGetNativeGeometryType(node.children[0]->result_type);
     const auto right = tryGetNativeGeometryType(node.children[1]->result_type);
-    if (!left || !right || right->array_depth == 0)
+    if (!left || !right)
         return false;
 
-    /// A user-defined function can declare itself a spatial predicate, but the type of its arguments does not tell how it reads
-    /// them, so only the functions whose arguments are known are supported.
     const auto name = node.function_base->getName();
     if (name == "pointInPolygon")
-        return left->array_depth == 0;
-    if (name != "polygonsIntersectCartesian" && name != "polygonsWithinCartesian")
-        return false;
+        return left->array_depth == 0 && right->is_areal;
 
     /// These read only `Float64` coordinates and are defined only for areal geometries.
-    return left->array_depth != 0 && left->has_float64_coordinates && right->has_float64_coordinates;
+    if (name == "polygonsIntersectCartesian" || name == "polygonsWithinCartesian")
+        return left->is_areal && left->has_float64_coordinates && right->is_areal && right->has_float64_coordinates;
+
+    /// A user-defined function has checked the types of its arguments already.
+    return true;
+}
+
+bool canMatchGeometryWithoutBox(const ActionsDAG::Node & node)
+{
+    const auto name = node.function_base->getName();
+    return name != "pointInPolygon" && name != "polygonsIntersectCartesian" && name != "polygonsWithinCartesian";
 }
 
 void SpatialBox::extend(const SpatialBox & other)
@@ -141,7 +148,7 @@ void SpatialBox::extend(const SpatialBox & other)
     max_y = std::max(max_y, other.max_y);
 }
 
-SpatialBoxes computeSpatialBoxes(const ColumnPtr & column, const DataTypePtr & type)
+SpatialBoxes computeSpatialBoxes(const ColumnPtr & column, const DataTypePtr & type, bool can_match_without_box)
 {
     const size_t num_rows = column->size();
     const ColumnPtr full_column = recursiveRemoveSparse(column->convertToFullIfWrapped());
@@ -196,13 +203,10 @@ SpatialBoxes computeSpatialBoxes(const ColumnPtr & column, const DataTypePtr & t
             box.extend({x[i], y[i], x[i], y[i]});
         }
 
-        if (begin != end)
-        {
-            if (is_finite)
-                boxes[row] = enlarge(box);
-            else if (!levels.empty())
-                boxes[row] = {-infinity, -infinity, infinity, infinity};
-        }
+        if (begin != end && is_finite)
+            boxes[row] = enlarge(box);
+        else if (can_match_without_box || (begin != end && !levels.empty()))
+            boxes[row] = {-infinity, -infinity, infinity, infinity};
         begin = end;
     }
     return boxes;

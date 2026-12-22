@@ -788,6 +788,8 @@ JOIN zones AS z ON pointInPolygon(p.location, z.shape);
 
 The geometries must have native types: `Point`, `Ring`, `Polygon`, `MultiPolygon`, or tuples and arrays of the same structure. A geometry stored as WKB can be converted in the `ON` section, as in `pointInPolygon(p.location, readWKBPolygon(z.wkb))`, if there are no other conditions in it. All JOIN types and strictnesses of the block nested loop join are supported, and an `ALL INNER JOIN` as well as a `CROSS JOIN` with the predicate in `WHERE` use the index too. In `EXPLAIN actions = 1` output the `BlockNestedLoopJoin` step has a `Spatial index` line.
 
+The index is also used for a WebAssembly user-defined function of two native geometries that is created with the setting `is_spatial_predicate = 1`. With this setting the author of the function guarantees that it returns 0 for geometries with disjoint bounding boxes.
+
 The predicate is not evaluated on the pairs of rows that the index skips, so an exception that it would throw there, for example for an invalid polygon, may not be thrown. The setting [`use_spatial_index_in_join`](/reference/settings/session-settings/use#use_spatial_index_in_join) turns the index off.
 
 

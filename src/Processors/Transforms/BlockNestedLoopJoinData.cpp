@@ -195,14 +195,14 @@ BlockNestedLoopJoinData::BlockNestedLoopJoinData(
     const SizeLimits & size_limits_,
     BlockNestedLoopStoreSettings store_settings_,
     size_t num_build_streams_,
-    std::optional<size_t> spatial_key_position_)
+    std::optional<SpatialKeyColumn> spatial_key_)
     : build_header(std::move(build_header_))
     , kind(kind_)
     , strictness(strictness_)
     , size_limits(size_limits_)
     , store_settings(withJoinTemporaryDataScope(std::move(store_settings_)))
     , rules(rulesForSupportedJoin(kind_, strictness_))
-    , spatial_key_position(spatial_key_position_)
+    , spatial_key(spatial_key_)
     , spill_sinks(std::max<size_t>(1, num_build_streams_) + 1)
 {
 }
@@ -284,9 +284,11 @@ BlockNestedLoopJoinData::StoreSize BlockNestedLoopJoinData::appendBlock(BuildBlo
 
     /// Before the block can be compressed or spilled, and outside of the lock.
     SpatialBoxes spatial_boxes;
-    if (spatial_key_position)
+    if (spatial_key)
         spatial_boxes = computeSpatialBoxes(
-            build_block.columns.at(*spatial_key_position), build_header->getByPosition(*spatial_key_position).type);
+            build_block.columns.at(spatial_key->position),
+            build_header->getByPosition(spatial_key->position).type,
+            spatial_key->can_match_without_box);
 
     /// Compressing a block is per-block work with nothing shared in it, and under the store lock it
     /// would serialize the build streams. It has to happen before the lock decides whether the block
@@ -497,7 +499,7 @@ void BlockNestedLoopJoinData::finish()
     chassert(offset == total_rows.load(std::memory_order_relaxed));
 
     /// The blocks have their final order here, so the row numbers of the index are the global ones.
-    if (spatial_key_position && offset <= SpatialJoinIndex::MAX_ROWS)
+    if (spatial_key && offset <= SpatialJoinIndex::MAX_ROWS)
     {
         VectorWithMemoryTracking<SpatialBoxes> boxes;
         boxes.reserve(state->blocks.size());
