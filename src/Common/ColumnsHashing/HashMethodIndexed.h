@@ -299,7 +299,10 @@ public:
             data.prefetch(source.getKeyHolder(position, pool));
     }
 
-    ALWAYS_INLINE auto getKeyHolder(size_t row, Arena & pool) { return source.getKeyHolder(position_of[row], pool); }
+    ALWAYS_INLINE auto getKeyHolder(this auto & self, size_t row, Arena & pool)
+    {
+        return self.source.getKeyHolder(self.position_of[row], pool);
+    }
 
     /// Check `isNullAt` first, as for `getKeyHolder`. A special `NULL` position has no key bytes.
     [[nodiscard]] std::string_view getKeyBytes(size_t row) const

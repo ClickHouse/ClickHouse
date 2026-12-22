@@ -236,7 +236,7 @@ public:
         return base.getHash(data, position, pool);
     }
 
-    ALWAYS_INLINE auto getKeyHolder(size_t position, Arena & pool) { return base.getKeyHolder(position, pool); }
+    ALWAYS_INLINE auto getKeyHolder(size_t position, Arena & pool) const { return base.getKeyHolder(position, pool); }
 
     /// The adaptive aggregator, which reads the key bytes, rejects `LowCardinality` keys in
     /// `adaptiveAggregatorRejectionReason`.
