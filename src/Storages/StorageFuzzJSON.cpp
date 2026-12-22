@@ -414,10 +414,11 @@ void fuzzJSONObject(
     if (should_fuzz)
         fuzzSingleJSONNode(*next_node, config, rnd, depth, node_count);
 
+    FormatSettings format_settings;
+    format_settings.json.escape_forward_slashes = false;
+
     if (next_node->key)
     {
-        FormatSettings format_settings;
-        format_settings.json.escape_forward_slashes = false;
         writeJSONString(*next_node->key, out, format_settings);
         out << fuzzJSONStructure(config, rnd, ":");
     }
@@ -428,8 +429,6 @@ void fuzzJSONObject(
     {
         if (val.fixed->getType() == Field::Types::Which::String)
         {
-            FormatSettings format_settings;
-            format_settings.json.escape_forward_slashes = false;
             WriteBufferFromOwnString escaped;
             writeJSONString(val.fixed->safeGet<String>(), escaped, format_settings);
             const String & quoted = escaped.str();
