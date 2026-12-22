@@ -1320,7 +1320,13 @@ void QueryAnalyzer::expandGroupByAll(QueryNode & query_tree_node_typed)
     auto & projection_list = query_tree_node_typed.getProjection();
 
     for (auto & node : projection_list.getNodes())
-        recursivelyCollectMaxOrdinaryExpressions(node, group_by_nodes);
+    {
+        /// A constant SELECT expression is a key, as in the explicit `GROUP BY`; a constant argument of a larger expression is not.
+        if (node->getNodeType() == QueryTreeNodeType::CONSTANT)
+            group_by_nodes.push_back(node);
+        else
+            recursivelyCollectMaxOrdinaryExpressions(node, group_by_nodes);
+    }
     query_tree_node_typed.setIsGroupByAll(false);
 }
 
@@ -5844,7 +5850,7 @@ void QueryAnalyzer::restoreNullableGroupByKeysInAggregateFunctionArgument(QueryT
 
 /** Resolve GROUP BY clause.
   */
-void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierResolveScope & scope, bool validate_key_types)
+void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierResolveScope & scope, bool validate_key_types, bool keys_from_group_by_all)
 {
     QueryTreeNodes nullable_group_by_keys;
     const bool unwrap_nested = unwrapNestedTupleKeys(query_node_typed, scope.context);
@@ -5878,7 +5884,9 @@ void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierR
     }
     else
     {
-        replaceNodesWithPositionalArguments(query_node_typed.getGroupByNode(), query_node_typed.getProjection().getNodes(), scope);
+        /// The keys of `GROUP BY ALL` are SELECT expressions, never positions.
+        if (!keys_from_group_by_all)
+            replaceNodesWithPositionalArguments(query_node_typed.getGroupByNode(), query_node_typed.getProjection().getNodes(), scope);
 
         resolveExpressionNodeList(query_node_typed.getGroupByNode(), scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
 
@@ -8801,7 +8809,8 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
             query_node_typed,
             scope,
             /* validate_key_types */ !query_is_group_by_all
-                || scope.context->getSettingsRef()[Setting::validate_group_by_all_key_types]);
+                || scope.context->getSettingsRef()[Setting::validate_group_by_all_key_types],
+            /* keys_from_group_by_all */ query_is_group_by_all);
 
     if (query_node_typed.hasHaving())
         resolveExpressionNode(query_node_typed.getHaving(), scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);

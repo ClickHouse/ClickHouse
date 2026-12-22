@@ -1,0 +1,38 @@
+-- only constants
+1
+1
+1
+-- constant and aggregate
+a	0
+a	10
+-- a constant argument is not a key
+1
+x0
+-- scalar subquery with an offset
+\N
+\N
+-- ROLLUP and CUBE
+a	0	2
+a	0	4
+a	0	4
+a	1	2
+a	0	2
+a	0	4
+a	0	4
+a	1	2
+2	0	2
+2	1	2
+2	\N	4
+2	\N	4
+2	0	2
+2	1	2
+2	\N	4
+2	\N	4
+7	3
+7	3
+7	3
+7	3
+-- distributed
+1
+3	0
+3	1
