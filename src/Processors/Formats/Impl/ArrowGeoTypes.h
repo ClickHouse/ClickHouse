@@ -2,6 +2,8 @@
 
 #include <Common/WKB.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Columns/IColumn_fwd.h>
+#include <DataTypes/IDataType_fwd.h>
 
 #include <Poco/Dynamic/Var.h>
 #include <Poco/JSON/Array.h>

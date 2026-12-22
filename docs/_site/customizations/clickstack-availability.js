@@ -811,6 +811,12 @@
       "/clickstack/observability/integration-partners/telflo"
     ]
   ],
+  "/clickstack/managed-onboarding/generating-a-dashboard-with-ai-serverless": [
+    [
+      "ClickHouse Observability",
+      "/clickstack/managed-onboarding/generating-a-dashboard-with-ai-serverless"
+    ]
+  ],
   "/clickstack/managed-onboarding/instrument-application": [
     [
       "ClickHouse Observability",
@@ -875,6 +881,12 @@
     [
       "ClickHouse Observability",
       "/clickstack/managed-onboarding/tuning-clickstack-schema"
+    ]
+  ],
+  "/clickstack/managed-onboarding/using-the-mcp-server-serverless": [
+    [
+      "ClickHouse Observability",
+      "/clickstack/managed-onboarding/using-the-mcp-server-serverless"
     ]
   ],
   "/clickstack/managing/config": [
@@ -1201,6 +1213,18 @@
     [
       "ClickHouse Observability",
       "/clickstack/observability/features/anomaly-detection"
+    ]
+  ],
+  "/clickstack/observability/features/apps/overview": [
+    [
+      "ClickHouse Observability",
+      "/clickstack/observability/features/apps/overview"
+    ]
+  ],
+  "/clickstack/observability/features/apps/sdk": [
+    [
+      "ClickHouse Observability",
+      "/clickstack/observability/features/apps/sdk"
     ]
   ],
   "/clickstack/observability/features/dashboards/dashboard-templates": [
@@ -1707,6 +1731,12 @@
     [
       "ClickHouse Observability",
       "/clickstack/observability/integration-partners/bitdrift"
+    ]
+  ],
+  "/clickstack/observability/integration-partners/encore": [
+    [
+      "ClickHouse Observability",
+      "/clickstack/observability/integration-partners/encore"
     ]
   ],
   "/clickstack/observability/integration-partners/odigos": [
@@ -2618,6 +2648,44 @@
       ]
     ]
   },
+  "/clickstack/demo-days/2026/2026-12-04": {
+    "observabilityOnly": [
+      "building-observability-apps-through-mcp",
+      "api-key-authentication-for-the-mcp-server-in-clickhouse-cloud"
+    ],
+    "openSourceOnly": [
+      "restricting-organization-api-keys-to-mcp-or-the-external-api"
+    ],
+    "variants": [
+      [
+        "Open Source",
+        "/clickstack/demo-days/2026/2026-12-04"
+      ],
+      [
+        "ClickHouse Observability",
+        "/clickstack/observability/demo-days/2026/2026-12-04"
+      ]
+    ]
+  },
+  "/clickstack/demo-days/2026/2026-12-10": {
+    "observabilityOnly": [
+      "observability-apps-improvements-ahead-of-beta",
+      "api-key-access-for-clickhouse-observability",
+      "usage-dashboard-with-ingestion-limits-and-alerts",
+      "pagerduty-eu-endpoint"
+    ],
+    "openSourceOnly": [],
+    "variants": [
+      [
+        "Open Source",
+        "/clickstack/demo-days/2026/2026-12-10"
+      ],
+      [
+        "ClickHouse Observability",
+        "/clickstack/observability/demo-days/2026/2026-12-10"
+      ]
+    ]
+  },
   "/clickstack/observability/demo-days/2026/2026-04-03": {
     "observabilityOnly": [
       "rbac-for-predefined-dashboards"
@@ -3063,6 +3131,44 @@
       [
         "ClickHouse Observability",
         "/clickstack/observability/demo-days/2026/2026-11-20"
+      ]
+    ]
+  },
+  "/clickstack/observability/demo-days/2026/2026-12-04": {
+    "observabilityOnly": [
+      "building-observability-apps-through-mcp",
+      "api-key-authentication-for-the-mcp-server-in-clickhouse-cloud"
+    ],
+    "openSourceOnly": [
+      "restricting-organization-api-keys-to-mcp-or-the-external-api"
+    ],
+    "variants": [
+      [
+        "Open Source",
+        "/clickstack/demo-days/2026/2026-12-04"
+      ],
+      [
+        "ClickHouse Observability",
+        "/clickstack/observability/demo-days/2026/2026-12-04"
+      ]
+    ]
+  },
+  "/clickstack/observability/demo-days/2026/2026-12-10": {
+    "observabilityOnly": [
+      "observability-apps-improvements-ahead-of-beta",
+      "api-key-access-for-clickhouse-observability",
+      "usage-dashboard-with-ingestion-limits-and-alerts",
+      "pagerduty-eu-endpoint"
+    ],
+    "openSourceOnly": [],
+    "variants": [
+      [
+        "Open Source",
+        "/clickstack/demo-days/2026/2026-12-10"
+      ],
+      [
+        "ClickHouse Observability",
+        "/clickstack/observability/demo-days/2026/2026-12-10"
       ]
     ]
   }

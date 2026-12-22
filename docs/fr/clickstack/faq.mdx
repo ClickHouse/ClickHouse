@@ -59,20 +59,20 @@ Cette page répond aux questions fréquemment posées sur ClickStack Open Source
 
 ## Tableaux de bord et drill-downs {#dashboards-and-drill-downs}
 
-<Accordion title="ClickStack prend-il en charge les tableaux de bord paramétrables ou les variables de tableau de bord ?">
+<Accordion title="ClickStack prend-il en charge les tableaux de bord paramétrables ou les variables de tableau de bord ?">
   Oui, ClickStack prend en charge les tableaux de bord paramétrés par des filtres et des variables personnalisés, alimentés par des données interrogées dans ClickHouse. Ces filtres permettent de limiter dynamiquement certaines ou toutes les tuiles d&#39;un tableau de bord à une valeur spécifique (par exemple, un nom de service, un environnement ou un hôte).
 
   Pour en savoir plus sur la création de tableaux de bord et l&#39;application de filtres, consultez [tableaux de bord](/fr/clickstack/features/dashboards/overview).
 </Accordion>
 
-<Accordion title="Quelles fonctionnalités de drill-down sont disponibles ?">
-  ClickStack prend en charge les workflows de drill-down suivants :
+<Accordion title="Quelles fonctionnalités de drill-down sont disponibles ?">
+  ClickStack prend en charge les workflows de drill-down suivants :
 
-  * [Filtrage au niveau du tableau de bord](/fr/clickstack/features/dashboards/overview#filter-dashboards) : les filtres Lucene ou SQL et les ajustements de l&#39;intervalle de temps appliqués au niveau du tableau de bord se répercutent sur toutes les tuiles.
-  * Filtres de tableau de bord personnalisés : les tableaux de bord personnalisés prennent en charge des contrôles de filtre explicites alimentés par les valeurs de vos données, ce qui permet aux utilisateurs de limiter toutes les tuiles sans écrire manuellement de requêtes.
-  * Cliquer pour afficher les événements : cliquer sur des données dans une tuile de tableau de bord puis sélectionner **View Events** ouvre la page [Search](/fr/clickstack/features/search) avec les filtres pertinents pour les données de logs et de trace.
-  * [Drill-downs par clic sur une ligne de tableau](/fr/clickstack/features/dashboards/row-click-drilldowns) : une table tile peut être configurée pour qu&#39;un clic sur une ligne ouvre la page Search ou un autre tableau de bord, en transmettant les valeurs de la ligne comme filtres. Cela permet des workflows à plusieurs niveaux, par exemple un inventaire de services menant à un tableau de bord de détail par service.
-  * [Drill-downs des tableaux de bord prédéfinis](/fr/clickstack/features/dashboards/overview#presets) : les tableaux de bord [Services](/fr/clickstack/features/dashboards/overview#services-dashboard), [ClickHouse](/fr/clickstack/features/dashboards/overview#clickhouse-dashboard) et [Kubernetes](/fr/clickstack/features/dashboards/overview#kubernetes-dashboard) incluent une navigation de drill-down intégrée plus riche entre les onglets.
+  * [Filtrage au niveau du tableau de bord](/fr/clickstack/features/dashboards/overview#filter-dashboards) : les filtres Lucene ou SQL et les ajustements de l&#39;intervalle de temps appliqués au niveau du tableau de bord se répercutent sur les tuiles de l&#39;éditeur de graphiques. Les tuiles SQL brut ne les appliquent que par le biais des [paramètres de requête](/fr/clickstack/features/dashboards/sql-visualizations#query-parameters) et des [macros](/fr/clickstack/features/dashboards/sql-visualizations#macros), tandis que les tuiles PromQL appliquent l&#39;intervalle de temps, mais pas les filtres Lucene ou SQL.
+  * Filtres de tableau de bord personnalisés : les tableaux de bord personnalisés prennent en charge des contrôles de filtre explicites alimentés par les valeurs de vos données, ce qui permet aux utilisateurs de limiter les tuiles concernées sans écrire manuellement de requêtes.
+  * Cliquer pour afficher les événements : cliquer sur des données dans une tuile de tableau de bord puis sélectionner **View Events** ouvre la page [Search](/fr/clickstack/features/search) avec les filtres pertinents pour les données de logs et de trace.
+  * [Drill-downs par clic sur une ligne de tableau](/fr/clickstack/features/dashboards/row-click-drilldowns) : une table tile peut être configurée pour qu&#39;un clic sur une ligne ouvre la page Search ou un autre tableau de bord, en transmettant les valeurs de la ligne comme filtres. Cela permet des workflows à plusieurs niveaux, par exemple un inventaire de services menant à un tableau de bord de détail par service.
+  * [Drill-downs des tableaux de bord prédéfinis](/fr/clickstack/features/dashboards/overview#presets) : les tableaux de bord [Services](/fr/clickstack/features/dashboards/overview#services-dashboard), [ClickHouse](/fr/clickstack/features/dashboards/overview#clickhouse-dashboard) et [Kubernetes](/fr/clickstack/features/dashboards/overview#kubernetes-dashboard) incluent une navigation de drill-down intégrée plus riche entre les onglets.
 
   <Note>
     Le drill-down **View Events** fonctionne mieux avec les données de logs et de trace. Comme les données de métriques ne peuvent pas être affichées sur la page [Search](/fr/clickstack/features/search), un drill-down depuis une tuile de métriques renverra plutôt vers les logs autour de la période sélectionnée.

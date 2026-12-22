@@ -2459,7 +2459,6 @@ deltaLake(
 
     upload_directory(minio_client, bucket, path, "")
 
-    # spark.read.table(table_name).printSchema()
     check_schema(
         [
             ["a", "Nullable(String)"],
@@ -2518,12 +2517,13 @@ def test_cluster_function(started_cluster, storage_type):
                 f"SELECT count() FROM {table_function}"
             )
         )
-        assert "1\taa\n"
-        "2\tbb\n"
-        "3\tcc\n"
-        "4\taa\n"
-        "5\tbb\n" == instance.query(
-            f"SELECT * FROM {table_function} ORDER BY a"
+        assert (
+            "1\taa\n"
+            "2\tbb\n"
+            "3\tcc\n"
+            "4\taa\n"
+            "5\tbb\n"
+            == instance.query(f"SELECT * FROM {table_function} ORDER BY a")
         )
 
 
@@ -3518,7 +3518,9 @@ def list_delta_data_files(started_cluster, storage_type, path):
     return sorted(
         name
         for name in names
-        if name.endswith("parquet") and not name.endswith("snappy.parquet")
+        if name.endswith("parquet")
+        and not name.endswith("snappy.parquet")
+        and "_delta_log/" not in name
     )
 
 
@@ -3791,11 +3793,16 @@ def test_concurrent_queries(started_cluster, partitioned):
         assert "commit conflict at version" in e
 
     s3_objects = list(minio_client.list_objects(bucket, result_file, recursive=True))
+    object_names = {obj.object_name for obj in s3_objects}
+    assert f"{result_file}/_delta_log/00000000000000000010.checkpoint.parquet" in object_names, object_names
+    assert f"{result_file}/_delta_log/_last_checkpoint" in object_names, object_names
     file_names = []
     for obj in s3_objects:
         print(f"File: {obj.object_name}")
-        if obj.object_name.endswith("parquet") and not obj.object_name.endswith(
-            "snappy.parquet"
+        if (
+            obj.object_name.endswith("parquet")
+            and not obj.object_name.endswith("snappy.parquet")
+            and "_delta_log/" not in obj.object_name
         ):
             file_names.append(obj.object_name)
     if partitioned:
@@ -4452,15 +4459,14 @@ def test_write_external_cancel_does_not_crash_server(started_cluster, partitione
     insert_error = []
 
     def run_insert():
-        # sleepEachRow keeps the INSERT running long enough to KILL it mid-write,
-        # after >= 1 inner sink (both partitions when partitioned) has opened its
-        # write buffer. max_block_size = 1 delivers single-row chunks so a sink is
-        # created and its buffer opened well before the KILL arrives.
+        # The source never ends, so the INSERT runs until the KILL below cancels it.
+        # sleepEachRow paces single-row chunks (max_block_size = 1), so a sink opens
+        # its write buffer well before the KILL arrives.
         try:
             _, error = instance.query_and_get_answer_with_error(
                 f"INSERT INTO {table_name} "
                 f"SELECT number::Int32, ((number % 2) + sleepEachRow(0.02))::Int32 "
-                f"FROM numbers(1000) "
+                f"FROM system.numbers "
                 f"SETTINGS max_block_size = 1, function_sleep_max_microseconds_per_block = 100000000",
                 query_id=query_id,
             )
@@ -4483,10 +4489,15 @@ def test_write_external_cancel_does_not_crash_server(started_cluster, partitione
             time.sleep(0.1)
         else:
             raise AssertionError("no inner sink opened its data file in time")
-
-        instance.query(f"KILL QUERY WHERE query_id='{query_id}' SYNC")
     finally:
-        insert_thread.join()
+        # The INSERT never ends on its own, and a KILL can run before it is registered,
+        # so kill until the worker returns. Its own error, if any, is re-raised below.
+        while insert_thread.is_alive():
+            instance.query(
+                f"KILL QUERY WHERE query_id='{query_id}' SYNC "
+                "SETTINGS kill_throw_if_noop = false"
+            )
+            insert_thread.join(timeout=1)
 
     # Surface a worker-thread failure (e.g. the INSERT was not cancelled at all).
     if insert_error:
@@ -5968,14 +5979,6 @@ def test_snapshot_initialized_once_per_query(started_cluster):
             f"Query '{query}': expected snapshot to be initialized exactly once, got {initializations}"
         )
 
-    # FIXME
-    # count() currently produces 2 update() calls which reload table snapshot
-    # because of updateExternalDynamicMetadata
-    #check_initializations_count(
-    #    f"SELECT count() FROM {TABLE_NAME}",
-    #    expected_result=100,
-    #    query_id=f"snapshot_init_count_{TABLE_NAME}",
-    #)
     check_initializations_count(
         f"SELECT sum(a) FROM {TABLE_NAME}",
         expected_result=4950,
@@ -5986,14 +5989,6 @@ def test_snapshot_initialized_once_per_query(started_cluster):
         f"deltaLakeCluster(cluster, 'http://{started_cluster.minio_ip}:{started_cluster.minio_port}/{bucket}/{TABLE_NAME}/', "
         f"'minio', '{minio_secret_key}')"
     )
-    # FIXME
-    # count() currently produces 2 update() calls which reload table snapshot
-    # because of updateExternalDynamicMetadata
-    #check_initializations_count(
-    #    f"SELECT count() FROM {cluster_table_function}",
-    #    expected_result=100,
-    #    query_id=f"snapshot_init_cluster_count_{TABLE_NAME}",
-    #)
     check_initializations_count(
         f"SELECT sum(a) FROM {cluster_table_function}",
         expected_result=4950,
