@@ -8,7 +8,7 @@ doc_type: 'guide'
 
 Rust 라이브러리 통합은 BLAKE3 해시 함수 통합을 예시로 설명합니다.
 
-통합의 첫 단계는 `contrib/<library>-cmake`에 빈 Rust 프로젝트를 만들고 해당 프로젝트의 Cargo.toml에 필요한 라이브러리를 포함하는 것입니다. 이 프로젝트는 `contrib/rust-contrib-workspace`에 있는 cargo 워크스페이스의 멤버입니다. `[package]` 아래에 `workspace = "../rust-contrib-workspace"`를 추가하고, `contrib/rust-contrib-workspace/Cargo.toml`의 `members`에 해당 폴더를 등록하십시오. `crate-type`은 지정하지 말고 일반 라이브러리로 두십시오. 멤버는 각각 별도의 라이브러리로 빌드되지 않습니다. 워크스페이스의 루트 패키지인 `_ch_rust_workspace`가 활성화된 모든 멤버를 다시 내보내며, 이 패키지가 ClickHouse가 링크하는 유일한 정적 라이브러리입니다. `contrib/rust-contrib-workspace/Cargo.toml`에서 루트 패키지에 해당 멤버용 기능과 선택적 의존성(`blake3 = ["dep:_ch_rust_blake3"]` 및 `_ch_rust_blake3 = { path = "../blake3-cmake", optional = true }`)을 추가하고, `contrib/rust-contrib-workspace/src/lib.rs`에서 이를 다시 내보내십시오(`#[cfg(feature = "blake3")] pub use _ch_rust_blake3;`).
+통합의 첫 단계는 `contrib/<library>-cmake`에 빈 Rust 프로젝트를 만들고 해당 프로젝트의 Cargo.toml에 필요한 라이브러리를 포함하는 것입니다. 이 프로젝트는 `contrib/Cargo.toml`에 있는 cargo 워크스페이스의 멤버입니다. `[package]` 아래에 `workspace = ".."`를 추가하고, `contrib/Cargo.toml`의 `members`에 해당 폴더를 등록하십시오. 모든 경로 패키지는 워크스페이스 디렉터리인 `contrib` 안에 있어야 하며, 그렇지 않으면 빌드를 재현할 수 없습니다. Cargo는 워크스페이스 디렉터리 밖에 있는 경로 패키지를 절대 경로 기준으로 해시하기 때문입니다. `crate-type`은 지정하지 말고 일반 라이브러리로 두십시오. 멤버는 각각 별도의 라이브러리로 빌드되지 않습니다. 워크스페이스의 루트 패키지인 `_ch_rust_workspace`가 활성화된 모든 멤버를 다시 내보내며, 이 패키지가 ClickHouse가 링크하는 유일한 정적 라이브러리입니다. `contrib/rust-contrib-workspace/Cargo.toml`에서 루트 패키지에 해당 멤버용 기능과 선택적 의존성(`blake3 = ["dep:_ch_rust_blake3"]` 및 `_ch_rust_blake3 = { path = "../blake3-cmake", optional = true }`)을 추가하고, `contrib/rust-contrib-workspace/src/lib.rs`에서 이를 다시 내보내십시오(`#[cfg(feature = "blake3")] pub use _ch_rust_blake3;`).
 
 다음으로, Corrosion 라이브러리를 사용해 해당 라이브러리를 CMake에 연결해야 합니다. 첫 단계는 `add_contrib`를 사용해 라이브러리 폴더를 `contrib/CMakeLists.txt`에 추가하는 것으로, 워크스페이스의 다른 멤버들과 같은 위치에 추가합니다. 그런 다음 라이브러리 디렉터리에 CMakeLists.txt 파일을 추가해야 합니다. 이 파일에서 `clickhouse_add_rust_member`로 멤버를 추가해야 합니다. 이 함수는 워크스페이스의 정적 라이브러리를 링크하는 인터페이스 타깃을 생성하고 루트 패키지의 기능을 활성화합니다. 루트 패키지는 모든 멤버가 추가된 후 `contrib/rust-contrib-workspace/CMakeLists.txt`에서 Corrosion으로 가져옵니다. BLAKE3의 경우 다음과 같은 줄을 사용합니다:
 
@@ -54,7 +54,7 @@ pub unsafe extern "C" fn blake3_apply_shim(
 
 이 메서드는 C 호환 문자열, 해당 크기, 그리고 출력 문자열 포인터를 입력으로 받습니다. 그런 다음 C 호환 입력값을 실제 라이브러리 메서드에서 사용하는 타입으로 변환한 뒤 해당 메서드를 호출합니다. 이후에는 라이브러리 메서드의 출력을 다시 C 호환 타입으로 변환해야 합니다. 하지만 이 경우에는 라이브러리가 `fill()` 메서드를 통해 포인터에 직접 쓸 수 있도록 지원하므로 변환이 필요하지 않았습니다. 여기서 핵심 권장 사항은 메서드 수를 최소화하는 것입니다. 그래야 각 메서드 호출 시 수행해야 하는 변환이 줄어들고 오버헤드도 크게 늘어나지 않습니다.
 
-`#[no_mangle]` 속성과 `extern "C"`는 이러한 모든 메서드에 반드시 필요하다는 점도 알아두어야 합니다. 이것들이 없으면 올바른 C/C++ 호환 컴파일을 수행할 수 없습니다. 또한 이는 통합의 다음 단계에도 필요합니다.
+이러한 모든 메서드에는 `#[no_mangle]` 속성과 `extern "C"`가 반드시 필요하다는 점에 유의하십시오. 이 두 가지가 없으면 C/C++과 호환되는 올바른 컴파일을 수행할 수 없습니다. 또한 통합의 다음 단계에서도 필요합니다.
 
 shim 메서드용 코드를 작성한 후에는 라이브러리용 헤더 파일을 준비해야 합니다. 이는 수동으로 할 수도 있고, 자동 생성을 위해 cbindgen 라이브러리를 사용할 수도 있습니다. cbindgen을 사용하는 경우에는 build.rs 빌드 스크립트를 작성하고 cbindgen을 build-dependency로 포함해야 합니다.
 
