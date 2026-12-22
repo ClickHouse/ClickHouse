@@ -2159,7 +2159,9 @@ void NO_INLINE Aggregator::executeImplBatch(
 
     const bool has_only_one_value = top_k ? false : state.hasOnlyOneValueSinceLastReset();
     const bool use_jit = use_compiled_functions && !top_k;
-    const bool skip_aggregation = top_k && all_keys_are_const && places[key_start] == nullptr;
+    /// A constant key has no state when the top-K filter skips it, or when it is new after max_rows_to_group_by
+    /// with no overflow row: then the block is not aggregated.
+    const bool skip_aggregation = all_keys_are_const && places[key_start] == nullptr;
 
     if (!skip_aggregation)
         executeAggregateInstructions(
