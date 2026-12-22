@@ -232,7 +232,7 @@ namespace
 /// rows are inserted into the set). `mask[i] == 0` marks rows excluded from the deduplication - known
 /// duplicates by the `LowCardinality` dictionary index, or `NULL`-key rows in the `skip_null_keys` mode -
 /// which are never inserted; `mask` may be `nullptr`.
-template <typename Method>
+template <typename Method, typename State>
 void buildDistinctFilter(
     Method & method,
     const ColumnRawPtrs & key_columns,
@@ -240,9 +240,10 @@ void buildDistinctFilter(
     IColumn::Filter & filter,
     const size_t rows,
     SetVariants & variants,
-    const IColumn::Filter * mask)
+    const IColumn::Filter * mask,
+    bool asks_few_rows)
 {
-    typename Method::State state(key_columns, key_sizes, /*context=*/ nullptr, {.skips_rows = mask != nullptr});
+    State state(key_columns, key_sizes, /*context=*/ nullptr, {.skips_rows = mask != nullptr, .asks_few_rows = asks_few_rows});
 
     if (mask)
     {
@@ -284,7 +285,8 @@ NO_INLINE size_t buildDistinctFilterWithInsertionCheck(
     const DistinctSetFilter::InsertionCheck & can_insert,
     const ColumnIndex * value_indexes = nullptr)
 {
-    typename Method::State state(key_columns, key_sizes, /*context=*/ nullptr, {.skips_rows = value_indexes != nullptr});
+    typename Method::State state(
+        key_columns, key_sizes, /*context=*/ nullptr, {.skips_rows = value_indexes != nullptr, .asks_few_rows = value_indexes != nullptr});
     for (size_t i = 0; i < rows; ++i)
     {
         const size_t position = value_indexes ? value_indexes->getIndexAt(i) : i;
@@ -616,7 +618,18 @@ DistinctSetFilter::FilterResult DistinctSetFilter::filterImpl(Chunk chunk, const
             processed_rows = buildDistinctFilterWithInsertionCheck(
                 method, column_ptrs, key_sizes, filter_values, num_rows, *data, *can_insert);
         else
-            buildDistinctFilter(method, column_ptrs, key_sizes, filter_values, num_rows, *data, mask);
+        {
+            using Method = std::decay_t<decltype(method)>;
+            ColumnsHashing::withStateForAskedRows<typename Method::State>(
+                num_rows,
+                mask != nullptr,
+                [&] { return countBytesInFilter(*mask); },
+                [&]<typename State>(bool asks_few_rows) ALWAYS_INLINE
+                {
+                    buildDistinctFilter<Method, State>(
+                        method, column_ptrs, key_sizes, filter_values, num_rows, *data, mask, asks_few_rows);
+                });
+        }
     });
 
     chunk.setColumns(std::move(columns), num_rows);
@@ -649,7 +662,7 @@ DistinctSetFilter::FilterResult DistinctSetFilter::filterIndexedKeys(
         }
 
         /// Visit keys in first occurrence order. Different positions may still hold equal keys.
-        typename std::decay_t<decltype(method)>::State state(values, key_sizes, nullptr, {.skips_rows = true});
+        typename std::decay_t<decltype(method)>::State state(values, key_sizes, nullptr, {.skips_rows = true, .asks_few_rows = true});
         size_t visited = 0;
         keys.indexes.forEachFirstReference(values.front()->size(), 0, num_rows, [&](size_t row, size_t position)
         {

@@ -182,19 +182,21 @@ public:
         {
             if (source.isNullAt(position))
             {
+                if (memoizes())
+                    addFilledVisitIndex(position);
                 const bool has_null_key = data.hasNullKeyData();
                 data.hasNullKeyData() = true;
                 if constexpr (has_mapped)
                 {
                     if (!memoizes())
                         return EmplaceResult(data.getNullKeyData(), data.getNullKeyData(), !has_null_key);
-                    setVisited(position, Visit::Found);
+                    visits[position] = Visit::Found;
                     return EmplaceResult(data.getNullKeyData(), mapped_values[position], !has_null_key);
                 }
                 else
                 {
                     if (memoizes())
-                        setVisited(position, Visit::Found);
+                        visits[position] = Visit::Found;
                     return EmplaceResult(!has_null_key);
                 }
             }
@@ -211,8 +213,9 @@ public:
                 return EmplaceResult(mapped_values[position], mapped_values[position], false);
             }
 
+            addFilledVisitIndex(position);
             auto result = source.emplaceKey(data, position, pool);
-            setVisited(position, Visit::Found);
+            visits[position] = Visit::Found;
             mapped_values[position] = result.getMapped();
 
             /// The aggregation sets the mapped value of a new key through the result, which writes it to the table's cell
@@ -227,8 +230,9 @@ public:
                 return EmplaceResult(false);
             }
 
+            addFilledVisitIndex(position);
             auto result = source.emplaceKey(data, position, pool);
-            setVisited(position, Visit::Found);
+            visits[position] = Visit::Found;
             return result;
         }
     }
@@ -263,7 +267,8 @@ public:
         }
 
         auto result = source.findKey(data, position, pool);
-        setVisited(position, result.isFound() ? Visit::Found : Visit::NotFound);
+        addFilledVisitIndex(position);
+        visits[position] = result.isFound() ? Visit::Found : Visit::NotFound;
         if constexpr (has_mapped)
         {
             if (result.isFound())
@@ -282,7 +287,7 @@ public:
 
     /// Prefetch a hash table cell only if the position still needs a lookup.
     template <typename Data>
-    ALWAYS_INLINE void prefetchKey(Data & data, size_t row, Arena & pool) const
+    ALWAYS_INLINE void prefetchKey(Data & data, size_t row, Arena & pool)
     {
         const size_t position = position_of[row];
         if constexpr (Source::has_null_position)
@@ -294,7 +299,7 @@ public:
             data.prefetch(source.getKeyHolder(position, pool));
     }
 
-    ALWAYS_INLINE auto getKeyHolder(size_t row, Arena & pool) const { return source.getKeyHolder(position_of[row], pool); }
+    ALWAYS_INLINE auto getKeyHolder(size_t row, Arena & pool) { return source.getKeyHolder(position_of[row], pool); }
 
     /// Check `isNullAt` first, as for `getKeyHolder`. A special `NULL` position has no key bytes.
     [[nodiscard]] std::string_view getKeyBytes(size_t row) const
@@ -467,11 +472,12 @@ private:
             mapped_values = memo->mapped.data();
     }
 
-    ALWAYS_INLINE void setVisited(size_t position, Visit visit)
+    /// Record the position before changing the table so allocation failure cannot hide an inserted key
+    /// from the caller. If insertion throws, clearing a position that is still empty is harmless.
+    ALWAYS_INLINE void addFilledVisitIndex(size_t position)
     {
         if (visits[position] == Visit::Empty)
             memo->filled.push_back(position);
-        visits[position] = visit;
     }
 
     Source source;
@@ -504,7 +510,7 @@ public:
 
     ReplicatedKeySource(
         const ColumnRawPtrs & values_, const ColumnIndex & indexes_, const Sizes & key_sizes_, const HashMethodContextPtr & context_)
-        : KeyMethod(values_, key_sizes_, context_)
+        : KeyMethod(values_, key_sizes_, context_, {.skips_rows = true, .asks_few_rows = true})
         , key_indexes(indexes_)
         , positions_count(values_.front()->size())
     {

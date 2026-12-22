@@ -42,6 +42,7 @@ protected:
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const final { return function->getArgumentsThatAreAlwaysConstant(); }
     [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return function->canBeExecutedOnDefaultArguments(); }
     [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override { return function->canBeExecutedOnDefaultArguments(arguments); }
+    [[nodiscard]] bool isResultIndependentOfArgumentValues(const ColumnsWithTypeAndName & arguments) const override { return function->isResultIndependentOfArgumentValues(arguments); }
     [[nodiscard]] bool canThrow(const DataTypesWithConstInfo & arguments) const override { return function->canThrow(arguments); }
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return function->isDeterministicInScopeOfQuery(); }
     [[nodiscard]] bool mustRunOnEveryRow() const override { return function->mustRunOnEveryRow(); }

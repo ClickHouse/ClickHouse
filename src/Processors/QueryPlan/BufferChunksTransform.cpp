@@ -1,6 +1,7 @@
 #include <Processors/QueryPlan/BufferChunksTransform.h>
 
 #include <Columns/IColumn.h>
+#include <Common/Exception.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
@@ -10,6 +11,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
 
 ReadInOrderReadAheadTracker::ReadInOrderReadAheadTracker(
     size_t num_inputs, const Block & header, const SortDescription & description_, size_t limit_, bool merge_has_limit_)
@@ -132,6 +138,7 @@ IProcessor::Status BufferChunksTransform::prepare()
     if (output.isFinished())
     {
         chunks = {};
+        num_buffered_virtual_rows = 0;
         input.close();
         return Status::Finished;
     }
@@ -165,7 +172,8 @@ IProcessor::Status BufferChunksTransform::prepare()
             output_has_our_chunk = false;
         }
 
-        input.setNeeded();
+        if (num_buffered_virtual_rows == 0)
+            input.setNeeded();
 
         if (!chunks.empty())
         {
@@ -174,6 +182,9 @@ IProcessor::Status BufferChunksTransform::prepare()
 
             if (isVirtualRow(chunk))
             {
+                if (num_buffered_virtual_rows == 0)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "A buffered virtual row is not counted in BufferChunksTransform");
+                --num_buffered_virtual_rows;
                 output.push(std::move(chunk));
                 output_has_our_chunk = true;
                 wait_for_demand_after_virtual_row = true;
@@ -202,6 +213,14 @@ IProcessor::Status BufferChunksTransform::prepare()
         }
     }
 
+    /// Do not read past a buffered virtual row: the upstream may still push after `setNotNeeded`,
+    /// and a not needed port must not be pulled.
+    if (num_buffered_virtual_rows > 0)
+    {
+        input.setNotNeeded();
+        return Status::PortFull;
+    }
+
     /// Pausing is safe only while the output port is not ready: the merge taking our chunk
     /// or asking for data reschedules us.
     if (read_ahead_tracker && first_row_published && !output.canPush() && chunks_taken_by_merge <= 1)
@@ -225,6 +244,7 @@ IProcessor::Status BufferChunksTransform::prepare()
         if (virtual_row)
         {
             chunks.push(std::move(chunk));
+            ++num_buffered_virtual_rows;
             input.setNotNeeded();
             return Status::PortFull;
         }

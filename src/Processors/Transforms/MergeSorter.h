@@ -21,6 +21,8 @@ public:
         /// Rows with equal sort keys form a group. Each input chunk holds at most `group_limit` rows of a
         /// group. The merge keeps the first `group_limit` rows of each group, taking equal keys in chunk order.
         LimitGroupRows,
+        /// Keep rows tied with the last row within the limit.
+        WithTies,
     };
 
     /// A block sized by a byte target keeps at least this many rows unless the row limit is smaller, because

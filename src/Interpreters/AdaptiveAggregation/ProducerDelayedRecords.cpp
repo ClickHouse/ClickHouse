@@ -1,20 +1,12 @@
-#include <algorithm>
+#include <array>
 #include <cstring>
+#include <span>
 #include <type_traits>
-#include <vector>
 
-#include <AggregateFunctions/IAggregateFunction.h>
-#include <Columns/ColumnIndex.h>
-#include <Columns/ColumnSparse.h>
-#include <Columns/ColumnString.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
-#include <Common/VectorWithMemoryTracking.h>
-#include <Common/assert_cast.h>
-#include <Common/typeid_cast.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
-#include <Interpreters/AdaptiveAggregation/Combining/AdaptiveMissCombiner.h>
-#include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
+#include <Interpreters/AdaptiveAggregation/StagedArgumentSources.h>
 #include <Interpreters/Aggregator.h>
 #include <Interpreters/PreparedAggregateInputs.h>
 
@@ -48,90 +40,47 @@ namespace
         }
     }
 
-    /// Where the staging reads an aggregate argument of a batch of misses: `rows[i]` is the row of `column` that record
-    /// `i` reads.
-    struct ArgumentSource
+    /// Writes the fixed-size slot fields of the diverged records of a batch, the records that carry slot fields
+    /// (see `AdaptiveArgumentLayout`). Those of each sharing slot go to the records whose divergence byte names
+    /// the slot, after the fixed-size slot fields of the slots before it. `diverged_records` are the indexes of
+    /// those records among the misses, `fixed_fields` where their fixed-size slot fields start (see
+    /// `StagedRecordSlots::fixedFields`), and `masks` the divergence byte of every miss. `arguments` are the
+    /// sources of the staged positions (see `StagedArgumentSources::byPosition`). The caller guarantees that
+    /// the batch holds at most `adaptive_argument_staging_batch_rows` records. A function of its own, because
+    /// it does not depend on the record format, so it compiles once instead of once per format.
+    void gatherFixedSlotFields(
+        const AdaptiveArgumentLayout & layout,
+        const StagedRecordSlots & slots,
+        std::span<const StagedArgumentSource> arguments,
+        const StagedSlotMask * masks,
+        std::span<const UInt32> diverged_records,
+        std::span<char * const> fixed_fields)
     {
-        const IColumn * column;
-        const UInt32 * rows;
-    };
-
-    /// Prepare each field of a delayed record once, independently of the key and record format.
-    /// Keep the row mappings alive while the serializer reads the fixed and variable fields.
-    struct StagedArguments
-    {
-        StagedArguments(
-            const AdaptiveArgumentLayout & layout,
-            std::span<const PreparedAggregateArgument> inputs,
-            const PaddedPODArray<UInt32> & source_rows)
+        std::array<UInt32, adaptive_argument_staging_batch_rows> slot_records{};
+        std::array<char *, adaptive_argument_staging_batch_rows> slot_fields{};
+        std::array<UInt32, adaptive_argument_staging_batch_rows> slot_rows{};
+        for (size_t k = 0; k < layout.sharing_slots.size(); ++k)
         {
-            fixed.reserve(layout.fixed_fields.size());
-            for (const auto & field : layout.fixed_fields)
-                fixed.push_back(resolve(inputs[field.position], source_rows));
-
-            variable.reserve(layout.variable_fields.size());
-            for (const auto & field : layout.variable_fields)
-                variable.push_back(resolve(inputs[field.position], source_rows));
+            size_t records = 0;
+            for (size_t d = 0; d < diverged_records.size(); ++d)
+            {
+                const StagedSlotMask record_mask = masks[diverged_records[d]];
+                if (!((record_mask >> k) & 1U))
+                    continue;
+                slot_records[records] = diverged_records[d];
+                slot_fields[records] = fixed_fields[d] + slots.fixedFieldsOffset(record_mask, k);
+                ++records;
+            }
+            for (const auto & field : layout.sharing_slots[k].fixed_fields)
+            {
+                const auto & [column, rows] = arguments[field.staged_position];
+                for (size_t r = 0; r < records; ++r)
+                    slot_rows[r] = rows[slot_records[r]];
+                column->gatherSelectedIntoRows(
+                    {slot_rows.data(), records}, {slot_fields.data(), records}, field.offset, /*null_map=*/ nullptr);
+            }
         }
-
-        VectorWithMemoryTracking<ArgumentSource> fixed;
-        VectorWithMemoryTracking<ArgumentSource> variable;
-
-    private:
-        struct Mapping
-        {
-            const IColumn * indexes = nullptr;
-            PaddedPODArray<UInt32> rows;
-        };
-        VectorWithMemoryTracking<Mapping> mappings;
-
-        ArgumentSource resolve(const PreparedAggregateArgument & input, const PaddedPODArray<UInt32> & source_rows)
-        {
-            if (input.indexes)
-            {
-                /// Misses at rows `[3, 0]` with indexes `[1, 0, 1, 2]` read positions
-                /// `[2, 1]` for every field with that mapping. The next batch can
-                /// have different misses, so share the translation only within this batch.
-                const auto * indexes = input.indexes->getIndexes().get();
-                auto it = std::ranges::find(mappings, indexes, &Mapping::indexes);
-                if (it != mappings.end())
-                    return {input.column, it->rows.data()};
-
-                auto & mapping = mappings.emplace_back();
-                mapping.indexes = indexes;
-                mapping.rows.resize(source_rows.size());
-                const ColumnIndexView value_of(*input.indexes);
-                for (size_t i = 0; i < source_rows.size(); ++i)
-                    mapping.rows[i] = static_cast<UInt32>(value_of[source_rows[i]]);
-                return {input.column, mapping.rows.data()};
-            }
-
-            const auto * sparse = typeid_cast<const ColumnSparse *>(input.column);
-            if (!sparse)
-                return {input.column, source_rows.data()};
-
-            /// Ordered misses need one pass over the sparse offsets. A row selection
-            /// can move a miss to a later row (see `AdaptiveMissBatch::setSourceRow`),
-            /// in which case each miss needs its own lookup.
-            auto & rows = mappings.emplace_back().rows;
-            rows.resize(source_rows.size());
-            if (std::ranges::is_sorted(source_rows))
-            {
-                auto iterator = sparse->getIterator(source_rows[0]);
-                for (size_t i = 0; i < source_rows.size(); ++i)
-                {
-                    iterator.advanceToRow(source_rows[i]);
-                    rows[i] = static_cast<UInt32>(iterator.getValueIndex());
-                }
-            }
-            else
-            {
-                for (size_t i = 0; i < source_rows.size(); ++i)
-                    rows[i] = static_cast<UInt32>(sparse->getValueIndex(source_rows[i]));
-            }
-            return {&sparse->getValuesColumn(), rows.data()};
-        }
-    };
+    }
 }
 
 template <typename Method, typename State>
@@ -143,6 +92,8 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
 {
     using RecordKey = AdaptiveRecordKey<Method>;
 
+    /// The writer reads the row of every slot of every record.
+    adaptive.misses.fillSlotRows();
     const auto & misses = adaptive.misses;
     const size_t total = misses.size();
     if (!total)
@@ -176,8 +127,8 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     /// (see `AdaptivePartitionTails::startBatch`). The loops below are compiled with and without the
     /// positions: the appends wait on memory, so every instruction that a record does not need shortens how
     /// many records' cache misses overlap.
-    auto * tails = adaptive.tails ? &assert_cast<AdaptivePartitionTails<RecordKey> &>(*adaptive.tails) : nullptr;
-    char ** const record_positions = tails ? tails->startBatch(hashes, total) : nullptr;
+    auto * tails = adaptive.tryGetTails<RecordKey>();
+    char ** const record_positions = tails ? tails->startBatch(misses) : nullptr;
 
     /// The appends go to random partitions, so the loops below prefetch the append position of
     /// the record `adaptive_append_prefetch_distance` ahead.
@@ -218,14 +169,17 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
             memcpy(to, staged_keys + record * sizeof(RecordKey), sizeof(RecordKey));
     };
 
-    /// The merge reads back the routing hash of a byte-staged key and the whole value of a fixed-width key from the
-    /// bytes that the record stores.
-    const auto check_record = [&](const auto & format, const char * record, [[maybe_unused]] size_t i, UInt64 hash)
+    /// The merge reads back the routing hash of a byte-staged key and the whole value of a fixed-width key from
+    /// the bytes that the record stores. Every walk over the records, the rollback of a tail and the read-back
+    /// of a spill step from a record to the next by the size that the format reads from the record.
+    const auto check_record
+        = [&](const auto & format, const char * record, [[maybe_unused]] size_t i, UInt64 hash, [[maybe_unused]] size_t bytes)
     {
         if constexpr (adaptive_key_stages_bytes<RecordKey>)
             chassert(format.routingHash(record) == hash);
         else
             chassert(format.readKey(record, hash) == unalignedLoad<RecordKey>(staged_keys + i * sizeof(RecordKey)));
+        chassert(format.bytes(record) == bytes);
     };
 
     size_t key_bytes = 0;
@@ -251,7 +205,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
             char * const stored_key = format.writeHeader(record, hash, key_size, count);
             write_key(i, key_size, stored_key, format);
             const size_t stored_key_size = format.keyBytes(key_size);
-            check_record(format, record, i, hash);
+            check_record(format, record, i, hash, bytes);
             key_bytes += stored_key_size;
             record_bytes += bytes;
 
@@ -286,76 +240,52 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         chassert(!misses.hasMultiplicities() || misses.getMultiplicities().size() == total);
         [[maybe_unused]] const UInt32 * const batch_multiplicities = misses.hasMultiplicities() ? misses.getMultiplicities().data() : nullptr;
 
-        chassert(misses.getSourceRows().size() == total);
-        const StagedArguments arguments(argument_layout, inputs.stagingArguments(), misses.getSourceRows());
-        const auto & variable_sources = arguments.variable;
+        /// Stage whole arguments at the selected rows. For example, the drain of `sumArray`
+        /// needs each array before it can pass its elements to `sum`.
+        const StagedArgumentSources sources(argument_layout, misses, inputs.stagingArguments());
+        const std::span<const StagedArgumentSource> arguments = sources.byPosition();
+        StagedVariableArgumentsWriter variable_arguments(argument_layout, arguments);
+        /// The divergence byte of each record, which names the sharing slots whose slot fields the record
+        /// carries (see `AdaptiveArgumentLayout`), or null when no record carries any.
+        const StagedSlotMask * const masks = sources.divergenceMasks();
 
-        /// A value whose serialized size cannot be computed in advance is serialized into a scratch arena first and
-        /// copied from there. The values of one row form one contiguous range, which is rolled back once the record is
-        /// written, so the scratch copies do not accumulate until the spill check. The arena is separate from
-        /// `scratch_pool`, where the key holders of `write_key` may allocate and roll back in between.
-        const IColumn::SerializationSettings serialization_settings;
-        std::vector<std::optional<size_t>> serialized_in_scratch(variable_sources.size());
-        std::optional<Arena> argument_scratch;
-
-        /// A `String` argument, the common variable-size case, is staged by `writeStagedString` (see `isStagedString`). The
-        /// other variable-size arguments take their column's own serialization.
-        std::vector<const ColumnString *> string_sources(variable_sources.size(), nullptr);
-        for (size_t j = 0; j < variable_sources.size(); ++j)
-        {
-            if (isStagedString(argument_layout.variable_fields[j]))
-                string_sources[j] = &assert_cast<const ColumnString &>(*variable_sources[j].column);
-        }
+        /// Where the fixed-size slot fields of the batch's diverged records start, and the indexes of those
+        /// records.
+        std::array<char *, adaptive_argument_staging_batch_rows> slot_field_rows{};
+        std::array<UInt32, adaptive_argument_staging_batch_rows> diverged_records{};
 
         std::array<char *, adaptive_argument_staging_batch_rows> argument_rows{};
         for (size_t batch_begin = 0; batch_begin < total; batch_begin += argument_rows.size())
         {
             const size_t batch_end = std::min(total, batch_begin + argument_rows.size());
+            size_t batch_diverged = 0;
             for (size_t i = batch_begin; i < batch_end; ++i)
             {
                 prefetch_append(i);
                 const UInt64 hash = hashes[i];
                 const size_t partition = layout.partitionOf(hash);
                 const size_t key_size = key_size_of(i);
+                StagedSlotMask record_mask = 0;
+                if constexpr (Record::may_diverge)
+                    record_mask = masks ? masks[i] : 0;
 
-                size_t variable_bytes = 0;
-                const char * scratch_begin = nullptr;
-                size_t scratch_bytes = 0;
+                StagedVariableArgumentsWriter::Measured variable_values;
                 if constexpr (Record::with_variable_arguments)
-                {
-                    for (size_t j = 0; j < variable_sources.size(); ++j)
-                    {
-                        const auto & [column, rows] = variable_sources[j];
-                        if (const auto * string = string_sources[j])
-                        {
-                            serialized_in_scratch[j].reset();
-                            variable_bytes += stagedStringBytes(string->getDataAt(rows[i]));
-                        }
-                        else if (const auto size = column->getSerializedValueSize(rows[i], &serialization_settings))
-                        {
-                            serialized_in_scratch[j].reset();
-                            variable_bytes += *size;
-                        }
-                        else
-                        {
-                            /// Continuing the range may move it, so only the sizes are kept, and the values are read
-                            /// from `scratch_begin` afterwards.
-                            if (!argument_scratch)
-                                argument_scratch.emplace();
-                            const size_t size_of_value
-                                = column->serializeValueIntoArena(rows[i], *argument_scratch, scratch_begin, &serialization_settings).size();
-                            serialized_in_scratch[j] = size_of_value;
-                            variable_bytes += size_of_value;
-                            scratch_bytes += size_of_value;
-                        }
-                    }
-                }
+                    variable_values = variable_arguments.measure(i, record_mask);
 
-                const size_t bytes = format.bytesFor(key_size, variable_bytes);
+                const size_t fixed_slot_bytes = format.slots.fixedFieldBytes(record_mask);
+                const size_t bytes = format.bytesFor(key_size, variable_values.bytes()) + fixed_slot_bytes;
                 char * record = partitions.append(partition, bytes);
                 argument_rows[i - batch_begin] = record;
                 if constexpr (with_positions)
                     record_positions[i] = record;
+                format.slots.writeMask(record, record_mask);
+                if (record_mask)
+                {
+                    slot_field_rows[batch_diverged] = format.slots.fixedFields(record, bytes, record_mask);
+                    diverged_records[batch_diverged] = static_cast<UInt32>(i);
+                    ++batch_diverged;
+                }
 
                 /// The multiplicity goes into the record here, with the key, for which the loop waits on the
                 /// record's memory anyway: a pass of its own over the records would wait on it once more.
@@ -370,44 +300,36 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
 
                 if constexpr (Record::with_variable_arguments)
                 {
-                    char * variable = key + stored_key_size;
-                    const char * scratch = scratch_begin;
-                    for (size_t j = 0; j < variable_sources.size(); ++j)
-                    {
-                        const auto & [column, rows] = variable_sources[j];
-                        if (const auto * string = string_sources[j])
-                            variable = writeStagedString(variable, string->getDataAt(rows[i]));
-                        else if (const auto & serialized_size = serialized_in_scratch[j])
-                        {
-                            /// The loop above serialized the value into the scratch range of the row.
-                            chassert(scratch);
-                            memcpy(variable, scratch, *serialized_size); // NOLINT(clang-analyzer-unix.cstring.NullArg)
-                            variable += *serialized_size;
-                            scratch += *serialized_size;
-                        }
-                        else
-                            variable = column->serializeValueIntoMemory(rows[i], variable, &serialization_settings);
-                    }
-                    chassert(variable == record + bytes);
-                    if (scratch_bytes)
-                        argument_scratch->rollback(scratch_bytes);
+                    [[maybe_unused]] const char * variable_values_end = variable_arguments.write(variable_values, key + stored_key_size);
+                    /// The gather below writes the fixed-size slot fields.
+                    chassert(variable_values_end + fixed_slot_bytes == record + bytes);
                 }
-                check_record(format, record, i, hash);
+                check_record(format, record, i, hash, bytes);
 
                 key_bytes += stored_key_size;
                 record_bytes += bytes;
             }
 
             const size_t batch_rows = batch_end - batch_begin;
-            for (size_t j = 0; j < argument_layout.fixed_fields.size(); ++j)
+            for (const auto & field : argument_layout.fixed_fields)
             {
-                const auto & field = argument_layout.fixed_fields[j];
-                const auto & [column, rows] = arguments.fixed[j];
+                const auto & [column, rows] = arguments[field.position];
                 column->gatherSelectedIntoRows(
                     {rows + batch_begin, batch_rows},
                     {argument_rows.data(), batch_rows},
                     field.offset,
                     /*null_map=*/ nullptr);
+            }
+            if constexpr (Record::may_diverge)
+            {
+                if (batch_diverged)
+                    gatherFixedSlotFields(
+                        argument_layout,
+                        format.slots,
+                        arguments,
+                        masks,
+                        {diverged_records.data(), batch_diverged},
+                        {slot_field_rows.data(), batch_diverged});
             }
         }
     };
@@ -453,6 +375,21 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
 APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
 #undef M
 
+/// `executeFrozen` also instantiates the variants whose `ChunkedState` differs from `StateNoCache`.
+#define M(NAME) \
+    template AdaptiveStagedBytes Aggregator::appendDelayedRecords< \
+        std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME##_two_level)>, \
+        ColumnsHashing::ChunkedState<typename std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME)>::StateNoCache>>( \
+        const PreparedAggregateInputs &, \
+        AdaptiveAggregationProducer &, \
+        ColumnsHashing::ChunkedState<typename std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME)>::StateNoCache> &, \
+        Arena &) const;
+
+M(keys128)
+M(keys128_void)
+M(nullable_keys128)
+M(nullable_keys128_void)
+#undef M
 /// Dispatch indexed keys through the same methods as the frozen probe.
 /// `LowCardinality` has a separate dictionary-aware state.
 #define M(NAME) \

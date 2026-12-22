@@ -69,8 +69,8 @@
 #include <Planner/Utils.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
+#include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
-#include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/MaterializingCTEStep.h>
@@ -79,6 +79,7 @@
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/ISimpleTransform.h>
+#include <Processors/PrefetchingConcatProcessor.h>
 #include <Processors/Sources/NullSource.h>
 #include <Processors/Transforms/AggregatingTransform.h>
 #include <Processors/Transforms/ExpressionTransform.h>
@@ -310,7 +311,11 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTables(
     size_t max_tables_to_look)
 {
     DatabaseNameOrRegexp database_name_or_regexp(source_database_name_or_regexp, database_is_regexp, source_database_name_or_regexp, source_table_regexp, {});
-    return getColumnsDescriptionFromSourceTablesImpl(query_context, database_name_or_regexp, max_tables_to_look, nullptr, nullptr);
+    auto res = getColumnsDescriptionFromSourceTablesImpl(query_context, database_name_or_regexp, max_tables_to_look, nullptr, nullptr);
+    /// Merge does not support TTL or subcolumn codecs.
+    res.clearColumnTTLs();
+    res.clearSubcolumnCodecs();
+    return res;
 }
 
 ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTables(const ContextPtr & query_context, SourceMetadata * source_metadata) const
@@ -319,8 +324,6 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTables(const Con
     auto res = getColumnsDescriptionFromSourceTablesImpl(query_context, database_name_or_regexp, max_tables_to_look, this, source_metadata);
     if (res.empty())
         throw Exception{DB::ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE, "There are no tables satisfied provided regexp, you must specify table structure manually"};
-    /// Merge does not support TTL.
-    res.clearColumnTTLs();
     return res;
 }
 
@@ -334,8 +337,10 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
     auto access = query_context->getAccess();
     size_t table_num = 0;
     ColumnsDescription res;
+    /// Each source table must be castable to the common type, so it is derived from all source types at once.
+    UnorderedMapWithMemoryTracking<String, DataTypes> source_column_types;
 
-    traverseTablesUntilImpl(query_context, ignore_self, database_name_or_regexp, [&table_num, &access, &res, max_tables_to_look, &query_context, source_metadata](auto && t)
+    traverseTablesUntilImpl(query_context, ignore_self, database_name_or_regexp, [&table_num, &access, &res, &source_column_types, max_tables_to_look, &query_context, source_metadata](auto && t)
     {
         if (!t)
             return false;
@@ -365,6 +370,7 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
         String prev_column_name;
         for (const ColumnDescription & column : structure)
         {
+            source_column_types[column.name].push_back(column.type);
             if (!res.has(column.name))
             {
                 res.add(column, prev_column_name);
@@ -373,7 +379,6 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
             {
                 res.modify(column.name, [&column](ColumnDescription & what)
                 {
-                    what.type = getLeastSupertypeOrVariant(DataTypes{what.type, column.type});
                     if (what.default_desc != column.default_desc)
                         what.default_desc = {};
                 });
@@ -384,6 +389,12 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
         ++table_num;
         return table_num >= max_tables_to_look;
     });
+
+    for (const auto & [name, types] : source_column_types)
+    {
+        if (types.size() > 1)
+            res.modify(name, [&types](ColumnDescription & what) { what.type = getLeastSupertypeOrVariant(types); });
+    }
 
     return res;
 }
@@ -1203,10 +1214,15 @@ static bool queryHasSubquerySets(const SelectQueryInfo & query_info)
 ///     call 1 would be built as pass-throughs. The verdict has to be applied in both directions, and
 ///     that is what the branches below do.
 static QueryPlanOptimizationSettings getChildPlanOptimizationSettings(
-    const ContextPtr & context, const SelectQueryInfo & query_info, QueryPlan & child_plan)
+    const ContextPtr & context,
+    const SelectQueryInfo & query_info,
+    QueryPlan & child_plan,
+    const std::shared_ptr<const DistributedPlanLocalObject> & child_local_object)
 {
     QueryPlanOptimizationSettings optimization_settings(context);
     optimization_settings.enable_parallel_replicas = false;
+    /// What this child resolved is in its own record, not in the one of the outer query.
+    optimization_settings.distributed_plan_local_object = child_local_object;
 
     /// A child referencing an outer subquery set cannot ship it, so it is never asked to decide and
     /// runs locally. This must come first: a decision taken here would insert the logical exchanges
@@ -1257,52 +1273,11 @@ void ReadFromMerge::addFilter(FilterDAGInfo filter)
             child.plan.addStep(std::move(filter_step));
 
             /// Push down this newly added filter if possible
-            child.plan.optimize(getChildPlanOptimizationSettings(context, query_info, child.plan));
+            child.plan.optimize(getChildPlanOptimizationSettings(context, query_info, child.plan, child.distributed_plan_local_object));
         }
     }
 
     pushed_down_filters.push_back(std::move(filter));
-}
-
-/// Mirrors the `passed_residual_cpu_step` check that `optimizeReadInOrder` does for a direct
-/// `ReadFromMergeTree`, but for the child plans of a `Merge` table. The residual filter of the outer
-/// query is pushed *into* the child plan, above the child read, where `PrefetchingConcatProcessor`
-/// would collapse the streams and serialize it. The outer pass cannot see those steps - it only sees
-/// `ReadFromMerge` - so the check has to happen here.
-static void preferMultipleStreamsForResidualCPUWork(QueryPlan::Node * node, bool passed_residual_cpu_step)
-{
-    if (auto * read_from_merge_tree = typeid_cast<ReadFromMergeTree *>(node->step.get()))
-    {
-        if (passed_residual_cpu_step)
-            read_from_merge_tree->setPreferMultipleStreams();
-        return;
-    }
-
-    /// Unlike `findReadingStep`, a non-trivial `ExpressionStep` is NOT counted here: only filters
-    /// of the outer query are pushed into the child plans, while its expressions (e.g. a monotonic
-    /// `ORDER BY` key) stay above `ReadFromMerge`, where `findReadingStep` sees them and forwards
-    /// the opt-out via `ReadFromMerge::setPreferMultipleStreams`. The child plans do contain
-    /// `ExpressionStep`s, but those are `ReadFromMerge`'s own plumbing added by
-    /// `convertAndFilterSourceStream` (header conversion with `materialize` / casts, alias
-    /// materialization, missing defaults) - counting them would disable
-    /// `PrefetchingConcatProcessor` for every `Merge` table read.
-    passed_residual_cpu_step = passed_residual_cpu_step
-        || typeid_cast<FilterStep *>(node->step.get()) != nullptr
-        || typeid_cast<ArrayJoinStep *>(node->step.get()) != nullptr;
-
-    /// Follow only the ordered pipeline that reaches the sort. The children of a `UnionStep` all
-    /// belong to it, but for any other step with several children (a set-creating step, a join) only
-    /// the first one does: the others build sets or the right side of a join from unrelated reads,
-    /// which the residual work of the main pipeline does not run on.
-    if (typeid_cast<UnionStep *>(node->step.get()))
-    {
-        for (auto * child : node->children)
-            preferMultipleStreamsForResidualCPUWork(child, passed_residual_cpu_step);
-    }
-    else if (!node->children.empty())
-    {
-        preferMultipleStreamsForResidualCPUWork(node->children.front(), passed_residual_cpu_step);
-    }
 }
 
 namespace
@@ -1341,24 +1316,30 @@ bool haveSameColumnTypes(const Block & lhs, const Block & rhs)
 
 }
 
-/// Equalizes top-level constness across the sibling pipelines `ReadFromMerge` is about to unite.
-static void reconcileSiblingPipelineHeaders(std::span<const std::unique_ptr<QueryPipelineBuilder>> pipelines)
+/// Converts the sibling pipelines `ReadFromMerge` is about to unite to one header with the declared columns.
+static void reconcileSiblingPipelineHeaders(
+    std::span<const std::unique_ptr<QueryPipelineBuilder>> pipelines, const Block & declared_header)
 {
     if (pipelines.size() < 2)
         return;
 
     /// Children are converted to the common Merge header before being optimized, and are optimized
-    /// independently afterwards, so constant folding can leave a column Const in one sibling and not
-    /// in another. This is the only point at which every sibling's final header is known.
+    /// independently afterwards, so a sibling can carry a column the step does not declare, and constant
+    /// folding can leave a column Const in one sibling and not in another.
     /// Siblings are matched by name, which is the rule the conversion below resolves columns with.
+    const auto & first = pipelines.front()->getHeader();
+    ColumnsWithTypeAndName reference = declared_header.getColumnsWithTypeAndName();
+    for (auto & column : reference)
+        if (const auto * sibling_column = first.findByName(column.name))
+            column = *sibling_column;
+
     ColumnsWithTypeAndName common = reconcileConstness(
-        pipelines.front()->getHeader().getColumnsWithTypeAndName(),
+        reference,
         pipelines.size(),
         [&](size_t sibling, size_t, const String & name) { return pipelines[sibling]->getHeader().findByName(name); });
 
-    /// Every sibling needs comparing even when nothing was materialized above: the target is the
-    /// first sibling's header, and a later sibling may hold a Const exactly where the first holds a
-    /// full column.
+    /// Every sibling needs comparing even when nothing was materialized above: a sibling may hold an
+    /// undeclared column, or a Const exactly where the first holds a full column.
     auto target = std::make_shared<const Block>(std::move(common));
     for (const auto & cur_pipeline : pipelines)
     {
@@ -1389,15 +1370,6 @@ void ReadFromMerge::initializePipeline(QueryPipelineBuilder & pipeline, const Bu
         return;
     }
 
-    /// Residual per-row work of the outer query is pushed *into* the child plans, above the child
-    /// reads, where `PrefetchingConcatProcessor` would collapse the streams and serialize it. Only
-    /// here are the child plans final (filter push-down runs after `requestReadingInOrder`), so this
-    /// is the earliest point at which the check can see those steps.
-    if (order_info)
-        for (const auto & child_plan : *child_plans)
-            if (child_plan.plan.isInitialized())
-                preferMultipleStreamsForResidualCPUWork(child_plan.plan.getRootNode(), /* passed_residual_cpu_step */ false);
-
     QueryPlanResourceHolder resources;
     VectorWithMemoryTracking<std::unique_ptr<QueryPipelineBuilder>> pipelines;
 
@@ -1407,10 +1379,24 @@ void ReadFromMerge::initializePipeline(QueryPipelineBuilder & pipeline, const Bu
     {
         auto & child_plan = child_plans->at(i);
         const auto & table = *table_it;
+
+        /// See `concatStreamsOfSinglePartReads`. The check is before the pipeline, which consumes the parts of the index analysis.
+        const bool concat_streams = concat_max_bytes_to_prefetch && child_plan.plan.isInitialized()
+            && QueryPlanOptimizations::givesConsecutiveRangesOfOnePart(*child_plan.plan.getRootNode());
+
         auto source_pipeline = buildPipeline(child_plan, common_processed_stage);
 
         if (source_pipeline && source_pipeline->initialized())
         {
+            const size_t num_streams = source_pipeline->getNumStreams();
+            if (concat_streams && num_streams > 1)
+            {
+                /// The merge above lets every stream buffer `concat_max_bytes_per_stream`. A smaller shared budget would read ahead less.
+                const size_t max_buffered_bytes = std::max(concat_max_bytes_to_prefetch, num_streams * concat_max_bytes_per_stream);
+                source_pipeline->addTransform(
+                    std::make_shared<PrefetchingConcatProcessor>(source_pipeline->getSharedHeader(), num_streams, max_buffered_bytes));
+            }
+
             resources.storage_holders.push_back(std::get<1>(table));
             resources.table_locks.push_back(std::get<2>(table));
 
@@ -1424,7 +1410,7 @@ void ReadFromMerge::initializePipeline(QueryPipelineBuilder & pipeline, const Bu
         return;
     }
 
-    reconcileSiblingPipelineHeaders(pipelines);
+    reconcileSiblingPipelineHeaders(pipelines, *output_header);
 
     pipeline = QueryPipelineBuilder::unitePipelines(std::move(pipelines));
 
@@ -1626,6 +1612,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
         try
         {
             auto modified_context = Context::createCopy(context);
+            /// The child decides `make_distributed_plan` for itself, see `getChildPlanOptimizationSettings`.
+            modified_context->forkDistributedPlanLocalObject();
             /// A child is read by its bound identity: names generated for it and its stored definitions are read as written.
             modified_context->setAllowCompoundTableIdentifierQualification(false);
             /// See `getChildPlanOptimizationSettings`: a child plan must never use parallel
@@ -1908,6 +1896,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 current_streams);
 
             child.plan.addInterpreterContext(modified_context);
+            child.distributed_plan_local_object = modified_context->getDistributedPlanLocalObject();
 
             /// Bucket numbers depend on the aggregation key types, and the merging step merges the children's buckets as they are.
             if (child.plan.isInitialized() && common_processed_stage == QueryProcessingStage::WithMergeableState && query_info.need_aggregate)
@@ -1915,6 +1904,12 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
             if (child.plan.isInitialized())
             {
+                /// The `ALIAS` columns and the row policy of the child are analyzed in the query's context, but what they
+                /// resolve is used by the child.
+                auto conversion_context = Context::createCopy(context);
+                conversion_context->shareDistributedPlanLocalObject(*modified_context);
+                child.plan.addInterpreterContext(conversion_context);
+
                 /// Source tables could have different but convertible types, like numeric types of different width.
                 /// We must return streams with structure equals to structure of Merge table.
                 convertAndFilterSourceStream(
@@ -1925,10 +1920,11 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                     merge_storage_snapshot->metadata->getColumns(),
                     aliases,
                     row_policy_data_opt,
-                    context,
+                    conversion_context,
                     child,
                     is_smallest_column_requested,
-                    column_names_to_read);
+                    column_names_to_read,
+                    common_processed_stage);
 
                 for (const auto & filter_info : pushed_down_filters)
                 {
@@ -1943,7 +1939,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
                 removeDelayedMaterializingCTEsStepFor(child.plan, outer_materialized_ctes);
 
-                child.plan.optimize(getChildPlanOptimizationSettings(modified_context, query_info, child.plan));
+                child.plan.optimize(getChildPlanOptimizationSettings(modified_context, query_info, child.plan, child.distributed_plan_local_object));
             }
 
             res.emplace_back(std::move(child));
@@ -2527,7 +2523,7 @@ QueryPipelineBuilderPtr ReadFromMerge::buildPipeline(
     /// this is the run that materializes the logical exchanges inserted into the child plan when
     /// it was optimized at creation. See `getChildPlanOptimizationSettings` for why a child plan
     /// referencing a subquery set must not be distributed.
-    auto optimization_settings = getChildPlanOptimizationSettings(context, query_info, child.plan);
+    auto optimization_settings = getChildPlanOptimizationSettings(context, query_info, child.plan, child.distributed_plan_local_object);
     /// All optimizations will be done at plans creation
     optimization_settings.optimize_plan = false;
     auto builder = child.plan.buildQueryPipeline(optimization_settings, BuildQueryPipelineSettings(context));
@@ -3082,9 +3078,10 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
             /// carry those tables' names, not the child's own name, so pruning the child by its
             /// name could incorrectly discard the rows the predicate selects. Such children are
             /// always read, and the predicate is applied to the rows.
+            /// The query's condition must not run on the name of a table the user cannot see: it could throw and print the name.
             if (storage.get() != storage_merge.get())
-                if (!table_filter || storage->readsFromOtherTables() || table_filter(iterator->databaseName(), iterator->name()))
-                    if (granted_show_on_all_tables || access->isGranted(AccessType::SHOW_TABLES, iterator->databaseName(), iterator->name()))
+                if (granted_show_on_all_tables || access->isGranted(AccessType::SHOW_TABLES, iterator->databaseName(), iterator->name()))
+                    if (!table_filter || storage->readsFromOtherTables() || table_filter(iterator->databaseName(), iterator->name()))
                     {
                         StorageMetadataPtr child_metadata_snapshot;
                         if (!granted_select_on_all_tables)
@@ -3262,7 +3259,8 @@ void ReadFromMerge::convertAndFilterSourceStream(
     ContextPtr local_context,
     ChildPlan & child,
     bool is_smallest_column_requested,
-    const Names & column_names_read)
+    const Names & column_names_read,
+    QueryProcessingStage::Enum processed_stage)
 {
     auto before_block_header = child.plan.getCurrentHeader();
 
@@ -3374,6 +3372,13 @@ void ReadFromMerge::convertAndFilterSourceStream(
         ActionsDAG::NodeRawConstPtrs extracted_subcolumns;
         NameSet columns_to_drop;
 
+        /// Above `FetchColumns` the header is named by column identifiers, `table_alias.column`, at `FetchColumns` by storage names.
+        const TableExpressionData * outer_table_expression_data = processed_stage != QueryProcessingStage::FetchColumns
+                && outer_query_info.planner_context && outer_query_info.table_expression
+            ? outer_query_info.planner_context->getTableExpressionDataOrNull(outer_query_info.table_expression)
+            : nullptr;
+        const String outer_alias = outer_query_info.table_expression ? outer_query_info.table_expression->getAlias() : String{};
+
         for (const auto & required_column : header)
         {
             /// See `getColumnToReadInsteadOfSubcolumn`: the child either produces the name already,
@@ -3407,22 +3412,29 @@ void ReadFromMerge::convertAndFilterSourceStream(
                 }
             }
 
-            if (merge_columns.has(required_column.name))
+            const String * merge_name
+                = outer_table_expression_data ? outer_table_expression_data->getColumnNameOrNull(required_column.name) : nullptr;
+            const String & required_name = merge_name ? *merge_name : required_column.name;
+            if (merge_columns.has(required_name))
                 continue;
 
-            for (const auto & [name_in_storage, subcolumn_name] : getMergeColumnAndSubcolumnPairs(required_column.name, merge_columns))
+            for (const auto & [name_in_storage, subcolumn_name] : getMergeColumnAndSubcolumnPairs(required_name, merge_columns))
             {
-                if (!child_header.has(name_in_storage))
+                /// The parent under the header's name; a child that renumbered its table qualifiers has no such column.
+                const String parent_name = merge_name && !outer_alias.empty()
+                    ? backQuoteIfNeed(outer_alias) + "." + backQuoteIfNeed(name_in_storage)
+                    : name_in_storage;
+                if (!child_header.has(parent_name))
                     continue;
 
                 auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::All, name_in_storage);
                 if (!merge_column || !merge_column->type->tryGetSubcolumnType(subcolumn_name))
                     continue;
 
-                auto [it, inserted] = converted_columns.emplace(name_in_storage, nullptr);
+                auto [it, inserted] = converted_columns.emplace(parent_name, nullptr);
                 if (inserted)
                     it->second = &addCastWithTupleElementsByPosition(
-                        extract_subcolumns_dag, extract_subcolumns_dag.findInOutputs(name_in_storage), merge_column->type, local_context);
+                        extract_subcolumns_dag, extract_subcolumns_dag.findInOutputs(parent_name), merge_column->type, local_context);
 
                 auto subcolumn_name_type = make_intrusive<DataTypeString>();
                 auto subcolumn_name_column = subcolumn_name_type->createColumnConst(0, subcolumn_name);
@@ -3435,8 +3447,8 @@ void ReadFromMerge::convertAndFilterSourceStream(
                 extracted_subcolumns.push_back(&extract_subcolumns_dag.addAlias(get_subcolumn_node, required_column.name));
 
                 /// The column itself is not in the result unless the query asked for it too.
-                if (!header.has(name_in_storage))
-                    columns_to_drop.insert(name_in_storage);
+                if (!header.has(parent_name))
+                    columns_to_drop.insert(parent_name);
 
                 break;
             }
@@ -3686,21 +3698,6 @@ void ReadFromMerge::updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_val
     SourceStepWithFilter::updatePrewhereInfo(prewhere_info_value);
     common_header = output_header;
     resetChildPlans();
-}
-
-void ReadFromMerge::setPreferMultipleStreams()
-{
-    filterTablesAndCreateChildrenPlans();
-
-    /// The opt-out has to reach the child `ReadFromMergeTree` steps: it is their
-    /// `PrefetchingConcatProcessor` that would otherwise collapse a single-part filtered read into
-    /// a single stream and serialize the per-stream work above the `Merge` table. Only the reads of
-    /// the ordered pipeline are affected: `preferMultipleStreamsForResidualCPUWork` follows all
-    /// branches of a `UnionStep` but only the first child of a join or a set-creating step, so the
-    /// build side of a join or the source of a set keeps `PrefetchingConcatProcessor`.
-    for (const auto & child_plan : *child_plans)
-        if (child_plan.plan.isInitialized())
-            preferMultipleStreamsForResidualCPUWork(child_plan.plan.getRootNode(), /* passed_residual_cpu_step */ true);
 }
 
 void ReadFromMerge::applyFilters(ActionDAGNodes added_filter_nodes)
@@ -4069,8 +4066,20 @@ void registerStorageMerge(StorageFactory & factory)
         engine_args[1] = evaluateConstantExpressionAsLiteral(engine_args[1], args.getLocalContext());
         String table_name_regexp = checkAndGetLiteralArgument<String>(engine_args[1], "table_name_regexp");
 
+        ColumnsDescription columns = args.columns;
+        if (columns.empty())
+        {
+            columns = StorageMerge::getColumnsDescriptionFromSourceTables(
+                args.getLocalContext(), source_database_name_or_regexp, is_regexp, table_name_regexp,
+                args.getLocalContext()->getSettingsRef()[Setting::merge_table_max_tables_to_look_for_schema_inference]);
+            if (columns.empty())
+                throw Exception(ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
+                    "There are no tables satisfied provided regexp, you must specify table structure manually");
+            columns = columns.cloneNamesTypesAndDefaults();
+        }
+
         return std::make_shared<StorageMerge>(
-            args.table_id, args.columns, args.comment, source_database_name_or_regexp, is_regexp, table_name_regexp, args.getLocalContext());
+            args.table_id, columns, args.comment, source_database_name_or_regexp, is_regexp, table_name_regexp, args.getLocalContext());
     },
     SecretArgumentsSpec{},
     {

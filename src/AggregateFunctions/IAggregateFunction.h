@@ -246,13 +246,11 @@ public:
     /// to `addBatchSinglePlace` for ranges of consecutive equal keys.
     virtual bool canOptimizeEqualKeysRanges() const { return true; }
 
-    /// Return true if adding a value that the state has already received leaves the state unchanged,
-    /// so that a caller may skip repeated values.
-    virtual bool ignoresRepeatedValues() const { return false; }
-
     /// Which rows of a group the result depends on, so that a caller may add fewer rows than the group has
-    /// (see `AggregateFunctionRowSelection`). Combinators keep the default, every row: they change which rows
-    /// reach the nested function, as `-If` and the `NULL` skipping of `-Null` do.
+    /// (see `AggregateFunctionRowSelection`). Most combinators keep the default, every row, because they
+    /// change which rows reach the nested function. `-Distinct` reports the distinct rows, whatever its
+    /// nested function. `-If` and `-Null` report them when the nested function ignores repeated rows (see
+    /// `AggregateFunctionRowSelection::ofRowFilter`).
     [[nodiscard]] virtual AggregateFunctionRowSelection getRowSelection() const { return {}; }
 
     /// Should be used only if isAbleToParallelizeMerge() returned true.
@@ -370,6 +368,9 @@ public:
     /// insertInto that inserts default value and then performs merge with provided AggregateData
     /// instead of just copying pointer to this AggregateData. Used in WindowTransform.
     virtual void insertMergeResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena * arena) const;
+
+    /// Calls `insertMergeResultInto` for each of the `size` states of `places`.
+    virtual void insertMergeResultIntoBatch(const AggregateDataPtr * places, size_t size, IColumn & to, Arena * arena) const;
 
     /// Undoes one insertResultInto(place, to): removes from `to` exactly the rows that call appended, in
     /// the reverse of the order it appended them, and leaves every state still owned by `place` alive.
@@ -868,7 +869,7 @@ public:
     {
         /// Two consecutive rows can reuse the same value but belong to different groups.
         /// Skip a repeat only if both the destination state and the argument position match.
-        const bool skips_repeats = this->ignoresRepeatedValues();
+        const bool skips_repeats = this->getRowSelection().ignoresRepeatedRows();
         value_indexes.visitIndexes([&](const auto & indexes)
         {
             for (size_t i = row_begin; i < row_end; ++i)
@@ -1062,6 +1063,22 @@ public:
         for (size_t i = row_begin; i < row_end; ++i, place += place_stride)
             if (!null_map[i])
                 static_cast<const Derived *>(this)->add(place, columns, i, arena);
+    }
+
+    void insertMergeResultIntoBatch(const AggregateDataPtr * places, size_t size, IColumn & to, Arena * arena) const override
+    {
+        if constexpr (std::is_same_v<decltype(&Derived::insertMergeResultInto), decltype(&IAggregateFunction::insertMergeResultInto)>)
+        {
+            if (!this->isState())
+            {
+                for (size_t i = 0; i < size; ++i)
+                    static_cast<const Derived *>(this)->insertResultInto(places[i], to, arena);
+                return;
+            }
+        }
+
+        for (size_t i = 0; i < size; ++i)
+            static_cast<const Derived *>(this)->insertMergeResultInto(places[i], to, arena);
     }
 
     void insertResultIntoBatchWithoutDestroying(

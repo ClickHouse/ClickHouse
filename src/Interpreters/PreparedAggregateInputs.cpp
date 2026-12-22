@@ -14,6 +14,7 @@
 #include <base/unit.h>
 
 #include <algorithm>
+#include <limits>
 
 
 namespace DB
@@ -116,7 +117,7 @@ bool Aggregator::PreparedAggregateInputs::repeatedValuesAddNothing()
 
     for (size_t i = 0; i < aggregator.params.aggregates_size; ++i)
     {
-        if (!aggregator.aggregate_functions[i]->ignoresRepeatedValues())
+        if (!aggregator.aggregate_functions[i]->getRowSelection().ignoresRepeatedRows())
             return false;
         for (const size_t pos : aggregator.aggregates_positions[i])
         {
@@ -148,7 +149,7 @@ size_t Aggregator::PreparedAggregateInputs::constantBatchSize(const ColumnNumber
     /// A large constant can be much bigger than an ordinary row. Reuse a bounded
     /// batch until every copy has contributed to the state.
     static constexpr size_t max_bytes_of_constant_copy = 1_MiB;
-    return function.ignoresRepeatedValues() ? 1 : std::clamp<size_t>(max_bytes_of_constant_copy / std::max<size_t>(row_bytes, 1), 1, rows);
+    return function.getRowSelection().ignoresRepeatedRows() ? 1 : std::clamp<size_t>(max_bytes_of_constant_copy / std::max<size_t>(row_bytes, 1), 1, rows);
 }
 
 const ColumnIndex * Aggregator::PreparedAggregateInputs::prepareIndexedArguments(const ColumnNumbers & positions, ColumnRawPtrs & arguments)
@@ -166,6 +167,10 @@ const ColumnIndex * Aggregator::PreparedAggregateInputs::prepareIndexedArguments
     /// All arguments of `addBatchIndexed` must agree on one position per row.
     auto values = view.findValues(positions);
     if (!values)
+        return nullptr;
+
+    /// The adaptive combiner and staged records address argument values with `UInt32` row numbers.
+    if (!staging_arguments.empty() && values->values.front()->size() > std::numeric_limits<UInt32>::max())
         return nullptr;
 
     if (indexed_arguments.empty())
@@ -238,7 +243,7 @@ void Aggregator::PreparedAggregateInputs::prepareArguments(AggregateColumns & ar
         {
             const bool single = positions.size() == 1;
             const bool allow_dictionary
-                = single && !aggregator.params.keys_size && !instruction.constant_argument_rows && function.ignoresRepeatedValues();
+                = single && !aggregator.params.keys_size && !instruction.constant_argument_rows && function.getRowSelection().ignoresRepeatedRows();
             for (size_t j = 0; j < positions.size(); ++j)
                 args[j] = prepareArgument(positions[j], single, allow_dictionary, instruction);
         }

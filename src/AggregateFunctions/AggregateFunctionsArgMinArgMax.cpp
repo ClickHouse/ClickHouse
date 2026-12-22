@@ -304,12 +304,13 @@ public:
 
     /// The row with the extreme value, the second argument, of the rows that a state receives, and the first
     /// of several rows with that value, because the value replaces the kept one only when it is strictly
-    /// better. The values need a total order, as for `min` and `max`.
+    /// better. The values compare as in `min` and `max`, so the same rules hold: selecting the row needs a
+    /// total order of the values, and without one a repeated row still changes nothing.
     [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
     {
-        if (!singleValueTypeIsTotallyOrdered(type_val))
-            return {};
-        return {.kind = AggregateFunctionRowSelection::Kind::BestRow, .ordering_argument = 1, .largest = !isMin};
+        if (singleValueTypeIsTotallyOrdered(type_val))
+            return {.kind = AggregateFunctionRowSelection::Kind::BestRow, .ordering_argument = 1, .largest = !isMin};
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
     }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
@@ -325,10 +326,6 @@ public:
                 this->data(place).result().set(*columns[0], row_num, arena);
         }
     }
-
-    /// The state changes only for a value strictly below (`argMin`) or above (`argMax`) its value, so a pair of arguments
-    /// that it got before changes nothing.
-    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
 
     void addManyDefaults(AggregateDataPtr __restrict place, const IColumn ** columns, size_t, Arena * arena) const override
     {
