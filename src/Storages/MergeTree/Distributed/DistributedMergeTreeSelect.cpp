@@ -20,6 +20,7 @@
 #include <Processors/Sources/NullSource.h>
 #include <Processors/Sources/RemoteSource.h>
 #include <QueryPipeline/RemoteQueryExecutor.h>
+#include <Storages/MergeTree/Distributed/DistributedMergeTreeRemoteIO.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
@@ -227,17 +228,39 @@ MergeTreeData::DataPartsVector StorageDistributedMergeTree::getPartsToProcessFor
 }
 
 VectorWithMemoryTracking<StorageDistributedMergeTree::ReplicaToAsk> StorageDistributedMergeTree::chooseReplicasToAsk(
-    const Replicas & replicas_snapshot, const VectorWithMemoryTracking<RemotePartToRead> & parts, const NameSet & unreachable_replicas) const
+    const Replicas & replicas_snapshot, const VectorWithMemoryTracking<RemotePartToRead> & parts, const NameSet & replicas_without_connection) const
 {
     /// The working replicas that have the parts, and the parts of each.
     MapWithMemoryTracking<String, VectorWithMemoryTracking<size_t>> parts_of_replicas;
 
+    /// A replica to which a request has failed recently is asked only for the parts that no other replica has:
+    /// most probably it has stopped, and it takes time to find it out for every query.
+    const NameSet recently_unreachable = recently_unreachable_replicas->get();
+    Strings replicas_of_last_resort;
+
     for (size_t i = 0; i < parts.size(); ++i)
     {
         bool has_replica = false;
+        replicas_of_last_resort.clear();
+
         for (const auto & name : parts[i].replicas)
         {
-            if (replicas_snapshot.tryGetActive(name) && !unreachable_replicas.contains(name))
+            if (!replicas_snapshot.tryGetActive(name) || replicas_without_connection.contains(name))
+                continue;
+
+            if (recently_unreachable.contains(name))
+            {
+                replicas_of_last_resort.push_back(name);
+                continue;
+            }
+
+            parts_of_replicas[name].push_back(i);
+            has_replica = true;
+        }
+
+        if (!has_replica)
+        {
+            for (const auto & name : replicas_of_last_resort)
             {
                 parts_of_replicas[name].push_back(i);
                 has_replica = true;
@@ -248,7 +271,9 @@ VectorWithMemoryTracking<StorageDistributedMergeTree::ReplicaToAsk> StorageDistr
             throw Exception(ErrorCodes::NO_REPLICA_HAS_PART,
                 "No working replica has the part {} of the table {}: it is registered on the replicas [{}]{}",
                 parts[i].name, getStorageID().getNameForLogs(), fmt::join(parts[i].replicas, ", "),
-                unreachable_replicas.empty() ? "" : fmt::format(", and there is no connection to the replicas [{}]", fmt::join(unreachable_replicas, ", ")));
+                replicas_without_connection.empty()
+                    ? ""
+                    : fmt::format(", and there is no connection to the replicas [{}]", fmt::join(replicas_without_connection, ", ")));
     }
 
     /// The replica that has the most of the remaining parts is taken, until every part has a replica.
@@ -380,11 +405,11 @@ void StorageDistributedMergeTree::readOnReplicas(
 
         VectorWithMemoryTracking<ReplicaToAsk> replicas_to_ask;
         VectorWithMemoryTracking<ConnectionToReplica> connections;
-        NameSet unreachable_replicas;
+        NameSet replicas_without_connection;
 
         while (true)
         {
-            replicas_to_ask = chooseReplicasToAsk(*replicas_snapshot, parts_to_read.remote, unreachable_replicas);
+            replicas_to_ask = chooseReplicasToAsk(*replicas_snapshot, parts_to_read.remote, replicas_without_connection);
             connections.clear();
             connections.reserve(replicas_to_ask.size());
 
@@ -424,7 +449,8 @@ void StorageDistributedMergeTree::readOnReplicas(
                     LOG_INFO(log, "There is no connection to the replica {}, the other replicas that have its parts will process them: {}",
                         replica_to_ask.replica->name, e.message());
 
-                    unreachable_replicas.insert(replica_to_ask.replica->name);
+                    replicas_without_connection.insert(replica_to_ask.replica->name);
+                    recently_unreachable_replicas->add(replica_to_ask.replica->name);
                     break;
                 }
             }

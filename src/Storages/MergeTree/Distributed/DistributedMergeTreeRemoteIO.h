@@ -91,6 +91,30 @@ private:
     MapWithMemoryTracking<String, UsedPart> used_parts;
 };
 
+/// The replicas of a table to which a request has failed recently because there is no connection to them.
+/// A replica that has stopped is in the list of working replicas until its session in Keeper expires:
+/// meanwhile the other replicas that have its parts are asked, and it is asked only for the parts that no other replica has.
+class DistributedMergeTreeUnreachableReplicas
+{
+public:
+    void add(const String & replica);
+    void remove(const String & replica);
+    [[nodiscard]] NameSet get() const;
+
+    /// Whether the exception that is being handled tells that there is no connection (and not that the request is refused).
+    [[nodiscard]] static bool isCurrentExceptionAboutConnection();
+
+private:
+    /// It is longer than it takes for a session in Keeper to expire with the default settings.
+    static constexpr UInt64 TIME_MS = 60000;
+
+    mutable std::mutex mutex;
+    /// The time of the last failed request, in milliseconds of the monotonic clock.
+    MapWithMemoryTracking<String, UInt64> replicas TSA_GUARDED_BY(mutex);
+};
+
+using DistributedMergeTreeUnreachableReplicasPtr = std::shared_ptr<DistributedMergeTreeUnreachableReplicas>;
+
 /// Requests the list of the files of a part from a replica.
 DistributedMergeTreeRemotePartFiles listFilesOfRemotePart(
     const DistributedMergeTreeRemoteIOAddress & address, const String & part_name, const ReadSettings & read_settings);
@@ -104,7 +128,8 @@ public:
         const String & root_path_,
         DistributedMergeTreeRemoteIOAddress address_,
         const String & part_name_,
-        DistributedMergeTreeRemotePartFiles files_);
+        DistributedMergeTreeRemotePartFiles files_,
+        DistributedMergeTreeUnreachableReplicasPtr unreachable_replicas_);
 
     [[nodiscard]] const String & getReplica() const { return address.replica; }
 
@@ -170,8 +195,9 @@ private:
     const DistributedMergeTreeRemoteIOAddress address;
     const String part_name;
     const DistributedMergeTreeRemotePartFiles files;
-    /// It is shared with the buffers that read the files: they can outlive the disk.
+    /// These are shared with the buffers that read the files: they can outlive the disk.
     const std::shared_ptr<std::atomic<bool>> read_failed = std::make_shared<std::atomic<bool>>(false);
+    const DistributedMergeTreeUnreachableReplicasPtr unreachable_replicas;
 };
 
 }
