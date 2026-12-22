@@ -260,6 +260,12 @@ protected:
     /// Returns true if the column at position @pos in columns_to_read is a system column that was invalidated.
     [[nodiscard]] bool isSystemColumnInvalidated(size_t pos) const;
 
+    /// Returns true if the column at position @pos is a `Map` `exists_<key>` subcolumn whose parent column
+    /// in the part has a different storage type than requested (e.g. a pending `ALTER MODIFY COLUMN` changing
+    /// the key type). Such subcolumns must be extracted after converting the parent column rather than read
+    /// directly from the part's old key stream.
+    [[nodiscard]] bool isSubcolumnTypeMismatchedInPart(size_t pos) const;
+
     /// Same as `IDataType::hasSubcolumn` for the column @name_in_part of the part, but without
     /// building a serialization of it when the part already holds one.
     [[nodiscard]] bool hasSubcolumnInPart(const String & name_in_part, const IDataType & type_in_part, const String & subcolumn_name) const;
@@ -339,6 +345,10 @@ protected:
 
     /// Entries ready to be written, written together by `flushPendingColumnsCacheWrites`.
     std::vector<ColumnsCache::MappedPtr> pending_entries;
+
+    /// Position-aligned with `columns_to_read`: set when a `Map` `exists_<key>` subcolumn cannot be read
+    /// directly from the part because the parent column's on-disk type differs from the requested storage type.
+    std::vector<bool> subcolumns_with_mismatched_storage_type;
 
 private:
     friend class MergeTreeReaderIndex;

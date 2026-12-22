@@ -1,4 +1,6 @@
 #include <Analyzer/Passes/FunctionToSubcolumnsPass.h>
+#include <Access/Common/AccessType.h>
+#include <Access/ContextAccess.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeString.h>
 
@@ -805,6 +807,23 @@ bool tryOptimizeMapKeyContainsToSubcolumn(
     if (sourceHasColumn(ctx.column_source, column.name)
         || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationMap::isKeyExistsSubcolumn, column.type))
         return false;
+
+    /// When `getTypedNodesForOptimization` followed a trivial `ALIAS` chain (e.g. `a ALIAS m`),
+    /// replacing `has(a, 'k')` with `m.exists_k` drops the alias from required columns so access
+    /// checks authorize `m` instead of `a`. Skip the rewrite if the caller lacks `SELECT` access
+    /// on the rewritten target column (e.g. `GRANT SELECT(a)` without `GRANT SELECT(m)`).
+    if (const auto * original_arg = function_arguments_nodes[0]->as<ColumnNode>();
+        original_arg && original_arg->hasExpression())
+    {
+        const auto & table_id = storage->getStorageID();
+        const auto access_rights = ctx.context->getAccess()->getAccessRightsWithImplicit();
+        const bool has_explicit_subcolumn_entry =
+            access_rights->isGranted(AccessType::SELECT, table_id.getDatabaseName(), table_id.getTableName(), column.name)
+            != access_rights->isGrantedInherited(AccessType::SELECT, table_id.getDatabaseName(), table_id.getTableName(), column.name);
+        const String & required_column = has_explicit_subcolumn_entry ? column.name : ctx.column.getNameInStorage();
+        if (!access_rights->isGranted(AccessType::SELECT, table_id.getDatabaseName(), table_id.getTableName(), required_column))
+            return false;
+    }
 
     auto exists_column_node = std::make_shared<ColumnNode>(column, ctx.column_source);
     if (negate)

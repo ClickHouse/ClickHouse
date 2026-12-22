@@ -65,6 +65,7 @@ public:
 
     /// Whether a resolved subcolumn is really the presence flag of one key (`m.exists_<key>`).
     static bool isKeyExistsSubcolumn(const SubstreamPath & path);
+    static bool isKeyExistsSubcolumnInType(const IDataType & type, std::string_view subcolumn_name);
 
     void serializeBinary(const Field & field, WriteBuffer & ostr, const FormatSettings & settings) const override;
     void deserializeBinary(Field & field, ReadBuffer & istr, const FormatSettings & settings) const override;

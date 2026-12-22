@@ -207,6 +207,12 @@ bool SerializationMap::isKeyExistsSubcolumn(const SubstreamPath & path)
     return !path.empty() && path.back().type == Substream::MapKeyExists;
 }
 
+bool SerializationMap::isKeyExistsSubcolumnInType(const IDataType & type, std::string_view subcolumn_name)
+{
+    auto info = type.tryGetSubcolumnInfo(subcolumn_name);
+    return info && isKeyExistsSubcolumn(info->substreams_path);
+}
+
 template <typename KeyWriter, typename ValueWriter>
 void SerializationMap::serializeTextImpl(
     const IColumn & column,

@@ -95,3 +95,17 @@
 2	1
 1	1
 2	1
+=== 9. Pending ALTER MODIFY COLUMN key-type change converts parent before exists_ extraction ===
+1	1
+2	0
+1	1
+2	0
+1
+1	1
+2	0
+1	1
+2	0
+1
+=== 10. Trivial ALIAS column with ALIAS-only SELECT grant does not fail with ACCESS_DENIED ===
+1	0
+1	0

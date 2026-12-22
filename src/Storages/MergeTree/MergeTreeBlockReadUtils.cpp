@@ -1,6 +1,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
+#include <DataTypes/Serializations/SerializationMap.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -121,9 +122,16 @@ bool injectRequiredColumnsRecursively(
         {
             /// Resolved against the serialization the part holds for the column - which it always does, the column
             /// comes from its own list - instead of a newly built one.
+            /// For `Map` `exists_<key>` subcolumns, a pending `ALTER MODIFY COLUMN` changing the parent column type
+            /// (e.g. `Map(Float64, V)` -> `Map(Int64, V)`) can change key membership after conversion, so read the
+            /// full parent column and extract the subcolumn after converting it.
+            const bool map_key_exists_type_mismatch = column_in_storage->isSubcolumn()
+                && !column_in_part->type->equals(*column_in_storage->getTypeInStorage())
+                && SerializationMap::isKeyExistsSubcolumnInType(*column_in_storage->getTypeInStorage(), column_in_storage->getSubcolumnName());
             if (!column_in_storage->isSubcolumn()
-                || column_in_part->type->tryGetSubcolumnType(
-                       column_in_storage->getSubcolumnName(), data_part_info_for_reader.getSerialization(*column_in_part)))
+                || (!map_key_exists_type_mismatch
+                    && column_in_part->type->tryGetSubcolumnType(
+                           column_in_storage->getSubcolumnName(), data_part_info_for_reader.getSerialization(*column_in_part))))
             {
                 add_column(column_name);
                 return true;

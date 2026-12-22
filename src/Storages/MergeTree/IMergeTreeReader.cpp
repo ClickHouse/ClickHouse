@@ -18,6 +18,7 @@
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/Serializations/SerializationArray.h>
+#include <DataTypes/Serializations/SerializationMap.h>
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/escapeForFileName.h>
@@ -106,11 +107,22 @@ IMergeTreeReader::IMergeTreeReader(
     }
 
     const bool share_nested_offsets_setting = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
+    subcolumns_with_mismatched_storage_type.resize(getColumns().size(), false);
+    size_t col_pos = 0;
     for (const auto & column : getColumns())
     {
         auto column_and_serialization_in_part = getColumnAndSerializationInPart(column);
         const auto & column_to_read = columns_to_read.emplace_back(std::move(column_and_serialization_in_part.column));
         auto & serialization = column_and_serialization_in_part.serialization;
+
+        if (!column_and_serialization_in_part.frozen
+            && column.isSubcolumn()
+            && !column_to_read.getTypeInStorage()->equals(*column.getTypeInStorage())
+            && SerializationMap::isKeyExistsSubcolumnInType(*column.getTypeInStorage(), column.getSubcolumnName()))
+        {
+            subcolumns_with_mismatched_storage_type[col_pos] = true;
+        }
+        ++col_pos;
 
         /// DROP/CLEAR invalidates both the physical and the current name; such a column is not filled from the marker.
         const bool dropped = alter_conversions
@@ -234,6 +246,11 @@ bool IMergeTreeReader::isColumnDroppedByPendingMutation(size_t pos) const
 
     bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
     return alter_conversions && alter_conversions->isColumnDropped(columns_to_read[pos].getNameInStorage(), share_nested);
+}
+
+bool IMergeTreeReader::isSubcolumnTypeMismatchedInPart(size_t pos) const
+{
+    return pos < subcolumns_with_mismatched_storage_type.size() && subcolumns_with_mismatched_storage_type[pos];
 }
 
 bool IMergeTreeReader::isSystemColumnInvalidated(size_t pos) const
@@ -1103,7 +1120,7 @@ void IMergeTreeReader::performRequiredConversions(Columns & res_columns) const
               *     ALTER TABLE t ADD COLUMN c UInt32;         -- new column, absent from the part
               *     SELECT c FROM t;                           -- read as UInt32, not converted from UInt64
               */
-            if (isColumnDroppedByPendingMutation(pos))
+            if (isColumnDroppedByPendingMutation(pos) || isSubcolumnTypeMismatchedInPart(pos))
                 continue;
 
             const auto & column_in_part = columns_to_read[pos];

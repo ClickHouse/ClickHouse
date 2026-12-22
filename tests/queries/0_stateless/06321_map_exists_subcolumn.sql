@@ -640,3 +640,73 @@ SELECT id, mapContains(m, toInt64(1)) FROM t_exists_wrap_cast_merge ORDER BY id 
 
 DROP TABLE t_exists_wrap_cast_merge;
 DROP TABLE t_exists_wrap_cast_src;
+
+SELECT '=== 9. Pending ALTER MODIFY COLUMN key-type change converts parent before exists_ extraction ===';
+
+-- Wide part with pending `Float64 -> Int64` key-type change (both SELECT and PREWHERE paths).
+DROP TABLE IF EXISTS t_exists_alter_wide;
+CREATE TABLE t_exists_alter_wide (id UInt64, m Map(Float64, String))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0;
+
+INSERT INTO t_exists_alter_wide VALUES (1, {1.5: 'fractional'}), (2, {2.5: 'other'});
+SYSTEM STOP MERGES t_exists_alter_wide;
+ALTER TABLE t_exists_alter_wide MODIFY COLUMN m Map(Int64, String) SETTINGS alter_sync = 0, mutations_sync = 0;
+
+SELECT id, mapContains(m, toInt64(1)) FROM t_exists_alter_wide ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT id, mapContains(m, toInt64(1)) FROM t_exists_alter_wide ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT id FROM t_exists_alter_wide WHERE mapContains(m, toInt64(1)) ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1, optimize_move_to_prewhere = 1;
+SYSTEM START MERGES t_exists_alter_wide;
+DROP TABLE t_exists_alter_wide;
+
+-- Compact part with pending `Float64 -> Int64` key-type change.
+DROP TABLE IF EXISTS t_exists_alter_compact;
+CREATE TABLE t_exists_alter_compact (id UInt64, m Map(Float64, String))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 100000000,
+    min_rows_for_wide_part = 100000000;
+
+INSERT INTO t_exists_alter_compact VALUES (1, {1.5: 'fractional'}), (2, {2.5: 'other'});
+SYSTEM STOP MERGES t_exists_alter_compact;
+ALTER TABLE t_exists_alter_compact MODIFY COLUMN m Map(Int64, String) SETTINGS alter_sync = 0, mutations_sync = 0;
+
+SELECT id, mapContains(m, toInt64(1)) FROM t_exists_alter_compact ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT id, mapContains(m, toInt64(1)) FROM t_exists_alter_compact ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT id FROM t_exists_alter_compact WHERE mapContains(m, toInt64(1)) ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1, optimize_move_to_prewhere = 1;
+SYSTEM START MERGES t_exists_alter_compact;
+DROP TABLE t_exists_alter_compact;
+
+SELECT '=== 10. Trivial ALIAS column with ALIAS-only SELECT grant does not fail with ACCESS_DENIED ===';
+
+DROP TABLE IF EXISTS t_exists_alias_grant;
+CREATE TABLE t_exists_alias_grant
+(
+    m Map(LowCardinality(String), String),
+    a Map(LowCardinality(String), String) ALIAS m
+)
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets';
+
+INSERT INTO t_exists_alias_grant (m) VALUES ({'a': 'value'});
+
+DROP USER IF EXISTS {CLICKHOUSE_DATABASE:Identifier};
+CREATE USER {CLICKHOUSE_DATABASE:Identifier};
+GRANT SELECT(a) ON t_exists_alias_grant TO {CLICKHOUSE_DATABASE:Identifier};
+
+EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT has(a, 'a'), notHas(a, 'a') FROM t_exists_alias_grant SETTINGS optimize_functions_to_subcolumns = 0, optimize_rewrite_has_to_in = 0, enable_parallel_replicas = 0;
+EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT has(a, 'a'), notHas(a, 'a') FROM t_exists_alias_grant SETTINGS optimize_functions_to_subcolumns = 1, optimize_rewrite_has_to_in = 0, enable_parallel_replicas = 0;
+
+DROP USER {CLICKHOUSE_DATABASE:Identifier};
+DROP TABLE t_exists_alias_grant;
