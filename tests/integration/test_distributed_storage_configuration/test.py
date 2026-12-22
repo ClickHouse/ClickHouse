@@ -62,7 +62,8 @@ def _files_in_dist_mon(node, root, table):
 def test_insert(start_cluster):
     node.query("DROP TABLE IF EXISTS test.foo")
     node.query("CREATE TABLE test.foo (key Int) Engine=Memory()")
-    node.query("""
+    node.query(
+        """
     CREATE TABLE test.dist_foo (key Int)
     Engine=Distributed(
         test_cluster_two_shards,
@@ -71,7 +72,8 @@ def test_insert(start_cluster):
         key%2,
         'jbod_policy'
     )
-    """)
+    """
+    )
     # manual only (but only for remote node)
     node.query("SYSTEM STOP DISTRIBUTED SENDS test.dist_foo")
 
