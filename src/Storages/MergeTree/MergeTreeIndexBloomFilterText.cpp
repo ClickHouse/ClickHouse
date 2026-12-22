@@ -262,15 +262,28 @@ bool MergeTreeConditionBloomFilterText::alwaysUnknownOrTrue() const
 
 bool MergeTreeConditionBloomFilterText::cannotRejectAnyGranule() const
 {
-    /// Such elements are may-be-true and may-be-false in `mayBeTrueOnGranule`, and so is any AND, OR or NOT of them.
-    return std::ranges::all_of(rpn, [](const RPNElement & element)
+    /// Without an atom that can reject a granule, `mayBeTrueOnGranule` gives this result for every granule.
+    std::vector<BoolMask> rpn_stack;
+    for (const auto & element : rpn)
     {
-        return element.cannot_reject_granule
-            || element.function == RPNElement::FUNCTION_UNKNOWN
-            || element.function == RPNElement::FUNCTION_NOT
-            || element.function == RPNElement::FUNCTION_AND
-            || element.function == RPNElement::FUNCTION_OR;
-    });
+        if (element.cannot_reject_granule || element.function == RPNElement::FUNCTION_UNKNOWN)
+            rpn_stack.emplace_back(true, true);
+        else if (element.function == RPNElement::ALWAYS_TRUE)
+            rpn_stack.emplace_back(true, false);
+        else if (element.function == RPNElement::ALWAYS_FALSE)
+            rpn_stack.emplace_back(false, true);
+        else if (element.function == RPNElement::FUNCTION_NOT)
+            rpn_stack.back() = !rpn_stack.back();
+        else if (element.function == RPNElement::FUNCTION_AND || element.function == RPNElement::FUNCTION_OR)
+        {
+            auto arg = rpn_stack.back();
+            rpn_stack.pop_back();
+            rpn_stack.back() = element.function == RPNElement::FUNCTION_AND ? (arg & rpn_stack.back()) : (arg | rpn_stack.back());
+        }
+        else
+            return false;
+    }
+    return rpn_stack.size() == 1 && rpn_stack.back().can_be_true;
 }
 
 /// Keep in-sync with MergeTreeIndexConditionGin::mayBeTrueOnGranuleInPart

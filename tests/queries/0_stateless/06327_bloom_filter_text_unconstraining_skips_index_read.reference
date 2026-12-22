@@ -4,6 +4,8 @@ index_read_oracle_2_like	0
 index_read_oracle_3_has_token	1
 index_read_oracle_4_no_bloom_atom	0
 index_read_oracle_5_mixed_or	1
+index_read_oracle_6_and_true	0
+index_read_oracle_7_or_false	0
 the index is still used
 3
 3
