@@ -1,9 +1,7 @@
 #include <Processors/QueryPlan/Profiling/PlanStatisticsLayout.h>
 
 #include <Common/Exception.h>
-#include <Common/VectorWithMemoryTracking.h>
 
-#include <fmt/format.h>
 
 #include <algorithm>
 #include <array>
@@ -45,7 +43,7 @@ constexpr std::array group_placements = {
     GroupPlacement{MetricGroupKey::Concurrency, Target::common, "Concurrency", {}},
 };
 
-/// The values of `StageName`, coded by their position: a value is only ever added at the end.
+/// The values of `Stages.Name`.
 constexpr std::array stage_placements = {
     StagePlacement{"", "Main"},
     StagePlacement{"build", "Build"},
@@ -59,15 +57,6 @@ constexpr std::array stage_placements = {
     StagePlacement{"read & aggregate", "ReadAndAggregate"},
     StagePlacement{"replacing merge", "ReplacingMerge"},
 };
-
-/// An `Enum8` type name with these values, coded by their position.
-String enumTypeName(const VectorWithMemoryTracking<std::string_view> & values)
-{
-    String result = "Enum8(";
-    for (size_t i = 0; i < values.size(); ++i)
-        result += fmt::format("{}'{}' = {}", i ? ", " : "", values[i], i);
-    return result + ")";
-}
 
 /// Every metric that is a field of a group, for `metricOfField`.
 constexpr std::array metrics_with_fields = {
@@ -238,14 +227,6 @@ std::optional<MetricKey> metricOfField(std::string_view field)
     if (it == metrics_with_fields.end())
         return std::nullopt;
     return *it;
-}
-
-String stageNameEnumType()
-{
-    VectorWithMemoryTracking<std::string_view> values;
-    for (const auto & placement : stage_placements)
-        values.push_back(placement.value);
-    return enumTypeName(values);
 }
 
 }

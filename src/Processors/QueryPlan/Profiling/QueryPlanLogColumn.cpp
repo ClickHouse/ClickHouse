@@ -32,8 +32,8 @@ namespace
 {
 
 /// The type of the column. `{step}` is what every step has, whichever array it is in, `{stages}` the
-/// stages of a step other than a join or an aggregation, which have their stages as named fields, `{stage_fields}` the
-/// fields of a stage, and the `{..._enum}` the `Enum` types, built from the C++ enums of their values.
+/// stages of a step other than a join or an aggregation, which have their stages as named fields, and `{stage_fields}` the
+/// fields of a stage.
 ///
 /// A field that a step can lack, because it does not apply to the step or was not collected, is
 /// `Nullable`, and `NULL` when absent. A tuple whose fields are absent together is `Nullable` as a
@@ -109,7 +109,8 @@ constexpr std::string_view step_template =
         "Spilled UInt64))";
 
 /// One element per stage that ran.
-constexpr std::string_view stages_template = "Stages Array(Tuple(Name {stage_name_enum}, {stage_fields}))";
+/// A stage is named by a value of the stage table (`stagePlacements`), as `Sorting`.
+constexpr std::string_view stages_template = "Stages Array(Tuple(Name LowCardinality(String), {stage_fields}))";
 
 /// The fields of a stage that ran. `WallClockTimeNs` only with `log_query_plans_stage_time`, and
 /// `ProcessorTimeNs` only when the processors were timed.
@@ -126,7 +127,7 @@ constexpr std::string_view nullable_stage_fields
 DataTypePtr makeType()
 {
     const String stages = fmt::format(
-        fmt::runtime(stages_template), fmt::arg("stage_name_enum", stageNameEnumType()), fmt::arg("stage_fields", stage_fields));
+        fmt::runtime(stages_template), fmt::arg("stage_fields", stage_fields));
     const String type_name = fmt::format(
         fmt::runtime(type_template),
         fmt::arg("step", step_template),

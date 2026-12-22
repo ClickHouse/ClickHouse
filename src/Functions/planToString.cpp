@@ -8,7 +8,6 @@
 #include <Common/formatReadable.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -161,8 +160,6 @@ public:
     {
         if (field->isNull())
             return {};
-        if (const auto * enum_type = typeid_cast<const DataTypeEnum8 *>(type))
-            return String(enum_type->getNameForValue(static_cast<Int8>(field->safeGet<Int64>())));
 
         switch (field->getType())
         {
@@ -485,7 +482,7 @@ private:
             stages.emplace_back(name, stage);
     }
 
-    /// The name a step gives a stage, from its value of `StageName`.
+    /// The name a step gives a stage, from its value in `Stages.Name`.
     static std::string_view stageName(const PlanView & stage)
     {
         const String value = stage.at(PlanJSONKeys::name).text();

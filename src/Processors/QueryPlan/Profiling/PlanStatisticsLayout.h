@@ -14,7 +14,7 @@ namespace DB
   *
   * A step is a row of `Nodes`, `Joins` or `Aggregations`, by its kind (`CapturedStepKind`). What every
   * step reports is the one element of its `Statistics`, and its stages are the elements of its
-  * `Stages`, named by a `StageName`; a join has its stages as the fields of its row of the same names,
+  * `Stages`, named by `Name`; a join has its stages as the fields of its row of the same names,
   * `Main`, `Build` and `Probe`, and an aggregation as `Main`, `Partial` and `Final`. What only a join reports are fields of its row in `Joins`, and
   * what only an aggregation reports, of its row in `Aggregations`. What a step reports about a runtime
   * filter it built is not stored (`isStoredGroup`).
@@ -51,7 +51,7 @@ struct StagePlacement
 {
     /// The name of the stage, as `IQueryPlanStep::getStepGroupName` returns it.
     std::string_view name;
-    /// Its value of the `StageName` enum of `Stages.Name`.
+    /// Its value in `Stages.Name`.
     std::string_view value;
 };
 
@@ -68,9 +68,9 @@ const GroupPlacement & placementOf(MetricGroupKey group);
 /// inputs of the join were swapped.
 const GroupPlacement & joinSidePlacement(MetricGroupKey group, bool swapped);
 
-/// Every stage name a step can report, in the order of their values of `StageName`.
+/// Every stage name a step can report.
 std::span<const StagePlacement> stagePlacements();
-/// Throws for a name no step reports, which `StageName` has no value for.
+/// Throws for a name no step reports, which has no value in `Stages.Name`.
 const StagePlacement & placementOfStage(std::string_view name);
 /// The side of a join that a stage of it belongs to, `Build` or `Probe`: what the join reported about
 /// the stage, such as the time it spent sorting in it, goes to that side. Empty for any other stage.
@@ -90,7 +90,5 @@ std::string_view fieldName(MetricKey key);
 /// The metric a field of a group is, for formatting it. Null for a field that is not a metric.
 std::optional<MetricKey> metricOfField(std::string_view field);
 
-/// The `Enum` type of `Stages.Name`, as a type name, built from the stage table.
-String stageNameEnumType();
 
 }
