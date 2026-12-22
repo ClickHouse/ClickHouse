@@ -4,7 +4,9 @@
 #include <Common/ThreadPool_fwd.h>
 #include <Common/ConcurrentBoundedQueue.h>
 #include <Common/SharedMutex.h>
+#include <base/defines.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -225,8 +227,98 @@ struct LogLocation
 {
     ChangelogFileDescriptionPtr file_description;
     size_t position;
-    size_t entry_size;
     size_t size_in_file;
+};
+
+/// Like `LogLocation`, but does not own the file reference, so a lookup copies no `shared_ptr`.
+/// Valid until the next change of the `LogLocationIndex` it came from.
+struct LogLocationView
+{
+    const ChangelogFileDescriptionPtr & file_description;
+    size_t position;
+    size_t size_in_file;
+};
+
+/// Locations of the log entries [firstIndex(), lastIndex()], with no gaps.
+/// One 16-byte slot per entry, and one file reference per run of entries in the same file.
+/// Not thread-safe: the caller holds changelog_lock.
+class LogLocationIndex
+{
+public:
+    [[nodiscard]] bool empty() const { return slots.empty(); }
+    [[nodiscard]] size_t size() const { return slots.size(); }
+    /// Precondition for firstIndex and lastIndex: !empty().
+    [[nodiscard]] uint64_t firstIndex() const
+    {
+        chassert(!slots.empty());
+        return first_index;
+    }
+
+    [[nodiscard]] uint64_t lastIndex() const
+    {
+        chassert(!slots.empty());
+        return first_index + slots.size() - 1;
+    }
+
+    [[nodiscard]] bool contains(uint64_t index) const { return !slots.empty() && index >= first_index && index - first_index < slots.size(); }
+
+    /// `index` must be lastIndex() + 1, or any index when the index is empty. Anything else throws LOGICAL_ERROR.
+    void add(uint64_t index, const LogLocation & location);
+
+    [[nodiscard]] std::optional<LogLocationView> find(uint64_t index) const;
+    /// Throws LOGICAL_ERROR if `index` is not located.
+    [[nodiscard]] LogLocationView at(uint64_t index) const;
+
+    /// Drops [firstIndex(), index). Everything if index > lastIndex().
+    void eraseBefore(uint64_t index);
+    /// Drops (index, lastIndex()]. Everything if index < firstIndex().
+    void eraseAfter(uint64_t index);
+    void clear();
+
+    /// Calls f(file) for every run that holds a located entry with index >= from, in index order.
+    template <typename F>
+    void forEachFile(uint64_t from, F && f) const
+    {
+        if (slots.empty() || from > lastIndex())
+            return;
+        for (size_t r = runOf(std::max(from, first_index)); r < runs.size(); ++r)
+            f(runs[r].file);
+    }
+
+    /// Calls f(index, LogLocationView) for every located entry, in index order.
+    template <typename F>
+    void forEach(F && f) const
+    {
+        size_t r = 0;
+        for (size_t i = 0; i < slots.size(); ++i)
+        {
+            const uint64_t index = first_index + i;
+            while (r + 1 < runs.size() && runs[r + 1].first_index <= index)
+                ++r;
+            f(index, LogLocationView{runs[r].file, slots[i].position, slots[i].size_in_file});
+        }
+    }
+
+private:
+    struct Slot
+    {
+        size_t position;
+        size_t size_in_file;
+    };
+
+    struct FileRun
+    {
+        /// Of the front run, it can be below first_index after eraseBefore.
+        uint64_t first_index;
+        ChangelogFileDescriptionPtr file;
+    };
+
+    /// Position in `runs` of the run that holds `index`. Precondition: contains(index).
+    [[nodiscard]] size_t runOf(uint64_t index) const;
+
+    uint64_t first_index = 0;
+    std::deque<Slot> slots;
+    std::vector<FileRun> runs;
 };
 
 /// Read plan built under changelog_lock and executed without it.
@@ -328,7 +420,7 @@ struct LogEntryStorage
     ~LogEntryStorage();
 
     void addEntry(uint64_t index, const LogEntryPtr & log_entry);
-    void addEntryWithLocation(uint64_t index, const LogEntryPtr & log_entry, LogLocation log_location);
+    void addEntryWithLocation(uint64_t index, const LogEntryPtr & log_entry, const LogLocation & log_location);
     /// clean all logs up to (but not including) index
     void cleanUpTo(uint64_t index);
     /// clean all logs after (but not including) index
@@ -410,9 +502,7 @@ struct LogEntryStorage
     /// Sets both latest_logs_cache thresholds to 0. Must be called before any entry is added.
     void ignoreLatestLogsCacheLimits();
 
-    void addLocation(uint64_t index, uint64_t term, int32_t value_type, const LogEntryPtr & log_entry, LogLocation log_location);
-
-    void reserveLocations(size_t count);
+    void addLocation(uint64_t index, uint64_t term, int32_t value_type, const LogEntryPtr & log_entry, const LogLocation & log_location);
 
     void addEntryToLatestCache(uint64_t index, const LogEntryPtr & log_entry);
 
@@ -466,9 +556,7 @@ private:
 
     mutable std::mutex logs_location_mutex;
     std::vector<IndexWithLogLocation> unapplied_indices_with_log_locations;
-    std::unordered_map<uint64_t, LogLocation> logs_location;
-    size_t max_index_with_location = 0;
-    size_t min_index_with_location = 0;
+    LogLocationIndex logs_location;
 
     /// store indices of logs that contain config changes
     std::unordered_set<uint64_t> logs_with_config_changes;
@@ -491,7 +579,7 @@ private:
     /// Append bounded fill cursors covering `file`'s valid runs over [from_index, end_limit).
     /// PRECONDITION: caller holds changelog_lock (shared); from_index is located and its location is in
     /// `file`. Returns the exclusive end of the emitted coverage (== from_index when nothing to emit).
-    /// Bounded by max_index_with_location, never by latest_logs_cache: the cache window moves forward
+    /// Bounded by `logs_location.lastIndex()`, never by latest_logs_cache: the cache window moves forward
     /// with appends, so a cached entry may be evicted before the fill reaches it and gets served from
     /// the already-decoded read-ahead instead of stalling on a replan.
     uint64_t appendRunCursors(
@@ -501,8 +589,8 @@ private:
         uint64_t end_limit) const;
 
     /// Shared N+1 planning step: extend the window with the next file's cursors past `coverage_end`.
-    /// PRECONDITION: `coverage_end` is located and non-zero (caller must guard the zero/unlocated case,
-    /// e.g. the peer site's `if (prev_file)` check), otherwise `logs_location.at` throws std::out_of_range.
+    /// PRECONDITION: `coverage_end` is located or above `logs_location.lastIndex()` (the caller guards 0, e.g. the
+    /// peer site's `if (prev_file)` check); otherwise `logs_location.at` throws `LOGICAL_ERROR`.
     void appendNextFileCursors(LogReadPlan::ReadAheadWindow & window, uint64_t coverage_end) const;
 
     /// Mark a reader closed and remove it from the map. Fill task self-exits asynchronously.
