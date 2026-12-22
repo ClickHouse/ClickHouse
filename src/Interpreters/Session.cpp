@@ -130,9 +130,21 @@ public:
         std::chrono::steady_clock::duration timeout,
         bool throw_if_not_found)
     {
+        /// Destroyed after the lock is released: destroying a session can take long (e.g. it rolls back its transaction).
+        std::shared_ptr<NamedSessionData> expired_session;
         std::unique_lock lock(mutex);
 
         auto it = sessions.find(key);
+        if (it != sessions.end() && it->second->close_time_bucket != std::chrono::steady_clock::time_point{}
+            && it->second->close_time_bucket <= std::chrono::steady_clock::now() && isSharedPtrUnique(it->second))
+        {
+            LOG_TRACE(log, "Close expired session with session_id: {}, user_id: {}", key.session_id, key.user_id);
+            unscheduleCloseSession(*it->second, lock);
+            expired_session = std::move(it->second);
+            sessions.erase(it);
+            it = sessions.end();
+        }
+
         if (it == sessions.end())
         {
             if (throw_if_not_found)
@@ -158,16 +170,7 @@ public:
         if (!isSharedPtrUnique(session))
             throw Exception(ErrorCodes::SESSION_IS_LOCKED, "Session {} is locked by a concurrent client", key.session_id);
 
-        if (session->close_time_bucket != std::chrono::steady_clock::time_point{})
-        {
-            auto bucket_it = close_time_buckets.find(session->close_time_bucket);
-            auto & bucket_sessions = bucket_it->second;
-            bucket_sessions.erase(key);
-            if (bucket_sessions.empty())
-                close_time_buckets.erase(bucket_it);
-
-            session->close_time_bucket = std::chrono::steady_clock::time_point{};
-        }
+        unscheduleCloseSession(*session, lock);
 
         return {session, false};
     }
@@ -241,6 +244,20 @@ private:
 
         LOG_TEST(log, "Schedule closing session with session_id: {}, user_id: {}",
             session.key.session_id, session.key.user_id);
+    }
+
+    void unscheduleCloseSession(NamedSessionData & session, std::unique_lock<std::mutex> &)
+    {
+        if (session.close_time_bucket != std::chrono::steady_clock::time_point{})
+        {
+            auto bucket_it = close_time_buckets.find(session.close_time_bucket);
+            auto & bucket_sessions = bucket_it->second;
+            bucket_sessions.erase(session.key);
+            if (bucket_sessions.empty())
+                close_time_buckets.erase(bucket_it);
+
+            session.close_time_bucket = std::chrono::steady_clock::time_point{};
+        }
     }
 
     void cleanThread()
