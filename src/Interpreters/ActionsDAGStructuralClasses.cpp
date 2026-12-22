@@ -285,7 +285,7 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getFunctionCla
 
     FunctionCall call{
         .function = node.function_base,
-        .state_hash = hashFunctionState(*node.function_base),
+        .state_hash = options.compare_function_state ? hashFunctionState(*node.function_base) : UInt128{},
         .arguments = {},
         .result_type = node.result_type,
         .argument_classes = {},

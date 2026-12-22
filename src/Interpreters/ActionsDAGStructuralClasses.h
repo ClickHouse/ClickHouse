@@ -26,7 +26,8 @@ struct LambdaCapture;
   *   same columns;
   * - they are constants (a `COLUMN` node, or a folded function) with the same value;
   * - they are aliases of nodes of one class: an alias is in the class of its argument;
-  * - they are calls of functions with the same name and the same captured settings (`IFunctionBase::updateHash`),
+  * - they are calls of functions with the same name and the same captured settings (`IFunctionBase::updateHash`, see
+  *   `Options::compare_function_state`),
   *   with the non-constant arguments in the same classes, and with the same types and constants. If the types or the constants
   *   differ, both functions must confirm with `IFunctionBase::hasSameResultFor` that they give the same values: with an `Int64`
   *   column `x`, `x + toUInt8(1)` and `x + toInt32(1)` are in one class, but with a `UInt64` column they are not, because
@@ -62,6 +63,11 @@ public:
     {
         /// For each function name, the name of a function that the substitute class has instead.
         std::vector<std::pair<String, String>> function_substitutions;
+
+        /// Whether the calls must have the same captured settings (`IFunctionBase::updateHash`). The index analysis does not
+        /// compare them: the key DAG captures the settings of the moment the table is loaded, not the settings that computed the
+        /// stored values, and a conversion function captures all format settings, so an unrelated setting stops the match.
+        bool compare_function_state = true;
     };
 
     explicit ActionsDAGStructuralClasses(Options options_);

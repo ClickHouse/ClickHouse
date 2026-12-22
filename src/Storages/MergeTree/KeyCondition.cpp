@@ -1756,7 +1756,7 @@ std::shared_ptr<KeyCondition::KeyStructure> KeyCondition::makeKeyStructure(const
     auto result = std::make_shared<KeyStructure>();
     /// A partition key of the old format has `moduloLegacy` where the predicate has `modulo`, see `MergeTreePartition::adjustPartitionKey`.
     result->classes = std::make_unique<ActionsDAGStructuralClasses>(
-        ActionsDAGStructuralClasses::Options{.function_substitutions = {{"modulo", "moduloLegacy"}}});
+        ActionsDAGStructuralClasses::Options{.function_substitutions = {{"modulo", "moduloLegacy"}}, .compare_function_state = false});
 
     const auto & key_dag = key_expr.getActionsDAG();
     result->classes->addNodes(key_dag);
