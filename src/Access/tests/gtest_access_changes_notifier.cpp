@@ -5,6 +5,9 @@
 #include <Core/UUID.h>
 #include <Common/Exception.h>
 
+#include <new>
+#include <utility>
+
 using namespace DB;
 
 namespace DB::ErrorCodes
@@ -167,4 +170,42 @@ TEST(AccessChangesNotifier, HandlerEnqueuedChangesDeliveredInSameCall)
     /// The User change the Role handler enqueued is delivered within this single sendNotifications() call.
     EXPECT_TRUE(user_change_injected);
     EXPECT_EQ(user_changes_delivered, 1u);
+}
+
+/// If preparing a batch throws before any handler runs (e.g. an allocation hits the memory limit), the batch
+/// must stay in the queue and be delivered by the next sendNotifications() call, otherwise the caches would
+/// miss the change for good.
+TEST(AccessChangesNotifier, BatchKeptIfPreparingItThrows)
+{
+    AccessChangesNotifier notifier;
+
+    size_t total_changes = 0;
+    bool fail_next_copy = false;
+
+    /// Copying the handler into the list of calls in `sendNotifications` throws, like an allocation there can.
+    struct Handler
+    {
+        size_t * total_changes;
+        bool * fail_next_copy;
+
+        Handler(size_t * total_changes_, bool * fail_next_copy_) : total_changes(total_changes_), fail_next_copy(fail_next_copy_) {}
+
+        Handler(const Handler & other) : total_changes(other.total_changes), fail_next_copy(other.fail_next_copy)
+        {
+            if (std::exchange(*fail_next_copy, false))
+                throw std::bad_alloc();
+        }
+
+        void operator()(const std::vector<AccessChangesNotifier::Change> & changes) const { *total_changes += changes.size(); }
+    };
+
+    auto subscription = notifier.subscribeForChanges(AccessEntityType::ROLE, Handler{&total_changes, &fail_next_copy});
+
+    notifier.onEntityRemoved(UUIDHelpers::generateV4(), AccessEntityType::ROLE);
+    fail_next_copy = true; /// after subscribing, which copies the handler too
+    EXPECT_THROW(notifier.sendNotifications(), std::bad_alloc);
+    EXPECT_EQ(total_changes, 0u);
+
+    notifier.sendNotifications();
+    EXPECT_EQ(total_changes, 1u);
 }
