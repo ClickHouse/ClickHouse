@@ -39,6 +39,5 @@ FROM (SELECT number AS l FROM numbers(8)) AS a
 ASOF LEFT JOIN (SELECT number AS r FROM numbers(5)) AS b
     ON a.l % 2 = b.r % 2 AND length(toTypeName(a.l)) >= b.r
 ORDER BY a.l
-SETTINGS query_plan_remove_unused_columns = 1, query_plan_use_new_logical_join_step = 1, enable_parallel_replicas = 0,
-    make_distributed_plan = 1, distributed_plan_execute_locally = 1, distributed_plan_workers_num = 2,
-    distributed_plan_fallback_to_local_execution = 0;
+SETTINGS query_plan_remove_unused_columns = 1, enable_parallel_replicas = 0, make_distributed_plan = 1,
+    distributed_plan_execute_locally = 1, distributed_plan_workers_num = 2, distributed_plan_fallback_to_local_execution = 0;

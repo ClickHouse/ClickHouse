@@ -452,19 +452,9 @@ void JoinExpressionActions::addSourceAssignments(NodeToSourceMapping assignments
     data->source_cache.clear();
 }
 
-JoinExpressionActions::NodeToSourceMapping JoinExpressionActions::getSourceAssignments() const
+const JoinExpressionActions::NodeToSourceMapping & JoinExpressionActions::getSourceAssignments() const
 {
-    NodeToSourceMapping assignments;
-    for (const auto & [node, sources] : data->explicit_sources)
-    {
-        BitSet sources_of_children;
-        for (const auto * child : node->children)
-            sources_of_children |= data->getSources(child);
-
-        if (sources_of_children != sources)
-            assignments.emplace(node, sources);
-    }
-    return assignments;
+    return data->explicit_sources;
 }
 
 JoinActionRef::JoinActionRef(NodeRawPtr node_, std::weak_ptr<JoinExpressionActions::Data> data_)

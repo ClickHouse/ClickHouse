@@ -164,7 +164,6 @@ TEST_F(JoinStepLogicalInputSides, SourceAssignmentSurvivesRoundTrip)
     const auto bytes = serializeStep(*step, current_version);
     const auto restored = deserializeStep(bytes, step->getInputHeaders(), *step, current_version);
 
-    /// Only the constant has an assignment on the wire. The alias gets the relation from it.
     const auto & expression = restored->getJoinOperator().expression;
     ASSERT_EQ(expression.size(), 1);
     EXPECT_EQ(expression.front().getColumnName(), "constant_alias");

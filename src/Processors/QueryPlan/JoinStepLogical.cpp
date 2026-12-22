@@ -3283,7 +3283,7 @@ static VectorWithMemoryTracking<std::pair<size_t, UInt64>> getSerializedSourceAs
     {
         auto it = node_to_id.find(node);
         if (it == node_to_id.end())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot find node '{}' in node map", node->result_name);
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A source assignment of a join is for a node that is not in its actions DAG");
 
         UInt64 mask = 0;
         for (size_t relation : sources)
@@ -3343,7 +3343,8 @@ void JoinStepLogical::serialize(Serialization & ctx) const
             writeIntBinary(UInt8(expression_actions.getInputSlot(input).relation), ctx.out);
     }
 
-    /// A node that reads no input has the relations that the planner or a folded input gave it. The DAG does not have them.
+    /// The DAG does not have the relations assigned to a node that reads no input. Every assignment is written,
+    /// because the reader can have other children for a node (see `__getScalar` in `ActionsDAG::serializeNodes`).
     if (!source_assignments.empty())
     {
         writeVarUInt(source_assignments.size(), ctx.out);
