@@ -161,7 +161,7 @@ public:
     {
     }
 
-    void lock()
+    int lock()
     {
         const std::__libcpp_thread_id self = std::__libcpp_thread_get_current_id();
         if (owner.load(std::memory_order_relaxed) != self)
@@ -169,7 +169,10 @@ public:
             std::__libcpp_mutex_lock(&storage.__mutex);
             owner.store(self, std::memory_order_relaxed);
         }
+        else if (storage.__count == UINT32_MAX)
+            return EAGAIN;
         ++storage.__count;
+        return 0;
     }
 
     bool tryLock()
@@ -181,6 +184,8 @@ public:
                 return false;
             owner.store(self, std::memory_order_relaxed);
         }
+        else if (storage.__count == UINT32_MAX)
+            return false;
         ++storage.__count;
         return true;
     }

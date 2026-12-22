@@ -79,7 +79,7 @@ public:
         if (empty())
             return nullptr;
         SpinLock lock(storage);
-        for (Waiter * waiter = storage.__head; waiter; waiter = waiter->next)
+        for (Waiter * waiter = getHead(); waiter; waiter = waiter->next)
         {
             if (tryClaim(*waiter))
             {
@@ -96,7 +96,7 @@ public:
             return nullptr;
         SpinLock lock(storage);
         Waiter * popped = nullptr;
-        for (Waiter * waiter = storage.__head; waiter;)
+        for (Waiter * waiter = getHead(); waiter;)
         {
             Waiter * next = waiter->next;
             if (tryClaim(*waiter))
@@ -116,7 +116,7 @@ public:
         {
             {
                 SpinLock lock(storage);
-                if (!storage.__head)
+                if (empty())
                     return;
             }
             if (!silk::spinWait([&] { return empty(); }))
@@ -143,7 +143,9 @@ private:
         std::__libcpp_condvar_t & storage;
     };
 
-    [[nodiscard]] bool empty() const { return !std::atomic_ref(storage.__head).load(std::memory_order_relaxed); }
+    [[nodiscard]] Waiter * getHead() const { return std::atomic_ref(storage.__head).load(std::memory_order_relaxed); }
+
+    [[nodiscard]] bool empty() const { return !getHead(); }
 
     void setHead(Waiter * waiter) { std::atomic_ref(storage.__head).store(waiter, std::memory_order_relaxed); }
 

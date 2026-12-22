@@ -32,8 +32,7 @@ int __libcpp_recursive_mutex_init(__libcpp_recursive_mutex_t * m)
 
 int __libcpp_recursive_mutex_lock(__libcpp_recursive_mutex_t * m)
 {
-    RecursiveMutex(*m).lock();
-    return 0;
+    return RecursiveMutex(*m).lock();
 }
 
 bool __libcpp_recursive_mutex_trylock(__libcpp_recursive_mutex_t * m)

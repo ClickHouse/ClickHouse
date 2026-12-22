@@ -47,7 +47,7 @@ def main():
             Result.from_commands_run(
                 name="Tests",
                 command=f"ctest --test-dir {build_dir} -L libcxx_external_threading_tests"
-                f" --timeout 300 --output-on-failure --parallel {Utils.cpu_count()}",
+                f" --no-tests=error --timeout 300 --output-on-failure --parallel {Utils.cpu_count()}",
             )
         )
     Result.create_from(results=results, stopwatch=stop_watch).complete_job()
