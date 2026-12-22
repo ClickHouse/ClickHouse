@@ -9,6 +9,11 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int CORRUPTED_DATA;
+}
+
 /// Returns `num_bytes` contiguous bytes read from `in` and advances it past them.
 /// Points into the buffer of `in` if the data is already there, into `buffer` otherwise.
 static const char * readContiguousBytes(ReadBuffer & in, size_t num_bytes, PaddedPODArray<char> & buffer)
@@ -119,12 +124,12 @@ void SegmentedPostingListCodec::decode(ReadBuffer & in, PostingList & postings, 
 
     for (size_t i = 0; i < num_blocks; i++)
     {
-        decodeBlock(segment_data.payload, std::span(current_segment.data(), BLOCK_SIZE));
+        decodeBlock(segment_data.payload, std::span(current_segment.data(), BLOCK_SIZE), /*is_first_block=*/ i == 0);
         postings.addMany(BLOCK_SIZE, current_segment.data());
     }
     if (tail_size)
     {
-        decodeBlock(segment_data.payload, std::span(current_segment.data(), tail_size));
+        decodeBlock(segment_data.payload, std::span(current_segment.data(), tail_size), /*is_first_block=*/ num_blocks == 0);
         postings.addMany(tail_size, current_segment.data());
     }
 }
@@ -141,11 +146,11 @@ void SegmentedPostingListCodec::decode(ReadBuffer & in, PaddedPODArray<UInt32> &
 
     for (size_t i = 0; i < num_blocks; i++)
     {
-        decodeBlock(segment_data.payload, std::span(row_ids.data() + out_pos, BLOCK_SIZE));
+        decodeBlock(segment_data.payload, std::span(row_ids.data() + out_pos, BLOCK_SIZE), /*is_first_block=*/ i == 0);
         out_pos += BLOCK_SIZE;
     }
     if (tail_size)
-        decodeBlock(segment_data.payload, std::span(row_ids.data() + out_pos, tail_size));
+        decodeBlock(segment_data.payload, std::span(row_ids.data() + out_pos, tail_size), /*is_first_block=*/ num_blocks == 0);
 }
 
 void SegmentedPostingListCodec::serializeTo(WriteBuffer & out, TokenPostingsInfo & info) const
@@ -199,7 +204,7 @@ void SegmentedPostingListCodec::encodeBlock(std::span<uint32_t> segment)
     segment_descriptor.compressed_data_size = compressed_data.size() - segment_descriptor.compressed_data_offset;
 }
 
-void SegmentedPostingListCodec::decodeBlock(std::span<const std::byte> & in, std::span<uint32_t> out)
+void SegmentedPostingListCodec::decodeBlock(std::span<const std::byte> & in, std::span<uint32_t> out, bool is_first_block)
 {
     chassert(!out.empty() && out.size() <= BLOCK_SIZE);
     chassert(block_codec);
@@ -210,6 +215,7 @@ void SegmentedPostingListCodec::decodeBlock(std::span<const std::byte> & in, std
 
     /// Restore the original array from the decompressed delta values.
     std::inclusive_scan(out.begin(), out.end(), out.begin(), std::plus<uint32_t>{}, prev_row_id);
+    checkPostingListRowIdsOrder(out, prev_row_id, is_first_block);
     prev_row_id = out.back();
 }
 
@@ -266,11 +272,22 @@ void PostingListCodecBitpacking::decode(ReadBuffer & in, PaddedPODArray<UInt32> 
     impl.decode(in, row_ids, buffer);
 }
 
+/// `readSafe` bounds the bytes it reads but takes the containers as they are stored. The readers rely on strictly
+/// increasing row ids, and `toUint32Array` writes one row id per set bit of a bitset into a buffer sized by
+/// its stored cardinality.
+static void checkBitmapContainers(const PostingList & postings)
+{
+    const char * reason = nullptr;
+    if (!roaring::api::roaring_bitmap_internal_validate(&postings.roaring, &reason))
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted posting list segment: {}", reason);
+}
+
 void PostingListCodecNone::decode(ReadBuffer & in, PostingList & postings, PaddedPODArray<char> & buffer) const
 {
     size_t num_bytes = 0;
     readVarUInt(num_bytes, in);
     postings = PostingList::readSafe(readContiguousBytes(in, num_bytes, buffer), num_bytes);
+    checkBitmapContainers(postings);
 }
 
 void PostingListCodecNone::decode(ReadBuffer & in, PaddedPODArray<UInt32> & row_ids, PaddedPODArray<char> & buffer) const
