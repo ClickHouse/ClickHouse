@@ -131,6 +131,11 @@ run "With the privilege" "CREATE TABLE $db.t2 (s String) ENGINE = MergeTree ORDE
 $CLICKHOUSE_CLIENT -q "GRANT dictGet ON $db.dict TO $user"
 run "MODIFY QUERY dictGet through WITH with the privilege" "ALTER TABLE $db.mv_dst ON CLUSTER test_shard_localhost MODIFY QUERY WITH '$db.dict' AS n SELECT toString(dictGet(n, 'value', toUInt64(1))) AS s FROM $db.dst"
 
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE IF EXISTS $db.mv_dst SYNC;
+    DROP DICTIONARY IF EXISTS $db.dict;
+    DROP TABLE IF EXISTS $db.dict_src, $db.dst, $db.src, $db.lw, $db.j, $db.rsrc, $db.t, $db.t2, $db.t_ttl SYNC;
+"
 $CLICKHOUSE_CLIENT -q "DROP USER $user"
 $CLICKHOUSE_CLIENT -q "DROP FUNCTION ${db}_demangle"
 $CLICKHOUSE_CLIENT -q "DROP FUNCTION ${db}_self"

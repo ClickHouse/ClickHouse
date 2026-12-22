@@ -56,6 +56,7 @@ run "Replicated database" "RESTORE TABLE $db.t AS ${db}_repl.t FROM $backup FORM
 $CLICKHOUSE_CLIENT -q "GRANT INTROSPECTION ON *.* TO $user"
 run "ON CLUSTER with the privilege" "RESTORE TABLE $db.t ON CLUSTER test_shard_localhost FROM $backup FORMAT Null" "$db"
 
+$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS $db.t SYNC"
 $CLICKHOUSE_CLIENT -q "DROP DATABASE ${db}_repl SYNC"
 $CLICKHOUSE_CLIENT -q "DROP FUNCTION ${db}_demangle"
 $CLICKHOUSE_CLIENT -q "DROP USER $user"
