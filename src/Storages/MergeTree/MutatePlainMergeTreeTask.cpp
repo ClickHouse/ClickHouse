@@ -240,6 +240,9 @@ bool MutatePlainMergeTreeTask::executeStep()
                     if (storage.hasLeaderElection())
                         transaction.setPublishFenceEpoch(admission_epoch);
 
+                    /// Also when the result is empty (the mutation has deleted all the rows of the part).
+                    transaction.setPublishesResultOfReplacedParts();
+
                     storage.renameTempPartAndReplaceUnlocked(new_part, transaction, lock, /*rename_in_transaction=*/ false);
                     transaction.commit(lock);
                 }
