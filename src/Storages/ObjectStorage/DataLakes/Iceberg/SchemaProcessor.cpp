@@ -1740,6 +1740,7 @@ DataTypePtr IcebergSchemaProcessor::getFieldType(
 * float -> double
 * decimal(P, S) -> decimal(P', S) where P' > P
 * unknown -> any type (Iceberg v3; `unknown` has no values but NULL)
+* date -> timestamp, timestamp_ns (Iceberg v3)
 * This function checks if `old_type` and `new_type` satisfy to one of these conditions.
 **/
 bool IcebergSchemaProcessor::allowPrimitiveTypeConversion(const String & old_type_arg, const String & new_type_arg)
@@ -1753,6 +1754,7 @@ bool IcebergSchemaProcessor::allowPrimitiveTypeConversion(const String & old_typ
     allowed_type_conversion |= (old_type == f_int) && (new_type == f_long);
     allowed_type_conversion |= (old_type == f_float) && (new_type == f_double);
     allowed_type_conversion |= (old_type == f_unknown);
+    allowed_type_conversion |= (old_type == f_date) && (new_type == f_timestamp || new_type == f_timestamp_ns);
     if (old_type.starts_with("decimal(") && old_type.ends_with(')') && new_type.starts_with("decimal(") && new_type.ends_with(")"))
     {
         auto [old_precision, old_scale] = parseDecimal(old_type);
@@ -1917,6 +1919,17 @@ std::shared_ptr<ActionsDAG> IcebergSchemaProcessor::getSchemaTransformationDag(
                 else if (allowPrimitiveTypeConversion(old_type, new_type))
                 {
                     node = &dag->addCast(*old_node, getFieldType(field, f_type, required), name, nullptr);
+                }
+                else
+                {
+                    throw Exception(
+                        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                        "Can't cast type {} to type {}, field id is {}, old schema id is {}, new schema id is {}",
+                        old_type,
+                        new_type,
+                        id,
+                        old_id,
+                        new_id);
                 }
                 outputs.push_back(node);
             }
