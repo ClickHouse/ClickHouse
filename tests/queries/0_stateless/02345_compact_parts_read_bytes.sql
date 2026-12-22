@@ -3,6 +3,8 @@
 SET allow_prefetched_read_pool_for_remote_filesystem=0;
 SET allow_prefetched_read_pool_for_local_filesystem=0;
 SET max_threads = 1;
+-- The test checks the reads of one query on one replica.
+SET enable_parallel_replicas = 0;
 SET remote_read_min_bytes_for_seek = 100000;
 SET force_read_through_distributed_cache=0;
 SET merge_tree_min_rows_for_concurrent_read_for_remote_filesystem=163840;
