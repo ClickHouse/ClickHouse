@@ -17,6 +17,8 @@ PartitionsStatistics calculateStatisticsForParts(const std::vector<MergeTreeData
         partition_stats.total_size += part->getExistingBytesOnDisk();
         partition_stats.delete_ttl_applied_at
             = std::max(partition_stats.delete_ttl_applied_at, part->ttl_infos.delete_ttl_applied_at);
+        partition_stats.group_by_ttl_applied_at
+            = std::max(partition_stats.group_by_ttl_applied_at, part->ttl_infos.group_by_ttl_applied_at);
         partition_stats.recompression_ttl_applied_at
             = std::max(partition_stats.recompression_ttl_applied_at, part->ttl_infos.recompression_ttl_applied_at);
     }
@@ -27,6 +29,7 @@ PartitionsStatistics calculateStatisticsForParts(const std::vector<MergeTreeData
 void applyInMemoryTTLMergeTimes(
     PartitionsStatistics & partitions_stats,
     const PartitionIdToTTLs & delete_merge_times,
+    const PartitionIdToTTLs & group_by_merge_times,
     const PartitionIdToTTLs & recompress_merge_times,
     bool use_stored_times)
 {
@@ -41,10 +44,12 @@ void applyInMemoryTTLMergeTimes(
         if (!use_stored_times)
         {
             stats.delete_ttl_applied_at = 0;
+            stats.group_by_ttl_applied_at = 0;
             stats.recompression_ttl_applied_at = 0;
         }
 
         apply(stats.delete_ttl_applied_at, delete_merge_times, partition_id);
+        apply(stats.group_by_ttl_applied_at, group_by_merge_times, partition_id);
         apply(stats.recompression_ttl_applied_at, recompress_merge_times, partition_id);
     }
 }
