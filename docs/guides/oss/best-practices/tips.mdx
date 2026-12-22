@@ -122,19 +122,55 @@ Use at least a 10 GB network, if possible. 1 Gb will also work, but it will be m
 
 ## Huge Pages {#huge-pages}
 
-Always set transparent huge pages to `madvise`. On older kernels (before 5.9), THP set to `always` can cause significant performance degradation — the kernel spends excessive time on memory defragmentation, especially on systems with 64 GB+ of RAM. Kernel 5.9 introduced proactive compaction, which handles THP much better, but ClickHouse still warns at startup if THP is set to `always`, so `madvise` is the recommended setting regardless of kernel version.
+Transparent huge pages (THP) let the Linux kernel manage memory in 2 MB pages instead of 4 KB pages. The system-wide mode is set in `/sys/kernel/mm/transparent_hugepage/enabled` and is one of `always`, `madvise` or `never`.
+
+It is not recommended to run ClickHouse server or ClickHouse Keeper with THP set to `always`:
+
+- When a process uses memory in small, scattered pieces, the kernel can allocate a whole 2 MB page to hold only a few KB of data. The resident memory (RSS) of the process can then be much larger than the memory it really needs. The server can reach `max_server_memory_usage` prematurely, or the process can be killed by the OOM killer.
+- When `memory_worker_dynamic_hard_limit` is enabled (the default), THP can cause ClickHouse server to excessively lower its effective `max_server_memory_usage`. Queries and merges can then fail with `MEMORY_LIMIT_EXCEEDED` when memory use is well below the configured limit.
+
+If THP is set to `always` and is not disabled for the process, ClickHouse server logs a warning at startup that begins with `Linux transparent hugepages are set to "always"`. The warning is also shown in `system.warnings`.
+
+Use either of the following methods to avoid these problems.
+
+### Disable THP for the ClickHouse process {#disable-thp-for-the-process}
+
+The `transparent_huge_pages` setting only affects the process that reads it. Set it to `disabled` in the configuration of every ClickHouse server and every standalone ClickHouse Keeper, then restart them:
+
+```xml
+<clickhouse>
+    <transparent_huge_pages>disabled</transparent_huge_pages>
+</clickhouse>
+```
+
+This does not require changes to the host, so it is useful where you do not control the host configuration, such as in Kubernetes. It is safe to set even if THP is already off.
+
+On Linux 6.18 and newer, memory that explicitly requests huge pages with `madvise(MADV_HUGEPAGE)` can still use them when the setting is `disabled`. On older kernels, `disabled` overrides these requests.
+
+### Set the system-wide mode {#set-the-system-wide-mode}
+
+To set THP to `madvise` until the next reboot:
 
 ```bash
 $ echo 'madvise' | sudo tee /sys/kernel/mm/transparent_hugepage/enabled
 ```
 
-If you want to modify the transparent huge pages setting permanently, editing the `/etc/default/grub` to add the `transparent_hugepage=madvise` to the `GRUB_CMDLINE_LINUX_DEFAULT` option:
+Restart ClickHouse afterwards, because memory already in huge pages is not converted back.
 
-```bash
-$ GRUB_CMDLINE_LINUX_DEFAULT="transparent_hugepage=madvise ..."
+To make the change permanent, use your distribution's supported method to add `transparent_hugepage=madvise` to the kernel command line. For example, on Debian and Ubuntu, add it to `GRUB_CMDLINE_LINUX_DEFAULT` in `/etc/default/grub`:
+
+```text
+GRUB_CMDLINE_LINUX_DEFAULT="transparent_hugepage=madvise ..."
 ```
 
-After that, run the `sudo update-grub` command then reboot to take effect.
+Then run `sudo update-grub` and reboot.
+
+### jemalloc THP options {#jemalloc-thp-options}
+
+The jemalloc memory allocator used by ClickHouse has its own `thp` option, which you can set with the `MALLOC_CONF` environment variable of the ClickHouse server or ClickHouse Keeper process. By default, jemalloc does not change how THP is used.
+
+- `MALLOC_CONF=thp:never` tells the kernel not to use huge pages for the memory that jemalloc allocates for ClickHouse, even if the system-wide mode is `always`. It does not affect other memory of the process, and ClickHouse server still logs the startup warning. Use the `transparent_huge_pages` setting instead if your ClickHouse version supports it.
+- `MALLOC_CONF=thp:always` makes jemalloc explicitly request huge pages when the system-wide mode is `madvise`. This is not recommended, because it can cause the problems described above even though the system-wide mode is not `always`. On Linux 6.18 and newer, setting `transparent_huge_pages` to `disabled` does not override it.
 
 ## Hypervisor configuration {#hypervisor-configuration}
 
