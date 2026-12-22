@@ -574,9 +574,20 @@ void DiskDistributedMergeTreeRemotePart::prepareRead(
     }
     else
     {
-        range_reader = [address_copy = address, part_name_copy = part_name, file = *path_in_part, settings](size_t offset, size_t size, char * to)
+        range_reader = [address_copy = address, part_name_copy = part_name, file = *path_in_part, settings, failed = read_failed](
+            size_t offset, size_t size, char * to)
         {
-            readRangeOfFileOfRemotePart(address_copy, part_name_copy, file, offset, size, to, settings);
+            try
+            {
+                readRangeOfFileOfRemotePart(address_copy, part_name_copy, file, offset, size, to, settings);
+            }
+            catch (...)
+            {
+                /// The replica has stopped or it does not have the part anymore. This read fails,
+                /// and the part is opened again for the next ones, from a replica that has it.
+                failed->store(true, std::memory_order_relaxed);
+                throw;
+            }
         };
     }
 
