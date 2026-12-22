@@ -5,7 +5,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-SCRIPTS_DIR=$(mktemp -d "${CLICKHOUSE_TMP}/06733_scripts_XXXXXX")
+SCRIPTS_DIR=$(mktemp -d "${CLICKHOUSE_TMP}/06401_scripts_XXXXXX")
 trap 'rm -rf "${SCRIPTS_DIR}"' EXIT
 
 cat > "${SCRIPTS_DIR}/cat.sh" << 'SCRIPT'
