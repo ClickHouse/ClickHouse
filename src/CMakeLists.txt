@@ -808,6 +808,7 @@ target_link_libraries(
         clickhouse_common_zookeeper
         clickhouse_dictionaries_embedded
         clickhouse_parsers
+        clickhouse_parsers_dialects
         ch_contrib::lz4
         Poco::JSON
     PUBLIC
@@ -1113,6 +1114,10 @@ if (ENABLE_TESTS)
         ch_contrib::lz4)
 
     target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::heks)
+
+    if (ENABLE_BUZZHOUSE)
+        target_link_libraries(unit_tests_dbms PRIVATE clickhouse_buzzhouse_proto)
+    endif()
 
     if (USE_PULSAR)
         target_link_libraries(unit_tests_dbms PRIVATE clickhouse_pulsar_proto)
