@@ -4,7 +4,7 @@
 
 # https://github.com/ClickHouse/ClickHouse/issues/143714
 # A zero-width Parquet Decimal (an empty `BYTE_ARRAY` value or statistic, or `FIXED_LEN_BYTE_ARRAY` of length 0) is rejected.
-# The `BYTE_ARRAY` Decimal(9, 0) files hold 5, '', -1 and 5, 7 with empty min/max statistics.
+# The `BYTE_ARRAY` Decimal(9, 0) files hold '', 5, -1 and 5, 7 with empty min/max statistics.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
