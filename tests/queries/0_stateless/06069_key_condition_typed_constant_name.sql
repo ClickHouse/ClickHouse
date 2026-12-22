@@ -98,13 +98,18 @@ DROP TABLE t_pk;
 -- https://github.com/ClickHouse/ClickHouse/pull/139025#discussion_r4873280692
 SET enable_named_columns_in_function_tuple = 0;
 SET session_timezone = 'UTC';
+-- The key depends on the time zone of the context that computes it, and a merge computes it in another context: https://github.com/ClickHouse/ClickHouse/issues/138278
 CREATE TABLE t_tz(x UInt64) ENGINE = MergeTree ORDER BY cityHash64(toString(tuple(x, toDateTime(0)))) SETTINGS index_granularity = 1;
+SYSTEM STOP MERGES t_tz;
 INSERT INTO t_tz SELECT number FROM numbers(1000);
 CREATE TABLE t_tz64 (x UInt64) ENGINE = MergeTree ORDER BY cityHash64(toString(tuple(x, toDateTime64(0, 3)))) SETTINGS index_granularity = 1;
+SYSTEM STOP MERGES t_tz64;
 INSERT INTO t_tz64 SELECT number FROM numbers(1000);
 CREATE TABLE t_tz_dynamic (x UInt64) ENGINE = MergeTree ORDER BY cityHash64(toString(tuple(x, CAST(toDateTime(0), 'Dynamic')))) SETTINGS index_granularity = 1;
+SYSTEM STOP MERGES t_tz_dynamic;
 INSERT INTO t_tz_dynamic SELECT number FROM numbers(1000);
 CREATE TABLE t_tz_json (x UInt64) ENGINE = MergeTree ORDER BY cityHash64(toString(tuple(x, CAST(map('a', toDateTime(0)), 'JSON')))) SETTINGS index_granularity = 1;
+SYSTEM STOP MERGES t_tz_json;
 INSERT INTO t_tz_json SELECT number FROM numbers(1000);
 SET session_timezone = 'Asia/Kolkata';
 -- Compare with the result without the key: the test is about index analysis, not about the formatting of the time.
