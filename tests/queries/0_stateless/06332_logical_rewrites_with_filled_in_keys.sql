@@ -58,6 +58,13 @@ SELECT countIf(explain LIKE '%indexHint(%') FROM (EXPLAIN SYNTAX run_query_tree_
 SELECT '-- with one it is not';
 SELECT countIf(explain LIKE '%indexHint(%') FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT x, y, count() FROM t_filled_in_keys GROUP BY GROUPING SETS ((x, y), (x, y, x = 1 AND y = 1)) HAVING x < y AND y < 3 SETTINGS optimize_and_compare_chain = 1);
 
+SELECT '-- a key that is rewritten is not the expression that its Nullable copies for group_by_use_nulls are:';
+SELECT '-- a key with a contradiction, and a key with a redundant comparison, are kept as they are written';
+SELECT (number > 5 AND number < 3) AS p, count() FROM numbers(3) GROUP BY p WITH ROLLUP ORDER BY p SETTINGS group_by_use_nulls = 1, optimize_redundant_comparisons = 1;
+SELECT (number > 5 AND number < 3) AS p, count() FROM numbers(3) GROUP BY p WITH ROLLUP ORDER BY p SETTINGS group_by_use_nulls = 1, optimize_redundant_comparisons = 0;
+SELECT (number > 1 AND number > 0) AS p, count() FROM numbers(3) GROUP BY p WITH CUBE ORDER BY p SETTINGS group_by_use_nulls = 1, optimize_redundant_comparisons = 1;
+SELECT (number > 1 AND number > 0) AS p, count() FROM numbers(3) GROUP BY p WITH CUBE ORDER BY p SETTINGS group_by_use_nulls = 1, optimize_redundant_comparisons = 0;
+
 SELECT '-- the filter of such a query is still rewritten: it is evaluated before the keys are filled in';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT x, count() FROM t_filled_in_keys WHERE x = 1 AND y = 1 AND x = 1 GROUP BY GROUPING SETS ((x, y), (x = 1 AND y = 1)) SETTINGS optimize_and_compare_chain = 1) WHERE explain LIKE 'WHERE%';
 SELECT '-- and so is a query whose keys are not filled in';

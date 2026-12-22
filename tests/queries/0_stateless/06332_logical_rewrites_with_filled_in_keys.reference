@@ -99,6 +99,18 @@
 1
 -- with one it is not
 0
+-- a key that is rewritten is not the expression that its Nullable copies for group_by_use_nulls are:
+-- a key with a contradiction, and a key with a redundant comparison, are kept as they are written
+0	3
+\N	3
+0	3
+\N	3
+0	2
+1	1
+\N	3
+0	2
+1	1
+\N	3
 -- the filter of such a query is still rewritten: it is evaluated before the keys are filled in
 WHERE (__table1.x = 1) AND (__table1.y = 1)
 -- and so is a query whose keys are not filled in
