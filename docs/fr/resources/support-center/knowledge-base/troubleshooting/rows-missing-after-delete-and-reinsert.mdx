@@ -1,0 +1,114 @@
+---
+title: 'Pourquoi des lignes manquent-elles après leur suppression et leur réinsertion ?'
+sidebarTitle: 'Lignes manquantes après suppression et réinsertion'
+slug: /resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert
+description: "Un INSERT qui répète un bloc antérieur est ignoré par la déduplication des insertions, même si les lignes ont été supprimées entre-temps. Comment le vérifier et comment réinsérer les données."
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Data Ingestion', 'Settings']
+keywords: ['insert deduplication', 'deduplicate_insert', 'insert_deduplication_token', 'INSERT_WAS_DEDUPLICATED', 'replicated_deduplication_window', 'DELETE', 'missing rows']
+---
+
+La cause la plus probable est la déduplication des insertions. ClickHouse conserve les valeurs de hachage des derniers blocs insérés et, lorsqu&#39;un `INSERT` transmet un bloc contenant exactement les mêmes données, il le considère comme une nouvelle tentative et l&#39;ignore. Supprimer les lignes n&#39;efface pas cette valeur de hachage : le second `INSERT` indique donc une réussite, mais n&#39;écrit rien. Pour réinsérer les données, attribuez à l&#39;`INSERT` son propre [`insert_deduplication_token`](/fr/reference/settings/session-settings/insert#insert_deduplication_token).
+
+## Exemple {#example}
+
+La déduplication est activée par défaut pour les tables répliquées, y compris les tables d&#39;un service ClickHouse Cloud. Une table `MergeTree` simple ne conserve aucun journal de déduplication, sauf si vous définissez `non_replicated_deduplication_window`, ce que fait cet exemple pour vous permettre de reproduire ce comportement sur un serveur unique :
+
+```sql
+CREATE TABLE orders
+(
+    id UInt32,
+    status String
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS non_replicated_deduplication_window = 100;
+
+INSERT INTO orders VALUES (1, 'new'), (2, 'new');
+INSERT INTO orders VALUES (3, 'new');
+
+DELETE FROM orders WHERE id IN (1, 2);
+
+INSERT INTO orders VALUES (1, 'new'), (2, 'new');
+
+SELECT * FROM orders ORDER BY id;
+```
+
+```text
+   ┌─id─┬─status─┐
+1. │  3 │ new    │
+   └────┴────────┘
+```
+
+Le dernier `INSERT` est identique au premier octet pour octet ; il est donc ignoré. Les lignes `1` et `2` ne figurent pas dans la table.
+
+## Vérifier que l&#39;insertion a été dédupliquée {#confirm-that-the-insert-was-deduplicated}
+
+Le bloc ignoré est consigné dans [`system.part_log`](/fr/reference/system-tables/part_log) sous la forme d&#39;un événement `NewPart` associé à l&#39;erreur `INSERT_WAS_DEDUPLICATED` :
+
+```sql
+SYSTEM FLUSH LOGS;
+
+SELECT
+    part_name,
+    rows,
+    errorCodeToName(error) AS error_name,
+    exception
+FROM system.part_log
+WHERE database = currentDatabase() AND table = 'orders' AND event_type = 'NewPart'
+ORDER BY event_time_microseconds;
+```
+
+```text
+   ┌─part_name─┬─rows─┬─error_name──────────────┬─exception─────────────────┐
+1. │ all_1_1_0 │    2 │ OK                      │                           │
+2. │ all_2_2_0 │    1 │ OK                      │                           │
+3. │ all_4_4_0 │    2 │ INSERT_WAS_DEDUPLICATED │ The part was deduplicated │
+   └───────────┴──────┴─────────────────────────┴───────────────────────────┘
+```
+
+L&#39;événement de profilage `DuplicatedInsertedBlocks` de la requête `INSERT` dans `system.query_log` est lui aussi supérieur à zéro.
+
+## Insérer de nouveau les données {#insert-the-data-again}
+
+Transmettez un jeton de déduplication que vous n&#39;avez encore jamais utilisé. Lorsqu&#39;un jeton est fourni, ClickHouse compare ce jeton plutôt que le hachage des données :
+
+```sql
+INSERT INTO orders SETTINGS insert_deduplication_token = 'reload-2026-12-01' VALUES (1, 'new'), (2, 'new');
+
+SELECT * FROM orders ORDER BY id;
+```
+
+```text
+   ┌─id─┬─status─┐
+1. │  1 │ new    │
+2. │  2 │ new    │
+3. │  3 │ new    │
+   └────┴────────┘
+```
+
+Un jeton conserve la protection contre les réessais : si le même statement est envoyé deux fois avec le même jeton, le second est ignoré. Pour la même raison, ne réutilisez pas un jeton pour des données différentes.
+
+Vous pouvez aussi désactiver la déduplication pour ce seul statement. Toute nouvelle tentative d&#39;un tel `INSERT` écrit alors les lignes deux fois :
+
+```sql
+INSERT INTO orders SETTINGS deduplicate_insert = 'disable' VALUES (1, 'new'), (2, 'new');
+```
+
+<Note>
+  Depuis ClickHouse 26.2, [`deduplicate_insert`](/fr/reference/settings/session-settings/deduplicate-insert#deduplicate_insert) est défini sur `enable` par défaut, et `SET insert_deduplicate = 0` ne suffit plus à lui seul à désactiver la déduplication. Sur les versions antérieures, utilisez `insert_deduplicate = 0`.
+</Note>
+
+## Ce qui détermine si un bloc est un doublon {#what-decides-whether-a-block-is-a-duplicate}
+
+* Le hachage porte sur l&#39;intégralité d&#39;un bloc inséré. Un `INSERT` contenant des lignes différentes, un nombre de lignes différent ou une seule valeur modifiée n&#39;est pas considéré comme un doublon. Dans l&#39;exemple, insérer uniquement la ligne `(1, 'new')` aurait fonctionné.
+* `ALTER TABLE ... DELETE` et `DELETE FROM` conservent les valeurs de hachage stockées. `TRUNCATE TABLE` et `ALTER TABLE ... DROP PARTITION` suppriment les valeurs de hachage des données qu&#39;ils effacent : les mêmes données peuvent donc être réinsérées par la suite.
+* Les tables Replicated conservent les valeurs de hachage des [`replicated_deduplication_window`](/fr/reference/settings/merge-tree-settings/replicated-deduplication-window#replicated_deduplication_window) blocs les plus récents (10000 par défaut) et suppriment celles qui sont plus anciennes que [`replicated_deduplication_window_seconds`](/fr/reference/settings/merge-tree-settings/replicated-deduplication-window#replicated_deduplication_window_seconds) (une heure par défaut). Un bloc identique inséré après que son hachage est sorti de la fenêtre est accepté.
+* Les tables `MergeTree` non répliquées n&#39;effectuent de déduplication que si [`non_replicated_deduplication_window`](/fr/reference/settings/merge-tree-settings/other#non_replicated_deduplication_window) est défini. Sa valeur par défaut est `0`.
+
+Pour une description complète, consultez [Déduplication des insertions lors des réessais](/fr/concepts/features/operations/insert/deduplicating-inserts-on-retries).
+
+## Autre cause : lecture depuis une réplique en retard {#another-cause-reading-from-a-replica-that-is-behind}
+
+Si le service possède plusieurs répliques et que les requêtes `DELETE`, `INSERT` et `SELECT` ne sont pas toutes envoyées à la même réplique, la requête `SELECT` peut s&#39;exécuter sur une réplique qui n&#39;a pas encore reçu les nouvelles lignes. Celles-ci apparaissent quelques instants plus tard, sans aucune intervention. Consultez [Comment garantir la cohérence des lectures de données dans ClickHouse](/fr/resources/support-center/knowledge-base/data-management/read-consistency) pour découvrir comment lire vos propres écritures.

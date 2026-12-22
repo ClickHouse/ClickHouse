@@ -1,0 +1,22 @@
+--- No grants on the source
+necessary to have the grant READ ON ORACLE
+necessary to have the grant READ ON ORACLE
+necessary to have the grant WRITE ON ORACLE
+(ACCESS_DENIED)
+--- READ
+(ALL_CONNECTION_TRIES_FAILED)
+(ALL_CONNECTION_TRIES_FAILED)
+necessary to have the grant WRITE ON ORACLE
+(ACCESS_DENIED)
+--- WRITE
+necessary to have the grant READ ON ORACLE
+necessary to have the grant READ ON ORACLE
+(ALL_CONNECTION_TRIES_FAILED)
+(ACCESS_DENIED)
+--- READ and WRITE
+(ALL_CONNECTION_TRIES_FAILED)
+(ALL_CONNECTION_TRIES_FAILED)
+(ALL_CONNECTION_TRIES_FAILED)
+ok
+--- A table that exists needs only the grants on the table
+(ALL_CONNECTION_TRIES_FAILED)

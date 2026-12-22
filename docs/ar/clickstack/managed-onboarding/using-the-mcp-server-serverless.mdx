@@ -1,0 +1,292 @@
+---
+title: 'ربط وكيل ذكاء اصطناعي بخادم MCP'
+sidebarTitle: 'ربط وكيل ذكاء اصطناعي'
+description: 'فعّل خادم MCP لخدمة ClickHouse Observability لديك، واربط Claude Code أو Cursor أو VS Code أو Codex أو OpenCode أو أي عميل MCP آخر، ثم اطلب من وكيلك التحقيق في السجلات والتتبّعات والمقاييس.'
+doc_type: 'guide'
+keywords: ['ClickHouse Observability', 'MCP', 'بروتوكول سياق النموذج', 'خادم ClickStack MCP', 'وكيل ذكاء اصطناعي', 'Claude', 'Claude Code', 'Claude Desktop', 'Cursor', 'VS Code', 'Codex', 'OpenCode', 'OAuth', 'التحقيق']
+hidden: true
+custom_edit_url: null
+hide_advert: true
+---
+
+<Info>
+  **باختصار**
+
+  فعّل خادم MCP البعيد من إعدادات خدمتك، وأضفه إلى عميل الذكاء الاصطناعي الذي تستخدمه حاليًا، ثم سجّل الدخول بحساب ClickHouse Cloud. بعدها، اسأل وكيلك عن بيانات القياس عن بُعد بلغة طبيعية. لا حاجة إلى إدارة أي مفتاح API ولا إلى نشر أي مكوّن.
+
+  الوقت المطلوب: نحو 10 دقائق
+</Info>
+
+## لماذا تربط وكيلًا {#why-connect-an-agent}
+
+نعتقد أن معظم عمليات التحقيق ستبدأ بوكيل. تصف أنت العَرَض، فيتحقق الوكيل من الخدمات التي تغيّرت، ويعثر على الأخطاء الكامنة وراء التغيير، ويتتبع طلبًا بطيئًا وصولًا إلى الـ span المسؤول عنه. وللاستفادة القصوى من ClickHouse Observability، اربط وكيلًا فور بدء تدفق البيانات.
+
+يتيح خادم MCP الخاص بـ ClickStack لوكيلك طريقتين لمساعدتك في التحقيق:
+
+* **[أدوات مصممة لغرض محدد](/ar/clickstack/observability/mcp#capabilities).** تنفّذ كل أداة خطوة من خطوات التحقيق: مقارنة معدل الأخطاء وزمن الانتقال لكل خدمة بنافذة زمنية سابقة، أو تجميع السجلات في أنماط متكررة، أو تحديد ما يميّز الطلبات الفاشلة عن السليمة، أو إظهار أين استُهلك الوقت في تتبّع ما. وقد أظهرت تقييماتنا أن ذلك يعني إجابات أدق، واستدعاءات أقل للأدوات، ونتائج أكثر اتساقًا بين تشغيل وآخر.
+* **SQL كحلّ احتياطي.** عندما لا تستطيع أي أداة الإجابة عن سؤال ما، ينفّذ الوكيل استعلامات ClickHouse SQL مباشرةً.
+
+في اختبار الأداء الذي أجريناه على خمسة سيناريوهات لحوادث، تفوّق وكيل يستخدم هذه الأدوات بفارق يتراوح بين 7 و20 نقطة مئوية على النموذج نفسه حين يقتصر على الوصول عبر SQL. ويشرح المقال [How we build and evaluate our MCP server for SRE agents](https://clickhouse.com/blog/benchmarking-the-clickstack-mcp-server-with-hdx-evals) المنهجية والنتائج.
+
+<Note>
+  **لا توجد بيانات بعد؟**
+
+  يحتاج الوكيل إلى بيانات القياس عن بُعد لإجراء التحقيق. ابدأ بدليل [تزويد تطبيقك بأدوات جمع بيانات الرصد باستخدام OpenTelemetry](/ar/clickstack/managed-onboarding/instrument-application-serverless)، أو أرسل دفعة من عينة البيانات كما هو موضح في [ربط مُجمِّع OpenTelemetry](/ar/clickstack/managed-onboarding/setting-up-your-opentelemetry-collector-serverless#send-sample-data).
+</Note>
+
+## المتطلبات المسبقة {#prerequisites}
+
+* خدمة ClickHouse Observability تستقبل بيانات القياس عن بُعد. إذا لم تكن لديك خدمة بعد، فاتبع [دليل بدء الاستخدام](/ar/clickstack/observability/getting-started).
+* عميل ذكاء اصطناعي يدعم خوادم MCP البعيدة. توفر خدمتك إعدادًا جاهزًا لكلٍّ من Claude Code وCursor وVS Code وCodex وOpenCode، إلى جانب URL يمكن استخدامه مع أي عميل آخر، مثل Claude Desktop.
+* صلاحية تفعيل خادم MCP لخدمتك، أو مسؤول يمكنه تفعيله نيابةً عنك.
+
+## اربط وكيلك {#connect-your-agent}
+
+استخدم العميل الذي تعمل عليه حاليًا، إذ تتناول الخطوات أدناه كل عميل على حدة. وبدءًا من تسجيل الدخول، تعتمد الأمثلة على [Claude Code](https://code.claude.com/docs). ومن المتوقع أن تكون خطوات تسجيل الدخول ونتائج التحقيق مماثلة في العملاء الأخرى.
+
+<Steps>
+  <Step title="فعّل خادم MCP البعيد" id="turn-on-the-remote-mcp-server">
+    افتح خدمة ClickHouse Observability، واختر **إعدادات الفريق** من الشريط الجانبي، ثم **وكلاء الذكاء الاصطناعي** ضمن **المطوّر**. يظل خادم MCP البعيد معطّلًا إلى أن تشغّله.
+
+    شغّل **خادم MCP البعيد**. ستتغير حالته إلى **مفعّل**، وتظهر أسفله علامة تبويب لكل عميل.
+  </Step>
+
+  <Step title="أضف الخادم إلى عميلك" id="add-the-server-to-your-client">
+    اختر علامة التبويب الخاصة بالعميل الذي تستخدمه. تقدّم لك كل علامة تبويب أمرًا أو زرًا أو عنوان URL.
+
+    <Tabs>
+      <Tab title="Claude Code" id="claude-code">
+        <div className="ch-image-lg">
+          <Frame>
+            ![صفحة وكلاء الذكاء الاصطناعي في إعدادات الفريق مع تفعيل خادم MCP البعيد، وتحديد علامة التبويب Claude Code، وأمر claude mcp add جاهز للنسخ](/images/clickstack/getting-started/observability-mcp-ai-agents-enabled.png)
+          </Frame>
+        </div>
+
+        انقر على **Copy**، ثم الصق الأمر في الطرفية داخل الدليل الذي تعمل فيه:
+
+        ```shell wrap
+        claude mcp add clickstack --transport http "https://mcp.clickhouse.cloud/clickstack?serviceId=<your-service-id>"
+        ```
+
+        يضيف Claude Code الخادم للدليل الحالي فقط. ولاستخدامه في جميع مشاريعك، أضف `--scope user` إلى الأمر.
+      </Tab>
+
+      <Tab title="Claude Desktop" id="claude-desktop">
+        يتصل Claude Desktop عبر موصل مخصص لا يحتاج إلا إلى عنوان URL. اختر علامة التبويب **Other** وانسخ عنوان URL.
+
+        <div className="ch-image-lg">
+          <Frame>
+            ![صفحة وكلاء الذكاء الاصطناعي مع تحديد علامة التبويب Other، ويظهر فيها عنوان URL الخاص بخادم MCP لنسخه](/images/clickstack/getting-started/observability-mcp-ai-agents-other.png)
+          </Frame>
+        </div>
+
+        بعد ذلك، في Claude Desktop:
+
+        1. افتح **Customize → Connectors**.
+        2. اختر **+**، ثم **Add custom connector**.
+        3. أدخل اسمًا مثل `ClickHouse Observability`، والصق عنوان URL، ثم اختر **Add**.
+        4. اختر الموصل الجديد، ثم **Connect**.
+      </Tab>
+
+      <Tab title="Cursor" id="cursor">
+        <div className="ch-image-lg">
+          <Frame>
+            ![صفحة وكلاء الذكاء الاصطناعي مع تحديد علامة التبويب Cursor، ويظهر فيها الزر Add to Cursor ورابط Manual setup](/images/clickstack/getting-started/observability-mcp-ai-agents-cursor.png)
+          </Frame>
+        </div>
+
+        اختر **Add to Cursor** لفتح Cursor والخادم جاهز للتثبيت. ولإضافته يدويًا، اختر **Manual setup** ثم الصق كود JSON المعروض في إعدادات MCP في Cursor.
+      </Tab>
+
+      <Tab title="VS Code" id="vs-code">
+        <div className="ch-image-lg">
+          <Frame>
+            ![صفحة وكلاء الذكاء الاصطناعي مع تحديد علامة التبويب VS Code، ويظهر فيها الزر Add to VS Code ورابط Manual setup](/images/clickstack/getting-started/observability-mcp-ai-agents-vs-code.png)
+          </Frame>
+        </div>
+
+        انقر على **Add to VS Code** لفتح VS Code والخادم جاهز للتثبيت. يتطلب ذلك الإصدار 1.101 أو أحدث من VS Code، مع تفعيل دعم MCP في Copilot Chat. ولإضافته يدويًا، انقر على **Manual setup** والصق شيفرة JSON المعروضة في الملف `.vscode/mcp.json`.
+      </Tab>
+
+      <Tab title="Codex" id="codex">
+        <div className="ch-image-lg">
+          <Frame>
+            ![صفحة وكلاء الذكاء الاصطناعي مع تحديد علامة التبويب Codex، وتظهر فيها الأمر codex mcp add والأمر codex mcp login](/images/clickstack/getting-started/observability-mcp-ai-agents-codex.png)
+          </Frame>
+        </div>
+
+        انقر على **Copy**، ثم الصق الأمر في طرفية:
+
+        ```shell wrap
+        codex mcp add clickstack --url "https://mcp.clickhouse.cloud/clickstack?serviceId=<your-service-id>"
+        ```
+
+        يفتح Codex متصفحك لتسجيل الدخول. إذا لم يحدث ذلك، فشغّل الأمر التالي:
+
+        ```shell
+        codex mcp login clickstack
+        ```
+      </Tab>
+
+      <Tab title="OpenCode" id="opencode">
+        <div className="ch-image-lg">
+          <Frame>
+            ![صفحة وكلاء الذكاء الاصطناعي مع تحديد علامة التبويب OpenCode، ويظهر فيها الأمر opencode mcp add والأمر opencode mcp auth](/images/clickstack/getting-started/observability-mcp-ai-agents-opencode.png)
+          </Frame>
+        </div>
+
+        انقر على **Copy**، ثم الصق الأمر في طرفية داخل مجلد مشروعك. أضف `--global` لاستخدام الخادم في جميع مشاريعك:
+
+        ```shell wrap
+        opencode mcp add clickstack --url "https://mcp.clickhouse.cloud/clickstack?serviceId=<your-service-id>"
+        ```
+
+        ثم سجّل الدخول:
+
+        ```shell
+        opencode mcp auth clickstack
+        ```
+      </Tab>
+
+      <Tab title="أخرى" id="other">
+        <div className="ch-image-lg">
+          <Frame>
+            ![صفحة وكلاء الذكاء الاصطناعي مع تحديد علامة التبويب أخرى، ويظهر فيها عنوان URL الخاص بخادم MCP لإضافته كخادم MCP من نوع Streamable HTTP](/images/clickstack/getting-started/observability-mcp-ai-agents-other.png)
+          </Frame>
+        </div>
+
+        انسخ عنوان URL وأضِفه إلى العميل لديك كخادم MCP من نوع Streamable HTTP، ليسجّل العميل الدخول بعد ذلك باستخدام OAuth.
+      </Tab>
+    </Tabs>
+
+    يتضمن عنوان URL معرّف الخدمة الخاص بك، ولذلك تُوجَّه طلبات الوكيل إلى هذه الخدمة. ولا يحتوي العنوان على أي بيانات سرية. إذ تسجّل الدخول بحساب ClickHouse Cloud الخاص بك عند أول اتصال للعميل، فلا حاجة إلى نسخ مفتاح API أو تخزينه أو تدويره. ولا يُستخدم هنا API key لاستيعاب البيانات الذي ترسل به بيانات القياس عن بُعد.
+  </Step>
+
+  <Step title="تسجيل الدخول" id="sign-in">
+    عند اتصال العميل لأول مرة، تُفتح صفحة ClickHouse في متصفحك. ابدأ session في Claude Code:
+
+    ```shell
+    claude
+    ```
+
+    يُبلغ Claude Code بأن أحد خوادم MCP يحتاج إلى المصادقة. شغّل `/mcp`، واختر `clickstack`، ثم اختر **Authenticate**.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![قائمة خوادم MCP في Claude Code تعرض الخادم clickstack بالحالة needs sign-in](/images/clickstack/getting-started/observability-mcp-claude-code-sign-in.png)
+      </Frame>
+    </div>
+
+    تسألك الصفحة عمّا إذا كنت تريد ربط العميل. سجّل الدخول، إذا طُلب منك ذلك، باستخدام الحساب الذي تستخدمه في ClickHouse Observability، ثم اختر **Connect app**. بعد ذلك يستخدم الوكيل الأدوات ضمن الصلاحيات الحالية لحسابك.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![صفحة ClickHouse تسأل عمّا إذا كنت تريد ربط Claude Code بـ ClickHouse MCP، مع زرّي Cancel وConnect app](/images/clickstack/getting-started/observability-mcp-connect-app.png)
+      </Frame>
+    </div>
+
+    يؤكد Claude Code نجاح العملية بالرسالة `Signed in and connected to clickstack.`
+  </Step>
+
+  <Step title="تحقق من الاتصال" id="check-the-connection">
+    اطرح على وكيلك سؤالاً يتطلب الوصول إلى بياناتك:
+
+    ```text
+    Which ClickHouse Observability sources can you see, and what is in each?
+    ```
+
+    يُحدِّد Claude Code اسم الأداة التي يريد تشغيلها، ويطلب الإذن قبل تشغيلها لأول مرة.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Claude Code يطلب الموافقة على تشغيل أداة clickstack List Sources and Connections](/images/clickstack/getting-started/observability-mcp-claude-code-approval.png)
+      </Frame>
+    </div>
+
+    بعد الموافقة على الاستدعاء، يستعرض مصادرك الخاصة بالسجلات والتتبّعات والمقاييس والجلسات، مع ملخص لما يحتويه كلٌّ منها. كما يعرض الأمر `/mcp` في Claude Code الخادم `clickstack` بحالة متصل، إلى جانب أدواته.
+  </Step>
+</Steps>
+
+## مثال على تحقيق {#an-example-investigation}
+
+هذا القسم مثال توضيحي، وليس خطوة عليك اتباعها. يعرض تحقيقًا حقيقيًا أجراه Claude Code على Encore، وهو تطبيق تجريبي لحجز التذاكر أبلغ عملاؤه عن مشكلات في تسجيل الدخول. ستختلف بياناتك وأسئلتك بطبيعة الحال.
+
+يصف الموجّه العَرَض كما أُبلغ عنه، ويترك اختيار الأدوات للوكيل:
+
+```text wrap
+Customers of Encore, our ticketing app, say that signing in sometimes hangs for a few seconds and then fails, and that it comes and goes. Use ClickStack to find out what is failing, when it happens and what the root cause is. Show the evidence for each step.
+```
+
+في هذا التشغيل، أجاب Claude عن السؤالين الأولين بأرقام مستمدة من بيانات القياس عن بُعد: أيّ طلب يفشل وبأيّ خطأ، وما الدقائق العشر من كل ساعة التي يحدث فيها الفشل.
+
+<div className="ch-image-lg">
+  <Frame>
+    ![Claude Code يجيب عن موجّه تسجيل الدخول بعد 13 استدعاءً لأدوات clickstack، محددًا الخدمة المتعثرة والخطأ، ومُدرجًا النوافذ الزمنية في كل ساعة التي يفشل فيها تسجيل الدخول](/images/clickstack/getting-started/observability-mcp-investigation-prompt.png)
+  </Frame>
+</div>
+
+توصّل إلى ذلك في أقل من دقيقتين وبـ13 استدعاءً للأدوات، منطلقًا من جميع الخدمات وصولًا إلى طلب واحد:
+
+1. **Service Health** فحصت الخدمات الست جميعها وأشارت إلى خدمة واحدة، هي `identity-service`، بسبب معدل الأخطاء فيها.
+2. **Time-Series Chart** رسمت عمليات تسجيل الدخول والأخطاء وزمن الانتقال p95 في حاويات مدة كل منها 5 دقائق، ما أظهر أن حالات الفشل تقع في الدقائق العشر نفسها من كل ساعة.
+3. **Aggregation Table** جمّعت مقاطع التتبع لتلك الخدمة وسجلات التحذير الخاصة بها حسب العملية والرسالة، فتبيّن أن كل عملية تسجيل دخول فاشلة كانت انتهاء مهلة أثناء انتظار اتصال بقاعدة البيانات.
+4. **Time-Series Chart**، وهذه المرة على المقاييس، أظهرت أن الطلبات المنتظرة وحالات انتهاء المهلة في مجمّع الاتصالات ترتفع وتنخفض تبعًا لعدد العاملين في مهمة تنظيف.
+5. **Search Events** قرأت أسطر السجل الخاصة بمهمة التنظيف نفسها للاطلاع على جدولها الزمني وإعداداتها.
+6. **Trace Waterfall** فتحت عملية تسجيل دخول فاشلة واحدة: ثلاث ثوانٍ في انتظار اتصال، دون تشغيل أي استعلام.
+
+استخدمت كل خطوة أداة مصممة لغرض محدد، ولم يحتج Claude إلى SQL مباشر في هذه الحالة.
+
+كان السبب الجذري مهمة تنظيف تشغّل 32 عاملًا لكل pod على مجمّع اتصالات مشترك يضم 20 اتصالًا بقاعدة البيانات. فلمدة عشر دقائق في كل ساعة، كانت المهمة تُشبِع المجمّع، فتبقى طلبات تسجيل الدخول عالقة خلف عمليات حذف تستغرق 11 ثانية حتى تبلغ مهلة الاتصال البالغة 3 ثوانٍ.
+
+<div className="ch-image-lg">
+  <Frame>
+    ![Claude Code يوضّح السبب الجذري، وهو مهمة تنظيف تُشبِع مجمّع اتصالات مشتركًا بقاعدة البيانات، متبوعًا بخيارات الإصلاح وما لم يتمكن من تحديده](/images/clickstack/getting-started/observability-mcp-investigation-root-cause.png)
+  </Frame>
+</div>
+
+تذكر الإجابة أيضًا ما لم تتمكن بيانات القياس عن بُعد من إظهاره، لتعرف ما الذي لا يزال يحتاج إلى تحقق. يختلف المسار الذي يسلكه الوكيل من تشغيل إلى آخر ومن عميل إلى آخر، لكن جميع العملاء يعملون بالأدوات نفسها، لذا ينبغي أن تكون النتيجة متقاربة.
+
+## موجّهات لبياناتك الخاصة {#prompts-for-your-own-data}
+
+صِف العَرَض كما أُبلغت به، ودَع الوكيل يختار الأدوات. وإن لم يكن لديك عَرَض محدد تتقصّاه، فهذه الموجّهات تصلح لأي خدمة لديها سجلات وبيانات تتبّع:
+
+* `Check the health of my services over the last hour compared with the same time yesterday. Which ones need attention?`
+* `What are the most common error patterns in the logs for <service>? Are any of them new?`
+* `Find a slow or failing trace from <service> and show me where the time went.`
+* `Create a dashboard with the error rate and p95 latency for <service>.`
+
+يُرشد ذكرُ اسم الخادم في الموجّه، كما في «Use ClickStack»، الوكيلَ إلى المكان الذي يبحث فيه عندما تكون لديك أدوات أخرى متصلة.
+
+## الأدوات التي ستراها {#tools-you-will-see}
+
+يذكر الوكيل اسم كل أداة عندما يطلب موافقتك. وفيما يلي أكثر الأدوات التي ستصادفها. وللاطلاع على كل ما تغطيه الأدوات، بما في ذلك لوحات المعلومات والتنبيهات وعمليات البحث المحفوظة، راجع صفحة [خادم MCP في ClickStack](/ar/clickstack/observability/mcp#capabilities).
+
+| الأداة                                                          | وظيفتها                                                                                            |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| **Service Health**                                              | تقارن معدل النقل ومعدل الأخطاء وزمن الانتقال لكل خدمة بنافذة زمنية سابقة.                          |
+| **Event Pattern Mining**                                        | تجمع السجلات أو مقاطع التتبع في [أنماط](/ar/clickstack/observability/features/event-patterns) متكررة. |
+| **Emerging &amp; Disappeared Signals**                          | تكشف الأنماط التي ظهرت حديثًا أو اختفت مقارنةً بقيمة مرجعية.                                       |
+| **Compare Events: Target vs Baseline**                          | تكشف [السمات التي تختلف](/ar/clickstack/observability/features/event-deltas) بين مجموعتين من الأحداث. |
+| **Trace Waterfall**                                             | تُعيد تتبّعًا واحدًا على هيئة شجرة من مقاطع التتبع.                                                |
+| **Search Events**، **Aggregation Table**، **Time-Series Chart** | تتيح تصفّح الصفوف، وإجراء التجميع، ورسم مخططات القيم بمرور الوقت.                                  |
+| **Raw SQL Query**                                               | تُشغّل استعلامات ClickHouse SQL لتنفيذ ما يتعذّر على الأدوات الأخرى التعبير عنه.                   |
+
+تُوسَم كل أداة إما بأنها للقراءة فقط أو بأنها تُجري تغييرًا ما، مثل حفظ لوحة معلومات، كي يتمكّن العميل من طلب الإذن قبل أن يعدّل الوكيل أي شيء. وفي Claude Code، يعرض الأمر `/mcp` جميع الأدوات مع وسم كلٍّ منها.
+
+## إذا تعذّر الاتصال {#if-it-does-not-connect}
+
+* إذا لم تُفتح صفحة تسجيل الدخول، فافتحها من العميل الذي تستخدمه. في Claude Code، شغّل `/mcp`، واختر `clickstack`، ثم اختر **Authenticate**. في Codex، شغّل `codex mcp login clickstack`. في OpenCode، شغّل `opencode mcp auth clickstack`.
+* إذا لم يكتمل تسجيل الدخول، فتحقق من أن المتصفح لا يحظر إعادة التوجيه، ثم أعد المحاولة. ويجب أن يملك الحساب الذي تسجّل الدخول به صلاحية الوصول إلى الخدمة.
+* إذا لم يظهر `clickstack` في قائمة `/mcp` في Claude Code، فشغّل Claude Code من الدليل الذي نفّذت فيه الأمر، أو أضف الخادم مجددًا باستخدام `--scope user`.
+* إذا تعذّر على العميل الوصول إلى الخادم، فتأكد من أن **خادم MCP البعيد** لا يزال في الحالة **مفعّل**، وأن عنوان URL ينتهي بـ `/clickstack?serviceId=...`. علمًا بأن نقطة النهاية العامة لـ ClickHouse Cloud، التي تنتهي بـ `/mcp`، لا تتضمن أدوات إمكانية المراقبة.
+* إذا أجاب الوكيل عن خدمة غير المقصودة، فانسخ بيانات الاتصال مجددًا من الخدمة التي تريدها، إذ إن قيمة `serviceId` في عنوان URL هي التي تحدد الخدمة التي يستعلم عنها الوكيل.
+* إذا لم يعثر الوكيل على أي بيانات، فاطلب منه توسيع النطاق الزمني، وتحقق في صفحة **بحث** من وجود بيانات للخدمة خلال تلك الفترة.
+* إذا أجاب الوكيل دون استخدام الأدوات، فاطلب منه صراحةً استخدام أدوات `clickstack`. وفي Claude Desktop، تأكد من تفعيل الموصل في الدردشة.
+
+## الخطوات التالية {#next-steps}
+
+* [خادم MCP في ClickStack](/ar/clickstack/observability/mcp): مزيد من التفاصيل حول كل عميل، و[ما تغطيه الأدوات](/ar/clickstack/observability/mcp#capabilities).
+* [كيف نبني خادم MCP الخاص بنا ونقيّمه لوكلاء SRE](https://clickhouse.com/blog/benchmarking-the-clickstack-mcp-server-with-hdx-evals): السيناريوهات التي نختبر عليها الوكلاء، ومقارنة أداء الأدوات باستخدام SQL وحده.
+* [أنماط الأحداث](/ar/clickstack/observability/features/event-patterns) و[فروق الأحداث](/ar/clickstack/observability/features/event-deltas): التحليلات نفسها التي يُجريها الوكيل، ولكن من خلال UI.
+* [Text-to-Dashboard](/ar/clickstack/observability/text-to-dashboard): صِف لوحة المعلومات التي تريدها لتُنشأ لك دون مغادرة UI.
+* [التنبيهات](/ar/clickstack/observability/features/alerts): اطلب من وكيلك تحويل ما توصّل إليه إلى تنبيه، أو أنشئ تنبيهًا بنفسك.

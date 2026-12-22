@@ -7,6 +7,8 @@
 #include <Interpreters/PreparedSets.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 
+#include <boost/functional/hash.hpp>
+
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -16,6 +18,7 @@ namespace DB
 {
 
 class WriteBuffer;
+struct CancellationBudget;
 class IQueryPlanStep;
 class JoinStep;
 class QueryPlan;
@@ -41,6 +44,9 @@ struct PrettyColumnName
         : expression(std::move(expression_)), annotation(std::move(annotation_)) {}
 };
 
+/// The node and the precedence of its parent, which decides the parentheses: `a + b` in `f(a + b)` and in `(a + b) * c`.
+using PrettyNodeCacheKey = std::pair<const ActionsDAG::Node *, int>;
+using PrettyNodeCache = UnorderedMapWithMemoryTracking<PrettyNodeCacheKey, String, boost::hash<PrettyNodeCacheKey>>;
 using PrettyColumnNameMap = UnorderedMapWithMemoryTracking<String, PrettyColumnName>;
 using PrettyRuntimeFilterNameMap = UnorderedMapWithMemoryTracking<String, RuntimeFilterInfo>;
 using PrettySetNameMap = UnorderedMapWithMemoryTracking<FutureSet::Hash, String, PreparedSets::Hashing>;
@@ -83,6 +89,10 @@ struct ExplainFormatSettings
 
 namespace QueryPlanFormat
 {
+    /// Maximum length of one pretty sub-expression. Has the same meaning as `query_plan_max_step_description_length`,
+    /// which is not passed here yet.
+    constexpr size_t MAX_PRETTY_EXPRESSION_LENGTH = 1000;
+
     String trimColumnIdentifier(std::string_view name);
     void formatOutputColumns(const PrettyColumnNameMap & pretty_names, WriteBuffer & out, const IQueryPlanStep & step, const String & prefix);
     /// Input column lists of a join as metric groups, appended to its EXPLAIN ANALYZE report.
@@ -95,16 +105,12 @@ namespace QueryPlanFormat
         const PrettyColumnNameMap & pretty_names,
         const PrettyRuntimeFilterNameMap & runtime_filter_names,
         PrettySetNameMap & subquery_set_names,
+        PrettyNodeCache & cache,
+        CancellationBudget & budget,
+        size_t max_length,
         int parent_precedence = 0);
     String formatColumnPretty(const String & column_name, const UnorderedMapWithMemoryTracking<String, PrettyColumnName> & pretty_names);
     std::string_view getColumnAnnotation(const String & column_name, const ExplainFormatSettings & settings);
-
-    /// Appends under the per-expression length limit, for callers composing several rendered names into
-    /// one. Returns false once the limit is reached, a truncation marker having been appended.
-    bool appendBounded(String & target, std::string_view text);
-
-    /// Enforces the same limit on a composed expression, for text appended without that check.
-    void clipToMaxLength(String & text);
 
     /// `only_built_child_plans` keeps the walk from asking a step to build child plans it does not
     /// already hold, which would make precomputing the names change the work the query does. Rendering

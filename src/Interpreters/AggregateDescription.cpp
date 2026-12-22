@@ -102,37 +102,32 @@ void AggregateDescription::explain(WriteBuffer & out, const std::string & prefix
 
 void AggregateDescription::explainPretty(ExplainFormatSettings & settings) const
 {
-    /// Each rendered argument is bounded on its own, so k of them compose to k times the cap.
-    String pretty;
+    auto & out = settings.out;
 
     if (function)
-        pretty += function->getName();
+        out << function->getName();
 
     const Array & aggregate_parameters = function ? function->getParameters() : parameters;
     bool first_param = true;
     for (const auto & param : aggregate_parameters)
     {
-        pretty += first_param ? "(" : ", ";
+        out << (first_param ? "(" : ", ");
         first_param = false;
-        pretty += applyVisitor(FieldVisitorToString(), param);
+        out << applyVisitor(FieldVisitorToString(), param);
     }
     if (!aggregate_parameters.empty())
-        pretty += ')';
+        out << ')';
 
-    pretty += '(';
+    out << '(';
     bool first = true;
     for (const auto & arg : argument_names)
     {
-        if (!first && !QueryPlanFormat::appendBounded(pretty, ", "))
-            break;
+        if (!first)
+            out << ", ";
         first = false;
-        if (!QueryPlanFormat::appendBounded(pretty, QueryPlanFormat::formatColumnPretty(arg, settings.pretty_names)))
-            break;
+        out << QueryPlanFormat::formatColumnPretty(arg, settings.pretty_names);
     }
-    pretty += ')';
-    QueryPlanFormat::clipToMaxLength(pretty);
-
-    settings.out << pretty;
+    out << ')';
 }
 
 void AggregateDescription::explain(JSONBuilder::JSONMap & map) const
@@ -173,7 +168,7 @@ void AggregateDescription::explain(JSONBuilder::JSONMap & map) const
 }
 
 void serializeAggregateDescriptions(
-    const AggregateDescriptions & aggregates, WriteBuffer & out, bool for_cache_key, const Block * input_header)
+    const AggregateDescriptions & aggregates, WriteBuffer & out, DataTypeBinaryEncodingVersion type_encoding_version, bool for_cache_key, const Block * input_header)
 {
     writeVarUInt(aggregates.size(), out);
     for (const auto & aggregate : aggregates)
@@ -207,7 +202,7 @@ void serializeAggregateDescriptions(
                 writeCacheKeyColumnName(aggregate.argument_names[i], input_header, out);
             else
                 writeStringBinary(aggregate.argument_names[i], out);
-            encodeDataType(argument_types[i], out);
+            encodeDataType(argument_types[i], out, type_encoding_version);
         }
 
         writeStringBinary(aggregate.function->getName(), out);
@@ -258,7 +253,7 @@ void deserializeAggregateDescriptions(AggregateDescriptions & aggregates, ReadBu
 }
 
 void serializeAggregateDescriptionsWithoutArguments(
-    const AggregateDescriptions & aggregates, WriteBuffer & out, bool for_cache_key, const Block * /*input_header*/)
+    const AggregateDescriptions & aggregates, WriteBuffer & out, DataTypeBinaryEncodingVersion type_encoding_version, bool for_cache_key, const Block * /*input_header*/)
 {
     writeVarUInt(aggregates.size(), out);
     for (const auto & aggregate : aggregates)
@@ -273,7 +268,7 @@ void serializeAggregateDescriptionsWithoutArguments(
         const auto & argument_types = aggregate.function->getArgumentTypes();
         writeVarUInt(argument_types.size(), out);
         for (const auto & argument_type : argument_types)
-            encodeDataType(argument_type, out);
+            encodeDataType(argument_type, out, type_encoding_version);
 
         writeVarUInt(aggregate.parameters.size(), out);
         for (const auto & param : aggregate.parameters)
