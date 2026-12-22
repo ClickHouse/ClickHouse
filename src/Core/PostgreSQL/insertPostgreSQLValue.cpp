@@ -1,6 +1,7 @@
 #include <Core/PostgreSQL/insertPostgreSQLValue.h>
 
 #if USE_LIBPQXX
+#include <Core/PostgreSQL/bytea.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
@@ -228,7 +229,8 @@ catch (const std::exception & e)
 
 
 void preparePostgreSQLArrayInfo(
-        UnorderedMapWithMemoryTracking<size_t, PostgreSQLArrayInfo> & array_info, size_t column_idx, DataTypePtr data_type)
+        UnorderedMapWithMemoryTracking<size_t, PostgreSQLArrayInfo> & array_info, size_t column_idx, DataTypePtr data_type,
+        bool decode_bytea)
 {
     const auto * array_type = typeid_cast<const DataTypeArray *>(data_type.get());
     auto nested = array_type->getNestedType();
@@ -284,6 +286,13 @@ void preparePostgreSQLArrayInfo(
         parser = [](std::string & field) -> Field { return pqxx::from_string<double>(field); };
     else if (which.isUUID())
         parser = [](std::string & field) -> Field { return parse<UUID>(field); };
+    else if ((which.isString() || which.isFixedString()) && decode_bytea)
+        parser = [](std::string & field) -> Field
+        {
+            String bytes;
+            decodeBytea(field, bytes);
+            return bytes;
+        };
     else if (which.isString() || which.isFixedString())
         parser = [](std::string & field) -> Field { return field; };
     else if (which.isDate())

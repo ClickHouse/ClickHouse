@@ -1,7 +1,10 @@
 #include <Dictionaries/ExternalQueryBuilder.h>
 
 
+#include <Columns/ColumnNullable.h>
 #include <Columns/IColumn.h>
+#include <Common/Hex.h>
+#include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
@@ -529,6 +532,17 @@ void ExternalQueryBuilder::writeKeyValue(size_t key_index, const IColumn & colum
     const auto & key_description = (*dict_struct.key)[key_index];
     const auto & type = removeNullable(*key_description.type);
     const bool non_null_clickhouse_key = method == CLICKHOUSE_IN_WITH_TUPLES && !column.isNullAt(row);
+
+    if (!bytea_key_columns.empty() && bytea_key_columns.contains(key_description.name) && isStringOrFixedString(type)
+        && !column.isNullAt(row))
+    {
+        const auto * nullable = typeid_cast<const ColumnNullable *>(&column);
+        const auto bytes = (nullable ? nullable->getNestedColumn() : column).getDataAt(row);
+        writeCString("'\\x", out);
+        writeString(hexString(bytes.data(), bytes.size()), out);
+        writeCString("'::bytea", out);
+        return;
+    }
 
     /// CQL has unquoted UUID constants and does not accept a string constant for `uuid` and `timeuuid` columns.
     if (method == CASSANDRA_SEPARATE_PARTITION_KEY && isUUID(type) && !column.isNullAt(row))

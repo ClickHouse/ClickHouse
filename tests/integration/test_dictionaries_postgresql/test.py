@@ -929,6 +929,45 @@ def test_background_dictionary_reconnect(started_cluster):
         )
 
 
+def test_bytea(started_cluster):
+    conn = get_postgres_conn(
+        ip=started_cluster.postgres_ip,
+        database=True,
+        port=started_cluster.postgres_port,
+    )
+    cursor = conn.cursor()
+    cursor.execute("DROP TABLE IF EXISTS test_bytea")
+    cursor.execute("CREATE TABLE test_bytea (k bytea NOT NULL, t text NOT NULL, v bytea NOT NULL)")
+    cursor.execute(
+        r"INSERT INTO test_bytea VALUES ('\xdeadbeef', 'it''s \', '\xc0ff00ee'), ('\x005c27', 'b', 'plain')"
+    )
+
+    keys = "[(unhex('DEADBEEF'), 'it\\'s \\\\'), (unhex('005C27'), 'b'), (unhex('DEADBEEF'), 'b')]"
+    for source in ("TABLE 'test_bytea'", "QUERY 'SELECT k, t, v FROM test_bytea WHERE {condition}'"):
+        # A layout that loads everything, and one that sends the keys to PostgreSQL.
+        for layout in ("COMPLEX_KEY_HASHED", "COMPLEX_KEY_DIRECT"):
+            lifetime = "LIFETIME(0)" if layout == "COMPLEX_KEY_HASHED" else ""
+            node1.query(
+                f"""
+                CREATE OR REPLACE DICTIONARY test.dict_bytea (k String, t String, v String)
+                PRIMARY KEY k, t
+                SOURCE(POSTGRESQL(HOST '{started_cluster.postgres_ip}' PORT {started_cluster.postgres_port}
+                    USER 'postgres' PASSWORD '{pg_pass}' DB 'postgres_database' {source}))
+                {lifetime} LAYOUT({layout}())
+                """
+            )
+            assert (
+                node1.query(f"SELECT hex(dictGet('test.dict_bytea', 'v', arrayJoin({keys})))")
+                == "C0FF00EE\n706C61696E\n\n"
+            )
+            assert node1.query("SELECT hex(k), hex(v) FROM test.dict_bytea ORDER BY k") == (
+                "005C27\t706C61696E\nDEADBEEF\tC0FF00EE\n"
+            )
+
+    node1.query("DROP DICTIONARY test.dict_bytea")
+    cursor.execute("DROP TABLE test_bytea")
+
+
 if __name__ == "__main__":
     cluster.start()
     input("Cluster created, press any key to destroy...")

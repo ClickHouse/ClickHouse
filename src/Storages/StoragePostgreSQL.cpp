@@ -13,6 +13,7 @@
 
 #include <Core/Settings.h>
 #include <Core/PostgreSQL/PoolWithFailover.h>
+#include <Core/PostgreSQL/bytea.h>
 
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
@@ -65,6 +66,7 @@ namespace Setting
 {
     extern const SettingsBool external_table_functions_use_nulls;
     extern const SettingsUInt64 glob_expansion_max_elements;
+    extern const SettingsBool postgresql_decode_bytea;
 }
 
 namespace PostgreSQLSetting
@@ -155,6 +157,20 @@ ColumnsDescription StoragePostgreSQL::getTableStructureFromData(
 namespace
 {
 
+/// The query to get the types of the columns of a remote table from.
+String describeQuery(const Names & columns, const String & schema, const String & table)
+{
+    WriteBufferFromOwnString out;
+    out << "SELECT ";
+    for (size_t i = 0; i < columns.size(); ++i)
+        out << (i ? ", " : "") << doubleQuoteStringPostgreSQL(columns[i]);
+    out << " FROM ";
+    if (!schema.empty())
+        out << doubleQuoteStringPostgreSQL(schema) << ".";
+    out << doubleQuoteStringPostgreSQL(table);
+    return out.str();
+}
+
 class ReadFromPostgreSQL : public SourceStepWithFilter
 {
 public:
@@ -199,6 +215,8 @@ public:
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
     {
         String query;
+        PostgreSQLByteaOptions bytea_options;
+        bytea_options.decode = context->getSettingsRef()[Setting::postgresql_decode_bytea];
         if (remote_table_or_query.isQuery())
         {
             /// The user-provided query is passed to PostgreSQL as is, wrapped into a subquery to project
@@ -225,23 +243,45 @@ public:
             /// All physical columns are pushdown-eligible: a `MATERIALIZED` column is a column of the remote
             /// table (its value is written there on `INSERT` and read back from there), so a predicate over it
             /// is pushed down like one over an ordinary column.
-            query = transformQueryForExternalDatabase(
-                query_info,
-                required_source_columns,
-                storage_snapshot->metadata->getColumns().getAllPhysical(),
-                IdentifierQuotingStyle::DoubleQuotesPostgreSQL,
-                LiteralEscapingStyle::PostgreSQL,
-                remote_table_schema,
-                remote_table_or_query.getTableName(),
-                storage_snapshot->storage.getStorageID(),
-                context,
-                transform_query_limit,
-                {},
-                local_only_columns);
+            auto build_query = [query_info_copy = query_info,
+                                columns = required_source_columns,
+                                snapshot = storage_snapshot,
+                                schema = remote_table_schema,
+                                table = remote_table_or_query.getTableName(),
+                                query_context = context,
+                                transform_query_limit](const NameSet & local_only)
+            {
+                return transformQueryForExternalDatabase(
+                    query_info_copy,
+                    columns,
+                    snapshot->metadata->getColumns().getAllPhysical(),
+                    IdentifierQuotingStyle::DoubleQuotesPostgreSQL,
+                    LiteralEscapingStyle::PostgreSQL,
+                    schema,
+                    table,
+                    snapshot->storage.getStorageID(),
+                    query_context,
+                    transform_query_limit,
+                    {},
+                    local_only);
+            };
+            query = build_query(local_only_columns);
+
+            /// The bytes of a constant are not a valid `bytea` literal, so conditions over `bytea` columns are not pushed
+            /// down. The types of the remote columns are only known once the source is connected. The query to describe
+            /// has no conditions, because such a constant can make the whole query invalid.
+            bytea_options.describe_query = describeQuery(required_source_columns, remote_table_schema, remote_table_or_query.getTableName());
+            bytea_options.rewrite_query = [build_query, local_only = local_only_columns](const NameSet & bytea_columns)
+            {
+                NameSet columns = local_only;
+                columns.insert(bytea_columns.begin(), bytea_columns.end());
+                return build_query(columns);
+            };
         }
         LOG_TRACE(logger, "Query: {}", query);
 
-        pipeline.init(Pipe(std::make_shared<PostgreSQLSource<>>(pool->get(), query, getOutputHeader(), max_block_size)));
+        pipeline.init(Pipe(std::make_shared<PostgreSQLSource<>>(
+            pool->get(), query, getOutputHeader(), max_block_size, String{}, std::move(bytea_options))));
     }
 
     LoggerPtr logger;
@@ -299,13 +339,15 @@ public:
         postgres::ConnectionHolderPtr connection_holder_,
         const String & remote_table_name_,
         const String & remote_table_schema_,
-        const String & on_conflict_)
+        const String & on_conflict_,
+        bool encode_bytea_)
         : SinkToStorage(std::make_shared<const Block>(metadata_snapshot_->getSampleBlock()))
         , metadata_snapshot(metadata_snapshot_)
         , connection_holder(std::move(connection_holder_))
         , remote_table_name(remote_table_name_)
         , remote_table_schema(remote_table_schema_)
         , on_conflict(on_conflict_)
+        , encode_bytea(encode_bytea_)
     {
     }
 
@@ -316,18 +358,23 @@ public:
         auto block = getHeader().cloneWithColumns(chunk.getColumns());
         if (!inserter)
         {
+            /// Empty if there can be no `bytea` columns to encode.
+            String describe_query;
+            if (encode_bytea && std::ranges::any_of(block, [](const auto & column) { return canHoldBytea(column.type); }))
+                describe_query = describeQuery(block.getNames(), remote_table_schema, remote_table_name);
+
             if (on_conflict.empty())
             {
                 inserter = std::make_unique<StreamTo>(connection_holder->get(),
                         remote_table_schema.empty() ? pqxx::table_path({remote_table_name})
-                                                    : pqxx::table_path({remote_table_schema, remote_table_name}), block.getNames());
+                                                    : pqxx::table_path({remote_table_schema, remote_table_name}), block.getNames(), describe_query);
             }
             else
             {
                 inserter = std::make_unique<PreparedInsert>(connection_holder->get(),
                         remote_table_schema.empty() ? pqxx::table_path({remote_table_name})
                                                     : pqxx::table_path({remote_table_schema, remote_table_name}),
-                        block.getNames(), on_conflict);
+                        block.getNames(), on_conflict, describe_query);
             }
         }
 
@@ -351,7 +398,15 @@ public:
                 {
                     WriteBufferFromOwnString ostr;
 
-                    if (isArray(data_types[j]))
+                    if (inserter->isBytea(j) && canHoldBytea(data_types[j]))
+                    {
+                        const Field value = (*columns[j])[i];
+                        if (isArray(data_types[j]))
+                            writeByteaArray(value.safeGet<Array>(), ostr);
+                        else
+                            writeBytea(value.safeGet<String>(), ostr);
+                    }
+                    else if (isArray(data_types[j]))
                     {
                         parseArray((*columns[j])[i], data_types[j], ostr);
                     }
@@ -514,10 +569,17 @@ private:
     {
         pqxx::connection & connection;
         pqxx::work tx;
+        VectorWithMemoryTracking<bool> bytea_columns;
 
-        explicit Inserter(pqxx::connection & connection_)
+        Inserter(pqxx::connection & connection_, const String & describe_query)
             : connection(connection_)
-            , tx(connection) {}
+            , tx(connection)
+        {
+            if (!describe_query.empty())
+                bytea_columns = describeByteaColumns(tx, describe_query);
+        }
+
+        bool isBytea(size_t column) const { return column < bytea_columns.size() && bytea_columns[column]; }
 
         virtual ~Inserter() = default;
 
@@ -530,8 +592,8 @@ private:
         Names columns;
         pqxx::stream_to stream;
 
-        StreamTo(pqxx::connection & connection_, pqxx::table_path table_, Names columns_)
-            : Inserter(connection_)
+        StreamTo(pqxx::connection & connection_, pqxx::table_path table_, Names columns_, const String & describe_query)
+            : Inserter(connection_, describe_query)
             , columns(std::move(columns_))
             , stream(pqxx::stream_to::raw_table(tx, connection.quote_table(table_), connection.quote_columns(columns)))
         {
@@ -551,8 +613,13 @@ private:
 
     struct PreparedInsert : Inserter
     {
-        PreparedInsert(pqxx::connection & connection_, const pqxx::table_path & table, const Names & columns, const String & on_conflict_)
-            : Inserter(connection_)
+        PreparedInsert(
+            pqxx::connection & connection_,
+            const pqxx::table_path & table,
+            const Names & columns,
+            const String & on_conflict_,
+            const String & describe_query)
+            : Inserter(connection_, describe_query)
             , statement_name("insert_" + getHexUIntLowercase(thread_local_rng()))
         {
             WriteBufferFromOwnString buf;
@@ -604,18 +671,25 @@ private:
     StorageMetadataPtr metadata_snapshot;
     postgres::ConnectionHolderPtr connection_holder;
     const String remote_db_name, remote_table_name, remote_table_schema, on_conflict;
+    const bool encode_bytea;
 
     std::unique_ptr<Inserter> inserter;
 };
 
 
 SinkToStoragePtr StoragePostgreSQL::write(
-        const ASTPtr & /*query*/, const StorageMetadataPtr & metadata_snapshot, ContextPtr /* context */, bool /*async_insert*/)
+        const ASTPtr & /*query*/, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
 {
     if (remote_table_or_query.isQuery())
         throw Exception(ErrorCodes::INCORRECT_QUERY, "Cannot write into a PostgreSQL table representing the result of a query");
 
-    return std::make_shared<PostgreSQLSink>(metadata_snapshot, pool->get(), remote_table_or_query.getTableName(), remote_table_schema, on_conflict);
+    return std::make_shared<PostgreSQLSink>(
+        metadata_snapshot,
+        pool->get(),
+        remote_table_or_query.getTableName(),
+        remote_table_schema,
+        on_conflict,
+        local_context->getSettingsRef()[Setting::postgresql_decode_bytea]);
 }
 
 postgres::ConnectionSSLParams StoragePostgreSQL::getSSLParams(const NamedCollection & named_collection)

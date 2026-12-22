@@ -6,10 +6,12 @@
 #include <Processors/ISource.h>
 #include <Processors/Port.h>
 #include <Core/ExternalResultDescription.h>
+#include <Core/Names.h>
 #include <Core/PostgreSQL/insertPostgreSQLValue.h>
 #include <Core/PostgreSQL/ConnectionHolder.h>
 #include <Core/PostgreSQL/Utils.h>
 
+#include <functional>
 #include <memory>
 #include <mutex>
 
@@ -25,6 +27,21 @@ struct PostgreSQLCancelDeleter
     void operator()(pg_cancel * cancel) const noexcept;
 };
 
+/// How to read `bytea` columns.
+struct PostgreSQLByteaOptions
+{
+    /// Convert the values of `bytea` columns into bytes. Otherwise they are read in their text form.
+    bool decode = false;
+
+    /// The query that is described to find the `bytea` columns, with the same columns as the query to execute.
+    /// If empty, it is the query to execute.
+    String describe_query;
+
+    /// Called if there are `bytea` columns, returns the query to execute instead of the original one: a constant to
+    /// compare a `bytea` column with is written in another way than for a column of a text type.
+    std::function<String(const NameSet & bytea_columns)> rewrite_query;
+};
+
 template <typename T = pqxx::ReadTransaction>
 class PostgreSQLSource : public ISource
 {
@@ -37,7 +54,8 @@ public:
         const String & query_str_,
         SharedHeader sample_block,
         UInt64 max_block_size_,
-        const String & structure_hint_ = {});
+        const String & structure_hint_ = {},
+        PostgreSQLByteaOptions bytea_options_ = {});
 
     String getName() const override { return "PostgreSQL"; }
 
@@ -62,12 +80,19 @@ protected:
 private:
     void init(const Block & sample_block);
 
+    /// Finds the `bytea` columns of the result.
+    void prepareBytea();
+
     void finalize(pg_cancel * cancel, pqxx::stream_from * stream_to_close) noexcept;
 
     const UInt64 max_block_size;
     bool auto_commit = true;
     ExternalResultDescription description;
     const String structure_hint;
+    const PostgreSQLByteaOptions bytea_options;
+    /// Empty if there is nothing to decode.
+    VectorWithMemoryTracking<bool> bytea_columns;
+    String decoded_bytea;
 
     std::atomic<bool> started{false};
     /// Asks the read to stop. A signal only: it never takes the teardown from whoever owes it.

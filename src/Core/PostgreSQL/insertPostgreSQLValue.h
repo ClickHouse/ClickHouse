@@ -25,8 +25,10 @@ void insertPostgreSQLValue(
         ExternalResultDescription::ValueType type, DataTypePtr data_type,
         const UnorderedMapWithMemoryTracking<size_t, PostgreSQLArrayInfo> & array_info, size_t idx);
 
+/// `decode_bytea` tells that the array is a `bytea[]` whose elements have to be converted into bytes.
 void preparePostgreSQLArrayInfo(
-        UnorderedMapWithMemoryTracking<size_t, PostgreSQLArrayInfo> & array_info, size_t column_idx, DataTypePtr data_type);
+        UnorderedMapWithMemoryTracking<size_t, PostgreSQLArrayInfo> & array_info, size_t column_idx, DataTypePtr data_type,
+        bool decode_bytea = false);
 
 void insertDefaultPostgreSQLValue(IColumn & column, const IColumn & sample_column);
 

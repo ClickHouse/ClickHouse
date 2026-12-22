@@ -2,6 +2,7 @@
 #include <Common/Exception.h>
 
 #if USE_LIBPQXX
+#include <Core/PostgreSQL/bytea.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnArray.h>
@@ -48,15 +49,9 @@ void PostgreSQLCancelDeleter::operator()(pg_cancel * cancel) const noexcept
 namespace
 {
 
-/// pqxx hands the libpq connection only to its large-object API, as an opaque `void *`.
-struct LibpqConnection : pqxx::largeobject
-{
-    using pqxx::largeobject::raw_connection;
-};
-
 std::unique_ptr<pg_cancel, PostgreSQLCancelDeleter> makeCancelHandle(const pqxx::dbtransaction & tx)
 {
-    std::unique_ptr<pg_cancel, PostgreSQLCancelDeleter> handle(PQgetCancel(static_cast<PGconn *>(LibpqConnection::raw_connection(tx))));
+    std::unique_ptr<pg_cancel, PostgreSQLCancelDeleter> handle(PQgetCancel(getLibpqConnection(tx)));
     if (!handle)
         throw Exception(ErrorCodes::POSTGRESQL_CONNECTION_FAILURE, "Cannot prepare the cancellation of the PostgreSQL query");
     return handle;
@@ -70,10 +65,12 @@ PostgreSQLSource<T>::PostgreSQLSource(
     const std::string & query_str_,
     SharedHeader sample_block,
     UInt64 max_block_size_,
-    const String & structure_hint_)
+    const String & structure_hint_,
+    PostgreSQLByteaOptions bytea_options_)
     : ISource(std::make_shared<const Block>(sample_block->cloneEmpty()))
     , max_block_size(max_block_size_)
     , structure_hint(structure_hint_)
+    , bytea_options(std::move(bytea_options_))
     , connection_holder(std::move(connection_holder_))
     , query_str(query_str_)
 {
@@ -109,6 +106,48 @@ void PostgreSQLSource<T>::init(const Block & sample_block)
     /// pqxx::stream_from uses COPY command, will get error if ';' is present
     if (query_str.ends_with(';'))
         query_str.resize(query_str.size() - 1);
+}
+
+
+template<typename T>
+void PostgreSQLSource<T>::prepareBytea()
+{
+    const auto & sample_block = description.sample_block;
+    if (!bytea_options.decode
+        || std::ranges::none_of(sample_block, [](const auto & column) { return canHoldBytea(column.type); }))
+        return;
+
+    const auto & describe_query = bytea_options.describe_query.empty() ? query_str : bytea_options.describe_query;
+    auto columns = describeByteaColumns(*tx, describe_query);
+
+    /// A result with a wrong number of columns is reported when the first row is read.
+    columns.resize(sample_block.columns());
+
+    NameSet names;
+    for (size_t i = 0; i < columns.size(); ++i)
+    {
+        const auto & column = sample_block.getByPosition(i);
+        columns[i] = columns[i] && canHoldBytea(column.type);
+        if (!columns[i])
+            continue;
+
+        names.insert(column.name);
+        if (description.types[i].first == ExternalResultDescription::ValueType::vtArray)
+            preparePostgreSQLArrayInfo(array_info, i, column.type, /* decode_bytea = */ true);
+    }
+
+    if (names.empty())
+        return;
+
+    bytea_columns = std::move(columns);
+
+    if (bytea_options.rewrite_query)
+    {
+        query_str = bytea_options.rewrite_query(names);
+        if (query_str.ends_with(';'))
+            query_str.pop_back();
+        LOG_TRACE(getLogger("PostgreSQLSource"), "Query with the conditions on bytea columns adjusted: {}", query_str);
+    }
 }
 
 
@@ -194,6 +233,8 @@ void PostgreSQLSource<T>::onStart()
     /// the COPY then - the destructor tears the transaction down.
     if (stop_requested.load())
         return;
+
+    prepareBytea();
 
     LOG_TEST(getLogger("PostgreSQLSource"), "Stream data from database");
     stream = std::make_unique<pqxx::stream_from>(*tx, pqxx::from_query, std::string_view{query_str});
@@ -293,13 +334,21 @@ Chunk PostgreSQLSource<T>::generate()
             {
                 try
                 {
+                    std::string_view value = (*row)[idx];
+                    if (!bytea_columns.empty() && bytea_columns[idx]
+                        && description.types[idx].first != ExternalResultDescription::ValueType::vtArray)
+                    {
+                        decodeBytea(value, decoded_bytea);
+                        value = decoded_bytea;
+                    }
+
                     if (description.types[idx].second)
                     {
                         ColumnNullable & column_nullable = assert_cast<ColumnNullable &>(*columns[idx]);
                         const auto & data_type = assert_cast<const DataTypeNullable &>(*sample.type);
 
                         insertPostgreSQLValue(
-                                column_nullable.getNestedColumn(), (*row)[idx],
+                                column_nullable.getNestedColumn(), value,
                                 description.types[idx].first, data_type.getNestedType(), array_info, idx);
 
                         column_nullable.getNullMapData().emplace_back(false);
@@ -307,7 +356,7 @@ Chunk PostgreSQLSource<T>::generate()
                     else
                     {
                         insertPostgreSQLValue(
-                                *columns[idx], (*row)[idx], description.types[idx].first, sample.type, array_info, idx);
+                                *columns[idx], value, description.types[idx].first, sample.type, array_info, idx);
                     }
                 }
                 catch (Exception & e)
