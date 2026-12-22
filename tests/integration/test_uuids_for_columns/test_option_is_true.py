@@ -1731,7 +1731,15 @@ def test_create_as_table_after_disabling(started_cluster):
         format_source_uuid = column_uuid(node_1, "uuid_tf_format_source", "x")
         assert format_source_uuid == "22222222-2222-4222-8222-222222222222"
 
-        for table in ("uuid_tf_function_source", "uuid_tf_format_source"):
+        node_1.query("DROP TABLE IF EXISTS uuid_tf_concat_source")
+        node_1.query(
+            "CREATE TABLE uuid_tf_concat_source "
+            "AS null(concat('x UInt8 COLUMN_', 'UUID ''33333333-3333-4333-8333-333333333333'''))"
+        )
+        concat_source_uuid = column_uuid(node_1, "uuid_tf_concat_source", "x")
+        assert concat_source_uuid == "33333333-3333-4333-8333-333333333333"
+
+        for table in ("uuid_tf_function_source", "uuid_tf_format_source", "uuid_tf_concat_source"):
             assert "COLUMN_UUID" not in node_1.query(f"SHOW CREATE TABLE {table}")
             assert (
                 node_1.query(
@@ -1770,11 +1778,26 @@ def test_create_as_table_after_disabling(started_cluster):
         for table, copy_table in (
             ("uuid_tf_function_source", "uuid_tf_function_rendered_copy"),
             ("uuid_tf_format_source", "uuid_tf_format_rendered_copy"),
+            ("uuid_tf_concat_source", "uuid_tf_concat_rendered_copy"),
         ):
             rendered = node_1.query(f"SHOW CREATE TABLE {table} FORMAT TSVRaw")
             assert "COLUMN_UUID" not in rendered
             node_1.query(f"DROP TABLE IF EXISTS {copy_table}")
             node_1.query(rendered.replace(table, copy_table))
+
+        payload = "x UInt8 COLUMN_UUID '11111111-1111-4111-8111-111111111111'"
+        payload_sql = payload.replace("'", "''")
+        node_1.query("DROP DATABASE IF EXISTS uuid_payload_review")
+        node_1.query("CREATE DATABASE uuid_payload_review ENGINE = Memory")
+        try:
+            node_1.query(
+                f"CREATE TABLE uuid_payload_review.t AS format('LineAsString', '{payload_sql}')"
+            )
+            assert (
+                node_1.query("SELECT line FROM uuid_payload_review.t FORMAT TSVRaw").strip() == payload
+            )
+        finally:
+            node_1.query("DROP DATABASE uuid_payload_review")
 
         node_1.query("DROP TABLE IF EXISTS uuid_timeseries_copy")
         node_1.query(
@@ -1804,6 +1827,8 @@ def test_create_as_table_after_disabling(started_cluster):
     zero_uuids(node_1.query("SELECT uuid FROM system.columns WHERE table = 'uuid_tf_function_rendered_copy'"))
     assert column_uuid(node_1, "uuid_tf_format_source", "x") == format_source_uuid
     zero_uuids(node_1.query("SELECT uuid FROM system.columns WHERE table = 'uuid_tf_format_rendered_copy'"))
+    assert column_uuid(node_1, "uuid_tf_concat_source", "x") == concat_source_uuid
+    zero_uuids(node_1.query("SELECT uuid FROM system.columns WHERE table = 'uuid_tf_concat_rendered_copy'"))
     copy_table_uuid = node_1.query(
         "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND table = 'uuid_timeseries_copy'"
     ).strip()
@@ -1812,6 +1837,42 @@ def test_create_as_table_after_disabling(started_cluster):
         f"SELECT uuid FROM system.columns WHERE database = currentDatabase() "
         f"AND (table = 'uuid_timeseries_copy' OR table LIKE '%{copy_table_uuid}')"
     ))
+
+
+def test_format_data_argument_is_not_rewritten(started_cluster):
+    """
+    The data argument of `format` can contain text that parses as a column declaration list. It is
+    row data, not a structure, and must be preserved when creating the table and when rendering or
+    recreating its definition.
+    """
+    payload = "x UInt8 COLUMN_UUID '11111111-1111-4111-8111-111111111111'"
+    payload_sql = payload.replace("'", "''")
+
+    db = "uuid_payload_review"
+    node_1.query(f"DROP DATABASE IF EXISTS {db}")
+    node_1.query(f"CREATE DATABASE {db} ENGINE = Memory")
+    try:
+        node_1.query(
+            f"CREATE TABLE {db}.t AS format('LineAsString', '{payload_sql}')"
+        )
+        assert node_1.query(f"SELECT line FROM {db}.t FORMAT TSVRaw").strip() == payload
+    finally:
+        node_1.query(f"DROP DATABASE {db}")
+
+    node_1.query("DROP TABLE IF EXISTS uuid_payload_atomic")
+    node_1.query(
+        "CREATE TABLE uuid_payload_atomic AS format('LineAsString', "
+        f"'{payload_sql}')"
+    )
+    try:
+        rendered = node_1.query("SHOW CREATE TABLE uuid_payload_atomic FORMAT TSVRaw")
+        assert node_1.query("SELECT line FROM uuid_payload_atomic FORMAT TSVRaw").strip() == payload
+        node_1.query("DROP TABLE IF EXISTS uuid_payload_atomic_copy")
+        node_1.query(rendered.replace("uuid_payload_atomic", "uuid_payload_atomic_copy"))
+        assert node_1.query("SELECT line FROM uuid_payload_atomic_copy FORMAT TSVRaw").strip() == payload
+    finally:
+        node_1.query("DROP TABLE IF EXISTS uuid_payload_atomic_copy")
+        node_1.query("DROP TABLE IF EXISTS uuid_payload_atomic")
 
 
 def test_table_function_structure_column_uuid_disabled(started_cluster):
