@@ -865,7 +865,7 @@ void Pipe::calibrateWatermarks(size_t num_streams, const Field & initial_waterma
     if (output_ports.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot calibrate watermarks of an empty Pipe");
 
-    addTransform(std::make_shared<CalibrateWatermarksProcessor>(getSharedHeader(), numOutputPorts(), num_streams, initial_watermark));
+    addTransform(std::make_shared<CalibrateWatermarksProcessor>(getSharedHeader(), numOutputPorts(), num_streams, initial_watermark, /*initial_idle=*/false, /*ended_input_is_idle_=*/true));
 }
 
 void Pipe::setSinks(const Pipe::ProcessorGetterSharedHeaderWithStreamKind & getter)
