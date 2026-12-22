@@ -46,7 +46,7 @@ template <> struct FunctionUnaryArithmeticMonotonicity<NameNegate>
     static bool has() { return true; }
     static IFunction::Monotonicity get(const IDataType & original_type, const Field & left, const Field & right)
     {
-        const IDataType * type = removeLowCardinalityAndNullable(&original_type);
+        const IDataType * type = &removeNullable(removeLowCardinality(original_type));
         const bool is_nullable = original_type.isNullable() || original_type.isLowCardinalityNullable();
 
         /// For compound types (Tuple, Array, etc.) monotonicity analysis is not applicable.

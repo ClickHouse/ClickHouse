@@ -122,7 +122,7 @@ public:
             if (left.isNull() || right.isNull())
                 return is_not_monotonic;
 
-            const auto * type_ptr = removeLowCardinalityAndNullable(&type);
+            const IDataType * type_ptr = &removeNullable(removeLowCardinality(type));
 
             /// `LowCardinality` and `Nullable` carry no time zone of their own.
             const DateLUTImpl * date_lut = &DateLUT::instance();

@@ -44,7 +44,7 @@ public:
 
     [[nodiscard]] Monotonicity getMonotonicityForRange(const IDataType & type, const Field & left, const Field & right) const override
     {
-        const IDataType * type_ptr = removeLowCardinalityAndNullable(&type);
+        const IDataType * type_ptr = &removeNullable(removeLowCardinality(type));
 
         const IFunction::Monotonicity is_not_monotonic;
 
