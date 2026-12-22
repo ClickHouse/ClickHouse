@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: long
+# Tag long: a run takes seconds, but the flaky check runs many copies at once, which pushes a run past 180s
 
 # The `optimizations` option of `EXPLAIN PLAN` shows the plan as it is after the first N optimizations that change the plan
 # as `EXPLAIN PLAN actions = 1` prints it. The fixed checks below do not depend on how many optimizations a query needs; the
@@ -85,7 +87,7 @@ CREATE TABLE t_explain_plan_optimizations_projection (k UInt64, v UInt64, PROJEC
 INSERT INTO t_explain_plan_optimizations_projection SELECT number, number % 100 FROM numbers(10000);
 CREATE TABLE t_explain_plan_optimizations_merge (k UInt64, v UInt64)
     ENGINE = Merge(currentDatabase(), '^t_explain_plan_optimizations(_2)?\$');
-CREATE TABLE t_explain_plan_optimizations_plans (name String, n Int64, plan Array(String)) ENGINE = MergeTree ORDER BY (name, n);
+CREATE TABLE t_explain_plan_optimizations_plans (name String, n Int64, plan Array(String)) ENGINE = Memory;
 
 SELECT '-- the optimization runs to the end, so an exception after the N-th optimization is thrown, as in EXPLAIN';
 EXPLAIN optimizations = 1 SELECT v FROM t_explain_plan_optimizations WHERE k = 1
