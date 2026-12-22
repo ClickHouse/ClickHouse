@@ -308,6 +308,40 @@ TEST(InlinedVector, EmplaceBackWhileGrowingKeepsExplicitCopy)
     EXPECT_EQ(v[1].value, 7);
 }
 
+/// A C++20 forward iterator: its rvalue dereference is deleted, so it has no C++17 `iterator_traits`.
+struct ConceptOnlyForwardIterator
+{
+    using iterator_concept = std::forward_iterator_tag;
+    using value_type = int;
+    using difference_type = std::ptrdiff_t;
+
+    const int * position = nullptr;
+
+    const int & operator*() const & { return *position; }
+    const int & operator*() const && = delete;
+    ConceptOnlyForwardIterator & operator++()
+    {
+        ++position;
+        return *this;
+    }
+    ConceptOnlyForwardIterator operator++(int)
+    {
+        auto previous = *this;
+        ++*this;
+        return previous;
+    }
+    bool operator==(const ConceptOnlyForwardIterator &) const = default;
+};
+
+TEST(InlinedVector, ConstructFromConceptOnlyForwardIterator)
+{
+    static_assert(std::forward_iterator<ConceptOnlyForwardIterator>);
+    const int source[] = {21, 42, 63};
+    InlinedVector<int, 2> v(ConceptOnlyForwardIterator{source}, ConceptOnlyForwardIterator{source + 3});
+    EXPECT_EQ(v.size(), 3u);
+    EXPECT_EQ(v.back(), 63);
+}
+
 TEST(InlinedVector, ReserveBeyondMaxSizeThrowsLengthError)
 {
     DB::InlinedVectorWithMemoryTracking<UInt8, 4> v;

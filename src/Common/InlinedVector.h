@@ -166,7 +166,7 @@ public:
     template <std::forward_iterator It>
     void assign(It first, It last)
     {
-        const auto n = static_cast<size_t>(std::distance(first, last));
+        const auto n = static_cast<size_t>(std::ranges::distance(first, last));
         if (n <= capacity())
         {
             clear();
@@ -202,6 +202,7 @@ private:
     };
 
     static constexpr size_t inline_capacity = std::max(N, sizeof(Allocated) / sizeof(T));
+    static_assert(inline_capacity <= std::numeric_limits<ptrdiff_t>::max() / sizeof(T));
 
     union Storage
     {
