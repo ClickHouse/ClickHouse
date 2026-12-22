@@ -4292,21 +4292,22 @@ static bool isReadOnlyQuery(const ASTPtr & ast)
         || kind == IAST::QueryKind::Exists;
 }
 
-/// A database engine without UUIDs ignores `uuid` in the top-level statement (a nested one rejects it), so a database copy on a
-/// name that was free before the statement also keeps that name, and carries its UUID as its comment to be told from other databases.
+/// A database engine without UUIDs ignores `uuid` in the top-level statement (a nested one rejects it), so a top-level database
+/// copy also keeps its name, and carries its UUID as its comment to be told from other databases.
 struct FuzzedCopy
 {
     UUID uuid;
     String database_name;
 };
 
-/// No database of this name, attached or detached.
+/// No database of this name, attached or detached, and no data directory left by one.
 static bool isDatabaseNameFree(const String & name, const ContextPtr & context)
 {
     const auto disk = context->getDatabaseDisk();
     return !DatabaseCatalog::instance().isDatabaseExist(name)
         && !disk->existsFile(pathToGenericString(DatabaseCatalog::getMetadataFilePath(name)))
-        && !disk->existsDirectory(pathToGenericString(DatabaseCatalog::getMetadataDirPath(name)));
+        && !disk->existsDirectory(pathToGenericString(DatabaseCatalog::getMetadataDirPath(name)))
+        && !disk->existsDirectory(pathToGenericString(DatabaseCatalog::getDataDirPath(name)));
 }
 
 /// Nothing else drops the databases and tables the fuzzer creates, so each one gets a UUID chosen here, to be found and dropped
@@ -4314,7 +4315,8 @@ static bool isDatabaseNameFree(const String & name, const ContextPtr & context)
 /// on their own. A temporary table goes with the fuzzed query's session, and an `ATTACH` without a definition brings back an
 /// existing object with its own UUID. Returns nothing for a statement with a table `ATTACH` that has a definition and no `FROM`,
 /// which is not run: with a new UUID the replicas of a `Replicated` database fail to replay it, and without one nothing drops it.
-/// Nor is a database `ATTACH` with a definition on a taken name run: it takes over the metadata of a detached database of that name.
+/// Nor is a database `CREATE` or `ATTACH` with a definition run on a taken name: an `ATTACH` takes over the metadata of a detached
+/// database, and the drop of the copy removes the data directory of that name with the files left in it.
 static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCreates(const ASTPtr & ast, const ContextPtr & context)
 {
     VectorWithMemoryTracking<FuzzedCopy> copies;
@@ -4335,10 +4337,10 @@ static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCr
                 || (create->storage && (create->storage->engine || (!create->table && create->storage->settings)));
             if (create->attach && create->table && !create->has_attach_from_path && has_definition)
                 return std::nullopt;
-            if (create->attach && !create->table && has_definition && !isDatabaseNameFree(create->getDatabase(), context))
-                return std::nullopt;
             if (!create->attach || has_definition)
             {
+                if (!create->table && !isDatabaseNameFree(create->getDatabase(), context))
+                    return std::nullopt;
                 /// A generated name can already belong to the seed or another table or view.
                 create->replace_table = false;
                 create->create_or_replace = false;
@@ -4346,7 +4348,7 @@ static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCr
                 create->uuid = UUIDHelpers::generateV4();
                 String database_name;
                 /// Only `MaterializedPostgreSQL`, which keeps the UUID, accepts TABLE OVERRIDE, and a COMMENT after it does not reparse.
-                if (statement == ast && !create->table && !create->table_overrides && isDatabaseNameFree(create->getDatabase(), context))
+                if (statement == ast && !create->table && !create->table_overrides)
                 {
                     database_name = create->getDatabase();
                     create->reset(create->comment);
