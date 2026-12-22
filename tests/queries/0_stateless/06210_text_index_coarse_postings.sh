@@ -99,7 +99,13 @@ do
     do
         sql+=$(select_all_filters "$table" "$table: ${variant//\'/}" "$variant")
     done
+
+    sql+="
+        DROP TABLE $table;"
 done
+
+sql+="
+DROP TABLE expected;"
 
 # Prints the expected results, and for every variant the number of filters with the same result or the differences.
 $CLICKHOUSE_CLIENT -q "$sql" | awk -F '\t' '
