@@ -18,11 +18,12 @@ system stop merges many_mutations;
 
 $CLICKHOUSE_CLIENT -q "select count() from many_mutations"
 
+# 20 queries of 1000 commands apply the same 20000 commands in one mutation, with 20 mutation entries instead of 20000
+commands=$(for i in {1..1000}; do echo "delete where y = ${i} * 2"; done | paste -sd, -)
+
 job()
 {
-   for i in {1..1000}; do
-     $CLICKHOUSE_CURL -sS $CLICKHOUSE_URL -d "alter table many_mutations delete where y = ${i} * 2 settings mutations_sync = 0"
-   done
+   $CLICKHOUSE_CURL -sS $CLICKHOUSE_URL -d "alter table many_mutations $commands settings mutations_sync = 0"
 }
 
 job &

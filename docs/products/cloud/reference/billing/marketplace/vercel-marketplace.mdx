@@ -48,15 +48,15 @@ Select **ClickHouse**, choose a region, then create the resource. ClickHouse cre
 </Step>
 <Step title="Connect a project" id="clickhouse-connect-project">
 
-Connect the resource to a Vercel project. Vercel adds these environment variables to the project:
+Connect the resource to a Vercel project. Vercel adds this environment variable to the project:
 
 | Variable | Value |
 |---|---|
 | `CLICKHOUSE_HOST` | The full URL of the service, for example `https://abc.us-east-1.aws.clickhouse.cloud:8443` |
-| `CLICKHOUSE_USER` | The user name |
-| `CLICKHOUSE_PASSWORD` | The password |
 
-To use them locally, link the directory to your Vercel project, then pull the variables:
+Vercel adds no password: a deployment logs in with a short-lived token, see [Connect with a short-lived token](#connect-with-a-token).
+
+To use it locally, link the directory to your Vercel project, then pull the variables. The token needs the project's OIDC token, so it works only on Vercel or in a directory linked to the project:
 
 ```bash
 npx vercel link
@@ -66,31 +66,29 @@ npx vercel env pull .env.local
 </Step>
 <Step title="Query from Next.js" id="clickhouse-nextjs">
 
-Install the [official JavaScript client](/integrations/language-clients/js/index):
+Install the [official JavaScript client](/integrations/language-clients/js/index) and [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations):
 
 ```bash
-npm install @clickhouse/client
+npm install @clickhouse/client @vercel/integrations
 ```
 
-Use it in a Server Component. `connection()` renders the query at request time, not at build time:
+Use it in a Server Component. `connection()` renders the query at request time, not at build time. Request the token for each query: `getIntegrationToken` caches the token and replaces it before it expires.
 
 ```tsx
 // app/page.tsx
 import { createClient } from '@clickhouse/client';
+import { getIntegrationToken } from '@vercel/integrations';
 import { connection } from 'next/server';
 import { Suspense } from 'react';
 
-const client = createClient({
-  url: process.env.CLICKHOUSE_HOST,
-  username: process.env.CLICKHOUSE_USER,
-  password: process.env.CLICKHOUSE_PASSWORD,
-});
+const client = createClient({ url: process.env.CLICKHOUSE_HOST });
 
 async function Version() {
   await connection();
   const result = await client.query({
     query: 'SELECT version() AS version',
     format: 'JSONEachRow',
+    auth: { access_token: await getIntegrationToken('clickhouse') },
   });
   const rows = await result.json<{ version: string }>();
   return <p>ClickHouse {rows[0].version}</p>;
@@ -132,45 +130,43 @@ Connect the resource to a Vercel project. Vercel adds these environment variable
 
 | Variable | Value |
 |---|---|
-| `DATABASE_URL` | The connection string |
 | `PGHOST` | The host |
 | `PGPORT` | The port |
-| `PGUSER` | The user name |
-| `PGPASSWORD` | The password |
 | `PGDATABASE` | The database name |
-| `PGUSER_READONLY` | The read-only user that logs in with a token, see [Connect with a short-lived token](#connect-with-a-token) |
-| `PGUSER_ADMIN` | The admin user that logs in with a token, see [Connect with a short-lived token](#connect-with-a-token) |
+| `PGUSER_READONLY` | The read-only user |
+| `PGUSER_ADMIN` | The admin user |
 
-Serverless functions can open many short-lived connections. To pool them, use [PgBouncer](/products/managed-postgres/connection#pgbouncer): copy the connection string with **via PgBouncer** turned on from the console, save it in the project as your own variable, for example `DATABASE_POOLED_URL`, and read that variable instead of `DATABASE_URL` in the snippet below.
+Vercel adds no password: a deployment logs in as one of the two users with a short-lived token, see [Connect with a short-lived token](#connect-with-a-token).
 
 </Step>
 <Step title="Query from Next.js" id="postgres-nextjs">
 
-Install [`pg`](https://node-postgres.com), its types and [`@vercel/functions`](https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package):
+Install [`pg`](https://node-postgres.com), its types, [`@vercel/functions`](https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package) and [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations):
 
 ```bash
-npm install pg @vercel/functions
+npm install pg @vercel/functions @vercel/integrations
 npm install -D @types/pg
 ```
 
 To run locally, pull the variables as in the ClickHouse quick start.
 
-This example uses it in a Server Component. It connects with `sslmode=require` in its `libpq` meaning (`uselibpqcompat=true`): the connection is encrypted, and the server certificate isn't verified. For the other TLS options, see [TLS configuration](/products/managed-postgres/connection#tls).
+This example uses it in a Server Component and logs in as the read-only user. The pool requests a token for every new connection. The connection is encrypted, and the server certificate isn't verified. For the other TLS options, see [TLS configuration](/products/managed-postgres/connection#tls).
 
 ```tsx
 // app/page.tsx
 import { attachDatabasePool } from '@vercel/functions';
+import { getIntegrationToken } from '@vercel/integrations';
 import { connection } from 'next/server';
 import { Pool } from 'pg';
 import { Suspense } from 'react';
 
-const url = new URL(process.env.DATABASE_URL!);
-url.searchParams.delete('sslrootcert');
-url.searchParams.set('sslmode', 'require');
-url.searchParams.set('uselibpqcompat', 'true');
-
 const pool = new Pool({
-  connectionString: url.toString(),
+  host: process.env.PGHOST,
+  port: Number(process.env.PGPORT),
+  database: process.env.PGDATABASE,
+  user: process.env.PGUSER_READONLY,
+  password: () => getIntegrationToken('clickhouse-postgres'),
+  ssl: { rejectUnauthorized: false },
 });
 
 // An idle client can be disconnected by the server, for example during a failover.
@@ -206,13 +202,9 @@ Its **Deploy with Vercel** button provisions a database and deploys a todo list.
 
 ## Connect with a short-lived token {#connect-with-a-token}
 
-Instead of a password, a Vercel Function can log in with a short-lived token that Vercel mints for the resource. Get the token with `getIntegrationToken` from [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations). It uses the deployment's [Vercel OIDC token](https://vercel.com/docs/oidc), so the resource must be connected to the project in the environment you deploy to. The password variables keep working alongside.
+Vercel gets no password for a resource. A Vercel Function logs in with a short-lived token that Vercel mints for the resource. Get the token with `getIntegrationToken` from [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations). It uses the deployment's [Vercel OIDC token](https://vercel.com/docs/oidc), so the resource must be connected to the project in the environment you deploy to.
 
-```bash
-npm install @vercel/integrations
-```
-
-The first argument of `getIntegrationToken` names the resource: its Vercel resource ID (`store_…` or `ir_…`), or the product alias with the environment variable prefix. See the [package README](https://www.npmjs.com/package/@vercel/integrations).
+The first argument of `getIntegrationToken` names the resource: the product alias (`clickhouse` or `clickhouse-postgres`) for a connection without an environment variable prefix, the alias and the prefix for one with it (for example `clickhouse/ANALYTICS`), or its Vercel resource ID (`store_…` or `ir_…`). See the [package README](https://www.npmjs.com/package/@vercel/integrations).
 
 Each resource has two roles. A token requested without `role` gets the read-only one:
 
@@ -225,58 +217,11 @@ Each resource has two roles. A token requested without `role` gets the read-only
 
 ### ClickHouse {#token-clickhouse}
 
-Pass the token to the client as `access_token`. Request it for each query: `getIntegrationToken` caches the token and replaces it before it expires.
-
-```ts
-import { createClient } from '@clickhouse/client';
-import { getIntegrationToken } from '@vercel/integrations';
-
-const client = createClient({ url: process.env.CLICKHOUSE_HOST });
-
-export async function readVersion(): Promise<string> {
-  const result = await client.query({
-    query: 'SELECT version() AS version',
-    format: 'JSONEachRow',
-    auth: { access_token: await getIntegrationToken('<resource ID>') },
-  });
-  const rows = await result.json<{ version: string }>();
-  return rows[0].version;
-}
-```
-
-To write, request the `readwrite` role: `getIntegrationToken('<resource ID>', { role: 'readwrite' })`.
+Pass the token to the client as `access_token`, as in the [quick start](#clickhouse-nextjs). To write, request the `readwrite` role: `getIntegrationToken('clickhouse', { role: 'readwrite' })`.
 
 ### Postgres {#token-postgres}
 
-Log in as `PGUSER_READONLY` or `PGUSER_ADMIN`, with a token of the same role as the password. `PGPASSWORD` is only the password of `PGUSER`: with the token users, it fails with `PAM authentication failed`.
-
-As in the quick start, the connection is encrypted, and the server certificate isn't verified.
-
-```ts
-import { attachDatabasePool } from '@vercel/functions';
-import { getIntegrationToken } from '@vercel/integrations';
-import { Pool } from 'pg';
-
-const pool = new Pool({
-  host: process.env.PGHOST,
-  port: Number(process.env.PGPORT),
-  database: process.env.PGDATABASE,
-  user: process.env.PGUSER_READONLY,
-  password: () => getIntegrationToken('<resource ID>'),
-  ssl: { rejectUnauthorized: false },
-});
-
-// An idle client can be disconnected by the server, for example during a failover.
-// Without this handler, the error would crash the process.
-pool.on('error', (err) => {
-  console.error('Idle client error:', err.message);
-});
-
-// Closes idle connections before Vercel suspends the function, so they don't leak.
-attachDatabasePool(pool);
-```
-
-To log in as the admin user, set `user` to `process.env.PGUSER_ADMIN` and request its role: `getIntegrationToken('<resource ID>', { role: 'chpg_jwt_admin' })`.
+Log in as `PGUSER_READONLY` or `PGUSER_ADMIN`, with a token of the same role as the password, as in the [quick start](#postgres-nextjs). To log in as the admin user, set `user` to `process.env.PGUSER_ADMIN` and request its role: `getIntegrationToken('clickhouse-postgres', { role: 'chpg_jwt_admin' })`.
 
 ## Managed in Vercel and in the ClickHouse Cloud console {#managed-in-vercel-and-console}
 
@@ -297,7 +242,7 @@ The integration offers the Basic, Scale and Enterprise plans. A plan covers the 
 
 ## Change plan {#change-plan}
 
-Change the plan in Vercel, under the integration's **Installation Settings** > **Update Billing Plan**. The change takes effect in place, without reinstalling.
+Change the plan in Vercel, under the integration's **Installation Settings** > **Change Plan**. The change takes effect in place, without reinstalling.
 
 A downgrade can be refused while the organization uses features of the higher plan. In that case Vercel shows the reason, with the address of the plans page in the ClickHouse Cloud console.
 
@@ -319,7 +264,7 @@ If an invoice isn't paid, ClickHouse can stop the resources, and Vercel shows th
 
 ### The connection fails right after creation {#connection-after-creation}
 
-Vercel shows a new ClickHouse resource as ready at once, while the service is still starting. A new Postgres resource stays pending until the database runs. In both cases, the first connections can fail for a few minutes, for example while the new host name doesn't resolve yet, and a deployment that connects during this time can return errors. Wait a few minutes and retry.
+A new resource stays pending in Vercel while it starts: a ClickHouse resource until its host name resolves and the service answers queries, a Postgres resource until the database runs. A deployment that connects during this time can return errors. Right after the resource is ready, the first connections can still fail for a few minutes, for example while your DNS resolver doesn't resolve the new host name yet. Wait a few minutes and retry.
 
 ### I can't install the integration again {#reinstall-blocked}
 
@@ -329,7 +274,7 @@ While the old installation is being deleted, you may not be able to install the 
 
 Check that the resource is connected to the project, and that the variables are enabled for the environment you deploy to. Then redeploy: a deployment only sees variables that existed when it was built.
 
-Without the variables, the ClickHouse client connects to `localhost:8123`, and the Postgres snippet fails with `Invalid URL`.
+Without the variables, the ClickHouse client connects to `localhost:8123`, and the Postgres client to `localhost`. If the resource isn't connected in that environment, `getIntegrationToken` fails first, with `not_found`.
 
 ### I can't use SAML SSO or invite members {#members-and-sso}
 
