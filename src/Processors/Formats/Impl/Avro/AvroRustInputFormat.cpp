@@ -161,8 +161,6 @@ Chunk AvroRowInputFormat::read()
     const bool count_bytes = params.min_block_size_bytes || params.max_block_size_bytes;
     /// `byteSize` of the columns after the last batch; `bytes` is the growth since the start of the chunk.
     size_t columns_bytes = count_bytes ? columnsByteSize(columns) : 0;
-    /// The largest bytes-per-row average of any batch of this chunk, to size the next batch so that it does not step over `max_block_size_bytes`.
-    UInt64 peak_row_bytes = 0;
     Stopwatch watch(CLOCK_MONOTONIC_COARSE);
     auto below_min = [&]
     {
@@ -174,24 +172,17 @@ Chunk AvroRowInputFormat::read()
         return (!params.max_block_size_rows || rows < params.max_block_size_rows)
             && (!params.max_block_size_bytes || bytes < params.max_block_size_bytes);
     };
-    /// How many rows may be decoded in one call without stepping over a byte threshold by more than the estimate's error.
-    /// Byte thresholds are not row-by-row decisions: the rows are measured per batch and the next batch is sized from them.
-    auto rows_within_byte_thresholds = [&]() -> UInt64
+    /// How many rows may be decoded in one call to reach `min_block_size_bytes` without stepping far over it: the rows are
+    /// measured per batch and the next batch is sized from their average. Stepping over the minimum only makes a chunk
+    /// somewhat larger, unlike stepping over `max_block_size_bytes`, which is checked after every row.
+    auto rows_within_min_bytes = [&]() -> UInt64
     {
-        UInt64 limit = std::numeric_limits<UInt64>::max();
-        if (params.max_block_size_bytes)
-        {
-            /// Nothing is known about the size of a row yet: measure one.
-            if (!rows)
-                return 1;
-            limit = std::max<UInt64>(1, (params.max_block_size_bytes - bytes) / std::max<UInt64>(1, peak_row_bytes));
-        }
         if (params.min_block_size_bytes && rows && bytes < params.min_block_size_bytes)
         {
             const UInt64 average_row_bytes = std::max<UInt64>(1, bytes / rows);
-            limit = std::min<UInt64>(limit, (params.min_block_size_bytes - bytes + average_row_bytes - 1) / average_row_bytes);
+            return (params.min_block_size_bytes - bytes + average_row_bytes - 1) / average_row_bytes;
         }
-        return limit;
+        return std::numeric_limits<UInt64>::max();
     };
 
     try
@@ -220,13 +211,15 @@ Chunk AvroRowInputFormat::read()
                 batch_rows = std::min<UInt64>(batch_rows, params.max_block_size_rows - rows);
             if (params.min_block_size_rows && rows < params.min_block_size_rows)
                 batch_rows = std::min<UInt64>(batch_rows, params.min_block_size_rows - rows);
-            if (params.max_block_wait_ms)
+            if (params.max_block_wait_ms || (params.max_block_size_bytes && !need_only_count))
             {
-                /// The only case where a row, not a batch, is the unit: the block must end by the clock after any row.
+                /// A row, not a batch, is the unit: the block must end by the clock after any row, and the limit of the bytes
+                /// is checked after every row, as in `IRowInputFormat`. A batch sized from the rows before cannot bound the
+                /// bytes of the next rows, which can be of any width: a short row followed by many long ones.
                 batch_rows = 1;
             }
             else if (count_bytes)
-                batch_rows = std::min(batch_rows, rows_within_byte_thresholds());
+                batch_rows = std::min(batch_rows, rows_within_min_bytes());
             try
             {
                 if (!need_only_count || !file_reader_ptr->canCountRows())
@@ -270,7 +263,6 @@ Chunk AvroRowInputFormat::read()
                 const UInt64 batch_bytes = columns_bytes_now > columns_bytes ? columns_bytes_now - columns_bytes : 0;
                 columns_bytes = columns_bytes_now;
                 bytes += batch_bytes;
-                peak_row_bytes = std::max<UInt64>(peak_row_bytes, (batch_bytes + batch_rows - 1) / batch_rows);
             }
             rows += batch_rows;
             total_rows += batch_rows;
