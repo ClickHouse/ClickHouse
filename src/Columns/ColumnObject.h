@@ -88,8 +88,7 @@ public:
         size_t global_max_dynamic_paths_,
         size_t max_dynamic_types_,
         const StatisticsPtr & statistics_ = {},
-        std::shared_ptr<const re2::RE2> shared_data_path_matcher_ = {});
-        const StatisticsPtr & statistics_ = {},
+        std::shared_ptr<const re2::RE2> shared_data_path_matcher_ = {},
         UInt64 dynamic_structure_id_ = 0);
 
     static MutablePtr create(
@@ -101,8 +100,7 @@ public:
         size_t global_max_dynamic_paths_,
         size_t max_dynamic_types_,
         const StatisticsPtr & statistics_ = {},
-        std::shared_ptr<const re2::RE2> shared_data_path_matcher_ = {});
-        const StatisticsPtr & statistics_ = {},
+        std::shared_ptr<const re2::RE2> shared_data_path_matcher_ = {},
         UInt64 dynamic_structure_id_ = 0);
 
     static MutablePtr create(

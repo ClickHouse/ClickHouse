@@ -261,7 +261,7 @@ ColumnObject::Ptr ColumnObject::create(
     size_t global_max_dynamic_paths_,
     size_t max_dynamic_types_,
     const ColumnObject::StatisticsPtr & statistics_,
-    std::shared_ptr<const re2::RE2> shared_data_path_matcher_)
+    std::shared_ptr<const re2::RE2> shared_data_path_matcher_,
     UInt64 dynamic_structure_id_)
 {
     UnorderedMapWithMemoryTracking<String, MutableColumnPtr> mutable_typed_paths;
@@ -296,7 +296,7 @@ ColumnObject::MutablePtr ColumnObject::create(
     size_t global_max_dynamic_paths_,
     size_t max_dynamic_types_,
     const ColumnObject::StatisticsPtr & statistics_,
-    std::shared_ptr<const re2::RE2> shared_data_path_matcher_)
+    std::shared_ptr<const re2::RE2> shared_data_path_matcher_,
     UInt64 dynamic_structure_id_)
 {
     auto res = Base::create(std::move(typed_paths_), std::move(dynamic_paths_), std::move(shared_data_), max_dynamic_paths_, max_dynamic_paths_upper_bound_, global_max_dynamic_paths_, max_dynamic_types_, statistics_, dynamic_structure_id_);
@@ -2093,7 +2093,7 @@ ColumnPtr ColumnObject::compress(bool force_compression) const
          my_global_max_dynamic_paths = global_max_dynamic_paths,
          my_max_dynamic_types = max_dynamic_types,
          my_statistics = statistics,
-         my_shared_data_path_matcher = shared_data_path_matcher]() mutable
+         my_shared_data_path_matcher = shared_data_path_matcher,
          my_dynamic_structure_id = dynamic_structure_id]() mutable
     {
         /// See the comment in `filter`: a column that was really compressed is decompressed into a
@@ -2119,7 +2119,7 @@ ColumnPtr ColumnObject::compress(bool force_compression) const
             decompressed_dynamic_paths[path] = IColumn::mutate(column->decompress());
 
         auto decompressed_shared_data = IColumn::mutate(my_compressed_shared_data->decompress());
-        return ColumnPtr(ColumnObject::create(std::move(decompressed_typed_paths), std::move(decompressed_dynamic_paths), std::move(decompressed_shared_data), my_max_dynamic_paths, my_max_dynamic_paths_upper_bound, my_global_max_dynamic_paths, my_max_dynamic_types, my_statistics, my_shared_data_path_matcher, dynamic_structure_id));
+        return ColumnPtr(ColumnObject::create(std::move(decompressed_typed_paths), std::move(decompressed_dynamic_paths), std::move(decompressed_shared_data), my_max_dynamic_paths, my_max_dynamic_paths_upper_bound, my_global_max_dynamic_paths, my_max_dynamic_types, my_statistics, my_shared_data_path_matcher, my_dynamic_structure_id));
     };
 
     return ColumnCompressed::create(size(), byte_size, decompress);
