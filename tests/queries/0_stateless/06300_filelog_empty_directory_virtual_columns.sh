@@ -3,6 +3,8 @@
 # A direct SELECT from a `FileLog` table whose directory has no files returns no rows, also when it reads the
 # virtual columns. See https://github.com/ClickHouse/ClickHouse/issues/143841
 
+set -e
+
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
