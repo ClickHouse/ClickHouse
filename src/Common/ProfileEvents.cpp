@@ -112,6 +112,7 @@
     M(UniqueKeyProbeKeysOutOfRange, "Number of keys the UNIQUE KEY probe skipped in a part because they lie outside the key range of its SST.", ValueType::Number) \
     M(UniqueKeyConflictOverwriteRows, "Number of new-row keys that superseded a live row in an existing part on the UNIQUE KEY INSERT write-path.", ValueType::Number) \
     M(UniqueKeyConflictIgnoredRows, "Number of incoming rows dropped by unique_key_conflict_action = ignore because the key was already live in the partition.", ValueType::Number) \
+    M(UniqueKeyShadowedRowsInBlock, "Number of rows removed from a UNIQUE KEY INSERT block because another row of the block has the same key.", ValueType::Number) \
     M(UniqueKeyDeleteRows, "Number of rows marked dead by synchronous DELETE on UNIQUE KEY tables.", ValueType::Number) \
     M(PrimaryIndexCacheHits, "Number of times an entry has been found in the primary index cache, so we didn't have to load an index file.", ValueType::Number) \
     M(StatisticsCacheHits, "Number of times the statistics of a column of a data part have been found in the statistics cache.", ValueType::Number) \
@@ -1392,6 +1393,11 @@ The server successfully detected this situation and will download merged part fr
     M(KeeperPreprocessElapsedMicroseconds, "Keeper preprocessing latency for a single request", ValueType::Microseconds) \
     M(KeeperStorageLockWaitMicroseconds, "Time spent waiting for acquiring Keeper storage lock", ValueType::Microseconds) \
     M(KeeperStorageSharedLockWaitMicroseconds, "Time spent waiting for acquiring Keeper storage shared lock", ValueType::Microseconds) \
+    M(KeeperNodesStoragePreprocessLockWaitMicroseconds, "Time Keeper's request preprocessing spent waiting for the lock of the committed nodes (`storage_mutex`, shared), which a commit holds or waits for. In-memory storage only. Available since version 27.1.", ValueType::Microseconds) \
+    M(KeeperNodesStorageCommitLockWaitMicroseconds, "Time Keeper's commits spent waiting for the lock of the committed nodes (`storage_mutex`, exclusive). Available since version 27.1.", ValueType::Microseconds) \
+    M(KeeperNodesStorageReadLockWaitMicroseconds, "Time Keeper's read requests spent waiting for the lock of the committed nodes (`storage_mutex`, shared), which a commit holds or waits for. Available since version 27.1.", ValueType::Microseconds) \
+    M(KeeperPreprocessPrefetchLookups, "Number of committed Keeper nodes that request preprocessing looked up ahead, in one go per write request. Available since version 27.1.", ValueType::Number) \
+    M(KeeperPreprocessPrefetchAbsent, "Number of paths that request preprocessing looked up ahead and did not find among the committed Keeper nodes. Available since version 27.1.", ValueType::Number) \
     M(KeeperChangelogLockWaitMicroseconds, "Time spent waiting for acquiring Keeper changelog lock", ValueType::Microseconds) \
     M(KeeperServerWriteLockWaitMicroseconds, "Time spent waiting for acquiring Keeper server write lock", ValueType::Microseconds) \
     M(KeeperProcessAndResponsesLockWaitMicroseconds, "Time spent waiting for acquiring Keeper process and responses lock", ValueType::Microseconds) \
@@ -2008,6 +2014,7 @@ The server successfully detected this situation and will download merged part fr
     M(ExecutableUserDefinedFunctionPoolWaitMicroseconds, "Time spent waiting on tryBorrowObject when the executable_pool user-defined function pool is exhausted, in microseconds.", ValueType::Microseconds) \
     \
     M(TextFormatRowsParsedInBatches, "Number of rows of the text formats (`CSV`, `TabSeparated`) parsed in batches of rows, column by column (see the setting `input_format_text_batch_parsing`), instead of row by row.", ValueType::Number) \
+    M(TextFormatRowsSkippedInBatches, "Number of rows of the text formats (`CSV`, `TabSeparated`) whose ends were found many at a time, without parsing the rows: to count the rows of a file, or to split `CSV` data into segments for parallel parsing.", ValueType::Number) \
     \
     M(ParquetReadRowGroups, "The total number of row groups read from parquet data", ValueType::Number) \
     M(ParquetPrunedRowGroups, "The total number of row groups pruned from parquet data before reading them (by min/max statistics and row group selection). Row groups pruned later by bloom filters and dictionaries are counted in `ParquetBloomFilterPrunedRowGroups` and `ParquetDictionaryFilterPrunedRowGroups`.", ValueType::Number) \

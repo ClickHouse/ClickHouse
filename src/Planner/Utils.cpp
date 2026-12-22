@@ -12,6 +12,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/TimezoneMixin.h>
 #include <DataTypes/transformTypesRecursively.h>
+#include <DataTypes/TypeTree.h>
 
 #include <Columns/getLeastSuperColumn.h>
 #include <Columns/ColumnConst.h>
@@ -197,6 +198,40 @@ DataTypePtr getBranchTargetType(const DataTypePtr & branch_type, const DataTypeP
     return target && !changesVariant(branch_type, target) ? target : branch_type;
 }
 
+/// Collect a type together with all its nested types, in pre-order.
+DataTypes flattenTypeTree(const DataTypePtr & type)
+{
+    DataTypes result;
+    forEachInTypeTree(*type, [&](const IDataType & node) { result.push_back(node.getPtr()); });
+    return result;
+}
+
+/// IDataType::equals() ignores the canUnsignedBeSigned flag of DataTypeUInt64. A CAST converts a whole
+/// column, so it cannot drop the flag on one nested type and add it on another.
+bool convertingToCommonHeaderOnlyStripsSupertypeFlags(const DataTypePtr & branch_type, const DataTypePtr & target_type)
+{
+    /// Anything equals() can see is already converted by makeConvertingActions.
+    if (!branch_type->equals(*target_type))
+        return false;
+
+    DataTypes branch_types = flattenTypeTree(branch_type);
+    DataTypes target_types = flattenTypeTree(target_type);
+    if (branch_types.size() != target_types.size())
+        return false;
+
+    bool strips = false;
+    bool adds = false;
+    for (size_t i = 0; i < branch_types.size(); ++i)
+    {
+        const bool branch_flagged = isUInt64ThatCanBeInt64(branch_types[i]);
+        const bool target_flagged = isUInt64ThatCanBeInt64(target_types[i]);
+        strips |= branch_flagged && !target_flagged;
+        adds |= target_flagged && !branch_flagged;
+    }
+
+    return strips && !adds;
+}
+
 }
 
 void addConvertingToCommonHeaderActionsIfNeeded(
@@ -221,6 +256,13 @@ void addConvertingToCommonHeaderActionsIfNeeded(
                 auto & target = target_header.getByPosition(position);
                 if (branch.type.get() == target.type.get() || !branch.type->equals(*target.type))
                     continue;
+
+                /// `blocksHaveEqualStructure` and `makeConvertingActions` do not see the canUnsignedBeSigned flag.
+                if (convertingToCommonHeaderOnlyStripsSupertypeFlags(branch.type, target.type))
+                {
+                    positions_to_cast.push_back(position);
+                    continue;
+                }
 
                 auto adopted = getBranchTargetType(branch.type, target.type);
                 if (adopted.get() != branch.type.get())
