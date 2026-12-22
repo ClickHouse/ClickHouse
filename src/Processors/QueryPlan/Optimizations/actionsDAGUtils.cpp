@@ -268,6 +268,12 @@ static MatchedTrees::Matches matchTreesImpl(
     MatchedTrees::Matches matches;
     StackWithMemoryTracking<Frame> stack;
 
+    /// The nodes matched with a `CAST` that spells the name of the type in another way, such as `CAST(x, 'INT')` for
+    /// `CAST(x, 'Int32')`, and the aliases of them. They have the same values as the nodes they are matched with, but
+    /// other names, and a function can depend on the names of its arguments: `formatRow` writes them as the names of
+    /// the fields. So such a node is not a matched child for the match of its parent, and the parent is computed from it.
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> matched_with_other_name;
+
     for (const auto & node : outer_dag.getNodes())
     {
         if (matches.contains(&node))
@@ -291,8 +297,8 @@ static MatchedTrees::Matches matchTreesImpl(
                 }
                 /// A node from found match may be nullptr.
                 /// It means that node is visited, but no match was found.
-                if (it->second.monotonicity)
-                    /// Ignore a match with monotonicity.
+                if (it->second.monotonicity || matched_with_other_name.contains(child))
+                    /// Ignore a match with monotonicity, and a match with another name.
                     frame.mapped_children.push_back(nullptr);
                 else
                     frame.mapped_children.push_back(it->second.node);
@@ -327,6 +333,8 @@ static MatchedTrees::Matches matchTreesImpl(
             else if (frame.node->type == ActionsDAG::ActionType::ALIAS)
             {
                 match = matches[frame.node->children.at(0)];
+                if (matched_with_other_name.contains(frame.node->children.at(0)))
+                    matched_with_other_name.insert(frame.node);
             }
             else if (frame.node->type == ActionsDAG::ActionType::FUNCTION)
             {
@@ -400,15 +408,13 @@ static MatchedTrees::Matches matchTreesImpl(
                                         && parent->result_type->getName() == frame.node->result_type->getName();
 
                                     bool all_children_matched = true;
+                                    bool has_other_name = false;
                                     for (size_t i = 0; all_children_matched && i < num_children; ++i)
                                     {
                                         if (frame.mapped_children[i] == nullptr)
                                         {
                                             const auto * inner_col = children[i]->column.get();
                                             const auto * outer_col = frame.node->children[i]->column.get();
-                                            if (i == 1 && is_cast_to_same_type && inner_col && outer_col)
-                                                continue;
-
                                             all_children_matched = inner_col && outer_col
                                                 && constantsMatch(
                                                     inner_col->getDataColumn(),
@@ -416,6 +422,12 @@ static MatchedTrees::Matches matchTreesImpl(
                                                     outer_col->getDataColumn(),
                                                     *frame.node->children[i]->result_type,
                                                     max_size_for_sets_from_tuple_to_compare);
+
+                                            if (!all_children_matched && i == 1 && is_cast_to_same_type && inner_col && outer_col)
+                                            {
+                                                all_children_matched = true;
+                                                has_other_name = true;
+                                            }
                                         }
                                         else
                                             all_children_matched = frame.mapped_children[i] == skipAliases(children[i]);
@@ -425,6 +437,8 @@ static MatchedTrees::Matches matchTreesImpl(
                                         && capturedLambdasMatch(*parent, *frame.node, max_size_for_sets_from_tuple_to_compare))
                                     {
                                         match.node = parent;
+                                        if (has_other_name)
+                                            matched_with_other_name.insert(frame.node);
                                         break;
                                     }
                                 }
