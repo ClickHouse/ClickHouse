@@ -47,8 +47,7 @@ String serializeStep(const IQueryPlanStep & step)
 {
     WriteBufferFromOwnString out;
     SerializedSetsRegistry registry;
-    IQueryPlanStep::Serialization ctx{out, registry};
-    ctx.version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
+    IQueryPlanStep::Serialization ctx(out, registry);
     step.serialize(ctx);
     return out.str();
 }
@@ -67,8 +66,7 @@ QueryPlanStepPtr deserializeStep(const String & bytes, const SharedHeader & head
     SharedHeaders input_headers{header};
     ContextPtr context = getContext().context;
 
-    IQueryPlanStep::Deserialization ctx{
-        in, registry, {}, context, input_headers, header, settings, 0, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, 0, false};
+    IQueryPlanStep::Deserialization ctx(in, registry, context, input_headers, header, settings);
 
     return ArrayJoinStep::deserialize(ctx);
 }

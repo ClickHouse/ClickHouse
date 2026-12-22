@@ -7,6 +7,7 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/assert_cast.h>
 #include <Common/quoteString.h>
+#include <Common/SensitiveDataMasker.h>
 #include <Common/UTF8Helpers.h>
 #include <Parsers/ASTConstraintDeclaration.h>
 #include <Storages/VirtualColumnUtils.h>
@@ -143,9 +144,9 @@ void CheckConstraintsTransform::onConsume(Chunk chunk)
                 const auto & nested_column = column_nullable->getNestedColumnPtr();
 
                 /// Check if constraint value is nullable
-                const auto & null_map = column_nullable->getNullMapColumn();
-                PaddedSpan<const UInt8> null_map_data = null_map.getData();
-                bool null_map_contains_null = !memoryIsZero(null_map_data.data(), 0, null_map_data.size() * sizeof(UInt8));
+                auto null_map_data = column_nullable->tryGetNullMapData();
+                bool null_map_contains_null = null_map_data
+                    && !memoryIsZero(null_map_data->data(), 0, null_map_data->size() * sizeof(UInt8));
 
                 if (null_map_contains_null)
                     throw Exception(
@@ -191,6 +192,9 @@ void CheckConstraintsTransform::onConsume(Chunk chunk)
                     String value = applyVisitor(FieldVisitorToString(), column[row_idx]);
                     /// Limit the length, as we don't want too long exception messages.
                     static constexpr size_t max_value_length = 100;
+                    /// Masked before it is cut: the masking of the whole message does not find a cut secret.
+                    if (value.size() > max_value_length)
+                        maskMessageText(value);
                     size_t value_max_bytes = UTF8::computeBytesBeforeWidth(
                         reinterpret_cast<const UInt8 *>(value.data()), value.size(), 0, max_value_length);
                     if (value_max_bytes < value.size())

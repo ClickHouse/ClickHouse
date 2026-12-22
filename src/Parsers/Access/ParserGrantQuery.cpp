@@ -128,6 +128,7 @@ bool ParserGrantQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     }
 
     AccessRightsElements elements;
+    Strings unknown_access_types;
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
 
     bool current_grants = false;
@@ -139,7 +140,9 @@ bool ParserGrantQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     }
     else
     {
-        if (!parseAccessRightsElementsWithoutOptions(pos, expected, elements) && !parseRoles(pos, expected, is_revoke, attach_mode, roles))
+        bool parsed_elements = attach_mode ? parseStoredAccessRightsElements(pos, expected, is_revoke, elements, unknown_access_types)
+                                           : parseAccessRightsElementsWithoutOptions(pos, expected, elements);
+        if (!parsed_elements && !parseRoles(pos, expected, is_revoke, attach_mode, roles))
             return false;
     }
 
@@ -209,6 +212,7 @@ bool ParserGrantQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     query->replace_access = replace_access;
     query->replace_granted_roles = replace_role;
     query->current_grants = current_grants;
+    query->unknown_access_types = std::move(unknown_access_types);
 
     return true;
 }
@@ -439,7 +443,7 @@ The hierarchy of privileges in ClickHouse is shown below:
       - `ALTER TABLE EXECUTE`
     - `ALTER VIEW`
       - `ALTER VIEW MODIFY QUERY`
-      - `ALTER VIEW REFRESH`
+      - `ALTER VIEW MODIFY REFRESH`
       - `ALTER VIEW MODIFY SQL SECURITY`
   - [`BACKUP`](#backup)
   - [`CLUSTER`](#cluster)
@@ -468,6 +472,13 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `CREATE HANDLER`
     - `DROP HANDLER`
     - `SHOW HANDLERS`
+  - `ICEBERG WAREHOUSE ADMIN`
+    - `ALTER ICEBERG WAREHOUSE`
+    - `CREATE ICEBERG WAREHOUSE`
+    - `DROP ICEBERG WAREHOUSE`
+    - `SHOW ICEBERG WAREHOUSES`
+  - [`IMPERSONATE`](#impersonate)
+  - [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   - [`INSERT`](#insert)
   - [`INTROSPECTION`](#introspection)
     - `addressToLine`
@@ -513,6 +524,7 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `REDIS`
     - `REMOTE`
     - `S3`
+    - `SFTP`
     - `SQLITE`
     - `URL`
   - [`SYSTEM`](#system)
@@ -688,7 +700,7 @@ Allows executing [ALTER](/reference/statements/alter/index) queries according to
   - `ALTER FREEZE PARTITION`. Level: `TABLE`. Aliases: `FREEZE PARTITION`
   - `ALTER EXECUTE`. Level: `TABLE`. Aliases: `ALTER TABLE EXECUTE`
   - `ALTER VIEW`. Level: `GROUP`
-  - `ALTER VIEW REFRESH`. Level: `VIEW`. Aliases: `REFRESH VIEW`
+  - `ALTER VIEW MODIFY REFRESH`. Level: `VIEW`. Aliases: `ALTER TABLE MODIFY REFRESH` (since version 27.1)
   - `ALTER VIEW MODIFY QUERY`. Level: `VIEW`. Aliases: `ALTER TABLE MODIFY QUERY`
   - `ALTER VIEW MODIFY SQL SECURITY`. Level: `VIEW`. Aliases: `ALTER TABLE MODIFY SQL SECURITY`
 
@@ -703,6 +715,7 @@ Examples of how this hierarchy is treated:
 - The `ATTACH` operation needs the [CREATE](#create) privilege.
 - The `DETACH` operation needs the [DROP](#drop) privilege.
 - To stop mutation by the [KILL MUTATION](/reference/statements/kill#kill-mutation) query, you need to have a privilege to start this mutation. For example, if you want to stop the `ALTER UPDATE` query, you need the `ALTER UPDATE`, `ALTER TABLE`, or `ALTER` privilege.
+- Since version 27.1, the `ALTER TABLE ... MODIFY SAMPLE BY` query also needs the `SELECT` privilege on the columns that the new sampling expression reads. With `ON CLUSTER`, it needs `SELECT` on the whole table. It is not supported through an `Alias` table: run it on the target table.
 
 ### BACKUP {#backup}
 
@@ -921,6 +934,7 @@ Possible parameters:
 - `REDIS`
 - `REMOTE`
 - `S3`
+- `SFTP`
 - `SQLITE`
 - `URL`
 
@@ -968,6 +982,27 @@ GRANT READ ON S3('s3://foo/.*') TO john
 GRANT READ ON S3('s3://bar/.*') TO john
 ```
 
+For `AZURE`, the filter is matched against the URL of the blob, without the query.
+It is the storage account URL (for a connection string, its blob endpoint) with its scheme and host in lower case, then the container and the blob path.
+A port is part of the URL, and a `$`, as in the `$logs` container, has to be escaped in the filter.
+Since version 27.1, a filter written for the blob path alone has to be rewritten.
+If it starts with the path, like `data/.*`, it matches no blob.
+If it starts with a wildcard, like `.*reports.*`, it can match the storage account URL or the container instead, and then allows every blob of a container named `reports`.
+
+```sql
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/mycontainer/data/.*') TO john
+GRANT READ ON AZURE('http://localhost:10000/devstoreaccount1/mycontainer/.*') TO john
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/[$]logs/.*') TO john
+```
+
+An `abfss://` URL is matched as the URL of the blob endpoint of its account.
+For example, `url('abfss://sales@<account>.dfs.core.windows.net/data/a.csv')` is matched as `https://<account>.blob.core.windows.net/sales/data/a.csv`.
+
+A storage account URL or a container with a character other than an ASCII letter, a digit, `-`, `.`, `_`, `:`, `/` or `$`, or with a dot or empty segment, needs the grant on the whole source.
+So does a blob path that starts with `/` or has a `\`, a dot segment or an empty segment.
+So does a data lake function over an Azure `disk`, because the disk adds a key prefix that the URL does not name.
+So does a OneLake connection string whose `DfsEndpoint`, where writes go, is not the DFS host of its `BlobEndpoint`.
+
 <Warning>
 Source filter takes **regexp** as a parameter, so a grant
 `GRANT READ ON URL('http://www.google.com') TO john;`
@@ -1011,6 +1046,7 @@ REVOKE READ ON S3 FROM john
 - **Filters are compared as strings:** `REVOKE` removes only the filter that is exactly the same as the granted one. Revoking `S3('s3://foo/bar/.*')` throws an exception instead of narrowing a grant on `S3('s3://foo/.*')`.
 - **Partial revokes are not allowed:** You cannot revoke a subset of a granted filter pattern. You must revoke the entire grant and re-grant with new patterns if needed.
 - **Wildcard grants are not allowed:** You cannot use `GRANT READ ON *('regexp')` or similar wildcard-only patterns. Specific source must be provided.
+- **A filter on `SFTP` matches only the server:** The filter of an `SFTP` grant is matched against `sftp://[user@]host[:port]`, without the path, so it can restrict the servers and the users, but not the files. For example, `GRANT READ ON SFTP('sftp://reader@example\.com(:22)?')` allows to read any file that the user `reader` can read on the server `example.com`, and a filter with a path never matches.
 
 ### dictGet {#dictget}
 
@@ -1032,6 +1068,42 @@ Allows a user to view secrets in `SHOW` and `SELECT` queries if both
 and
 [`format_display_secrets_in_show_and_select` format setting](/reference/settings/formats/format#format_display_secrets_in_show_and_select)
 are turned on.
+
+### IMPERSONATE {#impersonate}
+
+Allows a user to execute queries on behalf of another user with [`EXECUTE AS`](/reference/statements/execute_as).
+A user who acts as another user gets everything that user has, including the access to its data.
+So the privilege is not a part of [`ACCESS MANAGEMENT`](#access-management), and it has to be granted on its own.
+A user of the configuration file (`users.xml`) has it if `access_management` is set for the user, or if it is granted in the `grants` of the user.
+`EXECUTE AS` is not allowed in the `readonly` mode.
+
+- `IMPERSONATE`. Level: `USER_NAME`. Aliases: `EXECUTE AS`
+
+**Examples**
+
+- `GRANT IMPERSONATE ON user1 TO john`
+- `GRANT IMPERSONATE ON * TO john`
+
+### INHERIT TABLE SECRETS {#inherit-table-secrets}
+
+Allows a user to execute `CREATE TABLE ... AS source_table` when the definition of `source_table` has secrets,
+for example a password in the arguments or in the settings of its engine, or a key in an expression.
+`SHOW CREATE TABLE` shows such secrets as `[HIDDEN]`. The new table uses them, though the user cannot see them.
+The new table reads and writes everything these secrets give access to,
+whatever privileges and row policies the user has on `source_table`.
+
+The privilege is granted on the source table. A user who can see the secrets does not need it:
+such a user has the [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect) privilege, and both the
+[`display_secrets_in_show_and_select` server setting](/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
+and the
+[`format_display_secrets_in_show_and_select` format setting](/reference/settings/formats/format#format_display_secrets_in_show_and_select)
+are turned on for the query.
+
+The privilege is checked only if the
+[`inherit_table_secrets_requires_grant`](/reference/settings/server-settings/settings/access-control#access_control_improvements)
+server setting is turned on. Otherwise such a query requires `SELECT` on the source table and no row policies on it.
+
+- `GRANT INHERIT TABLE SECRETS ON db.source_table TO john`
 
 ### NAMED COLLECTION ADMIN {#named-collection-admin}
 

@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <chrono>
 #include <exception>
+#include <limits>
 #include <optional>
 #include <string>
 #include <Coordination/CoordinationSettings.h>
@@ -169,6 +170,12 @@ void KeeperStateMachine::init()
             std::lock_guard lock(snapshots_lock);
 
             auto snapshot_buf = snapshot_manager.deserializeSnapshotBufferFromDisk(latest_log_index);
+            if (latest_log_index == std::numeric_limits<uint64_t>::max()
+                || snapshot_manager.deserializeSnapshotMetadataFromBuffer(snapshot_buf)->get_last_log_idx()
+                    == std::numeric_limits<uint64_t>::max())
+                throw Exception(
+                    ErrorCodes::CORRUPTED_DATA, "The last log index of the snapshot is the maximum value and has no next log index");
+
             auto new_storage = KeeperStorage::create(
                 keeper_context->getCoordinationSettings()[CoordinationSetting::dead_session_check_period_ms].totalMilliseconds(),
                 superdigest, keeper_context, /* initialize_system_nodes */ false);
@@ -344,7 +351,11 @@ bool forEachRequestPath(const Coordination::ZooKeeperRequest & request, F && f)
         /// (`prepareRemoveEphemeralNodes` in KeeperStorageImpl.cpp). The paths it touches are only known
         /// from the session's ephemeral bookkeeping, so `findOrphanConflictInLogTail` verifies it
         /// separately before calling this function; reaching it here (e.g. nested in a `Multi`) fails closed.
+        ///
+        /// `EnablePipelinedRequests` is answered by `KeeperTCPHandler` and never reaches the log, so seeing it here
+        /// is unexpected and fails closed.
         case OpNum::Close:
+        case OpNum::EnablePipelinedRequests:
             return false;
         /// `SetWatches`/`SetWatches2` carry lists of paths rather than a single one (`getPath()` returns
         /// only the first data watch, or an empty string if there are no data watches).
@@ -514,6 +525,49 @@ bool conflictsWithRemovedSubtree(std::string_view path, RequestPathKind kind, st
     return kind == RequestPathKind::Subtree || path == Coordination::parentNodePath(subtree_root);
 }
 
+}
+
+bool KeeperStateMachine::discardLogNotContinuingSnapshot()
+{
+    auto snapshot = last_snapshot();
+    if (!log_store || !snapshot)
+        return false;
+
+    const uint64_t snapshot_idx = snapshot->get_last_log_idx();
+    const uint64_t snapshot_term = snapshot->get_last_log_term();
+    const uint64_t start_idx = log_store->start_index();
+    const uint64_t next_slot = log_store->next_slot();
+
+    uint64_t checked_idx = 0;
+    if (snapshot_idx >= start_idx && snapshot_idx < next_slot)
+    {
+        if (log_store->term_at(snapshot_idx) == snapshot_term)
+            return false;
+        checked_idx = snapshot_idx;
+    }
+    else if (snapshot_idx + 1 == start_idx && start_idx < next_slot)
+    {
+        /// A compaction or a `discard_all` up to the snapshot's index left this log. Only an older version, whose install
+        /// compacted before checking the term, leaves one that does not continue the snapshot. Terms never decrease along a log,
+        /// so a log continuing the snapshot starts with a term >= the snapshot's; a higher term proves nothing, so the log is kept.
+        if (log_store->term_at(start_idx) >= snapshot_term)
+            return false;
+        checked_idx = start_idx;
+    }
+    else
+        return false;
+
+    LOG_WARNING(
+        log,
+        "Log entry {} has term {}, so the log does not continue the snapshot at index {} with term {}, discarding logs {} - {}",
+        checked_idx,
+        log_store->term_at(checked_idx),
+        snapshot_idx,
+        snapshot_term,
+        start_idx,
+        next_slot - 1);
+    log_store->discard_all(snapshot_idx);
+    return true;
 }
 
 std::optional<KeeperStateMachine::OrphanLogTailConflict>
@@ -1506,6 +1560,7 @@ nuraft::ptr<nuraft::buffer> KeeperStateMachine::commitImpl(uint64_t log_idx, nur
     }
 
     keeper_context->setLastCommitIndex(log_idx);
+    releaseReceivedSnapshotCoveredByCommits(log_idx);
 
     return nullptr;
 }
@@ -1532,6 +1587,7 @@ bool KeeperStateMachine::apply_snapshot(nuraft::snapshot & s)
             if (pending_snapshot_to_apply && sameSnapshotIdentity(*pending_snapshot_to_apply, s))
             {
                 pending_snapshot_to_apply.reset();
+                pending_snapshot_to_apply_log_idx.store(0, std::memory_order_relaxed);
                 /// Release the pending-install retention protection; on a successful apply the
                 /// mark already advanced to this index and protects it as the mark instead.
                 snapshot_manager.setProtectedPendingSnapshotIndex(0);
@@ -1744,10 +1800,42 @@ bool KeeperStateMachine::apply_snapshot(nuraft::snapshot & s)
 
 void KeeperStateMachine::commit_config(const uint64_t log_idx, nuraft::ptr<nuraft::cluster_config> & new_conf)
 {
-    std::lock_guard lock(cluster_config_lock);
-    auto tmp = new_conf->serialize();
-    cluster_config = ClusterConfig::deserialize(*tmp);
-    keeper_context->setLastCommitIndex(log_idx);
+    {
+        std::lock_guard lock(cluster_config_lock);
+        auto tmp = new_conf->serialize();
+        cluster_config = ClusterConfig::deserialize(*tmp);
+        keeper_context->setLastCommitIndex(log_idx);
+    }
+    releaseReceivedSnapshotCoveredByCommits(log_idx);
+}
+
+void KeeperStateMachine::releaseReceivedSnapshotCoveredByCommits(uint64_t log_idx)
+{
+    const uint64_t pending_log_idx = pending_snapshot_to_apply_log_idx.load(std::memory_order_relaxed);
+    const uint64_t receive_log_idx = snapshot_receive_log_idx.load(std::memory_order_relaxed);
+    if ((pending_log_idx == 0 || log_idx < pending_log_idx) && (receive_log_idx == 0 || log_idx < receive_log_idx))
+        return;
+
+    std::optional<DetachedSnapshotReceiveFiles> detached_receive_files;
+    {
+        std::lock_guard lock(snapshots_lock);
+        if (pending_snapshot_to_apply && log_idx >= pending_snapshot_to_apply->get_last_log_idx())
+        {
+            LOG_INFO(
+                log,
+                "Local commits up to log index {} cover the received snapshot {}, it will not be applied",
+                log_idx,
+                pending_snapshot_to_apply->get_last_log_idx());
+            pending_snapshot_to_apply.reset();
+            pending_snapshot_to_apply_log_idx.store(0, std::memory_order_relaxed);
+            snapshot_manager.setProtectedPendingSnapshotIndex(0);
+        }
+        if (snapshot_receive_ctx && log_idx >= snapshot_receive_ctx->log_idx)
+            detached_receive_files = detachUnfinishedSnapshotReceiveForCleanup();
+    }
+
+    if (detached_receive_files)
+        cleanupDetachedSnapshotReceive(*detached_receive_files);
 }
 
 void KeeperStateMachine::rollback(uint64_t log_idx, nuraft::buffer & data)
@@ -1797,13 +1885,7 @@ SnapshotFileInfoPtr KeeperStateMachine::writeSnapshotToDisk(const KeeperStorageS
 {
     Stopwatch watch;
     SCOPE_EXIT({ ProfileEvents::increment(ProfileEvents::KeeperSnapshotWriteMicroseconds, watch.elapsedMicroseconds()); });
-
-    /// Streaming serialization for local disks; buffer-then-write for remote disks.
-    if (isLocalDisk(*keeper_context->getLatestSnapshotDisk()))
-        return snapshot_manager.writeSnapshotFile(snapshot);
-
-    auto snapshot_buf = snapshot_manager.serializeSnapshotToBuffer(snapshot);
-    return snapshot_manager.writeSnapshotBufferToFile(*snapshot_buf, snapshot.snapshot_meta->get_last_log_idx());
+    return snapshot_manager.writeSnapshotFile(snapshot);
 }
 
 typename KeeperStateMachine::LocalSnapshotPublishOutcome KeeperStateMachine::publishWrittenSnapshot(
@@ -2106,6 +2188,7 @@ void KeeperStateMachine::save_logical_snp_obj(
                 /// If there is non-finalized state from previous call - clean it up.
                 cancelIfHasUnfinishedSnapshotReceive();
                 snapshot_receive_ctx = snapshot_manager.beginSnapshotReceiveToDisk(s.get_last_log_idx());
+                snapshot_receive_log_idx.store(s.get_last_log_idx(), std::memory_order_relaxed);
             }
 
             if (!snapshot_receive_ctx || snapshot_receive_ctx->log_idx != s.get_last_log_idx())
@@ -2168,6 +2251,7 @@ void KeeperStateMachine::save_logical_snp_obj(
                 snapshot_file_info = snapshot_manager.finalizeSnapshotReceiveToDisk(*snapshot_receive_ctx);
                 /// Registered now — a later throw must not let the catch's cancel unlink it.
                 snapshot_receive_ctx.reset();
+                snapshot_receive_log_idx.store(0, std::memory_order_relaxed);
             }
         }
 
@@ -2176,6 +2260,7 @@ void KeeperStateMachine::save_logical_snp_obj(
         {
             /// NOT `latest_snapshot_meta`: an install may target an index below it.
             pending_snapshot_to_apply = cloneSnapshotMeta(s);
+            pending_snapshot_to_apply_log_idx.store(s.get_last_log_idx(), std::memory_order_relaxed);
             /// Protect its file from retention until the matching apply consumes it: the pending
             /// index is not the mark, and a concurrent local create can otherwise advance the
             /// mark and prune this file before apply reads it.
@@ -2206,8 +2291,8 @@ void KeeperStateMachine::save_logical_snp_obj(
         cancelIfHasUnfinishedSnapshotReceive();
         tryLogCurrentException(log);
         ProfileEvents::increment(ProfileEvents::KeeperSaveSnapshotFailed);
-        if (is_last_obj)
-            throw; /// NuRaft would call apply_snapshot regardless of obj_id; re-throw so it aborts instead.
+        if (is_first_obj && is_last_obj)
+            throw; /// NuRaft applies a single-object snapshot regardless of obj_id; re-throw so it aborts instead.
         obj_id = 0; /// Ask leader to restart the transfer from the beginning.
     }
 }
@@ -2378,7 +2463,7 @@ struct LocalSnapshotLoader : private boost::noncopyable, public ISnapshotLoader
         }
 
         LOG_INFO(log_, "Opening snapshot file {} for chunked transfer", full_path);
-        fd = ::open(full_path.string().c_str(), O_RDONLY);
+        fd = ::open(full_path.string().c_str(), O_RDONLY | O_CLOEXEC);
         if (fd < 0)
         {
             LOG_WARNING(log_, "Error opening {}, error: {}, errno: {}", full_path, errnoToString(), errno);
@@ -2827,6 +2912,7 @@ void KeeperStateMachine::cancelIfHasUnfinishedSnapshotReceive()
     const auto disk = snapshot_receive_ctx->disk;
     const auto snapshot_file_name = snapshot_receive_ctx->snapshot_file_name;
     snapshot_receive_ctx.reset();
+    snapshot_receive_log_idx.store(0, std::memory_order_relaxed);
 
     try
     {
@@ -2854,6 +2940,7 @@ KeeperStateMachine::detachUnfinishedSnapshotReceiveForCleanup()
     };
 
     snapshot_receive_ctx.reset(); /// ~SnapshotReceiveCtx cancels the write buffer
+    snapshot_receive_log_idx.store(0, std::memory_order_relaxed);
     return files;
 }
 

@@ -14,7 +14,7 @@ this session's context and blind spots. Spawn a real `codex` process, never a su
 
 ## Arguments
 
-- `--fix`: after the review, fix verified findings and re-review until clean (step 6) without asking.
+- `--fix`: after the review, fix verified findings and re-review until clean (step 7) without asking.
 - `--model`: ask for the model and effort again even if they are already saved (step 2).
 
 ## 1. Check codex
@@ -94,11 +94,26 @@ git status --short
 - Uncommitted changes are not part of `git diff $BASE...HEAD`. Mention them and ask whether to commit
   first; do not include them silently.
 
-## 4. Run the review
+## 4. PR description
 
-Keep the prompt as close to CI's as possible and **general**. Do NOT add invariant lists, "pay attention to
-X", focus files, a description of the fix, or anything that steers toward the solution you have in mind.
-Steering is exactly what makes the review miss things.
+CI gives the review the PR URL, so it reads the title, description and discussion: the promised behavior,
+the linked issues, and the known pre-existing defects with their open fixes. Without them it re-reports
+known defects as blockers and cannot judge the changelog entry. Give the local review the same:
+
+- The branch has an open PR (`gh pr view --json url,state -q 'select(.state == "OPEN") | .url'`): set
+  `PR_NOTE` to its URL. If `HEAD` has commits not pushed to it, say so in `PR_NOTE`.
+- Otherwise write the description the PR would be opened with to `tmp/<branch>/pr_description.md`, or reuse
+  the draft the user or this session already wrote. Follow `.github/PULL_REQUEST_TEMPLATE.md` and the
+  `clickhouse-pr-description` skill: motivation and behavior change, `Closes:`/`Related:` links, and the
+  known pre-existing defects the change reaches with their tracking issues and open fixes. Write only what
+  the PR would publish; no review hints or lists of what to check. Tell the user the path, so they can
+  correct it before the run.
+
+## 5. Run the review
+
+Keep the prompt as close to CI's as possible and **general**. Apart from the PR description of step 4, do
+NOT add invariant lists, "pay attention to X", focus files, or anything that steers toward the solution you
+have in mind. Steering is exactly what makes the review miss things.
 
 Local binaries are the one addition: if you built the branch in this session (or the user told you where a
 build of it is), tell codex the absolute path of the binary so it can reproduce scenarios instead of
@@ -111,17 +126,20 @@ such a build; do not search for one.
 mkdir -p tmp
 LOG="tmp/codex_review_$(date +%Y%m%d_%H%M%S).log"
 REPO="ClickHouse/ClickHouse"   # or ClickHouse/ClickHouse-private: the upstream of the remote found in step 3
+PR_NOTE="The draft PR description is in tmp/<branch>/pr_description.md."   # or "The PR is <url>; read its description and discussion with gh, and the issues that link to it with \`python3 -m ci.praktika.gh list-pr-referencing-issues --pr <N> --repo ${REPO}\`."
 BINARY_NOTE=""   # e.g. "A ClickHouse binary built from this branch is at /abs/build/programs/clickhouse (may be older than HEAD)."
 PROMPT="Follow the Review Instructions in .claude/skills/review/SKILL.md.
 Repo is checked out at the branch to review.
 
 Review the changes on the current branch. Get the diff with 'git diff ${BASE}...HEAD' and read the
 current code, not only the diff.
+${PR_NOTE}
 ${BINARY_NOTE}
 Write the review to stdout using the REQUESTED OUTPUT FORMAT from .claude/skills/review/SKILL.md.
 Use gh only to read. Look for an existing issue about each pre-existing defect, open and closed, with
 \`python3 -m ci.praktika.gh search-issues --term <name> --repo ${REPO}\` (add \`--repo ClickHouse/ClickHouse\`
-for ClickHouse/ClickHouse-private), not with \`gh search issues\`; the search API allows 30 requests per minute.
+for ClickHouse/ClickHouse-private), not with \`gh search issues\`. All terms must match, so run several short
+searches, one or two names each. The search API allows 30 requests per minute.
 Do not post anything."
 
 MODEL_ARGS=(); [ "$MODEL" != default ] && MODEL_ARGS=(-m "$MODEL")
@@ -139,7 +157,7 @@ codex exec "${MODEL_ARGS[@]}" -c "model_reasoning_effort=$EFFORT" \
   command again with `--cyber-access-program daybreak_blue` after `codex exec`, same model. CI falls back
   to `FALLBACK_MODEL` instead, which loses findings.
 
-## 5. Present the findings
+## 6. Present the findings
 
 For each finding: what it claims, file:line, and whether it holds. **Verify every finding against the
 current code** before calling it real; model reviews produce false positives. If a finding describes a
@@ -151,13 +169,14 @@ decide.
 Then stop, unless `--fix` was passed: ask the user whether to fix the confirmed findings and re-review.
 A "Block" verdict is not a mandate to fix.
 
-## 6. Fix and re-review (optional)
+## 7. Fix and re-review (optional)
 
 Only with `--fix` or the user's go-ahead:
 
 1. Fix the confirmed findings. Skip refuted ones.
 2. Commit the fixes (new commit, respecting the user's commit rules) so `git diff $BASE...HEAD` sees them.
-3. Re-run step 4 with a fresh `codex exec` and the same general prompt.
+3. Re-run step 5 with a fresh `codex exec` and the same general prompt. Update the draft description first
+   if the fixes changed the behavior it describes.
 4. Repeat until no correctness defects remain.
 5. Findings asking for tests or benchmark evidence are PR-level decisions: surface them to the user.
 

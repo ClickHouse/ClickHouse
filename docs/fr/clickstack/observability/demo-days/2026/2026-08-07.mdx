@@ -25,7 +25,11 @@ Les colonnes de durée indiquent si une alerte suit le rythme. La durée de requ
 
 Les buckets ignorés rendent visible le retard accumulé. Une valeur de sept signifie que sept fenêtres d’évaluation planifiées ont été manquées puis traitées ultérieurement.
 
-**PR associées :** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) modèle de lecture des évaluations d’alertes et GET /alerts/:id/evaluations, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) persistance des erreurs d’évaluation des alertes et des données d’analyse dans AlertHistory, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) page de détails de l’alerte avec historique des évaluations
+<Note>
+  L’historique des évaluations est disponible sur la page de détails de l’alerte. L’endpoint `GET /alerts/:id/evaluations` est interne à l’UI : il ne fait pas partie de l’API publique de ClickStack (`/api/v2`) et n’est pas exposé via l’API ClickHouse Cloud. Il est donc impossible d’utiliser une API key pour récupérer l’historique des évaluations via cet endpoint.
+</Note>
+
+**PR associées :** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) modèle de lecture des évaluations d’alertes et endpoint interne de l’UI, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) persistance des erreurs d’évaluation des alertes et des données d’analyse dans AlertHistory, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) page de détails de l’alerte avec historique des évaluations
 
 ## Mesurer l&#39;adoption des outils de métriques dans le MCP grâce aux évaluations {#measuring-metric-tool-adoption-in-the-mcp-with-evals}
 

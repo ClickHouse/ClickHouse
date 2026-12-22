@@ -84,5 +84,8 @@ private:
 /// (both types are Variants and to_type contains all variants from from_type).
 bool isVariantExtension(const DataTypePtr & from_type, const DataTypePtr & to_type);
 
+/// Returns true if provided type is Variant or has Variant type as a nested type.
+bool hasVariantType(const DataTypePtr & type);
+
 }
 

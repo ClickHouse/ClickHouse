@@ -1,3 +1,4 @@
+#include <base/clickhouseGetEnv.h>
 #include <base/getOSUserName.h>
 #include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypeEnum.h>
@@ -132,16 +133,16 @@ String detectClientAgent()
     };
 
     for (const auto & [env_name, agent_id] : agent_env_markers)
-        if (nullptr != std::getenv(env_name)) // NOLINT(concurrency-mt-unsafe)
+        if (nullptr != clickhouseGetEnv(env_name))
             return String(agent_id);
 
     /// Cursor CLI also identifies itself via a role marker that must have a specific value.
-    if (const char * cursor_role = std::getenv("CURSOR_EXTENSION_HOST_ROLE"); // NOLINT(concurrency-mt-unsafe)
+    if (const char * cursor_role = clickhouseGetEnv("CURSOR_EXTENSION_HOST_ROLE");
         cursor_role != nullptr && 0 == std::strcmp(cursor_role, "agent-exec"))
         return "cursor-cli";
 
     /// Generic convention: any tool may advertise itself via the standard AGENT environment variable.
-    if (const char * generic_agent = std::getenv("AGENT"); // NOLINT(concurrency-mt-unsafe)
+    if (const char * generic_agent = clickhouseGetEnv("AGENT");
         generic_agent != nullptr && generic_agent[0] != '\0')
         return String(generic_agent);
 
@@ -234,8 +235,9 @@ void ClientInfo::write(WriteBuffer & out, UInt64 server_protocol_revision, bool 
     writeBinary(initial_query_id, out);
     writeBinary(initial_address->toString(), out);
 
+    /// The numbers wider than a byte are little-endian in the protocol: the peer may have another byte order.
     if (server_protocol_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_INITIAL_QUERY_START_TIME)
-        writeBinary(initial_query_start_time_microseconds, out);
+        writeBinaryLittleEndian(initial_query_start_time_microseconds, out);
 
     writeBinary(static_cast<UInt8>(interface), out);
 
@@ -290,8 +292,8 @@ void ClientInfo::write(WriteBuffer & out, UInt64 server_protocol_revision, bool 
             writeBinary(uint8_t(1), out);
             // No point writing these numbers with variable length, because they
             // are random and will probably require the full length anyway.
-            writeBinary(client_trace_context.trace_id, out);
-            writeBinary(client_trace_context.span_id, out);
+            writeBinaryLittleEndian(client_trace_context.trace_id, out);
+            writeBinaryLittleEndian(client_trace_context.span_id, out);
             writeBinary(client_trace_context.tracestate, out);
             writeBinary(client_trace_context.trace_flags, out);
         }
@@ -404,7 +406,7 @@ void ClientInfo::read(ReadBuffer & in, UInt64 client_protocol_revision, bool wit
 
     if (client_protocol_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_INITIAL_QUERY_START_TIME)
     {
-        readBinary(initial_query_start_time_microseconds, in);
+        readBinaryLittleEndian(initial_query_start_time_microseconds, in);
         initial_query_start_time = initial_query_start_time_microseconds / 1000000;
     }
 
@@ -464,8 +466,8 @@ void ClientInfo::read(ReadBuffer & in, UInt64 client_protocol_revision, bool wit
         readBinary(have_trace_id, in);
         if (have_trace_id)
         {
-            readBinary(client_trace_context.trace_id, in);
-            readBinary(client_trace_context.span_id, in);
+            readBinaryLittleEndian(client_trace_context.trace_id, in);
+            readBinaryLittleEndian(client_trace_context.span_id, in);
             readStringBinaryGrowing(client_trace_context.tracestate, in);
             readBinary(client_trace_context.trace_flags, in);
         }
