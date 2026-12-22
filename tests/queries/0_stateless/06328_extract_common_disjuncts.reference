@@ -23,6 +23,11 @@ WHERE ((__table1.x > 5) OR (__table1.id = 7) OR (__table1.s = \'a\')) AND ((__ta
 -- kept: a String is compared with a FixedString after padding, so `s >= toFixedString(\'9\', 2) AND s <= \'9\'` holds for 9
 WHERE ((__table1.s >= _CAST(\'9\\0\', \'FixedString(2)\')) OR (__table1.id = 7)) AND ((__table1.s <= \'9\') OR (__table1.id = 7))
 2
+-- kept: a FixedString is padded to the length of another FixedString, and it is compared with the name of an Enum
+-- without the padding: the comparisons below hold for the row
+WHERE ((__table1.s >= _CAST(\'a\\0\\0\', \'FixedString(3)\')) OR (__table1.id = 7)) AND ((__table1.s <= _CAST(\'a\\0\', \'FixedString(2)\')) OR (__table1.id = 7))
+1
+1
 -- kept: the values of composite types are not compared in the order of the constants, as a NULL in an array is
 -- its greatest element, and a String in a tuple is padded too: the comparisons below hold for the row
 WHERE ((__table1.a = _CAST([1], \'Array(UInt8)\')) OR (__table1.id = 7)) AND ((__table1.a < _CAST([NULL], \'Array(Nullable(Nothing))\')) OR (__table1.id = 7))

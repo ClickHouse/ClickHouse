@@ -324,6 +324,24 @@ static bool isComparedInTheOrderOfFields(const DataTypePtr & type)
         || which.isStringOrFixedString() || which.isEnum() || which.isUUID() || which.isIPv4() || which.isIPv6();
 }
 
+/// The comparison rewrites convert the constant to the type of the expression and compare the values of this type.
+/// The comparison functions do something else for some pairs of types: a `FixedString` is padded with zero bytes to the
+/// length of the other `FixedString` or `String` (`'a' < toFixedString('a', 2)` is false, and so is `'a' >= 'a\0'`),
+/// the name of an `Enum` is compared with a `FixedString` without its padding, and a `String` is converted to the `Enum`
+/// it is compared with. A comparison of such a pair decides nothing in the rewrites.
+static bool isConstantComparedInTypeOfExpression(const DataTypePtr & expression_type, const DataTypePtr & constant_type)
+{
+    const auto expression = removeNullable(removeLowCardinality(expression_type));
+    const auto constant = removeNullable(removeLowCardinality(constant_type));
+    const WhichDataType which_expression(expression);
+    const WhichDataType which_constant(constant);
+    if (which_expression.isFixedString() || which_constant.isFixedString() || which_constant.isEnum())
+        return expression->equals(*constant);
+    if (which_expression.isString())
+        return which_constant.isString();
+    return true;
+}
+
 /// Appends the arguments of `node`, lifting those of nested functions with the same name, recursively.
 static void collectFlattenedLogicalArguments(const FunctionNode & node, const String & function_name, QueryTreeNodes & result)
 {
@@ -2429,9 +2447,8 @@ private:
     }
 
     /// The comparison rewrites must not decide on a conjunction that this rewrite has made, if one of its comparisons
-    /// is of values that are not compared in the order of `Field`, see `isComparedInTheOrderOfFields`.
-    /// And a `String` is compared with a `FixedString` after padding with zero bytes, while the comparison rewrites take
-    /// the constant for a value of the type of the expression (issue #116850).
+    /// is of values that are not compared in the order of `Field`, see `isComparedInTheOrderOfFields`, or is not
+    /// a comparison of values of one type, see `isConstantComparedInTypeOfExpression` (issue #116850).
     static bool areComparisonsInTheOrderOfFields(const FunctionNode & and_node)
     {
         for (const auto & conjunct : and_node.getArguments().getNodes())
@@ -2439,13 +2456,19 @@ private:
             const auto * comparison = conjunct->as<FunctionNode>();
             if (!comparison || !toComparisonFunction(comparison->getFunctionName()))
                 continue;
-            const auto & lhs_type = comparison->getArguments().getNodes()[0]->getResultType();
-            const auto & rhs_type = comparison->getArguments().getNodes()[1]->getResultType();
+            const auto & lhs = comparison->getArguments().getNodes()[0];
+            const auto & rhs = comparison->getArguments().getNodes()[1];
+            const auto & lhs_type = lhs->getResultType();
+            const auto & rhs_type = rhs->getResultType();
             if (!isComparedInTheOrderOfFields(lhs_type) || !isComparedInTheOrderOfFields(rhs_type))
                 return false;
-            const WhichDataType lhs_which(removeNullable(removeLowCardinality(lhs_type)));
-            const WhichDataType rhs_which(removeNullable(removeLowCardinality(rhs_type)));
-            if (lhs_which.isStringOrFixedString() && rhs_which.isStringOrFixedString() && lhs_which.isFixedString() != rhs_which.isFixedString())
+
+            /// A constant is compared with an expression, and two expressions are compared both ways in a chain.
+            const bool is_lhs_constant = lhs->as<ConstantNode>() != nullptr;
+            const bool is_rhs_constant = rhs->as<ConstantNode>() != nullptr;
+            if (!is_lhs_constant && !isConstantComparedInTypeOfExpression(lhs_type, rhs_type))
+                return false;
+            if (!is_rhs_constant && !isConstantComparedInTypeOfExpression(rhs_type, lhs_type))
                 return false;
         }
         return true;

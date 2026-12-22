@@ -35,6 +35,11 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 SELECT '-- kept: a String is compared with a FixedString after padding, so `s >= toFixedString(\'9\', 2) AND s <= \'9\'` holds for 9';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (s >= toFixedString('9', 2) OR id = 7) AND (s <= '9' OR id = 7)) WHERE explain LIKE 'WHERE%';
 SELECT count() FROM t_common_disjuncts WHERE (s >= toFixedString('9', 2) OR id = 7) AND (s <= '9' OR id = 7);
+SELECT '-- kept: a FixedString is padded to the length of another FixedString, and it is compared with the name of an Enum';
+SELECT '-- without the padding: the comparisons below hold for the row';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM values('s FixedString(2), id UInt8', ('a', 0)) WHERE (s >= toFixedString('a', 3) OR id = 7) AND (s <= toFixedString('a', 2) OR id = 7)) WHERE explain LIKE 'WHERE%';
+SELECT count() FROM values('s FixedString(2), id UInt8', ('a', 0)) WHERE (s >= toFixedString('a', 3) OR id = 7) AND (s <= toFixedString('a', 2) OR id = 7);
+SELECT count() FROM values('s FixedString(2), id UInt8', ('a', 0)) WHERE (s != CAST('a\0' AS Enum8('a\0' = 1)) OR id = 7) AND (s = toFixedString('a', 2) OR id = 7);
 SELECT '-- kept: the values of composite types are not compared in the order of the constants, as a NULL in an array is';
 SELECT '-- its greatest element, and a String in a tuple is padded too: the comparisons below hold for the row';
 DROP TABLE IF EXISTS t_common_disjuncts_composite;
