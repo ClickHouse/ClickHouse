@@ -1,0 +1,59 @@
+No replica has all parts	1
+Aggregation
+60000	1799970000	10000
+60000	1799970000	10000
+GROUP BY
+0	8574	257202852
+1	8574	257211426
+2	8574	257220000
+3	8574	257228574
+4	8568	257027148
+5	8568	257035716
+6	8568	257044284
+0	8574	257202852
+1	8574	257211426
+2	8574	257220000
+3	8574	257228574
+4	8568	257027148
+5	8568	257035716
+6	8568	257044284
+ORDER BY with LIMIT
+59999	9999
+59992	9992
+59985	9985
+59999	9999
+59992	9992
+59985	9985
+DISTINCT
+0
+1
+2
+3
+4
+5
+6
+A condition on the primary key
+30000	15000	44999
+30000	15000	44999
+The virtual column of the part
+all_0_0_0	10000
+all_1_1_0	10000
+all_2_2_0	10000
+all_3_3_0	10000
+all_4_4_0	10000
+all_5_5_0	10000
+The queries that are processed by one replica: a join, a subquery
+8574
+8574
+The plan of a query that is processed by the replicas that have the parts
+1	1
+The plan of a query that reads the parts of other replicas by itself
+0	0
+The queries that were sent to other replicas
+06310_processed_by_replicas	1
+06310_remote_io	0
+FINAL
+Every replica has one part	1	1
+2000	3000
+1500	2500
+1500	2500

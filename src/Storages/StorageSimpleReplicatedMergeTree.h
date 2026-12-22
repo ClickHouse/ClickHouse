@@ -633,9 +633,9 @@ protected:
     String getPartitionPath(const String & partition_id) const;
     String getEndpointName() const;
     /// The same for another replica of the table.
-    String getEndpointNameOfReplica(const String & replica) const;
+    [[nodiscard]] String getEndpointNameOfReplica(const String & replica) const;
     /// The value of the `host` node of this replica, see `ReplicatedMergeTreeAddress`.
-    String getAddressOfThisReplica() const;
+    [[nodiscard]] String getAddressOfThisReplica() const;
     Strings getActiveReplicas(const zkutil::ZooKeeperPtr & zookeeper) const;
 
     /// The node of a `DistributedMergeTree` table with the ephemeral nodes of the replicas that are working.
@@ -729,7 +729,7 @@ protected:
     virtual void onSyncedWithKeeper(const zkutil::ZooKeeperPtr & /*zookeeper*/) {}
     /// Whether the result of a merge or of a mutation is produced by one replica, and the other replicas fetch it.
     /// Otherwise every replica that has the source parts produces the part by itself.
-    virtual bool isPartProducedByOneReplica() const { return false; }
+    [[nodiscard]] virtual bool isPartProducedByOneReplica() const { return false; }
     /// If `isPartProducedByOneReplica`: makes this replica the one that produces the part. Returns false if another replica
     /// is producing it (`reason` is why). It is undone by `stopProducingPart`.
     virtual bool tryStartProducingPart(
@@ -738,7 +738,7 @@ protected:
     /// Whether a part of the common set can be replaced with the result of a merge or of a mutation.
     /// In `DistributedMergeTree` a part is not merged until enough replicas store it: the merge would make
     /// the replicas that are obtaining the part obtain nothing.
-    virtual bool canReplaceSourcePart(const MergeTreePartInfo & /*info*/, const PartEntryInKeeper & /*entry*/) const { return true; }
+    [[nodiscard]] virtual bool canReplaceSourcePart(const MergeTreePartInfo & /*info*/, const PartEntryInKeeper & /*entry*/) const { return true; }
     /// Whether the mutation is applied to the parts that this replica does not have and does not obtain,
     /// for a query that waits for the mutation. It is called without `state_mutex`.
     virtual bool isMutationAppliedToPartsOfOtherReplicas(Int64 /*version*/) { return true; }
@@ -773,16 +773,16 @@ protected:
     static std::optional<String> tryGetReplicaOfNodeName(const String & node_name);
 
     /// Reads the entry of a part. Returns false if there is no such node.
-    bool tryReadPartEntry(const zkutil::ZooKeeperPtr & zookeeper, const String & path, PartEntryInKeeper & res) const;
+    [[nodiscard]] bool tryReadPartEntry(const zkutil::ZooKeeperPtr & zookeeper, const String & path, PartEntryInKeeper & res) const;
     /// The same for many parts. An element is empty if there is no such node.
-    std::vector<std::optional<PartEntryInKeeper>> tryReadPartEntries(const zkutil::ZooKeeperPtr & zookeeper, const Strings & paths) const;
+    [[nodiscard]] std::vector<std::optional<PartEntryInKeeper>> tryReadPartEntries(const zkutil::ZooKeeperPtr & zookeeper, const Strings & paths) const;
 
     /// The value of the node of a part.
-    String getPartEntryValue(const PartEntry & entry) const;
+    [[nodiscard]] String getPartEntryValue(const PartEntry & entry) const;
     /// Adds the requests that create the node of a part with the replicas of `entry` registered for it.
     void addCreatePartRequests(Coordination::Requests & ops, const String & path, const PartEntry & entry) const;
     /// How many requests `addCreatePartRequests` adds for an entry with this number of replicas.
-    size_t getNumberOfCreatePartRequests(size_t num_replicas) const;
+    [[nodiscard]] size_t getNumberOfCreatePartRequests(size_t num_replicas) const;
     /// Adds the requests that replace the entry `current` (as it was read from Keeper) with `new_entry`. The transaction fails
     /// if the value of the node was changed in the meantime, or if a registration that it changes was changed.
     /// Returns false if there is nothing to change.

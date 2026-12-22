@@ -59,6 +59,14 @@ public:
     void startup() override;
     void shutdown(bool is_drop) override;
 
+    /// A query is processed in one of two ways:
+    /// - the replicas that have the parts process their parts, and this replica merges the results, as a `Distributed` table does.
+    ///   Every part is processed by one of the replicas that have it, and the replicas are chosen so that the query
+    ///   is sent to as few of them as possible;
+    /// - this replica processes the query by itself and reads the parts of other replicas by the remote IO
+    ///   (the `distributed_merge_tree_read_with_remote_io` setting, and the queries that cannot be split between the replicas).
+    QueryProcessingStage::Enum getQueryProcessingStage(ContextPtr, QueryProcessingStage::Enum, const StorageSnapshotPtr &, SelectQueryInfo &) const override;
+
     void read(
         QueryPlan & query_plan,
         const Names & column_names,
@@ -98,9 +106,9 @@ private:
         Placement::Replicas candidates;
 
         /// A replica that stores parts, working or not working for a short time.
-        const Replica * tryGetStoring(const String & name) const;
+        [[nodiscard]] const Replica * tryGetStoring(const String & name) const;
         /// A replica that is working.
-        const Replica * tryGetActive(const String & name) const;
+        [[nodiscard]] const Replica * tryGetActive(const String & name) const;
     };
 
     using ReplicasPtr = std::shared_ptr<const Replicas>;
@@ -111,10 +119,10 @@ private:
     void deactivateReplica() override;
     void syncReplicasWithKeeper(const zkutil::ZooKeeperPtr & zookeeper) override;
 
-    String getActiveReplicasPath() const;
+    [[nodiscard]] String getActiveReplicasPath() const;
     /// How this replica describes itself for the other replicas.
-    Replica getThisReplica() const;
-    ReplicasPtr getReplicas() const;
+    [[nodiscard]] Replica getThisReplica() const;
+    [[nodiscard]] ReplicasPtr getReplicas() const;
 
     /// --- The placement of parts ---
 
@@ -122,14 +130,14 @@ private:
     bool shouldObtainPartByEntry(const MergeTreePartInfo & info, const String & part_name, const PartEntryInKeeper & entry) override;
     void onSyncedWithKeeper(const zkutil::ZooKeeperPtr & zookeeper) override;
 
-    DistributedMergeTreePlacementRule getPlacementRule() const;
-    UInt64 getPlacementHash(const MergeTreePartInfo & info) const;
+    [[nodiscard]] DistributedMergeTreePlacementRule getPlacementRule() const;
+    [[nodiscard]] UInt64 getPlacementHash(const MergeTreePartInfo & info) const;
     /// The replicas that store parts and have the part according to its entry, except for this replica.
-    Placement::Replicas getOtherStoringHolders(const Replicas & replicas, const PartEntry & entry) const;
+    [[nodiscard]] Placement::Replicas getOtherStoringHolders(const Replicas & replicas, const PartEntry & entry) const;
 
     /// Whether the part is stored as reliably as the settings of the table require, or as reliably as it is possible
     /// with the replicas that the table has. `with_this_replica`: this replica counts if it has the part.
-    bool isStoredReliably(const Replicas & replicas_snapshot, const MergeTreePartInfo & info, const PartEntry & entry, bool with_this_replica) const;
+    [[nodiscard]] bool isStoredReliably(const Replicas & replicas_snapshot, const MergeTreePartInfo & info, const PartEntry & entry, bool with_this_replica) const;
 
     /// The periodic work of the replica that is specific to the engine.
     void placementTask();
@@ -139,8 +147,11 @@ private:
     /// - if the replica does not store parts: a part that it has written, when the part is stored reliably by other replicas.
     /// Returns true if there are parts that will be removed later.
     bool removeUnneededLocalParts(const zkutil::ZooKeeperPtr & zookeeper);
-    /// Forgets the replicas that do not work for too long. Returns true if a replica is forgotten.
-    bool hasExpiredInactiveReplicas() const;
+    /// Whether there are replicas that do not work for too long: they are forgotten by `syncReplicasWithKeeper`.
+    /// `time_until_next_ms` is the time until the next of the other replicas that do not work is forgotten, zero if there are none.
+    [[nodiscard]] bool hasExpiredInactiveReplicas(UInt64 & time_until_next_ms) const;
+    /// Runs `placementTask` after the delay, or earlier if it is already scheduled for an earlier time.
+    void schedulePlacementTask(UInt64 delay_ms);
 
     /// --- Reading the parts of other replicas ---
 
@@ -168,9 +179,35 @@ private:
     VectorWithMemoryTracking<std::optional<PartEntry>> getEntriesOfRemoteParts(
         const zkutil::ZooKeeperPtr & zookeeper, const VectorWithMemoryTracking<std::pair<MergeTreePartInfo, String>> & parts);
 
+    /// Whether the query is processed by the replicas that have the parts.
+    [[nodiscard]] bool shouldProcessQueryOnOtherReplicas(const ContextPtr & query_context, QueryProcessingStage::Enum to_stage, const SelectQueryInfo & query_info) const;
+    /// Whether the replica has all parts of the common set.
+    [[nodiscard]] bool hasAllParts() const;
+
+    /// The parts of this replica that a query of another replica (or of this one) asks to process: `parts` is what follows
+    /// the path of the table in the `distributed_merge_tree_parts_to_read` setting.
+    [[nodiscard]] DataPartsVector getPartsToProcessForAnotherReplica(const String & parts) const;
+
+    /// The parts that the replicas have to process, so that every part is processed by one replica
+    /// and the query is sent to as few replicas as possible.
+    struct ReplicaToAsk
+    {
+        const Replica * replica = nullptr;
+        Strings parts;
+    };
+    [[nodiscard]] VectorWithMemoryTracking<ReplicaToAsk> chooseReplicasToAsk(const Replicas & replicas_snapshot, const VectorWithMemoryTracking<RemotePartToRead> & parts) const;
+
+    void readOnReplicas(
+        QueryPlan & query_plan,
+        const StorageSnapshotPtr & storage_snapshot,
+        SelectQueryInfo & query_info,
+        ContextPtr local_context,
+        QueryProcessingStage::Enum processed_stage,
+        PartsToRead && parts_to_read);
+
     /// Opens a part of another replica: the result is a data part on a disk that reads the files from that replica.
     DataPartPtr getRemotePart(const RemotePartToRead & part);
-    DataPartPtr openRemotePart(const Replica & replica, const String & part_name) const;
+    [[nodiscard]] DataPartPtr openRemotePart(const Replica & replica, const String & part_name) const;
 
     /// --- Merges and mutations ---
 
@@ -199,7 +236,7 @@ private:
 
     /// Whether this replica is the one that assigns the merges of the partition in background: the working replica
     /// with the highest score for the partition. So the replicas do not select the same parts at the same time.
-    bool isMergeSelectorOfPartition(const Replicas & replicas_snapshot, const String & partition_id) const;
+    [[nodiscard]] bool isMergeSelectorOfPartition(const Replicas & replicas_snapshot, const String & partition_id) const;
 
     /// What the replica that assigns merges knows about a part of the common set.
     struct MergeCandidate
@@ -237,6 +274,9 @@ private:
     UnorderedSetWithMemoryTracking<String> parts_with_enough_holders TSA_GUARDED_BY(placement_mutex);
 
     BackgroundSchedulePoolTaskHolder placement_task;
+    /// The time that the task is scheduled for (in milliseconds of the monotonic clock), the maximum value if it is not scheduled.
+    std::mutex placement_task_mutex;
+    UInt64 placement_task_time_ms TSA_GUARDED_BY(placement_task_mutex) = std::numeric_limits<UInt64>::max();
     UInt64 last_placement_refresh_ms = 0;
 
     std::shared_ptr<DistributedMergeTreeRemoteIOService> remote_io_endpoint;
@@ -253,6 +293,12 @@ private:
         PartEntry entry;
         UInt64 loaded_ms = 0;
     };
+
+    /// The local parts that a query of this replica processes by a plan of its own, see `readOnReplicas`:
+    /// the plan is told about them by a number in the `distributed_merge_tree_parts_to_read` setting.
+    mutable std::mutex local_parts_to_process_mutex;
+    mutable UInt64 last_local_parts_to_process_id TSA_GUARDED_BY(local_parts_to_process_mutex) = 0;
+    mutable MapWithMemoryTracking<UInt64, DataPartsVector> local_parts_to_process TSA_GUARDED_BY(local_parts_to_process_mutex);
 
     std::mutex remote_parts_mutex;
     MapWithMemoryTracking<String, RemotePart> remote_parts TSA_GUARDED_BY(remote_parts_mutex);

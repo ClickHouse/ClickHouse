@@ -11986,6 +11986,18 @@ The setting is required by every query that creates a table with such an engine 
 The tables that already exist do not need the setting.
 )", EXPERIMENTAL, \
         {"27.1", false, false, "New setting to enable the experimental `DistributedMergeTree` table engines."}) \
+    DECLARE(Bool, distributed_merge_tree_read_with_remote_io, false, R"(
+How a query reads the data parts of a `DistributedMergeTree` table that the replica does not have.
+
+By default (`false`), the replicas that have the parts process them: the query is sent to these replicas, each with the list of the parts that it has to process, and the results are merged, as for a `Distributed` table. With `true`, the replica that has received the query processes all parts by itself, and it reads the files of the parts of other replicas from those replicas: it is for the servers that are made for query processing, while the replicas that have the parts are made for storage.
+
+The queries that cannot be split between the replicas are processed in the second way regardless of the setting: the queries with `FINAL`, and the queries that read from more than one table (joins, subqueries).
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New setting for the experimental `DistributedMergeTree` table engine."}) \
+    DECLARE(String, distributed_merge_tree_parts_to_read, "", R"(
+It is set by the server for the queries that a replica of a `DistributedMergeTree` table sends to the other replicas of the table: the table and the data parts of the receiving replica that the query has to process. It is not for the queries of users.
+)", EXPERIMENTAL, \
+        {"27.1", "", "", "New setting for the experimental `DistributedMergeTree` table engine."}) \
     DECLARE(Bool, replace_replicated_merge_tree_with_simple_replicated_merge_tree, false, R"(
 Create the tables of the `Replicated*MergeTree` family of table engines with the corresponding experimental `SimpleReplicated*MergeTree` table engine: `ReplicatedMergeTree` is replaced with `SimpleReplicatedMergeTree`, `ReplicatedReplacingMergeTree` is replaced with `SimpleReplicatedReplacingMergeTree`, and so on. The arguments of the table engine remain the same. The setting affects only `CREATE` queries, the existing tables are not changed. The engines of the inner tables of `TimeSeries` tables are not replaced.
 

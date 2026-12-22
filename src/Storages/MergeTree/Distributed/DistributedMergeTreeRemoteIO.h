@@ -105,7 +105,7 @@ public:
         const String & part_name_,
         DistributedMergeTreeRemotePartFiles files_);
 
-    const String & getReplica() const { return address.replica; }
+    [[nodiscard]] const String & getReplica() const { return address.replica; }
 
     const String & getPath() const override { return root_path; }
 
@@ -158,7 +158,7 @@ public:
 private:
     /// The path of a file inside the part, or nothing if the path is not inside the directory of the part.
     /// An empty string is the directory of the part itself.
-    std::optional<String> getPathInPart(const String & path) const;
+    [[nodiscard]] std::optional<String> getPathInPart(const String & path) const;
     [[noreturn]] void throwReadOnly() const;
 
     const String root_path;

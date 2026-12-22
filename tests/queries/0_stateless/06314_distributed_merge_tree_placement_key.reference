@@ -1,0 +1,12 @@
+by_partition: the parts, the number of different sets of replicas, the greatest number of different sets of replicas in a partition
+16	3	1
+by_partition: the rows	4000	11998000
+by_partition: the rows	4000	11998000
+by_table: the parts, the number of different sets of replicas, the greatest number of different sets of replicas in a partition
+16	1	1
+by_table: the rows	4000	11998000
+by_table: the rows	4000	11998000
+two_groups: the parts, the number of different sets of replicas, the greatest number of different sets of replicas in a partition
+16	2	2
+two_groups: the rows	4000	11998000
+two_groups: the rows	4000	11998000

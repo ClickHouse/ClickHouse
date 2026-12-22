@@ -22,6 +22,7 @@
 #include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
+#include <Common/scope_guard_safe.h>
 #include <Common/thread_local_rng.h>
 
 #include <chrono>
@@ -155,7 +156,10 @@ void StorageDistributedMergeTree::startup()
     StorageSimpleReplicatedMergeTree::startup();
 
     if (!shutdown_called)
-        placement_task->activateAndSchedule();
+    {
+        placement_task->activate();
+        schedulePlacementTask(PLACEMENT_TASK_SHORT_PERIOD_MS);
+    }
 }
 
 void StorageDistributedMergeTree::shutdown(bool is_drop)
@@ -379,17 +383,33 @@ void StorageDistributedMergeTree::syncReplicasWithKeeper(const zkutil::ZooKeeper
     replicas = std::move(new_replicas);
 }
 
-bool StorageDistributedMergeTree::hasExpiredInactiveReplicas() const
+bool StorageDistributedMergeTree::hasExpiredInactiveReplicas(UInt64 & time_until_next_ms) const
 {
     const auto replicas_snapshot = getReplicas();
     const UInt64 now_ms = nowMilliseconds();
     const UInt64 timeout_ms = (*getSettings())[MergeTreeSetting::distributed_inactive_replica_timeout].totalMilliseconds();
 
-    for (const auto & [_, state] : replicas_snapshot->replicas)
-        if (state.inactive_since_ms && now_ms - state.inactive_since_ms >= timeout_ms)
-            return true;
+    bool res = false;
+    time_until_next_ms = 0;
 
-    return false;
+    for (const auto & [_, state] : replicas_snapshot->replicas)
+    {
+        if (!state.inactive_since_ms)
+            continue;
+
+        if (now_ms - state.inactive_since_ms >= timeout_ms)
+        {
+            res = true;
+        }
+        else
+        {
+            const UInt64 time_until_ms = state.inactive_since_ms + timeout_ms - now_ms + 1;
+            if (!time_until_next_ms || time_until_ms < time_until_next_ms)
+                time_until_next_ms = time_until_ms;
+        }
+    }
+
+    return res;
 }
 
 
@@ -506,17 +526,39 @@ bool StorageDistributedMergeTree::isStoredReliably(
     return Placement::chooseNewHolders(rule, getPlacementHash(info), replicas_snapshot.candidates, holders, entry.shared_disks.size()).empty();
 }
 
+void StorageDistributedMergeTree::schedulePlacementTask(UInt64 delay_ms)
+{
+    if (!placement_task)
+        return;
+
+    /// The task is not postponed by the calls: under a constant load the state is synchronized with Keeper all the time.
+    std::lock_guard lock(placement_task_mutex);
+
+    const UInt64 run_time_ms = nowMilliseconds() + delay_ms;
+    if (run_time_ms >= placement_task_time_ms)
+        return;
+
+    /// The task is not scheduled while it is deactivated (the table is not started yet, or it is shut down).
+    if (placement_task->scheduleAfter(delay_ms))
+        placement_task_time_ms = run_time_ms;
+}
+
 void StorageDistributedMergeTree::onSyncedWithKeeper(const zkutil::ZooKeeperPtr &)
 {
     /// The common set of parts could change: maybe there are local parts that the replica does not have to keep anymore.
-    if (placement_task)
-        placement_task->scheduleAfter(PLACEMENT_TASK_SHORT_PERIOD_MS, /*overwrite=*/ false);
+    schedulePlacementTask(PLACEMENT_TASK_SHORT_PERIOD_MS);
 }
 
 void StorageDistributedMergeTree::placementTask()
 {
     if (shutdown_called)
         return;
+
+    /// The calls of `schedulePlacementTask` from now on schedule the task again.
+    {
+        std::lock_guard lock(placement_task_mutex);
+        placement_task_time_ms = std::numeric_limits<UInt64>::max();
+    }
 
     UInt64 delay_ms = PLACEMENT_TASK_PERIOD_MS;
 
@@ -548,7 +590,11 @@ void StorageDistributedMergeTree::placementTask()
 
         if (!is_readonly)
         {
-            bool need_sync = hasExpiredInactiveReplicas();
+            /// A replica that does not work is forgotten when its time is out.
+            UInt64 time_until_replica_is_forgotten_ms = 0;
+            bool need_sync = hasExpiredInactiveReplicas(time_until_replica_is_forgotten_ms);
+            if (time_until_replica_is_forgotten_ms)
+                delay_ms = std::min(delay_ms, time_until_replica_is_forgotten_ms);
 
             if (now_ms - last_placement_refresh_ms >= PLACEMENT_REFRESH_PERIOD_MS)
             {
@@ -570,7 +616,7 @@ void StorageDistributedMergeTree::placementTask()
             }
 
             if (removeUnneededLocalParts(getZooKeeper()))
-                delay_ms = PLACEMENT_TASK_SHORT_PERIOD_MS;
+                delay_ms = std::min(delay_ms, PLACEMENT_TASK_SHORT_PERIOD_MS);
         }
     }
     catch (...)
@@ -578,7 +624,7 @@ void StorageDistributedMergeTree::placementTask()
         tryLogCurrentException(log, "Cannot remove the local parts that the replica does not have to keep");
     }
 
-    placement_task->scheduleAfter(delay_ms);
+    schedulePlacementTask(delay_ms);
 }
 
 bool StorageDistributedMergeTree::removeUnneededLocalParts(const zkutil::ZooKeeperPtr & zookeeper)
@@ -652,6 +698,13 @@ bool StorageDistributedMergeTree::removeUnneededLocalParts(const zkutil::ZooKeep
     }
 
     bool has_parts_to_remove_later = false;
+    bool has_removed_parts = false;
+
+    /// The state of the mutations on the replica depends on its parts, see `updateMutationsState`.
+    SCOPE_EXIT({
+        if (has_removed_parts && !shutdown_called)
+            sync_task->schedule();
+    });
 
     for (const auto & candidate : candidates)
     {
@@ -685,6 +738,7 @@ bool StorageDistributedMergeTree::removeUnneededLocalParts(const zkutil::ZooKeep
             if (candidate.part->getState() != DataPartState::Active)
                 continue;
             removePartsFromWorkingSet(NO_TRANSACTION_RAW, {candidate.part}, /*clear_without_timeout=*/ false, parts_lock);
+            has_removed_parts = true;
         }
 
         if (candidate.is_part_of_common_set)
@@ -837,8 +891,9 @@ std::optional<StorageDistributedMergeTree::PartsToRead> StorageDistributedMergeT
 
         const bool has_source_parts = entry.type == PartEntry::Type::Merge || entry.type == PartEntry::Type::Mutate;
 
-        /// The replica has the rows of the part as its source parts.
-        if (has_source_parts)
+        /// The replica has the rows of the part as the source parts of a merge. It is not so for a mutation:
+        /// the source part has the rows as they were before the mutation, so it is read only until the result is produced.
+        if (entry.type == PartEntry::Type::Merge)
         {
             DataPartsVector source_parts;
             for (const auto & source_part_name : entry.source_parts)
@@ -1018,55 +1073,6 @@ MergeTreeData::DataPartPtr StorageDistributedMergeTree::getRemotePart(const Remo
     throw Exception(ErrorCodes::NO_REPLICA_HAS_PART,
         "Cannot read the part {} of the table {} from the replicas that have it: {}",
         part_to_read.name, getStorageID().getNameForLogs(), errors.empty() ? "no replica has it" : errors);
-}
-
-void StorageDistributedMergeTree::read(
-    QueryPlan & query_plan,
-    const Names & column_names,
-    const StorageSnapshotPtr & storage_snapshot,
-    SelectQueryInfo & query_info,
-    ContextPtr local_context,
-    QueryProcessingStage::Enum /*processed_stage*/,
-    size_t max_block_size,
-    size_t num_streams)
-{
-    if (local_context->getSettingsRef()[Setting::select_sequential_consistency])
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "The setting `select_sequential_consistency` is not supported by the table engine {}", getName());
-
-    const auto & snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*storage_snapshot->data);
-
-    DataPartsVector local_parts;
-    local_parts.reserve(snapshot_data.parts->size());
-    for (const auto & part_with_ranges : *snapshot_data.parts)
-        local_parts.push_back(part_with_ranges.data_part);
-
-    auto parts_to_read = choosePartsToRead(local_parts);
-
-    DataPartsVector parts = std::move(parts_to_read.local);
-    for (const auto & remote_part : parts_to_read.remote)
-        parts.push_back(getRemotePart(remote_part));
-
-    std::sort(parts.begin(), parts.end(), [](const DataPartPtr & left, const DataPartPtr & right) { return left->info < right->info; });
-
-    /// The reading step for parallel replicas is built in the Planner, so don't do it here.
-    const bool enable_parallel_reading = local_context->canUseParallelReplicasOnFollower();
-
-    auto step = MergeTreeDataSelectExecutor(*this).readFromParts(
-        std::make_shared<RangesInDataParts>(parts),
-        snapshot_data.mutations_snapshot,
-        column_names,
-        storage_snapshot,
-        query_info,
-        local_context,
-        max_block_size,
-        num_streams,
-        local_context->getPartitionIdToMaxBlock(getStorageID().uuid),
-        /*merge_tree_select_result_ptr=*/ nullptr,
-        enable_parallel_reading);
-
-    if (step)
-        query_plan.addStep(std::move(step));
 }
 
 }

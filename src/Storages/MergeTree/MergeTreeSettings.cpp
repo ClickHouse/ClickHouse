@@ -2403,6 +2403,13 @@ as a replica that stores its parts: the other replicas obtain these parts to sat
 A replica that is restarted within this time keeps its parts, and nothing is copied.
 )", EXPERIMENTAL, \
         {"27.1", 300, 300, "New setting for the experimental `DistributedMergeTree` table engine"}) \
+    DECLARE(String, distributed_queries_cluster, "", R"(
+Only for `DistributedMergeTree`. The name of a cluster of the server configuration (`remote_servers`) whose user, password and secret
+are used for the queries that the replica sends to the other replicas of the table. The hosts of the cluster are not used:
+the addresses of the replicas are in ClickHouse Keeper. With a secret, the queries run on the other replicas as the user of the initial query.
+If it is empty, the queries are sent as the user `default` without a password.
+)", EXPERIMENTAL, \
+        {"27.1", "", "", "New setting for the experimental `DistributedMergeTree` table engine"}) \
     DECLARE(UInt64, enable_vertical_merge_algorithm, 1, R"(
 Allows eligible background merges to use the vertical merge algorithm. Vertical merges process columns separately to reduce peak memory usage for wide tables, potentially at the cost of merge speed. Setting this to `0` forces horizontal merges; a non-zero value only permits vertical merges—the part format, table engine, `TTL` operation, and `vertical_merge_algorithm_min_*` thresholds still determine whether it is selected.
 )", 0) \

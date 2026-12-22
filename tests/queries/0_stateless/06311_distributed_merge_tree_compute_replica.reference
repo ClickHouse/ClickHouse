@@ -1,0 +1,11 @@
+The local parts of the compute replica	0
+The parts: the number of replicas, whether the compute replica has it, whether the replicas are in both zones
+all_0_0_0	2	0	1
+all_1_1_0	2	0	1
+all_2_2_0	2	0	1
+all_3_3_0	2	0	1
+all_4_4_0	2	0	1
+all_5_5_0	2	0	1
+The compute replica	6000	17997000
+The compute replica reads the parts by itself	6000	17997000
+Another replica	6000	17997000
