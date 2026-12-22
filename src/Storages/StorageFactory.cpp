@@ -39,7 +39,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <IO/WriteHelpers.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedDatabaseCatalog.h>
