@@ -1,0 +1,11 @@
+-- both joins are estimated at 2.5 thousand rows and build them
+Output rows: estimated 2.50 thousand
+Right: rows estimated 2.50 thousand
+Output rows: estimated 2.50 thousand
+Right: rows estimated 2.50 thousand
+-- INNER JOIN: at most the larger input
+Output rows: estimated 60.00 thousand
+-- the result
+i0	0	16	19840
+i0	1	17	20655
+i0	2	17	21505
