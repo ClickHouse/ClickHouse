@@ -2487,8 +2487,9 @@ public:
     /// `automatic_parallel_replicas_mode`, except that forcing parallel replicas (`enable_parallel_replicas = 2`) turns the
     /// automatic mode off. Read the mode through it rather than from the setting.
     static UInt64 getAutomaticParallelReplicasMode(const Settings & settings_ref);
-    /// The same for this context, where the automatic mode is off as well in the plan with parallel replicas it builds,
-    /// which is not to decide again, and on a follower, which reads what the initiator asks.
+    /// The same for this context, where the automatic mode is off as well
+    /// * in the plan with parallel replicas it builds
+    /// * on a follower, which reads what the initiator asks.
     UInt64 getAutomaticParallelReplicasMode() const;
     /// `force_primary_key`, which the plan with parallel replicas of the automatic mode does not check: it does not
     /// analyze the primary key, and takes the index analysis over from the single-node plan, which checks it.
