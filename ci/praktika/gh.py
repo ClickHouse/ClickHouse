@@ -1633,9 +1633,11 @@ class GH:
         return Shell.get_output(cmd, verbose=True)
 
     @classmethod
-    def get_change_diff(cls, pr, head_sha="", repo=None) -> Dict[str, str]:
+    def get_change_diff(cls, pr, head_sha="", repo=None, base_sha="") -> Dict[str, str]:
         """The change of pull request `pr` up to `head_sha`, as GitHub compares it with
         the base branch. An empty `head_sha` is the current head of the pull request.
+        A non-empty `base_sha` replaces the base branch commit of the pull request,
+        e.g. the queue base of a merge-group commit.
 
         Returns the unified diff as `diff` and the commits it is between: `head_sha`,
         `base_sha` (the base branch commit of the pull request) and `merge_base_sha`
@@ -1643,11 +1645,14 @@ class GH:
         """
         if not repo:
             repo = _Environment.get().REPOSITORY
-        metadata = json.loads(
-            cls.get_output_with_retries(f"gh api repos/{repo}/pulls/{pr}", strict=True)
-        )
-        base_sha = metadata["base"]["sha"]
-        head_sha = head_sha or metadata["head"]["sha"]
+        if not base_sha or not head_sha:
+            metadata = json.loads(
+                cls.get_output_with_retries(
+                    f"gh api repos/{repo}/pulls/{pr}", strict=True
+                )
+            )
+            base_sha = base_sha or metadata["base"]["sha"]
+            head_sha = head_sha or metadata["head"]["sha"]
         compare = f"gh api repos/{repo}/compare/{base_sha}...{head_sha}"
         merge_base_sha = cls.get_output_with_retries(
             f"{compare} --jq .merge_base_commit.sha", strict=True
@@ -1890,37 +1895,19 @@ class GH:
         return cls.do_command_with_retries(command)
 
     @classmethod
-    def merge_pr(cls, pr=None, repo=None, squash=False, keep_branch=False, admin=False):
-        """Merge PR #`pr`. With `admin`, merge right away with administrator
-        privileges: required checks are not awaited and the merge queue on the
-        base branch is bypassed. Only for automation that has already decided
-        the change must land immediately, such as reverting a broken merge.
-
-        `admin` never asks `gh` to delete the branch, whatever `keep_branch`
-        says, because `gh` refuses the two together -- see the comment below."""
+    def merge_pr(cls, pr=None, repo=None, squash=False, keep_branch=False):
         if not repo:
             repo = _Environment.get().REPOSITORY
         if not pr:
             pr = _Environment.get().PR_NUMBER
 
         extra_args = ""
-        # `gh` rejects `--delete-branch` outright whenever the base branch has a
-        # merge queue enabled -- "Cannot use `-d` or `--delete-branch` when merge
-        # queue enabled" -- and it rejects it even next to `--admin`, which is the
-        # flag that bypasses that very queue: the check looks at the branch setting
-        # and not at what the merge is about to do. Asking for both fails the merge
-        # itself, so an `admin` merge does not ask. Nothing is lost by that: the
-        # merge is immediate rather than queued, and GitHub removes the head branch
-        # on its own wherever the repository has `delete_branch_on_merge` set, which
-        # is where this is used.
-        if not keep_branch and not admin:
+        if not keep_branch:
             extra_args += " --delete-branch"
         if squash:
             extra_args += " --squash"
         else:
             extra_args += " --merge"
-        if admin:
-            extra_args += " --admin"
 
         cmd = f"gh pr merge {pr} --repo {repo} {extra_args}"
         return cls.do_command_with_retries(cmd)

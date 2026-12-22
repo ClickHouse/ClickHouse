@@ -161,9 +161,9 @@ DataTypePtr getManifestPartitionType(const DataTypePtr & partitioner_type, const
         return nullptr;
     DataTypePtr result;
     if (required == "int")
-        result = std::make_shared<DataTypeInt32>();
+        result = make_intrusive<DataTypeInt32>();
     else
-        result = std::make_shared<DataTypeInt64>();
+        result = make_intrusive<DataTypeInt64>();
     return partitioner_type->isNullable() ? makeNullable(result) : result;
 }
 
@@ -312,7 +312,8 @@ void DataManifestsRewriter::collect(
         auto deserializer = manifest_file.getDeserializer();
         const bool manifest_has_key_metadata = deserializer->hasPath(c_data_file_key_metadata);
 
-        auto files_handle = getManifestFileEntriesHandle(manifest_file, persistent_table_components, context, manifest, current_schema_id);
+        auto files_handle = getManifestFileEntriesHandle(
+            manifest_file, persistent_table_components, context, manifest, current_schema_id, metadata_object->getValue<Int32>(f_format_version));
         const auto & data_files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
 
         if (std::ranges::any_of(

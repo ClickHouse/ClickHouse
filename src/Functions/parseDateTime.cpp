@@ -172,6 +172,9 @@ namespace
     struct alignas(CH_CACHE_LINE_SIZE) ParsedValue
     {
         static constexpr Int32 min_year = return_type == ReturnType::DateTime64 ? 0 : 1970;
+        /// The local year of a valid `DateTime` can be 1969, for example 1969-12-31 19:00:00 in America/New_York is the epoch.
+        /// `buildDateTime` checks the instant.
+        static constexpr Int32 min_local_year = return_type == ReturnType::DateTime64 ? 0 : 1969;
         static constexpr Int32 max_year = return_type == ReturnType::DateTime64 ? 9999 : 2106;
 
         /// The date is built from year, month and day, from year and day of year, or from week-year, week and day of week.
@@ -187,7 +190,7 @@ namespace
 
         bool is_year_of_era = false; /// If true, year is calculated from era and year of era, the latter cannot be zero or negative.
         bool has_year = false; /// Whether a calendar year was parsed (a century alone or a week-year does not count).
-        bool has_century = false; /// Whether a century (`%C`, Joda `C`) was parsed into `year`.
+        bool has_century = false; /// Whether a century (`%C`, Joda `C`) was parsed. It is stored in `year` if no calendar year was.
 
         Int32 week_year = 1970; /// ISO week-year (`%G`, `%g`, Joda `xxxx`), kept apart from `year`: they differ near January 1.
         bool has_week_year = false;
@@ -217,7 +220,7 @@ namespace
         bool has_time_zone_offset = false; /// If true, timezone offset is explicitly specified.
         Int64 time_zone_offset = 0; /// Offset in seconds between current timezone to UTC.
 
-        static bool yearIsInValidRange(Int32 y) { return y >= min_year && y <= max_year; }
+        static bool yearIsInValidRange(Int32 y) { return y >= min_local_year && y <= max_year; }
 
         void reset()
         {
@@ -275,7 +278,9 @@ namespace
             if (century < 0 || century > 99)
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for century must be in the range [0, 99]", century)
 
-            year = 100 * century;
+            /// A parsed year wins over the century in any order, as `setYear` does when it comes after the century.
+            if (!has_year)
+                year = 100 * century;
             has_century = true;
             return {};
         }
@@ -568,7 +573,7 @@ namespace
         }
 
         [[nodiscard]]
-        static Int32OrError daysSinceEpochFromDate(Int32 year_, Int32 month_, Int32 day_)
+        static ALWAYS_INLINE Int32OrError daysSinceEpochFromDate(Int32 year_, Int32 month_, Int32 day_)
         {
             if (!isDateValid(year_, month_, day_))
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Invalid date, out of range (year: {} month: {} day_of_month: {})", year_, month_, day_)
@@ -695,8 +700,17 @@ namespace
             /// Time zone is specified in format string.
             seconds_since_epoch -= time_zone_offset;
             if constexpr (return_type == ReturnType::DateTime)
+            {
                 if (seconds_since_epoch < 0)
+                {
+                    /// The year was accepted for a time zone west of UTC. A value before the epoch with a year
+                    /// before 1970 still reports the year, as it did before.
+                    const Int32 parsed_year = mode == DateMode::WeekDate ? isoWeekYear() : calendar_year;
+                    if (parsed_year < 1970)
+                        RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for year must be in the range [{}, {}]", parsed_year, min_year, max_year)
                     RETURN_ERROR(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Seconds since epoch is negative")
+                }
+            }
 
             return seconds_since_epoch;
         }
@@ -777,13 +791,13 @@ namespace
             DataTypePtr data_type;
             if constexpr (return_type == ReturnType::DateTime)
             {
-                data_type = std::make_shared<DataTypeDateTime>(time_zone_name);
+                data_type = make_intrusive<DataTypeDateTime>(time_zone_name);
             }
             else
             {
                 if constexpr (parse_syntax == ParseSyntax::MySQL)
                 {
-                    data_type = std::make_shared<DataTypeDateTime64>(6, time_zone_name);
+                    data_type = make_intrusive<DataTypeDateTime64>(6, time_zone_name);
                 }
                 else
                 {
@@ -804,12 +818,12 @@ namespace
                         if (s_count > 0)
                             break;
                     }
-                    data_type = std::make_shared<DataTypeDateTime64>(s_count, time_zone_name);
+                    data_type = make_intrusive<DataTypeDateTime64>(static_cast<UInt32>(s_count), time_zone_name);
                 }
             }
 
             if (error_handling == ErrorHandling::Null)
-                return std::make_shared<DataTypeNullable>(data_type);
+                return make_intrusive<DataTypeNullable>(data_type);
             return data_type;
         }
 
@@ -1009,7 +1023,7 @@ namespace
 
                 /// literal:
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, literal.size(), "insufficient space to parse literal", fragment))
-                if (std::string_view(cur, literal.size()) != literal)
+                if (literal.size() == 1 ? *cur != literal[0] : std::string_view(cur, literal.size()) != literal)
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse fragment {} from {} because literal {} is expected but {} provided",
@@ -1023,7 +1037,7 @@ namespace
 
             template <typename T, NeedCheckSpace need_check_space>
             [[nodiscard]]
-            static PosOrError readNumber2(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
+            static ALWAYS_INLINE PosOrError readNumber2(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
             {
                 if constexpr (need_check_space == NeedCheckSpace::Yes)
                     RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 2, "readNumber2 requires size >= 2", fragment))
@@ -1036,7 +1050,7 @@ namespace
             }
 
             [[nodiscard]]
-            static PosOrError readDayOfMonthNumber(Pos cur, Pos end, const String & fragment, Int32 & day_of_month)
+            static ALWAYS_INLINE PosOrError readDayOfMonthNumber(Pos cur, Pos end, const String & fragment, Int32 & day_of_month)
             {
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 2, "two digits are expected for day of month", fragment))
                 if (cur[0] < '0' || cur[0] > '9' || cur[1] < '0' || cur[1] > '9') [[unlikely]]
@@ -1051,7 +1065,7 @@ namespace
 
             template <typename T, NeedCheckSpace need_check_space>
             [[nodiscard]]
-            static PosOrError readNumber3(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
+            static ALWAYS_INLINE PosOrError readNumber3(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
             {
                 if constexpr (need_check_space == NeedCheckSpace::Yes)
                     RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 3, "readNumber3 requires size >= 3", fragment))
@@ -1066,7 +1080,7 @@ namespace
 
             template <typename T, NeedCheckSpace need_check_space>
             [[nodiscard]]
-            static PosOrError readNumber4(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
+            static ALWAYS_INLINE PosOrError readNumber4(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
             {
                 if constexpr (need_check_space == NeedCheckSpace::Yes)
                     RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 4, "readNumber4 requires size >= 4", fragment))
@@ -1965,9 +1979,14 @@ namespace
             static PosOrError jodaTimezone(size_t, Pos cur, Pos end, const String &, ParsedValue<error_handling, return_type> & parsed_value)
             {
                 std::string_view read_time_zone{cur, end};
-                const DateLUTImpl & date_time_zone = DateLUT::instance(read_time_zone);
+                const DateLUTImpl * date_time_zone = DateLUT::tryInstance(read_time_zone);
+                if (!date_time_zone)
+                    RETURN_ERROR(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "Unable to parse date time because time zone {} is not supported. Use a name from `system.time_zones`",
+                        read_time_zone)
                 const bool has_offset_before_time_zone = parsed_value.has_time_zone_offset;
-                const auto result = parsed_value.buildDateTime(date_time_zone);
+                const auto result = parsed_value.buildDateTime(*date_time_zone);
                 if (result.has_value())
                 {
                     /// An offset parsed before the time zone name selects the instant, for example one of the two occurrences
@@ -1975,7 +1994,7 @@ namespace
                     /// keep the offset that `buildDateTime` resolved for the local time: the offset at the resulting instant
                     /// differs from it for a local time that does not exist.
                     if (has_offset_before_time_zone)
-                        parsed_value.time_zone_offset = date_time_zone.timezoneOffset(*result);
+                        parsed_value.time_zone_offset = date_time_zone->timezoneOffset(*result);
                     parsed_value.has_time_zone_offset = true;
                     return end;
                 }

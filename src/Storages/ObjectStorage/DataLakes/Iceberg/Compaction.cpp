@@ -173,7 +173,7 @@ static bool isCurrentManifestListAboveThreshold(
 {
     LoggerPtr log = getLogger("IcebergCompaction::isCurrentManifestListAboveThreshold");
 
-    if (!metadata_object->has(Iceberg::f_current_snapshot_id))
+    if (!metadata_object->has(Iceberg::f_current_snapshot_id) || metadata_object->isNull(Iceberg::f_current_snapshot_id))
         return false;
     Int64 current_snapshot_id = metadata_object->getValue<Int64>(Iceberg::f_current_snapshot_id);
     if (current_snapshot_id < 0)
@@ -186,7 +186,7 @@ static bool isCurrentManifestListAboveThreshold(
         const auto snapshot = snapshots->getObject(static_cast<UInt32>(i));
         if (snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id) == current_snapshot_id)
         {
-            current_manifest_list_path = snapshot->getValue<String>(Iceberg::f_manifest_list);
+            current_manifest_list_path = getManifestListPathForWrite(snapshot);
             break;
         }
     }
@@ -276,6 +276,11 @@ static Plan getPlan(
     std::unordered_map<Int64, std::unordered_set<String>> snapshot_id_to_live_files;
     for (const auto & snapshot : snapshots_info)
     {
+        if (snapshot.manifest_list_path.empty())
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Writing to an Iceberg table is not supported when its snapshot {} lists its manifests in '{}' instead of a manifest list",
+                snapshot.snapshot_id, Iceberg::f_manifests);
         auto manifest_list = getManifestList(object_storage, persistent_table_components, context, snapshot.manifest_list_path, log);
         plan.replaced_files.insert(resolver.resolve(snapshot.manifest_list_path));
         for (const auto & manifest_file : manifest_list)
@@ -287,7 +292,13 @@ static Plan getPlan(
             if (!plan.manifest_file_lineage.contains(manifest_file.manifest_file_path))
                 plan.manifest_file_lineage[manifest_file.manifest_file_path] = {manifest_file.added_snapshot_id};
             auto files_handle = getManifestFileEntriesHandle(
-                object_storage, persistent_table_components, context, log, manifest_file, static_cast<Int32>(current_schema_id));
+                object_storage,
+                persistent_table_components,
+                context,
+                log,
+                manifest_file,
+                static_cast<Int32>(current_schema_id),
+                initial_metadata_object->getValue<Int32>(Iceberg::f_format_version));
 
             ManifestFilePlan * new_data_manifest = nullptr;
             if (data_manifest_indexes.emplace(manifest_file.manifest_file_path, plan.data_manifests.size()).second)
@@ -458,6 +469,7 @@ static void writeDataFiles(
             if (schema_object->getValue<Int32>(Iceberg::f_schema_id) == current_schema_id)
             {
                 column_mapper = createColumnMapper(schema_object);
+                column_mapper->setIcebergNameMapping(Iceberg::getNameMapping(initial_plan.initial_metadata_object));
                 break;
             }
         }
@@ -578,7 +590,7 @@ static bool writeConsolidatedManifestFile(
     auto log = getLogger("IcebergManifestConsolidation");
 
     // Derive current snapshot info directly from the metadata file.
-    if (!metadata_object->has(Iceberg::f_current_snapshot_id))
+    if (!metadata_object->has(Iceberg::f_current_snapshot_id) || metadata_object->isNull(Iceberg::f_current_snapshot_id))
     {
         LOG_INFO(log, "No current snapshot found, skipping manifest consolidation");
         return true;
@@ -600,7 +612,7 @@ static bool writeConsolidatedManifestFile(
             const auto snapshot = snapshots->getObject(static_cast<UInt32>(i));
             if (snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id) == current_snapshot_id)
             {
-                current_manifest_list_path = snapshot->getValue<String>(Iceberg::f_manifest_list);
+                current_manifest_list_path = getManifestListPathForWrite(snapshot);
                 break;
             }
         }
@@ -786,9 +798,7 @@ static bool writeConsolidatedManifestFile(
 
         // Commit: write metadata file with If-None-Match + ETag-based CAS version hint; returns false if another writer claimed this version, so the caller retries.
         {
-            std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            Poco::JSON::Stringifier::stringify(metadata_object, oss, 4);
-            std::string json_representation = removeEscapedSlashes(oss.str());
+            std::string json_representation = stringifyJSON(metadata_object, 4);
 
             auto hint_path = generator.generateVersionHint();
             LOG_INFO(log, "Committing metadata file: {}",
@@ -1162,7 +1172,7 @@ static bool writeMetadataFiles(
     /// The current snapshot holds every rewritten row.
     /// TODO: keep the statistics of the retained snapshots, whose files `clearOldFiles` deletes.
     std::optional<String> statistics_file_path;
-    if (column_sketches && metadata_object->has(Iceberg::f_current_snapshot_id))
+    if (column_sketches && metadata_object->has(Iceberg::f_current_snapshot_id) && !metadata_object->isNull(Iceberg::f_current_snapshot_id))
         if (auto current = snapshot_id_to_snapshot.find(metadata_object->getValue<Int64>(Iceberg::f_current_snapshot_id));
             current != snapshot_id_to_snapshot.end())
             statistics_file_path = writeIcebergTableStatisticsNdv(

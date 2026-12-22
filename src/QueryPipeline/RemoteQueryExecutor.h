@@ -9,7 +9,7 @@
 #include <Core/UUID.h>
 #include <Interpreters/ClientInfo.h>
 #include <Storages/IStorage_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <sys/types.h>
 #include <atomic>
 
@@ -68,6 +68,8 @@ public:
         /// parallel replicas, whose connection checks no table, and for a distributed `INSERT SELECT`, whose replicas need
         /// the source and the target table.
         bool skip_replica_that_cannot_read_table = false;
+        /// Lowest cluster function protocol version of the connected replicas, stored before the first task request.
+        std::shared_ptr<std::atomic<UInt64>> min_worker_cluster_function_protocol_version = nullptr;
     };
 
     /// Identifies the shard this executor reads for, for introspection (OpenTelemetry span
@@ -441,8 +443,8 @@ private:
 
     /// If wasn't sent yet, send request to cancel all connections to replicas
     void cancelUnlocked() TSA_REQUIRES(was_cancelled_mutex);
-    /// `reason` goes to the log
-    void tryCancel(const char * reason) TSA_REQUIRES(was_cancelled_mutex);
+    /// `reason` goes to the log. `wait_for_packet_in_flight` keeps the connections on a packet boundary, for `finish` to drain.
+    void tryCancel(const char * reason, bool wait_for_packet_in_flight) TSA_REQUIRES(was_cancelled_mutex);
 
     /// Returns true if query was sent
     bool isQueryPending() const;

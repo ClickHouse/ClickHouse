@@ -12,6 +12,7 @@
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
+#include <Common/checkStackSize.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTExpressionList.h>
@@ -55,6 +56,8 @@ ASTPtr makeStoredNameASTs(const QueryTreeNodes & nodes, const ContextPtr & conte
 /// the expression as the old analyzer kept it: its column name is the stored name
 ASTPtr makeStoredNameAST(const QueryTreeNodePtr & node, const ContextPtr & context)
 {
+    checkStackSize();
+
     if (const auto * column_node = node->as<ColumnNode>())
         return make_intrusive<ASTIdentifier>(column_node->getColumnName());
 
@@ -119,6 +122,8 @@ ASTPtr makeStoredNameAST(const QueryTreeNodePtr & node, const ContextPtr & conte
 /// `ALIAS` columns and constants folded over a column become expressions again, as in the old analyzer
 bool restoreExpressionsOverColumns(QueryTreeNodePtr & node, const QueryTreeNodePtr & table_node)
 {
+    checkStackSize();
+
     while (const auto * column_node = node->as<ColumnNode>())
     {
         if (!column_node->hasExpression())
@@ -199,6 +204,8 @@ using ScalarSubqueryValues = std::unordered_map<const IAST *, ASTPtr>;
 
 void collectScalarSubqueryValues(const QueryTreeNodePtr & node, ScalarSubqueryValues & values)
 {
+    checkStackSize();
+
     if (const auto * constant_node = node->as<ConstantNode>(); constant_node && constant_node->hasSourceExpression())
     {
         const auto & source_expression = constant_node->getSourceExpression();
@@ -248,6 +255,14 @@ size_t replaceScalarSubqueries(const ASTPtr & ast, const ScalarSubqueryValues & 
 /// the settings that change what a projection query means: the stored query has their values that are not the default
 constexpr std::array kept_settings{"count_distinct_implementation", "rewrite_count_distinct_if_with_count_distinct_implementation"};
 
+/// the settings that change the result type of a function: a projection has the types of the server settings, as on a table reload
+constexpr std::array server_settings{
+    "to_start_of_interval_preserves_argument_type", "function_date_trunc_return_type_behavior",
+    "enable_extended_results_for_datetime_functions", "array_count_legacy_uint32_result",
+    "geo_distance_returns_float64_on_float64_arguments", "function_json_value_return_type_allow_nullable",
+    "allow_lossy_numeric_supertype", "use_variant_as_common_type", "optimize_if_transform_const_strings_to_lowcardinality",
+    "optimize_if_transform_strings_to_enum", "enable_named_columns_in_function_tuple", "least_greatest_legacy_null_behavior"};
+
 /// session settings must not change what a projection means
 ContextMutablePtr createProjectionAnalysisContext(const ASTPtr & query_ast, const ContextPtr & context)
 {
@@ -271,9 +286,11 @@ ContextMutablePtr createProjectionAnalysisContext(const ASTPtr & query_ast, cons
     query_context->setSetting("enable_scalar_subquery_optimization", false);
     /// parallel replicas would turn a `GLOBAL IN` set into a temporary table
     query_context->setSetting("enable_parallel_replicas", Field(0));
-    /// resolve aliases with the server settings, as a table reload does
-    query_context->setSetting(
-        "prefer_column_name_to_alias", context->getGlobalContext()->getSettingsRef()[Setting::prefer_column_name_to_alias].value);
+    /// resolve aliases and result types with the server settings, as a table reload does
+    const auto & settings_of_server = context->getGlobalContext()->getSettingsRef();
+    query_context->setSetting("prefer_column_name_to_alias", settings_of_server[Setting::prefer_column_name_to_alias].value);
+    for (const auto * setting : server_settings)
+        query_context->setSetting(setting, settings_of_server.get(setting));
     /// positional arguments are resolved only in an initial query
     query_context->setQueryKindInitial();
 
