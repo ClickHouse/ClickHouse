@@ -2466,6 +2466,8 @@ IcebergMetadata::getMinMaxCountStatistics(
     }
     else
         std::tie(actual_data_snapshot, actual_table_state_snapshot) = getRelevantState(local_context);
+    rejectGeoTypesIfNotAllowed(
+        *persistent_components.schema_processor->getClickHouseTableSchemaById(actual_table_state_snapshot.schema_id), local_context);
 
     MinMaxCountStatistics result;
     result.columns.resize(columns.size());

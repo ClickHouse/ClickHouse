@@ -131,6 +131,14 @@ ${CLICKHOUSE_CLIENT} --allow_geo_types_in_iceberg=1 --query "
 ${CLICKHOUSE_CLIENT} --optimize_trivial_count_query=1 --query "SELECT count() FROM ${MERGE_GEO}" 2>&1 | grep -qF "${GEO_REFUSED}" && echo REFUSED || echo NOT_REFUSED
 ${CLICKHOUSE_CLIENT} --query "SELECT id, wkt(g) FROM ${MERGE_GEO}" 2>&1 | grep -qF "${GEO_REFUSED}" && echo REFUSED || echo NOT_REFUSED
 
+# `min` and `max` can be answered from the manifest statistics without a scan, which is gated on its
+# own. The control with the flag reports that the statistics answered it: otherwise the flag-less arm
+# would be refused by the scan and would not be about this path.
+MIN_MAX="--optimize_trivial_min_max_query=1 --empty_result_for_aggregation_by_empty_set=0"
+${CLICKHOUSE_CLIENT} ${MIN_MAX} --query "SELECT min(id), max(id) FROM ${TABLE}" 2>&1 | grep -qF "${GEO_REFUSED}" && echo REFUSED || echo NOT_REFUSED
+${CLICKHOUSE_CLIENT} ${MIN_MAX} --allow_geo_types_in_iceberg=1 --print-profile-events --profile-events-delay-ms=-1 \
+    --query "SELECT min(id), max(id) FROM ${TABLE}" 2>&1 >/dev/null | grep -cE 'IcebergMinMaxOptimizationApplied: [1-9]'
+
 # A table without a geometry column is unaffected on each of the three paths gated above: the
 # trivial count() through Merge, a direct read, and a scan through Merge of a pinned snapshot.
 setup --allow_insert_into_iceberg=1 --query "
@@ -142,6 +150,7 @@ setup --allow_insert_into_iceberg=1 --query "
     CREATE TABLE ${MERGE_PLAIN} ENGINE = Merge(currentDatabase(), '^${PLAIN}\$');
 "
 run_allowed --optimize_trivial_count_query=1 --query "SELECT count() FROM ${MERGE_PLAIN}"
+run_allowed ${MIN_MAX} --query "SELECT min(id), max(id) FROM ${PLAIN}"
 ${CLICKHOUSE_CLIENT} --query "
     SELECT id, s FROM ${PLAIN};
     SELECT id, s FROM ${MERGE_PLAIN};

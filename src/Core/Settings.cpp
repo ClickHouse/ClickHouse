@@ -10619,7 +10619,7 @@ Allow reading Iceberg `geometry` and `geography` field types, exposed as the Cli
 (`Variant`) type. Required on any query that reads a table whose schema has such a field, even if the
 query selects none of them, and on a query that infers a table's structure from the Iceberg metadata.
 Not required to `ATTACH` such a table, to create one with an explicit column list, to read the columns
-already stored for an attached table, or to inspect a schema through a data lake catalog.
+already stored for an attached table, or to inspect a schema that a data lake catalog supplies itself.
 )", 0, allow_experimental_geo_types_in_iceberg, \
         {"26.9", false, false, "Added an alias for setting `allow_experimental_geo_types_in_iceberg`."}, \
         {"26.5", false, false, "New setting to allow parsing Iceberg geometry/geography fields as Geometry type. At the time the setting was named `allow_experimental_geo_types_in_iceberg`, which is now an alias of it."}) \
