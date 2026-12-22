@@ -9,6 +9,8 @@ DROP TABLE IF EXISTS Foo;
 DROP TABLE IF EXISTS lowt;
 DROP TABLE IF EXISTS t2;
 DROP TABLE IF EXISTS dyn;
+DROP TABLE IF EXISTS tjc;
+DROP TABLE IF EXISTS MixedT;
 
 CREATE TABLE t_lim (Id UInt64) ENGINE = MergeTree ORDER BY Id;
 INSERT INTO t_lim VALUES (1), (2);
@@ -107,12 +109,21 @@ SELECT countIf(name = 'A'), countIf(name = 'a') FROM lowt;
 SELECT countIf(name = 'A'), countIf(name = 'a') FROM remote('127.0.0.2', currentDatabase(), 'lowt'); -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
 SELECT * FROM remote('127.0.0.2', currentDatabase(), 't2'); -- { serverError AMBIGUOUS_IDENTIFIER }
 
-SELECT '-- a Dynamic typed subcolumn is case-sensitive, so it is unreachable through a shard (accepted limitation)';
--- The written type name is kept for a query resolved locally, but the shard reads the lower-cased text.
+SELECT '-- a Dynamic typed subcolumn keeps its written type name through a shard';
+-- On the shard the path arrives inside one quoted part; it is read as written, as a local query reads it.
 CREATE TABLE dyn (id UInt32, d Dynamic) ENGINE = MergeTree ORDER BY id;
 INSERT INTO dyn VALUES (1, 5::UInt64), (2, 7::UInt64);
 SELECT sum(d.UInt64) FROM dyn;
-SELECT sum(d.UInt64) FROM remote('127.0.0.2', currentDatabase(), 'dyn'); -- { serverError UNKNOWN_IDENTIFIER }
+SELECT sum(d.UInt64) FROM remote('127.0.0.2', currentDatabase(), 'dyn');
+
+SELECT '-- two dynamic paths that differ only in case cannot be selected together through a shard';
+-- Each reads as written on its own, but as two result columns their names collide once lower-cased on
+-- the shard, the same name clash as two aggregates whose aliases differ only in case.
+CREATE TABLE tjc (id UInt32, j JSON) ENGINE = MergeTree ORDER BY id SETTINGS enable_json_type = 1;
+INSERT INTO tjc VALUES (1, '{"Abc" : 1, "abc" : 2}');
+SELECT j.Abc FROM remote('127.0.0.2', currentDatabase(), 'tjc');
+SELECT j.abc FROM remote('127.0.0.2', currentDatabase(), 'tjc');
+SELECT j.Abc, j.abc FROM remote('127.0.0.2', currentDatabase(), 'tjc'); -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
 
 SELECT '-- an unaliased function column with ORDER BY ... WITH FILL is unreachable through a shard (accepted limitation)';
 -- The shard lower-cases the function-derived result name, but the WITH FILL step still looks it up as written.
@@ -137,5 +148,6 @@ DROP TABLE t_dot;
 DROP TABLE lowt;
 DROP TABLE t2;
 DROP TABLE dyn;
+DROP TABLE tjc;
 DROP TABLE foo;
 DROP TABLE MixedT;

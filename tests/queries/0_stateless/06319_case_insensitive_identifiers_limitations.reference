@@ -40,8 +40,12 @@ j.abc
 -- a subquery that lower-cases its identifiers does not reach a column of an outer query that does not
 -- name clashes on a shard
 1	1
--- a Dynamic typed subcolumn is case-sensitive, so it is unreachable through a shard (accepted limitation)
+-- a Dynamic typed subcolumn keeps its written type name through a shard
 12
+12
+-- two dynamic paths that differ only in case cannot be selected together through a shard
+1
+2
 -- an unaliased function column with ORDER BY ... WITH FILL is unreachable through a shard (accepted limitation)
 1970-01-02	0
 1970-01-02	0

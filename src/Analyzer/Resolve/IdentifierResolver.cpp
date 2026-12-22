@@ -1259,8 +1259,9 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromStorage(
 
     const auto & identifier_full_name = identifier_without_column_qualifier.getFullName();
 
-    /// A dynamic path is read as the query spells it, and the identifier is lower-cased.
-    if (identifier_without_column_qualifier.isCompound() && table_expression_data.lower_case_column_keys)
+    /// A dynamic path is read as the query spells it, and the identifier is lower-cased. The path can arrive as
+    /// several parts (`j`, `Abc`) or, from a shard, inside one quoted part (`j.Abc`), so look for the separator.
+    if (identifier_full_name.contains('.') && table_expression_data.lower_case_column_keys)
         dynamic_subcolumn = CaseInsensitiveResolution::tryGetDynamicSubcolumn(
             identifier_lookup, identifier_column_qualifier_parts, table_expression_data);
     const auto & subcolumn_full_name = dynamic_subcolumn ? dynamic_subcolumn->name : identifier_full_name;
