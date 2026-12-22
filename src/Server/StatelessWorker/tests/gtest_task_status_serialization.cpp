@@ -8,17 +8,12 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
+#include <Core/DistributedPlanFormats.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/Field.h>
 #include <Core/Block.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnsNumber.h>
-#include <Common/Exception.h>
-
-namespace DB::ErrorCodes
-{
-    extern const int INCORRECT_DATA;
-}
 
 using namespace DB;
 
@@ -87,7 +82,7 @@ void writeFixedBody(const DistributedQueryTaskStatus & s, WriteBuffer & out)
 String serialize(const DistributedQueryTaskStatus & s)
 {
     WriteBufferFromOwnString wb;
-    s.write(wb);
+    s.write(wb, DBMS_DISTRIBUTED_PLAN_FORMATS_VERSION);
     wb.finalize();
     return wb.str();
 }
@@ -96,7 +91,7 @@ DistributedQueryTaskStatus deserialize(const String & bytes)
 {
     ReadBufferFromString rb(bytes);
     DistributedQueryTaskStatus out;
-    out.read(rb, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
+    out.read(rb, DBMS_DISTRIBUTED_PLAN_FORMATS_VERSION);
     EXPECT_TRUE(rb.eof()) << "reader left bytes unread";
     return out;
 }
@@ -136,11 +131,6 @@ TEST(TaskCollectors, ParseAndFormat)
     EXPECT_EQ(c.toString(), "");
     c.logs = true;
     EXPECT_EQ(c.toString(), "logs");
-    c.query_condition_cache = true;
-    EXPECT_EQ(c.toString(), "logs,query_condition_cache");
-    auto both = TaskCollectors::parse(c.toString());
-    EXPECT_TRUE(both.logs);
-    EXPECT_TRUE(both.query_condition_cache);
 }
 
 /// Without logs a status is the fixed part and the end tag.
@@ -161,6 +151,47 @@ TEST(TaskStatusSerialization, WithoutLogsTheStatusEndsWithTheEndTag)
     EXPECT_FALSE(out.logs.has_value());
 }
 
+/// A status is written and read for the initiator's formats version: the same bytes for every version it can send today, and a
+/// version this server does not know is refused by the writer and the reader.
+TEST(TaskStatusSerialization, StatusFollowsTheInitiatorsFormatsVersion)
+{
+    auto in = makeStatus();
+    WriteBufferFromOwnString expected;
+    writeFixedBody(in, expected);
+    writeVarUInt(TASK_STATUS_PAYLOAD_END, expected);
+    expected.finalize();
+
+    for (UInt64 version = 1; version <= DBMS_DISTRIBUTED_PLAN_FORMATS_VERSION; ++version)
+    {
+        SCOPED_TRACE(version);
+        DistributedQueryTaskStatuses statuses;
+        /// `makeStatus` again: a status holds a `Progress`, which is not copyable.
+        statuses.entries.push_back({.task_id = "task", .status = makeStatus()});
+        WriteBufferFromOwnString written;
+        statuses.write(written, version);
+        written.finalize();
+        EXPECT_TRUE(written.str().ends_with(expected.str()));
+
+        ReadBufferFromString read_back(written.str());
+        DistributedQueryTaskStatuses out;
+        out.read(read_back, version);
+        ASSERT_EQ(out.entries.size(), 1u);
+        EXPECT_EQ(out.entries[0].status.status, in.status);
+        EXPECT_TRUE(read_back.eof());
+    }
+
+    for (const UInt64 version : {UInt64{0}, DBMS_DISTRIBUTED_PLAN_FORMATS_VERSION + 1})
+    {
+        SCOPED_TRACE(version);
+        WriteBufferFromOwnString written;
+        EXPECT_THROW(in.write(written, version), Exception);
+        written.finalize();
+        ReadBufferFromString read_back(expected.str());
+        DistributedQueryTaskStatus out;
+        EXPECT_THROW(out.read(read_back, version), Exception);
+    }
+}
+
 TEST(TaskStatusSerialization, LogsPayloadRoundTrip)
 {
     auto in = makeStatus();
@@ -176,82 +207,6 @@ TEST(TaskStatusSerialization, LogsPayloadRoundTrip)
     ASSERT_EQ(out.logs->rows.rows(), 5u);
     EXPECT_EQ(out.logs->rows.getByName("text").column->getDataAt(4), std::string_view("some log line"));
     EXPECT_EQ(out.logs->rows.getByName("query_id").column->getDataAt(0), std::string_view("q::stage_0_0"));
-}
-
-/// The query condition cache entries ride next to the logs payload, and a reader keeps both.
-TEST(TaskStatusSerialization, QueryConditionCachePayloadRoundTrip)
-{
-    auto in = makeStatus();
-    in.logs = TaskLogsPayload{.begin_offset = 0, .dropped_total = 0, .rows = makeLogRows(1)};
-    in.query_condition_cache_entries = std::make_shared<QueryConditionCacheDelta::Entries>(QueryConditionCacheDelta::Entries{{
-        .table_id = UUIDHelpers::generateV4(),
-        .part_name = "all_1_1_0",
-        .condition_hash = 0xDEADBEEFCAFEull,
-        .condition = "equals(v, 42)",
-        .unmatched_marks = MarkRanges{{0, 3}, {7, 9}},
-        .marks_count = 10,
-        .has_final_mark = true}});
-    auto out = deserialize(serialize(in));
-    ASSERT_TRUE(out.logs.has_value());
-    EXPECT_EQ(out.logs->rows.rows(), 1u);
-    ASSERT_TRUE(out.query_condition_cache_entries);
-    ASSERT_EQ(out.query_condition_cache_entries->size(), 1u);
-    const auto & expected = in.query_condition_cache_entries->front();
-    const auto & entry = out.query_condition_cache_entries->front();
-    EXPECT_EQ(entry.table_id, expected.table_id);
-    EXPECT_EQ(entry.part_name, expected.part_name);
-    EXPECT_EQ(entry.condition_hash, expected.condition_hash);
-    EXPECT_EQ(entry.condition, expected.condition);
-    EXPECT_EQ(entry.unmatched_marks, expected.unmatched_marks);
-    EXPECT_EQ(entry.marks_count, expected.marks_count);
-    EXPECT_EQ(entry.has_final_mark, expected.has_final_mark);
-    /// Entry count 1, UUID 16, part name 10, hash 7, condition 14, marks count 1, flag 1, range count 1, ranges 4.
-    EXPECT_EQ(out.query_condition_cache_payload_bytes, 55u);
-}
-
-/// The coordinator writes the entries into its cache, which indexes their marks without bounds checks.
-TEST(TaskStatusSerialization, QueryConditionCachePayloadRejectsInconsistentMarks)
-{
-    auto make_entry = [](MarkRanges ranges, size_t marks_count, bool has_final_mark)
-    {
-        return QueryConditionCacheDelta::Entry{
-            .table_id = UUIDHelpers::generateV4(),
-            .part_name = "all_1_1_0",
-            .condition_hash = 1,
-            .condition = "equals(v, 42)",
-            .unmatched_marks = std::move(ranges),
-            .marks_count = marks_count,
-            .has_final_mark = has_final_mark};
-    };
-    /// Not `MarkRange(5, 3)`: its constructor asserts the order, while the reader fills the fields directly.
-    MarkRange reversed{};
-    reversed.begin = 5;
-    reversed.end = 3;
-
-    for (const auto & bad : {
-             make_entry({}, 0, true),         /// final mark without marks
-             make_entry({{0, 11}}, 10, false), /// range past the last mark
-             make_entry({reversed}, 10, false), /// reversed range
-             make_entry({{0, 0}, {0, 0}, {0, 0}}, 2, false)}) /// more ranges than marks
-    {
-        auto in = makeStatus();
-        in.query_condition_cache_entries = std::make_shared<QueryConditionCacheDelta::Entries>(QueryConditionCacheDelta::Entries{bad});
-        try
-        {
-            deserialize(serialize(in));
-            ADD_FAILURE() << "expected INCORRECT_DATA";
-        }
-        catch (const Exception & e)
-        {
-            EXPECT_EQ(e.code(), ErrorCodes::INCORRECT_DATA) << e.message();
-        }
-    }
-
-    /// The edges are valid: an empty range, and a range ending at the last mark.
-    auto in = makeStatus();
-    in.query_condition_cache_entries
-        = std::make_shared<QueryConditionCacheDelta::Entries>(QueryConditionCacheDelta::Entries{make_entry({{4, 4}, {7, 10}}, 10, true)});
-    EXPECT_EQ(deserialize(serialize(in)).query_condition_cache_entries->size(), 1u);
 }
 
 /// A logs payload without lines is still sent, so the coordinator sees the counters.

@@ -8,20 +8,16 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/Stopwatch.h>
 #include <Common/LockMemoryExceptionInThread.h>
-#include <Common/ProfiledLocks.h>
 #include <Common/ThreadPool.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
-#include <base/scope_guard.h>
 
 #include <fmt/ranges.h>
 
-#include <algorithm>
 #include <atomic>
-#include <exception>
 #include <filesystem>
 #include <optional>
 #include <set>
@@ -33,13 +29,6 @@ namespace CurrentMetrics
     extern const Metric KeeperSnapshotLoadThreads;
     extern const Metric KeeperSnapshotLoadThreadsActive;
     extern const Metric KeeperSnapshotLoadThreadsScheduled;
-}
-
-namespace ProfileEvents
-{
-    extern const Event KeeperNodesStoragePreprocessLockWaitMicroseconds;
-    extern const Event KeeperPreprocessPrefetchLookups;
-    extern const Event KeeperPreprocessPrefetchAbsent;
 }
 
 namespace DB
@@ -274,12 +263,9 @@ KeeperMemNodesStorage::UncommittedNodeRef KeeperMemNodesStorage::getUncommittedN
     if (auto node_it = uncommitted_nodes.find(path); node_it != uncommitted_nodes.end())
         return {node_it};
 
-    if (!prefetched_absent.empty() && prefetched_absent.contains(path))
-        return {};
-
     std::shared_ptr<Node> node;
     {
-        ProfiledSharedLock lock(*storage_mutex, ProfileEvents::KeeperNodesStoragePreprocessLockWaitMicroseconds);
+        std::shared_lock lock(*storage_mutex);
         if (auto node_it = container.find(path); node_it != container.end())
         {
             const auto & committed_node = node_it->value;
@@ -322,52 +308,8 @@ bool KeeperMemNodesStorage::getUncommittedNodeSimple(std::string_view path, Keep
         return true;
     }
 
-    if (!prefetched_absent.empty() && prefetched_absent.contains(path))
-        return false;
-
-    ProfiledSharedLock lock(*storage_mutex, ProfileEvents::KeeperNodesStoragePreprocessLockWaitMicroseconds);
+    std::shared_lock lock(*storage_mutex);
     return getCommittedNodeSimple(path, out_stats, out_data);
-}
-
-void KeeperMemNodesStorage::prefetchCommittedNodes()
-{
-    /// `uncommitted_nodes` is used only by the preprocessing thread, this one, so it is read without a lock.
-    std::sort(prefetch_paths.begin(), prefetch_paths.end());
-    prefetch_paths.erase(std::unique(prefetch_paths.begin(), prefetch_paths.end()), prefetch_paths.end());
-    std::erase_if(prefetch_paths, [&](std::string_view path) { return uncommitted_nodes.contains(path); });
-    const size_t todo = prefetch_paths.size();
-    if (todo == 0)
-        return;
-
-    std::vector<std::shared_ptr<Node>> found(todo);
-    {
-        ProfiledSharedLock lock(*storage_mutex, ProfileEvents::KeeperNodesStoragePreprocessLockWaitMicroseconds);
-        for (size_t i = 0; i < todo; ++i)
-        {
-            if (auto node_it = container.find(prefetch_paths[i]); node_it != container.end())
-            {
-                found[i] = std::make_shared<Node>();
-                found[i]->shallowCopy(node_it->value);
-            }
-        }
-    }
-
-    size_t absent = 0;
-    for (size_t i = 0; i < todo; ++i)
-    {
-        if (!found[i])
-        {
-            prefetched_absent.insert(prefetch_paths[i]);
-            ++absent;
-            continue;
-        }
-        auto [node_it, added] = addUncommittedNode(std::string{prefetch_paths[i]}, UncommittedNode{.node = std::move(found[i])});
-        if (added)
-            uncommitted_zxid_to_nodes[0].insert(node_it);
-    }
-
-    ProfileEvents::increment(ProfileEvents::KeeperPreprocessPrefetchLookups, todo);
-    ProfileEvents::increment(ProfileEvents::KeeperPreprocessPrefetchAbsent, absent);
 }
 
 std::vector<std::string> KeeperMemNodesStorage::listCommittedChildrenNames(std::string_view path) const
@@ -451,8 +393,7 @@ void KeeperMemNodesStorage::updateCommittedNode(std::string_view path, std::opti
 
 void KeeperMemNodesStorage::removeCommittedNode(std::string_view path)
 {
-    /// Remove the name from the children of the parent before the node is erased: the set of children holds a view
-    /// of the key of the node, and `erase` frees the key when no read view is outstanding (as `removeNode` does).
+    container.erase(path);
     if (path != "/")
     {
         auto parent_path = Coordination::parentNodePath(path);
@@ -464,7 +405,6 @@ void KeeperMemNodesStorage::removeCommittedNode(std::string_view path)
             }
         );
     }
-    container.erase(path);
 }
 
 void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader, KeeperStorage * storage, uint64_t * out_digest)
@@ -493,11 +433,6 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
         uint64_t digest = 0;
         size_t nodes_read = 0;
         size_t path_size = 0;
-        const int exceptions_at_start = std::uncaught_exceptions();
-        SCOPE_EXIT({
-            if (std::uncaught_exceptions() > exceptions_at_start)
-                reader.stopTakingChunks();
-        });
         while (stream.readNodePathSize(path_size))
         {
             const size_t batch_idx = num_chunks ? stream.currentChunk() : nodes_read / SNAPSHOT_LOAD_BATCH_NODES;
@@ -1204,7 +1139,7 @@ bool KeeperMemNodesStorage::visitUncommittedRecursive(std::string_view root_path
         /// Add committed children to queue, except the ones already processed as uncommitted above.
         /// Also add to uncommitted_nodes and assign uncommitted_ref if needed.
         {
-            ProfiledSharedLock lock(*storage_mutex, ProfileEvents::KeeperNodesStoragePreprocessLockWaitMicroseconds);
+            std::shared_lock lock(*storage_mutex);
 
             /// Committed node lookup is needed for two separate reasons:
             ///  * To get committed children list.

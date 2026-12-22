@@ -1565,6 +1565,8 @@ target_include_directories(musl SYSTEM PUBLIC
 
 target_compile_options(musl PRIVATE
     -std=c99
+    -ffreestanding
+    -fno-builtin
     -fomit-frame-pointer
 
     # Never instrument libc: its early-init code (__init_libc, CRT) runs before
@@ -1660,21 +1662,6 @@ set_source_files_properties(
 target_compile_definitions(musl PUBLIC
     -D__MUSL__=1
 )
-
-# libc is compiled freestanding, as upstream musl does. libm (`src/math`) is compiled with the builtins that become
-# instructions, but not with those that the backend lowers back to library calls.
-set(MUSL_FREESTANDING_SOURCES ${MUSL_C_SOURCES})
-list(FILTER MUSL_FREESTANDING_SOURCES EXCLUDE REGEX "/src/math/")
-set_property(SOURCE ${MUSL_FREESTANDING_SOURCES} APPEND PROPERTY COMPILE_OPTIONS -ffreestanding)
-
-set(MUSL_MATH_SOURCES ${MUSL_C_SOURCES})
-list(FILTER MUSL_MATH_SOURCES INCLUDE REGEX "/src/math/")
-set(MUSL_MATH_NO_BUILTINS floorl ceill truncl roundl rintl nearbyintl sqrtl fmal fminl fmaxl lroundl llroundl lrintl llrintl)
-foreach (name exp exp2 exp10 log log2 log10 pow sin cos tan asin acos atan atan2 sinh cosh tanh modf frexp ldexp fmod)
-    list(APPEND MUSL_MATH_NO_BUILTINS ${name} ${name}f ${name}l)
-endforeach ()
-list(TRANSFORM MUSL_MATH_NO_BUILTINS PREPEND -fno-builtin-)
-set_property(SOURCE ${MUSL_MATH_SOURCES} APPEND PROPERTY COMPILE_OPTIONS ${MUSL_MATH_NO_BUILTINS})
 
 # CRT objects (startup/shutdown code), linked into every executable in the canonical
 # order rcrt1.o, crti.o, [program objects and libraries], crtn.o: crti/crtn provide the

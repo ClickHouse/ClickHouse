@@ -7,14 +7,11 @@
 #include <Columns/ColumnVector.h>
 #include <Common/assert_cast.h>
 #include <Common/findExtreme.h>
-#include <Core/AccurateComparison.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/castColumn.h>
-#include <base/wide_integer_to_string.h>
 
-#include <algorithm>
 #include <limits>
 
 
@@ -597,9 +594,7 @@ static std::optional<UInt64> findValueAboveInt64(PaddedSpan<const UInt64> data)
     return {};
 }
 
-/// The values of an integer argument, looking through a constant, `LowCardinality` and `Nullable`,
-/// and the null map of the `Nullable` (none if the column has no NULLs)
-static const IColumn & getIntegerArgumentValues(const IColumn & column, std::optional<NullMapView> & null_map)
+static const ColumnVector<UInt64> * getUInt64Values(const IColumn & column)
 {
     const IColumn * values = &column;
     if (const auto * column_const = typeid_cast<const ColumnConst *>(values))
@@ -607,193 +602,52 @@ static const IColumn & getIntegerArgumentValues(const IColumn & column, std::opt
     if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(values))
         values = column_low_cardinality->getDictionary().getNestedNotNullableColumn().get();
     if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(values))
-    {
-        null_map = column_nullable->tryGetNullMapData();
         values = &column_nullable->getNestedColumn();
-    }
-    return *values;
+    return typeid_cast<const ColumnVector<UInt64> *>(values);
 }
 
-/// Includes the values under NULL
-template <typename T>
-static const ColumnVector<T> * getIntegerValues(const IColumn & column)
+void checkIntegerArgumentFitsInt64(const IColumn & column, std::string_view function_name, std::string_view argument_name)
 {
-    std::optional<NullMapView> null_map;
-    return typeid_cast<const ColumnVector<T> *>(&getIntegerArgumentValues(column, null_map));
-}
-
-/// The value of a row that is not NULL and lies outside the `Int64` range, to which `IColumn::getInt` narrows it.
-template <typename T>
-static std::optional<T> findValueOutsideInt64(PaddedSpan<const T> data, const std::optional<NullMapView> & null_map)
-{
-    if constexpr (std::is_same_v<T, UInt64>)
-    {
-        if (!null_map)
-            return findValueAboveInt64(data);
-    }
-
-    for (size_t i = 0; i < data.size(); ++i)
-    {
-        if (null_map && (*null_map)[i])
-            continue;
-        if (data[i] > static_cast<T>(std::numeric_limits<Int64>::max()))
-            return data[i];
-        if constexpr (is_signed_v<T>)
-        {
-            if (data[i] < static_cast<T>(std::numeric_limits<Int64>::min()))
-                return data[i];
-        }
-    }
-    return {};
-}
-
-template <typename T>
-static void checkValuesFitInt64(
-    const IColumn & values, const std::optional<NullMapView> & null_map, std::string_view function_name, std::string_view argument_name)
-{
-    const auto * column = typeid_cast<const ColumnVector<T> *>(&values);
-    if (!column)
+    /// Only UInt64 can exceed Int64, which `IColumn::getInt` returns: 2^63 or more would be read as a negative number
+    const auto * column_uint64 = getUInt64Values(column);
+    if (!column_uint64)
         return;
 
-    if (const auto value = findValueOutsideInt64<T>(column->getData(), null_map))
+    if (const auto max_value = findValueAboveInt64(column_uint64->getData()))
         throw Exception(
             ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
             "The {} argument of function {} is out of range for Int64: {}",
             argument_name,
             function_name,
-            *value);
+            *max_value);
 }
 
-void checkIntegerArgumentFitsInt64(const IColumn & column, std::string_view function_name, std::string_view argument_name)
+bool uint64ArgumentMayHoldUnusedValues(const ColumnsWithTypeAndName & arguments)
 {
-    /// A function that handles NULLs itself (`arraySlice`) gets a `Nullable` argument: the values under NULL are not inputs.
-    std::optional<NullMapView> null_map;
-    const IColumn & values = getIntegerArgumentValues(column, null_map);
-
-    /// `IColumn::getInt` returns Int64: a UInt64 of 2^63 or more would be read as a negative number, and a wider
-    /// integer, which `arraySlice` and `arrayResize` accept, would lose its upper bits
-    checkValuesFitInt64<UInt64>(values, null_map, function_name, argument_name);
-    checkValuesFitInt64<UInt128>(values, null_map, function_name, argument_name);
-    checkValuesFitInt64<Int128>(values, null_map, function_name, argument_name);
-    checkValuesFitInt64<UInt256>(values, null_map, function_name, argument_name);
-    checkValuesFitInt64<Int256>(values, null_map, function_name, argument_name);
-    checkValuesFitInt64<UInt512>(values, null_map, function_name, argument_name);
-    checkValuesFitInt64<Int512>(values, null_map, function_name, argument_name);
-}
-
-static bool canHoldValueOutsideInt64(const DataTypePtr & type)
-{
-    const WhichDataType which(removeNullable(removeLowCardinality(type)));
-    return which.isUInt64() || (which.isInteger() && !which.isNativeInteger());
-}
-
-template <typename T>
-static bool isOutsideInt64(T value)
-{
-    return accurate::lessOp(value, std::numeric_limits<Int64>::min()) || accurate::greaterOp(value, std::numeric_limits<Int64>::max());
-}
-
-/// Empty if the values of `column` are not of type `T`.
-template <typename T>
-static std::optional<bool> holdsValueOutsideInt64(const IColumn & column)
-{
-    const auto * values = getIntegerValues<T>(column);
-    if (!values)
-        return {};
-    if constexpr (std::is_same_v<T, UInt64>)
-        return findValueAboveInt64(values->getData()).has_value();
-    else
-        return std::ranges::any_of(values->getData(), isOutsideInt64<T>);
-}
-
-template <typename... Ts>
-static bool mayHoldValueOutsideInt64(const IColumn & column)
-{
-    std::optional<bool> holds;
-    (void)((holds = holdsValueOutsideInt64<Ts>(column)).has_value() || ...);
-    return holds.value_or(true);
-}
-
-bool integerArgumentMayHoldUnusedValuesOutsideInt64(const ColumnsWithTypeAndName & arguments)
-{
-    bool has_wide = false;
+    bool has_uint64 = false;
     bool has_nullable = false;
-    bool has_low_cardinality_wide = false;
+    bool has_low_cardinality_uint64 = false;
     for (const auto & argument : arguments)
     {
-        if (canHoldValueOutsideInt64(argument.type))
+        if (WhichDataType(removeNullable(removeLowCardinality(argument.type))).isUInt64())
         {
             /// The dictionary of a `LowCardinality` column may keep values that no row references, e.g. after a filter.
-            has_low_cardinality_wide |= argument.type->lowCardinality();
-            has_wide = true;
+            has_low_cardinality_uint64 |= argument.type->lowCardinality();
+            has_uint64 = true;
         }
         has_nullable |= isNullableOrLowCardinalityNullable(argument.type);
     }
-    if (!has_low_cardinality_wide && !(has_wide && has_nullable))
+    if (!has_low_cardinality_uint64 && !(has_uint64 && has_nullable))
         return false;
 
     for (const auto & argument : arguments)
     {
-        if (!canHoldValueOutsideInt64(argument.type))
+        if (!WhichDataType(removeNullable(removeLowCardinality(argument.type))).isUInt64())
             continue;
-        if (!argument.column
-            || mayHoldValueOutsideInt64<UInt64, Int128, UInt128, Int256, UInt256, Int512, UInt512>(*argument.column))
+        const auto * column_uint64 = argument.column ? getUInt64Values(*argument.column) : nullptr;
+        if (!column_uint64 || findValueAboveInt64(column_uint64->getData()))
             return true;
     }
     return false;
-}
-
-/// Empty if `column` is not a `ColumnVector<From>`.
-template <typename To, typename From>
-static ColumnPtr tryClampIntegerColumn(const ColumnPtr & column)
-{
-    const auto * column_from = typeid_cast<const ColumnVector<From> *>(column.get());
-    if (!column_from)
-        return nullptr;
-
-    const auto & data = column_from->getData();
-    if constexpr (std::is_same_v<To, Int64> && std::is_same_v<From, UInt64>)
-    {
-        if (!findValueAboveInt64(data))
-            return column;
-    }
-
-    auto result = ColumnVector<To>::create(data.size());
-    auto & result_data = result->getData();
-    for (size_t i = 0; i < data.size(); ++i)
-    {
-        if (accurate::lessOp(data[i], std::numeric_limits<To>::min()))
-            result_data[i] = std::numeric_limits<To>::min();
-        else if (accurate::greaterOp(data[i], std::numeric_limits<To>::max()))
-            result_data[i] = std::numeric_limits<To>::max();
-        else
-            result_data[i] = static_cast<To>(data[i]);
-    }
-    return result;
-}
-
-template <typename To, typename... Froms>
-static ColumnPtr clampIntegerColumn(const ColumnPtr & column)
-{
-    if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
-    {
-        const ColumnPtr & data = column_const->getDataColumnPtr();
-        ColumnPtr clamped_data = clampIntegerColumn<To, Froms...>(data);
-        return clamped_data == data ? column : ColumnConst::create(clamped_data, column_const->size());
-    }
-
-    ColumnPtr clamped;
-    (void)((clamped = tryClampIntegerColumn<To, Froms>(column)) || ...);
-    return clamped ? clamped : column;
-}
-
-ColumnPtr clampIntegerColumnToInt64(const ColumnPtr & column)
-{
-    return clampIntegerColumn<Int64, UInt64, Int128, UInt128, Int256, UInt256, Int512, UInt512>(column);
-}
-
-ColumnPtr clampUnsignedIntegerColumnToUInt64(const ColumnPtr & column)
-{
-    return clampIntegerColumn<UInt64, UInt128, UInt256, UInt512>(column);
 }
 }

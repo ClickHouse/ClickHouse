@@ -233,7 +233,7 @@ Chunk RabbitMQSource::generateImpl()
             non_virtual_header,
             context,
             max_block_size,
-            parsing_format_settings,
+            std::nullopt,
             parser_shared_resources);
     };
 

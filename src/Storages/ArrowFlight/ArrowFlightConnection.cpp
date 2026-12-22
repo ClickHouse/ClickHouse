@@ -4,8 +4,6 @@
 #include <algorithm>
 #include <limits>
 #include <Common/Base64.h>
-#include <Common/StringUtils.h>
-#include <Common/quoteString.h>
 #include <Poco/String.h>
 #include <Common/logger_useful.h>
 #include <IO/ReadBufferFromFile.h>
@@ -20,7 +18,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int BAD_ARGUMENTS;
     extern const int ARROWFLIGHT_CONNECTION_FAILURE;
 }
 
@@ -143,13 +140,6 @@ void ArrowFlightConnection::connect(UInt64 timeout_sec) const
         if (stub)
             return;
     }
-
-    /// gRPC reads `%`, `?` and `#` in a target as URI syntax, while <remote_url_allow_hosts> checked the host as
-    /// written, so only the characters of a host name, an IP address and a port are dialed.
-    if (!std::ranges::all_of(host, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:[]").contains(c); }))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Arrow Flight host {} contains characters which gRPC would read as URI syntax. "
-            "Specify a plain host name or IP address and a port", quoteString(host));
 
     /// An IPv6 address is enclosed in brackets in a gRPC target.
     const String target = getTarget();

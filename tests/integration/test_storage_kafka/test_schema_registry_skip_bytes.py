@@ -102,8 +102,13 @@ def test_schema_registry_skip_bytes_message_processing(kafka_cluster):
         json_payload = b'{"message": "test_value"}'  # Valid JSON payload
         message_with_envelope = envelope_header + json_payload
         
-        # Produce the binary message using raw producer (no serialization, send raw bytes)
-        producer = k.get_kafka_producer(kafka_cluster.kafka_port)
+        # Produce the binary message using raw producer
+        from kafka import KafkaProducer
+        
+        producer = KafkaProducer(
+            bootstrap_servers=f"localhost:{kafka_cluster.kafka_port}",
+            value_serializer=lambda x: x  # No serialization, send raw bytes
+        )
         
         producer.send(topic_name, value=message_with_envelope)
         producer.flush()

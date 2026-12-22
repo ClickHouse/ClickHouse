@@ -140,8 +140,12 @@ public:
         return static_cast<UInt64>(max_block - min_block + 1);
     }
 
+    /// Writes at `DBMS_MERGE_TREE_PART_INFO_VERSION`.
     void serialize(WriteBuffer & out) const;
+    /// Throws `LOGICAL_ERROR` for a version it has no layout for.
+    void serialize(WriteBuffer & out, UInt64 version) const;
     [[nodiscard]] String describe() const;
+    /// Reads every version up to `DBMS_MERGE_TREE_PART_INFO_VERSION`.
     void deserialize(ReadBuffer & in);
 
     /// Simple sanity check for partition ID. Checking that it's not too long or too short, doesn't contain a lot of '_'.

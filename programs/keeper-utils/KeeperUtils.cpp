@@ -483,7 +483,7 @@ int dumpStateMachine(
     uint64_t end_index = std::numeric_limits<uint64_t>::max(),
     bool dump_sessions = false)
 {
-    Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
+    Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
     Poco::Logger::root().setChannel(channel);
     Poco::Logger::root().setLevel("trace");
 

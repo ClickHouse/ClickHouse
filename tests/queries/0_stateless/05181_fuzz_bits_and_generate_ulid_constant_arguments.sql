@@ -1,3 +1,6 @@
+-- Tags: no-fasttest
+-- no-fasttest: `generateULID` needs the ulid library, which the fast test build does not include.
+
 -- `fuzzBits` and `generateULID` used to opt into the default implementation for constants, which
 -- executes a function once and stamps the single result onto every row. That per-row behaviour is
 -- covered by `05141_nondeterministic_functions_with_constant_arguments` and

@@ -12,6 +12,7 @@
 #include <Common/logger_useful.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
+#include <Core/DistributedPlanFormats.h>
 #include <Core/ProtocolDefines.h>
 #include <unordered_set>
 
@@ -55,7 +56,9 @@ std::string StatelessWorkerEndpoint::getId(const std::string & path) const
 namespace
 {
 
-void writeParameters(const QueryPlanParameters & parameters, WriteBuffer & out)
+/// Every writer and reader of a part of a task batch takes the batch's `version`, so a field added later is read only from a batch
+/// that has it.
+void writeParameters(const QueryPlanParameters & parameters, WriteBuffer & out, [[maybe_unused]] UInt64 version)
 {
     writeVarUInt(parameters.parameters.size(), out);
     for (const auto & [name, field] : parameters.parameters)
@@ -65,7 +68,7 @@ void writeParameters(const QueryPlanParameters & parameters, WriteBuffer & out)
     }
 }
 
-void readParameters(QueryPlanParameters & parameters, ReadBuffer & in)
+void readParameters(QueryPlanParameters & parameters, ReadBuffer & in, [[maybe_unused]] UInt64 version)
 {
     size_t parameters_size = 0;
     readVarUInt(parameters_size, in);
@@ -78,7 +81,7 @@ void readParameters(QueryPlanParameters & parameters, ReadBuffer & in)
     }
 }
 
-void writeExchangeStreams(const VectorWithMemoryTracking<ExchangeStreamId> & streams, WriteBuffer & out)
+void writeExchangeStreams(const VectorWithMemoryTracking<ExchangeStreamId> & streams, WriteBuffer & out, [[maybe_unused]] UInt64 version)
 {
     writeVarUInt(streams.size(), out);
     for (const auto & stream_id : streams)
@@ -89,7 +92,7 @@ void writeExchangeStreams(const VectorWithMemoryTracking<ExchangeStreamId> & str
     }
 }
 
-void readExchangeStreams(VectorWithMemoryTracking<ExchangeStreamId> & streams, ReadBuffer & in)
+void readExchangeStreams(VectorWithMemoryTracking<ExchangeStreamId> & streams, ReadBuffer & in, [[maybe_unused]] UInt64 version)
 {
     size_t streams_size = 0;
     readVarUInt(streams_size, in);
@@ -102,7 +105,7 @@ void readExchangeStreams(VectorWithMemoryTracking<ExchangeStreamId> & streams, R
     }
 }
 
-void writeExchanges(const ExchangeDescriptions & exchanges, WriteBuffer & out)
+void writeExchanges(const ExchangeDescriptions & exchanges, WriteBuffer & out, [[maybe_unused]] UInt64 version)
 {
     writeVarUInt(exchanges.size(), out);
     for (const auto & [name, exchange] : exchanges)
@@ -115,7 +118,7 @@ void writeExchanges(const ExchangeDescriptions & exchanges, WriteBuffer & out)
     }
 }
 
-void readExchanges(ExchangeDescriptions & exchanges, ReadBuffer & in)
+void readExchanges(ExchangeDescriptions & exchanges, ReadBuffer & in, [[maybe_unused]] UInt64 version)
 {
     size_t exchanges_size = 0;
     readVarUInt(exchanges_size, in);
@@ -135,7 +138,7 @@ void readExchanges(ExchangeDescriptions & exchanges, ReadBuffer & in)
     }
 }
 
-void writeStreamSources(const ExchangeStreamSources & stream_sources, WriteBuffer & out)
+void writeStreamSources(const ExchangeStreamSources & stream_sources, WriteBuffer & out, [[maybe_unused]] UInt64 version)
 {
     writeVarUInt(stream_sources.stream_hosts.size(), out);
     for (const auto & [stream, address] : stream_sources.stream_hosts)
@@ -146,7 +149,7 @@ void writeStreamSources(const ExchangeStreamSources & stream_sources, WriteBuffe
     }
 }
 
-void readStreamSources(ExchangeStreamSources & stream_sources, ReadBuffer & in)
+void readStreamSources(ExchangeStreamSources & stream_sources, ReadBuffer & in, [[maybe_unused]] UInt64 version)
 {
     size_t exchange_stream_sources_size = 0;
     readVarUInt(exchange_stream_sources_size, in);
@@ -161,7 +164,7 @@ void readStreamSources(ExchangeStreamSources & stream_sources, ReadBuffer & in)
     }
 }
 
-void writeSettingsChanges(const SettingsChanges & settings_changes, WriteBuffer & out)
+void writeSettingsChanges(const SettingsChanges & settings_changes, WriteBuffer & out, [[maybe_unused]] UInt64 version)
 {
     writeVarUInt(settings_changes.size(), out);
     for (const auto & change : settings_changes)
@@ -171,7 +174,7 @@ void writeSettingsChanges(const SettingsChanges & settings_changes, WriteBuffer 
     }
 }
 
-void readSettingsChanges(SettingsChanges & settings_changes, ReadBuffer & in)
+void readSettingsChanges(SettingsChanges & settings_changes, ReadBuffer & in, [[maybe_unused]] UInt64 version)
 {
     size_t settings_changes_size = 0;
     readVarUInt(settings_changes_size, in);
@@ -185,7 +188,8 @@ void readSettingsChanges(SettingsChanges & settings_changes, ReadBuffer & in)
     }
 }
 
-void writeRuntimeFilterDescriptors(const VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor> & descriptors, WriteBuffer & out)
+void writeRuntimeFilterDescriptors(
+    const VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor> & descriptors, WriteBuffer & out, UInt64 version)
 {
     writeVarUInt(descriptors.size(), out);
     for (const auto & descriptor : descriptors)
@@ -193,14 +197,14 @@ void writeRuntimeFilterDescriptors(const VectorWithMemoryTracking<RuntimeFilterR
         writeStringBinary(descriptor.filter_key, out);
         writeStringBinary(descriptor.filter_name, out);
         encodeDataType(descriptor.key_column_type, out);
-        descriptor.geometry.write(out);
+        descriptor.geometry.write(out, version);
         writeStringBinary(descriptor.stream.exchange_id, out);
         writeStringBinary(descriptor.stream.source_bucket, out);
         writeStringBinary(descriptor.stream.destination_bucket, out);
     }
 }
 
-void readRuntimeFilterDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor> & descriptors, ReadBuffer & in)
+void readRuntimeFilterDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor> & descriptors, ReadBuffer & in, UInt64 version)
 {
     size_t descriptors_size = 0;
     readVarUInt(descriptors_size, in);
@@ -217,7 +221,7 @@ void readRuntimeFilterDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiveD
         readStringBinary(descriptor.filter_name, in);
         /// Trusted server-to-server task: decode types without the input complexity limit.
         descriptor.key_column_type = decodeDataType(in, /*max_complexity=*/0);
-        descriptor.geometry = RuntimeFilterGeometry::read(in);
+        descriptor.geometry = RuntimeFilterGeometry::read(in, version);
         readStringBinary(descriptor.stream.exchange_id, in);
         readStringBinary(descriptor.stream.source_bucket, in);
         readStringBinary(descriptor.stream.destination_bucket, in);
@@ -235,71 +239,6 @@ void readRuntimeFilterDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiveD
 
 }
 
-namespace
-{
-
-/// Limits against a corrupt batch; real ones are far below them.
-constexpr size_t max_worker_payloads = 1000;
-constexpr size_t max_worker_payload_blobs = 10000000;
-
-void writeWorkerPayloads(const WorkerPayloadsPtr & payloads, WriteBuffer & out)
-{
-    if (!payloads)
-    {
-        writeVarUInt(0, out);
-        return;
-    }
-    writeVarUInt(payloads->size(), out);
-    for (const auto & payload : *payloads)
-    {
-        writeStringBinary(payload.name, out);
-        writeVarUInt(payload.blobs.size(), out);
-        for (const auto & blob : payload.blobs)
-        {
-            chassert(blob);
-            writeStringBinary(*blob, out);
-        }
-    }
-}
-
-WorkerPayloadsPtr readWorkerPayloads(ReadBuffer & in, size_t & batch_blobs)
-{
-    size_t payloads_size = 0;
-    readVarUInt(payloads_size, in);
-    if (payloads_size == 0)
-        return nullptr;
-    if (payloads_size > max_worker_payloads)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "A stage of a task batch has {} worker payloads, more than {}",
-            payloads_size, max_worker_payloads);
-
-    auto payloads = std::make_shared<WorkerPayloads>(payloads_size);
-    for (size_t i = 0; i < payloads_size; ++i)
-    {
-        auto & payload = (*payloads)[i];
-        readStringBinary(payload.name, in);
-        /// A consumer finds its payload by name, so a second one of the same name would be ignored.
-        for (size_t j = 0; j < i; ++j)
-            if ((*payloads)[j].name == payload.name)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "A stage of a task batch has two worker payloads named {}", payload.name);
-        size_t blobs_size = 0;
-        readVarUInt(blobs_size, in);
-        if (blobs_size > max_worker_payload_blobs - batch_blobs)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "A task batch has more than {} blobs in its worker payloads",
-                max_worker_payload_blobs);
-        batch_blobs += blobs_size;
-        /// Not reserved: the count is not trusted, and each blob is read from the batch before it is added.
-        for (size_t blob_index = 0; blob_index < blobs_size; ++blob_index)
-        {
-            String blob;
-            readStringBinary(blob, in);
-            payload.blobs.push_back(std::make_shared<const String>(std::move(blob)));
-        }
-    }
-    return payloads;
-}
-
-}
-
 void serializeTaskBatch(const DistributedQueryTaskBatch & batch, WriteBuffer & out)
 {
     const UInt64 version = batch.serialization_version;
@@ -308,8 +247,8 @@ void serializeTaskBatch(const DistributedQueryTaskBatch & batch, WriteBuffer & o
 
     writeVarUInt(version, out);
     writeStringBinary(batch.initial_query_id, out);
-    writeExchanges(batch.exchanges, out);
-    writeSettingsChanges(batch.settings_changes, out);
+    writeExchanges(batch.exchanges, out, version);
+    writeSettingsChanges(batch.settings_changes, out, version);
     writeVarUInt(batch.stages.size(), out);
     for (const auto & stage : batch.stages)
     {
@@ -320,17 +259,12 @@ void serializeTaskBatch(const DistributedQueryTaskBatch & batch, WriteBuffer & o
         for (const auto & [task, stream_sources] : stage.tasks)
         {
             writeStringBinary(task.task_id, out);
-            writeParameters(task.parameters, out);
-            writeExchangeStreams(task.input_exchange_streams, out);
-            writeExchangeStreams(task.output_exchange_streams, out);
-            writeStreamSources(stream_sources, out);
-            writeRuntimeFilterDescriptors(task.runtime_filter_descriptors, out);
+            writeParameters(task.parameters, out, version);
+            writeExchangeStreams(task.input_exchange_streams, out, version);
+            writeExchangeStreams(task.output_exchange_streams, out, version);
+            writeStreamSources(stream_sources, out, version);
+            writeRuntimeFilterDescriptors(task.runtime_filter_descriptors, out, version);
         }
-        if (version >= DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_WORKER_PAYLOADS)
-            writeWorkerPayloads(stage.worker_payloads, out);
-        else if (stage.worker_payloads && !stage.worker_payloads->empty())
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Distributed task serialization version {} cannot carry the worker payloads of stage {}", version, stage.name);
     }
 }
 
@@ -347,8 +281,8 @@ void deserializeTaskBatch(DistributedQueryTaskBatch & batch, ReadBuffer & in)
     batch.serialization_version = version;
 
     readStringBinary(batch.initial_query_id, in);
-    readExchanges(batch.exchanges, in);
-    readSettingsChanges(batch.settings_changes, in);
+    readExchanges(batch.exchanges, in, version);
+    readSettingsChanges(batch.settings_changes, in, version);
 
     /// Limits against a corrupt batch; real ones are far below them.
     constexpr size_t max_stages = 10000;
@@ -360,7 +294,6 @@ void deserializeTaskBatch(DistributedQueryTaskBatch & batch, ReadBuffer & in)
     batch.stages.resize(stages_size);
 
     size_t batch_tasks = 0;
-    size_t batch_blobs = 0;
     for (auto & stage : batch.stages)
     {
         readStringBinary(stage.name, in);
@@ -377,14 +310,12 @@ void deserializeTaskBatch(DistributedQueryTaskBatch & batch, ReadBuffer & in)
         for (auto & [task, stream_sources] : stage.tasks)
         {
             readStringBinary(task.task_id, in);
-            readParameters(task.parameters, in);
-            readExchangeStreams(task.input_exchange_streams, in);
-            readExchangeStreams(task.output_exchange_streams, in);
-            readStreamSources(stream_sources, in);
-            readRuntimeFilterDescriptors(task.runtime_filter_descriptors, in);
+            readParameters(task.parameters, in, version);
+            readExchangeStreams(task.input_exchange_streams, in, version);
+            readExchangeStreams(task.output_exchange_streams, in, version);
+            readStreamSources(stream_sources, in, version);
+            readRuntimeFilterDescriptors(task.runtime_filter_descriptors, in, version);
         }
-        if (version >= DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_WORKER_PAYLOADS)
-            stage.worker_payloads = readWorkerPayloads(in, batch_blobs);
     }
 }
 
@@ -396,7 +327,6 @@ DistributedQueryTaskStatus makeTaskStatusReply(StatelessTaskExecutor::TaskStatus
     DistributedQueryTaskStatus reply;
     reply.progress = std::move(status.progress);
     reply.logs = std::move(status.logs);
-    reply.query_condition_cache_entries = std::move(status.query_condition_cache_entries);
     reply.error_message = std::move(status.message);
     reply.error_code = status.error_code;
     switch (status.result)
@@ -422,6 +352,12 @@ DistributedQueryTaskStatus makeTaskStatusReply(StatelessTaskExecutor::TaskStatus
 void StatelessWorkerEndpoint::processQuery(const String &, const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response)
 {
     auto operation = params.get("operation");
+    /// What the initiator reads: the replies below are written for it.
+    const UInt64 initiator_formats_version = params.has("formats_version")
+        ? parse<UInt64>(params.get("formats_version"))
+        : STATELESS_WORKER_FORMATS_VERSION_OF_INITIATOR_WITHOUT_ONE;
+    getDistributedPlanFormats(initiator_formats_version);
+
     if (operation == "open_query")
     {
         auto unique_query_id = params.get("query_id");
@@ -509,7 +445,7 @@ void StatelessWorkerEndpoint::processQuery(const String &, const HTMLForm & para
             {
                 throw Exception(ErrorCodes::FAULT_INJECTED, "Injected loss of a status reply with a failing task of query {}", unique_query_id);
             });
-        reply.write(out);
+        reply.write(out, initiator_formats_version);
         return;
     }
 

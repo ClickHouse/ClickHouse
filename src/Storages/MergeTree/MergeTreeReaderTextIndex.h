@@ -118,10 +118,15 @@ private:
     /// Also creates the cursors of the column in `lazy_cursors`.
     ResolvedSearch resolveSearch(size_t column_idx);
 
-    /// Evaluates a virtual column for an abandoned pattern query from the virtual column's
-    /// default expression (the original search predicate) on the physical columns, for all rows of the block.
+    /// Fills a virtual column for an abandoned pattern query by evaluating the virtual column's
+    /// default expression (the original search predicate) on the physical columns.
     /// Used when the dictionary scan was cut short and pattern tokens are incomplete.
-    ColumnPtr evaluateFallback(const String & column_name, const Block & physical_block) const;
+    void fillColumnFallback(
+        IColumn & column,
+        const String & column_name,
+        const Block & physical_block,
+        size_t offset,
+        size_t num_rows) const;
 
     PostingListCursorPtr makeLazyCursor(std::string_view token, const TokenPostingsInfo & token_info);
 

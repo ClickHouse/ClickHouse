@@ -33,7 +33,6 @@ namespace
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
-    extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
 }
 
 struct PullingAsyncPipelineExecutor::Data
@@ -78,9 +77,7 @@ PullingAsyncPipelineExecutor::~PullingAsyncPipelineExecutor()
     }
     catch (...)
     {
-        /// Client-initiated cancellation is not a server error.
-        if (getCurrentExceptionCode() != ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT)
-            tryLogCurrentException("PullingAsyncPipelineExecutor");
+        tryLogCurrentException("PullingAsyncPipelineExecutor");
     }
 }
 

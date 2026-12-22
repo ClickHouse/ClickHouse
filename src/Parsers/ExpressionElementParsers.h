@@ -13,7 +13,6 @@ namespace DB
 {
 
 class ASTLiteral;
-class ASTWithAlias;
 
 /** The SELECT or EXPLAIN subquery, in parentheses.
   */
@@ -300,8 +299,7 @@ protected:
 class ParserNull : public IParserBase
 {
 protected:
-    /// The keyword itself: `Expected` tells the variants apart by address.
-    [[nodiscard]] const char * getName() const override;
+    [[nodiscard]] const char * getName() const override { return "NULL"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -309,12 +307,8 @@ protected:
   */
 class ParserBool : public IParserBase
 {
-public:
-    /// One object for every translation unit: `Expected` tells the variants apart by address.
-    static constexpr char name[] = "Bool";
-
 protected:
-    [[nodiscard]] const char * getName() const override { return name; }
+    [[nodiscard]] const char * getName() const override { return "Bool"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -322,12 +316,8 @@ protected:
   */
 class ParserNumber : public IParserBase
 {
-public:
-    /// One object for every translation unit: `Expected` tells the variants apart by address.
-    static constexpr char name[] = "number";
-
 protected:
-    [[nodiscard]] const char * getName() const override { return name; }
+    [[nodiscard]] const char * getName() const override { return "number"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
     [[nodiscard]] Highlight highlight() const override { return Highlight::number; }
 };
@@ -456,9 +446,6 @@ private:
     [[nodiscard]] const char * getName() const override { return "alias"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
-
-/// Sets an alias parsed by `ParserAlias` on `node`, replacing a previous alias of either kind.
-void setParsedAlias(ASTWithAlias & node, const ASTPtr & alias);
 
 
 /** Prepared statements.

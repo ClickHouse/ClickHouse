@@ -10,7 +10,7 @@
 #include <Processors/Transforms/ExtremesOnlyTransform.h>
 #include <Processors/Formats/IOutputFormat.h>
 #include <Processors/Sources/NullSource.h>
-#include <Processors/Streaming/Watermarks/CalibrateWatermarksProcessor.h>
+#include <Processors/Streaming/CalibrateWatermarksProcessor.h>
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/Chain.h>

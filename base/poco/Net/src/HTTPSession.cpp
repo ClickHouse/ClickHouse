@@ -14,6 +14,7 @@
 
 #include "Poco/Net/HTTPSession.h"
 #include "Poco/Net/NetException.h"
+#include "Poco/Net/HTTPBasicStreamBuf.h"
 #include <cstring>
 
 

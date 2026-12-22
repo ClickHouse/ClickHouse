@@ -1,5 +1,4 @@
 #include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
-#include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 
 #include <DataTypes/DataTypeString.h>
@@ -11,8 +10,6 @@
 #include <Interpreters/Context.h>
 
 #include <Core/Streaming/CursorTree.h>
-
-#include <algorithm>
 
 namespace DB
 {
@@ -46,19 +43,6 @@ CursorTreeNodePtr mergeTreeCursorToCursorTree(const std::map<String, PartitionCu
         subtree->setValue("block_offset", position.block_offset);
     }
     return cursor;
-}
-
-CursorTreeNodePtr buildTailCursor(const RangesInDataParts & parts)
-{
-    std::map<String, PartitionCursor> tail_cursor;
-    for (const auto & part : parts)
-    {
-        const auto & info = part.data_part->info;
-        auto & position = tail_cursor[info.getPartitionId()];
-        position = std::max(position, PartitionCursor{info.max_block + 1, -1});
-    }
-
-    return mergeTreeCursorToCursorTree(tail_cursor);
 }
 
 FilterDAGInfo buildPartitionFilter(

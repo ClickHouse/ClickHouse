@@ -1054,10 +1054,9 @@ std::pair<Coordination::OpNum, Coordination::XID> KeeperTCPHandler::receiveReque
             request->tracing_context = std::make_shared<OpenTelemetry::TracingContext>();
             request->tracing_context->deserialize(read_buffer);
 
-            ZooKeeperOpentelemetrySpans::record(
+            request->spans.maybeInitialize(KeeperSpan::ReceiveRequest, request->tracing_context.get(), receive_start_time);
+            request->spans.maybeFinalize(
                 KeeperSpan::ReceiveRequest,
-                request->tracing_context.get(),
-                receive_start_time,
                 [&]
                 {
                     return std::vector<OpenTelemetry::SpanAttribute>{
