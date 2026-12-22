@@ -121,6 +121,12 @@ struct ProjectionPartData
     std::unique_ptr<ProjectionPartData> materialized;
     /// some stored column has values of different sizes
     bool variable_width = false;
+    /// a column that a parquet part stores in the binary format has values of different sizes: the writer sizes the row groups
+    /// by the values of a few rows of each block, see `binaryColumnBytesForRowGroups`, and which rows those are depends on the
+    /// blocks it was fed and the order of their rows
+    bool variable_binary_width = false;
+    /// some layout of the part is that of a parquet part
+    bool parquet_layout = false;
     /// a merge sizes the granules by what the part does not record: the memory it builds some states in, or the bytes of the parts it merges
     bool merge_history_unknown = false;
     /// an order-dependent state that is not of a fixed size can keep other values in another order of the rows, as `any` does
@@ -231,6 +237,7 @@ void appendParquetRowSizes(ProjectionPartData & out, PaddedPODArray<UInt32> & ro
                 const auto bytes = static_cast<UInt32>(serialized.count());
                 if (i == 0)
                     first_row_bytes = bytes;
+                out.variable_binary_width |= bytes != first_row_bytes;
                 out.variable_width |= bytes != first_row_bytes;
                 row_bytes[offset + i] += bytes;
             }
@@ -886,6 +893,7 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
     /// the layouts the writer can leave for a part format, and the index of the likeliest one
     auto layouts_of = [&](MergeTreeDataPartType part_type)
     {
+        data.parquet_layout |= part_type == MergeTreeDataPartType::Parquet;
         /// the writer takes the mark type from the table settings, not from the parent part
         const bool adaptive_marks = MergeTreeIndexGranularityInfo(merge_tree, mt_settings, part_type).mark_type.adaptive;
         /// only adaptive granularity lets block sizes change the layout
@@ -973,6 +981,7 @@ std::pair<std::vector<MergeTreeDataPartPtr>, size_t> buildSyntheticProjectionPar
                   .choosePartFormat(
                       data.materialized->format_bytes, whole_part.rows, parent_part->info.level, &projection, inherited_codec)
                   .part_type;
+        data.parquet_layout |= materialized_type == MergeTreeDataPartType::Parquet;
         layouts.push_back(simulateWriterMarks(
             materialized_type == MergeTreeDataPartType::Parquet ? *materialized_part_stored : *materialized_part,
             materialized_type,
@@ -1098,6 +1107,7 @@ struct Scenarios
     UInt64 scanned_marks = 0;
     UInt64 uneven_width_parts = 0;
     UInt64 merge_history_parts = 0;
+    UInt64 sampled_binary_width_parts = 0;
     /// the parts with a granule size between their layouts, and the most marks of their layouts
     std::unordered_map<String, size_t> marks_between_layouts;
     std::vector<SampledPart> samples;
@@ -1207,6 +1217,7 @@ bool buildScenarios(
             : part_data.rows;
         const auto [parts, primary]
             = buildSyntheticProjectionParts(part_data, projection, data, part, mt_settings, uneven_rows, part_rows);
+        out.sampled_binary_width_parts += part_data.variable_binary_width && part_data.parquet_layout;
         out.scenarios[0]->parts[part->name] = parts[primary];
         /// without a filter every layout reads all its marks, so the layouts bound the marks of a granule size between them
         if (part_data.marks_between_layouts != 0 && read_step->getFilterActionsDAG())
@@ -1362,6 +1373,18 @@ void setVerdict(
             marks_text(projection_marks),
             parent_marks,
             built.merge_history_parts,
+            built.scanned_parts);
+    }
+    else if (built.sampled_binary_width_parts != 0)
+    {
+        result.verdict = "too close to call";
+        result.verdict_reason = fmt::format(
+            "{} against {} from the base table, but on {} of the {} parts read a column that a `Parquet` part stores in the binary "
+            "format has values of different sizes, and the writer sizes the row groups by the values of a few rows of each block "
+            "it was fed, so the mark count is a model, not a measurement",
+            marks_text(projection_marks),
+            parent_marks,
+            built.sampled_binary_width_parts,
             built.scanned_parts);
     }
     else if (base_marks(marks_low) != base_marks(marks_high) && beats_base(marks_low) != beats_base(marks_high))
