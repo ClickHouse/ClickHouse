@@ -265,6 +265,8 @@ static_assert(DBMS_QUERY_PLAN_SERIALIZATION_VERSION == DBMS_LAST_RELEASED_QUERY_
 /// version 23 to version 24 after the backport.
 /// Version 24 also adds the `IMPORTANT` plan setting `enable_nullable_fixed_and_packed_string_keys_in_aggregation`.
 /// A peer that does not know it rejects a plan that carries it.
+/// Version 24 also adds the `use_spatial_index_in_join` plan setting, written only towards a peer at this version or
+/// above. A peer below it has no such index and evaluates the condition on every pair of rows.
 
 /// The oldest query-plan serialization version that can be written or read. Below it, the step settings were
 /// encoded in a binary form that is not supported anymore. A plan is not serialized for such a peer, and a plan
@@ -347,6 +349,8 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_B
 /// First query-plan serialization version that writes version 1 of `Filter`, which may carry the query condition cache
 /// key. Release 26.12 is at version 23 and knows only version 0 of `Filter`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILTER_QUERY_CONDITION_CACHE = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version that carries the `use_spatial_index_in_join` plan setting.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SPATIAL_INDEX_IN_JOIN = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// Version 1 added the initiator's settings changes to the task.
 /// Version 2 added per-stream streaming-exchange ports to exchange_stream_sources.
 /// Version 3 added the error code of a failed task to its status reply.

@@ -1,13 +1,17 @@
 #pragma once
 
 #include <Columns/IColumn.h>
+#include <Common/ThreadPool_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/callOnce.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Core/Block.h>
 #include <Core/Joins.h>
 #include <Processors/SpillableAdapter.h>
+#include <Processors/Transforms/SpatialJoinIndex.h>
 #include <QueryPipeline/SizeLimits.h>
 
+#include <algorithm>
 #include <atomic>
 #include <deque>
 #include <memory>
@@ -131,7 +135,9 @@ public:
         JoinStrictness strictness_,
         const SizeLimits & size_limits_,
         BlockNestedLoopStoreSettings store_settings_ = {},
-        size_t num_build_streams_ = 1);
+        size_t num_build_streams_ = 1,
+        /// The geometry column to index, if the join condition has a spatial predicate over it.
+        std::optional<SpatialKeyColumn> spatial_key_ = {});
     ~BlockNestedLoopJoinData();
 
     /// Appends one build block; `num_rows` is authoritative, because a block with no columns still
@@ -162,6 +168,10 @@ public:
     /// `getTotalRows()`. A global row number identifies a build row for the whole probe phase and
     /// stays stable when a block is moved out of memory. Valid only after `finish`.
     const VectorWithMemoryTracking<size_t> & getRowOffsets() const;
+
+    /// The index over the bounding boxes of the geometry column, whose row numbers are the global ones. Null when there is
+    /// no such column, or the build side has more rows than the index can name. Valid only after `finish`.
+    const SpatialJoinIndex * getSpatialIndex() const;
 
     /// Whether `BuildSideBlockReader::read` hands out the stored block itself rather than a copy of
     /// it. A compressed or spilled block is materialized anew on every read, so a consumer that
@@ -208,6 +218,13 @@ public:
     size_t getTotalRows() const { return total_rows.load(std::memory_order_relaxed); }
     size_t getTotalBytes() const { return total_bytes.load(std::memory_order_relaxed); }
 
+    /// How many probe streams are at work at the moment. A stream that has most of the work uses the threads of the others.
+    void enterProbe() { num_active_probes.fetch_add(1, std::memory_order_relaxed); }
+    void leaveProbe() { num_active_probes.fetch_sub(1, std::memory_order_relaxed); }
+    size_t getNumActiveProbes() const { return std::max<size_t>(1, num_active_probes.load(std::memory_order_relaxed)); }
+    /// The threads to evaluate the condition with, shared by the probe streams. Created by the first call.
+    ThreadPool & getProbePool(size_t num_threads);
+
     /// What `EXPLAIN ANALYZE` reports about the build side beyond its row count: how many of its rows
     /// some probe row matched, the peak it occupied in memory, whether any of it was compressed, and
     /// what it wrote to disk.
@@ -239,6 +256,9 @@ private:
         /// `finish`. Both are meaningful only when `block` is null.
         size_t sink_index = 0;
         size_t spill_ordinal = 0;
+        /// The bounding boxes of the geometry column, until `finish` builds the index over them. They stay in memory when
+        /// the block does not, and so does the index.
+        SpatialBoxes spatial_boxes;
     };
 
     /// What the store hands out once the build phase is over: the build phase's own members, moved
@@ -250,6 +270,7 @@ private:
         VectorWithMemoryTracking<size_t> row_offsets;
         Block build_side_totals;
         VectorWithMemoryTracking<TemporaryBlockStreamHolderPtr> spill_sinks;
+        std::optional<SpatialJoinIndex> spatial_index;
     };
 
     /// The published state; throws while the build phase is still going. The only way to read it,
@@ -299,6 +320,7 @@ private:
     const SizeLimits size_limits;
     const BlockNestedLoopStoreSettings store_settings;
     const BlockNestedLoopJoinRules rules;
+    const std::optional<SpatialKeyColumn> spatial_key;
 
     /// The build phase's state, which every build stream appends to concurrently. `finish` moves all
     /// of it into `finished_state` and nothing reads it here afterwards, so the annotation covers
@@ -354,6 +376,10 @@ private:
     std::atomic<size_t> num_spilled_blocks{0};
     std::atomic<bool> has_compressed_blocks{false};
     std::atomic<bool> finished{false};
+
+    std::atomic<size_t> num_active_probes{0};
+    OnceFlag probe_pool_created;
+    std::unique_ptr<ThreadPool> probe_pool;
 };
 
 using BlockNestedLoopJoinDataPtr = std::shared_ptr<BlockNestedLoopJoinData>;

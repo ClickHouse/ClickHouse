@@ -1,0 +1,20 @@
+<test>
+    <settings>
+        <query_plan_join_swap_table>0</query_plan_join_swap_table>
+    </settings>
+
+    <create_query>CREATE TABLE spatial_join_points (id UInt32, p Point) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE spatial_join_zones (id UInt32, g Polygon) ENGINE = MergeTree ORDER BY id</create_query>
+
+    <fill_query>INSERT INTO spatial_join_points SELECT number, (sipHash64(number, 'x') % 1000003 / 1000, sipHash64(number, 'y') % 1000003 / 1000) FROM numbers(20000)</fill_query>
+    <!-- 300 polygons of 100 vertices, each covering about 1/1000 of the area. -->
+    <fill_query>INSERT INTO spatial_join_zones SELECT number, [arrayMap(i -> (sipHash64(number, 'x') % 1000003 / 1000 + 18 * cos(i * 2 * pi() / 100), sipHash64(number, 'y') % 1000003 / 1000 + 18 * sin(i * 2 * pi() / 100)), range(100))] FROM numbers(300)</fill_query>
+
+    <query>SELECT count() FROM spatial_join_points AS l JOIN spatial_join_zones AS r ON pointInPolygon(l.p, r.g)</query>
+    <query>SELECT count() FROM spatial_join_zones AS l LEFT JOIN spatial_join_points AS r ON pointInPolygon(r.p, l.g)</query>
+    <query>SELECT count() FROM spatial_join_points AS l LEFT JOIN spatial_join_zones AS r ON pointInPolygon(l.p, r.g)</query>
+    <query>SELECT count() FROM spatial_join_zones AS l JOIN spatial_join_zones AS r ON polygonsIntersectCartesian(l.g, r.g)</query>
+
+    <drop_query>DROP TABLE IF EXISTS spatial_join_points</drop_query>
+    <drop_query>DROP TABLE IF EXISTS spatial_join_zones</drop_query>
+</test>

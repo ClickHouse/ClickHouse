@@ -187,6 +187,9 @@
     M(HashJoinDestroyThreads, "Number of threads in the thread pool for destroying the right table of a hash join.") \
     M(HashJoinDestroyThreadsActive, "Number of threads in the thread pool for destroying the right table of a hash join running a task.") \
     M(HashJoinDestroyThreadsScheduled, "Number of queued or active jobs in the thread pool for destroying the right table of a hash join.") \
+    M(SpatialJoinThreads, "Number of threads in the thread pool for building the spatial index of a join and evaluating its predicate.") \
+    M(SpatialJoinThreadsActive, "Number of active threads in the thread pool for building the spatial index of a join and evaluating its predicate.") \
+    M(SpatialJoinThreadsScheduled, "Number of queued or active jobs in the thread pool for building the spatial index of a join and evaluating its predicate.") \
     M(HashedDictionaryThreads, "Number of threads in the HashedDictionary thread pool.") \
     M(HashedDictionaryThreadsActive, "Number of threads in the HashedDictionary thread pool running a task.") \
     M(HashedDictionaryThreadsScheduled, "Number of queued or active jobs in the HashedDictionary thread pool.") \

@@ -1,0 +1,75 @@
+-- Tags: no-old-analyzer
+-- no-old-analyzer: the block nested loop join, which hosts the spatial index, is planned only by the new analyzer.
+
+-- The candidate pairs of a probe row are spread over many small build blocks. They are evaluated together if the blocks stay in
+-- memory, and block by block if the blocks are compressed. Every query is executed without the index first, then with it, then
+-- with compressed blocks, so the lines of the result come in equal triples.
+
+SET enable_analyzer = 1;
+SET query_plan_join_swap_table = 'false';
+SET min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
+SET max_block_size = 100, min_insert_block_size_rows = 100, min_insert_block_size_bytes = 0, max_insert_threads = 1;
+
+DROP TABLE IF EXISTS shapes;
+DROP TABLE IF EXISTS points;
+
+CREATE TABLE shapes (id UInt32, poly Polygon, tag LowCardinality(String), prefix String) ENGINE = Memory;
+CREATE TABLE points (id UInt32, p Point, tag LowCardinality(String), n Nullable(UInt32), s String) ENGINE = Memory;
+
+-- Three large polygons with 500 vertices, the first of which contains most of the points, and 100 small ones. Some contain no points.
+INSERT INTO shapes
+SELECT id, [arrayMap(i -> (x + r * cos(2 * pi() * i / vertices), y + r * sin(2 * pi() * i / vertices)), range(vertices))], toString(id % 3), 'a'
+FROM
+(
+    SELECT
+        number AS id,
+        number < 3 AS is_large,
+        if(is_large, 500, 8) AS vertices,
+        if(is_large, 50., sipHash64(number, 'x') % 1000003 / 8000) AS x,
+        if(is_large, 50., sipHash64(number, 'y') % 1000003 / 8000) AS y,
+        if(is_large, 60. / (number + 1), 5.) AS r
+    FROM numbers(103)
+);
+
+-- The strings of the last blocks are much larger than those of the first ones.
+INSERT INTO points
+SELECT number, (sipHash64(number, 'x') % 1000003 / 10000, sipHash64(number, 'y') % 1000003 / 10000),
+    toString(number % 5), if(number % 11 = 0, NULL, number), if(number < 2500, 'a', repeat('a', 40000))
+FROM numbers(3000);
+
+SELECT uniqExact(blockNumber()) >= 30 FROM points;
+
+{% set variants = [
+    'use_spatial_index_in_join = 0, cross_join_min_rows_to_compress = 0, cross_join_min_bytes_to_compress = 0',
+    'use_spatial_index_in_join = 1, cross_join_min_rows_to_compress = 0, cross_join_min_bytes_to_compress = 0',
+    'use_spatial_index_in_join = 1, cross_join_min_rows_to_compress = 1, cross_join_min_bytes_to_compress = 1'] -%}
+
+{% for kind in ['INNER', 'LEFT', 'RIGHT', 'FULL'] -%}
+{% for variant in variants -%}
+SELECT '{{ kind }}', count(), sum(cityHash64(l.id, l.tag, r.id, r.p, r.tag, ifNull(r.n, 0)))
+FROM shapes AS l {{ kind }} JOIN points AS r ON pointInPolygon(r.p, l.poly) SETTINGS {{ variant }};
+{% endfor -%}
+{% endfor -%}
+
+-- Also `LowCardinality` and `Nullable` columns in the condition.
+{% for variant in variants -%}
+SELECT 'FULL, more conditions', count(), sum(cityHash64(l.id, r.id, ifNull(r.n, 0)))
+FROM shapes AS l FULL JOIN points AS r ON pointInPolygon(r.p, l.poly) AND l.tag != r.tag AND r.n % 7 != l.id % 7 SETTINGS {{ variant }};
+{% endfor -%}
+
+{% for kind in ['LEFT SEMI', 'LEFT ANTI', 'RIGHT SEMI', 'RIGHT ANTI'] -%}
+{% set side = 'l' if 'LEFT' in kind else 'r' -%}
+{% for variant in variants -%}
+SELECT '{{ kind }}', count(), sum(cityHash64({{ side }}.id))
+FROM shapes AS l {{ kind }} JOIN points AS r ON pointInPolygon(r.p, l.poly) AND l.id != 0 SETTINGS {{ variant }};
+{% endfor -%}
+{% endfor -%}
+
+-- The strings that the condition reads take more than the limit on the size of one tile.
+{% for variant in variants -%}
+SELECT 'large strings', count(), sum(cityHash64(l.id, r.id))
+FROM (SELECT * FROM shapes WHERE id < 3) AS l JOIN points AS r ON pointInPolygon(r.p, l.poly) AND startsWith(r.s, l.prefix) SETTINGS {{ variant }};
+{% endfor -%}
+
+DROP TABLE shapes;
+DROP TABLE points;

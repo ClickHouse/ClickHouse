@@ -1,0 +1,60 @@
+-- Tags: no-old-analyzer
+-- no-old-analyzer: the block nested loop join, which hosts the spatial index, is planned only by the new analyzer.
+
+-- A spatial join returns the same rows with the index and without it, for every kind and strictness and either order of the
+-- sides. Every query is executed without the index first, so the lines of the result come in equal pairs.
+
+SET enable_analyzer = 1;
+SET query_plan_join_swap_table = 'false';
+
+DROP TABLE IF EXISTS points;
+DROP TABLE IF EXISTS shapes;
+
+CREATE TABLE points (id UInt32, p Point, ip Tuple(Int32, Int32)) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE shapes (id UInt32, ring Ring, poly Polygon, multi MultiPolygon) ENGINE = MergeTree ORDER BY id;
+
+-- The coordinates are pseudo-random, so no point is on the boundary of a shape.
+INSERT INTO points SELECT number, (sipHash64(number, 'x') % 1000003 / 10000, sipHash64(number, 'y') % 1000003 / 10000),
+    (sipHash64(number, 'x') % 100, sipHash64(number, 'y') % 100) FROM numbers(3000);
+
+INSERT INTO shapes SELECT number, r, [r, h], [[r, h], [arrayMap(c -> (c.1 + 50.0, c.2), r)]]
+FROM
+(
+    SELECT
+        number,
+        sipHash64(number, 'cx') % 1000003 / 9000 AS cx,
+        sipHash64(number, 'cy') % 1000003 / 9000 AS cy,
+        1 + sipHash64(number, 's') % 1000003 / 300000 AS s,
+        [(cx, cy), (cx, cy + s), (cx + s, cy + s), (cx + s, cy), (cx, cy)]::Ring AS r,
+        [(cx + s / 4, cy + s / 4), (cx + s / 2, cy + s / 4), (cx + s / 2, cy + s / 2), (cx + s / 4, cy + s / 4)]::Ring AS h
+    FROM numbers(300)
+);
+
+{% for use_nulls in [0, 1] -%}
+SET join_use_nulls = {{ use_nulls }};
+{% for kind in ['INNER', 'LEFT', 'RIGHT', 'FULL'] -%}
+{% for use_index in [0, 1] -%}
+SET use_spatial_index_in_join = {{ use_index }};
+SELECT 'points {{ kind }} shapes', {{ use_nulls }}, count(), sum(cityHash64(toString(l.id), toString(r.id), toString(l.p), toString(r.poly)))
+FROM points AS l {{ kind }} JOIN shapes AS r ON pointInPolygon(l.p, r.poly);
+SELECT 'shapes {{ kind }} points', {{ use_nulls }}, count(), sum(cityHash64(toString(l.id), toString(r.id), toString(l.poly), toString(r.p)))
+FROM shapes AS l {{ kind }} JOIN points AS r ON pointInPolygon(r.p, l.poly) AND l.id % 7 != r.id % 7;
+{% endfor -%}
+{% endfor -%}
+{% endfor -%}
+
+{% for kind in ['LEFT SEMI', 'LEFT ANTI', 'RIGHT SEMI', 'RIGHT ANTI', 'LEFT ANY', 'RIGHT ANY'] -%}
+{% set side = 'l' if 'LEFT' in kind else 'r' -%}
+{% for use_index in [0, 1] -%}
+SET use_spatial_index_in_join = {{ use_index }};
+SELECT 'points {{ kind }} shapes', count(), sum(cityHash64({{ side }}.id)) FROM points AS l {{ kind }} JOIN shapes AS r ON pointInPolygon(l.p, r.ring);
+SELECT 'shapes {{ kind }} points', count(), sum(cityHash64({{ side }}.id)) FROM shapes AS l {{ kind }} JOIN points AS r ON pointInPolygon(r.p, l.ring);
+{% endfor -%}
+{% endfor -%}
+
+-- Which pairs an `ANY INNER JOIN` takes is arbitrary, but every pair matches and no row is used twice.
+SELECT count() > 0, uniqExact(l.id) = count(), uniqExact(r.id) = count(), min(pointInPolygon(l.p, r.ring))
+FROM points AS l ANY INNER JOIN shapes AS r ON pointInPolygon(l.p, r.ring);
+
+DROP TABLE points;
+DROP TABLE shapes;
