@@ -564,6 +564,14 @@ static ValueComparisonResult invertComparisonResult(ValueComparisonResult result
     }
 }
 
+/// The format settings a comparison parses a string with (see `ComparisonParams`).
+static FormatSettings getComparisonFormatSettings(const ContextPtr & context)
+{
+    auto format_settings = getFormatSettings(context);
+    format_settings.date_time_input_format = context->getSettingsRef()[Setting::cast_string_to_date_time_mode];
+    return format_settings;
+}
+
 /// A comparison parses a string as `DateTime` or `DateTime64` according to `cast_string_to_date_time_mode`, also inside a
 /// tuple, but a set and the conversion below use the basic parser: e.g. `'20260102'` is a date for the former and a Unix
 /// timestamp for the latter.
@@ -575,9 +583,8 @@ static bool isParsedDifferentlyByComparison(
         || !anyInTypeTree(*expr_type, [](const IDataType & type) { return isDateTimeOrDateTime64(type); }))
         return false;
 
-    auto format_settings = getFormatSettings(context);
-    format_settings.date_time_input_format = context->getSettingsRef()[Setting::cast_string_to_date_time_mode];
-    return tryConvertFieldToType(constant_node->getValue(), *expr_type, constant_type.get(), format_settings) != converted_value;
+    return tryConvertFieldToType(constant_node->getValue(), *expr_type, constant_type.get(), getComparisonFormatSettings(context))
+        != converted_value;
 }
 
 /// Try to convert a constant to the expression's (column) type using strict (lossless) conversion.
@@ -2558,7 +2565,7 @@ private:
         Field converted;
         if (isStringOrFixedString(constant_type) && !isStringOrFixedString(other_type))
             converted = tryConvertFieldToType(
-                constant_node->getValue(), *other_type, constant_type.get(), getFormatSettings(getContext()));
+                constant_node->getValue(), *other_type, constant_type.get(), getComparisonFormatSettings(getContext()));
         else if (isLowerScaleTimePoint(constant_type, other_type))
             converted = tryConvertFieldToTypeExact(constant_node->getValue(), *other_type, constant_type.get());
         if (converted.isNull())
