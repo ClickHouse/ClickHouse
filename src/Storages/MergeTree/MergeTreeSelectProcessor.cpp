@@ -254,7 +254,7 @@ std::optional<std::pair<UInt64, String>> MergeTreeSelectProcessor::getPrewhereCo
             if (VirtualColumnUtils::isDeterministic(output))
             {
                 result.emplace(
-                    queryConditionCacheHash(output->getHash(), reader_settings.query_condition_cache_settings_salt),
+                    queryConditionCacheHash(output->getHash(), reader_settings.query_condition_cache_salt),
                     prewhere_info->prewhere_actions.getNames()[0]);
                 break;
             }
@@ -292,14 +292,14 @@ std::optional<std::pair<UInt64, String>> MergeTreeSelectProcessor::getPrewhereCo
                 /// `size_t` (not `UInt64`) so `boost::hash_combine` binds on platforms where
                 /// they differ (e.g. Apple, where `size_t` is `unsigned long` but `UInt64` is
                 /// `unsigned long long`).
-                size_t condition_hash = queryConditionCacheHash(condition->first, reader_settings.query_condition_cache_settings_salt);
+                size_t condition_hash = queryConditionCacheHash(condition->first, reader_settings.query_condition_cache_salt);
                 boost::hash_combine(condition_hash, *top_k_salt);
                 result.emplace(condition_hash, std::move(condition->second));
             }
             else if (condition)
             {
                 result.emplace(
-                    queryConditionCacheHash(condition->first, reader_settings.query_condition_cache_settings_salt),
+                    queryConditionCacheHash(condition->first, reader_settings.query_condition_cache_salt),
                     std::move(condition->second));
             }
             break;
@@ -536,7 +536,9 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
             /// into the QueryConditionCache. Skip attaching them when on-fly mutations run ahead of
             /// the filter, otherwise a mutation-filtered mark would poison the cache for a later
             /// apply_mutations_on_fly = 0 query.
-            if (!current_task.appliesMutationsBeforePrewhere())
+            if (!current_task.appliesMutationsBeforePrewhere()
+                && !current_task.readersEvaluatedNonDeterministicDefaults(
+                    /*prewhere_readers_only=*/ false, reader_settings.query_condition_cache_where_columns.get()))
             {
                 String part_name
                     = data_part_info->isProjectionPart() ? fmt::format("{}:{}", data_part_info->getParentPartName(), data_part_info->getPartName()) : data_part_info->getPartName();
@@ -556,6 +558,7 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
             if (prewhere_info && !unmatched_marks.empty()
                 && !current_task.readersChainCanSkipMarksBeforePrewhere(prewhere_filters_by_top_k_threshold)
                 && !current_task.appliesMutationsBeforePrewhere()
+                && !current_task.readersEvaluatedNonDeterministicDefaults(/*prewhere_readers_only=*/ true)
                 && !row_level_filter)
                 current_task.addPrewhereUnmatchedMarks(unmatched_marks);
         }
@@ -577,6 +580,7 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
     if (record_in_query_condition_cache && prewhere_info
         && !current_task.readersChainCanSkipMarksBeforePrewhere(prewhere_filters_by_top_k_threshold)
         && !current_task.appliesMutationsBeforePrewhere()
+        && !current_task.readersEvaluatedNonDeterministicDefaults(/*prewhere_readers_only=*/ true)
         && !row_level_filter)
         current_task.addPrewhereUnmatchedMarks(
             prewhere_query_condition_cache_records_dropped_marks ? res.prewhere_dropped_mark_ranges : res.read_mark_ranges);
@@ -683,6 +687,7 @@ ChunkAndProgress MergeTreeSelectProcessor::read()
                     && prewhere_condition_for_query_condition_cache
                     && !task->readersChainCanSkipMarksBeforePrewhere(prewhere_filters_by_top_k_threshold)
                     && !task->appliesMutationsBeforePrewhere()
+                    && !task->readersEvaluatedNonDeterministicDefaults(/*prewhere_readers_only=*/ true)
                     && !row_level_filter
                     && getQueryConditionCacheTableUUID(*task->getInfo().data_part_info) != UUIDHelpers::Nil)
                 {
