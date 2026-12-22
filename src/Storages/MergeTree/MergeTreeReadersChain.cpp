@@ -213,7 +213,7 @@ static NameSet collectColumnsConsumedByChainActions(const RangeReaders & range_r
     for (const auto & reader : range_readers)
     {
         if (const auto * merge_tree_reader = reader.getReader())
-            for (const auto & name_and_type : merge_tree_reader->getColumns())
+            for (const auto & name_and_type : merge_tree_reader->getOriginalRequestedColumns())
                 name_in_storage_by_read_name.emplace(name_and_type.name, name_and_type.getNameInStorage());
     }
     auto to_storage_key = [&](const String & read_name) -> String
@@ -722,7 +722,7 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
     }
     else
     {
-        const auto & reader_columns = merge_tree_reader->getColumns();
+        const auto & reader_columns = merge_tree_reader->getOriginalRequestedColumns();
         const auto & skip = prewhere_info->columns_overwritten_by_chain;
 
         /// Skip conversion for overwritten columns, EXCEPT those a mutation step consumes

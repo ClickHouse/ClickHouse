@@ -95,6 +95,9 @@ public:
     [[nodiscard]] ALWAYS_INLINE const NamesAndTypesList & getColumns() const { return data_part_info_for_read->isWidePart() ? converted_requested_columns : original_requested_columns; }
     [[nodiscard]] size_t numColumnsInResult() const { return getColumns().size(); }
 
+    /// Requested columns without the conversion of Arrays to subcolumns of Nested, in the same order as `getColumns`.
+    [[nodiscard]] const NamesAndTypesList & getOriginalRequestedColumns() const { return original_requested_columns; }
+
     /// Returns column names and types as they are stored on disk (may differ from requested types
     /// when there are pending type-changing mutations). Used to build correct `ColumnsWithTypeAndName`
     /// before `performRequiredConversions` is applied.
