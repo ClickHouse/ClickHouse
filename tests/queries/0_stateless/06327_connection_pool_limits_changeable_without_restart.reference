@@ -1,0 +1,16 @@
+amber_connections_hard_limit	Yes
+amber_connections_soft_limit	Yes
+amber_connections_store_limit	Yes
+amber_connections_warn_limit	Yes
+disk_connections_hard_limit	Yes
+disk_connections_soft_limit	Yes
+disk_connections_store_limit	Yes
+disk_connections_warn_limit	Yes
+http_connections_hard_limit	Yes
+http_connections_soft_limit	Yes
+http_connections_store_limit	Yes
+http_connections_warn_limit	Yes
+storage_connections_hard_limit	Yes
+storage_connections_soft_limit	Yes
+storage_connections_store_limit	Yes
+storage_connections_warn_limit	Yes
