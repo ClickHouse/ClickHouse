@@ -48,6 +48,7 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/Freeze.h>
 #include <Storages/MergeTree/checkDataPart.h>
+#include <Storages/MergeTree/checkProjectionContents.h>
 #include <Storages/MergeTree/StatisticsCache.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
@@ -79,6 +80,7 @@
 #include <Storages/MergeTree/ReplicatedMergeTreeSink.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeTableMetadata.h>
 #include <Storages/MergeTree/ZeroCopyLock.h>
+#include <Storages/MergeTree/extractZooKeeperPathFromReplicatedTableDef.h>
 #include <Storages/PartitionCommands.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageReplicatedMergeTree.h>
@@ -86,6 +88,8 @@
 #include <Storages/MergeTree/ReplicatedMergeTreeSinkPatch.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsLock.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
+
+#include <Access/ContextAccess.h>
 
 #include <Databases/DatabaseOnDisk.h>
 #include <Databases/DatabaseReplicated.h>
@@ -170,6 +174,7 @@ namespace ProfileEvents
     extern const Event NotCreatedLogEntryForMutation;
     extern const Event ReplicaPartialShutdown;
     extern const Event ReplicatedCoveredPartsInZooKeeperOnStart;
+    extern const Event ReplicatedQueueScheduleRejections;
     extern const Event MergesRejectedByMemoryLimit;
     extern const Event ZooKeeperWatchTriggeredReplicatedMergeTreeLeaderElection;
     extern const Event ZooKeeperWatchTriggeredReplicatedMergeTreeReplicaSync;
@@ -188,6 +193,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_nondeterministic_mutations;
+    extern const SettingsBool check_query_verify_projection_deleted_rows;
     extern const SettingsBool allow_replace_partition_from_empty_source;
     extern const SettingsBool allow_suspicious_primary_key;
     extern const SettingsUInt64 alter_sync;
@@ -229,6 +235,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool enable_mixed_granularity_parts;
     extern const MergeTreeSettingsBool enable_replacing_merge_with_cleanup_for_min_age_to_force_merge;
     extern const MergeTreeSettingsBool enable_the_endpoint_id_with_zookeeper_name_prefix;
+    extern const MergeTreeSettingsBool leader_election;
     extern const MergeTreeSettingsFloat fault_probability_after_part_commit;
     extern const MergeTreeSettingsFloat fault_probability_before_part_commit;
     extern const MergeTreeSettingsBool fsync_after_insert;
@@ -283,6 +290,7 @@ namespace FailPoints
     extern const char rmt_mutate_pause_before_wait[];
     extern const char check_table_inject_retryable_zk_error[];
     extern const char check_table_inject_shutdown_abort[];
+    extern const char check_table_inject_no_keeper[];
 }
 
 namespace ErrorCodes
@@ -331,6 +339,7 @@ namespace ErrorCodes
     extern const int FAULT_INJECTED;
     extern const int CANNOT_FORGET_PARTITION;
     extern const int TIMEOUT_EXCEEDED;
+    extern const int ACCESS_DENIED;
 }
 
 namespace ActionLocks
@@ -361,6 +370,12 @@ void StorageReplicatedMergeTree::setZooKeeper()
     auto new_keeper = getContext()->getDefaultOrAuxiliaryZooKeeper(zookeeper_info.zookeeper_name);
     std::lock_guard lock(current_zookeeper_mutex);
     current_zookeeper = new_keeper;
+}
+
+void StorageReplicatedMergeTree::throwIfReplicaIsActive(const zkutil::ZooKeeperPtr & zookeeper, const String & replica_path)
+{
+    if (zookeeper->exists(replica_path + "/is_active"))
+        throw Exception(ErrorCodes::REPLICA_ALREADY_EXISTS, "There already is an active replica with this replica path {}", replica_path);
 }
 
 zkutil::ZooKeeperPtr StorageReplicatedMergeTree::tryGetZooKeeper() const
@@ -480,6 +495,17 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "ReplicatedMergeTree doesn't work with 's3_with_keeper' disk type");
     }
 
+    if ((*getSettings())[MergeTreeSetting::leader_election])
+    {
+        /// `leader_election` is implemented only for `StorageMergeTree`. On `ReplicatedMergeTree`
+        /// the active/standby semantics are already provided by ZooKeeper coordination, so a
+        /// stray `leader_election = true` here would be a no-op with a misleading name. Reject
+        /// it at attach/create so a misconfiguration cannot reach production.
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The `leader_election` setting is only supported on the `MergeTree` engine. "
+            "`ReplicatedMergeTree` already uses ZooKeeper for active/standby coordination.");
+    }
+
     initializeDirectoriesAndFormatVersion(relative_data_path_, expectsExistingState(mode), date_column_name);
 
     /// We create and deactivate all tasks for consistency.
@@ -549,10 +575,8 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
     {
         try
         {
-            if (isAttachQuery(mode) && current_zookeeper && current_zookeeper->exists(replica_path + "/is_active"))
-            {
-                throw Exception(ErrorCodes::REPLICA_ALREADY_EXISTS, "There already is an active replica with this replica path {}", replica_path);
-            }
+            if (isAttachQuery(mode) && current_zookeeper)
+                throwIfReplicaIsActive(current_zookeeper, replica_path);
 
             if (current_zookeeper && current_zookeeper->exists(replica_path + "/host"))
             {
@@ -2007,7 +2031,7 @@ void StorageReplicatedMergeTree::paranoidCheckForCoveredPartsInZooKeeperOnStart(
     constexpr bool paranoid_check_for_covered_parts_default = false;
 #endif
 
-    bool paranoid_check_for_covered_parts = Context::getGlobalContextInstance()->getConfigRef().getBool(
+    bool paranoid_check_for_covered_parts = Context::getGlobalContextInstance()->getConfigRefSlow().getBool(
         "replicated_merge_tree_paranoid_check_on_startup", paranoid_check_for_covered_parts_default);
     if (!paranoid_check_for_covered_parts)
         return;
@@ -2905,7 +2929,14 @@ bool StorageReplicatedMergeTree::executeFetch(LogEntry & entry, bool need_to_che
                 /// Also during this time a completely new replica could be created.
                 /// But if a part does not appear on the old, then it can not be on the new one either.
 
-                if (replica.empty())
+                /// A part covering this one, even on an inactive replica, keeps its rows, and fetching it completes a parallel quorum.
+                String covering_replica;
+                if (replica.empty() && zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "parallel", entry.new_part_name)))
+                    covering_replica = findReplicaHavingStrictlyCoveringPart(entry.new_part_name, zookeeper);
+                if (!covering_replica.empty())
+                    LOG_DEBUG(log, "Replica {} has a part covering {}, will not mark its quorum as failed", covering_replica, entry.new_part_name);
+
+                if (replica.empty() && covering_replica.empty())
                 {
                     Coordination::Stat quorum_stat;
                     const String quorum_unparallel_path = zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "status");
@@ -3098,7 +3129,7 @@ static void paranoidCheckForCoveredPartsInZooKeeper(
     constexpr bool paranoid_check_for_covered_parts_default = false;
 #endif
 
-    bool paranoid_check_for_covered_parts = Context::getGlobalContextInstance()->getConfigRef().getBool(
+    bool paranoid_check_for_covered_parts = Context::getGlobalContextInstance()->getConfigRefSlow().getBool(
         "replicated_merge_tree_paranoid_check_on_drop_range", paranoid_check_for_covered_parts_default);
     if (!paranoid_check_for_covered_parts)
         return;
@@ -3957,7 +3988,7 @@ void StorageReplicatedMergeTree::cloneReplica(const String & source_replica, Coo
     Strings active_parts = get_part_set.getParts();
 
     /// Remove local parts if source replica does not have them, because such parts will never be fetched by other replicas.
-    static const auto test_delay = getContext()->getConfigRef().getUInt64("test.clone_replica.delay_before_removing_local_parts_ms", 0);
+    static const auto test_delay = getContext()->getConfigRefSlow().getUInt64("test.clone_replica.delay_before_removing_local_parts_ms", 0);
     if (test_delay)
         randomDelayForMaxMilliseconds(test_delay, log.load(), "cloneReplica: Before removing local parts");
 
@@ -4541,33 +4572,38 @@ bool StorageReplicatedMergeTree::scheduleDataProcessingJob(BackgroundJobsAssigne
 
     auto job_type = selected_entry->log_entry->type;
 
-    /// Depending on entry type execute in fetches (small) pool or big merge_mutate pool
-    if (job_type == LogEntry::GET_PART || job_type == LogEntry::ATTACH_PART)
+    auto schedule = [&]() -> bool
     {
-        assignee.scheduleFetchTask(std::make_shared<ExecutableLambdaAdapter>(
-            [this, selected_entry] () mutable
-            {
-                return processQueueEntry(selected_entry);
-            }, common_assignee_trigger, getStorageID()));
-        return true;
-    }
-    if (job_type == LogEntry::MERGE_PARTS)
+        /// Depending on entry type execute in fetches (small) pool or big merge_mutate pool
+        if (job_type == LogEntry::GET_PART || job_type == LogEntry::ATTACH_PART)
+            return assignee.scheduleFetchTask(std::make_shared<ExecutableLambdaAdapter>(
+                [this, selected_entry] () mutable
+                {
+                    return processQueueEntry(selected_entry);
+                }, common_assignee_trigger, getStorageID()));
+
+        if (job_type == LogEntry::MERGE_PARTS)
+            return assignee.scheduleMergeMutateTask(
+                std::make_shared<MergeFromLogEntryTask>(selected_entry, *this, common_assignee_trigger));
+
+        if (job_type == LogEntry::MUTATE_PART)
+            return assignee.scheduleMergeMutateTask(
+                std::make_shared<MutateFromLogEntryTask>(selected_entry, *this, common_assignee_trigger));
+
+        return assignee.scheduleCommonTask(
+            std::make_shared<ExecutableLambdaAdapter>(
+                [this, selected_entry]() mutable { return processQueueEntry(selected_entry); }, common_assignee_trigger, getStorageID()),
+            /* need_trigger */ true);
+    };
+
+    if (!schedule())
     {
-        auto task = std::make_shared<MergeFromLogEntryTask>(selected_entry, *this, common_assignee_trigger);
-        assignee.scheduleMergeMutateTask(task);
-        return true;
-    }
-    if (job_type == LogEntry::MUTATE_PART)
-    {
-        auto task = std::make_shared<MutateFromLogEntryTask>(selected_entry, *this, common_assignee_trigger);
-        assignee.scheduleMergeMutateTask(task);
-        return true;
+        /// Roll back before publishing the event, so an observed increment implies the release is visible.
+        queue.rollbackAttemptForRejectedEntry(selected_entry);
+        ProfileEvents::increment(ProfileEvents::ReplicatedQueueScheduleRejections);
     }
 
-    assignee.scheduleCommonTask(
-        std::make_shared<ExecutableLambdaAdapter>(
-            [this, selected_entry]() mutable { return processQueueEntry(selected_entry); }, common_assignee_trigger, getStorageID()),
-        /* need_trigger */ true);
+    /// A refused task has already postponed the assignee, so `false` would postpone it a second time.
     return true;
 }
 
@@ -5539,6 +5575,25 @@ bool StorageReplicatedMergeTree::findReplicaHavingCoveringPart(
 {
     String dummy;
     return !findReplicaHavingCoveringPartImplLowLevel(/* entry */ nullptr, part_name, dummy, active).empty();
+}
+
+String StorageReplicatedMergeTree::findReplicaHavingStrictlyCoveringPart(const String & part_name, const zkutil::ZooKeeperPtr & zookeeper)
+{
+    Strings replicas = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
+    for (const String & replica : replicas)
+    {
+        if (replica == replica_name)
+            continue;
+
+        Strings parts = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica, "parts"));
+        for (const String & part_on_replica : parts)
+        {
+            if (part_on_replica != part_name && MergeTreePartInfo::contains(part_on_replica, part_name, format_version))
+                return replica;
+        }
+    }
+
+    return {};
 }
 
 
@@ -7969,6 +8024,11 @@ void StorageReplicatedMergeTree::dropPartsNoWaitNoThrow(const Strings & part_nam
     }
 }
 
+std::vector<MergeTreePartInfo> StorageReplicatedMergeTree::getQueuedPartInfos() const
+{
+    return queue.getCurrentAndQueuedPartInfos();
+}
+
 void StorageReplicatedMergeTree::dropPart(const String & part_name, bool detach, ContextPtr query_context)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::dropPart");
@@ -8093,6 +8153,11 @@ PartitionCommandsResultInfo StorageReplicatedMergeTree::attachPartitionImpl(
     for (size_t i = 0; i < loaded_parts.size(); ++i)
     {
         const String old_name = loaded_parts[i]->name;
+
+        /// A part adopted from detached/ may have been merged under other semantics, so a non-zero
+        /// level would wrongly mark its ORDER BY keys as collapsed and let FINAL skip collapsing them.
+        loaded_parts[i]->info.level = 0;
+        loaded_parts[i]->info.use_legacy_max_level = false;
 
         output.writeExistingPart(loaded_parts[i], deduplicate_part);
 
@@ -8979,6 +9044,78 @@ static void assertSourceHasNoPatchesForPartition(
         command, source_path, patch_parts.size(), partition_id, partition_id, partition_id, command);
 }
 
+/// FETCH names its source by a ZooKeeper path, so it is authorized as every table of this server that uses the path.
+/// A source on another server has no table here to check, so it requires `SELECT` on all tables.
+static void checkAccessToFetchSource(const String & zookeeper_name, const String & zookeeper_path, const ContextPtr & context)
+{
+    const auto access = context->getAccess();
+    if (access->isGranted(AccessType::SELECT))
+        return;
+
+    const String path = zkutil::extractZooKeeperPathAndCollapseTrailingSlashes(zookeeper_path, /*check_starts_with_slash=*/ false);
+    const String display_path = zookeeper_name == zkutil::DEFAULT_ZOOKEEPER_NAME ? path : zookeeper_name + ":" + path;
+    auto throw_access_denied = [&]
+    {
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "{}: Not enough privileges. To fetch from ZooKeeper path {}, it's necessary to have the grant SELECT on the tables "
+            "of this server that use this path, or SELECT ON *.* if no table of this server uses it",
+            context->getUserName(), display_path);
+    };
+
+    bool has_local_table = false;
+    for (const auto & [_, database] : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false}))
+    {
+        if (database->isExternal())
+            continue;
+        for (auto it = database->getTablesIterator(context, {}, /*skip_not_loaded=*/ false); it->isValid(); it->next())
+        {
+            /// The loaded storage if there is one, otherwise the lazy stand-in.
+            const StoragePtr table = resolveStorageProxy(it->table());
+            const auto * lazy_stand_in = dynamic_cast<const StorageProxy *>(table.get());
+            String table_zookeeper_name;
+            String table_zookeeper_path;
+            if (lazy_stand_in && lazy_stand_in->isLazyStandIn())
+            {
+                /// Resolved from the stored `CREATE TABLE` without loading the table.
+                ASTPtr create_ast = database->tryGetCreateTableQuery(it->name(), context);
+                if (!create_ast)
+                    continue; /// Dropped meanwhile.
+                create_ast = create_ast->clone();
+                auto & create_query = create_ast->as<ASTCreateQuery &>();
+                create_query.attach = true;
+                auto znode_info = extractZnodeInfoFromReplicatedTableDef(
+                    create_query, table->getStorageID(), LoadingStrictnessLevel::ATTACH, context);
+                if (!znode_info)
+                    continue;
+                table_zookeeper_name = znode_info->zookeeper_name;
+                table_zookeeper_path = znode_info->path;
+            }
+            else if (auto replicated = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Skip))
+            {
+                table_zookeeper_name = replicated->getZooKeeperName();
+                table_zookeeper_path = replicated->getZooKeeperPath();
+            }
+            else
+                continue;
+
+            if (table_zookeeper_name != zookeeper_name
+                || zkutil::extractZooKeeperPathAndCollapseTrailingSlashes(table_zookeeper_path, /*check_starts_with_slash=*/ false) != path)
+                continue;
+
+            const StorageID table_id = table->getStorageID();
+            /// A table the user cannot see is not named.
+            if (!access->isGranted(AccessType::SHOW_TABLES, table_id.database_name, table_id.table_name))
+                throw_access_denied();
+            context->checkAccess(AccessType::SELECT, table_id);
+            has_local_table = true;
+        }
+    }
+
+    if (!has_local_table)
+        throw_access_denied();
+}
+
 void StorageReplicatedMergeTree::fetchPartition(
     const ASTPtr & partition,
     const StorageMetadataPtr & metadata_snapshot,
@@ -8998,6 +9135,8 @@ void StorageReplicatedMergeTree::fetchPartition(
     String from = zkutil::extractZooKeeperPath(expand_from, /* check_starts_with_slash */ true);
     if (from.empty())
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "ZooKeeper path should not be empty");
+
+    checkAccessToFetchSource(from_zookeeper_name, from, query_context);
 
     if ((*settings)[MergeTreeSetting::disable_fetch_partition_for_zero_copy_replication]
         && (*settings)[MergeTreeSetting::allow_remote_fs_zero_copy_replication])
@@ -9044,20 +9183,9 @@ void StorageReplicatedMergeTree::fetchPartition(
             throw Exception(ErrorCodes::DUPLICATE_DATA_PART, "Detached part {} already exists.", part_name);
         LOG_INFO(log, "Will fetch part {} from shard {}", part_name, from_);
 
-        try
-        {
-            /// part name, metadata, part_path, true, 0, zookeeper
-            if (!fetchPart(part_name, metadata_snapshot, from_zookeeper_name, part_path, true, 0, zookeeper, /* try_fetch_shared = */ false))
-                throw Exception(ErrorCodes::UNFINISHED, "Failed to fetch part {} from {}", part_name, from_);
-        }
-        catch (const DB::Exception & e)
-        {
-            if (e.code() != ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER && e.code() != ErrorCodes::RECEIVED_ERROR_TOO_MANY_REQUESTS
-                && e.code() != ErrorCodes::CANNOT_READ_ALL_DATA)
-                throw;
-
-            LOG_INFO(log, getExceptionMessageAndPattern(e, /* with_stacktrace */ false));
-        }
+        /// part name, metadata, part_path, true, 0, zookeeper
+        if (!fetchPart(part_name, metadata_snapshot, from_zookeeper_name, part_path, true, 0, zookeeper, /* try_fetch_shared = */ false))
+            throw Exception(ErrorCodes::UNFINISHED, "Failed to fetch part {} from {}", part_name, from_);
         return;
     }
 
@@ -9187,14 +9315,16 @@ void StorageReplicatedMergeTree::fetchPartition(
         }
         else
         {
+            ActiveDataPartSet containing_parts(format_version);
             for (const String & missing_part : missing_parts)
             {
                 String containing_part = active_parts_set.getContainingPart(missing_part);
                 if (!containing_part.empty())
-                    parts_to_fetch.push_back(containing_part);
+                    containing_parts.add(containing_part);
                 else
                     LOG_WARNING(log, "Part {} on replica {}:{} has been vanished.", missing_part, from_zookeeper_name, best_replica_path);
             }
+            parts_to_fetch = containing_parts.getParts();
         }
 
         LOG_INFO(log, "Parts to fetch: {}", parts_to_fetch.size());
@@ -9540,8 +9670,23 @@ bool StorageReplicatedMergeTree::haveCommittingOps(const CommittingBlocks & comm
 
 void StorageReplicatedMergeTree::waitForCommittingOpsToFinish(zkutil::ZooKeeperPtr zookeeper, PartitionIdToMaxBlockPtr partitions, std::set<CommittingBlock::Op> ops, size_t backoff_ms, size_t sync_timeout_ms)
 {
+    /// Nothing sets an event on cancellation and the wait is not driven by the pipeline, so `KILL QUERY`
+    /// and `max_execution_time` are noticed only if the query status is asked explicitly, once per poll.
+    QueryStatusPtr process_list_element;
+    if (CurrentThread::isInitialized())
+    {
+        if (auto query_context = CurrentThread::get().tryGetQueryContext())
+            process_list_element = query_context->getProcessListElementSafe();
+    }
+
     while (true)
     {
+        /// Throws with `timeout_overflow_mode = 'break'` too: an update has no partial result to return,
+        /// and the rows that arrived during the wait would stay unpatched. The trailing
+        /// `waitForProcessingQueue` throws in the same query as well.
+        if (process_list_element)
+            process_list_element->checkTimeLimit(OverflowMode::THROW);
+
         std::optional<PartitionIdsHint> partition_ids_hint;
         auto committing_blocks = getCommittingBlocks(zookeeper, zookeeper_path, partition_ids_hint, /*with_data=*/ true);
 
@@ -10438,8 +10583,6 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
         {
             /// Cancel concurrent inserts in range
             clearLockedBlockNumbersInPartition(*zookeeper, drop_range.getPartitionId(), drop_range.min_block, drop_range.max_block);
-            /// Remove deduplication block_ids of replacing parts
-            clearBlocksInPartition(*zookeeper, drop_range.getPartitionId(), drop_range.min_block, drop_range.max_block);
         }
 
         Coordination::Responses op_results;
@@ -10483,6 +10626,10 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
 
             for (const auto & dst_part : dst_parts)
                 lockSharedData(*dst_part, false, /*hardlinked_files*/ {});
+
+            /// Only after the checks above, so that a rejected query keeps the deduplication blocks of the partition.
+            if (replace)
+                clearBlocksInPartition(*zookeeper, drop_range.getPartitionId(), drop_range.min_block, drop_range.max_block);
 
             Coordination::Error code = zookeeper->tryMulti(ops, op_results);
             if (code == Coordination::Error::ZOK)
@@ -10534,6 +10681,10 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
         intent_guard.reset();
         parts_holder.clear();
         cleanup_thread.wakeup();
+
+        /// The replaced parts may include the last part inserted with quorum.
+        if (replace)
+            cleanLastPartNode(drop_range);
 
         return entry;
     }
@@ -10762,8 +10913,6 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
         /// Cancel concurrent inserts in range
         clearLockedBlockNumbersInPartition(*zookeeper, drop_range.getPartitionId(), drop_range.min_block, drop_range.max_block);
 
-        clearBlocksInPartition(*zookeeper, drop_range.getPartitionId(), drop_range.min_block, drop_range.max_block);
-
         Coordination::Responses op_results;
 
         /// We should hold replaced parts until we actually create DROP_RANGE in ZooKeeper
@@ -10799,6 +10948,9 @@ void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_ta
 
                 for (const auto & dst_part : dst_parts)
                     dest_table_storage->lockSharedData(*dst_part, false, /*hardlinked_files*/ {});
+
+                /// Only after the destination's size checks above, so that a rejected query keeps the partition's deduplication blocks.
+                clearBlocksInPartition(*zookeeper, drop_range.getPartitionId(), drop_range.min_block, drop_range.max_block);
 
                 Coordination::Error code = dest_zookeeper->tryMulti(ops, op_results);
                 if (code == Coordination::Error::ZBADVERSION)
@@ -11296,10 +11448,9 @@ bool StorageReplicatedMergeTree::addOpsToDropAllPartsInPartition(
     /// Cancel concurrent inserts in range
     clearLockedBlockNumbersInPartition(zookeeper, partition_id, drop_range_info.min_block, drop_range_info.max_block);
 
-    clearBlocksInPartition(zookeeper, partition_id, drop_range_info.min_block, drop_range_info.max_block);
-
     if (detach && supportsPatchParts())
     {
+        /// The wait in clearLockedBlockNumbersInPartition above makes the patches of in-flight updates in the range visible here.
         auto sync_timeout_ms = getContext()->getSettingsRef()[Setting::receive_timeout].totalMilliseconds();
         if (!waitForProcessingQueue(sync_timeout_ms, SyncReplicaMode::LIGHTWEIGHT, {}))
             throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Failed to sync replica with timeout {} to satisfy update_sequential_consistency", sync_timeout_ms);
@@ -11367,6 +11518,13 @@ void StorageReplicatedMergeTree::dropAllPartsInPartitions(
 
         /// Just update version, because merges assignment relies on it
         ops.emplace_back(zkutil::makeSetRequest(zkutil::joinZooKeeperPath(zookeeper_path, "log"), "", -1));
+
+        /// Only after every partition passed the checks, so a rejected query keeps its deduplication blocks.
+        for (const auto & entry : entries)
+        {
+            auto drop_range_info = MergeTreePartInfo::fromPartName(entry->new_part_name, format_version);
+            clearBlocksInPartition(zookeeper, drop_range_info.getPartitionId(), drop_range_info.min_block, drop_range_info.max_block);
+        }
 
         if (auto txn = query_context->getZooKeeperMetadataTransaction())
             txn->moveOpsTo(ops);
@@ -11446,13 +11604,14 @@ IStorage::DataValidationTasksPtr StorageReplicatedMergeTree::getCheckTaskList(
         data_parts = getVisibleDataPartsVector(local_context);
 
     auto pause = part_check_thread.temporaryPause();
-    return std::make_unique<DataValidationTasks>(std::move(data_parts), std::move(pause));
+    return std::make_unique<DataValidationTasks>(std::move(data_parts), std::move(pause), local_context);
 }
 
 std::optional<CheckResult> StorageReplicatedMergeTree::checkDataNext(DataValidationTasksPtr & check_task_list)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::checkDataNext");
-    if (auto part = assert_cast<DataValidationTasks *>(check_task_list.get())->next())
+    auto * data_validation_tasks = assert_cast<DataValidationTasks *>(check_task_list.get());
+    if (auto part = data_validation_tasks->next())
     {
         /// We want to throw and exit as soon as possible to allow part_check_thread to shutdown.
         /// Only when there is a part left to check: once every part has been checked, the final call that
@@ -11462,14 +11621,31 @@ std::optional<CheckResult> StorageReplicatedMergeTree::checkDataNext(DataValidat
         if (aborted_by_shutdown)
             throw Exception(ErrorCodes::ABORTED, "Table shutdown was called");
 
+        /// A replica that started while Keeper was unavailable has no Keeper session. Without this
+        /// guard, part validation would fail with a non-retryable error that gets recorded as a
+        /// per-part check failure, causing `CHECK TABLE` to return 0 (false corruption alarm)
+        /// instead of failing the query. Throw `ABORTED` so the query fails and can be retried
+        /// once Keeper is back.
+        bool no_keeper = !tryGetZooKeeper();
+        fiu_do_on(FailPoints::check_table_inject_no_keeper, { no_keeper = true; });
+        if (no_keeper)
+            throw Exception(ErrorCodes::ABORTED, "Cannot check table without Keeper session");
+
         try
         {
             fiu_do_on(FailPoints::check_table_inject_retryable_zk_error,
             {
                 throw Coordination::Exception(Coordination::Error::ZCONNECTIONLOSS, "Injected retryable ZooKeeper error for the check_table_inject_retryable_zk_error failpoint");
             });
-            return part_check_thread.checkPartAndFix(
+            auto result = part_check_thread.checkPartAndFix(
                 part->name, /* recheck_after */nullptr, /* throw_on_broken_projection */true, /* throw_if_cancelled */true);
+
+            /// A part which failed the check can be removed by it, see `ReplicatedCheckResult::TryFetchMissing`.
+            const auto & local_context = data_validation_tasks->context;
+            if (local_context->getSettingsRef()[Setting::check_query_verify_projection_deleted_rows]
+                && part->getState() == MergeTreeDataPartState::Active)
+                result = addProjectionContentsCheck(part, local_context, std::move(result));
+            return result;
         }
         catch (const Exception & ex)
         {
@@ -12934,6 +13110,12 @@ void StorageReplicatedMergeTree::backupData(
         data_parts = getVisibleDataPartsVector(local_context);
 
     auto parts_backup_entries = backupParts(data_parts, /* data_path_in_backup */ "", backup_settings, local_context);
+
+    /// The post task below keeps these entries until all tables are collected.
+    size_t num_backup_entries = 0;
+    for (const auto & part_backup_entries : parts_backup_entries)
+        num_backup_entries += part_backup_entries.backup_entries.size();
+    backup_entries_collector.countBackupEntriesHeldByPostTask(num_backup_entries);
 
     auto coordination = backup_entries_collector.getBackupCoordination();
 

@@ -11,6 +11,7 @@ import shutil
 import tempfile
 import sys
 import textwrap
+import threading
 import traceback
 from pathlib import Path, PurePosixPath
 from typing import Optional, Set
@@ -33,6 +34,7 @@ from .hook_cache import CacheRunnerHooks
 from .hook_html import HtmlRunnerHooks
 from .host_metrics import HostMetricsCollector
 from .info import Info
+from .merge_queue import MergeQueue
 from .native_jobs import _check_and_link_open_issues, _is_praktika_job
 from .result import Result, ResultInfo
 from .runtime import RunConfig
@@ -112,6 +114,26 @@ def _should_post_commit_status(workflow):
     return workflow.engine != Workflow.Engine.PRAKTIKA
 
 
+def _fails_merge_group(workflow, job, result) -> bool:
+    """Whether the result of this job alone decides that its merge group cannot be merged.
+
+    The verdict belongs to the final job (`_finish_workflow`), and this must never be
+    stricter than it: a group reported as failed is thrown away by the merge queue, and
+    the final job cannot take that back.
+    """
+    if not workflow.enable_merge_ready_status:
+        return False
+    if not result.is_completed() or result.is_ok() or result.is_dropped():
+        return False
+    if job.allow_failure:
+        return False
+    # The final job checks the open issues once more and forgives the failures that
+    # have one by then.
+    if workflow.enable_open_issues_check:
+        return False
+    return True
+
+
 class _TimestampedStream:
     """Prepends a [YYYY-MM-DD HH:MM:SS] timestamp to each output line."""
 
@@ -186,6 +208,27 @@ class _TeeStream:
 
     def __getattr__(self, name):
         return getattr(self._terminal, name)
+
+
+class _BackgroundImagePull:
+    """Pulls the job image while the pre-run downloads artifacts and restores submodules."""
+
+    def __init__(self, image):
+        self.image = image
+        self.retries = []
+        # Daemon: a job that fails before its run does not wait for an image it never uses.
+        self._thread = threading.Thread(target=self._pull, name="image-pull", daemon=True)
+        self._thread.start()
+
+    def _pull(self):
+        # A present image needs no registry. Non-fatal: local-only images have no pull.
+        if not Shell.check(f"docker image inspect {self.image}", verbose=False):
+            Docker.pull_image(self.image, on_retry=lambda *retry: self.retries.append(retry))
+
+    def wait(self):
+        self._thread.join()
+        return self.retries
+
 
 class Runner:
     # The reason for a failed pre-run, reported instead of the generic error when set.
@@ -468,6 +511,18 @@ class Runner:
         return 0
 
     @staticmethod
+    def _job_docker_image(job):
+        name = job.run_in_docker.split("+")[0]
+        if ":" in name:
+            return name
+        tag = RunConfig.from_workflow_data().digest_dockers[name]
+        if Utils.is_arm():
+            return f"{name}:{tag}_arm"
+        if Utils.is_amd():
+            return f"{name}:{tag}_amd"
+        raise RuntimeError("Unsupported CPU architecture")
+
+    @staticmethod
     def _restore_submodule_cache():
         try:
             wf_config = RunConfig.from_workflow_data()
@@ -607,6 +662,7 @@ class Runner:
         path="",
         path_1="",
         workers=None,
+        image_pull=None,
     ):
         # re-set envs for local run
         env = _Environment.get()
@@ -649,23 +705,10 @@ class Runner:
             from_root = "root" in docker_settings
             settings = [s for s in docker_settings if s.startswith("-")]
             if ":" in job.run_in_docker:
-                docker_name, docker_tag = job.run_in_docker.split(":")
                 print(
                     f"WARNING: Job [{job.name}] use custom docker image with a tag - praktika won't control docker version"
                 )
-            else:
-                docker_name, docker_tag = (
-                    job.run_in_docker,
-                    RunConfig.from_workflow_data().digest_dockers[job.run_in_docker],
-                )
-                if Utils.is_arm():
-                    docker_tag += "_arm"
-                elif Utils.is_amd():
-                    docker_tag += "_amd"
-                else:
-                    raise RuntimeError("Unsupported CPU architecture")
-
-            docker = docker or f"{docker_name}:{docker_tag}"
+            docker = docker or self._job_docker_image(job)
             current_dir = os.getcwd()
             # Derive a stable container name from the worktree path and job name
             # so that different jobs (or the same job in different worktrees)
@@ -795,20 +838,17 @@ class Runner:
 
         if job.run_in_docker and not no_docker:
             # Retry the pull `docker run` would otherwise do implicitly and only once.
-            # Bounded per attempt: job.timeout only starts with TeePopen below. Guarded:
-            # a present image needs no registry. Non-fatal: local-only images have no pull.
-            if not Shell.check(f"docker image inspect {docker}", verbose=False):
-
-                def _warn_pull_retried(matched, attempt, attempts):
-                    # `env` is this frame's object and nothing dumps it after this
-                    # point, so the message survives. Info() would read a second
-                    # copy from disk, which a later stale dump can silently drop.
-                    env.add_workflow_warning(
-                        f"Job image pull failed with [{matched}] and was retried "
-                        f"({attempt}/{attempts}): {docker}"
-                    )
-
-                Docker.pull_image(docker, on_retry=_warn_pull_retried)
+            # Bounded per attempt: job.timeout only starts with TeePopen below.
+            if not image_pull or image_pull.image != docker:
+                image_pull = _BackgroundImagePull(docker)
+            for matched, attempt, attempts in image_pull.wait():
+                # `env` is this frame's object and nothing dumps it after this
+                # point, so the message survives. Info() would read a second
+                # copy from disk, which a later stale dump can silently drop.
+                env.add_workflow_warning(
+                    f"Job image pull failed with [{matched}] and was retried "
+                    f"({attempt}/{attempts}): {docker}"
+                )
 
         # Sample whole-VM CPU/RAM usage in the background for the duration of the
         # job (see HostMetricsCollector). Runs on the host, so metrics cover the
@@ -1189,6 +1229,11 @@ class Runner:
         info = Info()
         report_url = info.get_job_report_url(latest=False)
 
+        if not is_final_job:
+            # Before the report is generated, so that an error of the removal gets
+            # into the report.
+            self._remove_merge_queue_culprit(workflow, job, result, report_url)
+
         if _should_post_commit_status(workflow) and (
             workflow.enable_commit_status_on_failure
             and not result.is_ok()
@@ -1205,6 +1250,34 @@ class Runner:
                         "Failed to post GH commit status for the job"
                     )
                     print("ERROR: Failed to post commit status for the job")
+
+        # The merge queue reads the merge-ready status, which the final job posts when
+        # every other job has finished. A merge group is lost with its first failed job,
+        # though, and while the queue does not know it, the pull request stays in the
+        # queue and the groups behind it keep building on top of it. Say so at once.
+        # The final job posts the status again, with all the failed jobs.
+        if (
+            info.is_merge_queue_event
+            and not is_final_job
+            and _should_post_commit_status(workflow)
+            and _fails_merge_group(workflow, job, result)
+        ):
+            print(
+                f"Merge group cannot be merged: [{job.name}] is [{result.status}] - "
+                f"report it without waiting for the other jobs"
+            )
+            if not (
+                GHAuth.auth(workflow, no_strict=True)
+                and GH.post_commit_status(
+                    name=Settings.READY_FOR_MERGE_CUSTOM_STATUS_NAME
+                    or f"Ready For Merge [{workflow.name}]",
+                    status=Result.Status.FAIL,
+                    description=f"Failed: {job.name}",
+                    url="",
+                )
+            ):
+                print("ERROR: failed to set ReadyForMerge status")
+                env.add_workflow_error(ResultInfo.GH_STATUS_ERROR)
 
         # Always run report generation at the end to finalize workflow status with latest job result
         if workflow.enable_report:
@@ -1336,7 +1409,65 @@ class Runner:
         else:
             print("NOTE: Repo state is clean after job")
 
+        if is_final_job:
+            # The last thing the workflow does: it can wait for the group below, and
+            # the statuses, the report and the usage data must not wait with it.
+            self._remove_merge_queue_culprit(
+                workflow,
+                job,
+                result,
+                info.get_report_url(latest=False),
+                wait_s=MergeQueue.BASE_WAIT_S,
+            )
+
         return is_ok
+
+    @staticmethod
+    def _merge_group_failed_jobs(workflow, job, result):
+        """The jobs whose failure fails the merge group: this job, or, in the final
+        job, all the jobs of the workflow."""
+
+        def fails_merge_group(job_config, job_result):
+            return (
+                job_config is not None
+                and not job_config.allow_failure
+                and job_result.is_completed()
+                and not job_result.is_ok()
+                and not job_result.is_dropped()
+            )
+
+        if job.name != Settings.FINISH_WORKFLOW_JOB_NAME:
+            return [job.name] if fails_merge_group(job, result) else []
+        return [
+            r.name
+            for r in Result.from_fs(workflow.name).results
+            if r.name != job.name
+            and fails_merge_group(next(iter(workflow.find_jobs(r.name)), None), r)
+        ]
+
+    def _remove_merge_queue_culprit(self, workflow, job, result, report_url, wait_s=0):
+        """Remove the pull request of a failed merge group from the merge queue if the
+        failure came with it, see `MergeQueue`.
+
+        A failed job looks at the group below at once. The final job looks again, for
+        all the failed jobs, and gives the group below the time to finish them.
+        """
+        if not (
+            workflow.enable_merge_queue_culprit_removal
+            and Info().is_merge_queue_event
+        ):
+            return
+        failed_job_names = self._merge_group_failed_jobs(workflow, job, result)
+        if not failed_job_names:
+            return
+        if not GHAuth.auth(workflow, no_strict=True):
+            error = "Failed to authenticate to GitHub to look at the merge queue"
+            print(f"ERROR: {error}")
+            _Environment.get().add_workflow_error(error)
+            return
+        MergeQueue.try_remove_culprit(
+            workflow.name, failed_job_names, report_url=report_url, wait_s=wait_s
+        )
 
     LOCAL_ENV_FILE = "ci/local.env"
 
@@ -1531,6 +1662,7 @@ class Runner:
                 Info().store_traceback()
             print("=== Setup env finished ===\n\n")
 
+        image_pull = None
         # Pre-run dumps the running Result and pulls required artifacts from S3.
         # The dev-sandbox path skips it unless the user passed the legacy
         # ``--pr/--branch + --sha`` escape hatch to wire up artifact download.
@@ -1538,6 +1670,8 @@ class Runner:
             res = False
             print(f"=== Pre run script [{job.name}], workflow [{workflow.name}] ===")
             try:
+                if job.run_in_docker and not no_docker:
+                    image_pull = _BackgroundImagePull(docker or self._job_docker_image(job))
                 prerun_code = self._pre_run(workflow, job, local_job_run=local_job_run)
                 res = prerun_code == 0
                 if not res:
@@ -1590,6 +1724,7 @@ class Runner:
                     path=path,
                     path_1=path_1,
                     workers=workers,
+                    image_pull=image_pull,
                 )
                 res = run_code == 0
                 if not res:
