@@ -1,0 +1,17 @@
+Atomic
+1	8	12
+CODEC(Quantized(\'int8\', 8, 0))
+TO table
+1	8	12
+CODEC(Quantized(\'int8\', 8, 0))
+Codec declarations
+1	8	12	1
+p		{'a':'CODEC(Delta(8), ZSTD(1))'}
+vec	CODEC(Quantized(\'int8\', 8, 0))	{}
+Suspicious codec
+10	45
+CODEC(Delta(8))
+Replicated
+1	8	12
+CODEC(Quantized(\'int8\', 8, 0))
+User CREATE is still gated
