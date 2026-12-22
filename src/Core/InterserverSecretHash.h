@@ -6,6 +6,7 @@
 
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace DB
@@ -26,7 +27,8 @@ std::string calculateInterserverQueryHash(
     std::string_view query_id,
     std::string_view initial_user,
     std::string_view external_roles,
-    const std::optional<std::vector<String>> & current_roles);
+    const std::optional<std::vector<String>> & current_roles,
+    const std::optional<std::vector<std::pair<String, String>>> & execute_as_settings);
 #endif
 
 }

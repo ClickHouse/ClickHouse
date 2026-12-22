@@ -86,6 +86,7 @@ String makeFullClientInfoWire(
     writeBinary(static_cast<UInt8>(0), buf);                   /// have_current_roles = no (>= 54488)
     writeBinary(String(""), buf);                              /// http_host (>= 54499)
     writeBinary(String(""), buf);                              /// tls_sni (>= 54499)
+    writeBinary(static_cast<UInt8>(0), buf);                   /// have_execute_as_settings = no (>= 54504)
     buf.finalize();
     return buf.str();
 }
@@ -434,13 +435,29 @@ TEST(ClientInfoRead, HTTPHostAndTLSSNIAreGatedByRevision)
 static String makeClientInfoWireWithOversizedRoles(UInt64 declared_roles, UInt64 declared_name_size)
 {
     String wire = makeFullClientInfoWire(ClientInfo::QueryKind::SECONDARY_QUERY, "127.0.0.1:9000");
-    /// Drop the trailing `have_current_roles = no` and the empty `http_host` and `tls_sni` that follow it.
-    wire.resize(wire.size() - 3);
+    /// Drop the trailing `have_current_roles = no` and the fields that follow it.
+    wire.resize(wire.size() - 4);
 
     WriteBufferFromString buf(wire, AppendModeTag{});
     writeBinary(static_cast<UInt8>(1), buf);
     writeVarUInt(declared_roles, buf);
     if (declared_roles)
+        writeVarUInt(declared_name_size, buf);
+    buf.finalize();
+    return wire;
+}
+
+/// The same for `execute_as_settings`, the last field.
+static String makeClientInfoWireWithOversizedExecuteAsSettings(UInt64 declared_settings, UInt64 declared_name_size)
+{
+    String wire = makeFullClientInfoWire(ClientInfo::QueryKind::SECONDARY_QUERY, "127.0.0.1:9000");
+    /// Drop the trailing `have_execute_as_settings = no`.
+    wire.pop_back();
+
+    WriteBufferFromString buf(wire, AppendModeTag{});
+    writeBinary(static_cast<UInt8>(1), buf);
+    writeVarUInt(declared_settings, buf);
+    if (declared_settings)
         writeVarUInt(declared_name_size, buf);
     buf.finalize();
     return wire;
@@ -471,6 +488,37 @@ TEST(ClientInfoRead, CurrentRoleNameSizeIsBounded)
     {
         info.read(in, DBMS_TCP_PROTOCOL_VERSION);
         FAIL() << "a role name of a gigabyte was accepted";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::TOO_LARGE_STRING_SIZE) << e.displayText();
+    }
+}
+
+TEST(ClientInfoRead, ExecuteAsSettingsCountIsBounded)
+{
+    ClientInfo info;
+    ReadBufferFromOwnString in(makeClientInfoWireWithOversizedExecuteAsSettings(1ULL << 30, 0));
+    try
+    {
+        info.read(in, DBMS_TCP_PROTOCOL_VERSION);
+        FAIL() << "an EXECUTE AS settings count of a gigabyte was accepted";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::TOO_LARGE_ARRAY_SIZE) << e.displayText();
+        EXPECT_NE(e.message().find("EXECUTE AS"), std::string::npos) << e.displayText();
+    }
+}
+
+TEST(ClientInfoRead, ExecuteAsSettingNameSizeIsBounded)
+{
+    ClientInfo info;
+    ReadBufferFromOwnString in(makeClientInfoWireWithOversizedExecuteAsSettings(1, 1ULL << 30));
+    try
+    {
+        info.read(in, DBMS_TCP_PROTOCOL_VERSION);
+        FAIL() << "an EXECUTE AS setting name of a gigabyte was accepted";
     }
     catch (const Exception & e)
     {

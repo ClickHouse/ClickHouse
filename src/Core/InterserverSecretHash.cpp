@@ -19,7 +19,8 @@ std::string calculateInterserverQueryHash(
     std::string_view query_id,
     std::string_view initial_user,
     std::string_view external_roles,
-    const std::optional<std::vector<String>> & current_roles)
+    const std::optional<std::vector<String>> & current_roles,
+    const std::optional<std::vector<std::pair<String, String>>> & execute_as_settings)
 {
     const bool framed = peer_revision >= DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V3;
 
@@ -53,6 +54,25 @@ std::string calculateInterserverQueryHash(
     }
     /// An absent list adds nothing to the legacy hash and an empty field to the framed one.
     add(current_roles_str);
+
+    /// As the field is sent in `ClientInfo`: the presence byte, then the list.
+    if (peer_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_EXECUTE_AS_SETTINGS)
+    {
+        String execute_as_settings_str;
+        WriteBufferFromString buffer(execute_as_settings_str);
+        writeBinary(static_cast<UInt8>(execute_as_settings.has_value()), buffer);
+        if (execute_as_settings.has_value())
+        {
+            writeVarUInt(execute_as_settings->size(), buffer);
+            for (const auto & [name, value] : *execute_as_settings)
+            {
+                writeStringBinary(name, buffer);
+                writeStringBinary(value, buffer);
+            }
+        }
+        buffer.finalize();
+        add(execute_as_settings_str);
+    }
 
     /// TODO: add source/target host/ip-address
     return digest.finalize();

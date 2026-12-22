@@ -14,6 +14,7 @@
 #include <Common/setThreadName.h>
 #include <Common/SipHash.h>
 #include <Common/scope_guard_safe.h>
+#include <Common/SettingsChanges.h>
 #include <Common/Crypto/X509Certificate.h>
 #include <IO/WriteHelpers.h>
 #include <Core/Settings.h>
@@ -48,6 +49,7 @@ namespace ErrorCodes
     extern const int SESSION_IS_LOCKED;
     extern const int USER_EXPIRED;
     extern const int ACCESS_DENIED;
+    extern const int SETTING_CONSTRAINT_VIOLATION;
 }
 
 
@@ -863,6 +865,21 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
                 "Not all of the initiator's current roles are known on this node: [{}]", fmt::join(role_names, ", "));
     }
 
+    /// A secret interserver query carries the initiator's `EXECUTE AS ... SETTINGS` values, and a detached query takes
+    /// those of the session context; `setUser` checks them here.
+    std::optional<SettingsChanges> execute_as_settings;
+    if (getClientInfo().interface == ClientInfo::Interface::TCP_INTERSERVER && query_context->getClientInfo().execute_as_settings)
+    {
+        execute_as_settings.emplace();
+        for (const auto & [name, value] : *query_context->getClientInfo().execute_as_settings)
+            execute_as_settings->emplace_back(name, Field::restoreFromDump(value));
+    }
+    else if (detached && session_context)
+    {
+        if (auto session_execute_as_settings = session_context->getExecuteAsSettings(); !session_execute_as_settings.empty())
+            execute_as_settings = std::move(session_execute_as_settings);
+    }
+
     /// Set user information for the new context: current profiles, roles, access rights.
     if (user_id && !query_context->getAccess()->tryGetUser())
     {
@@ -872,8 +889,11 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
             context_user_id,
             context_user_id == *user_id ? effective_external_roles : std::vector<UUID>{},
             getAuthenticationGrants(),
-            getAuthenticationValidUntil());
+            getAuthenticationValidUntil(),
+            execute_as_settings ? &*execute_as_settings : nullptr);
     }
+    else if (execute_as_settings)
+        throw Exception(ErrorCodes::SETTING_CONSTRAINT_VIOLATION, "EXECUTE AS ... SETTINGS values received for a query without a user");
 
     if (apply_initiator_roles && user_id)
         query_context->setCurrentRoles(std::vector<UUID>{}, /* check_grants= */ false);
