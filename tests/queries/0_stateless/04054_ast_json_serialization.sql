@@ -5,6 +5,8 @@
 -- covering all AST types and all AST fields.
 -- ==========================================================================
 
+SET allow_experimental_json_type = 0; -- avoid interference with JSON column type
+
 -- ==========================================================================
 -- 1. ASTSelectWithUnionQuery
 -- Fields: union_mode(string), list_of_modes(array), list_of_selects(child)
@@ -224,8 +226,8 @@ FROM (SELECT parseQueryToJSON('SELECT 1 FROM db.t') AS j);
 
 -- ==========================================================================
 -- 8. ASTFunction
--- Fields: name, is_operator, is_window_function, is_lambda_function,
---         prefer_subquery_to_function_formatting, no_empty_args,
+-- Fields: name, is_operator, is_window_function, compute_after_window_functions,
+--         is_lambda_function, prefer_subquery_to_function_formatting, no_empty_args,
 --         is_compound_name, nulls_action, kind, arguments, parameters,
 --         window_name, window_definition, alias
 -- ==========================================================================
@@ -278,7 +280,7 @@ FROM (SELECT parseQueryToJSON('SELECT count(*) AS cnt FROM t') AS j);
 
 -- ==========================================================================
 -- 9. ASTSubquery
--- Fields: cte_name(string), recursive_with(bool), alias(string), children(array)
+-- Fields: cte_name(string), alias(string), children(array)
 -- ==========================================================================
 
 SELECT 'Subquery' AS t,

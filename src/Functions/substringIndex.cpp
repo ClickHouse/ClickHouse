@@ -48,7 +48,7 @@ namespace
         /// does not fit Int64, and `executeImpl` would throw for it
         [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
         {
-            return !integerArgumentMayHoldUnusedValuesOutsideInt64(arguments);
+            return !uint64ArgumentMayHoldUnusedValues(arguments);
         }
 
         [[nodiscard]] String getSignatureString() const override
@@ -58,7 +58,7 @@ namespace
 
         [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
         {
-            return make_intrusive<DataTypeString>();
+            return std::make_shared<DataTypeString>();
         }
 
         [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

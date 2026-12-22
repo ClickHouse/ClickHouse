@@ -11,6 +11,8 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Array.h>
 
+#include <sstream>
+
 namespace DB
 {
 
@@ -34,9 +36,8 @@ void setCommonHeaders(Poco::Net::HTTPRequest & http_request, const AIRequest & a
 
 }
 
-OpenAIProvider::OpenAIProvider(const String & endpoint_, std::string_view api_key_, HTTPHeaderEntries custom_headers_)
-    : IAIProvider(std::move(custom_headers_))
-    , endpoint(endpoint_)
+OpenAIProvider::OpenAIProvider(const String & endpoint_, std::string_view api_key_)
+    : endpoint(endpoint_)
     , api_key(api_key_)
     , uri(endpoint_)
 {
@@ -44,10 +45,9 @@ OpenAIProvider::OpenAIProvider(const String & endpoint_, std::string_view api_ke
 
 HTTPHeaderEntries OpenAIProvider::getHeaders() const
 {
-    HTTPHeaderEntries headers;
-    if (!api_key.empty()) /// not all providers need API key
-        headers.emplace_back("Authorization", fmt::format("Bearer {}", api_key));
-    return addCustomHeaders(std::move(headers));
+    if (api_key.empty()) /// not all providers need API key
+        return {};
+    return {{"Authorization", fmt::format("Bearer {}", api_key)}};
 }
 
 void OpenAIProvider::call(const AIChatRequest & ai_request, const ConnectionTimeouts & timeouts, AIResponse & response)
@@ -79,7 +79,9 @@ void OpenAIProvider::call(const AIChatRequest & ai_request, const ConnectionTime
     if (ai_request.response_format)
         root->set("response_format", ai_request.response_format);
 
-    String body = root->stringify();
+    std::ostringstream body_stream; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    root->stringify(body_stream);
+    String body = std::move(body_stream).str();
 
     auto session = makeHTTPSession(HTTPConnectionGroupType::HTTP, uri, timeouts, ProxyConfiguration{});
 
@@ -187,7 +189,9 @@ void OpenAIProvider::embed(
     if (ai_embedding_request.dimensions > 0)
         root->set("dimensions", static_cast<Int64>(ai_embedding_request.dimensions));
 
-    String body = root->stringify();
+    std::ostringstream body_stream; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    root->stringify(body_stream);
+    String body = std::move(body_stream).str();
 
     auto session = makeHTTPSession(HTTPConnectionGroupType::HTTP, uri, timeouts, ProxyConfiguration{});
 
