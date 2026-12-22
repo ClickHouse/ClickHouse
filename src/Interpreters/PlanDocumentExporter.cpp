@@ -129,7 +129,7 @@ private:
 
     String make(const String & plan_name)
     {
-        const String base(withoutTablePrefix(plan_name));
+        String base(withoutTablePrefix(plan_name));
         const bool has_table_prefix = base.size() != plan_name.size();
 
         if (isValidIdentifier(base))
@@ -707,7 +707,7 @@ private:
     }
 
     /// The plan that the document gets for a set: the plan in `plans_of_sets`, or the plan that the set still has.
-    const QueryPlan * planOfSet(const FutureSetFromSubquery & set) const
+    [[nodiscard]] const QueryPlan * planOfSet(const FutureSetFromSubquery & set) const
     {
         const auto known_plan = plans_of_sets.find(&set);
         return known_plan != plans_of_sets.end() ? &known_plan->second : set.getQueryPlan();
