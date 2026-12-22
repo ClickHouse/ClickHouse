@@ -112,6 +112,7 @@ namespace CoordinationSetting
     extern const CoordinationSettingsUInt64 nuraft_max_log_gap_in_stream;
     extern const CoordinationSettingsUInt64 nuraft_max_bytes_in_flight_in_stream;
     extern const CoordinationSettingsUInt64 nuraft_max_uncommitted_log_entries;
+    extern const CoordinationSettingsUInt64 nuraft_thread_pool_size;
     extern const CoordinationSettingsMilliseconds slow_member_backpressure_no_progress_timeout_ms;
     extern const CoordinationSettingsUInt64 slow_member_backpressure_max_uncommitted_log_entries;
     extern const CoordinationSettingsUInt64 nuraft_append_entries_backward_probe_throttle_threshold;
@@ -694,7 +695,14 @@ void KeeperServer::launchRaftServer(const Poco::Util::AbstractConfiguration & co
     /// At least 16 threads for network communication in asio.
     /// asio is async framework, so even with 1 thread it should be ok, but
     /// still as safeguard it's better to have some redundant capacity here
-    asio_opts.thread_pool_size_ = std::max(16U, getNumberOfCPUCoresToUse());
+    /// Never pass 0 to NuRaft: it would use `std::thread::hardware_concurrency()` instead.
+    const UInt64 configured_pool_size = coordination_settings[CoordinationSetting::nuraft_thread_pool_size];
+    asio_opts.thread_pool_size_ = configured_pool_size ? configured_pool_size : std::max(16U, getNumberOfCPUCoresToUse());
+    LOG_INFO(
+        log,
+        "NuRaft asio worker pool size: {} ({})",
+        asio_opts.thread_pool_size_,
+        configured_pool_size ? "from nuraft_thread_pool_size" : "default: max(16, number of CPU cores)");
     asio_opts.streaming_mode_ = coordination_settings[CoordinationSetting::nuraft_streaming_mode];
 
     if (state_manager->isSecure())
