@@ -190,13 +190,38 @@ void HiddenSecretsCollector::addMembers(const Field & composite)
     }
 }
 
+/// The AST of a setting value that is not a literal, like `{name:String}` or `disk(...)`.
+static ASTPtr tryGetAST(const Field & field)
+{
+    CustomType custom;
+    if (field.tryGet<CustomType>(custom) && std::string_view(custom.getTypeName()) == FieldFromASTImpl::name)
+        return dynamic_cast<const FieldFromASTImpl &>(custom.getImpl()).ast;
+    return nullptr;
+}
+
+void HiddenSecretsCollector::addParameters(const Field & partly_hidden)
+{
+    const ASTPtr ast = tryGetAST(partly_hidden);
+    if (!ast)
+        return;
+
+    VectorWithMemoryTracking<const IAST *> nodes{ast.get()};
+    while (!nodes.empty())
+    {
+        const IAST * node = nodes.back();
+        nodes.pop_back();
+        if (const auto * parameter = node->as<ASTQueryParameter>())
+            hidden_parameters.insert(parameter->name);
+        for (const auto & child : node->children)
+            nodes.push_back(child.get());
+    }
+}
+
 void HiddenSecretsCollector::add(const Field & hidden)
 {
-    /// A setting value that is not a literal, like `{name:String}`.
-    CustomType custom;
-    if (hidden.tryGet<CustomType>(custom) && std::string_view(custom.getTypeName()) == FieldFromASTImpl::name)
+    if (const ASTPtr ast = tryGetAST(hidden))
     {
-        add(*dynamic_cast<const FieldFromASTImpl &>(custom.getImpl()).ast);
+        add(*ast);
         return;
     }
     addScalar(hidden);

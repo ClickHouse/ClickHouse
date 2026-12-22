@@ -29,6 +29,8 @@ public:
     void add(const IAST & original, std::string_view masked);
     /// A text of the query that is hidden whole, as it is written.
     void addText(std::string_view text) { addValue(text); }
+    /// The placeholders of a setting value that is hidden in part, like `disk(secret_access_key = {name:String})`.
+    void addParameters(const Field & partly_hidden);
 
     /// Whether the `SETTINGS` binding `name = value` binds a placeholder hidden so far, or is a value hidden so far,
     /// short ones included.

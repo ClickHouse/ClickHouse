@@ -32,12 +32,21 @@ SELECT {missing:UInt64}, encrypt('aes-128-ecb', 'x', {k1:Identifier}.{k2:Identif
 -- A placeholder as the value of a hidden engine setting.
 CREATE TABLE t_06323_kafka (x UInt8) ENGINE = Kafka SETTINGS kafka_broker_list = {missing:String}, kafka_sasl_password = {p:String} SETTINGS param_p = 'K06323_KAFKA_PASS'; -- { serverError UNKNOWN_QUERY_PARAMETER }
 
+-- A placeholder in a `disk` configuration, which is hidden in part and does not support placeholders.
+CREATE TABLE t_06323_disk (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS disk = disk(type = 's3', endpoint = 'https://example.com/bucket/', secret_access_key = {p:String}) SETTINGS param_p = 'K06323_DISK_SECRET'; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_06323_disk (x UInt8) ENGINE = MergeTree ORDER BY {missing:UInt64} SETTINGS disk = disk(type = 's3', endpoint = 'https://example.com/bucket/', secret_access_key = {p:String}) SETTINGS param_p = 'K06323_DISK_EARLY'; -- { serverError UNKNOWN_QUERY_PARAMETER }
+
 SYSTEM FLUSH LOGS query_log;
 
 SELECT type, extract(query, 'SETTINGS .*'), extract(formatted_query, 'SETTINGS .*')
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type != 'QueryStart'
     AND (query LIKE 'SELECT length(encrypt%' OR query LIKE 'INSERT INTO t_06323%' OR query LIKE 'SELECT encrypt%' OR query LIKE 'SELECT {missing%' OR query LIKE 'CREATE TABLE t_06323_kafka%')
+ORDER BY event_time_microseconds;
+
+SELECT type, extract(query, 'param_p = .*')
+FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type != 'QueryStart' AND query LIKE 'CREATE TABLE t_06323_disk%'
 ORDER BY event_time_microseconds;
 
 SELECT 'leaks', count()
