@@ -100,6 +100,7 @@ bool validateExemplarsQuery(const String & query_text)
         {"histogram_stddev", {ResultType::INSTANT_VECTOR}},
         {"histogram_stdvar", {ResultType::INSTANT_VECTOR}},
         {"histogram_fraction", {ResultType::SCALAR, ResultType::SCALAR, ResultType::INSTANT_VECTOR}},
+        {"histogram_quantiles", {ResultType::SCALAR, ResultType::STRING, ResultType::SCALAR, ResultType::SCALAR, ResultType::INSTANT_VECTOR}},
     };
 
     PrometheusQueryTree query{query_text};
@@ -139,7 +140,9 @@ bool validateExemplarsQuery(const String & query_text)
         }
         else
         {
+            /// The argument types are already checked above, so a one-argument proxy suffices.
             function.function_name = "abs";
+            function.children.resize(1);
         }
     }
 
