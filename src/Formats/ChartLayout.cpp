@@ -345,11 +345,11 @@ private:
         return truncateText(text, max_width, m.ascii);
     }
 
-    void addText(Float64 x, Float64 y, String text, Anchor anchor, TextRole role)
+    void addText(Float64 x, Float64 y, String text, Anchor anchor, TextRole role, std::optional<size_t> series = {})
     {
         if (text.empty())
             return;
-        scene.texts.push_back({.x = x, .y = y, .text = std::move(text), .anchor = anchor, .role = role});
+        scene.texts.push_back({.x = x, .y = y, .text = std::move(text), .anchor = anchor, .role = role, .series = series});
     }
 
     [[nodiscard]] String formatX(Float64 x) const
@@ -409,7 +409,7 @@ private:
                 }
 
                 scene.keys.push_back({.x = x, .y = y, .series = i});
-                addText(x + m.legend_key_width, y, std::move(name), Anchor::Start, TextRole::Label);
+                addText(x + m.legend_key_width, y, std::move(name), Anchor::Start, TextRole::Label, i);
                 x += item_width + m.legend_item_gap;
             }
             y += m.line_height;
@@ -567,9 +567,9 @@ private:
                         tip = value < 0 ? std::floor(tip) : std::ceil(tip);
 
                     if (value < 0)
-                        addText(tip - m.label_gap, y, formatChartNumber(value), Anchor::End, TextRole::Value);
+                        addText(tip - m.label_gap, y, formatChartNumber(value), Anchor::End, TextRole::Value, bar.series);
                     else
-                        addText(tip + m.label_gap, y, formatChartNumber(value), Anchor::Start, TextRole::Value);
+                        addText(tip + m.label_gap, y, formatChartNumber(value), Anchor::Start, TextRole::Value, bar.series);
                 }
 
                 scene.bars.push_back(std::move(bar));

@@ -70,6 +70,19 @@ MergeTreePatchReader::ReadResult MergeTreePatchReader::readPatchRanges(MarkRange
     if (!ranges.empty())
         throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot read the full ranges ({}) for patch part {}", ranges.describe(), patch_part.part->getPartName());
 
+    if (read_result.num_rows != 0)
+    {
+        const auto & sample_block = range_reader.getReadSampleBlock();
+        for (const auto & name : getKeyColumnsRequiredForPatch(patch_part))
+        {
+            auto pos = sample_block.findPositionByName(name);
+            if (pos && !read_result.columns[*pos])
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "Reader of patch part '{}' returned no data for column '{}' required to apply the patch",
+                    patch_part.part->getPartName(), name);
+        }
+    }
+
     for (auto & column : read_result.columns)
         column = removeSpecialRepresentations(column);
 

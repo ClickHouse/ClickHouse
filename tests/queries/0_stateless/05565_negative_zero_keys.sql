@@ -78,3 +78,26 @@ INSERT INTO t_negative_zero_keys VALUES (1, 0), (2, -1537351038), (3, 608612285)
 SELECT count() FROM t_negative_zero_keys WHERE (atan(false) / c2) NOT IN (log10(1));
 SELECT sum((atan(false) / c2) NOT IN (log10(1))) FROM t_negative_zero_keys;
 DROP TABLE t_negative_zero_keys;
+
+SELECT 'Aggregate functions of the keys';
+SET optimize_aggregators_of_group_by_keys = 1;
+SELECT x, min(1 / x), max(reinterpretAsUInt64(x)) FROM (SELECT arrayJoin([0., -0.]) AS x) GROUP BY x;
+SELECT x, any(x), min(x), max(x), anyLast(x), 1 / any(x) FROM (SELECT arrayJoin([-0., -0.]) AS x) GROUP BY x;
+SELECT any(1 / x), quantileExact(1 / x), groupBitOr(reinterpretAsUInt64(x)) FROM (SELECT arrayJoin([-0., -0.]) AS x) GROUP BY x;
+SELECT count() FROM (SELECT x FROM (SELECT arrayJoin([0., -0.]) AS x) GROUP BY x HAVING min(1 / x) > 0);
+SELECT min(1 / x) FROM (SELECT toFloat32(arrayJoin([0., -0.])) AS x) GROUP BY x;
+SELECT min(1 / x) FROM (SELECT toBFloat16(arrayJoin([0., -0.])) AS x) GROUP BY x;
+SELECT min(1 / assumeNotNull(x)) FROM (SELECT toNullable(arrayJoin([0., -0.])) AS x) GROUP BY x;
+SELECT min(1 / t.1) FROM (SELECT tuple(arrayJoin([0., -0.])) AS t) GROUP BY t;
+SELECT min(1 / a[1]) FROM (SELECT [arrayJoin([0., -0.])] AS a) GROUP BY a;
+SELECT max(reinterpretAsUInt64(variantElement(v, 'Float64'))) FROM (SELECT arrayJoin([0., -0.])::Variant(Float64, String) AS v) GROUP BY v SETTINGS allow_suspicious_types_in_group_by = 1;
+SELECT k, x, min(1 / x) FROM (SELECT 1 AS k, arrayJoin([0., -0.]) AS x) GROUP BY k, x;
+DROP TABLE IF EXISTS t_negative_zero_aggregates;
+CREATE TABLE t_negative_zero_aggregates (x Float64) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_negative_zero_aggregates VALUES (0.);
+INSERT INTO t_negative_zero_aggregates VALUES (-0.);
+SELECT x, min(1 / x), max(reinterpretAsUInt64(x)) FROM t_negative_zero_aggregates GROUP BY x;
+DROP TABLE t_negative_zero_aggregates;
+-- The aggregate stays for a floating point key, and is still removed for an integer key.
+SELECT countIf(explain ILIKE '%function_name: min%') FROM (EXPLAIN QUERY TREE SELECT min(x + 1) FROM (SELECT toFloat64(number) AS x FROM numbers(3)) GROUP BY x);
+SELECT countIf(explain ILIKE '%function_name: min%') FROM (EXPLAIN QUERY TREE SELECT min(x + 1) FROM (SELECT number AS x FROM numbers(3)) GROUP BY x);
