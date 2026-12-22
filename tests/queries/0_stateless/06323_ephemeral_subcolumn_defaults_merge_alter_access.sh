@@ -6,7 +6,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # A subcolumn named like an `EPHEMERAL` column is read from its column everywhere: through the defaults of a part
 # that lacks the column, through `merge`, and through the access check. Defaults still see the `EPHEMERAL` column
-# when an `ALTER` checks their dependencies.
+# when an `ALTER` checks their dependencies, and when a part lacks a column whose default reads an `EPHEMERAL` column.
 
 user="user_${CLICKHOUSE_DATABASE}"
 
@@ -35,6 +35,26 @@ ALTER TABLE eph_alter DROP COLUMN a;
 SELECT id, v, m FROM eph_alter;
 ALTER TABLE eph_alter DROP COLUMN e; -- { serverError ILLEGAL_COLUMN }
 DROP TABLE eph_alter;
+
+DROP TABLE IF EXISTS eph_dependency;
+CREATE TABLE eph_dependency (id UInt8, b UInt64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO eph_dependency VALUES (1, 7);
+ALTER TABLE eph_dependency ADD COLUMN e UInt64 EPHEMERAL b + 1;
+ALTER TABLE eph_dependency ADD COLUMN v UInt64 DEFAULT e;
+SELECT id, v FROM eph_dependency;
+SELECT id, b, v FROM eph_dependency;
+DROP TABLE eph_dependency;
+
+DROP TABLE IF EXISTS eph_union;
+DROP TABLE IF EXISTS eph_child;
+CREATE TABLE eph_child (id UInt64, a UInt8) ENGINE = Memory;
+INSERT INTO eph_child VALUES (1, 7);
+CREATE TABLE eph_union (id UInt64, a Variant(String, UInt8), \`a.UInt8\` UInt8 EPHEMERAL) ENGINE = Merge(currentDatabase(), '^eph_child\$');
+SELECT variantElement(a, 'UInt8') FROM eph_union SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT variantElement(a, 'UInt8') FROM eph_union SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT \`a.UInt8\` FROM eph_union;
+DROP TABLE eph_union;
+DROP TABLE eph_child;
 
 DROP USER IF EXISTS ${user};
 CREATE USER ${user} IDENTIFIED WITH no_password;

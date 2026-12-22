@@ -567,10 +567,18 @@ namespace
 /// table resolves to a subcolumn has only the pair of that resolution: next to a `JSON` column `a` and a `Tuple`
 /// column `a.x`, `a.x.y` is the element `y` of `a.x`, never the path `x.y` of `a` - also in a child that has `a`
 /// but not `a.x`.
+/// Whether `columns` has a readable column `column_name`. `EPHEMERAL` columns are not readable, so a name of one means
+/// the subcolumn of the same name, if any.
+bool hasReadableColumn(const ColumnsDescription & columns, const String & column_name)
+{
+    const auto * column = columns.tryGet(column_name);
+    return column && column->default_desc.kind != ColumnDefaultKind::Ephemeral;
+}
+
 std::vector<std::pair<String, String>> getMergeColumnAndSubcolumnPairs(const String & column_name, const ColumnsDescription & merge_columns)
 {
     std::vector<std::pair<String, String>> pairs;
-    if (auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name); merge_column && merge_column->isSubcolumn())
+    if (auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, column_name); merge_column && merge_column->isSubcolumn())
     {
         pairs.emplace_back(merge_column->getNameInStorage(), merge_column->getSubcolumnName());
         return pairs;
@@ -615,7 +623,7 @@ bool childResolvesSubcolumnToAnotherColumn(
     }
 
     if (!merge_column->isSubcolumn())
-        return merge_columns.has(child_name_in_storage);
+        return hasReadableColumn(merge_columns, child_name_in_storage);
 
     return child_name_in_storage != merge_column->getNameInStorage();
 }
@@ -628,7 +636,7 @@ bool childResolvesSubcolumnToAnotherColumn(
 std::optional<String> getChildAliasColumnOwningSubcolumn(
     const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
 {
-    auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
+    auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, column_name);
     if (!merge_column || !merge_column->isSubcolumn())
         return {};
 
@@ -657,12 +665,12 @@ std::optional<String> getColumnToReadInsteadOfSubcolumn(
 {
     /// A column of that exact name wins over any subcolumn of the same name - `Merge` resolves the
     /// name that way itself - so such a name is genuinely missing from the child and gets a default.
-    if (merge_columns.has(column_name))
+    if (hasReadableColumn(merge_columns, column_name))
         return {};
 
     for (const auto & [name_in_storage, subcolumn_name] : getMergeColumnAndSubcolumnPairs(column_name, merge_columns))
     {
-        auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::All, name_in_storage);
+        auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::AllPhysicalAndAliases, name_in_storage);
         if (merge_column && merge_column->type->tryGetSubcolumnType(subcolumn_name) && child_columns.has(name_in_storage))
             return name_in_storage;
     }
@@ -2226,7 +2234,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             if (auto column_to_read = getColumnToReadInsteadOfSubcolumn(column_name, storage_columns, merge_storage_snapshot->metadata->getColumns()))
             {
                 auto child_column = storage_snapshot_->tryGetColumn(get_column_options, *column_to_read);
-                auto merge_root_column = merge_storage_snapshot->metadata->getColumns().tryGetColumn(GetColumnsOptions::All, *column_to_read);
+                auto merge_root_column = merge_storage_snapshot->metadata->getColumns().tryGetColumn(GetColumnsOptions::AllPhysicalAndAliases, *column_to_read);
                 if (child_column && merge_root_column)
                 {
                     auto column_node = std::make_shared<ColumnNode>(*child_column, modified_query_info.table_expression);
@@ -3402,7 +3410,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
             const String * merge_name
                 = outer_table_expression_data ? outer_table_expression_data->getColumnNameOrNull(required_column.name) : nullptr;
             const String & required_name = merge_name ? *merge_name : required_column.name;
-            if (merge_columns.has(required_name))
+            if (hasReadableColumn(merge_columns, required_name))
                 continue;
 
             for (const auto & [name_in_storage, subcolumn_name] : getMergeColumnAndSubcolumnPairs(required_name, merge_columns))
@@ -3414,7 +3422,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
                 if (!child_header.has(parent_name))
                     continue;
 
-                auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::All, name_in_storage);
+                auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::AllPhysicalAndAliases, name_in_storage);
                 if (!merge_column || !merge_column->type->tryGetSubcolumnType(subcolumn_name))
                     continue;
 
@@ -3548,9 +3556,9 @@ void ReadFromMerge::convertAndFilterSourceStream(
         for (const auto & column : header)
         {
             NameAndTypePair column_to_fill(column.name, column.type);
-            if (!current_header.has(column.name) && !merge_columns.has(column.name))
+            if (!current_header.has(column.name) && !hasReadableColumn(merge_columns, column.name))
             {
-                auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), column.name);
+                auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::AllPhysicalAndAliases).withSubcolumns(), column.name);
                 if (merge_column && merge_column->isSubcolumn() && !current_header.has(merge_column->getNameInStorage())
                     && isSubcolumnOfDefaultValue(*merge_column))
                 {
