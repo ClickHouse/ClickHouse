@@ -1,4 +1,5 @@
--- An alias in the command with the name of the updated column must not replace the value of the rows the command does not match.
+-- An alias in the command with the name of the updated column must not replace the value
+-- of the rows the command does not match.
 
 SET mutations_sync = 2;
 
