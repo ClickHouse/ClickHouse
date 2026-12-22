@@ -375,6 +375,15 @@ static bool storesNestedMemberAsNonArray(
     return false;
 }
 
+/// The query that runs the merge (`OPTIMIZE` of a `MergeTree`): its thread group is the parent of the merge's one.
+static QueryStatusPtr getQueryOfMerge(const MergeListEntry & merge_entry)
+{
+    if (auto query_thread_group = merge_entry->thread_group->getParent())
+        if (auto query_context = query_thread_group->query_context.lock())
+            return query_context->getProcessListElementSafe();
+    return nullptr;
+}
+
 bool MergeTask::GlobalRuntimeContext::isCancelled() const
 {
     /// Once cancellation is detected, persist it so that subsequent checks still see it
@@ -397,6 +406,9 @@ bool MergeTask::GlobalRuntimeContext::isCancelled() const
 
 void MergeTask::GlobalRuntimeContext::checkOperationIsNotCanceled() const
 {
+    if (auto query_status = getQueryOfMerge(*merge_entry))
+        query_status->throwIfKilled();
+
     if (isCancelled())
     {
         throw Exception(ErrorCodes::ABORTED, "Cancelled merging parts");
@@ -1623,9 +1635,17 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
 
     /// Lets the worker threads of long single-block steps (e.g. vector similarity index build) stop on cancellation.
     global_ctx->merge_list_element_ptr->thread_group->setQueryCancellationPredicates(
-        ctx->merge_cancelled,
-        [merge_cancelled = ctx->merge_cancelled]
+        [merge_cancelled = ctx->merge_cancelled, merge_entry = global_ctx->merge_entry]
         {
+            if (merge_cancelled())
+                return true;
+            auto query_status = getQueryOfMerge(*merge_entry);
+            return query_status && query_status->isKilled();
+        },
+        [merge_cancelled = ctx->merge_cancelled, merge_entry = global_ctx->merge_entry]
+        {
+            if (auto query_status = getQueryOfMerge(*merge_entry))
+                query_status->throwIfKilled();
             if (merge_cancelled())
                 throw Exception(ErrorCodes::ABORTED, "Cancelled merging parts");
         });
@@ -3520,6 +3540,9 @@ bool MergeTask::VerticalMergeStage::executeVerticalMergeForAllColumns() const
 bool MergeTask::execute()
 try
 {
+    if (auto query_status = getQueryOfMerge(*global_ctx->merge_entry))
+        query_status->throwIfKilled();
+
     chassert(stages_iterator != stages.end());
     const auto & current_stage = *stages_iterator;
 
