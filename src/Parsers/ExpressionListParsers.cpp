@@ -4601,7 +4601,7 @@ ORDER BY r.id;
 └────┘
 ```
 
-Correlated `IN` supports fewer shapes than the regular one. These throw `NOT_IMPLEMENTED`, among others: an outer column of a `Nullable` type referenced in the subquery, `LIMIT`, `OFFSET` or an aggregation without `GROUP BY` keys in the correlated part of the subquery, non-deterministic functions or `arrayJoin` in the subquery, a `SETTINGS` clause inside the subquery, `transform_null_in = 1`, keys of compound types such as `Array`, key types that differ unless both are numbers, and a correlated `IN` inside `JOIN ON`.
+Correlated `IN` supports fewer shapes than the regular one. These throw `NOT_IMPLEMENTED`, among others: an outer column of a `Nullable` type referenced in the subquery, `LIMIT`, `OFFSET` or an aggregation without `GROUP BY` keys in the correlated part of the subquery, non-deterministic functions or `arrayJoin` in the subquery, a `SETTINGS` clause inside the subquery, `transform_null_in = 1`, keys of compound types such as `Array`, key types that differ unless both are numbers, a `Decimal` key compared with an integer or with a `Decimal` of a smaller scale, and a correlated `IN` inside `JOIN ON`.
 
 ## NULL Processing {#null-processing}
 

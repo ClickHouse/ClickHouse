@@ -94,16 +94,19 @@ DROP TABLE o;
 DROP TABLE i;
 
 CREATE TABLE o (k UInt8, x Decimal32(2)) ENGINE = Memory;
-CREATE TABLE i (k UInt8, e Int32) ENGINE = Memory;
+CREATE TABLE i (k UInt8, e Decimal64(3)) ENGINE = Memory;
 INSERT INTO o VALUES (1, 1.50), (1, 2), (2, 1), (3, 1);
-INSERT INTO i VALUES (1, 1), (2, 1);
-SELECT 'Decimal32(2) / Int32', k, x,
+INSERT INTO i VALUES (1, 1.5), (2, 1);
+SELECT 'Decimal32(2) / Decimal64(3)', k, x,
     x IN (SELECT e FROM i WHERE i.k = o.k) AS got,
     x NOT IN (SELECT e FROM i WHERE i.k = o.k) AS got_not,
     isNotDistinctFrom(got, multiIf(k = 1, x IN (SELECT e FROM i WHERE k = 1), k = 2, x IN (SELECT e FROM i WHERE k = 2), x IN (SELECT e FROM i WHERE k = 3))),
     isNotDistinctFrom(got_not, multiIf(k = 1, x NOT IN (SELECT e FROM i WHERE k = 1), k = 2, x NOT IN (SELECT e FROM i WHERE k = 2), x NOT IN (SELECT e FROM i WHERE k = 3))),
     toTypeName(got) = toTypeName(x IN (SELECT e FROM i WHERE k = 1)) AND toTypeName(got_not) = toTypeName(x NOT IN (SELECT e FROM i WHERE k = 1))
 FROM o ORDER BY k, x;
+SELECT k FROM o WHERE x IN (SELECT e FROM values('k UInt8, e Int32', (1, 1)) AS iv WHERE iv.k = o.k); -- { serverError NOT_IMPLEMENTED }
+SELECT k FROM o WHERE x IN (SELECT e FROM values('k UInt8, e Bool', (1, true)) AS iv WHERE iv.k = o.k); -- { serverError NOT_IMPLEMENTED }
+SELECT k FROM o WHERE x NOT IN (SELECT e FROM values('k UInt8, e Decimal32(1)', (1, 1.5)) AS iv WHERE iv.k = o.k); -- { serverError NOT_IMPLEMENTED }
 DROP TABLE o;
 DROP TABLE i;
 

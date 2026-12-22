@@ -155,7 +155,7 @@ DROP VIEW v;
 DROP TABLE IF EXISTS o_mt;
 CREATE TABLE o_mt (k UInt8, x Int32) ENGINE = MergeTree ORDER BY k;
 INSERT INTO o_mt VALUES (1, 1), (2, 2);
-SELECT k FROM o_mt PREWHERE x IN (SELECT e FROM i WHERE i.k = o_mt.k); -- { serverError NOT_IMPLEMENTED }
+SELECT k FROM o_mt PREWHERE x IN (SELECT e FROM i WHERE i.k = o_mt.k); -- { serverError ILLEGAL_PREWHERE }
 DROP TABLE o_mt;
 
 -- A size limit that throws cannot change a result.

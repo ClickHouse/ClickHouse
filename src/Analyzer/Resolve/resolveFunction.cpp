@@ -40,6 +40,7 @@
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -1563,7 +1564,7 @@ ProjectionNames QueryAnalyzer::resolveInWithCorrelatedSubquery(
 {
     const bool is_supported_function
         = function_name == "in" || function_name == "notIn" || function_name == "globalIn" || function_name == "globalNotIn";
-    if (!unresolved_in_arguments || !scope.scope_node->as<QueryNode>() || scope.in_prewhere
+    if (!unresolved_in_arguments || !scope.scope_node->as<QueryNode>()
         || in_first_argument->getNodeType() == QueryTreeNodeType::LAMBDA || containsCorrelatedSubquery(in_first_argument)
         || (!is_supported_function && !inFunctionComparesNulls(function_name)))
         throwCorrelatedInNotSupported("", node);
@@ -1719,7 +1720,10 @@ ProjectionNames QueryAnalyzer::resolveInWithCorrelatedSubquery(
         const auto left_key_type = removeNullable(removeLowCardinality(key_types[i]));
         const auto right_key_type = removeNullable(removeLowCardinality(right_columns[i].type));
         /// A cast to a key type other than a number reads session settings, while the set casts without them.
-        if (!isScalarSetKeyType(left_key_type) || !isScalarSetKeyType(right_key_type)
+        /// The set does not match a `Decimal` value that its conversion to an integer or to a smaller scale changes.
+        const bool decimal_key_loses_digits = isDecimal(left_key_type)
+            && (isInteger(right_key_type) || (isDecimal(right_key_type) && getDecimalScale(*right_key_type) < getDecimalScale(*left_key_type)));
+        if (!isScalarSetKeyType(left_key_type) || !isScalarSetKeyType(right_key_type) || decimal_key_loses_digits
             || (left_key_type->getName() != right_key_type->getName() && !(isNumber(left_key_type) && isNumber(right_key_type))))
             throwCorrelatedInNotSupported(fmt::format(" for a key of type {} compared with {}", key_types[i]->getName(), right_columns[i].type->getName()), node);
 
@@ -1846,7 +1850,7 @@ ProjectionNames QueryAnalyzer::resolveInWithCorrelatedSubquery(
 
     auto exists_body = std::make_shared<QueryNode>(Context::createCopy(scope.context));
     exists_body->setIsSubquery(true);
-    exists_body->getProjection().getNodes().push_back(std::make_shared<ConstantNode>(1UL, std::make_shared<DataTypeUInt64>()));
+    exists_body->getProjection().getNodes().push_back(std::make_shared<ConstantNode>(1UL, make_intrusive<DataTypeUInt64>()));
     exists_body->getJoinTreeNode() = std::move(unresolved_subquery);
     exists_body->getWhere() = comparisons.size() == 1 ? std::move(comparisons.front()) : make_function_node("and", std::move(comparisons));
 
@@ -1858,7 +1862,7 @@ ProjectionNames QueryAnalyzer::resolveInWithCorrelatedSubquery(
     if (keys_count == 1 && isNullableOrLowCardinalityNullable(left_type))
         result = make_function_node("if",
             {make_function_node("isNull", {in_first_argument}),
-             std::make_shared<ConstantNode>(Field{}, std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>())),
+             std::make_shared<ConstantNode>(Field{}, make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>())),
              std::move(result)});
 
     node = std::move(result);
