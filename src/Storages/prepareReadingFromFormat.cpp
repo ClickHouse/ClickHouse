@@ -1,4 +1,5 @@
 #include <Storages/prepareReadingFromFormat.h>
+#include <Analyzer/Identifier.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Processors/QueryPlan/Serialization.h>
@@ -6,7 +7,9 @@
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Formats/FormatSettings.h>
+#include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/indexHint.h>
 #include <Core/Settings.h>
 #include <Interpreters/ActionsDAG.h>
@@ -15,6 +18,8 @@
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Storages/IStorage.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/VirtualColumnUtils.h>
@@ -29,6 +34,9 @@
 #include <Common/assert_cast.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/typeid_cast.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <boost/algorithm/string/predicate.hpp>
 
@@ -49,6 +57,27 @@ namespace Setting
 
 namespace
 {
+
+bool usesFunctionNotBuiltIn(const IAST & ast, const ContextPtr & context)
+{
+    if (const auto * function = ast.as<ASTFunction>(); function && !isASTLambdaFunction(*function))
+    {
+        if (!FunctionFactory::instance().hasNameOrAlias(function->name) || UserDefinedSQLFunctionFactory::instance().has(function->name))
+            return true;
+        /// A higher-order function takes a SQL UDF by its bare name as the first of at least two arguments: `arrayMap(f, arr)`.
+        if (function->arguments && function->arguments->children.size() >= 2)
+        {
+            const auto * identifier = function->arguments->children[0]->as<ASTIdentifier>();
+            if (identifier && !identifier->compound() && UserDefinedSQLFunctionFactory::instance().has(identifier->name()))
+            {
+                auto resolver = FunctionFactory::instance().tryGet(function->name, context);
+                if (resolver && resolver->isHigherOrderFunction())
+                    return true;
+            }
+        }
+    }
+    return std::ranges::any_of(ast.children, [&](const ASTPtr & child) { return usesFunctionNotBuiltIn(*child, context); });
+}
 
 bool isSameOrNestedColumn(const String & lhs, const String & rhs)
 {
@@ -642,21 +671,54 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
     if (!columns_description.hasDefaults())
         return false;
 
+    /// The analyzer binds an identifier only to a column whose first name part is one of the identifier's parts.
     const auto physical_columns = columns_description.getAllPhysical();
+    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<const NameAndTypePair *>> physical_columns_by_first_part;
+    for (const auto & physical_column : physical_columns)
+        physical_columns_by_first_part[Identifier(physical_column.name).at(0)].push_back(&physical_column);
+
     for (const auto & column : columns_description)
     {
         if (!column.default_desc.expression)
             continue;
 
         Block available;
-        for (const auto & physical_column : physical_columns)
-            if (physical_column.name != column.name)
-                available.insert({physical_column.type->createColumn(), physical_column.type, physical_column.name});
+        auto add = [&](const NameAndTypePair & input)
+        {
+            if (input.name != column.name && !available.has(input.name))
+                available.insert({input.type->createColumn(), input.type, input.name});
+        };
+        const auto & expression = *column.default_desc.expression;
+        IdentifierNameSet identifiers;
+        expression.collectIdentifierNames(identifiers);
+        UnorderedSetWithMemoryTracking<String> parts;
+        for (const auto & identifier : identifiers)
+            for (const auto & part : Identifier(identifier).getParts())
+                parts.insert(part);
+        /// A SQL UDF is inlined only by the analyzer here, and its body can read columns no identifier names.
+        if (usesFunctionNotBuiltIn(expression, context))
+        {
+            for (const auto & physical_column : physical_columns)
+                add(physical_column);
+        }
+        else
+        {
+            for (const auto & part : parts)
+                if (auto it = physical_columns_by_first_part.find(part); it != physical_columns_by_first_part.end())
+                    for (const auto * physical_column : it->second)
+                        add(*physical_column);
+        }
         for (const auto & hive_column : hive_partition_columns_read_by_defaults)
             if (!available.has(hive_column.name))
                 available.insert({hive_column.type->createColumn(), hive_column.type, hive_column.name});
+        /// The analyzer needs a non-empty block; the placeholder must bind no identifier.
         if (!available.columns())
-            available.insert({DataTypeUInt8().createColumn(), make_intrusive<DataTypeUInt8>(), "_dummy"});
+        {
+            String placeholder = "_dummy";
+            while (columns_description.has(placeholder) || parts.contains(placeholder))
+                placeholder = "_" + placeholder;
+            available.insert({DataTypeUInt8().createColumn(), make_intrusive<DataTypeUInt8>(), placeholder});
+        }
 
         auto dag = evaluateMissingDefaults(available, {{column.name, column.type}}, columns_description, context, false);
         if (dag && dag->hasNonDeterministicOrStatefulFunctions())
