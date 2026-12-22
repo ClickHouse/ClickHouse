@@ -1542,6 +1542,18 @@ void StorageSimpleReplicatedMergeTree::syncTask()
     if (is_readonly || shutdown_called)
         return;
 
+    /// The task is not run more often than the engine allows: every change of the common set of parts wakes up all replicas.
+    if (const UInt64 min_period_ms = getMinPeriodOfSyncTaskMs())
+    {
+        const UInt64 now_ms = nowMilliseconds();
+        if (now_ms < last_sync_task_time_ms + min_period_ms)
+        {
+            sync_task->scheduleAfter(last_sync_task_time_ms + min_period_ms - now_ms);
+            return;
+        }
+        last_sync_task_time_ms = now_ms;
+    }
+
     try
     {
         syncWithKeeper(getZooKeeper());

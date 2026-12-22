@@ -125,6 +125,11 @@ private:
 
     /// --- The placement of parts ---
 
+    /// Every change of the common set of parts wakes up every replica, and a replica lists the parts of the changed partition.
+    /// A replica needs a new part only if it is chosen to store it, so the replicas of a large table list the parts less often:
+    /// the total work stays proportional to the number of replicas, not to its square.
+    [[nodiscard]] UInt64 getMinPeriodOfSyncTaskMs() const override;
+
     bool shouldObtainPart(const MergeTreePartInfo & info, const String & part_name) override;
     bool shouldObtainPartByEntry(const MergeTreePartInfo & info, const String & part_name, const PartEntryInKeeper & entry) override;
     void onSyncedWithKeeper(const zkutil::ZooKeeperPtr & zookeeper) override;

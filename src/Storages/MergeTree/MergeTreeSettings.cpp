@@ -2404,6 +2404,15 @@ as a replica that stores its parts: the other replicas obtain these parts to sat
 A replica that is restarted within this time keeps its parts, and nothing is copied.
 )", EXPERIMENTAL, \
         {"27.1", 300, 300, "New setting for the experimental `DistributedMergeTree` table engine"}) \
+    DECLARE(UInt64, distributed_sync_period_per_replica_ms, 1, R"(
+Only for `DistributedMergeTree`. A replica updates what it knows about the parts of the table from ClickHouse Keeper
+not more often than once in this number of milliseconds multiplied by the number of replicas of the table.
+Every change of the set of parts notifies all replicas, and a replica rarely needs a new part (only if it is chosen to store it),
+so with many replicas each of them looks at the changes less often: with 1000 replicas and the value 1, once a second.
+It is also how soon a replica starts to obtain a part that it has to store, and how soon its queries see the parts
+that are written by the other replicas. Zero: the replica reacts to every change at once.
+)", EXPERIMENTAL, \
+        {"27.1", 1, 1, "New setting for the experimental `DistributedMergeTree` table engine"}) \
     DECLARE(String, distributed_queries_cluster, "", R"(
 Only for `DistributedMergeTree`. The name of a cluster of the server configuration (`remote_servers`) whose user, password and secret
 are used for the queries that the replica sends to the other replicas of the table. The hosts of the cluster are not used:

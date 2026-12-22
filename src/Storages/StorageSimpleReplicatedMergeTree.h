@@ -518,6 +518,8 @@ protected:
     BackgroundSchedulePoolTaskHolder restarting_task;
     /// Synchronizes the state in memory with Keeper when something has changed there.
     BackgroundSchedulePoolTaskHolder sync_task;
+    /// The time of the last run of `syncTask` (in milliseconds of the monotonic clock). It is used only by the task.
+    UInt64 last_sync_task_time_ms = 0;
     /// Removes old parts, old blocks for deduplication, finished mutations and processed markers of removed ranges.
     BackgroundSchedulePoolTaskHolder cleanup_task;
 
@@ -734,6 +736,9 @@ protected:
     virtual void syncReplicasWithKeeper(const zkutil::ZooKeeperPtr & /*zookeeper*/) {}
     /// It is called at the end of `syncWithKeeper`.
     virtual void onSyncedWithKeeper(const zkutil::ZooKeeperPtr & /*zookeeper*/) {}
+    /// The minimum time between two runs of `syncTask`, zero if it is not limited. The queries that synchronize the state
+    /// by themselves (`SYSTEM SYNC REPLICA`, `OPTIMIZE`) are not limited.
+    [[nodiscard]] virtual UInt64 getMinPeriodOfSyncTaskMs() const { return 0; }
     /// Fills what the entry of a part that this replica has written tells besides the value, see `PartEntry::shared_disks`.
     virtual void fillSharedDisksOfNewPart(PartEntry & /*entry*/, const DataPartPtr & /*part*/) const {}
     /// Whether the result of a merge or of a mutation is produced by one replica, and the other replicas fetch it.

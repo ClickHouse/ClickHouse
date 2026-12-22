@@ -49,6 +49,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsString distributed_shared_disks;
     extern const MergeTreeSettingsUInt64 distributed_shared_disks_per_part;
     extern const MergeTreeSettingsBool distributed_store_parts;
+    extern const MergeTreeSettingsUInt64 distributed_sync_period_per_replica_ms;
 }
 
 namespace ErrorCodes
@@ -453,6 +454,13 @@ DistributedMergeTreePlacement::Replicas StorageDistributedMergeTree::getOtherSto
             holders.push_back(replica);
     }
     return holders;
+}
+
+UInt64 StorageDistributedMergeTree::getMinPeriodOfSyncTaskMs() const
+{
+    const UInt64 per_replica_ms = (*getSettings())[MergeTreeSetting::distributed_sync_period_per_replica_ms];
+    const auto replicas_snapshot = getReplicas();
+    return per_replica_ms * replicas_snapshot->replicas.size();
 }
 
 bool StorageDistributedMergeTree::shouldObtainPart(const MergeTreePartInfo & info, const String & part_name)

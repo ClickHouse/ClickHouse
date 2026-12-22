@@ -5324,10 +5324,46 @@ A part that it has written is kept by it only until the replicas that store part
 A replica that stops working keeps counting as a replica that stores its parts for `distributed_inactive_replica_timeout` seconds. After that
 the other replicas obtain its parts.
 
-## Reading {#reading}
+## Queries {#queries}
 
-A replica reads the parts that it does not have from the replicas that have them: a part of another replica is opened as an ordinary data part
-whose files are requested from that replica by the interserver HTTP server (the remote IO).
+A query can be sent to any replica. The replica processes the parts that it has, and the other parts are processed in one of two ways:
+
+- By default, the replicas that have the parts process them, as the shards of a `Distributed` table do: the query is sent to these replicas,
+  each with the list of the parts that it has to process, and the results are merged. Every part is processed by one of the replicas that have it,
+  and the replicas are chosen so that the query is sent to as few of them as possible.
+- With the `distributed_merge_tree_read_with_remote_io` setting, the replica processes all parts by itself: a part of another replica is opened
+  as an ordinary data part whose files are requested from that replica by the interserver HTTP server (the remote IO). It is for the servers
+  that are made for query processing, while the replicas that have the parts are made for storage.
+
+The queries with `FINAL` and the queries that read from more than one table (joins, subqueries) are always processed in the second way.
+The queries to the other replicas are sent as the user `default` without a password, or with the user, the password and the secret of the cluster
+of the `distributed_queries_cluster` setting: with a secret, they run as the user of the initial query.
+
+A replica finds out about the parts that the other replicas have added asynchronously, as the replicas of `ReplicatedMergeTree` do.
+
+## Merges and mutations {#merges-and-mutations}
+
+The parts to merge are selected by what is recorded in ClickHouse Keeper about the parts (the node of a part has its size), because a replica
+has only some of the parts: the merges of a partition are assigned by one of the replicas. The result of a merge or of a mutation is produced
+by one replica, which holds the ephemeral node `lock` of the part meanwhile, and the other replicas that store the result fetch it.
+A merge reads the source parts that the replica does not have from the replicas that have them, by the remote IO.
+A part is merged only when it is stored as the settings require. The replicas that do not store the result remove the source parts
+when the result is stored as the settings require.
+
+## Shared disks {#shared-disks}
+
+`distributed_shared_disks` names the disks that are shared between the replicas: the same bucket and path on every replica.
+A part that a replica has written to such a disk is recorded by the node `disk:{disk_name}` of the part, and every replica reads it
+from the disk directly, also when the replica that has written it does not work. With `distributed_shared_disks_per_part` disks the part
+does not have to be stored by other replicas. Such a part belongs to the replica that has written it: it is deleted when that replica is dropped.
+
+## Limitations {#limitations}
+
+- The replicas exchange parts by fetching them, as the replicas of `ReplicatedMergeTree` do: there is no call that writes a part to another replica.
+- A replica that stores a part keeps it when more replicas than required have it (for example, after a replica that was considered lost has returned).
+- The merges with `TTL` are not assigned for the parts that the replica does not have.
+- A part that is only on a shared disk (the replica that has written it does not work) is read by the queries, but it is not merged.
+- The limitations of `SimpleReplicatedMergeTree` apply.
 )DOCS_MD",
         .syntax = "ENGINE = DistributedMergeTree('zoo_path', 'replica_name') ORDER BY expr",
         .related = {"SimpleReplicatedMergeTree", "ReplicatedMergeTree", "MergeTree"}});
