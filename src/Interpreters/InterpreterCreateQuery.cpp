@@ -148,6 +148,7 @@ namespace Setting
 {
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool enable_xgboost;
+    extern const SettingsBool allow_default_expressions_that_always_fail;
     extern const SettingsBool enable_database_materialized_postgresql;
     extern const SettingsBool enable_full_text_index;
     extern const SettingsBool enable_subcolumn_codecs;
@@ -1403,7 +1404,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// so `mode` alone cannot tell it apart, and `isReplayedTableDefinition` checks the context too.
     const bool is_fresh_definition = !isReplayedTableDefinition(mode, create, getContext());
     /// A stored, replayed or restored definition may predate the check of defaults that always fail.
-    const bool reject_always_failing_defaults = is_fresh_definition && !is_restore_from_backup;
+    const bool reject_always_failing_defaults = is_fresh_definition && !is_restore_from_backup
+        && !getContext()->getSettingsRef()[Setting::allow_default_expressions_that_always_fail];
 
     /// Only a fresh definition, so that a stored table with a text index keeps loading.
     auto check_text_index_allowed = [&](const IndexDescription & index_desc)
@@ -1424,16 +1426,15 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         {
             /// An ordinary view and an external-target (`TO`) materialized view never evaluate their own
             /// column defaults over an insert block (a `TO` MV forwards inserts to the target using the
-            /// target metadata), so a default over a virtual column is inert there and must not be rejected.
-            const bool check_defaults_over_virtual_columns
-                = !(create.is_ordinary_view || create.is_materialized_view_with_external_target());
+            /// target metadata), so a default over a virtual column, or one that always fails, is inert there and must not be rejected.
+            const bool defaults_are_computed = !(create.is_ordinary_view || create.is_materialized_view_with_external_target());
             properties.columns = getColumnsDescription(
                 *create.columns_list,
                 getContext(),
                 mode,
                 is_restore_from_backup,
-                check_defaults_over_virtual_columns,
-                /*reject_always_failing_defaults=*/reject_always_failing_defaults && check_defaults_over_virtual_columns);
+                /*check_defaults_over_virtual_columns=*/defaults_are_computed,
+                reject_always_failing_defaults && defaults_are_computed);
         }
         else if (create.columns_list->codec_declarations)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Codec declarations require a list of columns");

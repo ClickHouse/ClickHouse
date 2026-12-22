@@ -94,7 +94,8 @@ public:
     /// check_defaults_over_virtual_columns rejects DEFAULT/MATERIALIZED expressions over virtual columns;
     /// pass false for objects that never evaluate their own column defaults over an insert block
     /// (ordinary views and external-target materialized views).
-    /// Pass `reject_always_failing_defaults = true` only for a definition the user writes now.
+    /// Pass `reject_always_failing_defaults = true` only for a definition the user writes now, unless
+    /// `allow_default_expressions_that_always_fail` is set.
     /// The codecs declared with `CODEC name (...)` in the list are applied to the columns. `columns_list.columns` must not be null.
     static ColumnsDescription getColumnsDescription(
         const ASTColumns & columns_list,

@@ -85,7 +85,6 @@ namespace DB
 
 namespace Setting
 {
-extern const SettingsBool allow_default_expressions_that_always_fail;
 }
 
 namespace ErrorCodes
@@ -1605,6 +1604,7 @@ void assertNotAlwaysFailingOutputs(ActionsDAG::IntermediateExecutionResult & nod
 /// Throws if a lambda body fails on empty columns. An unexpected shape skips the check, which only lets the default through.
 void assertNotAlwaysFailingLambdaBody(const IColumn & lambda_value, const String & lambda_name)
 {
+    checkStackSize();
     const IColumn * data = &lambda_value;
     if (const auto * column_const = checkAndGetColumn<ColumnConst>(data))
         data = &column_const->getDataColumn();
@@ -1660,8 +1660,8 @@ void assertNotAlwaysFailingLambdaBody(const IColumn & lambda_value, const String
     }
 }
 
-/// The closure of a lambda node; for a `FUNCTION` node it is built from the captured columns, which runs no body.
-/// Null (an alias or an unexpected node) skips the check of the body, which only lets the default through.
+/// The closure of a lambda node, built from its captured columns without running the body.
+/// Null for an alias or when a captured value is unknown, such as a constant folded from `dictGet`: the body is then not checked.
 ColumnPtr getLambdaValue(ActionsDAG::IntermediateExecutionResult & node_to_column, const ActionsDAG::Node * node)
 {
     if (node->type == ActionsDAG::ActionType::COLUMN)
@@ -1680,7 +1680,8 @@ ColumnPtr getLambdaValue(ActionsDAG::IntermediateExecutionResult & node_to_colum
     return nullptr;
 }
 
-/// Throws if an expression under `outputs` fails on empty columns. Unsafe functions get placeholders.
+/// Throws if an expression under `outputs` fails on empty columns. A function is unsafe if it is not deterministic, not
+/// suitable for constant folding, or calls an unsafe lambda; it is not run and gets a placeholder.
 void assertNotAlwaysFailingOutputs(ActionsDAG::IntermediateExecutionResult & node_to_column, const ActionsDAG::NodeRawConstPtrs & outputs)
 {
     auto is_safe_function
@@ -1705,6 +1706,7 @@ void assertNotAlwaysFailingOutputs(ActionsDAG::IntermediateExecutionResult & nod
         return (function_name == "CAST" || function_name == "_CAST") && node.children[1]->column;
     };
 
+    /// The visit seeds unknown values and placeholders and checks casts and lambda bodies; the call after it evaluates the rest.
     visitNodesPostOrder(
         outputs,
         [&](const ActionsDAG::Node * node)
@@ -1745,7 +1747,7 @@ void assertNotAlwaysFailingOutputs(ActionsDAG::IntermediateExecutionResult & nod
             if (!is_unsafe(*node))
                 return;
 
-            /// Not a lambda argument: only the function would run it.
+            /// Evaluate the arguments but not the lambdas: only the function, which does not run here, calls them.
             ActionsDAG::NodeRawConstPtrs arguments;
             for (const auto * child : node->children)
                 if (!isLambda(*child))
@@ -1762,7 +1764,7 @@ void assertNotAlwaysFailingOutputs(ActionsDAG::IntermediateExecutionResult & nod
 }
 
 /// Analysis only derives types, so a default that always fails, such as an impossible cast, passes it; running it on
-/// empty columns finds that. An unsafe function is not run: its arguments are, and a placeholder stands for it.
+/// empty columns finds that.
 void assertNoDefaultAlwaysFails(
     const ActionsDAG & actions,
     const NamesAndTypes & projection_columns,
@@ -1801,10 +1803,10 @@ void assertNoDefaultAlwaysFails(
                     String column_name = projection_columns[i].name;
                     if (!table_column_names.contains(column_name))
                         column_name = column_name.substr(0, column_name.rfind("_tmp_alter"));
+                    /// Null for a flattened `Nested` column: its default is checked under the name of the whole column.
                     const auto column = all_columns.tryGetByName(column_name);
-                    chassert(column, "every default belongs to a column of the table");
                     e.addMessage(
-                        "in the default expression of column {}{} (it fails for any data; set "
+                        "in the default expression of column {}{} (it fails whatever the values are; set "
                         "`allow_default_expressions_that_always_fail = 1` to allow it)",
                         backQuote(column_name),
                         column ? " of type " + backQuote(column->type->getName()) : "");
@@ -1822,6 +1824,7 @@ std::optional<Block> validateDefaultsWithAnalyzer(
     const NameSet & insert_time_default_columns,
     bool reject_always_failing_defaults)
 {
+    chassert(get_sample_block || !reject_always_failing_defaults);
     if (!default_expr_list || default_expr_list->children.empty())
     {
         if (!get_sample_block)
@@ -1888,7 +1891,6 @@ std::optional<Block> validateDefaultsWithAnalyzer(
         table_column_names,
         insert_time_default_columns);
 
-    chassert(get_sample_block || !reject_always_failing_defaults);
     if (!get_sample_block)
         return {};
 
@@ -1918,7 +1920,7 @@ std::optional<Block> validateDefaultsWithAnalyzer(
         if (action.type == ActionsDAG::ActionType::ARRAY_JOIN)
             throw Exception(ErrorCodes::THERE_IS_NO_DEFAULT_VALUE, "Unsupported default value that requires ARRAY JOIN action");
 
-    if (reject_always_failing_defaults && !context->getSettingsRef()[Setting::allow_default_expressions_that_always_fail])
+    if (reject_always_failing_defaults)
         assertNoDefaultAlwaysFails(actions, projection_columns, table_column_names, all_columns);
 
     Block result_block;

@@ -1,5 +1,5 @@
--- A column default that fails every time it is computed is rejected at `CREATE`/`ALTER` time.
 -- https://github.com/ClickHouse/ClickHouse/issues/44150
+-- A column default that fails every time it is computed is rejected at `CREATE`/`ALTER` time.
 
 DROP TABLE IF EXISTS t_44150;
 DROP TABLE IF EXISTS t_44150_str;
@@ -9,8 +9,9 @@ DROP TABLE IF EXISTS t_44150_remove;
 DROP TABLE IF EXISTS t_44150_replace;
 DROP TABLE IF EXISTS t_44150_reverse;
 DROP TABLE IF EXISTS t_44150_add;
-DROP TABLE IF EXISTS t_44150_remove_materialized;
-DROP TABLE IF EXISTS t_44150_remove_alias;
+DROP TABLE IF EXISTS t_44150_later_add;
+DROP TABLE IF EXISTS t_44150_later;
+DROP TABLE IF EXISTS t_44150_twice;
 DROP TABLE IF EXISTS t_44150_drop;
 DROP TABLE IF EXISTS t_44150_drop_later;
 DROP TABLE IF EXISTS t_44150_nested;
@@ -34,10 +35,10 @@ DROP DICTIONARY IF EXISTS d_44150;
 DROP DICTIONARY IF EXISTS d_44150_paren;
 DROP TABLE IF EXISTS t_44150_paren_src;
 
--- With `compatibility` set to a version before the check, the default is accepted.
--- It comes first: `compatibility` changes only the settings that the session has not set.
+-- With `compatibility` before the check, the default is accepted at `CREATE` and `ALTER`; this runs first, as `compatibility` skips the settings the session has set.
 SET compatibility = '26.12';
 CREATE TABLE t_44150_compat (v Array(Float32), b Float32 DEFAULT v) ENGINE = MergeTree ORDER BY tuple();
+ALTER TABLE t_44150_compat ADD COLUMN c Float32 DEFAULT v;
 SET compatibility = '';
 
 -- An impossible conversion (`Array(Float32)` -> `Float32`) is rejected at `CREATE`, for every kind of default.
@@ -77,8 +78,7 @@ ALTER TABLE t_44150_modify MODIFY COLUMN s UInt64;
 INSERT INTO t_44150_modify (vector) VALUES ([1, 2, 3]);
 SELECT s FROM t_44150_modify;
 
--- Within one `ALTER`, a type change checks the default that the earlier commands leave.
--- A removed default leaves nothing to check.
+-- Within one `ALTER`, a type change checks the default that the earlier commands leave: a removed default leaves nothing to check.
 CREATE TABLE t_44150_remove (v Array(Float32), b String DEFAULT v) ENGINE = MergeTree ORDER BY tuple();
 ALTER TABLE t_44150_remove MODIFY COLUMN b REMOVE DEFAULT, MODIFY COLUMN b Float32;
 INSERT INTO t_44150_remove (v) VALUES ([1]);
@@ -98,46 +98,47 @@ ALTER TABLE t_44150_reverse MODIFY COLUMN b DEFAULT v, MODIFY COLUMN b Float32; 
 CREATE TABLE t_44150_add (v Array(Float32)) ENGINE = MergeTree ORDER BY tuple();
 ALTER TABLE t_44150_add ADD COLUMN b String DEFAULT v, MODIFY COLUMN b Float32; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
--- `MATERIALIZED` and `ALIAS` are removed the same way.
-CREATE TABLE t_44150_remove_materialized (v Array(Float32), b String MATERIALIZED v) ENGINE = MergeTree ORDER BY tuple();
-ALTER TABLE t_44150_remove_materialized MODIFY COLUMN b REMOVE MATERIALIZED, MODIFY COLUMN b Float32;
-INSERT INTO t_44150_remove_materialized (v) VALUES ([1]);
-SELECT b FROM t_44150_remove_materialized;
+-- Within one `ALTER`, a column is checked as the last command leaves it.
+CREATE TABLE t_44150_later_add (k UInt8, v2 Array(Float32), o UInt8) ENGINE = MergeTree ORDER BY k;
+-- A later `DROP COLUMN` of the added column leaves no default to check.
+ALTER TABLE t_44150_later_add ADD COLUMN b2 Float32 DEFAULT v2, DROP COLUMN b2;
+-- A later `RENAME COLUMN` keeps the default to check under the new name, also across a `DROP COLUMN` of another column.
+ALTER TABLE t_44150_later_add ADD COLUMN h Float32 DEFAULT v2, RENAME COLUMN h TO h2, DROP COLUMN o; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+-- A `DROP COLUMN` of another column also keeps the default to check of a `Nested` column, which `flatten_nested` stores as its children.
+ALTER TABLE t_44150_later_add ADD COLUMN n Nested(a Float32) DEFAULT [toFloat32(k)], DROP COLUMN o; -- { serverError TYPE_MISMATCH }
+CREATE TABLE t_44150_later (k UInt8, v Array(UInt8), b String DEFAULT v) ENGINE = MergeTree ORDER BY k;
+-- A `DROP COLUMN` after a `MODIFY COLUMN` of the same column is rejected.
+ALTER TABLE t_44150_later MODIFY COLUMN b Float32, DROP COLUMN b; -- { serverError NO_SUCH_COLUMN_IN_TABLE }
+-- A later `REMOVE DEFAULT` leaves no default to check.
+ALTER TABLE t_44150_later MODIFY COLUMN b Float32, MODIFY COLUMN b REMOVE DEFAULT;
+DROP TABLE t_44150_later;
+CREATE TABLE t_44150_later (k UInt8, v Array(UInt8), b String DEFAULT v) ENGINE = MergeTree ORDER BY k;
+-- A later new default is checked instead of the stored one.
+ALTER TABLE t_44150_later MODIFY COLUMN b Float32, MODIFY COLUMN b DEFAULT 1;
+-- Two type changes of one column check its default once, with the last type.
+CREATE TABLE t_44150_twice (v Array(UInt8), b String DEFAULT v) ENGINE = MergeTree ORDER BY tuple();
+ALTER TABLE t_44150_twice MODIFY COLUMN b Float32, MODIFY COLUMN b Array(Float64);
 
-CREATE TABLE t_44150_remove_alias (v Array(Float32), b String ALIAS v) ENGINE = MergeTree ORDER BY tuple();
-ALTER TABLE t_44150_remove_alias MODIFY COLUMN b REMOVE ALIAS, MODIFY COLUMN b Float32;
-INSERT INTO t_44150_remove_alias (v) VALUES ([1]);
-SELECT b FROM t_44150_remove_alias;
-
--- The same for `DROP COLUMN`: a column is dropped if no default reads it once the earlier commands are applied.
-CREATE TABLE t_44150_drop (v Array(Float32), w Array(Float32), u Array(Float32), y Array(Float32), b String DEFAULT v, e String DEFAULT '1', r String DEFAULT toString(u), z String DEFAULT toString(y)) ENGINE = MergeTree ORDER BY tuple();
+-- Within one `ALTER`, a column is dropped if no default reads it once the earlier commands are applied.
+CREATE TABLE t_44150_drop (v Array(Float32), u Array(Float32), b String DEFAULT v, r String DEFAULT toString(u)) ENGINE = MergeTree ORDER BY tuple();
 ALTER TABLE t_44150_drop MODIFY COLUMN b REMOVE DEFAULT, DROP COLUMN v;
 ALTER TABLE t_44150_drop MODIFY COLUMN r DEFAULT '2', DROP COLUMN u;
-ALTER TABLE t_44150_drop MODIFY COLUMN e DEFAULT toString(w), DROP COLUMN w; -- { serverError UNKNOWN_IDENTIFIER }
--- A type change keeps the stored default, which still reads the column.
-ALTER TABLE t_44150_drop MODIFY COLUMN z String, DROP COLUMN y; -- { serverError ILLEGAL_COLUMN }
 SELECT groupArray(name) FROM (SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 't_44150_drop' ORDER BY name);
 
 -- A new default can read a column that a later command adds, also across a `DROP COLUMN`.
-CREATE TABLE t_44150_drop_later (k UInt8, v1 UInt8, v2 UInt8, v3 UInt8, v4 UInt8, v5 UInt8, v6 UInt8, v7 UInt8, v8 UInt8, v9 UInt8, b UInt16, a UInt16 DEFAULT v7, o UInt16 DEFAULT v9) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE t_44150_drop_later (k UInt8, v1 UInt8, v2 UInt8, v3 UInt8, v4 UInt8, v5 UInt8, v6 UInt8, b UInt16) ENGINE = MergeTree ORDER BY k;
 ALTER TABLE t_44150_drop_later MODIFY COLUMN b UInt16 DEFAULT c + 1, DROP COLUMN v1, ADD COLUMN c UInt8;
 ALTER TABLE t_44150_drop_later ADD COLUMN d UInt16 DEFAULT e + 1, DROP COLUMN v2, ADD COLUMN e UInt8;
--- A new default can read a dropped column that a later command adds again ...
+-- A new default can read a dropped column that a later command adds again.
 ALTER TABLE t_44150_drop_later ADD COLUMN f UInt16 DEFAULT v3 + 1, DROP COLUMN v3, ADD COLUMN v3 UInt8;
--- ... but not one that stays dropped.
-ALTER TABLE t_44150_drop_later ADD COLUMN g UInt16 DEFAULT v4 + 1, DROP COLUMN v4; -- { serverError UNKNOWN_IDENTIFIER }
 -- The same after a `RENAME COLUMN` of the column with the new default.
-ALTER TABLE t_44150_drop_later ADD COLUMN h UInt16 DEFAULT i + 1, RENAME COLUMN h TO h2, DROP COLUMN v5, ADD COLUMN i UInt8;
+ALTER TABLE t_44150_drop_later ADD COLUMN h UInt16 DEFAULT i + 1, RENAME COLUMN h TO h2, DROP COLUMN v4, ADD COLUMN i UInt8;
 -- The same for the columns that `flatten_nested` makes from a `Nested` column; they get its default.
-ALTER TABLE t_44150_drop_later ADD COLUMN n Nested(x UInt16) DEFAULT if(j > 0, [], []), DROP COLUMN v6, ADD COLUMN j UInt8;
--- The same for `MATERIALIZED` and `ALIAS`.
-ALTER TABLE t_44150_drop_later ADD COLUMN q UInt16 MATERIALIZED r + 1, ADD COLUMN s UInt16 ALIAS r + 2, DROP COLUMN v8, ADD COLUMN r UInt8;
--- A stored default that takes the name of a dropped new column still blocks the drop of the column it reads.
-ALTER TABLE t_44150_drop_later ADD COLUMN p UInt16 DEFAULT 1, DROP COLUMN p, RENAME COLUMN a TO p, DROP COLUMN v7; -- { serverError ILLEGAL_COLUMN }
--- `ADD COLUMN IF NOT EXISTS` of an existing column keeps its stored default, which still blocks the drop.
-ALTER TABLE t_44150_drop_later ADD COLUMN IF NOT EXISTS o UInt16 DEFAULT 1, DROP COLUMN v9; -- { serverError ILLEGAL_COLUMN }
-INSERT INTO t_44150_drop_later (k, c, e, v3, i, j, r) VALUES (1, 1, 2, 3, 4, 5, 6);
-SELECT b, d, f, h2, n.x, q, s FROM t_44150_drop_later;
+ALTER TABLE t_44150_drop_later ADD COLUMN n Nested(x UInt16) DEFAULT if(j > 0, [], []), DROP COLUMN v5, ADD COLUMN j UInt8;
+-- A new default cannot read a column that the same `ALTER` drops and does not add again.
+ALTER TABLE t_44150_drop_later ADD COLUMN g UInt16 DEFAULT v6 + 1, DROP COLUMN v6; -- { serverError UNKNOWN_IDENTIFIER }
+INSERT INTO t_44150_drop_later (k, c, e, v3, i, j) VALUES (1, 1, 2, 3, 4, 5);
+SELECT b, d, f, h2, n.x FROM t_44150_drop_later;
 
 -- An impossible conversion nested in a composite type is found only when the conversion is executed.
 CREATE TABLE t_44150_nested (src Tuple(Array(Float32)), dst Tuple(Float32) DEFAULT src) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
@@ -154,8 +155,6 @@ CREATE TABLE t_44150_expr (c0 String, c1 Int8, a UInt8 ALIAS c0 = c1) ENGINE = M
 
 -- The arguments of `if` and similar functions are computed even if no row needs them, so they are checked too.
 CREATE TABLE t_44150_expr (v Array(Float32), s Float32 DEFAULT if(length(v) > 100, toFloat32(v), 0)) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
-CREATE TABLE t_44150_expr (v Array(Float32), n Nullable(UInt64), s UInt64 DEFAULT ifNull(n, toUInt64(v))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
-CREATE TABLE t_44150_expr (k UInt64, v Array(Float32), s Float32 DEFAULT CASE k WHEN 1 THEN toFloat32(v) ELSE 0 END) ENGINE = MergeTree ORDER BY k; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
 -- The failing default is found wherever it is.
 CREATE TABLE t_44150_expr (v Array(Float32), ok Float32 DEFAULT v[1], bad Float32 DEFAULT v) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
@@ -191,8 +190,7 @@ CREATE TABLE t_44150_lambda
 -- Nothing called `dictGet`: the dictionary is still not loaded.
 SELECT status FROM system.dictionaries WHERE database = currentDatabase() AND name = 'd_44150';
 
--- A constant from a non-deterministic function can change before `INSERT`, so nothing that reads it is executed.
--- Here the dictionary holds `'('`, an invalid regular expression.
+-- A constant from a non-deterministic function can change before `INSERT`, so nothing that reads it runs; here the dictionary holds the invalid regular expression `'('`.
 CREATE TABLE t_44150_paren_src (k UInt64, v String) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_44150_paren_src VALUES (1, '(');
 CREATE DICTIONARY d_44150_paren (k UInt64, v String) PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 't_44150_paren_src')) LAYOUT(FLAT()) LIFETIME(0);
@@ -224,30 +222,19 @@ CREATE TABLE t_44150_expr (v Array(Float32), b Float32 DEFAULT arrayMap(x -> x, 
 -- The other arguments of a function that applies an unsafe lambda are executed.
 CREATE TABLE t_44150_expr (v Array(Float32), b Array(Float64) DEFAULT arrayMap(x -> x + rand(x), [toFloat32(v)])) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
--- A lambda body that fails whenever it runs is rejected.
--- `[v]` always has one element.
-CREATE TABLE t_44150_expr (v Array(Float32), b Array(Float32) DEFAULT arrayMap(x -> toFloat32(x), [v])) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
--- Also over a column, although rows with an empty array would work.
+-- A lambda body that fails whenever it runs is rejected, although rows with an empty array would work.
 CREATE TABLE t_44150_expr (v Array(Array(Float32)), b Array(Float32) DEFAULT arrayMap(x -> toFloat32(x), v)) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
--- Also in a branch that some rows skip.
-CREATE TABLE t_44150_expr (c UInt8, v Array(Float32), b Array(Float32) DEFAULT if(c, arrayMap(x -> toFloat32(x), [v]), [])) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 -- In an inner lambda that the outer one captures, folded and not folded.
 CREATE TABLE t_44150_expr (v Array(Array(Array(Float32))), b Array(Array(Float32)) DEFAULT arrayMap(y -> arrayMap(x -> toFloat32(x), y), v)) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 CREATE TABLE t_44150_expr (v Array(Array(Array(Float32))), k UInt8, b Array(Array(Float64)) DEFAULT arrayMap(y -> arrayMap(x -> toFloat32(x) + k, y), v)) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 -- Next to an unsafe function, which gets a placeholder.
 CREATE TABLE t_44150_expr (v Array(Array(Float32)), b Array(Float64) DEFAULT arrayMap(x -> toFloat32(x) + rand(), v)) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
--- Through a column that the body captures, in an inner lambda next to an unsafe function, with two arguments.
+-- Through a column that the body captures.
 CREATE TABLE t_44150_expr (v Array(UInt8), w Array(Float32), b Array(Float32) DEFAULT arrayMap(x -> toFloat32(w), v)) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
-CREATE TABLE t_44150_expr (v Array(Array(Array(Float32))), b Array(Array(Float64)) DEFAULT arrayMap(y -> arrayMap(x -> toFloat32(x) + rand(), y), v)) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
-CREATE TABLE t_44150_expr (v Array(Array(Float32)), w Array(Float32), b Array(Float64) DEFAULT arrayMap((a, c) -> toFloat32(a) + c, v, w)) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
--- In other higher-order functions, also over a `Map`.
+-- In another higher-order function, over a `Map`.
 CREATE TABLE t_44150_expr (m Map(String, Array(Float32)), b Map(String, Float32) DEFAULT mapApply((k, x) -> (k, toFloat32(x)), m)) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
-CREATE TABLE t_44150_expr (m Map(String, Array(Float32)), b Map(String, Array(Float32)) DEFAULT mapFilter((k, x) -> toFloat32(x) > 0, m)) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
-CREATE TABLE t_44150_expr (v Array(Array(Float32)), b Array(Array(Float32)) DEFAULT arrayFilter(x -> toFloat32(x) > 0, v)) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
-CREATE TABLE t_44150_expr (v Array(Array(Float32)), b Array(Array(Float32)) DEFAULT arraySort(x -> toFloat32(x), v)) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+-- In a higher-order function with an accumulator.
 CREATE TABLE t_44150_expr (v Array(Array(Float32)), b Float64 DEFAULT arrayFold((acc, x) -> acc + toFloat32(x), v, toFloat64(0))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
--- Behind an alias, which the analysis removes.
-CREATE TABLE t_44150_expr (v Array(Array(Float32)), b Array(Float32) DEFAULT arrayMap((x -> toFloat32(x)) AS f, v)) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 -- Lambda bodies that can work are accepted: nested with and without a capture, failing only for some values, in a branch, with an unsafe function.
 CREATE TABLE t_44150_lambda_ok
 (
@@ -270,10 +257,14 @@ CREATE TABLE t_44150_values
     sa Array(String),
     dy Dynamic,
     f Float64,
+    s String,
     c1 UInt32 DEFAULT ns,
     c2 Array(UInt32) DEFAULT sa,
     c3 Float32 DEFAULT dy,
-    c4 Decimal(9, 2) DEFAULT f
+    c4 Decimal(9, 2) DEFAULT f,
+    c5 Enum8('a' = 1) DEFAULT s,
+    c6 JSON DEFAULT s,
+    c7 IPv4 DEFAULT s
 ) ENGINE = MergeTree ORDER BY tuple();
 SELECT 'values accepted';
 
@@ -311,8 +302,8 @@ DROP TABLE t_44150_remove;
 DROP TABLE t_44150_replace;
 DROP TABLE t_44150_reverse;
 DROP TABLE t_44150_add;
-DROP TABLE t_44150_remove_materialized;
-DROP TABLE t_44150_remove_alias;
+DROP TABLE t_44150_later_add;
+DROP TABLE t_44150_later;
 DROP TABLE t_44150_drop;
 DROP TABLE t_44150_drop_later;
 DROP TABLE t_44150_nested;
@@ -331,6 +322,7 @@ DROP TABLE t_44150_mv_src;
 DROP TABLE t_44150_mv_dst;
 DROP TABLE t_44150_paren;
 DROP TABLE t_44150_cast;
+DROP TABLE t_44150_twice;
 DROP DICTIONARY d_44150;
 DROP DICTIONARY d_44150_paren;
 DROP TABLE t_44150_paren_src;

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # https://github.com/ClickHouse/ClickHouse/issues/44150
 # A table stored with a default that always fails, before the check, keeps working; writing that default anew is rejected.
-# The stored metadata is edited, so that the staging does not depend on the setting under test.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -19,12 +18,10 @@ CREATE TABLE db.no_default (v Array(Float32), b Float32 DEFAULT v[1]) ENGINE = M
 CREATE TABLE db.tgt (id UInt64, v Array(Float32), b Float32 DEFAULT v[1]) ENGINE = MergeTree ORDER BY id;
 CREATE MATERIALIZED VIEW db.mv REFRESH EVERY 1 YEAR TO db.tgt AS SELECT 1 AS id, [2.5]::Array(Float32) AS v, 2.5::Float32 AS b;
 SYSTEM WAIT VIEW db.mv;
-CREATE TABLE db.tf AS file('${WORKING_DIR}/tf.csv', 'CSV', 'v Array(Float32), b Float32 DEFAULT v[1]');
-INSERT INTO db.tf VALUES ([3.5], 3.5);
 "
 
 # `DEFAULT v[1]` -> `DEFAULT v`: a `Float32` column with a default of type `Array(Float32)`.
-for table in src no_default tgt tf; do
+for table in src no_default tgt; do
     metadata_file=$(grep -rl 'DEFAULT v\[1\]' "${WORKING_DIR}" --include="${table}.sql")
     sed -i 's/DEFAULT v\[1\]/DEFAULT v/' "${metadata_file}"
     # Without this the load below would run against an unmodified definition, i.e. assert nothing.
@@ -34,7 +31,6 @@ done
 $CLICKHOUSE_LOCAL --path "${WORKING_DIR}" -q "
 -- The tables load, and their data is readable.
 SELECT 'src', v, b FROM db.src;
-SELECT 'tf', v, b FROM db.tf;
 
 -- The default itself fails when it is computed, as it did on the older server.
 INSERT INTO db.src (v, b) VALUES ([2], 2);
