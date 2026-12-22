@@ -1137,7 +1137,7 @@ void IcebergMetadata::checkAlterIsPossible(const AlterCommands & commands)
                     return;
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
-                    "Setting '{}' is obsolete and has no effect. Use RESET SETTING to remove it from the table definition.",
+                    "Setting '{}' is obsolete and has no effect. Use RESET SETTING to remove it from the table definition",
                     setting_name);
             }
 
