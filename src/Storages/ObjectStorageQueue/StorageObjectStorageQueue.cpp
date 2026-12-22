@@ -1389,8 +1389,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
     /// The factory key of this queue's keeper path: the identity in the committing-SELECT lock registry.
     const String queue_key = ObjectStorageQueueMetadataFactory::makeMetadataKey(zookeeper_name, zk_path);
 
-    while (!shutdown_called && !file_iterator->isFinished() && !stream_control.isCancelRequested(cycle_epoch))
-    while (!shutdown_called && !file_iterator->isFinished() && !stream_control.isCancelRequested(cycle_epoch) && !restarting_streaming_tasks)
+    while (!shutdown_called && !file_iterator->isFinished() && !stream_control.isCancelRequested(cycle_epoch) && !restarting_streaming_tasks
     {
         /// Yield to a committing SELECT that still reads (and will commit) files of this queue: committing before
         /// it would move the processed pointer past those files. The SELECT releases the locks as soon as it commits.
@@ -2754,11 +2753,13 @@ private:
             waiting_key.clear();
             auto & queue_entry = locks->queues.at(queue_index.value());
             std::erase(queue_entry.readers, this);
+            /// A reader that never acquired the unit may still be its attributed owner (see the
+            /// batch attribution above), so clear the pointer for any dying reader.
+            if (queue_entry.unit_reader == this)
+                queue_entry.unit_reader = nullptr;
             if (holds_unit)
             {
                 holds_unit = false;
-                chassert(queue_entry.unit_reader == this);
-                queue_entry.unit_reader = nullptr;
                 queue_entry.unit_live = false;
                 decrementLocked(path_key, locks->key);
             }
