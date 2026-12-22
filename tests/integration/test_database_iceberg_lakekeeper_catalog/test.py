@@ -8,9 +8,12 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 from pyiceberg.catalog.rest import RestCatalog
+from pyiceberg.partitioning import PartitionField, PartitionSpec
 from pyiceberg.schema import Schema
+from pyiceberg.transforms import IdentityTransform
 from pyiceberg.types import (
     DoubleType,
+    IntegerType,
     NestedField,
     StringType,
 )
@@ -479,11 +482,23 @@ def test_invalid_auth_header_format(started_cluster):
 
 
 
-# This branch cannot create a catalog table without engine arguments.
-def iceberg_engine(namespace):
-    return (
-        f"IcebergS3('http://minio1:9001/warehouse-rest/{namespace}/events/', "
-        f"'{minio_access_key}', '{minio_secret_key}')"
+# This branch writes the metadata before it registers the table, and Lakekeeper rejects a non-empty location.
+def create_events_table(catalog, namespace, partitioned=False):
+    catalog.create_namespace((namespace,))
+    partition_spec = PartitionSpec()
+    if partitioned:
+        partition_spec = PartitionSpec(
+            PartitionField(
+                source_id=1, field_id=1000, transform=IdentityTransform(), name="id"
+            )
+        )
+    catalog.create_table(
+        (namespace, "events"),
+        schema=Schema(
+            NestedField(field_id=1, name="id", field_type=IntegerType(), required=True)
+        ),
+        partition_spec=partition_spec,
+        properties={"write.metadata.compression-codec": "none"},
     )
 
 
@@ -565,10 +580,8 @@ def test_preserves_files_after_lost_commit_response(
     )
     insert = None
     try:
-        partition = "PARTITION BY id" if operation == "drop_partition" else ""
-        node.query(
-            f"CREATE TABLE {table_name} (id Int32) ENGINE = {iceberg_engine(namespace)} {partition}",
-            settings=settings,
+        create_events_table(
+            catalog, namespace, partitioned=operation == "drop_partition"
         )
         node.query(f"INSERT INTO {table_name} VALUES (1)", settings=settings)
         assert node.query(f"SELECT id FROM {table_name}") == "1\n"
@@ -708,10 +721,7 @@ def test_insert_retries_before_commit(started_cluster, commit_response_proxy):
         settings={"allow_database_iceberg": 1},
     )
     try:
-        node.query(
-            f"CREATE TABLE {table_name} (id Int32) ENGINE = {iceberg_engine(namespace)}",
-            settings=settings,
-        )
+        create_events_table(catalog, namespace)
         node.query(f"INSERT INTO {table_name} VALUES (1)", settings=settings)
         requests.post(
             f"{control_url}/arm",
@@ -761,10 +771,7 @@ def test_insert_cleans_files_after_rejected_commit(started_cluster, commit_respo
     )
     insert = None
     try:
-        node.query(
-            f"CREATE TABLE {table_name} (id Int32) ENGINE = {iceberg_engine(namespace)}",
-            settings=settings,
-        )
+        create_events_table(catalog, namespace)
         node.query(f"INSERT INTO {table_name} VALUES (1)", settings=settings)
         baseline = catalog.load_table(identifier)
         baseline_id = baseline.metadata.current_snapshot_id
