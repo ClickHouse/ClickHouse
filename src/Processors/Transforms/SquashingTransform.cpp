@@ -1,7 +1,10 @@
+#include <algorithm>
 #include <limits>
 #include <utility>
 #include <Processors/Transforms/SquashingTransform.h>
 #include <base/arithmeticOverflow.h>
+#include <Columns/ColumnSparse.h>
+#include <Columns/IColumn.h>
 #include <Interpreters/Squashing.h>
 #include <Processors/Chunk.h>
 #include <Processors/Transforms/AggregatingTransform.h>
@@ -69,11 +72,12 @@ void SquashingTransform::work()
 
 SimpleSquashingChunksTransform::SimpleSquashingChunksTransform(
     SharedHeader header, size_t min_block_size_rows, size_t min_block_size_bytes,
-    size_t max_block_size_rows_, size_t max_block_size_bytes_, bool pass_first_rows_)
+    size_t max_block_size_rows_, size_t max_block_size_bytes_, bool pass_first_rows_, bool pass_replicated_and_sparse_)
     : IInflatingTransform(header, header)
     , squashing(header, min_block_size_rows, min_block_size_bytes)
     , max_block_size_rows(max_block_size_rows_)
     , max_block_size_bytes(max_block_size_bytes_)
+    , pass_replicated_and_sparse(pass_replicated_and_sparse_)
     , pass_first_rows(pass_first_rows_)
 {
 }
@@ -84,6 +88,15 @@ void SimpleSquashingChunksTransform::consume(Chunk chunk)
     {
         pass_first_rows = false;
         flushed_chunk = std::move(chunk);
+        return;
+    }
+
+    if (pass_replicated_and_sparse && chunk.hasRows()
+        && std::ranges::any_of(chunk.getColumns(), [](const ColumnPtr & column) { return column->isReplicated() || recursiveHasSparse(column); }))
+    {
+        if (squashing.getRows())
+            flushed_chunk = Squashing::squash(squashing.flush(), getOutputPort().getSharedHeader());
+        passed_chunk = std::move(chunk);
         return;
     }
 
@@ -114,6 +127,13 @@ Chunk SimpleSquashingChunksTransform::generate()
         return result;
     }
 
+    if (passed_chunk)
+    {
+        Chunk result;
+        result.swap(passed_chunk);
+        return result;
+    }
+
     squashed_chunk = Squashing::squash(squashing.generate(), getOutputPort().getSharedHeader());
 
     if (squashed_chunk.empty())
@@ -126,12 +146,12 @@ Chunk SimpleSquashingChunksTransform::generate()
 
 bool SimpleSquashingChunksTransform::canGenerate()
 {
-    return static_cast<bool>(flushed_chunk) || squashing.canGenerate();
+    return static_cast<bool>(flushed_chunk) || static_cast<bool>(passed_chunk) || squashing.canGenerate();
 }
 
 Chunk SimpleSquashingChunksTransform::getRemaining()
 {
-    chassert(!flushed_chunk);
+    chassert(!flushed_chunk && !passed_chunk);
     return Squashing::squash(squashing.flush(), getOutputPort().getSharedHeader());
 }
 

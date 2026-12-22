@@ -4,10 +4,12 @@
 #include <Interpreters/InsertDeduplication.h>
 #include <Core/Block.h>
 #include <Columns/ColumnBatch.h>
+#include <Columns/ColumnConst.h>
 #include <Common/CurrentThread.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/Logger.h>
 #include <Common/logger_useful.h>
+#include <Common/typeid_cast.h>
 #include <base/arithmeticOverflow.h>
 #include <base/defines.h>
 
@@ -42,8 +44,10 @@ Squashing::Input::Input(Chunk && chunk_) : chunk(std::move(chunk_))
         if (common::addOverflow(bytes, size, bytes))
             bytes = std::numeric_limits<size_t>::max();
 
+        /// Use the size of the one stored row because `byteSizeAt` walks every element of a constant array.
+        const auto * column_const = typeid_cast<const ColumnConst *>(column.get());
         size_t output_size = size;
-        if ((column->isConst() && common::mulOverflow(column->byteSizeAt(0), column->size(), output_size))
+        if ((column_const && common::mulOverflow(column_const->getDataColumn().byteSize(), column_const->size(), output_size))
             || common::addOverflow(output_bytes, output_size, output_bytes))
             output_bytes = std::numeric_limits<size_t>::max();
     }

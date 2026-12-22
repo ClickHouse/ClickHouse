@@ -101,6 +101,9 @@ struct ObjectInfo
 
 using ObjectInfoPtr = std::shared_ptr<ObjectInfo>;
 
+/// The size of the object if it is known without a request: from the table metadata or the listing.
+[[nodiscard]] std::optional<size_t> getKnownObjectSize(const ObjectInfo & object_info);
+
 /// An object whose size the table metadata records.
 struct ObjectInfoWithFileSizeHint : public ObjectInfo
 {
@@ -314,6 +317,7 @@ public:
         StorageObjectStorageConfigurationPtr configuration_,
         ObjectStoragePtr object_storage_,
         const ContextPtr & context_,
+        std::shared_ptr<const std::atomic<UInt64>> min_worker_protocol_version_,
         const StorageID & storage_id_ = StorageID::createEmpty(),
         FormatFilterInfoPtr format_filter_info_ = nullptr);
 
@@ -331,6 +335,7 @@ private:
     StorageID storage_id;
     FormatFilterInfoPtr format_filter_info;
     QueryConditionCachePtr query_condition_cache;
+    const std::shared_ptr<const std::atomic<UInt64>> min_worker_protocol_version;
 
     std::mutex mutex;
     std::condition_variable objects_split_cv;
