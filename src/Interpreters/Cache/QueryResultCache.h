@@ -228,6 +228,9 @@ private:
     using TimesExecuted = std::unordered_map<Key, size_t, KeyHasher>;
     TimesExecuted times_executed TSA_GUARDED_BY(mutex);
 
+    std::pair<size_t, size_t> getEntrySizeLimits() const;
+    void tryInsert(const Key & key, const Cache::MappedPtr & entry, size_t entry_size_in_bytes, size_t entry_size_in_rows, LoggerPtr logger);
+
     /// Cache configuration
     size_t max_entry_size_in_bytes TSA_GUARDED_BY(mutex) = 0;
     size_t max_entry_size_in_rows TSA_GUARDED_BY(mutex) = 0;
@@ -270,10 +273,8 @@ private:
     using Cache = QueryResultCache::Cache;
 
     std::mutex mutex;
-    Cache & cache;
+    QueryResultCache & query_result_cache;
     const QueryResultCache::Key key;
-    const size_t max_entry_size_in_bytes;
-    const size_t max_entry_size_in_rows;
     const std::chrono::time_point<std::chrono::system_clock> query_start_time = std::chrono::system_clock::now(); /// Writer construction and finalizeWrite() coincide with query start/end
     const std::chrono::milliseconds min_query_runtime;
     const bool squash_partial_results;
@@ -289,10 +290,8 @@ private:
     LoggerPtr logger = getLogger("QueryResultCache");
 
     QueryResultCacheWriter(
-        Cache & cache_,
+        QueryResultCache & query_result_cache_,
         const Cache::Key & key_,
-        size_t max_entry_size_in_bytes_,
-        size_t max_entry_size_in_rows_,
         std::chrono::milliseconds min_query_runtime_,
         bool squash_partial_results_,
         size_t max_block_size_,
