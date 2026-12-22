@@ -1457,7 +1457,15 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 if (settings.plan_document)
                 {
                     optimizeCopiedPlansOfSets(plans_of_sets, optimization_settings, context);
-                    buf << exportPlanDocument(plan, plans_of_sets).toJSON();
+                    const auto document = exportPlanDocument(plan, plans_of_sets, canDisplaySecrets(query_context)).toJSON();
+                    /// The server runs a plan document as it is, so a document with a hidden value would be another plan.
+                    const auto masked = hideSecretsInExplainOutput(document, query_context);
+                    if (masked && *masked != document)
+                        throw Exception(
+                            ErrorCodes::ACCESS_DENIED,
+                            "EXPLAIN plan_document cannot return this plan because it holds a value that the server hides, "
+                            "like credentials in a URL. Enable `format_display_secrets_in_show_and_select` to get it");
+                    buf << document;
                     break;
                 }
 

@@ -65,6 +65,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
 }
@@ -265,11 +266,13 @@ class ExpressionWriter
 {
 public:
     /// `columns_` are the columns of the node below, which the expressions can use.
-    ExpressionWriter(DocumentNames & names_, const Names & columns_, SetExporter export_set_, GroupingExporter export_grouping_)
+    ExpressionWriter(
+        DocumentNames & names_, const Names & columns_, SetExporter export_set_, GroupingExporter export_grouping_, bool can_show_secrets_)
         : names(names_)
         , columns(columns_.begin(), columns_.end())
         , export_set(std::move(export_set_))
         , export_grouping(std::move(export_grouping_))
+        , can_show_secrets(can_show_secrets_)
     {
     }
 
@@ -536,6 +539,12 @@ private:
         auto function = makeASTFunction(name);
         function->setIsOperator(isOperator(name, arguments.size()));
         function->arguments->children = std::move(arguments);
+
+        /// The server runs the expressions of a document as they are, so a secret argument has no hidden form there.
+        if (!can_show_secrets && function->hasSecretParts())
+            throw Exception(ErrorCodes::ACCESS_DENIED,
+                "Plan document: the function `{}` has a secret argument, and a plan document would show it. "
+                "Enable `format_display_secrets_in_show_and_select` to get the document", name);
         return function;
     }
 
@@ -558,6 +567,7 @@ private:
     NameSet columns;
     SetExporter export_set;
     GroupingExporter export_grouping;
+    const bool can_show_secrets;
     MapWithMemoryTracking<const FutureSetFromSubquery *, String> id_of_set;
     Names sets;
     /// The lambdas whose bodies are written now, the outer one first.
@@ -567,8 +577,9 @@ private:
 class PlanDocumentExporter
 {
 public:
-    explicit PlanDocumentExporter(const PlansOfSets & plans_of_sets_)
+    PlanDocumentExporter(const PlansOfSets & plans_of_sets_, bool can_show_secrets_)
         : plans_of_sets(plans_of_sets_)
+        , can_show_secrets(can_show_secrets_)
     {
     }
 
@@ -762,7 +773,8 @@ private:
         return ExpressionWriter(
             names, columns,
             [this](const FutureSetFromSubquery & set) { return exportSet(set); },
-            [this, input_node](const Names & keys, const String & name) { return exportGrouping(input_node, keys, name); });
+            [this, input_node](const Names & keys, const String & name) { return exportGrouping(input_node, keys, name); },
+            can_show_secrets);
     }
 
     /// Adds `grouping` of `keys` to the `aggregate` node with `ROLLUP` or `CUBE` below `input_node`. The nodes between
@@ -1970,6 +1982,7 @@ private:
     }
 
     const PlansOfSets & plans_of_sets;
+    const bool can_show_secrets;
     PlanDocument document;
     DocumentNames names;
     /// For the id of the root node of the plan of each set: the position of that node.
@@ -1999,9 +2012,9 @@ private:
 
 }
 
-PlanDocument exportPlanDocument(const QueryPlan & plan, const PlansOfSets & plans_of_sets)
+PlanDocument exportPlanDocument(const QueryPlan & plan, const PlansOfSets & plans_of_sets, bool can_show_secrets)
 {
-    return PlanDocumentExporter(plans_of_sets).run(plan);
+    return PlanDocumentExporter(plans_of_sets, can_show_secrets).run(plan);
 }
 
 void disablePlanningWithoutPlanDocumentForm(const ContextMutablePtr & context)
