@@ -124,6 +124,16 @@ bool isVariadic(const ASTPtr & arg)
         || arg->as<ASTColumnsListMatcher>() || arg->as<ASTQualifiedColumnsRegexpMatcher>() || arg->as<ASTQualifiedColumnsListMatcher>();
 }
 
+/// The list of names of `COLUMNS(a, b)` or `t.COLUMNS(a, b)`: the parser does not accept an alias in it.
+bool isColumnsList(const IAST & parent, const IAST & child)
+{
+    if (const auto * matcher = parent.as<ASTColumnsListMatcher>())
+        return &child == matcher->column_list.get();
+    if (const auto * matcher = parent.as<ASTQualifiedColumnsListMatcher>())
+        return &child == matcher->column_list.get();
+    return false;
+}
+
 bool isLambda(const IAST & node)
 {
     const auto * function = node.as<ASTFunction>();
@@ -888,6 +898,7 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
     {
         ASTPtr node;
         LambdaArgumentsPtr lambda_arguments;
+        bool is_columns_list = false;
     };
 
     StackWithMemoryTracking<NodeToUpdate> ast_nodes_to_update;
@@ -895,7 +906,7 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
 
     while (!ast_nodes_to_update.empty())
     {
-        auto [ast_node_to_update, lambda_arguments] = std::move(ast_nodes_to_update.top());
+        auto [ast_node_to_update, lambda_arguments, is_columns_list] = std::move(ast_nodes_to_update.top());
         ast_nodes_to_update.pop();
 
         for (auto & child : ast_node_to_update->children)
@@ -907,7 +918,7 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
                     continue;
 
                 auto child_alias = child->tryGetAlias();
-                if (!child_alias.empty())
+                if (!child_alias.empty() || is_columns_list)
                     replacement->setAlias(child_alias);
 
                 replaceChild(*ast_node_to_update, child, std::move(replacement));
@@ -964,7 +975,7 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
                 /// It is not a SQL function, so its arguments are the arguments of a usual function.
             }
 
-            ast_nodes_to_update.push({child, std::move(lambda_arguments_inside)});
+            ast_nodes_to_update.push({child, std::move(lambda_arguments_inside), isColumnsList(*ast_node_to_update, *child)});
         }
     }
 }
