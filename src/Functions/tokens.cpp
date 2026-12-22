@@ -74,6 +74,10 @@ std::unique_ptr<ITokenizer> createTokenizer(const ColumnsWithTypeAndName & argum
         if (!col)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Invalid argument of function {}", function_name);
 
+        /// Like the tokenizer argument: a literal `NULL` short-circuits execution, a typed null is an error.
+        if (arguments[i].type->onlyNull())
+            return TokenizerFactory::instance().get(SplitByNonAlphaTokenizer::getExternalName());
+
         /// The type validation accepts `Nullable` and `LowCardinality` constants, so look through them.
         if (col->isNullAt(0))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument {} of function {} cannot be NULL", i + 1 /*1-based*/, function_name);
