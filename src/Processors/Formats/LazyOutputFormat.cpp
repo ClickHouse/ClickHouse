@@ -11,7 +11,7 @@ namespace DB
 NullWriteBuffer LazyOutputFormat::out;
 
 LazyOutputFormat::LazyOutputFormat(SharedHeader header, bool with_query_result_previews_)
-    : IOutputFormat(header, out), queue(2), with_query_result_previews(with_query_result_previews_)
+    : IOutputFormat(std::move(header), out), queue(2), with_query_result_previews(with_query_result_previews_)
 {
 }
 

@@ -1,4 +1,4 @@
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/Settings.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/SettingsQuirks.h>
