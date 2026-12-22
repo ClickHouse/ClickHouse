@@ -1549,7 +1549,7 @@ class Runner:
             print("=== Pre run finished ===\n\n")
 
         prehook_result = None
-        if res and not local_job_run and job.pre_hooks:
+        if res and job.pre_hooks:
             print(f"=== Pre-hooks [{job.name}], workflow [{workflow.name}] ===")
             sw_ = Utils.Stopwatch()
             results_ = []

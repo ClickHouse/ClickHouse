@@ -1,7 +1,11 @@
+from ci.praktika.info import Info
 from ci.praktika.utils import Shell
 
 
 def check():
+    if Info().is_local_run:
+        print("Local run - the developer's docker images are kept")
+        return True
     print(
         "Remove all images with names starting with clickhouse/clickhouse- or clickhouse/install- (forced)"
     )
