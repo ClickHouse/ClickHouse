@@ -11,6 +11,7 @@
 #include <Common/intExp10.h>
 #include <Interpreters/castColumn.h>
 #include <Functions/IFunction.h>
+#include <Functions/IFunctionAdaptors.h>
 #include <Common/intExp.h>
 #include <Common/NaNUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -850,7 +851,11 @@ class FunctionRounding final : public IFunction
 {
 public:
     static constexpr auto name = Name::name;
-    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionRounding>(); }
+
+    explicit FunctionRounding(bool constant_scale_ = true) : constant_scale(constant_scale_) {}
+
+    static FunctionOverloadResolverPtr create(ContextPtr) { return std::make_shared<Resolver>(); }
+    FunctionOverloadResolverPtr recreateOverloadResolver() const override { return std::make_shared<Resolver>(); }
 
     [[nodiscard]] String getName() const override { return name; }
     [[nodiscard]] bool isVariadic() const override { return true; }
@@ -903,15 +908,37 @@ public:
 
     [[nodiscard]] bool hasInformationAboutMonotonicity() const override
     {
-        return true;
+        return constant_scale;
     }
 
     [[nodiscard]] Monotonicity getMonotonicityForRange(const IDataType &, const Field & left, const Field & right) const override
     {
-        if (isNaNField(left) || isNaNField(right))
+        if (!constant_scale || isNaNField(left) || isNaNField(right))
             return {};
         return { .is_monotonic = true, .is_always_monotonic = true };
     }
+
+private:
+    /// Rounding is not monotonic in the scale. For example, rounding 15 at scales -2, -1 and 0 gives 0, 20 and 15.
+    const bool constant_scale;
+
+    class Resolver final : public FunctionToOverloadResolverAdaptor
+    {
+    public:
+        Resolver() : FunctionToOverloadResolverAdaptor(std::make_shared<FunctionRounding>()) {}
+
+        FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
+        {
+            const bool scale_is_constant = arguments.size() < 2 || (arguments[1].column && isColumnConst(*arguments[1].column));
+            DataTypes types;
+            types.reserve(arguments.size());
+            for (const auto & argument : arguments)
+                types.push_back(argument.type);
+
+            return std::make_shared<FunctionToFunctionBaseAdaptor>(
+                std::make_shared<FunctionRounding>(scale_is_constant), std::move(types), result_type);
+        }
+    };
 };
 
 
