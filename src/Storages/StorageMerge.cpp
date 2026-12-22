@@ -3014,6 +3014,7 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
             filter_dag = &*pushed_down_filters_dag;
     }
 
+    QueryStatusPtr query_status = query_context->getProcessListElementSafe();
     std::function<bool(const String&,const String&)> table_filter;
     if (filter_dag && merge_storage_snapshot->metadata->isVirtualColumn("_database") && merge_storage_snapshot->metadata->isVirtualColumn("_table"))
     {
@@ -3024,7 +3025,14 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
         };
         // Extract predicate part, that could be evaluated only with _database and _table columns
         auto table_filter_dag = VirtualColumnUtils::splitFilterDagForAllowedInputs(filter_dag->getOutputs().at(0), &sample_block, query_context);
-        if (table_filter_dag)
+        if (table_filter_dag && !VirtualColumnUtils::buildSetsForDAG(*table_filter_dag, query_context))
+        {
+            /// A set that is not ready cannot be executed here, so no table is pruned by name. The in-place
+            /// build leaves a set unready when the time limit stops it, and past the time limit no table is read.
+            if (query_status && !query_status->checkTimeLimit())
+                return {};
+        }
+        else if (table_filter_dag)
         {
             auto filter_expression = VirtualColumnUtils::buildFilterExpression(std::move(*table_filter_dag), query_context);
             auto filter_column_name = filter_expression->getActionsDAG().getOutputs().at(0)->result_name;
@@ -3057,7 +3065,6 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
     }
 
     auto access = query_context->getAccess();
-    QueryStatusPtr query_status = query_context->getProcessListElementSafe();
     for (const auto & iterator : database_table_iterators)
     {
         auto database = DatabaseCatalog::instance().tryGetDatabase(iterator->databaseName());
