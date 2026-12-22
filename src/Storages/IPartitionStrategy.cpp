@@ -29,13 +29,19 @@ namespace
     using PartitionExpressionActionsAndColumnName = IPartitionStrategy::PartitionExpressionActionsAndColumnName;
 
     /// Builds AST for the text of a partition value in a hive path: `toString(value)` with `%` and `/` escaped as
-    /// `%25` and `%2F`, so that it reads back unchanged (the reader percent-decodes values and splits the path at `/`).
+    /// `%25` and `%2F`, so that it reads back unchanged (the reader percent-decodes values and splits the path at `/`),
+    /// and the string `__HIVE_DEFAULT_PARTITION__`, which the reader takes as NULL, written as `%5F_HIVE_DEFAULT_PARTITION__`.
     /// Other characters stay as they are, so the paths of other values do not change.
     ASTPtr buildHivePartitionValueAST(ASTPtr value)
     {
         auto text = makeASTFunction("toString", std::move(value));
         text = makeASTFunction("replaceAll", text, make_intrusive<ASTLiteral>("%"), make_intrusive<ASTLiteral>("%25"));
-        return makeASTFunction("replaceAll", text, make_intrusive<ASTLiteral>("/"), make_intrusive<ASTLiteral>("%2F"));
+        text = makeASTFunction("replaceAll", text, make_intrusive<ASTLiteral>("/"), make_intrusive<ASTLiteral>("%2F"));
+        return makeASTFunction(
+            "replaceRegexpOne",
+            text,
+            make_intrusive<ASTLiteral>("^__HIVE_DEFAULT_PARTITION__$"),
+            make_intrusive<ASTLiteral>("%5F_HIVE_DEFAULT_PARTITION__"));
     }
 
     /// Builds AST for hive partition path format

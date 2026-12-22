@@ -4,12 +4,13 @@
 -- { echo }
 
 -- With `partition_strategy = 'hive'` each partition value is written with `%` and `/` escaped, so that it reads back
--- as it was written (the reader percent-decodes values and splits the path at `/`). Other values keep their plain
--- directory names.
+-- as it was written (the reader percent-decodes values and splits the path at `/`), and the string
+-- `__HIVE_DEFAULT_PARTITION__` is written as `%5F_HIVE_DEFAULT_PARTITION__`, so that it does not read back as NULL.
+-- Other values keep their plain directory names.
 
 INSERT INTO FUNCTION s3(s3_conn, filename = {CLICKHOUSE_DATABASE:String} || '/05841', format = Parquet, partition_strategy = 'hive', structure = 'rid Int64, p String')
 PARTITION BY p
-SELECT number AS rid, ['a/b', 'a%20b', '100%', 'a b', 'é', '', 'x=y'][number + 1] AS p FROM numbers(7);
+SELECT number AS rid, ['a/b', 'a%20b', '100%', 'a b', 'é', '', 'x=y', '__HIVE_DEFAULT_PARTITION__'][number + 1] AS p FROM numbers(8);
 
 SELECT rid, p, replaceRegexpOne(_path, '^.*/05841/(.*)/[0-9]+\\.parquet$', '\\1') AS dir
 FROM s3(s3_conn, filename = {CLICKHOUSE_DATABASE:String} || '/05841/**.parquet', format = Parquet)
