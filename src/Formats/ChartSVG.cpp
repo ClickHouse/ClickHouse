@@ -30,12 +30,12 @@ constexpr size_t NUM_COLORS = 8;
 /// so the order of the rest of the colors is different in the light theme.
 struct Theme
 {
-    const char * surface;
-    const char * primary_text;
-    const char * secondary_text;
-    const char * grid;
-    const char * axis;
-    ChartColor series[NUM_COLORS];
+    const char * surface = nullptr;
+    const char * primary_text = nullptr;
+    const char * secondary_text = nullptr;
+    const char * grid = nullptr;
+    const char * axis = nullptr;
+    ChartColor series[NUM_COLORS] = {};
 };
 
 constexpr Theme LIGHT_THEME
