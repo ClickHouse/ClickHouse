@@ -71,7 +71,7 @@ std::string getHostFromConfig(const Poco::Util::AbstractConfiguration & config, 
     std::string host = config.getString(key);
 
     const char * reason = nullptr;
-    in_addr ipv4;
+    in_addr ipv4{};
     if (host.empty())
         reason = "it is empty";
     else if (std::ranges::any_of(host, [](char c) { return isWhitespaceASCII(c) || isControlASCII(c) || c == '\x7f'; }))
