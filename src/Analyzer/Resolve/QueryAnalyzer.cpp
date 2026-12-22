@@ -2084,11 +2084,19 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
                 stack.pop();
 
                 if (auto * column_node = typeid_cast<ColumnNode *>(node))
+                {
                     if (column_node->hasExpression())
                     {
                         resolveExpressionNode(column_node->getExpression(), scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
                         correctColumnExpressionType(*column_node, scope.context);
                     }
+                }
+                else
+                {
+                    for (const auto & child : node->getChildren())
+                        if (child)
+                            stack.push(child.get());
+                }
             }
         }
     }
