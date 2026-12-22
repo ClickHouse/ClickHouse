@@ -56,7 +56,7 @@ SELECT '-- key types';
 SELECT 'INNER k32', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom_grace_probe AS p INNER JOIN join_bloom_grace_build AS b ON p.k32 = b.k32 SETTINGS log_comment = 'join_bloom_grace_inner_k32';
 SELECT 'INNER fs16', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom_grace_probe AS p INNER JOIN join_bloom_grace_build AS b ON p.fs16 = b.fs16 SETTINGS log_comment = 'join_bloom_grace_inner_fs16';
 SELECT 'INNER lcs', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom_grace_probe AS p INNER JOIN join_bloom_grace_build AS b ON p.lcs = b.lcs SETTINGS log_comment = 'join_bloom_grace_inner_lcs';
--- A nullable join key uses an exact runtime filter.
+-- A nullable join key gets the Bloom filter of its nested values.
 SELECT 'INNER k nk', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom_grace_probe AS p INNER JOIN join_bloom_grace_build AS b ON p.k = b.nk SETTINGS log_comment = 'join_bloom_grace_inner_k_nk';
 SELECT 'INNER nk', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom_grace_probe AS p INNER JOIN join_bloom_grace_build AS b ON p.nk = b.nk SETTINGS log_comment = 'join_bloom_grace_nullable';
 
