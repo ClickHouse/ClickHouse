@@ -5,6 +5,8 @@
 #include <DataTypes/DataTypeString.h>
 #include <pcg_random.hpp>
 #include <Common/randomSeed.h>
+#include <base/arithmeticOverflow.h>
+#include <base/defines.h>
 #include <base/simd.h>
 
 #include <cstring>
@@ -61,45 +63,73 @@ public:
 
         pcg64_fast rng(randomSeed());
 
-        auto generate = [](UInt8 * out, UInt64 rand0, UInt64 rand1)
-        {
-            const UInt64 rand[2] = {rand0, rand1};
-            UInt16x8 words;
-            SIMD::load(words, rand);
-            /// Printable characters are from range [32; 126].
-            /// https://lemire.me/blog/2016/06/27/a-fast-alternative-to-the-modulo-reduction/
-            const UInt16x8 scaled = __builtin_convertvector((__builtin_convertvector(words, UInt32x8) * 95u) >> 16, UInt16x8) + 32;
-            SIMD::store(out, __builtin_convertvector(scaled, UInt8x8));
-        };
-
         const IColumn & length_column = *arguments[0].column;
-
-        IColumn::Offset offset = 0;
-        for (size_t row_num = 0; row_num < input_rows_count; ++row_num)
+        if (input_rows_count && isColumnConst(length_column))
         {
-            size_t length = length_column.getUInt(row_num);
-            if (length > (1 << 30))
-                throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too large string size in function {}", getName());
+            /// All rows have the same length, so the strings are one block of `length * input_rows_count` characters.
+            const size_t length = length_column.getUInt(0);
+            checkLength(length);
+            size_t total_size = 0;
+            if (common::mulOverflow(length, input_rows_count, total_size))
+                throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too large string size in function {}", name);
 
-            IColumn::Offset next_offset = offset + length;
-            data_to.resize(next_offset);
-            offsets_to[row_num] = next_offset;
+            data_to.resize(total_size);
+            IColumn::Offset offset = 0;
+            for (size_t row_num = 0; row_num < input_rows_count; ++row_num)
+            {
+                offset += length;
+                offsets_to[row_num] = offset;
+            }
+            generateChars(rng, data_to.data(), 0, total_size);
+        }
+        else
+        {
+            IColumn::Offset offset = 0;
+            for (size_t row_num = 0; row_num < input_rows_count; ++row_num)
+            {
+                const size_t length = length_column.getUInt(row_num);
+                checkLength(length);
 
-            auto * data_to_ptr = data_to.data();    /// avoid assert on array indexing after end
-            size_t pos = offset;
-            const size_t end = offset + length;
-            /// Eight characters per iteration from two 64-bit random values, 16 bits each, scaled with a vector
-            /// multiply-high and packed to bytes: one `pmulhuw` plus `packuswb` on x86. We have padding in column
-            /// buffers that we can overwrite, so the tail of up to four characters is produced the same way.
-            for (; pos + 4 < end; pos += 8)
-                generate(data_to_ptr + pos, rng(), rng());
-            if (pos < end)
-                generate(data_to_ptr + pos, rng(), 0);
-
-            offset = next_offset;
+                const IColumn::Offset next_offset = offset + length;
+                data_to.resize(next_offset);
+                offsets_to[row_num] = next_offset;
+                generateChars(rng, data_to.data(), offset, next_offset);
+                offset = next_offset;
+            }
         }
 
         return col_to;
+    }
+
+private:
+    static void checkLength(size_t length)
+    {
+        if (length > (1 << 30))
+            throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too large string size in function {}", name);
+    }
+
+    /// Fills `data[begin, end)` with random characters.
+    ALWAYS_INLINE static void generateChars(pcg64_fast & rng, UInt8 * data, size_t begin, size_t end)
+    {
+        size_t pos = begin;
+        /// Eight characters per iteration from two 64-bit random values, 16 bits each, scaled with a vector
+        /// multiply-high and packed to bytes: one `pmulhuw` plus `packuswb` on x86. We have padding in column
+        /// buffers that we can overwrite, so the tail of up to four characters is produced the same way.
+        for (; pos + 4 < end; pos += 8)
+            generate(data + pos, rng(), rng());
+        if (pos < end)
+            generate(data + pos, rng(), 0);
+    }
+
+    ALWAYS_INLINE static void generate(UInt8 * out, UInt64 rand0, UInt64 rand1)
+    {
+        const UInt64 rand[2] = {rand0, rand1};
+        UInt16x8 words;
+        SIMD::load(words, rand);
+        /// Printable characters are from range [32; 126].
+        /// https://lemire.me/blog/2016/06/27/a-fast-alternative-to-the-modulo-reduction/
+        const UInt16x8 scaled = __builtin_convertvector((__builtin_convertvector(words, UInt32x8) * 95u) >> 16, UInt16x8) + 32;
+        SIMD::store(out, __builtin_convertvector(scaled, UInt8x8));
     }
 };
 
