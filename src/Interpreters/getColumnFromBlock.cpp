@@ -173,8 +173,10 @@ ColumnPtr tryGetSubcolumnFromBlock(const Block & block, const DataTypePtr & requ
         return castColumn({element_column, element_type, ""}, requested_subcolumn.type);
 
     bool is_dynamic = elem->type->hasDynamicStructure() || requested_column_type->hasDynamicStructure();
-    const bool types_differ = !elem->type->equals(*requested_column_type);
-    const bool is_map_key_exists = types_differ && SerializationMap::isKeyExistsSubcolumnInType(*requested_column_type, subcolumn_name);
+    const bool may_need_parent_cast = is_dynamic || SerializationMap::mayBeKeyExistsSubcolumnName(subcolumn_name);
+    const bool types_differ = may_need_parent_cast && !elem->type->equals(*requested_column_type);
+    const bool is_map_key_exists = types_differ && !is_dynamic
+        && SerializationMap::isKeyExistsSubcolumnInType(*requested_column_type, subcolumn_name);
 
     /// Cast the parent to the requested type first, then extract, when the block's type lacks the subcolumn
     /// (an older type after a metadata-only `ALTER MODIFY COLUMN T -> Nullable(T)`, or a type without the

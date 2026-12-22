@@ -115,7 +115,8 @@ IMergeTreeReader::IMergeTreeReader(
         const auto & column_to_read = columns_to_read.emplace_back(std::move(column_and_serialization_in_part.column));
         auto & serialization = column_and_serialization_in_part.serialization;
 
-        if (!column_and_serialization_in_part.frozen && column.isSubcolumn())
+        if (!column_and_serialization_in_part.frozen && column.isSubcolumn()
+            && SerializationMap::mayBeKeyExistsSubcolumnName(column.getSubcolumnName()))
         {
             const auto parent_in_part = part_columns.tryGetPhysical(column_to_read.getNameInStorage());
             if (parent_in_part

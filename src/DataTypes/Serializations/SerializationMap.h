@@ -65,6 +65,9 @@ public:
 
     /// Whether a resolved subcolumn is really the presence flag of one key (`m.exists_<key>`).
     static bool isKeyExistsSubcolumn(const SubstreamPath & path);
+    /// Fast O(1) guard + exact check for whether `subcolumn_name` resolves to a `Map` `exists_<key>` subcolumn.
+    /// Avoids calling `IDataType::equals` on unrelated types with expensive equality (e.g. `JSON` with many typed paths).
+    static bool mayBeKeyExistsSubcolumnName(std::string_view subcolumn_name);
     static bool isKeyExistsSubcolumnInType(const IDataType & type, std::string_view subcolumn_name);
 
     void serializeBinary(const Field & field, WriteBuffer & ostr, const FormatSettings & settings) const override;
