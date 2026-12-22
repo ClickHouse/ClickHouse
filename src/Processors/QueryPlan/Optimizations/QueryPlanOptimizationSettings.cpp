@@ -539,6 +539,8 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
     if (from->canUseParallelReplicasOnFollower())
         distributed_group_by_top_k = from->getSettingsRef()[Setting::distributed_group_by_top_k];
     distributed_plan_local_object = from->getDistributedPlanLocalObject();
+    if (from->hasQueryContext())
+        distributed_plan_query_context = from->getQueryContext();
     max_parallel_replicas = from->getSettingsRef()[Setting::max_parallel_replicas];
     query_folded_constants = from->getQueryFoldedConstantsCache();
     if (auto cluster_name = from->getSettingsRef()[Setting::cluster_for_parallel_replicas].value; !cluster_name.empty())

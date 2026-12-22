@@ -123,6 +123,7 @@ namespace FailPoints
 {
     extern const char storage_merge_tree_background_clear_old_parts_pause[];
     extern const char storage_merge_tree_load_mutations_pause_before_read[];
+    extern const char storage_merge_tree_load_mutations_pause_after_failed_read[];
     extern const char mt_merge_selecting_task_pause_when_scheduled[];
     extern const char mt_select_parts_to_mutate_no_free_threads[];
     extern const char mt_select_parts_to_mutate_max_part_size[];
@@ -1961,6 +1962,7 @@ void CurrentlyMergingPartsTagger::finalize()
         storage.current_parts_postpone_reasons.erase(part->name);
     }
 
+    ++storage.finished_background_operations;
     storage.currently_processing_in_background_condition.notify_all();
 }
 
@@ -3116,13 +3118,14 @@ std::optional<MergeTreeMutationEntry> StorageMergeTree::loadMutationEntry(const 
     {
         return std::make_optional<MergeTreeMutationEntry>(disk, relative_data_path, file_name);
     }
-    catch (const Exception & e)
+    catch (const std::exception & e)
     {
         /// A readonly table over the directory of a live table (`table_disk` on a shared `plain_rewritable` endpoint)
         /// does not own the entries: the owner removes one at any moment (`KILL MUTATION`, `clearOldMutations`), also
-        /// between the listing and this read. The table cannot load without the entry - a part below its version
-        /// would miss the commands - so the load fails, but with the reason instead of a missing object: the error
-        /// is transient, and the caller can retry once the metadata of the disk, which still lists the entry, is reloaded.
+        /// between the listing and this read (on Azure the read throws the SDK's own exception, not an `Exception`).
+        /// The table cannot load without the entry - a part below its version would miss the commands - so the load
+        /// waits until the reloaded metadata of the disk no longer lists the entry and fails with the reason instead
+        /// of a missing object.
         /// Convert the error only when the probe proves that the metadata still lists the entry, but its object is
         /// gone. If the probe itself fails, the original read failure is the more useful one.
         /// The same holds for a `leader_election` table that does not hold the lease (a follower, or a node that
@@ -3132,14 +3135,20 @@ std::optional<MergeTreeMutationEntry> StorageMergeTree::loadMutationEntry(const 
         if (owns_entries)
             throw;
 
+        FailPointInjection::pauseFailPoint(FailPoints::storage_merge_tree_load_mutations_pause_after_failed_read);
+
+        const String path = pathToGenericString(fs::path(relative_data_path) / file_name);
         bool object_exists = true;
         try
         {
-            object_exists = disk->checkUniqueId(disk->getUniqueId(pathToGenericString(fs::path(relative_data_path) / file_name)));
+            object_exists = disk->checkUniqueId(disk->getUniqueId(path));
         }
         catch (...)
         {
-            tryLogCurrentException(log, fmt::format("While checking whether the mutation entry {} still exists", file_name));
+            /// Another table on the same disk may have reloaded its metadata since the read, which then no longer lists the entry.
+            object_exists = getCurrentExceptionCode() != ErrorCodes::FILE_DOESNT_EXIST;
+            if (object_exists)
+                tryLogCurrentException(log, fmt::format("While checking whether the mutation entry {} still exists", file_name));
         }
 
         if (object_exists)
@@ -3154,15 +3163,39 @@ std::optional<MergeTreeMutationEntry> StorageMergeTree::loadMutationEntry(const 
             return std::nullopt;
         }
 
+        /// The owner rewrites the metadata that the disk loads some time after a change (`metadata_snapshot_write_delay_ms`),
+        /// so wait until the reloaded metadata no longer lists the entry: a new construction of the table then loads a newer state.
+        static constexpr UInt64 max_wait_ms = 30000;
+        bool still_listed = true;
+        Stopwatch watch;
+        for (size_t backoff_ms = 100;; backoff_ms = std::min<size_t>(backoff_ms * 2, 1000))
+        {
+            try
+            {
+                disk->refresh(/*not_sooner_than_milliseconds=*/ 0);
+                still_listed = disk->existsFile(path);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, fmt::format("While reloading the metadata of the disk {}", backQuoteIfNeed(disk->getName())));
+            }
+            if (!still_listed || watch.elapsedMilliseconds() >= max_wait_ms)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(backoff_ms));
+        }
+
+        if (still_listed)
+            throw Exception(
+                ErrorCodes::TIMEOUT_EXCEEDED,
+                "The mutation entry {} of the readonly table {} was removed by the table that owns the directory while this "
+                "table was loading it, and the metadata of the disk {} still lists it after {} ms. The read failed with: {}",
+                file_name, getStorageID().getNameForLogs(), backQuoteIfNeed(disk->getName()), watch.elapsedMilliseconds(), e.what());
+
         throw Exception(
             ErrorCodes::FILE_DOESNT_EXIST,
             "The mutation entry {} of the readonly table {} was removed by the table that owns the directory while this "
-            "table was loading it. Reload the metadata of the disk (SYSTEM DROP DISK METADATA CACHE {}) and retry the "
-            "attach. The read failed with: {}",
-            file_name,
-            getStorageID().getNameForLogs(),
-            backQuoteIfNeed(disk->getName()),
-            e.message());
+            "table was loading it. The read failed with: {}",
+            file_name, getStorageID().getNameForLogs(), e.what());
     }
 }
 
@@ -3565,6 +3598,16 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
 
     const auto select_in_partition = [&]() -> std::expected<FutureMergedMutatedPartPtr, SelectMergeFailure>
     {
+        /// Nothing wakes the waits below when the query is cancelled, so they check its status between slices and when they end.
+        QueryStatusPtr query_status;
+        if (auto query_context = CurrentThread::tryGetQueryContext())
+            query_status = query_context->getProcessListElementSafe();
+        const auto check_query_status = [&]
+        {
+            if (query_status)
+                query_status->checkTimeLimit(OverflowMode::THROW);
+        };
+
         while (true)
         {
             auto timeout = saturatedMilliseconds((*getSettings())[MergeTreeSetting::lock_acquire_timeout_for_background_operations].totalMilliseconds());
@@ -3577,6 +3620,7 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
                 bool ok = false;
                 for (Int64 i = 0; i < attempts; ++i)
                 {
+                    check_query_status();
                     std::this_thread::sleep_for(poll_interval);
                     if (memory_check = is_background_memory_usage_ok(); memory_check.has_value())
                     {
@@ -3584,6 +3628,7 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
                         break;
                     }
                 }
+                check_query_status();
                 if (!ok)
                     return std::unexpected(SelectMergeFailure{
                         .reason = SelectMergeFailure::Reason::CANNOT_SELECT,
@@ -3621,7 +3666,23 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
                     if (on_wait_for_running_merges)
                         on_wait_for_running_merges();
 
-                    if (std::cv_status::timeout == currently_processing_in_background_condition.wait_for(lock, timeout))
+                    constexpr auto check_period = std::chrono::milliseconds(1000);
+                    const UInt64 finished_before = finished_background_operations;
+                    const auto merge_finished = [&] { return finished_background_operations != finished_before; };
+                    bool notified = false;
+                    Stopwatch watch;
+                    while (!notified)
+                    {
+                        check_query_status();
+                        const auto elapsed = std::chrono::milliseconds(static_cast<Int64>(watch.elapsedMilliseconds()));
+                        if (elapsed >= timeout)
+                            break;
+                        notified = currently_processing_in_background_condition.wait_for(
+                            lock, std::min(timeout - elapsed, check_period), merge_finished);
+                    }
+                    check_query_status();
+
+                    if (!notified)
                         return std::unexpected(SelectMergeFailure{
                             .reason = SelectMergeFailure::Reason::CANNOT_SELECT,
                             .explanation = PreformattedMessage::create("Timeout ({} ms) while waiting for already running merges before running OPTIMIZE with FINAL.", timeout_ms),
@@ -3655,6 +3716,9 @@ bool StorageMergeTree::merge(
     PreformattedMessage & out_disable_reason,
     bool optimize_skip_merged_partitions)
 {
+    /// Only `OPTIMIZE` calls this; a table-wide `OPTIMIZE ... FINAL` calls it once per partition.
+    CurrentThread::checkIfNotCancelled();
+
     auto table_lock_holder = lockForShare(RWLockImpl::NO_QUERY, (*getSettings())[MergeTreeSetting::lock_acquire_timeout_for_background_operations]);
     StorageMetadataPtr metadata_snapshot;  // assigned under the lock below; used later when constructing the merge task
 

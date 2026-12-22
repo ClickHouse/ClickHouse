@@ -4,7 +4,6 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Processors/Chunk.h>
-#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <base/scope_guard.h>
 
@@ -54,7 +53,7 @@ std::optional<Chunk> ReadFromDistributedPlanSource::tryGenerate()
         {
             started = true;
             distributed_query_executor = createDistributedQueryExecutor(
-                unique_query_id, distributed_query_plan, task_to_host_map, CurrentThread::tryGetQueryContext(), cancellation, cancellation->getWakeup());
+                unique_query_id, distributed_query_plan, task_to_host_map, context, cancellation, cancellation->getWakeup());
             distributed_query_executor->start();
         }
 
