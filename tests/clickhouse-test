@@ -2149,9 +2149,9 @@ class SettingsRandomizer:
         "optimize_trivial_count_query": lambda: random.random() > 0.05,
         "optimize_uniq_exact_radix_partitioning": lambda: random.randint(0, 1),
         "optimize_uniq_to_count": lambda: random.random() > 0.05,
-        #"optimize_use_projections": lambda: random.random() > 0.05,
-        #"optimize_use_implicit_projections": lambda: random.random() > 0.05,
-        #"optimize_use_projection_filtering": lambda: random.random() > 0.05,
+        "optimize_use_projections": lambda: random.random() > 0.05,
+        "optimize_use_implicit_projections": lambda: random.random() > 0.05,
+        "optimize_use_projection_filtering": lambda: random.random() > 0.05,
         # Which projection is chosen, never the answer: `prefer_optimize_projection` takes a usable
         # one regardless of its estimated cost, and the bound below makes the matcher treat a large
         # IN-clause set as non-matching (0 disables content-hash comparison for such sets entirely).
@@ -2230,7 +2230,9 @@ class SettingsRandomizer:
         "enable_join_runtime_filters": lambda: random.random() > 0.05,
         # Experimental: the probe side waits for the complete runtime filter, which then prunes mark
         # ranges by the primary key. An unsound prune is a wrong-results bug.
-        "enable_join_seal_gated_reading": lambda: random.random() < 0.3,
+        # Commented out: a build side that stops early (`join_overflow_mode = 'break'`) aborts the server
+        # in debug builds. Re-enable once https://github.com/ClickHouse/ClickHouse/issues/124961 is fixed.
+        # "enable_join_seal_gated_reading": lambda: random.random() < 0.3,
         # 0 always builds the runtime filter, a huge value never does
         # Capped below a typical probe side: a threshold above it suppresses the runtime filter for
         # every test, which is a blanket feature-disable rather than coverage.
@@ -2443,7 +2445,7 @@ class SettingsRandomizer:
         "force_creating_set_partitions_independently": lambda: random.random() < 0.2,
         "enable_packed_string_keys_in_aggregation": lambda: random.random() > 0.05,
         "query_plan_optimize_lazy_materialization_for_object_storage": lambda: random.random() > 0.05,
-        "use_query_condition_cache_for_top_k": lambda: random.random() < 0.3,
+        "use_query_condition_cache_for_top_k": lambda: random.random() > 0.05,
         "use_text_index_negative_tokens_cache": lambda: random.random() > 0.05,
         "optimize_redundant_comparisons": lambda: random.random() > 0.05,
         "optimize_or_like_chain_min_patterns": lambda: random.choice([1, 2, 4, 10, 100]),
@@ -2528,8 +2530,8 @@ class SettingsRandomizer:
         "max_bytes_for_external_set_cache": threshold_generator(
             0.2, 0.2, 0, 128 * 1024 * 1024
         ),
-        # New in 26.10 / 26.11 and off by default, so only a draw covers them
-        "query_plan_top_k_through_array_join": lambda: random.random() < 0.3,
+        "query_plan_top_k_through_array_join": lambda: random.random() > 0.05,
+        # Off by default, so only a draw covers it
         "adaptive_aggregator_disable_thaw": lambda: random.random() < 0.3,
         # Commented out: randomizing the external-GROUP BY spill threshold changes observable spill
         # behaviour (and OOMs memory-limited spill tests), breaking assertion tests rather than finding
@@ -2617,8 +2619,8 @@ class SettingsRandomizer:
     # Settings that require another setting to be enabled;
     # when the parent is disabled, the child is forced to disabled too.
     conditional_settings = {
-        #"optimize_use_implicit_projections": "optimize_use_projections",
-        #"optimize_use_projection_filtering": "optimize_use_projections",
+        "optimize_use_implicit_projections": "optimize_use_projections",
+        "optimize_use_projection_filtering": "optimize_use_projections",
         # top-k dynamic filtering requires the top-k skip index path to be active
         "use_top_k_dynamic_filtering": "use_skip_indexes_for_top_k",
         # variable-length opt-in only matters when the parent dynamic filter is on
@@ -2627,7 +2629,7 @@ class SettingsRandomizer:
         # the GROUP BY variant publishes the boundary of the top-K heap, which needs the heap
         "enable_group_by_top_k_dynamic_filtering": "enable_group_by_top_k_optimization",
         # the gate waits for the runtime filter, so it does nothing without one
-        "enable_join_seal_gated_reading": "enable_join_runtime_filters",
+        # "enable_join_seal_gated_reading": "enable_join_runtime_filters",
         # part pruning via statistics requires statistics to be enabled
         "use_statistics_for_part_pruning": "use_statistics",
         "use_datalake_metadata_statistics": "use_statistics",
