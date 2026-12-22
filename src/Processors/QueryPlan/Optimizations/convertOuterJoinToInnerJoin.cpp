@@ -3,6 +3,7 @@
 #include <Common/typeid_cast.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/IJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
@@ -62,8 +63,16 @@ static size_t tryConvertOuterJoinToInnerJoinLegacy(QueryPlan::Node * parent_node
     auto updated_table_join = std::make_shared<TableJoin>(table_join);
     updated_table_join->setKind(JoinKind::Inner);
 
+    JoinSpecPtr updated_join_spec;
+    if (const auto & join_spec = join->getJoinSpec())
+    {
+        auto updated = std::make_shared<JoinSpec>(*join_spec);
+        updated->kind = JoinKind::Inner;
+        updated_join_spec = std::move(updated);
+    }
+
     auto updated_join = join->getJoin()->clone(updated_table_join, left_stream_input_header, right_stream_input_header);
-    join->setJoin(std::move(updated_join));
+    join->setJoin(std::move(updated_join), std::move(updated_join_spec));
 
     return 1;
 }
