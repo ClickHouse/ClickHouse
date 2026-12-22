@@ -5,7 +5,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <algorithm>
-#include <numeric>
+#include <Common/iota.h>
 
 
 namespace DB
@@ -62,7 +62,7 @@ void EnumValues<T>::buildLookupStructures(ValidationMode validation_mode)
 
     /// Build name-sorted index for binary search on names
     name_sorted_index.resize(n);
-    std::iota(name_sorted_index.begin(), name_sorted_index.end(), static_cast<uint16_t>(0));
+    iota(name_sorted_index.data(), name_sorted_index.size(), UInt16{0});
 
     ::sort(name_sorted_index.begin(), name_sorted_index.end(), [this](uint16_t a, uint16_t b)
     {
@@ -114,8 +114,8 @@ void EnumValues<T>::buildLookupStructures(ValidationMode validation_mode)
     }
     else
     {
-        /// Enum16: use direct lookup if range is small enough
-        use_direct_value_lookup = (range <= DIRECT_LOOKUP_THRESHOLD);
+        /// Enum16: use direct lookup if the range is small or dense. Indexes must stay below `INVALID_INDEX`.
+        use_direct_value_lookup = range <= DIRECT_LOOKUP_THRESHOLD || (range <= 2 * n && n < INVALID_INDEX);
     }
 
     if (use_direct_value_lookup)
@@ -268,7 +268,7 @@ std::unordered_set<T> EnumValues<T>::getSetOfAllValues() const
 
 template <typename T>
 template <typename TValues>
-bool EnumValues<T>::containsAll(const TValues & rhs_values) const
+[[nodiscard]] bool EnumValues<T>::containsAll(const TValues & rhs_values) const
 {
     auto check = [&](const auto & value)
     {

@@ -1,3 +1,5 @@
+#include <Core/Settings.h>
+#include <Interpreters/Context.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionState.h>
 #include <AggregateFunctions/IAggregateFunction.h>
@@ -15,6 +17,8 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <Common/scope_guard_safe.h>
+
+#include <optional>
 
 
 namespace DB
@@ -44,32 +48,32 @@ public:
     explicit FunctionArrayReduce(AggregateFunctionPtr aggregate_function_)
         : aggregate_function(std::move(aggregate_function_)) {}
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    bool isVariadic() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     /// With a non-deterministic aggregate this must stay off: the default implementation executes the
     /// function on a single row and replicates the result to the whole block, which turns per-row draws
     /// into one draw for the query. `executeImpl` materializes a constant array argument itself.
-    bool useDefaultImplementationForConstants() const override { return aggregate_function->isDeterministic(); }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return aggregate_function->isDeterministic(); }
     /// As we parse the function name and deal with arrays we don't want to default NULL handler, which will hide
     /// nullability from us (which also means hidden from the aggregate functions)
-    bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
     /// Same for low cardinality. We want to return exactly what the aggregate function returns, no meddling
-    bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0}; }
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0}; }
 
     /// Documentation-only — the result type is the named aggregate function's
     /// result type, resolved at query time from the const-string first argument.
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         return "(const String, Array, ...) -> Any";
     }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & /*arguments*/) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & /*arguments*/) const override
     {
         return aggregate_function->getResultType();
     }
@@ -77,11 +81,11 @@ public:
     /// The aggregate that the string argument names decides this: a `groupArraySample` without a seed
     /// makes the expression non-deterministic, and both the filter push-down and constant folding have
     /// to see that. A deterministic aggregate - the overwhelmingly common case - is unaffected.
-    bool isDeterministic() const override { return aggregate_function->isDeterministic(); }
-    bool isDeterministicInScopeOfQuery() const override { return aggregate_function->isDeterministic(); }
-    bool isSuitableForConstantFolding() const override { return aggregate_function->isDeterministic(); }
+    [[nodiscard]] bool isDeterministic() const override { return aggregate_function->isDeterministic(); }
+    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return aggregate_function->isDeterministic(); }
+    [[nodiscard]] bool isSuitableForConstantFolding() const override { return aggregate_function->isDeterministic(); }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
 
 private:
     AggregateFunctionPtr aggregate_function;
@@ -100,7 +104,7 @@ ColumnPtr FunctionArrayReduce::executeImpl(const ColumnsWithTypeAndName & argume
     const size_t num_arguments_columns = arguments.size() - 1;
 
     VectorWithMemoryTracking<const IColumn *> aggregate_arguments_vec(num_arguments_columns);
-    const ColumnArray::Offsets * offsets = nullptr;
+    std::optional<ColumnArray::OffsetsView> offsets;
 
     for (size_t i = 0; i < num_arguments_columns; ++i)
     {
@@ -112,18 +116,18 @@ ColumnPtr FunctionArrayReduce::executeImpl(const ColumnsWithTypeAndName & argume
             col = col_no_lowcardinality.get();
         }
 
-        const ColumnArray::Offsets * offsets_i = nullptr;
+        std::optional<ColumnArray::OffsetsView> offsets_i;
         if (const ColumnArray * arr = checkAndGetColumn<ColumnArray>(col))
         {
             aggregate_arguments_vec[i] = &arr->getData();
-            offsets_i = &arr->getOffsets();
+            offsets_i = arr->getOffsets();
         }
         else if (const ColumnConst * const_arr = checkAndGetColumnConst<ColumnArray>(col))
         {
             materialized_columns.emplace_back(const_arr->convertToFullColumn());
             const auto & materialized_arr = typeid_cast<const ColumnArray &>(*materialized_columns.back());
             aggregate_arguments_vec[i] = &materialized_arr.getData();
-            offsets_i = &materialized_arr.getOffsets();
+            offsets_i = materialized_arr.getOffsets();
         }
         else
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} as argument of function {}", col->getName(), getName());
@@ -271,7 +275,11 @@ private:
 
         auto action = NullsAction::EMPTY;
         AggregateFunctionProperties properties;
-        return AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
+        auto aggregate_function = AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
+        /// Not for stored definitions, see `Context::shouldCheckAggregateFunctionsAgainstSettings`.
+        if (getContext()->shouldCheckAggregateFunctionsAgainstSettings())
+            aggregate_function->checkAllowedBySettings(getContext()->getSettingsRef());
+        return aggregate_function;
     }
 };
 

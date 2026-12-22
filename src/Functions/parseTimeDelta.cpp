@@ -44,57 +44,61 @@ namespace
 
     using Float64OrError = std::expected<Float64, ParseTimeDeltaError>;
 
-    const UnorderedMapWithMemoryTracking<std::string_view, Float64> time_unit_to_float =
+    /// Built on first use rather than by a static initializer.
+    const UnorderedMapWithMemoryTracking<std::string_view, Float64> & time_unit_to_float()
     {
-        {"years", 365 * 24 * 3600},
-        {"year", 365 * 24 * 3600},
-        {"yr", 365 * 24 * 3600},
-        {"y", 365 * 24 * 3600},
+        static const UnorderedMapWithMemoryTracking<std::string_view, Float64> map{
+            {"years", 365 * 24 * 3600},
+            {"year", 365 * 24 * 3600},
+            {"yr", 365 * 24 * 3600},
+            {"y", 365 * 24 * 3600},
 
-        {"months", 30.5 * 24 * 3600},
-        {"month", 30.5 * 24 * 3600},
-        {"mo", 30.5 * 24 * 3600},
+            {"months", 30.5 * 24 * 3600},
+            {"month", 30.5 * 24 * 3600},
+            {"mo", 30.5 * 24 * 3600},
 
-        {"weeks", 7 * 24 * 3600},
-        {"week", 7 * 24 * 3600},
-        {"w", 7 * 24 * 3600},
+            {"weeks", 7 * 24 * 3600},
+            {"week", 7 * 24 * 3600},
+            {"w", 7 * 24 * 3600},
 
-        {"days", 24 * 3600},
-        {"day", 24 * 3600},
-        {"d", 24 * 3600},
+            {"days", 24 * 3600},
+            {"day", 24 * 3600},
+            {"d", 24 * 3600},
 
-        {"hours", 3600},
-        {"hour", 3600},
-        {"hr", 3600},
-        {"h", 3600},
+            {"hours", 3600},
+            {"hour", 3600},
+            {"hr", 3600},
+            {"h", 3600},
 
-        {"minutes", 60},
-        {"minute", 60},
-        {"min", 60},
-        {"m", 60},
+            {"minutes", 60},
+            {"minute", 60},
+            {"min", 60},
+            {"m", 60},
 
-        {"seconds", 1},
-        {"second", 1},
-        {"sec", 1},
-        {"s", 1},
+            {"seconds", 1},
+            {"second", 1},
+            {"sec", 1},
+            {"s", 1},
 
-        {"milliseconds", 1e-3},
-        {"millisecond", 1e-3},
-        {"millisec", 1e-3},
-        {"ms", 1e-3},
+            {"milliseconds", 1e-3},
+            {"millisecond", 1e-3},
+            {"millisec", 1e-3},
+            {"ms", 1e-3},
 
-        {"microseconds", 1e-6},
-        {"microsecond", 1e-6},
-        {"microsec", 1e-6},
-        {"μs", 1e-6}, // U+03BC = Greek letter mu
-        {"µs", 1e-6}, // U+00B5 = micro symbol
-        {"us", 1e-6},
+            {"microseconds", 1e-6},
+            {"microsecond", 1e-6},
+            {"microsec", 1e-6},
+            {"μs", 1e-6}, // U+03BC = Greek letter mu
+            {"µs", 1e-6}, // U+00B5 = micro symbol
+            {"us", 1e-6},
 
-        {"nanoseconds", 1e-9},
-        {"nanosecond", 1e-9},
-        {"nanosec", 1e-9},
-        {"ns", 1e-9},
-    };
+            {"nanoseconds", 1e-9},
+            {"nanosecond", 1e-9},
+            {"nanosec", 1e-9},
+            {"ns", 1e-9},
+        };
+        return map;
+    }
 
     /** Prints amount of seconds in form of:
      * "1 year 2 months 4 weeks 12 days 3 hours 1 minute 33 seconds".
@@ -137,13 +141,13 @@ namespace
             return std::make_shared<FunctionParseTimeDelta>(name_, error_handling_);
         }
 
-        String getName() const override { return function_name; }
+        [[nodiscard]] String getName() const override { return function_name; }
 
-        bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+        [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-        size_t getNumberOfArguments() const override { return 1; }
+        [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
 
-        String getSignatureString() const override
+        [[nodiscard]] String getSignatureString() const override
         {
             return error_handling == ParseTimeDeltaErrorHandling::Null
                 ? "(String) -> Nullable(Float64)"
@@ -152,24 +156,24 @@ namespace
 
         /// `parseTimeDelta` distinguished the two arity errors before it adopted the declarative
         /// signature, and its tests pin those codes.
-        int getWrongNumberOfArgumentsErrorCode(size_t number_of_arguments) const override
+        [[nodiscard]] int getWrongNumberOfArgumentsErrorCode(size_t number_of_arguments) const override
         {
             return number_of_arguments < 1 ? ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION : ErrorCodes::TOO_MANY_ARGUMENTS_FOR_FUNCTION;
         }
 
-        DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+        [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
         {
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
         }
 
         /// A `LowCardinality` dictionary always holds the type's default value at index 0, even when no
         /// row references it, so a function that throws on the default value must not be executed on
         /// the whole dictionary - it would fail on entirely valid data.
-        bool canBeExecutedOnDefaultArguments() const override { return false; }
+        [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
 
-        bool useDefaultImplementationForConstants() const override { return true; }
+        [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
-        ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+        [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
         {
             auto col_to = ColumnFloat64::create(input_rows_count);
             auto & res_data = col_to->getData();
@@ -274,17 +278,16 @@ namespace
     { \
         if (!need_message) \
             return std::unexpected(ParseTimeDeltaError{ErrorCodes::BAD_ARGUMENTS, String{}, pattern, {}}); \
-        ParseTimeDeltaErrorArgs error_args; \
-        String error_message = tryGetArgsAndFormat(error_args, pattern, __VA_ARGS__); \
-        return std::unexpected( \
-            ParseTimeDeltaError{ErrorCodes::BAD_ARGUMENTS, std::move(error_message), pattern, std::move(error_args)}); \
+        PreformattedMessage message = PreformattedMessage::create(pattern, __VA_ARGS__); \
+        return std::unexpected(ParseTimeDeltaError{ \
+            ErrorCodes::BAD_ARGUMENTS, std::move(message.text), pattern, std::move(message.format_string_args)}); \
     } while (false)
 
-        Float64OrError parse(std::string_view str, bool need_message) const
+        [[nodiscard]] Float64OrError parse(std::string_view str, bool need_message) const
         {
             Int64 token_tail = 0;
             Int64 token_front = 0;
-            Int64 last_pos = str.length() - 1;
+            Int64 last_pos = static_cast<Int64>(str.length()) - 1;
             Float64 result = 0;
 
             /// ignore '.' and ' ' at the end of string
@@ -351,8 +354,8 @@ namespace
 
                 /// get unit number
                 std::string_view unit = str.substr(token_front, token_tail - token_front);
-                auto iter = time_unit_to_float.find(unit);
-                if (iter == time_unit_to_float.end()) /// not find unit
+                auto iter = time_unit_to_float().find(unit);
+                if (iter == time_unit_to_float().end()) /// not find unit
                 {
                     PARSE_TIME_DELTA_ERROR(
                         "Invalid argument of function {}, can't parse the unit: \"{}\".", getName(), unit);

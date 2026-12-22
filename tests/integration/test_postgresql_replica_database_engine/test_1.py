@@ -248,8 +248,113 @@ def test_concurrent_transactions(started_cluster):
         count2 = instance.query(
             f"SELECT count() FROM (SELECT * FROM test_database.postgresql_replica_{i})"
         )
-        print(int(count1), int(count2), sep=" ")
+        # Reads no column: it must not count the deleted rows, which remain in the nested table.
+        count3 = instance.query(
+            f"SELECT count() FROM test_database.postgresql_replica_{i}"
+        )
+        print(int(count1), int(count2), int(count3), sep=" ")
         assert int(count1) == int(count2)
+        assert int(count1) == int(count3)
+
+
+def test_reinsert_after_concurrent_delete(started_cluster):
+    # The INSERT writes its row to WAL, then waits in `wait_for_gate` (index entries are inserted after the heap
+    # row, in index OID order, so before the primary key) while the DELETE of the same key commits. So the INSERT
+    # commits after the DELETE although its change has the lower LSN.
+    table_name = "test_reinsert_after_concurrent_delete"
+    pg_manager.execute(
+        f"CREATE TABLE {table_name} (key integer NOT NULL, value integer)"
+    )
+    pg_manager.execute(
+        "CREATE FUNCTION wait_for_gate(v integer) RETURNS integer LANGUAGE plpgsql IMMUTABLE AS "
+        "$$ BEGIN PERFORM pg_advisory_xact_lock_shared(4242); RETURN v; END $$"
+    )
+    pg_manager.execute(
+        f"CREATE INDEX {table_name}_gate ON {table_name} (wait_for_gate(value))"
+    )
+    pg_manager.execute(f"ALTER TABLE {table_name} ADD PRIMARY KEY (key)")
+    pg_manager.execute(f"INSERT INTO {table_name} VALUES (1, 1)")
+
+    pg_manager.create_materialized_db(
+        ip=started_cluster.postgres_ip, port=started_cluster.postgres_port
+    )
+    check_tables_are_synchronized(instance, table_name)
+
+    gate = get_postgres_conn(
+        ip=started_cluster.postgres_ip,
+        port=started_cluster.postgres_port,
+        database=True,
+    )
+    gate_cursor = gate.cursor()
+    gate_cursor.execute("SELECT pg_advisory_lock(4242)")
+
+    errors = []
+
+    def insert():
+        try:
+            conn = get_postgres_conn(
+                ip=started_cluster.postgres_ip,
+                port=started_cluster.postgres_port,
+                database=True,
+            )
+            conn.cursor().execute(f"INSERT INTO {table_name} VALUES (1, 2)")
+            conn.close()
+        except Exception as e:
+            errors.append(e)
+
+    inserter = threading.Thread(target=insert)
+    inserter.start()
+    try:
+        # The INSERT waits on the gate: its heap row is written, its primary key is not checked yet.
+        for _ in range(100):
+            gate_cursor.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND wait_event = 'advisory'"
+            )
+            if gate_cursor.fetchone()[0] == 1:
+                break
+            time.sleep(0.1)
+        else:
+            assert False, "the INSERT did not wait on the gate"
+
+        pg_manager.execute(f"DELETE FROM {table_name} WHERE key = 1")
+    finally:
+        gate_cursor.execute("SELECT pg_advisory_unlock(4242)")
+        inserter.join()
+        gate.close()
+    assert not errors, errors
+
+    check_tables_are_synchronized(instance, table_name)
+
+    # Every change of a transaction gets the LSN of its commit record as `_version`.
+    conn = get_postgres_conn(
+        ip=started_cluster.postgres_ip,
+        port=started_cluster.postgres_port,
+        database=True,
+        auto_commit=False,
+    )
+    cursor = conn.cursor()
+    cursor.execute(f"INSERT INTO {table_name} VALUES (2, 2), (3, 3)")
+    cursor.execute("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')::bigint")
+    before_commit = cursor.fetchone()[0]
+    conn.commit()
+    cursor.execute("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')::bigint")
+    after_commit = cursor.fetchone()[0]
+    conn.close()
+
+    check_tables_are_synchronized(instance, table_name)
+    versions = dict(
+        tuple(map(int, line.split("\t")))
+        for line in instance.query(
+            f"SELECT key, _version FROM test_database.{table_name}"
+        ).splitlines()
+    )
+    assert versions[2] == versions[3], versions
+    assert before_commit <= versions[2] < after_commit, (
+        before_commit,
+        after_commit,
+        versions,
+    )
+    assert versions[1] < versions[2], versions
 
 
 def test_abrupt_connection_loss_while_heavy_replication(started_cluster):
@@ -297,9 +402,6 @@ def test_abrupt_connection_loss_while_heavy_replication(started_cluster):
     time.sleep(2)
 
     with started_cluster.pause_container_using_signal("postgres1"):
-        # for i in range(NUM_TABLES):
-        #     result = instance.query(f"SELECT count() FROM test_database.postgresql_replica_{i}")
-        #     print(result) # Just debug
         pass
 
     check_several_tables_are_synchronized(instance, NUM_TABLES)
@@ -797,7 +899,93 @@ def test_merge_keeps_child_table_capabilities(started_cluster):
     assert int(total_rows) == 10, total_rows
     assert int(total_bytes) > 0, total_bytes
 
+    # Under FINAL, isNull(value) is rewritten to `value.null` through the wrapper, whose nested table
+    # is a ReplacingMergeTree, but not through a Merge, which may declare other column types.
+    for source, rewritten in ((f"test_database.{table_name}", True), ("merge_over_matpg", False)):
+        explain = instance.query(
+            "EXPLAIN QUERY TREE dump_ast = 1 "
+            f"SELECT isNull(value) FROM {source} FINAL "
+            "SETTINGS optimize_functions_to_subcolumns = 1"
+        )
+        assert ("value.null" in explain) == rewritten, explain
+
     instance.query("DROP TABLE merge_over_matpg")
+
+
+def test_read_subcolumns_of_empty_table(started_cluster):
+    """
+    Subcolumns of a MaterializedPostgreSQL table are readable before any row is replicated.
+    """
+    table_name = "postgresql_replica_empty_subcolumns"
+    pg_manager.create_postgres_table(table_name)
+    pg_manager.create_materialized_db(
+        ip=started_cluster.postgres_ip, port=started_cluster.postgres_port
+    )
+    assert_nested_table_is_created(instance, table_name)
+    table = f"test_database.{table_name}"
+
+    # No parts in the nested table, so the read takes the empty-table path.
+    assert (
+        instance.query(
+            "SELECT count() FROM system.parts "
+            f"WHERE database = 'test_database' AND table = '{table_name}' AND active"
+        )
+        == "0\n"
+    )
+
+    settings = {"optimize_functions_to_subcolumns": 1}
+    for query, expected in [
+        (f"SELECT count() FROM {table} WHERE value IS NULL", "0\n"),
+        (f"SELECT count(value) FROM {table}", "0\n"),
+        (f"SELECT value.null FROM {table}", ""),
+        (f"SELECT count() FROM {table} PREWHERE value.null = 0", "0\n"),
+        (f"SELECT _part FROM {table}", ""),
+    ]:
+        assert instance.query(query, settings=settings) == expected, query
+
+    # The row policy reads `key`, which the query does not select. The policy is applied in the
+    # read step, so `key` must be in the header of the empty source.
+    instance.query(
+        f"CREATE ROW POLICY empty_subcolumns_policy ON {table} USING key > 0 TO default"
+    )
+    try:
+        query = f"SELECT value.null FROM {table}"
+        assert instance.query(query, settings=settings) == ""
+        pipeline = [
+            line.strip()
+            for line in instance.query(
+                f"EXPLAIN PIPELINE {query}", settings=settings
+            ).splitlines()
+        ]
+        read_step = pipeline.index("(ReadFromPreparedSource)")
+        assert (
+            pipeline[read_step + 1] == "FilterTransform" and "(Filter)" not in pipeline
+        ), pipeline
+    finally:
+        instance.query(f"DROP ROW POLICY IF EXISTS empty_subcolumns_policy ON {table}")
+
+    # The same through the table engine. The name is short because the replication slot name
+    # derived from it is limited to 64 bytes.
+    engine_table = "empty_subcolumns_tbl"
+    pg_manager.create_postgres_table(engine_table)
+    instance.query(f"DROP TABLE IF EXISTS {engine_table} SYNC")
+    instance.query(
+        f"""
+        CREATE TABLE {engine_table} (key Int32, value Nullable(Int32))
+        ENGINE=MaterializedPostgreSQL('{started_cluster.postgres_ip}:{started_cluster.postgres_port}', 'postgres_database', '{engine_table}', 'postgres', '{pg_pass}') ORDER BY key
+        """
+    )
+    try:
+        assert_nested_table_is_created(
+            instance, engine_table, materialized_database="default"
+        )
+        for query, expected in [
+            (f"SELECT count() FROM {engine_table} WHERE value IS NULL", "0\n"),
+            (f"SELECT _part FROM {engine_table}", ""),
+        ]:
+            assert instance.query(query, settings=settings) == expected, query
+    finally:
+        instance.query(f"DROP TABLE IF EXISTS {engine_table} SYNC")
 
 
 def test_drop_database_while_enumerating_tables(started_cluster):
