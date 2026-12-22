@@ -142,12 +142,12 @@ RobinHoodMode robinHoodMode(const TableJoin & table_join)
     return table_join.enableRobinHoodHashUnderMemoryPressure() ? RobinHoodMode::OnMemoryPressure : RobinHoodMode::Never;
 }
 
-Block filterColumnsPresentInSampleBlock(const Block & block, const Block & sample_block)
+Block selectColumns(const Block & block, const VectorWithMemoryTracking<size_t> & positions)
 {
-    Block filtered_block;
-    for (const auto & sample_column : sample_block.getColumnsWithTypeAndName())
-        filtered_block.insert(block.getByName(sample_column.name));
-    return filtered_block;
+    Block selected_block;
+    for (size_t position : positions)
+        selected_block.insert(block.getByPosition(position));
+    return selected_block;
 }
 
 std::pair<Columns, Columns> extractRowStoreColumns(const Block & block, const ColumnAccessIndexes & access_indexes)
@@ -467,7 +467,12 @@ HashJoin::HashJoin(
 
     materializeBlockInplace(right_table_keys);
     initRightBlockStructure(data->sample_block, data->saved_columns_positions);
-    data->sample_block = prepareRightBlock(data->sample_block);
+    {
+        /// The sample of the saved columns has their layout already; it gets their representation.
+        VectorWithMemoryTracking<size_t> identity(data->sample_block.columns());
+        iota(identity.data(), identity.size(), size_t(0));
+        data->sample_block = prepareRightBlock(data->sample_block, data->sample_block, identity);
+    }
 
     if (!table_join->isRowStoreEnabled() || data->sample_block.columns() == 0)
         data->row_store_state = RowStoreState::Disabled;
@@ -1038,11 +1043,6 @@ void HashJoin::materializeColumnsFromLeftBlock(Block & block) const
     }
 }
 
-Block HashJoin::materializeColumnsFromRightBlock(Block block) const
-{
-    return JoinCommon::materializeColumnsFromRightBlock(std::move(block), savedBlockSample());
-}
-
 /// A row store is worth building when reading one output row's payload from it takes at least this
 /// many fewer cache misses than reading it column by column.
 static constexpr size_t MIN_CACHE_MISSES_SAVED_BY_ROW_STORE = 2;
@@ -1063,10 +1063,12 @@ void HashJoin::initRowStore(const Block & block)
     }
 
     /// Extract columns suitable for row store.
-    Block block_to_save = filterColumnsPresentInSampleBlock(block, savedBlockSample());
+    const Block & block_to_save = block;
     const auto & columns = block_to_save.getColumns();
     const auto types = block_to_save.getDataTypes();
-    const String asof_key_name = strictness == JoinStrictness::Asof ? rightAsofKeyColumn().name : String{};
+    const auto & saved_columns_positions = data->saved_columns_positions;
+    const std::optional<size_t> asof_key
+        = strictness == JoinStrictness::Asof ? std::optional(clauses.front().right_keys.back()) : std::nullopt;
     ColumnAccessIndexes access_indexes;
     access_indexes.reserve(columns.size());
     Columns row_store_columns;
@@ -1085,15 +1087,17 @@ void HashJoin::initRowStore(const Block & block)
         });
         return has_wrapped_subcolumn || typeid_cast<const ColumnReplicated *>(&column) || column.isSparse();
     };
-    auto can_be_in_row_store = [&](const String & name, const ColumnPtr & column)
+    auto can_be_in_row_store = [&](size_t saved_position)
     {
-        return table_join->getRowStoreCandidateColumns().contains(name) && !is_wrapped(*column)
-            && (sample_block_with_columns_to_add.has(name) || name == asof_key_name);
+        const size_t right_position = saved_columns_positions[saved_position];
+        return table_join->getRowStoreCandidateColumns().contains(block_to_save.getByPosition(saved_position).name)
+            && !is_wrapped(*columns[saved_position])
+            && (std::ranges::contains(columns_to_add_positions, right_position) || right_position == asof_key);
     };
 
     for (size_t i = 0; i < columns.size(); ++i)
     {
-        if (can_be_in_row_store(block_to_save.getByPosition(i).name, columns[i]))
+        if (can_be_in_row_store(i))
         {
             access_indexes.push_back({ColumnAccessIndex::Type::RowStore, row_store_columns.size()});
             row_store_columns.push_back(columns[i]);
@@ -1118,23 +1122,47 @@ void HashJoin::initRowStore(const Block & block)
     LOG_DEBUG(log, "{}Initialized Row store with {} columns", instance_log_id, row_store_columns.size());
 }
 
-Block HashJoin::prepareRightBlock(const Block & block, const Block & saved_block_sample_)
+Block HashJoin::prepareRightBlock(
+    const Block & block, const Block & saved_block_sample_, const VectorWithMemoryTracking<size_t> & saved_columns_positions)
 {
-    Block prepared_block = JoinCommon::materializeColumnsFromRightBlock(block, saved_block_sample_);
-    return filterColumnsPresentInSampleBlock(prepared_block, saved_block_sample_);
-}
-
-Block HashJoin::prepareRightBlock(const Block & block) const
-{
-    return prepareRightBlock(block, savedBlockSample());
+    Block prepared_block = JoinCommon::materializeColumnsFromRightBlock(block, saved_block_sample_, saved_columns_positions);
+    return selectColumns(prepared_block, saved_columns_positions);
 }
 
 bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */, JoinBuildContext context)
 {
+    return addBlockToJoinImpl(source_block, context, /*is_saved_block=*/ false);
+}
+
+bool HashJoin::addSavedBlockToJoin(const Block & saved_block, JoinBuildContext context)
+{
+    return addBlockToJoinImpl(saved_block, context, /*is_saved_block=*/ true);
+}
+
+bool HashJoin::addBlockToJoinImpl(const Block & source_block, JoinBuildContext context, bool is_saved_block)
+{
     if (!data)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Join data was released");
 
-    const Block block = materializeColumnsFromRightBlock(source_block);
+    const auto & saved_columns_positions = data->saved_columns_positions;
+    const size_t expected_columns = is_saved_block ? saved_columns_positions.size() : right_sample_block.columns();
+    if (source_block.columns() != expected_columns)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "A right block of a hash join has columns [{}], expected {} columns of [{}]",
+            source_block.dumpNames(), expected_columns, (is_saved_block ? data->sample_block : right_sample_block).dumpNames());
+
+    /// The position in `source_block` of a column of the right header.
+    const auto source_position = [&](size_t right_position)
+    {
+        return is_saved_block ? getSavedPosition(right_position) : right_position;
+    };
+
+    VectorWithMemoryTracking<size_t> saved_columns_in_source;
+    saved_columns_in_source.reserve(saved_columns_positions.size());
+    for (size_t saved_position = 0; saved_position < saved_columns_positions.size(); ++saved_position)
+        saved_columns_in_source.push_back(is_saved_block ? saved_position : saved_columns_positions[saved_position]);
+
+    const Block block = JoinCommon::materializeColumnsFromRightBlock(source_block, data->sample_block, saved_columns_in_source);
     ScatteredBlock::Selector selector(block.rows());
 
     /// RowRef::row_no is UInt32 (not size_t) for hash table Cell memory efficiency.
@@ -1150,17 +1178,23 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
     if (Int64 unset = 0; !memory_usage_before_adding_blocks.load(std::memory_order_relaxed))
         memory_usage_before_adding_blocks.compare_exchange_strong(unset, JoinCommon::getCurrentQueryMemoryUsage(), std::memory_order_relaxed);
 
-    const auto right_key_names = table_join->getAllRightKeyNames();
-    ColumnPtrMap all_key_columns(right_key_names.size());
-    for (const auto & column_name : right_key_names)
+    /// The prepared key columns by their positions in the right header. A key of several clauses is prepared once.
+    Columns all_key_columns(right_sample_block.columns());
+    for (const auto & clause : clauses)
     {
-        const auto & column = block.getByName(column_name).column;
-        auto prepared_key_column = removeSpecialRepresentations(column->convertToFullColumnIfConst());
-        /// Keep the dictionary for the single-LowCardinality-column maps; their key getter needs it.
-        if (!isLowCardinalityType(keyType()))
-            prepared_key_column = prepared_key_column->convertToFullColumnIfLowCardinality();
-        /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
-        all_key_columns[column_name] = replaceNegativeZeros(prepared_key_column);
+        for (size_t right_key : clause.right_keys)
+        {
+            if (all_key_columns[right_key])
+                continue;
+
+            const auto & column = block.getByPosition(source_position(right_key)).column;
+            auto prepared_key_column = removeSpecialRepresentations(column->convertToFullColumnIfConst());
+            /// Keep the dictionary for the single-LowCardinality-column maps; their key getter needs it.
+            if (!isLowCardinalityType(keyType()))
+                prepared_key_column = prepared_key_column->convertToFullColumnIfLowCardinality();
+            /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
+            all_key_columns[right_key] = replaceNegativeZeros(prepared_key_column);
+        }
     }
 
     if (strictness == JoinStrictness::Asof)
@@ -1170,8 +1204,8 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
         /// Filter out rows with NULLs in ASOF key, nulls are not joined with anything since they are not comparable
         /// We support only INNER/LEFT ASOF join, so rows with NULLs never return from the right joined table.
         /// So filter them out here not to handle in implementation.
-        const auto & asof_key_name = table_join->getOnlyClause().key_names_right.back();
-        const auto & asof_column = block.getByName(asof_key_name);
+        const size_t asof_key = clauses.front().right_keys.back();
+        const auto & asof_column = block.getByPosition(source_position(asof_key));
 
         if (asof_column.type->isNullable())
         {
@@ -1181,7 +1215,7 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
                 if (asof_const_column->isNullAt(0))
                     return false;
             }
-            else if (auto asof_null_map = assert_cast<const ColumnNullable &>(*all_key_columns.at(asof_key_name)).tryGetNullMapData())
+            else if (auto asof_null_map = assert_cast<const ColumnNullable &>(*all_key_columns[asof_key]).tryGetNullMapData())
             {
                 /// A column without a null map has no NULLs.
                 const auto & asof_column_nullable = *asof_null_map;
@@ -1202,7 +1236,7 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
 
     const size_t rows = selector.size();
 
-    Block block_to_save = filterColumnsPresentInSampleBlock(block, savedBlockSample());
+    Block block_to_save = selectColumns(block, saved_columns_in_source);
     /// A parallel build stores copies of narrow rows, made here on a build stream (`shrinkToFit` copies every column).
     /// The producer then reuses its memory instead of faulting in fresh memory for every block.
     if ((build_layout.num_slots > 1 && !useZeroCopyApproach(block)) || shrink_blocks.load(std::memory_order_relaxed))
@@ -1252,7 +1286,6 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
         doDebugAsserts();
 
         bool flag_per_row = needUsedFlagsForPerRightTableRow(table_join);
-        const auto & onexprs = table_join->getClauses();
 
         /// NullMapHolder stores a raw pointer to stored_columns. If any clause stores a nullmap
         /// referencing this block we must not pop the block later
@@ -1262,11 +1295,12 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
         /// their content does not depend on the inserts, and JoinUsedFlags expects one entry per block.
         bool per_row_flags_initialized = false;
 
-        for (size_t onexpr_idx = 0; onexpr_idx < onexprs.size(); ++onexpr_idx)
+        for (size_t onexpr_idx = 0; onexpr_idx < clauses.size(); ++onexpr_idx)
         {
+            const auto & clause = clauses[onexpr_idx];
             ColumnRawPtrs key_columns;
-            for (const auto & name : onexprs[onexpr_idx].key_names_right)
-                key_columns.push_back(all_key_columns[name].get());
+            for (size_t right_key : clause.right_keys)
+                key_columns.push_back(all_key_columns[right_key].get());
 
             /// We will insert to the map only keys, where all components are not NULL.
             std::optional<NullMapView> null_map;
@@ -1287,7 +1321,8 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
                 }
             }
 
-            auto join_mask_col = JoinCommon::getColumnAsMask(block, onexprs[onexpr_idx].condColumnNames().second);
+            auto join_mask_col = JoinCommon::getColumnAsMask(
+                block, clause.right_condition ? std::optional(source_position(*clause.right_condition)) : std::nullopt);
             /// Save blocks that do not hold conditions in ON section
             ColumnUInt8::MutablePtr not_joined_map = nullptr;
             bool has_right_not_joined = false;
@@ -1365,7 +1400,7 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
                 = is_inserted || nullmap_stored_for_block || (flag_per_row && maps_kind != JoinMapsKind::Set);
             /// Every clause reads its keys out of the block before it goes. Only a set map gets here with
             /// more than one clause: several clauses always mean `flag_per_row`.
-            const bool last_clause = onexpr_idx + 1 == onexprs.size();
+            const bool last_clause = onexpr_idx + 1 == clauses.size();
 
             if (!block_is_referenced && last_clause)
             {
@@ -2182,18 +2217,9 @@ BlocksList HashJoin::releaseJoinedBlocks(bool restructure [[maybe_unused]])
 
     data->spliceBuildStreamLists();
 
-    /// names to positions optimization
-    std::vector<size_t> positions;
-    std::vector<bool> is_nullable;
+    VectorWithMemoryTracking<size_t> positions;
     if (restructure && !data->build_streams.front().columns.empty())
-    {
-        positions.reserve(right_sample_block.columns());
-        for (size_t right_position = 0; right_position < right_sample_block.columns(); ++right_position)
-        {
-            positions.emplace_back(getSavedPosition(right_position));
-            is_nullable.emplace_back(isNullableOrLowCardinalityNullable(right_sample_block.getByPosition(right_position).type));
-        }
-    }
+        positions = getSavedPositionsOfRightHeader();
 
     StoredBlocksList right_columns = std::move(data->build_streams.front().columns);
     auto sample_block = std::move(data->sample_block);
@@ -2209,19 +2235,32 @@ BlocksList HashJoin::releaseJoinedBlocks(bool restructure [[maybe_unused]])
 
     BlocksList restored_blocks;
     for (auto & saved_columns : right_columns)
-    {
-        Columns all_columns = materializeStoredBlock(saved_columns, column_access_indexes);
-        Block restored_block;
-        for (size_t i = 0; i < positions.size(); ++i)
-        {
-            auto column = sample_block.getByPosition(positions[i]);
-            column.column = all_columns[positions[i]];
-            correctNullabilityInplace(column, is_nullable[i]);
-            restored_block.insert(column);
-        }
-        restored_blocks.emplace_back(std::move(restored_block));
-    }
+        restored_blocks.emplace_back(
+            restoreRightBlock(sample_block, materializeStoredBlock(saved_columns, column_access_indexes), positions));
     return restored_blocks;
+}
+
+VectorWithMemoryTracking<size_t> HashJoin::getSavedPositionsOfRightHeader() const
+{
+    VectorWithMemoryTracking<size_t> positions;
+    positions.reserve(right_sample_block.columns());
+    for (size_t right_position = 0; right_position < right_sample_block.columns(); ++right_position)
+        positions.push_back(getSavedPosition(right_position));
+    return positions;
+}
+
+Block HashJoin::restoreRightBlock(
+    const Block & saved_sample, const Columns & saved_columns, const VectorWithMemoryTracking<size_t> & saved_positions) const
+{
+    Block restored_block;
+    for (size_t right_position = 0; right_position < saved_positions.size(); ++right_position)
+    {
+        auto column = saved_sample.getByPosition(saved_positions[right_position]);
+        column.column = saved_columns[saved_positions[right_position]];
+        correctNullabilityInplace(column, isNullableOrLowCardinalityNullable(right_sample_block.getByPosition(right_position).type));
+        restored_block.insert(column);
+    }
+    return restored_block;
 }
 
 BlocksList HashJoin::releaseBuildStreamBlocks(size_t stream)
@@ -2236,9 +2275,12 @@ BlocksList HashJoin::releaseBuildStreamBlocks(size_t stream)
         data->subBytes(data->nullmaps_allocated_size, nullmap.allocatedBytes());
     build_stream.nullmaps.clear();
 
+    /// The external algorithm gets these blocks and the later blocks of the right input, so they get the same layout.
+    const auto positions = getSavedPositionsOfRightHeader();
     BlocksList result;
     for (auto & columns : right_columns)
-        result.emplace_back(data->sample_block.cloneWithColumns(materializeStoredBlock(columns, data->column_access_indexes)));
+        result.emplace_back(
+            restoreRightBlock(data->sample_block, materializeStoredBlock(columns, data->column_access_indexes), positions));
     return result;
 }
 

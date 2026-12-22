@@ -367,6 +367,7 @@ GraceHashJoin::GraceHashJoin(
         }, table_join->temporaryFilesBufferSize(), table_join->temporaryFilesCodec()))
     , hash_join(makeInMemoryJoin("grace0"))
     , hash_join_sample_block(hash_join->savedBlockSample())
+    , hash_join_sample_positions(hash_join->savedColumnsPositions())
 {
     if (!GraceHashJoin::isSupported(table_join))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "GraceHashJoin is not supported for this join type");
@@ -431,7 +432,7 @@ bool GraceHashJoin::addBlockToJoin(const Block & block, size_t /*num_rows*/, Joi
     Block materialized = materializeBlock(block);
     if (join_bloom_filter)
         join_bloom_filter->insert(materialized);
-    addBlockToJoinImpl(std::move(materialized), context);
+    addBlockToJoinImpl(prepareRightBlock(materialized), context);
 
     /// In legacy mode these limits make us spill instead (see `hasMemoryOverflow`), so don't fail on them.
     if (!context.joinChecksLimits() || table_join->legacyJoinSizeLimitsTriggerSpilling())
@@ -1080,7 +1081,7 @@ GraceHashJoin::InMemoryJoinPtr GraceHashJoin::makeInMemoryJoin(const String & bu
 
 Block GraceHashJoin::prepareRightBlock(const Block & block)
 {
-    return HashJoin::prepareRightBlock(block, hash_join_sample_block);
+    return HashJoin::prepareRightBlock(block, hash_join_sample_block, hash_join_sample_positions);
 }
 
 bool GraceHashJoin::hasRightRowsWithoutKeys(const Block & block) const
@@ -1174,7 +1175,7 @@ void GraceHashJoin::repartitionCurrentBucket(size_t prev_keys_num, Block leftove
     hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_index), prev_keys_num / 2, parallel_streams);
 
     if (leftover.rows() > 0)
-        hash_join->addBlockToJoin(leftover, leftover.rows(), context.callerChecksLimits());
+        hash_join->addSavedBlockToJoin(leftover, context.callerChecksLimits());
 }
 
 ProcessorMemoryStats GraceHashJoin::getMemoryStats() const
@@ -1211,7 +1212,6 @@ size_t GraceHashJoin::spill(size_t at_least_bytes)
 
 void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bool parallel_load)
 {
-    block = prepareRightBlock(block);
     Buckets buckets_snapshot = getCurrentBuckets();
     size_t bucket_index = current_bucket->idx;
     Block current_block;
@@ -1236,7 +1236,7 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
             /// must not mistake a bucket that holds such rows for a bucket of one key.
             if (!hash_join_has_rows_without_keys && hasRightRowsWithoutKeys(current_block))
                 hash_join_has_rows_without_keys = true;
-            hash_join->addBlockToJoin(current_block, current_block.rows(), context.callerChecksLimits());
+            hash_join->addSavedBlockToJoin(current_block, context.callerChecksLimits());
             if (!hasMemoryOverflow(hash_join->getTotalRowCount(), hash_join->getTotalByteCount()))
                 return;
             block_added = true;
@@ -1299,7 +1299,7 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
 
         if (!block_added && !pre_threshold_overflow)
         {
-            hash_join->addBlockToJoin(current_block, current_block.rows(), context.callerChecksLimits());
+            hash_join->addSavedBlockToJoin(current_block, context.callerChecksLimits());
             block_added = true;
             size_t hash_join_total_keys = hash_join->getTotalRowCount();
             size_t hash_join_total_bytes = hash_join->getTotalByteCount();

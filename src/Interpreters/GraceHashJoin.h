@@ -149,6 +149,7 @@ private:
     InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0, size_t parallel_streams = 0);
 
     /// Add right table block to the @join. Calls @rehash on overflow.
+    /// `block` has the layout of the saved sample of the in-memory join (`prepareRightBlock`).
     void addBlockToJoinImpl(Block block, JoinBuildContext context, bool parallel_load = false);
 
     /// A part of a bucket's right file: whole blocks in [position, end), or up to the end of the file when end is 0.
@@ -242,6 +243,8 @@ private:
     /// a load, so it sees every row added before.
     std::atomic<bool> hash_join_has_rows_without_keys = false;
     Block hash_join_sample_block;
+    /// The position in the right header of each column of `hash_join_sample_block`.
+    VectorWithMemoryTracking<size_t> hash_join_sample_positions;
     mutable std::mutex hash_join_mutex;
     /// Taken shared by the inserts of a bucket that several streams load together, and
     /// exclusively, before hash_join_mutex, by whatever splits the bucket meanwhile.

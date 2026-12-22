@@ -283,6 +283,8 @@ public:
       * Returns false, if some limit was exceeded and you should not insert more data.
       */
     bool addBlockToJoin(const Block & source_block_, size_t num_rows, JoinBuildContext context) override;
+    /// The same for a block with the layout of `savedBlockSample`, as `prepareRightBlock` and `releaseJoinedBlocks` return it.
+    bool addSavedBlockToJoin(const Block & saved_block, JoinBuildContext context);
 
     void checkTypesOfKeys(const Block & block) const override;
 
@@ -759,15 +761,21 @@ public:
     void reuseJoinedData(const HashJoin & join);
 
     RightTableDataPtr getJoinedData() const { return data; }
+    /// With `restructure`, the blocks have the layout and the nullability of the right header. Without it, they have
+    /// the layout of `savedBlockSample`.
     BlocksList releaseJoinedBlocks(bool restructure = false);
+    /// The blocks have the layout and the nullability of the right header.
     BlocksList releaseBuildStreamBlocks(size_t stream);
     void releaseJoinMaps();
 
-    /// Modify right block (update structure according to sample block) to save it in block list
-    static Block prepareRightBlock(const Block & block, const Block & saved_block_sample_);
-    Block prepareRightBlock(const Block & block) const;
+    /// Modify right block (update structure according to sample block) to save it in block list.
+    /// `saved_columns_positions[i]` is the position in `block` of column `i` of `saved_block_sample_`.
+    static Block prepareRightBlock(
+        const Block & block, const Block & saved_block_sample_, const VectorWithMemoryTracking<size_t> & saved_columns_positions);
 
     const Block & savedBlockSample() const { return data->sample_block; }
+    /// The position in the right header of each column of `savedBlockSample`.
+    const VectorWithMemoryTracking<size_t> & savedColumnsPositions() const { return data->saved_columns_positions; }
 
     const JoinRightColumnLabels & rightColumnLabels() const { return right_column_labels; }
 
@@ -781,7 +789,6 @@ public:
     void setMaxJoinedBlockBytes(size_t value) { max_joined_block_bytes = value; }
 
     void materializeColumnsFromLeftBlock(Block & block) const;
-    Block materializeColumnsFromRightBlock(Block block) const;
 
     bool enableLazyColumnsReplication() const { return enable_lazy_columns_replication; }
     bool enableSoftwarePrefetch() const { return enable_prefetch; }
@@ -921,8 +928,14 @@ private:
     void recomputeBucketBytes();
 
     void initRightBlockStructure(Block & saved_block_sample, VectorWithMemoryTracking<size_t> & saved_columns_positions);
+    bool addBlockToJoinImpl(const Block & source_block, JoinBuildContext context, bool is_saved_block);
     /// The position in the saved sample of a column of `right_sample_block`. The join was built from this header.
     size_t getSavedPosition(size_t right_position) const;
+    /// The same for every column of `right_sample_block`. The join saves all of them.
+    VectorWithMemoryTracking<size_t> getSavedPositionsOfRightHeader() const;
+    /// A block of the right header from the columns of a stored block.
+    Block restoreRightBlock(
+        const Block & saved_sample, const Columns & saved_columns, const VectorWithMemoryTracking<size_t> & saved_positions) const;
     /// Compares the keys of `left_block` with the keys of the right header, and checks the conditions of the two sides.
     void checkTypesOfClauseColumns(const Block & left_block, bool check_conditions) const;
 

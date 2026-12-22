@@ -147,6 +147,8 @@ ColumnRawPtrs extractKeysForJoin(const Block & block_keys, const VectorWithMemor
 
 Int64 getCurrentQueryMemoryUsage();
 Block materializeColumnsFromRightBlock(Block block, const Block & sample_block);
+/// `block_positions[i]` is the position in `block` of column `i` of `sample_block`.
+Block materializeColumnsFromRightBlock(Block block, const Block & sample_block, const VectorWithMemoryTracking<size_t> & block_positions);
 
 /// Throw an exception if join condition column cannot be used in boolean context
 void checkTypesOfMasks(const Block & block_left, const String & condition_name_left,

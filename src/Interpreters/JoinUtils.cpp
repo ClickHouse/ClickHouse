@@ -164,6 +164,42 @@ Int64 getCurrentQueryMemoryUsage()
     return 0;
 }
 
+/// Gives `column` the representation that the join stores for `sample_column`.
+static void materializeColumnFromRightBlock(ColumnWithTypeAndName & column, const ColumnWithTypeAndName & sample_column)
+{
+    /// There's no optimization for right side const columns. Remove constness if any.
+    column.column = column.column->convertToFullColumnIfConst();
+    auto actual_column = column.column;
+
+    /// We support replicated columns on the right side.
+    const auto * replicated_column = typeid_cast<const ColumnReplicated *>(actual_column.get());
+    /// Keep an owning reference: `column.column` is reassigned below, which can drop the last
+    /// reference to this `ColumnReplicated` and free the indexes it owns.
+    ColumnPtr replicated_indexes;
+    if (replicated_column)
+    {
+        replicated_indexes = replicated_column->getIndexesColumn();
+        actual_column = replicated_column->getNestedColumn();
+    }
+
+    /// Sparse columns are not supported on the right side.
+    actual_column = recursiveRemoveSparse(actual_column);
+
+    if (actual_column->lowCardinality() && !sample_column.column->lowCardinality())
+    {
+        actual_column = actual_column->convertToFullColumnIfLowCardinality();
+        column.type = removeLowCardinality(column.type);
+    }
+
+    column.column = actual_column;
+
+    if (sample_column.column->isNullable())
+        JoinCommon::convertColumnToNullable(column);
+
+    if (replicated_indexes)
+        column.column = ColumnReplicated::create(column.column, replicated_indexes);
+}
+
 Block materializeColumnsFromRightBlock(Block block, const Block & sample_block)
 {
     std::unordered_map<std::string_view, std::vector<ColumnWithTypeAndName *>> block_index;
@@ -171,44 +207,16 @@ Block materializeColumnsFromRightBlock(Block block, const Block & sample_block)
         block_index[column.name].push_back(&column);
 
     for (const auto & sample_column : sample_block.getColumnsWithTypeAndName())
-    {
         for (auto * column_ptr : block_index[sample_column.name])
-        {
-            auto & column = *column_ptr;
+            materializeColumnFromRightBlock(*column_ptr, sample_column);
 
-            /// There's no optimization for right side const columns. Remove constness if any.
-            column.column = column.column->convertToFullColumnIfConst();
-            auto actual_column = column.column;
+    return block;
+}
 
-            /// We support replicated columns on the right side.
-            const auto * replicated_column = typeid_cast<const ColumnReplicated *>(actual_column.get());
-            /// Keep an owning reference: `column.column` is reassigned below, which can drop the last
-            /// reference to this `ColumnReplicated` and free the indexes it owns.
-            ColumnPtr replicated_indexes;
-            if (replicated_column)
-            {
-                replicated_indexes = replicated_column->getIndexesColumn();
-                actual_column = replicated_column->getNestedColumn();
-            }
-
-            /// Sparse columns are not supported on the right side.
-            actual_column = recursiveRemoveSparse(actual_column);
-
-            if (actual_column->lowCardinality() && !sample_column.column->lowCardinality())
-            {
-                actual_column = actual_column->convertToFullColumnIfLowCardinality();
-                column.type = removeLowCardinality(column.type);
-            }
-
-            column.column = actual_column;
-
-            if (sample_column.column->isNullable())
-                JoinCommon::convertColumnToNullable(column);
-
-            if (replicated_indexes)
-                column.column = ColumnReplicated::create(column.column, replicated_indexes);
-        }
-    }
+Block materializeColumnsFromRightBlock(Block block, const Block & sample_block, const VectorWithMemoryTracking<size_t> & block_positions)
+{
+    for (size_t i = 0; i < sample_block.columns(); ++i)
+        materializeColumnFromRightBlock(block.getByPosition(block_positions[i]), sample_block.getByPosition(i));
 
     return block;
 }

@@ -514,6 +514,12 @@ ColumnWithTypeAndName StorageJoin::joinGet(const Block & block, const Block & bl
 
 void StorageJoin::convertRightBlock(Block & block) const
 {
+    /// The join reads a block by the positions of the header of the table.
+    Block ordered_block;
+    for (const auto & column : *build_spec.storage_header)
+        ordered_block.insert(block.getByName(column.name));
+    block = std::move(ordered_block);
+
     if (!storesNullableColumns(build_spec.use_nulls, build_spec.kind))
         return;
 
