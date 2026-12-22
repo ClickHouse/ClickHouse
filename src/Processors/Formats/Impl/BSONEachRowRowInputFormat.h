@@ -2,6 +2,7 @@
 
 #include <Core/CaseAwareBlockNameMap.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Formats/FormatSettings.h>
 #include <Formats/BSONTypes.h>
 #include <Processors/Formats/IRowInputFormat.h>
@@ -99,6 +100,9 @@ private:
     VectorWithMemoryTracking<std::pair<std::string_view, size_t>> prev_positions;
 
     DataTypes types;
+
+    /// Default serializations of the `Map` key types, so that they are not looked up for every key.
+    UnorderedMapWithMemoryTracking<DataTypePtr, SerializationPtr> map_key_serializations;
 
     size_t current_document_start{};
     BSONSizeT current_document_size{};

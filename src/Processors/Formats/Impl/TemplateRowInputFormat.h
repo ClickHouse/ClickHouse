@@ -152,6 +152,7 @@ private:
     [[nodiscard]] bool schemaDescribesParsedData() const override { return all_placeholders_are_named && homogeneous_escaping_rule.has_value(); }
 
     void transformTypesIfNeeded(DataTypePtr & type, DataTypePtr & new_type) override;
+    void transformFinalTypeIfNeeded(DataTypePtr & type) override;
 
     PeekableReadBuffer buf;
     const ParsedTemplateFormatString format;

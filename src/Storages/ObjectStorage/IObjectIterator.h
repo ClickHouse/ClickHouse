@@ -2,7 +2,7 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Formats/FormatFilterInfo.h>
 #include <IO/Progress.h>
 #include <Common/Logger.h>
@@ -24,6 +24,7 @@ extern const int LOGICAL_ERROR;
 
 struct FileBucketInfo;
 using FileBucketInfoPtr = std::shared_ptr<FileBucketInfo>;
+struct SplitObjectReadState;
 class RuntimeFilterPruningPredicate;
 
 struct ObjectInfo
@@ -78,6 +79,8 @@ struct ObjectInfo
     /// match, rather than splitting the file between readers: only then does reading the buckets tell
     /// which row groups of the whole file match.
     bool file_bucket_info_from_query_condition_cache = false;
+    /// Shared by the buckets of an object split between the sources of one query (see `DeferredObjectSplit`).
+    std::shared_ptr<SplitObjectReadState> split_object_read_state;
 
     /// Lazy materialization: if set, read only these rows of the file.
     /// Sorted absolute row indexes within the file, see FormatFilterInfo::rows_to_read.
@@ -85,6 +88,12 @@ struct ObjectInfo
 
     /// Set for an archive entry whose name an earlier entry of the archive has, see `ArchiveEntryPositions`.
     std::optional<size_t> archive_entry_index;
+
+    /// The object is read only up to the size it had when it was listed (or stat-ed), as `sftp` and `sftpCluster` read
+    /// a file. If the file grows after that, the rows read are not the rows of the file as it is now, and the count
+    /// cache cannot tell: it is validated by the modification time against the time of the entry, and the growth may
+    /// come before the entry is written. So their number must not be cached, and a cached number must not be used.
+    bool read_bounded_by_listed_size = false;
 
     [[nodiscard]] String getIdentifier(bool include_file_bucket_info = true) const;
     [[nodiscard]] String getIdentifierForPath(const String & path, bool include_file_bucket_info = true) const;

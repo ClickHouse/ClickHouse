@@ -133,6 +133,7 @@ private:
     {
         std::string_view cte_name;
         bool is_materialized = false;
+        bool is_recursive = false;
         Names key_columns = {}; /// WITH RECURSIVE name USING KEY (a, b) AS (...)
     };
 
@@ -220,6 +221,22 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectOrUnionExpression(
     return query_node;
 }
 
+bool settingValuesDiffer(const Settings & before, const Settings & after)
+{
+    for (const auto * settings : {&before, &after})
+        for (const auto & change : settings->changes())
+        {
+            /// This setting decides whether a filter is pushed, not what a pushed filter computes.
+            if (change.name == "allow_push_predicate_ast_for_distributed_subqueries")
+                continue;
+            Field before_value;
+            Field after_value;
+            if (!before.tryGet(change.name, before_value) || !after.tryGet(change.name, after_value) || before_value != after_value)
+                return true;
+        }
+    return false;
+}
+
 /// Apply a (sub)query's own query-level `SETTINGS` clause to `updated_context` and append what was
 /// applied to `settings_changes` / `default_settings` / `query_parameters`, so that it can be
 /// persisted on the query tree node it belongs to (and therefore survive cloning and the conversion
@@ -232,6 +249,8 @@ void applyQueryLevelSettings(
     std::vector<String> & default_settings,
     NameToNameVector & query_parameters)
 {
+    const Settings settings_before = updated_context->getSettingsCopy();
+
     /// The parser accepts `SETTINGS name` without a value for any setting - it does not know the
     /// settings schema - so the shorthand has to be rejected here, against the schema, before
     /// `limit` and `offset` are dropped below. For a nested subquery this is the first place the
@@ -278,6 +297,9 @@ void applyQueryLevelSettings(
     auto effective = updated_context->applyNestedQuerySettingsClamped(set_query.changes, set_query.default_settings);
     settings_changes.insert(settings_changes.end(), effective.changes.begin(), effective.changes.end());
     default_settings.insert(default_settings.end(), effective.default_settings.begin(), effective.default_settings.end());
+
+    if (settingValuesDiffer(settings_before, updated_context->getSettingsRef()))
+        updated_context->setSettingsDifferFromEnclosingScope(true);
 
     if (!set_query.query_parameters.empty())
     {
@@ -345,6 +367,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
     union_node->setIsCTE(!cte_data.cte_name.empty());
     union_node->setCTEName(std::string(cte_data.cte_name));
     union_node->setIsMaterialized(cte_data.is_materialized);
+    union_node->setIsRecursiveCTE(cte_data.is_recursive);
     union_node->setRecursiveCTEKeyColumns(cte_data.key_columns);
     union_node->setOriginalAST(select_with_union_query);
 
@@ -413,6 +436,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectIntersectExceptQuery(
     union_node->setIsCTE(!cte_data.cte_name.empty());
     union_node->setCTEName(std::string(cte_data.cte_name));
     union_node->setIsMaterialized(cte_data.is_materialized);
+    union_node->setIsRecursiveCTE(cte_data.is_recursive);
     union_node->setRecursiveCTEKeyColumns(cte_data.key_columns);
     union_node->setOriginalAST(select_intersect_except_query);
 
@@ -1120,12 +1144,14 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
                 const auto & select_with_union_query = subquery_expression.children[0];
 
                 /// Views store CTE references in FROM as subqueries with cte_name set (ApplyWithSubqueryVisitor).
-                /// Propagate it so qualified identifiers like `cte_name.column` still bind, as they do when
-                /// a CTE reference is resolved from the WITH section directly.
+                /// Propagate it so qualified `cte_name.column` identifiers still bind as they do from a WITH
+                /// section, and so a copy of a recursive element binds its self-reference to itself, not by name.
                 auto node = buildSelectWithUnionExpression(
                     select_with_union_query,
                     true /*is_subquery*/,
-                    CommonTableExpressionData{.cte_name = subquery_expression.cte_name},
+                    CommonTableExpressionData{
+                        .cte_name = subquery_expression.cte_name,
+                        .is_recursive = subquery_expression.recursive_with},
                     select_query.aliases(),
                     context);
                 node->setAlias(subquery_expression.tryGetAlias());
