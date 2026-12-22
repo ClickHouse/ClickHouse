@@ -574,6 +574,7 @@ void DatabaseOnDisk::renameTable(
     detachTable(local_context, table_name);
 
     UUID prev_uuid = UUIDHelpers::Nil;
+    UUID reserved_uuid = UUIDHelpers::Nil;
     auto db_disk = getDisk();
     try
     {
@@ -596,6 +597,7 @@ void DatabaseOnDisk::renameTable(
         if (from_ordinary_to_atomic)
         {
             DatabaseCatalog::instance().addUUIDMapping(create.uuid);
+            reserved_uuid = create.uuid;
             if (table->storesDataOnDisk())
                 LOG_INFO(log, "Moving table from {} to {}", table_data_relative_path, to_database.getTableDataPath(create));
         }
@@ -606,12 +608,16 @@ void DatabaseOnDisk::renameTable(
     catch (const Exception &)
     {
         setDetachedTableNotInUseForce(prev_uuid);
+        if (reserved_uuid != UUIDHelpers::Nil)
+            DatabaseCatalog::instance().removeUUIDMappingFinally(reserved_uuid);
         attachTable(local_context, table_name, table, table_data_relative_path);
         throw;
     }
     catch (const Poco::Exception & e)
     {
         setDetachedTableNotInUseForce(prev_uuid);
+        if (reserved_uuid != UUIDHelpers::Nil)
+            DatabaseCatalog::instance().removeUUIDMappingFinally(reserved_uuid);
         attachTable(local_context, table_name, table, table_data_relative_path);
         /// Better diagnostics.
         throw Exception{Exception::CreateFromPocoTag{}, e};
@@ -620,6 +626,8 @@ void DatabaseOnDisk::renameTable(
     {
         /// std::filesystem_error is not a Poco::Exception, and the storage hooks above may throw it.
         setDetachedTableNotInUseForce(prev_uuid);
+        if (reserved_uuid != UUIDHelpers::Nil)
+            DatabaseCatalog::instance().removeUUIDMappingFinally(reserved_uuid);
         attachTable(local_context, table_name, table, table_data_relative_path);
         throw;
     }
