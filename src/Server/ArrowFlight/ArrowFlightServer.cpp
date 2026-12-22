@@ -962,7 +962,7 @@ static Result<SchemaAndTables> executeSQLtoTables(
     std::function<bool()> alive_check = nullptr
 )
 {
-    return executeSQLtoTables_impl(session, sql, false, skip_query_cache, schema_modifier, block_modifier, std::move(alive_check));
+    return executeSQLtoTables_impl(session, sql, false, skip_query_cache, std::move(schema_modifier), std::move(block_modifier), std::move(alive_check));
 }
 
 /// Runs a query and returns its result as blocks.
