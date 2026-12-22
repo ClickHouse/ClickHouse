@@ -219,8 +219,8 @@ private:
     /// Whether a split can make room in the bucket: the empty tables of its join leave room under the spill threshold and, in
     /// legacy mode, `max_bytes_in_join`, or the split frees memory. Requires the same locks as `memoryFreedBySplit`.
     bool splitCanMakeRoom() const;
-    /// Whether a split can separate the rows of the bucket in memory. The key estimate can trail the newest rows, but it never
-    /// counts one key twice. Caller holds `hash_join_mutex`, or `load_mutex` during a parallel load.
+    /// Whether a split can separate the rows of the bucket in memory: they have two scatter hashes. The key estimate can trail
+    /// the newest rows, but it never counts one key twice. Caller holds `hash_join_mutex`, or `load_mutex` during a parallel load.
     bool inMemoryRowsCanSplit() const;
     /// Sets `hash_join_has_rows_without_keys` if `block` has a row without a key, and updates `bucket_scatter_hash`. Call it for
     /// each block before `hash_join` takes it.
@@ -308,7 +308,7 @@ private:
     /// value only delays a split.
     std::atomic<bool> hash_join_has_rows_without_keys = false;
     /// The scatter hash that every row of `hash_join` has: `no_scatter_hash` while it is empty, `mixed_scatter_hashes` once it
-    /// holds rows of two hashes. Kept only if a right row can lack a key: such rows can share one hash with each other and
+    /// holds rows of two hashes. Distinct keys can share one hash, and so can the rows without a key with each other and
     /// with a key, as NULL and some keys do. Atomic for the same reason as the flag above.
     static constexpr UInt64 no_scatter_hash = std::numeric_limits<UInt64>::max();
     static constexpr UInt64 mixed_scatter_hashes = no_scatter_hash - 1;

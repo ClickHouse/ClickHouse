@@ -1157,7 +1157,7 @@ bool GraceHashJoin::hasRightRowsWithoutKeys(const Block & block) const
 
 void GraceHashJoin::noteRightRowsWithoutKeys(const Block & block)
 {
-    if (all_right_rows_have_keys || block.rows() == 0)
+    if (block.rows() == 0)
         return;
     if (!hash_join_has_rows_without_keys && hasRightRowsWithoutKeys(block))
         hash_join_has_rows_without_keys = true;
@@ -1214,9 +1214,8 @@ bool GraceHashJoin::inMemoryRowsCanSplit() const
 {
     if (!hash_join)
         return false;
-    const size_t keys = hash_join->getKeyCountEstimate();
-    if (keys > 1 || !hash_join_has_rows_without_keys)
-        return keys > 1;
+    if (hash_join->getKeyCountEstimate() <= 1 && !hash_join_has_rows_without_keys)
+        return false;
     return bucket_scatter_hash.load(std::memory_order_relaxed) == mixed_scatter_hashes;
 }
 
@@ -1446,8 +1445,8 @@ void GraceHashJoin::addBlockToJoinImpl(
         throwIfFailed();
         if (hash_join && hash_join->supportParallelJoin() && buckets_snapshot.size() == getNumBuckets() && !overflows())
         {
-            /// Record the rows without a key that are added here as well: a later block that takes the path below
-            /// must not mistake a bucket that holds such rows for a bucket of one key.
+            /// Record the rows that are added here as well: a later block that takes the path below must not mistake the
+            /// bucket for one that no split can separate.
             noteRightRowsWithoutKeys(current_block);
             const auto spill_check
                 = inMemoryRowsCanSplit() && buckets_snapshot.size() * 2 <= max_num_buckets && (!spill_budget || splitCanMakeRoom())

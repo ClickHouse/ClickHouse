@@ -67,6 +67,23 @@ SELECT 'a key with the scatter hash of NULL, and NULL keys, rehashes', toFloat64
 WHERE explain LIKE '%rehashes%'
 SETTINGS max_threads = 1, grace_hash_join_initial_buckets = 1, grace_hash_join_max_buckets = 64;
 
+-- `UInt64` 17092401795654553301 and 14392628833942398689 have one scatter hash, so no split moves them apart.
+SELECT 'two keys with one scatter hash', count(), sum(r.v)
+FROM (SELECT if(number % 2, toUInt64(17092401795654553301), toUInt64(14392628833942398689)) AS k FROM numbers(2)) AS l
+INNER JOIN (SELECT if(number % 2, toUInt64(17092401795654553301), toUInt64(14392628833942398689)) AS k, number AS v FROM numbers(4000000)) AS r
+USING (k)
+SETTINGS max_threads = 1, grace_hash_join_initial_buckets = 1, grace_hash_join_max_buckets = 64;
+
+SELECT 'two keys with one scatter hash, rehashes', toFloat64(extract(explain, 'rehashes ([0-9.]+)')) FROM
+(
+    EXPLAIN ANALYZE
+    SELECT count() FROM (SELECT if(number % 2, toUInt64(17092401795654553301), toUInt64(14392628833942398689)) AS k FROM numbers(2)) AS l
+    INNER JOIN (SELECT if(number % 2, toUInt64(17092401795654553301), toUInt64(14392628833942398689)) AS k, number AS v FROM numbers(4000000)) AS r
+    USING (k)
+)
+WHERE explain LIKE '%rehashes%'
+SETTINGS max_threads = 1, grace_hash_join_initial_buckets = 1, grace_hash_join_max_buckets = 64;
+
 -- With two key columns, or rows that the `ON` filter rejects, the rows without a key can share one scatter hash with each
 -- other and with a key. Such a bucket is not split, while rows without a key that differ in another key part still split.
 SELECT 'NULL and a constant key part', count(), sum(r.v)
