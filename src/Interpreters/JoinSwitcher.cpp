@@ -27,17 +27,17 @@ JoinSwitcher::JoinSwitcher(
         limits.max_bytes = table_join->defaultMaxBytes();
 }
 
-bool JoinSwitcher::addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context)
+bool JoinSwitcher::addChunk(Chunk chunk, JoinBuildContext context)
 {
     std::lock_guard lock(switch_mutex);
 
     /// `MergeJoin` checks no limits of its own, so it does not matter whether `context` asks for them.
     if (switched)
-        return join->addBlockToJoin(block, num_rows, context);
+        return join->addChunk(std::move(chunk), context);
 
     /// HashJoin with external limits check
 
-    join->addBlockToJoin(block, num_rows, context.callerChecksLimits());
+    join->addChunk(std::move(chunk), context.callerChecksLimits());
     size_t rows = join->getTotalRowCount();
     size_t bytes = join->getTotalByteCount();
 
@@ -87,7 +87,7 @@ bool JoinSwitcher::switchJoin(JoinBuildContext context)
 
     bool success = true;
     for (const Block & saved_block : right_blocks)
-        success = success && join->addBlockToJoin(saved_block, saved_block.rows(), context);
+        success = success && join->addChunk(Chunk(saved_block.getColumns(), saved_block.rows()), context);
 
     switched = true;
 

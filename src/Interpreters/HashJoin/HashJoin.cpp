@@ -51,6 +51,7 @@
 #include <Interpreters/IJoin.h>
 
 #include <Interpreters/HashJoin/HashJoinMethods.h>
+#include <Interpreters/HashJoin/HashJoinResult.h>
 #include <Interpreters/HashJoin/HashJoinTable.h>
 #include <Interpreters/HashJoin/JoinBloomFilterBuild.h>
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
@@ -909,15 +910,12 @@ size_t HashJoin::getTotalByteCount() const
     return data->total_bytes.load(std::memory_order_relaxed);
 }
 
-void HashJoin::setTotals(const Block & block)
+void HashJoin::setTotals(Chunk chunk)
 {
-    if (block.empty())
-        return;
-
     /// The `FillingRightJoinSideTransform`s of a parallel build have no totals port, and each calls this concurrently
-    /// with a zero-row block.
+    /// with a zero-row chunk.
     std::lock_guard lock(totals_mutex);
-    IJoin::setTotals(block);
+    IJoin::setTotals(std::move(chunk));
 }
 
 StepAnalysisReport HashJoin::getAnalysisReport() const
@@ -1235,6 +1233,12 @@ Block HashJoin::prepareRightBlock(
 {
     Block prepared_block = JoinCommon::materializeColumnsFromRightBlock(block, saved_block_sample_, saved_columns_positions);
     return selectColumns(prepared_block, saved_columns_positions);
+}
+
+bool HashJoin::addChunk(Chunk chunk, JoinBuildContext context)
+{
+    const size_t num_rows = chunk.getNumRows();
+    return addBlockToJoin(makeRightBlock(std::move(chunk)), num_rows, context);
 }
 
 bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */, JoinBuildContext context)
@@ -1794,8 +1798,11 @@ public:
         current_result = probe(std::move(block));
     }
 
-    JoinResultBlock next() override
+    std::optional<Chunk> next() override
     {
+        if (!current_result)
+            return {};
+
         auto result = current_result->next();
 
         if (result.is_last)
@@ -1808,7 +1815,7 @@ public:
                 current_result.reset();
         }
 
-        return {std::move(result.block), nullptr, !current_result};
+        return Chunk(result.block.getColumns(), result.block.rows());
     }
 
     [[nodiscard]] std::optional<size_t> getMatchedRightRows() const override
@@ -1817,12 +1824,12 @@ public:
     }
 
 private:
-    JoinResultPtr probe(ScatteredBlock block)
+    std::unique_ptr<HashJoinResult> probe(ScatteredBlock block)
     {
         auto * filter = join.join_bloom_filter.get();
         left_block_state.probe_hit_rate_sink = filter && filter->isDeciding() ? filter : nullptr;
 
-        JoinResultPtr res;
+        std::unique_ptr<HashJoinResult> res;
         const bool joined = dispatchJoinShape(
             join.kind,
             join.strictness,
@@ -1844,9 +1851,14 @@ private:
 
     HashJoin & join;
     JoinProbe::LeftBlockState left_block_state;
-    JoinResultPtr current_result;
+    std::unique_ptr<HashJoinResult> current_result;
     std::optional<size_t> matched_right_rows = 0;
 };
+
+JoinResultPtr HashJoin::joinChunk(Chunk chunk)
+{
+    return joinBlock(makeLeftBlock(std::move(chunk)));
+}
 
 JoinResultPtr HashJoin::joinBlock(Block block)
 {
@@ -2109,7 +2121,7 @@ public:
         if (auto * stats = parent.matched_rows_stats.get())
         {
             stats->collectNonJoined(rows_added);
-            /// `IBlocksStream::next` never fills again after an empty fill, so each stream reports its end once
+            /// `IChunksStream::next` never fills again after an empty fill, so each stream reports its end once
             if (rows_added == 0)
                 stats->finishNonJoinedStream(num_buckets);
         }
@@ -2225,10 +2237,9 @@ private:
     }
 };
 
-IBlocksStreamPtr
-HashJoin::getNonJoinedBlocks(const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size) const
+ChunksStreamPtr HashJoin::getNonJoinedChunks(UInt64 max_block_size) const
 {
-    return getNonJoinedBlocks(left_sample_block, result_sample_block, max_block_size, 0, 1);
+    return getNonJoinedChunks(max_block_size, 0, 1);
 }
 
 bool HashJoin::supportParallelNonJoinedBlocksProcessing() const
@@ -2238,14 +2249,14 @@ bool HashJoin::supportParallelNonJoinedBlocksProcessing() const
         && std::ranges::any_of(table_join->getClauses(), [](const auto & clause) { return !clause.key_names_right.empty(); });
 }
 
-IBlocksStreamPtr
-HashJoin::getNonJoinedBlocks(const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size,
-                             size_t bucket_idx, size_t num_buckets) const
+ChunksStreamPtr HashJoin::getNonJoinedChunks(UInt64 max_block_size, size_t bucket_idx, size_t num_buckets) const
 {
     if (!JoinCommon::hasNonJoinedBlocks(*table_join) || !isRightOrFull(kind) || !data || data->rows_to_join == 0)
         return {};
 
-    size_t left_columns_count = left_sample_block.columns();
+    const Block result_sample_block = getResultHeader();
+
+    size_t left_columns_count = is_left_column_of_result.size();
     if (canRemoveColumnsFromLeftBlock())
         left_columns_count = std::ranges::count(is_left_column_of_result, true);
 

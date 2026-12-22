@@ -109,11 +109,9 @@ public:
     void keepLeftPipelineInOrder() override;
     const TableJoin & getTableJoin() const override { return *table_join; }
     VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override;
-    bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) override;
-    JoinResultPtr joinBlock(Block block) override;
+    bool addChunk(Chunk chunk, JoinBuildContext context) override;
+    JoinResultPtr joinChunk(Chunk chunk) override;
     void joinBlock(Block & block, std::optional<MergeJoin::NotProcessed> & not_processed);
-
-    void setTotals(const Block &) override;
 
     bool hasPostBuildPhase() const override { return true; }
     void runPostBuildPhase() override;
@@ -123,7 +121,7 @@ public:
     /// Has to be called only after `runPostBuildPhase`
     bool alwaysReturnsEmptySet() const override;
 
-    IBlocksStreamPtr getNonJoinedBlocks(const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size) const override;
+    ChunksStreamPtr getNonJoinedChunks(UInt64 max_block_size) const override;
 
     StepAnalysisReport getAnalysisReport() const override;
 

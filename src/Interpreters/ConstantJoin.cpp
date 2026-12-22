@@ -184,12 +184,12 @@ void ConstantJoin::updatePeakAllocatedSizeIfNeeded()
     peak_allocated_size = std::max(peak_allocated_size, allocated_size + selected_right_row_size);
 }
 
-bool ConstantJoin::addBlockToJoin(const Block & source_block, size_t num_rows, JoinBuildContext context)
+bool ConstantJoin::addChunk(Chunk chunk, JoinBuildContext context)
 {
     const bool select_right_row_mode = plan.right_rows_to_join == OutputPlan::RightRowsToJoin::SelectedRowOnly;
 
-    chassert(!source_block.columns() || num_rows == source_block.rows());
-    const size_t rows = num_rows;
+    const size_t rows = chunk.getNumRows();
+    const Block source_block = makeRightBlock(std::move(chunk));
 
     total_rows_to_join += rows;
 
@@ -198,7 +198,7 @@ bool ConstantJoin::addBlockToJoin(const Block & source_block, size_t num_rows, J
 
     if (!need_selected_right_row && !need_stored_right_rows)
     {
-        /// The block can never be emitted; only the right-side row count is needed - `joinBlock` and
+        /// The block can never be emitted; only the right-side row count is needed - `joinChunk` and
         /// `alwaysReturnsEmptySet` check whether the right side turned out empty.
         return true;
     }
@@ -481,13 +481,29 @@ bool ConstantJoin::alwaysReturnsEmptySet() const
 
 /** Base of the `ConstantJoin` results: builds the output header, replicates the probe (left) rows, and chunks
   * the output by `max_joined_block_size_rows` / `max_joined_block_size_bytes`.
-  * Each subclass emits one specific output shape; `ConstantJoin::joinBlock` decides which one to construct.
-  * The probe-row cursor `left_row` makes `next` resumable: a result finishes only when the cursor reaches
+  * Each subclass emits one specific output shape; `ConstantJoin::joinChunk` decides which one to construct.
+  * The probe-row cursor `left_row` makes `nextBlock` resumable: a result finishes only when the cursor reaches
   * the end of the probe block.
   */
 class ConstantJoinResultBase : public IJoinResult
 {
 public:
+    std::optional<Chunk> next() final
+    {
+        if (finished)
+            return {};
+
+        const OutputBlock output = nextBlock();
+        finished = output.is_last;
+        /// The last part can have the columns of the probe block. Release them, so that only the part owns them.
+        if (finished)
+        {
+            src_left_columns.clear();
+            block.clear();
+        }
+        return Chunk(output.block.getColumns(), output.block.rows());
+    }
+
     ConstantJoinResultBase(const ConstantJoin & join_, Block block_)
         : join(join_)
         , block(std::move(block_))
@@ -505,6 +521,15 @@ public:
     }
 
 protected:
+    struct OutputBlock
+    {
+        Block block;
+        bool is_last = true;
+    };
+
+    /// The next block of the output. `is_last` says that no block is left after it.
+    virtual OutputBlock nextBlock() = 0;
+
     /// Starts the next output block, reserving for the expected number of rows (`outputBlockIsFull` may still
     /// cut the block short). Without a row cap nothing is reserved: the cartesian estimate is not bounded by
     /// the probe block, while `max_joined_block_bytes` may still chunk the output into much smaller blocks,
@@ -540,11 +565,11 @@ protected:
         accountAddedRows(rows_right);
     }
 
-    JoinResultBlock finishOutputBlock()
+    OutputBlock finishOutputBlock()
     {
         bool is_last = left_row >= block.rows();
         auto res = result_sample.cloneWithColumns(std::move(dst_columns));
-        return {res, nullptr, is_last};
+        return {res, is_last};
     }
 
     const ConstantJoin & join;
@@ -552,10 +577,12 @@ protected:
     /// The result header and raw pointers to the left data columns; invariant across `next` calls.
     Block result_sample;
     ColumnRawPtrs src_left_columns;
-    /// The probe-row cursor: `next` resumes from it when the previous output block was cut short.
+    /// The probe-row cursor: `nextBlock` resumes from it when the previous output block was cut short.
     size_t left_row = 0;
 
 private:
+    bool finished = false;
+
     void replicateCurrentLeftRow(size_t count)
     {
         for (size_t col_num = 0; col_num < src_left_columns.size(); ++col_num)
@@ -591,7 +618,7 @@ public:
     {
     }
 
-    JoinResultBlock next() override { return {result_sample.cloneEmpty(), nullptr, true}; }
+    OutputBlock nextBlock() override { return {result_sample.cloneEmpty(), true}; }
 };
 
 /// Unmatched probe rows padded with right-side defaults (`LEFT`/`FULL`/`ANTI` kinds when nothing matches).
@@ -602,7 +629,7 @@ class ConstantJoinUnmatchedLeftRowsResult final : public ConstantJoinResultBase
 public:
     using ConstantJoinResultBase::ConstantJoinResultBase;
 
-    JoinResultBlock next() override
+    OutputBlock nextBlock() override
     {
         const size_t rows_total = block.rows();
 
@@ -636,7 +663,7 @@ public:
 
         left_row += chunk_rows;
         bool is_last = left_row >= rows_total;
-        return {result_sample.cloneWithColumns(res_columns), nullptr, is_last};
+        return {result_sample.cloneWithColumns(res_columns), is_last};
     }
 };
 
@@ -649,7 +676,7 @@ class ConstantJoinSelectedRowResult final : public ConstantJoinResultBase
 public:
     using ConstantJoinResultBase::ConstantJoinResultBase;
 
-    JoinResultBlock next() override
+    OutputBlock nextBlock() override
     {
         const size_t rows_total = block.rows();
 
@@ -689,7 +716,7 @@ public:
 
         left_row += chunk_rows;
         bool is_last = left_row >= rows_total;
-        return {result_sample.cloneWithColumns(res_columns), nullptr, is_last};
+        return {result_sample.cloneWithColumns(res_columns), is_last};
     }
 };
 
@@ -701,7 +728,7 @@ class ConstantJoinCartesianResult final : public ConstantJoinResultBase
 public:
     using ConstantJoinResultBase::ConstantJoinResultBase;
 
-    JoinResultBlock next() override
+    OutputBlock nextBlock() override
     {
         const size_t rows_total = block.rows();
 
@@ -780,9 +807,9 @@ private:
 };
 
 /// The counterpart of `ConstantJoinUnmatchedLeftRowsResult` for the right side (`emit_unmatched_right_rows`):
-/// when no probe row ever matched, `getNonJoinedBlocks` streams every stored right row — matching is
+/// when no probe row ever matched, `getNonJoinedChunks` streams every stored right row — matching is
 /// all-or-nothing under a constant predicate, so either all of them were claimed by the probe side or none were.
-/// Unlike the results constructed by `joinBlock`, this is a `RightColumnsFiller`: it produces only the right
+/// Unlike the results constructed by `joinChunk`, this is a `RightColumnsFiller`: it produces only the right
 /// columns, and the wrapping `NotJoinedBlocks` pads them with left-side defaults.
 /// The store is emitted in chunks of `max_block_size` rows: `right_block_it`/`reader` walk the in-memory and
 /// spilled blocks, and `right_block_offset` resumes mid-block when a block is wider than one chunk
@@ -901,8 +928,9 @@ private:
     bool spilled_blocks_exhausted = false;
 };
 
-JoinResultPtr ConstantJoin::joinBlock(Block block)
+JoinResultPtr ConstantJoin::joinChunk(Chunk chunk)
 {
+    Block block = makeLeftBlock(std::move(chunk));
     total_rows_left.fetch_add(block.rows(), std::memory_order_relaxed);
 
     /// A constant predicate cannot match rows of an empty right side; `alwaysReturnsEmptySet` applies the same rule.
@@ -941,11 +969,12 @@ JoinResultPtr ConstantJoin::joinBlock(Block block)
     return std::make_unique<ConstantJoinCartesianResult>(*this, std::move(block));
 }
 
-IBlocksStreamPtr ConstantJoin::getNonJoinedBlocks(const Block &, const Block & result_sample_block, UInt64 max_block_size) const
+ChunksStreamPtr ConstantJoin::getNonJoinedChunks(UInt64 max_block_size) const
 {
     if (total_rows_to_join == 0 || !plan.emit_unmatched_right_rows || has_seen_matching_rows.load())
         return {};
 
+    const Block result_sample_block = getResultHeader();
     auto filler = std::make_unique<ConstantJoinUnmatchedRightRowsFiller>(*this, max_block_size);
     size_t left_columns_count = result_sample_block.columns() - right_sample_block.columns();
     /// The result has the columns of the right header in their order, after the left columns.

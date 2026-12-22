@@ -763,11 +763,6 @@ VectorWithMemoryTracking<JoinColumnSource> MergeJoin::getResultSources() const
     return sources;
 }
 
-void MergeJoin::setTotals(const Block & totals_block)
-{
-    IJoin::setTotals(totals_block);
-}
-
 /// Finalizes the right side. Unlike `setTotals`, the post build phase is always reached, and it
 /// runs in the work context, which `mergeRightBlocks` requires because it drives a nested
 /// pipeline.
@@ -919,9 +914,9 @@ Block MergeJoin::modifyRightBlock(const Block & src_block) const
     return materializeBlock(src_block);
 }
 
-bool MergeJoin::addBlockToJoin(const Block & src_block, size_t /* num_rows */, JoinBuildContext /* context */)
+bool MergeJoin::addChunk(Chunk chunk, JoinBuildContext /* context */)
 {
-    Block block = modifyRightBlock(src_block);
+    Block block = modifyRightBlock(makeRightBlock(std::move(chunk)));
 
     addConditionJoinColumn(block, JoinTableSide::Right);
 
@@ -945,28 +940,32 @@ class MergeJoinResult : public IJoinResult
     Block block;
     std::optional<MergeJoin::NotProcessed> not_processed;
     MergeJoin & merge_join;
+    bool finished = false;
 
 public:
     MergeJoinResult(Block block_, MergeJoin & merge_join_)
         : block(std::move(block_)), merge_join(merge_join_) {}
 
-    JoinResultBlock next() override
+    std::optional<Chunk> next() override
     {
-        if (!not_processed)
-        {
-            merge_join.joinBlock(block, not_processed);
-            return {std::move(block), nullptr, !not_processed.has_value()};
-        }
+        if (finished)
+            return {};
 
-        block = not_processed->block;
+        if (not_processed)
+            block = not_processed->block;
+
         merge_join.joinBlock(block, not_processed);
-        return {std::move(block), nullptr, !not_processed.has_value()};
+        finished = !not_processed.has_value();
+
+        /// The result keeps no reference to the columns that it returns.
+        const Block part = std::move(block);
+        return Chunk(part.getColumns(), part.rows());
     }
 };
 
-JoinResultPtr MergeJoin::joinBlock(Block block)
+JoinResultPtr MergeJoin::joinChunk(Chunk chunk)
 {
-    return std::make_unique<MergeJoinResult>(std::move(block), *this);
+    return std::make_unique<MergeJoinResult>(makeLeftBlock(std::move(chunk)), *this);
 }
 
 bool MergeJoin::alwaysReturnsEmptySet() const
@@ -1947,17 +1946,14 @@ private:
 };
 
 
-IBlocksStreamPtr MergeJoin::getNonJoinedBlocks(
-    const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size) const
+ChunksStreamPtr MergeJoin::getNonJoinedChunks(UInt64 max_block_size) const
 {
     if (table_join->strictness() == JoinStrictness::All && (is_right || is_full))
     {
-        size_t left_columns_count = left_sample_block.columns();
-        /// The probe emits only the output left columns (see `removeNonOutputLeftColumns`), and
-        /// the non-joined rows must have the same layout.
-        if (prune_left_columns)
-            left_columns_count = table_join->getOutputColumns(JoinTableSide::Left).size();
-        chassert(left_columns_count == result_sample_block.columns() - right_columns_to_add.columns());
+        const Block result_sample_block = getResultHeader();
+        /// The result has the left columns that the probe emits (see `removeNonOutputLeftColumns`), and then
+        /// `right_columns_to_add`.
+        const size_t left_columns_count = result_sample_block.columns() - right_columns_to_add.columns();
         const Block right_block = modifyRightBlock(right_sample_block);
         VectorWithMemoryTracking<size_t> right_positions;
         for (size_t position = left_columns_count; position < result_sample_block.columns(); ++position)

@@ -247,7 +247,7 @@ ColumnPtr filterWithBlanks(
 }
 
 /// Creates result from right table data in RIGHT and FULL JOIN when keys are not present in left table.
-class NotJoinedBlocks final : public IBlocksStream
+class NotJoinedBlocks final : public IChunksStream
 {
 public:
     /// Returns non joined columns from right part of join
@@ -268,7 +268,7 @@ public:
               size_t left_columns_count_,
               const VectorWithMemoryTracking<size_t> & right_positions);
 
-    Block nextImpl() override;
+    std::optional<Chunk> nextImpl() override;
 
 private:
     void extractColumnChanges(size_t right_pos, size_t result_pos);

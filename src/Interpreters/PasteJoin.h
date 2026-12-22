@@ -44,11 +44,6 @@ public:
     /// The left and right blocks are concatenated side by side by row position.
     [[nodiscard]] bool preservesLeftBlockOrder() const override { return true; }
 
-    bool addBlockToJoin(const Block & /* block */, size_t /* num_rows */, JoinBuildContext /* context */) override
-    {
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "PasteJoin::addBlockToJoin should not be called");
-    }
-
     static bool isSupported(const std::shared_ptr<TableJoin> & table_join)
     {
         bool support_storage = !table_join->isSpecialStorage();
@@ -59,17 +54,6 @@ public:
 
         return support_storage && check_strictness && if_has_keys;
     }
-
-    /// Used just to get result header
-    JoinResultPtr joinBlock(Block block) override
-    {
-        for (const auto & col : *right_sample_header)
-            block.insert(col);
-        return IJoinResult::createFromBlock(materializeBlock(block).cloneEmpty());
-    }
-
-    void setTotals(const Block & block) override { totals = block; }
-    [[nodiscard]] const Block & getTotals() const override { return totals; }
 
     [[nodiscard]] size_t getTotalRowCount() const override
     {
@@ -85,10 +69,9 @@ public:
 
     [[nodiscard]] StepAnalysisReport getAnalysisReport() const override { return {}; }
 
-    [[nodiscard]] IBlocksStreamPtr
-    getNonJoinedBlocks(const Block & /* left_sample_block */, const Block & /* result_sample_block */, UInt64 /* max_block_size */) const override
+    [[nodiscard]] ChunksStreamPtr getNonJoinedChunks(UInt64 /* max_block_size */) const override
     {
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "PasteJoin::getNonJoinedBlocks should not be called");
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "PasteJoin::getNonJoinedChunks should not be called");
     }
 
     /// Left and right streams have the same priority and are processed simultaneously
@@ -97,7 +80,6 @@ public:
 private:
     std::shared_ptr<TableJoin> table_join;
     SharedHeader right_sample_header;
-    Block totals;
 };
 
 }

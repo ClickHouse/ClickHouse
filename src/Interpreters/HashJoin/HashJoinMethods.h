@@ -11,12 +11,14 @@
 namespace DB
 {
 
+class HashJoinResult;
+
 /// MapsTemplate is one of MapsOne, MapsAll, MapsAsof and MapsSet
 template <JoinKind KIND, JoinStrictness STRICTNESS, typename MapsTemplate>
 class HashJoinMethods
 {
 public:
-    static JoinResultPtr joinBlockImpl(
+    static std::unique_ptr<HashJoinResult> joinBlockImpl(
         const HashJoin & join,
         ScatteredBlock block,
         const Block & block_with_columns_to_add,

@@ -258,7 +258,7 @@ public:
 
     bool isCloneSupported() const override
     {
-        return getTotals().empty() && getTotalRowCount() == 0;
+        return !getTotals() && getTotalRowCount() == 0;
     }
 
     bool preservesLeftBlockOrder() const override { return !allow_reordering; }
@@ -290,19 +290,21 @@ public:
         return supportParallelJoin() && num_streams > 1 ? HashJoinBuildLayout::twoLevel(num_streams) : HashJoinBuildLayout::oneBucket(1);
     }
 
+    bool addChunk(Chunk chunk, JoinBuildContext context) override;
+
     /** Add block of data from right hand of JOIN to the map.
       * Returns false, if some limit was exceeded and you should not insert more data.
       */
-    bool addBlockToJoin(const Block & source_block_, size_t num_rows, JoinBuildContext context) override;
+    bool addBlockToJoin(const Block & source_block_, size_t num_rows, JoinBuildContext context);
     /// The same for a block with the layout of `savedBlockSample`, as `prepareRightBlock` and `releaseJoinedBlocks` return it.
     bool addSavedBlockToJoin(const Block & saved_block, JoinBuildContext context);
 
-    using IJoin::joinBlock;
+    JoinResultPtr joinChunk(Chunk chunk) override;
 
     /** Join data from the map (that was previously built by calls to addBlockToJoin) to the block with data from "left" table.
       * Could be called from different threads in parallel.
       */
-    JoinResultPtr joinBlock(Block block) override;
+    JoinResultPtr joinBlock(Block block);
 
     /// Check joinGet arguments and infer the return type.
     DataTypePtr joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null) const;
@@ -318,7 +320,7 @@ public:
 
     bool supportParallelNonJoinedBlocksProcessing() const override;
 
-    void setTotals(const Block & block) override;
+    void setTotals(Chunk chunk) override;
 
     JoinPipelineType pipelineType() const override
     {
@@ -333,14 +335,10 @@ public:
     /** For RIGHT and FULL JOINs.
       * A stream that will contain default values from left table, joined with rows from right table, that was not joined before.
       * Use only after all calls to joinBlock was done.
-      * left_sample_block is passed without account of 'use_nulls' setting (columns will be converted to Nullable inside).
       */
-    IBlocksStreamPtr getNonJoinedBlocks(
-        const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size) const override;
+    ChunksStreamPtr getNonJoinedChunks(UInt64 max_block_size) const override;
 
-    IBlocksStreamPtr getNonJoinedBlocks(
-        const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size,
-        size_t bucket_idx, size_t num_buckets) const override;
+    ChunksStreamPtr getNonJoinedChunks(UInt64 max_block_size, size_t bucket_idx, size_t num_buckets) const override;
 
     void onBuildPhaseFinish() override;
     void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override;

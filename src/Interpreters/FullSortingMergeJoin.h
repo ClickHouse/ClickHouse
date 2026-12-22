@@ -48,7 +48,7 @@ public:
 
     [[nodiscard]] bool isCloneSupported() const override
     {
-        return getTotals().empty();
+        return !getTotals();
     }
 
     [[nodiscard]] std::shared_ptr<IJoin> clone(const std::shared_ptr<TableJoin> & table_join_,
@@ -66,11 +66,6 @@ public:
     /// never reaches the latter). `optimizeParallelFullSortingMergeJoin` shards the join only when this is
     /// set, so listing the parallel variant as a fallback does not silently change behavior.
     [[nodiscard]] bool isParallel() const { return is_parallel; }
-
-    bool addBlockToJoin(const Block & /* block */, size_t /* num_rows */, JoinBuildContext /* context */) override
-    {
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "FullSortingMergeJoin::addBlockToJoin should not be called");
-    }
 
     /// Strictness/kind combinations that MergeJoinAlgorithm (the engine behind this join) implements.
     /// Mirrors the checks in MergeJoinAlgorithm's constructor (MergeJoinTransform.cpp).
@@ -144,18 +139,6 @@ private:
     }
 
 public:
-    /// Used just to get result header
-    JoinResultPtr joinBlock(Block block) override
-    {
-        for (const auto & col : *right_sample_block)
-            block.insert(col);
-        block = materializeBlock(block).cloneEmpty();
-        return IJoinResult::createFromBlock(std::move(block));
-    }
-
-    void setTotals(const Block & block) override { totals = block; }
-    [[nodiscard]] const Block & getTotals() const override { return totals; }
-
     [[nodiscard]] size_t getTotalRowCount() const override
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FullSortingMergeJoin::getTotalRowCount should not be called");
@@ -173,10 +156,9 @@ public:
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FullSortingMergeJoin::getAnalysisReport should not be called");
     }
 
-    [[nodiscard]] IBlocksStreamPtr
-    getNonJoinedBlocks(const Block & /* left_sample_block */, const Block & /* result_sample_block */, UInt64 /* max_block_size */) const override
+    [[nodiscard]] ChunksStreamPtr getNonJoinedChunks(UInt64 /* max_block_size */) const override
     {
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "FullSortingMergeJoin::getNonJoinedBlocks should not be called");
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FullSortingMergeJoin::getNonJoinedChunks should not be called");
     }
 
     /// Left and right streams have the same priority and are processed simultaneously
@@ -185,7 +167,6 @@ public:
 private:
     std::shared_ptr<TableJoin> table_join;
     SharedHeader right_sample_block;
-    Block totals;
     int null_direction;
     bool is_parallel;
 };

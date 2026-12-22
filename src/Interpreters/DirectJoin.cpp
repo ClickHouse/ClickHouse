@@ -109,11 +109,6 @@ DirectKeyValueJoin::DirectKeyValueJoin(
     LOG_TRACE(log, "Using direct join");
 }
 
-bool DirectKeyValueJoin::addBlockToJoin(const Block &, size_t, JoinBuildContext)
-{
-    throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "Unreachable code reached");
-}
-
 static void selectFirstMatchForEachKey(IColumn::OffsetsView offsets, MutableColumns & columns, NullMap & null_map)
 {
     size_t total_rows = offsets.back();
@@ -136,11 +131,10 @@ static void selectFirstMatchForEachKey(IColumn::OffsetsView offsets, MutableColu
     null_map = std::move(filtered_null_map);
 }
 
-JoinResultPtr DirectKeyValueJoin::joinBlock(Block block)
+JoinResultPtr DirectKeyValueJoin::joinChunk(Chunk chunk)
 {
+    Block block = makeLeftBlock(std::move(chunk));
     const ColumnWithTypeAndName & key_col = block.getByPosition(left_key_position);
-    if (!key_col.column)
-        return {};
 
     const Names attribute_names = right_sample_block_with_storage_column_names.getNames();
 
@@ -213,7 +207,7 @@ JoinResultPtr DirectKeyValueJoin::joinBlock(Block block)
         block.setColumns(std::move(dst_columns));
     }
 
-    return IJoinResult::createFromBlock(std::move(block));
+    return IJoinResult::createFromChunk(Chunk(block.getColumns(), block.rows()));
 }
 
 StepAnalysisReport DirectKeyValueJoin::getAnalysisReport() const

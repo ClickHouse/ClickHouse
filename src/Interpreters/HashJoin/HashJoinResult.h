@@ -5,9 +5,18 @@
 namespace DB
 {
 
-class HashJoinResult : public IJoinResult
+class HashJoinResult
 {
 public:
+    struct JoinResultBlock
+    {
+        Block block;
+        /// Pointer to next block to process, if any.
+        /// Should be used once we got last result and is_last is true.
+        ScatteredBlock * next_block = nullptr;
+        bool is_last = true;
+    };
+
     struct Properties
     {
         const TableJoin & table_join;
@@ -48,15 +57,16 @@ public:
         ScatteredBlock && block_,
         Properties properties_);
 
-    JoinResultBlock next() override;
+    JoinResultBlock next();
 
     void setNextBlock(ScatteredBlock && block);
 
     static size_t getAvgBytesPerRow(const Block & block);
 
-    [[nodiscard]] std::optional<size_t> getMatchedRightRows() const override { return matched_right_rows; }
+    /// Right table rows matched while producing the result, see `IJoinResult::getMatchedRightRows`.
+    [[nodiscard]] std::optional<size_t> getMatchedRightRows() const { return matched_right_rows; }
 
-    ~HashJoinResult() override;
+    ~HashJoinResult();
 private:
     const LazyOutput lazy_output;
     const Properties properties;

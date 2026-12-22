@@ -29,25 +29,25 @@ struct JoinBloomFilterCandidate;
  *
  * The joining algorithm consists of three stages:
  *
- * 1) During the first stage we accumulate blocks of the right table via @addBlockToJoin.
+ * 1) During the first stage we accumulate blocks of the right table via @addChunk.
  * Each input block is split into multiple buckets based on the hash of the row join keys.
  * The first bucket is added to the in-memory HashJoin, and the remaining buckets are written to disk for further processing.
  * When the size of HashJoin exceeds the limits, we double the number of buckets.
- * There can be multiple threads calling addBlockToJoin, just like HashJoin.
+ * There can be multiple threads calling addChunk, just like HashJoin.
  *
- * 2) At the second stage we process left table blocks via @joinBlock.
+ * 2) At the second stage we process left table blocks via @joinChunk.
  * Again, each input block is split into multiple buckets by hash.
  * The first bucket is joined in-memory via HashJoin::joinBlock, and the remaining buckets are written to the disk.
  *
  * 3) When the last thread reading left table block finishes, the last stage begins.
- * Each @DelayedJoinedBlocksTransform calls repeatedly @getDelayedBlocks until there are no more unfinished buckets left.
- * Inside @getDelayedBlocks we select the next unprocessed bucket, load right table blocks from disk into in-memory HashJoin,
+ * Each @DelayedJoinedBlocksTransform calls repeatedly @getDelayedChunks until there are no more unfinished buckets left.
+ * Inside @getDelayedChunks we select the next unprocessed bucket, load right table blocks from disk into in-memory HashJoin,
  * And then join them with left table blocks.
  *
  * With `hash_join_layout = 'parallel'`, a bucket can be loaded by several streams of the pipeline instead:
  * @getDelayedBlocksBuild selects the bucket and returns its load as an @IDelayedBlocksBuild. The
  * @DelayedJoinedBlocksWorkerTransform processors do its steps, each reading its own parts of the bucket's right file,
- * and @getDelayedBlocks then finishes the bucket. The join starts no threads for it.
+ * and @getDelayedChunks then finishes the bucket. The join starts no threads for it.
  *
  * After joining the left table blocks, we can load non-joined rows from the right table for RIGHT/FULL JOINs.
  * Note that non-joined rows are processed in multiple threads, unlike MergeJoin.
@@ -102,11 +102,11 @@ public:
     VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override;
     bool anyTakeLastRow() const override { return any_take_last_row; }
 
-    bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) override;
-    JoinResultPtr joinBlock(Block block) override;
+    bool addChunk(Chunk chunk, JoinBuildContext context) override;
+    JoinResultPtr joinChunk(Chunk chunk) override;
 
-    void setTotals(const Block & block) override;
-    const Block & getTotals() const override;
+    void setTotals(Chunk chunk) override;
+    const std::optional<Chunk> & getTotals() const override;
 
     size_t getTotalRowCount() const override;
     size_t getTotalByteCount() const override;
@@ -116,14 +116,13 @@ public:
     bool supportParallelJoin() const override { return true; }
     size_t getMaxBuildThreads() const override { return max_threads; }
 
-    IBlocksStreamPtr
-    getNonJoinedBlocks(const Block & left_sample_block_, const Block & result_sample_block_, UInt64 max_block_size) const override;
+    ChunksStreamPtr getNonJoinedChunks(UInt64 max_block_size) const override;
 
-    /// Open iterator over joined blocks.
-    /// Must be called after all @joinBlock calls.
-    IBlocksStreamPtr getDelayedBlocks() override;
+    /// Open iterator over joined chunks.
+    /// Must be called after all @joinChunk calls.
+    ChunksStreamPtr getDelayedChunks() override;
     /// Selects the next bucket and returns the load of its right side for `num_streams` streams to do together,
-    /// or nullptr when `getDelayedBlocks` loads the bucket itself.
+    /// or nullptr when `getDelayedChunks` loads the bucket itself.
     DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t num_streams) override;
     bool hasDelayedBlocks() const override { return true; }
 
@@ -181,7 +180,7 @@ private:
     /// It is fine; these rows will be written to the corresponding buckets during the third stage.
     Buckets rehashBuckets();
 
-    /// Perform some bookkeeping after all calls to @joinBlock.
+    /// Perform some bookkeeping after all calls to @joinChunk.
     void startReadingDelayedBlocks();
 
     /// `max_rows_in_join` / `max_bytes_in_join` as a hard cap on the whole right side. False means
@@ -224,12 +223,12 @@ private:
 
     FileBucket * current_bucket = nullptr;
     /// A bucket crossed the hard cap under `join_overflow_mode = 'break'`: emit it, then stop.
-    /// Set from the concurrent build phase (`addBlockToJoin`) as well as from `getDelayedBlocks`.
+    /// Set from the concurrent build phase (`addChunk`) as well as from `getDelayedChunks`.
     std::atomic<bool> stop_after_current_bucket = false;
 
     mutable std::mutex current_bucket_mutex;
 
-    /// `startNextBucket` has selected a bucket that `getDelayedBlocks` has not finished yet, and the load of
+    /// `startNextBucket` has selected a bucket that `getDelayedChunks` has not finished yet, and the load of
     /// that bucket when several streams do it together. Guarded by `current_bucket_mutex`.
     bool bucket_started = false;
     std::shared_ptr<BucketLoad> bucket_load;

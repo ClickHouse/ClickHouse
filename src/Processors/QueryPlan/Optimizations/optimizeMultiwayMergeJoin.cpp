@@ -46,7 +46,7 @@ const FullSortingMergeJoin * getMemberJoin(const QueryPlan::Node & node)
         || clause.key_names_left.empty() || clause.key_names_left.size() != clause.key_names_right.size())
         return nullptr;
 
-    if (!join_step->primary_key_sharding.empty() || !join->getTotals().empty())
+    if (!join_step->primary_key_sharding.empty() || join->getTotals())
         return nullptr;
 
     for (size_t side = 0; side < 2; ++side)

@@ -9,6 +9,7 @@
 #include <Core/Joins.h>
 #include <Interpreters/BoundJoinPredicate.h>
 #include <Interpreters/HashJoin/ScatteredBlock.h>
+#include <Processors/Chunk.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 #include <Common/Exception.h>
 
@@ -22,8 +23,8 @@ namespace ErrorCodes
 
 class TableJoin;
 class NotJoinedBlocks;
-class IBlocksStream;
-using IBlocksStreamPtr = std::shared_ptr<IBlocksStream>;
+class IChunksStream;
+using ChunksStreamPtr = std::shared_ptr<IChunksStream>;
 
 class IJoin;
 using JoinPtr = std::shared_ptr<IJoin>;
@@ -59,22 +60,14 @@ class IJoinResult
 public:
     virtual ~IJoinResult() = default;
 
-    struct JoinResultBlock
-    {
-        Block block;
-        /// Pointer to next block to process, if any.
-        /// Should be used once we got last result and is_last is true.
-        ScatteredBlock * next_block = nullptr;
-        bool is_last = true;
-    };
-
-    virtual JoinResultBlock next() = 0;
+    /// Returns the next part of the result, or nothing when no part is left. A part can have no rows.
+    virtual std::optional<Chunk> next() = 0;
 
     /// Right table rows matched while producing the result. Only meaningful once the result is exhausted.
     /// Empty when the probe never counted matches, so its zero would be structural rather than measured.
     [[nodiscard]] virtual std::optional<size_t> getMatchedRightRows() const { return 0; }
 
-    static JoinResultPtr createFromBlock(Block block);
+    static JoinResultPtr createFromChunk(Chunk chunk);
 };
 
 /// Folds one `getMatchedRightRows()` into a running total. Empty absorbs: a total counts every match
@@ -202,29 +195,28 @@ public:
         return clone(table_join_, std::move(left_sample_block_), std::move(right_sample_block_));
     }
 
-    /// Add block of data from right hand of JOIN.
-    /// `num_rows` is the number of rows in `block`. It differs from `Block::rows` only for a block
-    /// without columns, for example when `PREWHERE` consumes every right-side column of a `CROSS JOIN`.
+    /// Adds a chunk of the right input. It has the columns of the right header of the join specification.
     /// `context` says which build stream makes the call and whether the join checks the size limits.
-    /// @returns false if the caller should stop adding blocks, for example because a limit was exceeded.
-    virtual bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) = 0;
+    /// @returns false if the caller should stop adding chunks, for example because a limit was exceeded.
+    virtual bool addChunk(Chunk chunk, JoinBuildContext context);
 
-    /// Join the block with data from left hand of JOIN to the right hand data (that was previously built by calls to addBlockToJoin).
-    /// Could be called from different threads in parallel.
-    virtual JoinResultPtr joinBlock(Block block) = 0;
+    /// Joins a chunk of the left input with the right side that `addChunk` built. The chunk has the columns of the
+    /// left header of the join specification. Could be called from different threads in parallel.
+    virtual JoinResultPtr joinChunk(Chunk chunk);
 
-    /// For each column that `joinBlock` returns, the column of the left header or of the right header that it holds.
+    /// For each column that `joinChunk` returns, the column of the left header or of the right header that it holds.
     [[nodiscard]] virtual VectorWithMemoryTracking<JoinColumnSource> getResultSources() const = 0;
 
-    /// The header of the blocks that `joinBlock` returns: the columns of `getResultSources` in the two headers of
+    /// The header of the chunks that `joinChunk` returns: the columns of `getResultSources` in the two headers of
     /// the join specification.
     [[nodiscard]] Block getResultHeader() const;
 
-    /** Set/Get totals for right table
-      * Keep "totals" (separate part of dataset, see WITH TOTALS) to use later.
-      */
-    virtual void setTotals(const Block & block) { totals = block; }
-    [[nodiscard]] virtual const Block & getTotals() const { return totals; }
+    /// Keeps the totals of the right input (see WITH TOTALS) to use later. They have the columns of the right header.
+    /// A chunk without columns is ignored, so `getTotals` has a value only when the totals have columns.
+    virtual void setTotals(Chunk chunk);
+    [[nodiscard]] virtual const std::optional<Chunk> & getTotals() const { return totals; }
+    /// The totals as a block of the right header of the join specification. An empty block without totals.
+    [[nodiscard]] Block getTotalsBlock() const;
 
     /// Number of rows/bytes stored in memory
     [[nodiscard]] virtual size_t getTotalRowCount() const = 0;
@@ -235,7 +227,7 @@ public:
     /// Returns true if no data to join with.
     [[nodiscard]] virtual bool alwaysReturnsEmptySet() const = 0;
 
-    /// StorageJoin/Dictionary is already filled. No need to call addBlockToJoin.
+    /// StorageJoin/Dictionary is already filled. No need to call addChunk.
     /// Different query plan is used for such joins.
     [[nodiscard]] bool isFilled() const { return pipelineType() == JoinPipelineType::FilledRight; }
     [[nodiscard]] virtual JoinPipelineType pipelineType() const { return JoinPipelineType::FillRightFirst; }
@@ -247,16 +239,16 @@ public:
     /// is true and the right side has no totals. Zero leaves the choice to the pipeline.
     [[nodiscard]] virtual size_t getMaxBuildThreads() const { return 0; }
 
-    /// Without `supportParallelJoin`: the pipeline widens a probe side of fewer streams than this; `joinBlock` must allow concurrent calls.
+    /// Without `supportParallelJoin`: the pipeline widens a probe side of fewer streams than this; `joinChunk` must allow concurrent calls.
     [[nodiscard]] virtual size_t getProbeStreamsCutoff() const { return 0; }
 
-    /// Peek next stream of delayed joined blocks.
-    virtual IBlocksStreamPtr getDelayedBlocks() { return nullptr; }
+    /// Peek next stream of delayed joined chunks. They have the columns of `getResultSources`.
+    virtual ChunksStreamPtr getDelayedChunks() { return nullptr; }
 
-    /// Asked before each `getDelayedBlocks` by a caller that has `num_streams` streams to work with. Returns the
+    /// Asked before each `getDelayedChunks` by a caller that has `num_streams` streams to work with. Returns the
     /// build of the next delayed blocks when these streams can do it together. The caller then calls
-    /// `IDelayedBlocksBuild::step` for every stream until each has got false, and only after that `getDelayedBlocks`.
-    /// Returns nullptr when there is nothing to share, and for a caller that does not ask: `getDelayedBlocks` then
+    /// `IDelayedBlocksBuild::step` for every stream until each has got false, and only after that `getDelayedChunks`.
+    /// Returns nullptr when there is nothing to share, and for a caller that does not ask: `getDelayedChunks` then
     /// does the build that it needs by itself.
     virtual DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t /*num_streams*/) { return nullptr; }
 
@@ -265,8 +257,9 @@ public:
     /// Decided at latest in `onBuildPhaseFinish`, after that the returned value should not change.
     [[nodiscard]] virtual bool isDelayedBlocksProcessingEnabled() const { return hasDelayedBlocks(); }
 
-    [[nodiscard]] virtual IBlocksStreamPtr
-        getNonJoinedBlocks(const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size) const = 0;
+    /// The rows of the right side that no left row matched, with default values in the left columns. The chunks
+    /// have the columns of `getResultSources`.
+    [[nodiscard]] virtual ChunksStreamPtr getNonJoinedChunks(UInt64 max_block_size) const = 0;
 
     [[nodiscard]] virtual bool supportParallelNonJoinedBlocksProcessing() const { return false; }
     /// This serves as a runtime check in JoiningTransform to decide whether to utilize the parallel processing of
@@ -280,13 +273,11 @@ public:
     /// Get non-joined blocks for a specific stream partition
     /// stream_idx is in [0, num_streams), each stream must produce a disjoint subset of rows
     /// Default: stream 0 returns everything, others return nothing
-    [[nodiscard]] virtual IBlocksStreamPtr getNonJoinedBlocks(
-        const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size,
-        size_t stream_idx, size_t /*num_streams*/) const
+    [[nodiscard]] virtual ChunksStreamPtr getNonJoinedChunks(UInt64 max_block_size, size_t stream_idx, size_t /*num_streams*/) const
     {
         if (stream_idx != 0)
             return {};
-        return getNonJoinedBlocks(left_sample_block, result_sample_block, max_block_size);
+        return getNonJoinedChunks(max_block_size);
     }
 
     /// Whether the join emits left rows in their original stream order. Read-in-order relies on
@@ -303,7 +294,7 @@ public:
     /// only when `canPreserveLeftBlockOrder` is true.
     virtual void keepLeftPipelineInOrder() {}
 
-    /// Lets `joinBlock` emit left-block rows out of order. Called while the pipeline is built, for a join that
+    /// Lets `joinChunk` emit the rows of a left chunk out of order. Called while the pipeline is built, for a join that
     /// `keepLeftPipelineInOrder` did not pin.
     virtual void allowLeftRowsReordering() { }
 
@@ -334,32 +325,36 @@ protected:
     /// The sources of a result that has every column of the left header and then every column of the right header.
     [[nodiscard]] VectorWithMemoryTracking<JoinColumnSource> getConcatenatedResultSources() const;
 
+    /// A block of the left header or of the right header of the join specification with the columns of `chunk`.
+    [[nodiscard]] Block makeLeftBlock(Chunk chunk) const;
+    [[nodiscard]] Block makeRightBlock(Chunk chunk) const;
+
 private:
-    Block totals;
+    std::optional<Chunk> totals;
 };
 
-class IBlocksStream
+class IChunksStream
 {
 public:
-    /// Returns empty block on EOF
-    Block next()
+    /// Returns nothing at the end of the stream. A chunk can have no rows.
+    std::optional<Chunk> next()
     {
         if (finished)
             return {};
 
-        if (Block res = nextImpl(); !res.empty())
+        if (auto res = nextImpl())
             return res;
 
         finished = true;
         return {};
     }
 
-    virtual ~IBlocksStream() = default;
+    virtual ~IChunksStream() = default;
 
     bool isFinished() const { return finished; }
 
 protected:
-    virtual Block nextImpl() = 0;
+    virtual std::optional<Chunk> nextImpl() = 0;
 
     std::atomic_bool finished{false};
 

@@ -463,7 +463,7 @@ void HashJoinResult::setNextBlock(ScatteredBlock && block)
     next_scattered_block.emplace(std::move(block));
 }
 
-IJoinResult::JoinResultBlock HashJoinResult::next()
+HashJoinResult::JoinResultBlock HashJoinResult::next()
 {
     ScatteredBlock * next_block_ptr = next_scattered_block ? &next_scattered_block.value() : nullptr;
     if (current_row_state)

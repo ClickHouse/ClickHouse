@@ -29,14 +29,14 @@ public:
     const TableJoin & getTableJoin() const override { return *table_join; }
     bool anyTakeLastRow() const override { return join->anyTakeLastRow(); }
 
-    /// Add block of data from right hand of JOIN into current join object.
+    /// Add chunk of data from right hand of JOIN into current join object.
     /// If join-in-memory memory limit exceeded switches to join-on-disk and continue with it.
     /// @returns false, if join-on-disk disk limit exceeded
-    bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) override;
+    bool addChunk(Chunk chunk, JoinBuildContext context) override;
 
-    JoinResultPtr joinBlock(Block block) override
+    JoinResultPtr joinChunk(Chunk chunk) override
     {
-        return join->joinBlock(block);
+        return join->joinChunk(std::move(chunk));
     }
 
     VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override
@@ -44,14 +44,14 @@ public:
         return join->getResultSources();
     }
 
-    const Block & getTotals() const override
+    const std::optional<Chunk> & getTotals() const override
     {
         return join->getTotals();
     }
 
-    void setTotals(const Block & block) override
+    void setTotals(Chunk chunk) override
     {
-        join->setTotals(block);
+        join->setTotals(std::move(chunk));
     }
 
     size_t getTotalRowCount() const override
@@ -74,15 +74,14 @@ public:
         return join->getAnalysisReport();
     }
 
-    IBlocksStreamPtr
-    getNonJoinedBlocks(const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size) const override
+    ChunksStreamPtr getNonJoinedChunks(UInt64 max_block_size) const override
     {
-        return join->getNonJoinedBlocks(left_sample_block, result_sample_block, max_block_size);
+        return join->getNonJoinedChunks(max_block_size);
     }
 
-    IBlocksStreamPtr getDelayedBlocks() override
+    ChunksStreamPtr getDelayedChunks() override
     {
-        return join->getDelayedBlocks();
+        return join->getDelayedChunks();
     }
 
     DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t num_streams) override

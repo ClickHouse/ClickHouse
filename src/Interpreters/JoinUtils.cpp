@@ -1070,13 +1070,14 @@ void NotJoinedBlocks::copySameKeys(Block & block) const
     }
 }
 
-Block NotJoinedBlocks::nextImpl()
+std::optional<Chunk> NotJoinedBlocks::nextImpl()
 {
     Block result_block = result_sample_block.cloneEmpty();
+    size_t rows_added = 0;
     {
         Block right_block = filler->getEmptyBlock();
         MutableColumns columns_right = right_block.cloneEmptyColumns();
-        size_t rows_added = filler->fillColumns(columns_right);
+        rows_added = filler->fillColumns(columns_right);
         if (rows_added == 0)
             return {};
 
@@ -1089,7 +1090,7 @@ Block NotJoinedBlocks::nextImpl()
 #ifndef NDEBUG
     assertBlocksHaveEqualStructure(result_block, result_sample_block, "NotJoinedBlocks");
 #endif
-    return result_block;
+    return Chunk(result_block.getColumns(), rows_added);
 }
 
 }

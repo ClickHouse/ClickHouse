@@ -754,7 +754,7 @@ void FilledJoinStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
     QueryExecutionCounters::addExecutedJoin(*join);
 
     bool default_totals = false;
-    if (!pipeline.hasTotals() && !join->getTotals().empty())
+    if (!pipeline.hasTotals() && join->getTotals())
     {
         pipeline.addDefaultTotals();
         default_totals = true;
