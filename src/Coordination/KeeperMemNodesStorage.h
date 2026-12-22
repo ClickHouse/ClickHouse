@@ -240,6 +240,11 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
     /// Most other structures can be restored from container.
     Container container;
 
+    /// Guards the structure of `container` (hash index, freed list elements); every mutation of `container` holds it
+    /// exclusively, under storage_mutex. Preprocessing probes under it shared and reads the node after release: a path
+    /// not in `uncommitted_nodes` is written by no unfinished commit, and list elements do not move on rehash.
+    mutable SharedMutex index_mutex;
+
     /// Must be called before mutating any node in other prepare* functions.
     void prepareWriteCommon(std::string_view path, UncommittedNodeRef & node, KeeperStagingTransaction & staging);
 
@@ -260,6 +265,10 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
 
 private:
     class NodesReadView;
+
+    /// Probes `container` under `index_mutex` shared. The returned node may be read after the call only for a path
+    /// that is not in `uncommitted_nodes`: see `index_mutex`.
+    const Node * findCommittedNodeForPreprocessing(std::string_view path);
 
     /// Retire a view. When it is the last outstanding view, drains the accumulated stale nodes.
     void retireReadView(std::unique_ptr<Container::ReadView> view) noexcept;

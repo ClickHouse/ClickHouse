@@ -54,6 +54,7 @@
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
+#include <Storages/StorageSet.h>
 #include <Interpreters/misc.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionFactory.h>
@@ -2693,7 +2694,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             /// If its single column is an Array one dimension deeper than the left argument,
             /// interpret it as the set of the array's elements, exactly like an array subquery,
             /// an array literal, or an array-returning function on the right side of IN.
-            flattenArrayTableExpressionOnRightOfIn(in_second_argument, in_first_argument, table_node->getStorageSnapshot(), scope.context);
+            /// A set-backed table, also behind a `StorageAlias`, cannot be read, so it is never flattened.
+            if (!getSetStorageFromTable(table_node->getStorage(), scope.context))
+                flattenArrayTableExpressionOnRightOfIn(in_second_argument, in_first_argument, table_node->getStorageSnapshot(), scope.context);
         }
         else if (table_function_node)
         {

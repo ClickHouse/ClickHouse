@@ -321,6 +321,7 @@ namespace DB
     REGULAR(plain_rewritable_object_storage_azure_not_found_on_init) \
     PAUSEABLE(storage_merge_tree_background_clear_old_parts_pause) \
     PAUSEABLE(storage_merge_tree_load_mutations_pause_before_read) \
+    PAUSEABLE(storage_merge_tree_load_mutations_pause_after_failed_read) \
     PAUSEABLE(merge_tree_drop_all_data_pause_before_removing_parts) \
     PAUSEABLE(storage_merge_create_children_plans_pause) \
     PAUSEABLE_ONCE(storage_shared_merge_tree_mutate_pause_before_wait) \
@@ -351,6 +352,7 @@ namespace DB
     REGULAR(pulling_async_pipeline_executor_delay_first_pull) \
     REGULAR(slowdown_skip_index_read_result_build) \
     REGULAR(slowdown_index_analysis_per_part) \
+    REGULAR(slowdown_vector_similarity_index_load) \
     ONCE(iceberg_writes_cleanup) \
     PAUSEABLE_ONCE(iceberg_writes_pause_before_commit) \
     ONCE(iceberg_writes_lose_metadata_commit_response) \
@@ -558,6 +560,7 @@ namespace DB
     PAUSEABLE_ONCE(datalake_background_pause_before_loading_metadata) \
     PAUSEABLE_ONCE(datalake_shutdown_pause_between_drains) \
     REGULAR(tcp_handler_fail_connection_setup) \
+    REGULAR(distributed_plan_read_empty_snapshot_on_deserialize) \
     PAUSEABLE(keeper_changelog_read_plan_resolved) \
     PAUSEABLE(keeper_changelog_removed_from_disk_set) \
     PAUSEABLE(keeper_changelog_readahead_fill_wedge) \
