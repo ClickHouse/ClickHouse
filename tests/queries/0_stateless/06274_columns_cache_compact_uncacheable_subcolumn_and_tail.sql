@@ -70,7 +70,7 @@ SELECT 'parts of t_cc_tail', count() FROM system.parts
 SELECT 'tail', sum(v) FROM t_cc_tail WHERE id >= 90
     SETTINGS use_columns_cache = 1, enable_reads_from_columns_cache = 1, enable_writes_to_columns_cache = 1;
 SELECT 'cached after tail', column, row_begin, row_end FROM system.columns_cache
-    WHERE database = currentDatabase() AND table = 't_cc_tail' ORDER BY column;
+    WHERE database = currentDatabase() AND table = 't_cc_tail' ORDER BY column, row_begin;
 
 -- A wider range in one block: the granules the entries above do not cover are read from the part
 -- and copied for the cache, the granules at the end of the block are served from those entries, so
@@ -82,7 +82,7 @@ SELECT 'wider', sum(v), count() FROM t_cc_tail WHERE id >= 51
         log_comment = '06274_wider';
 SELECT 'wider', sum(v), count() FROM t_cc_tail WHERE id >= 51 SETTINGS use_columns_cache = 0;
 SELECT 'cached after wider', column, row_begin, row_end FROM system.columns_cache
-    WHERE database = currentDatabase() AND table = 't_cc_tail' ORDER BY column;
+    WHERE database = currentDatabase() AND table = 't_cc_tail' ORDER BY column, row_begin;
 
 -- Equal results alone would stay green if the wider read had gone to the part for every granule,
 -- so assert the split: of its two columns, two granules each are served and three each are read.
