@@ -22,7 +22,6 @@
 #undef max
 #include <limits>
 #include <clocale>
-#include <istream>
 
 
 namespace Poco {
