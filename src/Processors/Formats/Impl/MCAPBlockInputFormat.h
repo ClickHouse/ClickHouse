@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/Range.h>
 #include <Formats/FormatSettings.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
@@ -10,11 +11,16 @@
 namespace DB
 {
 
+class KeyCondition;
+struct FormatFilterInfo;
+using FormatFilterInfoPtr = std::shared_ptr<FormatFilterInfo>;
+
 /// Produces one row per message of an MCAP file, with the properties of its channel and schema. Messages are not decoded.
 class MCAPBlockInputFormat final : public IInputFormat
 {
 public:
-    MCAPBlockInputFormat(ReadBuffer & in_, SharedHeader header_, const FormatSettings & format_settings_, size_t max_block_size_rows_);
+    MCAPBlockInputFormat(
+        ReadBuffer & in_, SharedHeader header_, const FormatSettings & format_settings_, FormatFilterInfoPtr format_filter_info_);
 
     String getName() const override { return "MCAPBlockInputFormat"; }
 
@@ -25,12 +31,22 @@ protected:
 
 private:
     const FormatSettings format_settings;
-    const size_t max_block_size_rows;
+    const FormatFilterInfoPtr format_filter_info;
 
     /// The MCAP column of each column of the header.
     VectorWithMemoryTracking<size_t> column_indexes;
 
     std::optional<MCAPFileReader> reader;
+    /// Not null if `reader` skips chunks.
+    SeekableReadBuffer * seekable_in = nullptr;
+
+    /// The condition of the query. It is null if it cannot show that a channel or a chunk has no rows for the query.
+    std::shared_ptr<const KeyCondition> key_condition;
+    DataTypes key_types;
+    /// The key column of `key_condition` for each MCAP column whose values the condition can use.
+    VectorWithMemoryTracking<std::optional<size_t>> key_columns;
+    /// For each channel of `reader`, whether the condition allows its messages. Zero if it is not known yet.
+    VectorWithMemoryTracking<UInt8> channel_verdicts;
 
     /// The position in the current block of each channel and schema of `reader`, `not_in_block` before its first row.
     VectorWithMemoryTracking<UInt32> channel_positions;
@@ -38,6 +54,13 @@ private:
 
     size_t data_bytes_of_previous_block = 0;
     size_t approx_bytes_read_for_chunk = 0;
+
+    void open();
+    /// The values of the channel are points, and the other columns are not limited.
+    Hyperrectangle getRanges(const MCAPChannel & channel, const MCAPSchema & schema) const;
+    bool canHaveRows(const Hyperrectangle & ranges) const;
+    /// The chunks that cannot have rows for the query and the Message Index records after every chunk. Empty if no chunk is skipped.
+    MCAPRanges getSkippedRanges(const MCAPSummary & summary) const;
 };
 
 class MCAPSchemaReader final : public ISchemaReader

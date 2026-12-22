@@ -1,0 +1,58 @@
+=== a file of 7 chunks ===
+--- log_time >= '2026-01-01 00:00:00.012' AND log_time < '2026-01-01 00:00:00.018' ---
+[('/imu',12),('/pose',13),('/log',14),('/imu',15),('/pose',16),('/log',17)]
+chunks read	2	pruned	5
+[('/imu',12),('/pose',13),('/log',14),('/imu',15),('/pose',16),('/log',17)]
+chunks read	7	pruned	0
+--- topic = '/imu' AND log_time < '2026-01-01 00:00:00.004' ---
+[('/imu',0),('/imu',3)]
+chunks read	2	pruned	5
+[('/imu',0),('/imu',3)]
+chunks read	7	pruned	0
+--- (topic = '/log' AND log_time <= '2026-01-01 00:00:00.002') OR toStartOfSecond(log_time) > '2026-01-01 00:00:00' ---
+[('/log',2)]
+chunks read	1	pruned	6
+[('/log',2)]
+chunks read	7	pruned	0
+--- channel_id = 2 AND schema_name = 'geometry_msgs/msg/Point' AND log_time > '2026-01-01 00:00:00.025' ---
+[('/pose',28)]
+chunks read	1	pruned	6
+[('/pose',28)]
+chunks read	7	pruned	0
+--- topic = '/camera' ---
+[]
+chunks read	0	pruned	7
+[]
+chunks read	7	pruned	0
+--- sequence = 5 ---
+[('/imu',15),('/pose',16)]
+chunks read	7	pruned	0
+[('/imu',15),('/pose',16)]
+chunks read	7	pruned	0
+=== a file of another writer ===
+--- message_encoding = 'cdr' AND log_time BETWEEN '2026-01-01 00:00:00.010' AND '2026-01-01 00:00:00.016' ---
+[('/pose',10),('/pose',13),('/pose',16)]
+chunks read	2	pruned	4
+[('/pose',10),('/pose',13),('/pose',16)]
+chunks read	6	pruned	0
+=== other types of the columns: the condition on the time is not used ===
+--- topic = '/pose' AND log_time < '2026-01-01 00:00:00.006' ---
+[('/pose',1),('/pose',4)]
+chunks read	6	pruned	1
+[('/pose',1),('/pose',4)]
+chunks read	7	pruned	0
+=== no index of chunks, no chunks: only the messages of other channels are skipped ===
+--- topic = '/imu' AND log_time < '2026-01-01 00:00:00.004' ---
+[('/imu',0),('/imu',3)]
+chunks read	7	pruned	0
+[('/imu',0),('/imu',3)]
+chunks read	7	pruned	0
+--- topic = '/imu' AND log_time < '2026-01-01 00:00:00.004' ---
+[('/imu',0),('/imu',3)]
+chunks read	0	pruned	0
+[('/imu',0),('/imu',3)]
+chunks read	0	pruned	0
+=== an input without seek ===
+/pose	0
+/pose	1
+chunks read	7	pruned	0

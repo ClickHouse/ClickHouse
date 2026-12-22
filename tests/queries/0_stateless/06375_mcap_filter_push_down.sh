@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+DATA_DIR="$CUR_DIR/data_mcap"
+
+# Prints the rows for the condition and the numbers of chunks that were read and skipped, with the pushdown and without it.
+# The rows are the same. The time of a row is in milliseconds from the first message.
+function check()
+{
+    local source=$1
+    local condition=$2
+    echo "--- $condition ---"
+    for push_down in 1 0; do
+        $CLICKHOUSE_LOCAL --session_timezone UTC --input_format_mcap_filter_push_down "$push_down" -q "
+            SELECT groupArray((topic, toUnixTimestamp64Milli(log_time) - 1767225600000)) FROM (SELECT topic, log_time FROM $source WHERE $condition ORDER BY log_time) FORMAT TSV;
+            SELECT 'chunks read', sumIf(value, event = 'MCAPReadChunks'), 'pruned', sumIf(value, event = 'MCAPPrunedChunks') FROM system.events FORMAT TSV"
+    done
+}
+
+echo "=== a file of 7 chunks ==="
+SOURCE="file('$DATA_DIR/zstd.mcap', MCAP)"
+check "$SOURCE" "log_time >= '2026-01-01 00:00:00.012' AND log_time < '2026-01-01 00:00:00.018'"
+check "$SOURCE" "topic = '/imu' AND log_time < '2026-01-01 00:00:00.004'"
+check "$SOURCE" "(topic = '/log' AND log_time <= '2026-01-01 00:00:00.002') OR toStartOfSecond(log_time) > '2026-01-01 00:00:00'"
+check "$SOURCE" "channel_id = 2 AND schema_name = 'geometry_msgs/msg/Point' AND log_time > '2026-01-01 00:00:00.025'"
+check "$SOURCE" "topic = '/camera'"
+check "$SOURCE" "sequence = 5"
+
+echo "=== a file of another writer ==="
+check "file('$DATA_DIR/cli_zstd.mcap', MCAP)" "message_encoding = 'cdr' AND log_time BETWEEN '2026-01-01 00:00:00.010' AND '2026-01-01 00:00:00.016'"
+
+echo "=== other types of the columns: the condition on the time is not used ==="
+check "file('$DATA_DIR/zstd.mcap', MCAP, 'topic String, log_time DateTime64(3, \'UTC\')')" "topic = '/pose' AND log_time < '2026-01-01 00:00:00.006'"
+
+echo "=== no index of chunks, no chunks: only the messages of other channels are skipped ==="
+check "file('$DATA_DIR/no_summary.mcap', MCAP)" "topic = '/imu' AND log_time < '2026-01-01 00:00:00.004'"
+check "file('$DATA_DIR/unchunked.mcap', MCAP)" "topic = '/imu' AND log_time < '2026-01-01 00:00:00.004'"
+
+echo "=== an input without seek ==="
+cat "$DATA_DIR/zstd.mcap" | $CLICKHOUSE_LOCAL --session_timezone UTC --input-format MCAP --structure 'topic String, sequence UInt32, log_time DateTime64(9)' -q "
+    SELECT topic, sequence FROM table WHERE topic = '/pose' AND log_time < '2026-01-01 00:00:00.006' ORDER BY log_time FORMAT TSV;
+    SELECT 'chunks read', sumIf(value, event = 'MCAPReadChunks'), 'pruned', sumIf(value, event = 'MCAPPrunedChunks') FROM system.events FORMAT TSV"

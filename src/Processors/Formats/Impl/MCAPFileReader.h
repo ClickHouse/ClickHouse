@@ -7,6 +7,12 @@
 namespace DB
 {
 
+class SeekableReadBuffer;
+struct MCAPSummary;
+
+/// The offsets of the start and of the end of each range.
+using MCAPRanges = VectorWithMemoryTracking<std::pair<UInt64, UInt64>>;
+
 struct MCAPMessage
 {
     /// The position of the channel in `MCAPFileReader::getChannels`.
@@ -25,6 +31,10 @@ class MCAPFileReader
 public:
     MCAPFileReader(ReadBuffer & in_, bool verify_checksums_);
     ~MCAPFileReader();
+
+    /// Makes `next` jump over the ranges of the file, which are sorted and start at records, and stop at the end of the data section.
+    /// The schemas and the channels are taken from `summary`, because a range can hold their definitions.
+    void skipRanges(SeekableReadBuffer & seekable_in_, const MCAPSummary & summary, MCAPRanges ranges);
 
     /// Returns false at the end of the file.
     bool next(MCAPMessage & message);
@@ -55,6 +65,12 @@ private:
     VectorWithMemoryTracking<UInt32> schema_index_by_id;
     VectorWithMemoryTracking<UInt32> channel_index_by_id;
 
+    /// Set by `skipRanges`.
+    SeekableReadBuffer * seekable_in = nullptr;
+    MCAPRanges skipped_ranges;
+    size_t next_skipped_range = 0;
+    UInt64 data_end = 0;
+
     /// The rest of the current chunk. It can point into the working buffer of `in`, so `in` is not read until it is empty.
     std::string_view chunk_records;
 
@@ -63,8 +79,8 @@ private:
     PaddedPODArray<char> chunk_buffer;
     std::unique_ptr<Decompressor> decompressor;
 
-    void addSchema(std::string_view record);
-    void addChannel(std::string_view record);
+    void addSchema(MCAPSchema schema);
+    void addChannel(MCAPChannel channel);
     void readMessage(std::string_view record, MCAPMessage & message) const;
     void openChunk(std::string_view record);
 };

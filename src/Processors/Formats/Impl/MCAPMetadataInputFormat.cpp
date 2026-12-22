@@ -1,6 +1,5 @@
 #include <Processors/Formats/Impl/MCAPMetadataInputFormat.h>
 
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -11,14 +10,11 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/castColumnToRequestedType.h>
-#include <IO/ReadBufferFromMemory.h>
 #include <IO/SeekableReadBuffer.h>
-#include <IO/WithFileSize.h>
-#include <Processors/Formats/Impl/MCAPRecords.h>
+#include <Processors/Formats/Impl/MCAPSummary.h>
 
 #include <algorithm>
 #include <array>
-#include <optional>
 
 namespace DB
 {
@@ -116,151 +112,6 @@ Field toTimeField(UInt64 nanoseconds)
     return DecimalField<DateTime64>(mcapTimeToDateTime64(nanoseconds), 9);
 }
 
-struct Statistics
-{
-    UInt64 message_count = 0;
-    UInt32 chunk_count = 0;
-    UInt64 message_start_time = 0;
-    UInt64 message_end_time = 0;
-    /// Empty if the writer did not count the messages of each channel.
-    UnorderedMapWithMemoryTracking<UInt16, UInt64> channel_message_counts;
-};
-
-struct Summary
-{
-    std::optional<Statistics> statistics;
-    VectorWithMemoryTracking<MCAPChannel> channels;
-    Array schemas;
-    Array chunks;
-    Array attachments;
-    /// The offset and the length of every Metadata record.
-    VectorWithMemoryTracking<std::pair<UInt64, UInt64>> metadata_records;
-};
-
-void addRecord(Summary & summary, MCAPOpcode opcode, std::string_view record)
-{
-    switch (opcode)
-    {
-        case MCAPOpcode::Schema:
-        {
-            const MCAPSchema schema = readMCAPSchema(record);
-            summary.schemas.push_back(Tuple{schema.id, toField(schema.name), toField(schema.encoding), toField(schema.data)});
-            break;
-        }
-        case MCAPOpcode::Channel:
-        {
-            summary.channels.push_back(readMCAPChannel(record));
-            break;
-        }
-        case MCAPOpcode::Statistics:
-        {
-            MCAPRecordFields fields(record, "Statistics");
-            Statistics statistics;
-            statistics.message_count = fields.read<UInt64>();
-            /// The numbers of schemas, channels, attachments and metadata records.
-            fields.take(sizeof(UInt16) + 3 * sizeof(UInt32));
-            statistics.chunk_count = fields.read<UInt32>();
-            statistics.message_start_time = fields.read<UInt64>();
-            statistics.message_end_time = fields.read<UInt64>();
-
-            MCAPRecordFields counts(fields.readPrefixed(), "Statistics");
-            while (!counts.empty())
-            {
-                const auto channel_id = counts.read<UInt16>();
-                statistics.channel_message_counts[channel_id] = counts.read<UInt64>();
-            }
-            summary.statistics = std::move(statistics);
-            break;
-        }
-        case MCAPOpcode::ChunkIndex:
-        {
-            MCAPRecordFields fields(record, "Chunk Index");
-            const auto message_start_time = fields.read<UInt64>();
-            const auto message_end_time = fields.read<UInt64>();
-            const auto offset = fields.read<UInt64>();
-            const auto length = fields.read<UInt64>();
-
-            /// The chunk has a Message Index record for each channel with messages in it.
-            Array channel_ids;
-            MCAPRecordFields message_index_offsets(fields.readPrefixed(), "Chunk Index");
-            while (!message_index_offsets.empty())
-            {
-                channel_ids.push_back(message_index_offsets.read<UInt16>());
-                message_index_offsets.take(sizeof(UInt64));
-            }
-            /// The length of the Message Index records.
-            fields.take(sizeof(UInt64));
-
-            const std::string_view compression = fields.readPrefixed();
-            const auto compressed_size = fields.read<UInt64>();
-            const auto uncompressed_size = fields.read<UInt64>();
-            summary.chunks.push_back(Tuple{
-                toTimeField(message_start_time), toTimeField(message_end_time), offset, length,
-                toField(compression), compressed_size, uncompressed_size, std::move(channel_ids)});
-            break;
-        }
-        case MCAPOpcode::AttachmentIndex:
-        {
-            MCAPRecordFields fields(record, "Attachment Index");
-            const auto offset = fields.read<UInt64>();
-            const auto length = fields.read<UInt64>();
-            const auto log_time = fields.read<UInt64>();
-            /// The time when the attachment was created.
-            fields.take(sizeof(UInt64));
-            const auto data_size = fields.read<UInt64>();
-            const std::string_view name = fields.readPrefixed();
-            const std::string_view media_type = fields.readPrefixed();
-            summary.attachments.push_back(Tuple{toField(name), toField(media_type), toTimeField(log_time), data_size, offset, length});
-            break;
-        }
-        case MCAPOpcode::MetadataIndex:
-        {
-            MCAPRecordFields fields(record, "Metadata Index");
-            const auto offset = fields.read<UInt64>();
-            const auto length = fields.read<UInt64>();
-            summary.metadata_records.emplace_back(offset, length);
-            break;
-        }
-        default:
-            break;
-    }
-}
-
-void readSummary(ReadBuffer & in, UInt64 size, Summary & summary)
-{
-    PaddedPODArray<char> buffer;
-    while (size != 0)
-    {
-        if (size < mcap_record_header_size)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Damaged MCAP file: the summary section ends inside a record");
-        const MCAPRecordHeader header = readMCAPRecordHeader(in);
-        size -= mcap_record_header_size;
-
-        if (header.size > size)
-            throw Exception(ErrorCodes::INCORRECT_DATA,
-                "Damaged MCAP file: a record of {} bytes does not fit into the {} bytes of the summary section that are left",
-                header.size, size);
-        size -= header.size;
-
-        switch (header.opcode)
-        {
-            case MCAPOpcode::Schema:
-            case MCAPOpcode::Channel:
-            case MCAPOpcode::Statistics:
-            case MCAPOpcode::ChunkIndex:
-            case MCAPOpcode::AttachmentIndex:
-            case MCAPOpcode::MetadataIndex:
-                addRecord(summary, header.opcode, readMCAPRecord(in, header.size, buffer));
-                break;
-            default:
-                skipMCAPRecord(in, header.size);
-        }
-    }
-}
-
-/// The end of a file usually holds its whole summary section, so one read gets it.
-constexpr size_t tail_size_limit = 256 * 1024;
-
 }
 
 MCAPMetadataInputFormat::MCAPMetadataInputFormat(ReadBuffer & in_, SharedHeader header_, const FormatSettings & format_settings_)
@@ -277,50 +128,12 @@ Chunk MCAPMetadataInputFormat::read()
         return {};
     done = true;
 
-    auto * seekable = dynamic_cast<SeekableReadBuffer *>(in);
-    const auto file_size = tryGetFileSizeFromReadBuffer(*in);
-    if (!format_settings.seekable_read || !seekable || !file_size || !seekable->checkIfActuallySeekable())
+    size_t file_size = 0;
+    auto * seekable = tryGetSeekableMCAPInput(*in, format_settings, file_size);
+    if (!seekable)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The MCAPMetadata format needs an input of a known size that supports seek");
 
-    const size_t magic_and_footer_size = mcap_footer_size + mcap_magic.size();
-    if (*file_size < mcap_magic.size() + magic_and_footer_size)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Not an MCAP file: it has only {} bytes", *file_size);
-
-    const size_t tail_size = std::min(*file_size, tail_size_limit);
-    const size_t tail_offset = *file_size - tail_size;
-    PaddedPODArray<char> tail(tail_size);
-    seekable->seek(tail_offset, SEEK_SET);
-    in->readStrict(tail.data(), tail_size);
-
-    const size_t footer_offset = *file_size - magic_and_footer_size;
-    const char * footer = tail.data() + (footer_offset - tail_offset);
-    if (std::string_view(footer + mcap_footer_size, mcap_magic.size()) != mcap_magic)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Not an MCAP file: the magic bytes are wrong at the end of the file");
-
-    const MCAPRecordHeader footer_header = parseMCAPRecordHeader({footer, mcap_record_header_size});
-    if (footer_header.opcode != MCAPOpcode::Footer || footer_header.size != mcap_footer_size - mcap_record_header_size)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Damaged MCAP file: it does not end with the Footer record");
-
-    Summary summary;
-    /// Zero if the file has no summary section.
-    if (const auto summary_offset = unalignedLoadLittleEndian<UInt64>(footer + mcap_record_header_size))
-    {
-        if (summary_offset < mcap_magic.size() || summary_offset > footer_offset)
-            throw Exception(ErrorCodes::INCORRECT_DATA,
-                "Damaged MCAP file: the summary section starts at {}, and the Footer record starts at {}", summary_offset, footer_offset);
-
-        const size_t summary_size = footer_offset - summary_offset;
-        if (summary_offset >= tail_offset)
-        {
-            ReadBufferFromMemory summary_in(tail.data() + (summary_offset - tail_offset), summary_size);
-            readSummary(summary_in, summary_size, summary);
-        }
-        else
-        {
-            seekable->seek(summary_offset, SEEK_SET);
-            readSummary(*in, summary_size, summary);
-        }
-    }
+    const MCAPSummary summary = readMCAPSummary(*seekable, file_size);
 
     std::array<bool, COL_COUNT> need{};
     for (size_t column : column_indexes)
@@ -335,7 +148,7 @@ Chunk MCAPMetadataInputFormat::read()
         seekable->seek(0, SEEK_SET);
         readMCAPMagic(*in, "start");
         const MCAPRecordHeader header = readMCAPRecordHeader(*in);
-        if (header.opcode != MCAPOpcode::Header || header.size > footer_offset)
+        if (header.opcode != MCAPOpcode::Header || header.size > summary.data_end)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Damaged MCAP file: it does not start with the Header record");
 
         MCAPRecordFields fields(readMCAPRecord(*in, header.size, buffer), "Header");
@@ -347,9 +160,9 @@ Chunk MCAPMetadataInputFormat::read()
     if (need[COL_METADATA])
     {
         /// The summary section has only the places of the Metadata records.
-        for (const auto & [offset, length] : summary.metadata_records)
+        for (const auto & [offset, length] : summary.metadata)
         {
-            if (offset > footer_offset || length > footer_offset - offset || length < mcap_record_header_size)
+            if (offset > summary.data_end || length > summary.data_end - offset || length < mcap_record_header_size)
                 throw Exception(ErrorCodes::INCORRECT_DATA,
                     "Damaged MCAP file: a Metadata Index record refers to {} bytes at {}", length, offset);
 
@@ -402,8 +215,13 @@ Chunk MCAPMetadataInputFormat::read()
                     value = toTimeField(statistics->message_end_time);
                 break;
             case COL_SCHEMAS:
-                value = summary.schemas;
+            {
+                Array schemas;
+                for (const auto & schema : summary.schemas)
+                    schemas.push_back(Tuple{schema.id, toField(schema.name), toField(schema.encoding), toField(schema.data)});
+                value = std::move(schemas);
                 break;
+            }
             case COL_CHANNELS:
             {
                 Array channels;
@@ -423,11 +241,26 @@ Chunk MCAPMetadataInputFormat::read()
                 break;
             }
             case COL_CHUNKS:
-                value = summary.chunks;
+            {
+                Array chunks;
+                for (const auto & chunk : summary.chunks)
+                    chunks.push_back(Tuple{
+                        toTimeField(chunk.message_start_time), toTimeField(chunk.message_end_time), chunk.offset, chunk.length,
+                        toField(chunk.compression), chunk.compressed_size, chunk.uncompressed_size,
+                        Array(chunk.channel_ids.begin(), chunk.channel_ids.end())});
+                value = std::move(chunks);
                 break;
+            }
             case COL_ATTACHMENTS:
-                value = summary.attachments;
+            {
+                Array attachments;
+                for (const auto & attachment : summary.attachments)
+                    attachments.push_back(Tuple{
+                        toField(attachment.name), toField(attachment.media_type), toTimeField(attachment.log_time),
+                        attachment.data_size, attachment.offset, attachment.length});
+                value = std::move(attachments);
                 break;
+            }
             case COL_METADATA:
                 value = metadata;
                 break;

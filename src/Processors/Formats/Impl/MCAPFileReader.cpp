@@ -1,14 +1,21 @@
 #include <Processors/Formats/Impl/MCAPFileReader.h>
 
 #include <IO/Deflate/Checksums.h>
-#include <IO/ReadBuffer.h>
+#include <IO/SeekableReadBuffer.h>
 #include <Common/Exception.h>
+#include <Common/ProfileEvents.h>
+#include <Processors/Formats/Impl/MCAPSummary.h>
 
 #include <lz4frame.h>
 #include <zstd.h>
 
 #include <limits>
 #include <utility>
+
+namespace ProfileEvents
+{
+    extern const Event MCAPReadChunks;
+}
 
 namespace DB
 {
@@ -122,28 +129,39 @@ MCAPFileReader::MCAPFileReader(ReadBuffer & in_, bool verify_checksums_)
 
 MCAPFileReader::~MCAPFileReader() = default;
 
-void MCAPFileReader::addSchema(std::string_view record)
+void MCAPFileReader::addSchema(MCAPSchema schema)
 {
     /// All records of one id are identical, so the first one is enough.
-    if (findIndex(schema_index_by_id, MCAPRecordFields(record, "Schema").read<UInt16>()) != unknown_id)
+    if (findIndex(schema_index_by_id, schema.id) != unknown_id)
         return;
 
-    schemas.push_back(readMCAPSchema(record));
+    schemas.push_back(std::move(schema));
     setIndex(schema_index_by_id, schemas.back().id, schemas.size() - 1);
 }
 
-void MCAPFileReader::addChannel(std::string_view record)
+void MCAPFileReader::addChannel(MCAPChannel channel)
 {
-    if (findIndex(channel_index_by_id, MCAPRecordFields(record, "Channel").read<UInt16>()) != unknown_id)
+    if (findIndex(channel_index_by_id, channel.id) != unknown_id)
         return;
 
-    MCAPChannel channel = readMCAPChannel(record);
     if (findIndex(schema_index_by_id, channel.schema_id) == unknown_id)
         throw Exception(ErrorCodes::INCORRECT_DATA,
             "MCAP channel {} refers to the schema {}, which is not defined before it", channel.id, channel.schema_id);
 
     channels.push_back(std::move(channel));
     setIndex(channel_index_by_id, channels.back().id, channels.size() - 1);
+}
+
+void MCAPFileReader::skipRanges(SeekableReadBuffer & seekable_in_, const MCAPSummary & summary, MCAPRanges ranges)
+{
+    for (const auto & schema : summary.schemas)
+        addSchema(schema);
+    for (const auto & channel : summary.channels)
+        addChannel(channel);
+
+    seekable_in = &seekable_in_;
+    skipped_ranges = std::move(ranges);
+    data_end = summary.data_end;
 }
 
 void MCAPFileReader::readMessage(std::string_view record, MCAPMessage & message) const
@@ -163,6 +181,8 @@ void MCAPFileReader::readMessage(std::string_view record, MCAPMessage & message)
 
 void MCAPFileReader::openChunk(std::string_view record)
 {
+    ProfileEvents::increment(ProfileEvents::MCAPReadChunks);
+
     MCAPRecordFields fields(record, "Chunk");
     /// The times of the first and of the last message.
     fields.take(2 * sizeof(UInt64));
@@ -234,6 +254,25 @@ bool MCAPFileReader::next(MCAPMessage & message)
                 section = Section::Data;
             }
 
+            if (seekable_in)
+            {
+                const auto position = static_cast<UInt64>(seekable_in->getPosition());
+                if (position >= data_end)
+                {
+                    section = Section::End;
+                    return false;
+                }
+
+                if (next_skipped_range < skipped_ranges.size() && position >= skipped_ranges[next_skipped_range].first)
+                {
+                    if (position != skipped_ranges[next_skipped_range].first)
+                        throw Exception(ErrorCodes::INCORRECT_DATA, "Damaged MCAP file: its index of chunks does not match its records");
+                    seekable_in->seek(skipped_ranges[next_skipped_range].second, SEEK_SET);
+                    ++next_skipped_range;
+                    continue;
+                }
+            }
+
             header = readMCAPRecordHeader(in);
 
             if (header.opcode == MCAPOpcode::Footer)
@@ -266,10 +305,12 @@ bool MCAPFileReader::next(MCAPMessage & message)
         switch (header.opcode)
         {
             case MCAPOpcode::Schema:
-                addSchema(record);
+                if (findIndex(schema_index_by_id, MCAPRecordFields(record, "Schema").read<UInt16>()) == unknown_id)
+                    addSchema(readMCAPSchema(record));
                 break;
             case MCAPOpcode::Channel:
-                addChannel(record);
+                if (findIndex(channel_index_by_id, MCAPRecordFields(record, "Channel").read<UInt16>()) == unknown_id)
+                    addChannel(readMCAPChannel(record));
                 break;
             case MCAPOpcode::Message:
                 readMessage(record, message);
