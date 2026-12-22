@@ -1,0 +1,16 @@
+syntax = "proto3";
+
+message Message
+{
+    message A
+    {
+        message B
+        {
+            uint32 c = 1;
+        }
+        B b = 1;
+    }
+    A a = 1;
+}
+
+1
