@@ -41,8 +41,11 @@ WHERE (__table1.s IN (true, \'z\')) AND (__table1.s IN (\'true\', \'1\'))
 true
 true
 2020-01-01 00:00:00
--- a Bool in a list for an integer is 0 or 1
-WHERE __table1.x IN (1, 2)
+-- nor a Bool in a list for an integer: it is 1 for the function whatever number the constant holds
+WHERE (__table1.x IN (true, 2, 3)) AND (__table1.x IN (1, 2))
+[1]
+[2]
+[1]
 -- repeated values, and long lists: the values are not compared each with each
 WHERE __table1.x IN (2, 3)
 5

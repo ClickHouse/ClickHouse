@@ -1009,12 +1009,16 @@ static ValueComparisonResult compareComparisonFilters(const ComparisonFilterInfo
 /// The elements of a list are converted to the type of the expression here, and by the `IN` function when it builds
 /// its set. The two conversions give the same value for an element of the type of the expression, for an integer in
 /// a list for an integer or a decimal, and for a string in a list for a date, a time, an `Enum`, a `UUID` or an IP address.
-/// They do not for other pairs: a `Bool` in a list for a `String` is `'true'` for the function and `'1'` here, a `String`
-/// is padded with zero bytes for a `FixedString`, and a value inside a `Dynamic` has lost its type. Such a list is not used.
+/// They do not for other pairs: a `String` is padded with zero bytes for a `FixedString`, and a value inside a `Dynamic`
+/// has lost its type. And a `Bool` is `true` or `false` for the function, which is `'true'` in a list for a `String`
+/// and 1 in a list for a number, while the constant itself can hold another number (`reinterpret(toUInt8(2), 'Bool')`).
+/// Such a list is not used.
 static bool isListElementConvertedAsBySet(const DataTypePtr & expression_type, const DataTypePtr & element_type)
 {
     const auto expression = removeNullable(removeLowCardinality(expression_type));
     const auto element = removeNullable(removeLowCardinality(element_type));
+    if (isBool(expression) || isBool(element))
+        return false;
     if (expression->equals(*element) && expression->getName() == element->getName())
         return true;
 

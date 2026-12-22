@@ -61,8 +61,11 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 SELECT s FROM values('s String', ('true'), ('1')) WHERE s IN (true, 'z') AND s IN ('true', '1');
 SELECT s FROM values('s String', ('true'), ('1')) WHERE s IN [true, false] AND s IN ('true', '1');
 SELECT d FROM values('d DateTime(\'UTC\')', ('2020-01-01 00:00:00'), ('1970-01-01 05:04:22')) WHERE d IN (toDate('2020-01-01')::Dynamic, toDateTime('2000-01-01 00:00:00', 'UTC')::Dynamic) AND d IN ('2020-01-01 00:00:00', '1970-01-01 05:04:22');
-SELECT '-- a Bool in a list for an integer is 0 or 1';
+SELECT '-- nor a Bool in a list for an integer: it is 1 for the function whatever number the constant holds';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (true, 2, 3) AND x IN (1, 2)) WHERE explain LIKE 'WHERE%';
+SELECT groupArray(x) FROM values('x UInt8', 1, 2, 3) WHERE x IN (reinterpret(toUInt8(2), 'Bool'), 3) AND x IN (1, 2);
+SELECT groupArray(x) FROM values('x UInt8', 1, 2, 3) WHERE x NOT IN (reinterpret(toUInt8(2), 'Bool'), 3) AND x IN (1, 2);
+SELECT groupArray(x) FROM values('x UInt8', 1, 2, 3) WHERE x IN [reinterpret(toUInt8(2), 'Bool')] AND x IN (1, 2);
 SELECT '-- repeated values, and long lists: the values are not compared each with each';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2, 3, 2, 1) AND x IN (3, 2, 4, 2)) WHERE explain LIKE 'WHERE%';
 SELECT count() FROM numbers(10) WHERE number IN range(100000) AND number % 2 = 0;
