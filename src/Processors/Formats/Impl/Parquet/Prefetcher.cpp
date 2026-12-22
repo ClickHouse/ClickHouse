@@ -2,14 +2,16 @@
 
 #include <Formats/FormatParserSharedResources.h>
 #include <IO/copyData.h>
+#include <IO/MemoryReadWriteBuffer.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/SeekableReadBuffer.h>
 #include <IO/WithFileSize.h>
-#include <IO/WriteBufferFromVector.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 
+#include <optional>
 #include <shared_mutex>
+#include <utility>
 #include <base/arithmeticOverflow.h>
 
 namespace DB::ErrorCodes
@@ -37,6 +39,61 @@ static bool gapAtLeast(size_t from, size_t to, size_t gap)
     return to >= from && to - from >= gap;
 }
 
+/// The whole file, read from an input that is not seekable, in chunks of growing size (as `ArrowIPC::InMemoryFile`).
+/// One growing array would be copied every time it grows, and `PODArray` rounds its capacity up to a power of two,
+/// so the file took 3 to 6 times its size in memory. Here nothing is copied, and only the last chunk has unused space.
+class Prefetcher::InMemoryFile : public MemoryWriteBuffer
+{
+public:
+    InMemoryFile()
+        : MemoryWriteBuffer(/*max_total_size_=*/ 0, /*initial_chunk_size_=*/ 64 << 10, /*growth_rate_=*/ 2.0, /*max_chunk_size_=*/ 16 << 20)
+    {
+    }
+
+    /// Call once the whole file is written.
+    void indexChunks()
+    {
+        for (auto it = chunk_list.begin(); it != chunk_list.end(); ++it)
+        {
+            size_t size = it == chunk_tail ? position() - it->begin() : it->size();
+            chunks.push_back({.data = it->begin(), .offset = total_size});
+            total_size += size;
+        }
+    }
+
+    size_t size() const { return total_size; }
+
+    /// Copies [offset, offset + n) of the file, which may span several chunks.
+    void readAt(char * to, size_t n, size_t offset) const
+    {
+        /// The last chunk that starts at or before `offset`.
+        auto chunk = std::upper_bound(chunks.begin(), chunks.end(), offset, [](size_t pos, const Chunk & c) { return pos < c.offset; }) - 1;
+        while (n > 0)
+        {
+            size_t chunk_end = chunk + 1 == chunks.end() ? total_size : (chunk + 1)->offset;
+            size_t count = std::min(n, chunk_end - offset);
+            memcpy(to, chunk->data + (offset - chunk->offset), count);
+            to += count;
+            offset += count;
+            n -= count;
+            ++chunk;
+        }
+    }
+
+private:
+    struct Chunk
+    {
+        const char * data;
+        /// Position of the chunk's first byte in the file.
+        size_t offset;
+    };
+
+    VectorWithMemoryTracking<Chunk> chunks;
+    size_t total_size = 0;
+};
+
+Prefetcher::Prefetcher() = default;
+
 void Prefetcher::init(
     ReadBuffer * reader_,
     const ReadOptions & options,
@@ -44,9 +101,20 @@ void Prefetcher::init(
     const std::atomic<int> * is_cancelled)
 {
     min_bytes_for_seek = options.min_bytes_for_seek;
+    min_bytes_for_page_read = min_bytes_for_seek;
+    cache_min_bytes_for_seek = std::min(options.format.parquet.filesystem_cache_min_bytes_for_seek, min_bytes_for_seek);
+    cache_min_bytes_for_page_read = std::min(options.format.parquet.filesystem_cache_min_column_chunk_bytes_for_page_read, min_bytes_for_seek);
     bytes_per_read_task = options.bytes_per_read_task;
     parser_shared_resources = parser_shared_resources_;
     determineReadModeAndFileSize(reader_, options, is_cancelled);
+    if (read_mode == ReadMode::EntireFileIsInMemory)
+    {
+        /// A read from memory costs the same however small, so use the thresholds for local files. Those for remote files
+        /// (e.g. a compressed file in S3) would copy much more of the file into read buffers.
+        min_bytes_for_seek = std::min(min_bytes_for_seek, options.format.parquet.local_read_min_bytes_for_seek);
+        min_bytes_for_page_read = min_bytes_for_seek;
+        bytes_per_read_task = std::min(bytes_per_read_task / 4, min_bytes_for_seek) * 4;
+    }
     range_sets.resize(1);
 }
 
@@ -100,15 +168,18 @@ void Prefetcher::determineReadModeAndFileSize(ReadBuffer * reader_, const ReadOp
             throw Exception(ErrorCodes::INCORRECT_DATA, "Not a Parquet file (wrong magic bytes at the start)");
         }
 
-        WriteBufferFromVector<PaddedPODArray<char>> out(entire_file);
+        /// A local until it's finalized: if reading throws, it's destroyed during stack unwinding.
+        auto file = std::make_unique<InMemoryFile>();
         if (is_cancelled)
-            copyData(*reader_, out, *is_cancelled);
+            copyData(*reader_, *file, *is_cancelled);
         else
-            copyData(*reader_, out);
-        out.finalize();
+            copyData(*reader_, *file);
+        file->finalize();
+        file->indexChunks();
 
         read_mode = ReadMode::EntireFileIsInMemory;
-        file_size = entire_file.size();
+        file_size = file->size();
+        entire_file = std::move(file);
         ProfileEvents::increment(ProfileEvents::ParquetPrefetcherReadBytes, file_size);
     }
 }
@@ -121,6 +192,11 @@ bool Prefetcher::readsInBackground() const
 bool Prefetcher::readsThroughPageCache() const
 {
     return read_mode == ReadMode::RandomRead && reader->readsThroughPageCache();
+}
+
+bool Prefetcher::isRangeCachedLocally(size_t offset, size_t size) const
+{
+    return read_mode == ReadMode::RandomRead && reader->isRangeCachedLocally(offset, size);
 }
 
 void Prefetcher::readSync(char * to, size_t n, size_t offset)
@@ -157,7 +233,7 @@ void Prefetcher::readImpl(char * to, size_t n, size_t offset)
         }
         case ReadMode::EntireFileIsInMemory:
             /// The whole file was counted in `ParquetPrefetcherReadBytes` when loaded into memory.
-            memcpy(to, entire_file.data() + offset, n);
+            entire_file->readAt(to, n, offset);
             nread = n;
             ProfileEvents::increment(ProfileEvents::ParquetPrefetcherReadEntireFile);
             break;
@@ -197,6 +273,35 @@ void Prefetcher::finalizeRanges()
             req->range_idx = i;
         else
             chassert(s == RequestState::State::Cancelled);
+    }
+
+    /// If everything the reads cover with the cache seek threshold is in a local cache, the cache thresholds replace the file's.
+    if ((cache_min_bytes_for_seek < min_bytes_for_seek || cache_min_bytes_for_page_read < min_bytes_for_page_read)
+        && read_mode == ReadMode::RandomRead)
+    {
+        bool all_cached = true;
+        std::optional<std::pair<size_t, size_t>> run;
+        for (const RangeState & range : ranges)
+        {
+            if (range.request->state.load(std::memory_order_relaxed) != RequestState::State::HasRange)
+                continue;
+            if (run && !gapAtLeast(run->second, range.start, cache_min_bytes_for_seek))
+            {
+                run->second = std::max(run->second, range.end);
+                continue;
+            }
+            if (run && !reader->isRangeCachedLocally(run->first, run->second - run->first))
+            {
+                all_cached = false;
+                break;
+            }
+            run.emplace(range.start, range.end);
+        }
+        if (all_cached && run && reader->isRangeCachedLocally(run->first, run->second - run->first))
+        {
+            min_bytes_for_seek = cache_min_bytes_for_seek;
+            min_bytes_for_page_read = cache_min_bytes_for_page_read;
+        }
     }
 }
 
@@ -421,7 +526,7 @@ VectorWithMemoryTracking<PrefetchHandle> Prefetcher::splitRange(
             }
 
             /// If the request is already short, don't split it, and try to coalesce with other ranges.
-            if (range.length() < min_bytes_for_seek)
+            if (range.length() < min_bytes_for_page_read)
             {
                 pickRangesAndCreateTaskIfNotExists(parent_req, request, /*splitting=*/ true, subrange_start, subrange_end, std::move(lock));
             }

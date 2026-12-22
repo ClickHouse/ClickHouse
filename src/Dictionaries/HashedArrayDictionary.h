@@ -150,16 +150,19 @@ private:
             AttributeContainerShardsType<UInt64>,
             AttributeContainerShardsType<UInt128>,
             AttributeContainerShardsType<UInt256>,
+            AttributeContainerShardsType<UInt512>,
             AttributeContainerShardsType<Int8>,
             AttributeContainerShardsType<Int16>,
             AttributeContainerShardsType<Int32>,
             AttributeContainerShardsType<Int64>,
             AttributeContainerShardsType<Int128>,
             AttributeContainerShardsType<Int256>,
+            AttributeContainerShardsType<Int512>,
             AttributeContainerShardsType<Decimal32>,
             AttributeContainerShardsType<Decimal64>,
             AttributeContainerShardsType<Decimal128>,
             AttributeContainerShardsType<Decimal256>,
+            AttributeContainerShardsType<Decimal512>,
             AttributeContainerShardsType<DateTime64>,
             AttributeContainerShardsType<Float32>,
             AttributeContainerShardsType<Float64>,
@@ -210,7 +213,7 @@ private:
     {
         if constexpr (!sharded)
             return 0;
-        return StringViewHash()(key) % configuration.shards;
+        return intHashCRC32(StringViewHash()(key)) % configuration.shards;
     }
 
     /// For every key, the index of its element in the containers of the attributes, or -1 if the dictionary does not

@@ -34,6 +34,7 @@
 #include <IO/PlatformFileIO.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadBufferFromFileDescriptor.h>
+#include <IO/ReadBufferWrapperBase.h>
 #include <IO/EmptyReadBuffer.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromFile.h>
@@ -638,6 +639,9 @@ void listFilesWithRegexpMatchingImpl(
         (void)fs::canonical(pathFromString(candidate), canon_ec);
         if (canon_ec)
         {
+            /// A directory the walk entered but cannot search is skipped, as listing it does below.
+            if (canon_ec == std::errc::permission_denied && 0 != ::access(path_for_ls.c_str(), X_OK))
+                return;
             skipUnresolvableOrThrow(canon_ec, candidate);
             notePathLimitSkip(canon_ec, candidate, nullptr, pruning, SkippedYield::Match, SkippedYield::Match);
             return;
@@ -692,6 +696,10 @@ void listFilesWithRegexpMatchingImpl(
     const bool prefix_exists = fs::exists(pathFromString(prefix_without_globs), prefix_exists_ec);
     if (prefix_exists_ec)
     {
+        /// A subdirectory found while listing a readable directory that cannot be searched is skipped,
+        /// as listing it would be; its parent is the one that denies access.
+        if (prefix_exists_ec == std::errc::permission_denied && depth > 0 && prefix_without_globs == path_for_ls)
+            return;
         skipUnresolvableOrThrow(prefix_exists_ec, prefix_without_globs);
         notePathLimitSkip(prefix_exists_ec, prefix_without_globs, &suffix_with_globs, pruning, SkippedYield::Walk);
     }
@@ -867,6 +875,9 @@ void listFilesWithRegexpMatchingImpl(
         const bool is_directory = it->is_directory(is_dir_ec);
         if (is_dir_ec)
         {
+            /// An entry of a readable directory that cannot be searched cannot be resolved, which is that directory's denial.
+            if (is_dir_ec == std::errc::permission_denied && 0 != ::access(prefix_without_globs.c_str(), X_OK))
+                continue;
             skipUnresolvableOrThrow(is_dir_ec, full_path);
             /// Only an entry this level can select may hide a match.
             if (recursive || skip_regex || re2::RE2::FullMatch(file_name, matcher))
@@ -1017,32 +1028,6 @@ std::vector<std::string> listFilesWithRegexpMatching(
 std::string getTablePath(const std::string & table_dir_path, const std::string & format_name)
 {
     return table_dir_path + "/data." + escapeForFileName(format_name);
-}
-
-/// Splits `path` at its last `..`, resolves the head (up to and including that `..`) physically and
-/// appends the tail as written: a `..` resolves against the target of a preceding symlink, while a
-/// symlink in the tail must stay unresolved to stay reachable. `ec` is set only if resolving fails.
-fs::path resolveDotDotForContainmentCheck(const fs::path & path, std::error_code & ec)
-{
-    fs::path head;
-    fs::path tail;
-    for (const auto & component : path)
-    {
-        tail /= component;
-        if (component == "..")
-        {
-            head /= tail;
-            tail.clear();
-        }
-    }
-
-    if (head.empty())
-        return path;
-
-    head = fs::weakly_canonical(head, ec);
-    if (ec)
-        return {};
-    return tail.empty() ? head : head / tail;
 }
 
 /// Both db_dir_path and table_path must be converted to absolute paths (in particular, path cannot contain '..').
@@ -1303,6 +1288,29 @@ bool fileCacheVersionTokenStillHolds(const String & path, const String & expecte
 {
     PlatformFileVersion version;
     return 0 == platformFileVersion(path, version) && computeFileCacheVersionToken(version) == expected_token;
+}
+
+/// Whether `buf`, opened by `path`, reads the version `expected_token` of the file. The descriptor is checked, because
+/// the path can name another file than the one opened, after a `RENAME_EXCHANGE` or with a cache of opened files.
+bool fileCacheVersionTokenHoldsForReadBuffer(const ReadBuffer & buf, const String & path, const String & expected_token)
+{
+    const ReadBuffer * current = &buf;
+    while (const auto * wrapper = dynamic_cast<const ReadBufferWrapperBase *>(current))
+        current = &wrapper->getWrappedReadBuffer();
+
+    int fd = -1;
+    if (const auto * descriptor_buf = dynamic_cast<const ReadBufferFromFileDescriptor *>(current))
+        fd = descriptor_buf->getFD();
+    else if (const auto * mmap_buf = dynamic_cast<const MMapReadBufferFromFileDescriptor *>(current))
+        fd = mmap_buf->getFD();
+    else if (const auto * async_buf = dynamic_cast<const AsynchronousReadBufferFromFileDescriptor *>(current))
+        fd = async_buf->getFD();
+    /// Every buffer of `selectReadBuffer` has a descriptor.
+    if (fd < 0)
+        return fileCacheVersionTokenStillHolds(path, expected_token);
+
+    PlatformFileVersion version;
+    return 0 == platformFileVersionOfDescriptor(fd, version) && computeFileCacheVersionToken(version) == expected_token;
 }
 
 /// Records in the query condition cache that the row groups of a file other than `matched_row_groups`
@@ -2403,6 +2411,7 @@ StorageFileSource::StorageFileSource(
     FilesIteratorPtr files_iterator_,
     std::unique_ptr<ReadBuffer> read_buf_,
     bool need_only_count_,
+    bool count_in_one_chunk_,
     FormatParserSharedResourcesPtr parser_shared_resources_,
     FormatFilterInfoPtr format_filter_info_,
     LazyFileRegistryPtr lazy_row_index_registry_,
@@ -2430,8 +2439,14 @@ StorageFileSource::StorageFileSource(
     , hive_partition_columns_read_by_defaults(info.hive_partition_columns_read_by_defaults)
     , max_block_size(max_block_size_)
     , need_only_count(need_only_count_)
+    , count_in_one_chunk(count_in_one_chunk_)
     , lazy_row_index_registry(std::move(lazy_row_index_registry_))
 {
+    /// Before `readers_counter` is incremented: if the constructor throws, `beforeDestroy` does not run.
+    if (storage->format_name != "Distributed" && getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files]
+        && canUseNumRowsFromSchemaCache(storage->format_settings, getContext()))
+        num_rows_cache_header_hash = getColumnNamesHashForNumRowsCache(storage->format_name, storage->format_settings, block_for_format, getContext());
+
     if (!storage->use_table_fd)
     {
         read_lock = storage->lockRwlock(RWLockImpl::Read, getContext());
@@ -2594,7 +2609,9 @@ bool StorageFileSource::tryGetCountFromCache(const struct stat & file_stat)
     /// (it can cause memory problems even with default values in columns or when virtual columns are requested).
     /// Instead, we use special ConstChunkGenerator that will generate chunks
     /// with max_block_size rows until total number of rows is reached.
-    auto const_chunk_generator = std::make_shared<ConstChunkGenerator>(std::make_shared<const Block>(block_for_format), *num_rows_from_cache, max_block_size);
+    /// One chunk is fine when nothing reads the columns, see `readsOnlyRowCount`.
+    auto const_chunk_generator = std::make_shared<ConstChunkGenerator>(
+        std::make_shared<const Block>(block_for_format), *num_rows_from_cache, count_in_one_chunk ? *num_rows_from_cache : max_block_size);
     QueryPipelineBuilder builder;
     builder.init(Pipe(const_chunk_generator));
     builder.addSimpleTransform([&](const SharedHeader & header)
@@ -2873,12 +2890,12 @@ Chunk StorageFileSource::generate()
                     /// `createReadBuffer` opens the file by path, strictly after the `stat` above computed
                     /// `current_file_cache_version`. Another writer - e.g. a second `File` table pointing at
                     /// the same path, which is guarded by its own independent `rwlock` and so isn't excluded
-                    /// by ours - could truncate and rewrite the file in that window. Re-stat right after
-                    /// opening: if the token no longer matches what we just opened, it cannot be trusted to
+                    /// by ours - could truncate and rewrite the file in that window. Check the opened file
+                    /// right after opening: if the token no longer matches what we just opened, it cannot be trusted to
                     /// pin this read's generation, so fail close (the gates below skip both the Query
                     /// Condition Cache lookup and, per the bracketing check further down, its population).
                     if (!storage->use_table_fd && (current_file_version_settled || split_file)
-                        && !fileCacheVersionTokenStillHolds(current_path, *current_file_cache_version))
+                        && !fileCacheVersionTokenHoldsForReadBuffer(*read_buf, current_path, *current_file_cache_version))
                     {
                         if (split_file)
                             throw Exception(ErrorCodes::FILE_CHANGED_DURING_READ,
@@ -2920,10 +2937,13 @@ Chunk StorageFileSource::generate()
                 /// cache, check `isEtagUsableAsCacheKey`.
                 md.etag_is_strong = current_file_version_settled;
                 object_with_metadata.emplace(current_path, std::move(md));
-                /// The path of a local file is absolute, so it identifies the file on the server.
+                /// The path of a local file is absolute, so it identifies the file on the server, which reads it with its
+                /// own permissions. A settled version is checked on the opened file above.
+                object_with_metadata->path_for_content_cache = current_path;
+                object_with_metadata->credentials_identity_for_content_cache = String{};
+                object_with_metadata->read_pinned_to_etag = true;
                 if (auto table_uuid = getColumnsCacheTableUUIDOfExternalFile(storage->getStorageID()))
                 {
-                    object_with_metadata->path_for_content_cache = current_path;
                     object_with_metadata->storage_type_for_content_cache = ObjectStorageType::Local;
                     object_with_metadata->table_uuid_for_content_cache = *table_uuid;
                 }
@@ -2936,8 +2956,8 @@ Chunk StorageFileSource::generate()
             /// (`current_file_cache_version`, part of `object_with_metadata`) is folded into the cache
             /// key so an in-place rewrite yields a cache miss rather than stale results; the cache is
             /// bypassed entirely while the token has not settled and cannot prove a rewrite. Only
-            /// formats that expose bucket splitting (Parquet) ever populate the cache, so other
-            /// formats miss.
+            /// formats that report buckets (Parquet row groups, Vortex row ranges) ever populate the
+            /// cache, so other formats miss.
             /// A TopN read consults the cache only while `use_query_condition_cache_for_top_k` is on:
             /// the setting is documented to make TopK reads neither consult nor populate the query
             /// condition cache. With it on, a TopN read consults two keys: the plain predicate key, whose
@@ -3126,9 +3146,13 @@ Chunk StorageFileSource::generate()
             UInt64 num_rows = chunk.getNumRows();
             total_rows_in_file += num_rows;
             size_t chunk_size = 0;
+            size_t rows_read = 0;
             if (input_format && storage->format_name != "Distributed")
+            {
                 chunk_size = input_format->getApproxBytesReadForChunk();
-            progress(num_rows, chunk_size ? chunk_size : chunk.bytes());
+                rows_read = input_format->getApproxRowsReadForChunk();
+            }
+            progress(rows_read ? rows_read : num_rows, chunk_size ? chunk_size : chunk.bytes());
 
             /// The order is important, hive partition columns must be added before virtual columns
             /// because they are part of the schema
@@ -3219,6 +3243,15 @@ Chunk StorageFileSource::generate()
             return chunk;
         }
 
+        /// The rows that the format read after its last chunk, but returned in no chunk, e.g. the last row groups of
+        /// a Parquet file, if `PREWHERE` filtered out all their rows.
+        if (input_format)
+        {
+            auto [rows_read, bytes_read] = input_format->getApproxRowsAndBytesReadAfterLastChunk();
+            if (rows_read || bytes_read)
+                progress(rows_read, bytes_read);
+        }
+
         /// Read only once for file descriptor.
         if (storage->use_table_fd)
             finished_generate = true;
@@ -3235,7 +3268,7 @@ Chunk StorageFileSource::generate()
         /// so subsequent queries with the same predicate can skip them. Mirrors the write path in
         /// `StorageObjectStorageSource`. Gated on a real local file with a settled version token
         /// (an unsettled token cannot prove a later rewrite, so caching would risk stale results)
-        /// and a deterministic single-output predicate (`condition_hash`). Only Parquet reports
+        /// and a deterministic single-output predicate (`condition_hash`). Only Parquet and Vortex report
         /// matched buckets; other formats return `nullopt` here and are silently skipped. The
         /// re-stat bracket closes the window opened right after `createReadBuffer`: a rewrite that
         /// happens while this file was being read would otherwise let a version token, still valid
@@ -3438,7 +3471,7 @@ void StorageFileSource::addNumRowsToCache(const String & path, size_t num_rows) 
         return;
 
     auto key = getKeyForSchemaCache(path, storage->format_name, storage->format_settings, getContext());
-    StorageFile::getSchemaCache(getContext()).addNumRows(key, num_rows);
+    StorageFile::getSchemaCache(getContext()).addNumRows(key, num_rows, num_rows_cache_header_hash);
 }
 
 std::optional<size_t> StorageFileSource::tryGetNumRowsFromCache(const String & path, time_t last_mod_time) const
@@ -3453,12 +3486,13 @@ std::optional<size_t> StorageFileSource::tryGetNumRowsFromCache(const String & p
         return last_mod_time;
     };
 
-    return schema_cache.tryGetNumRows(key, get_last_mod_time);
+    return schema_cache.tryGetNumRows(key, get_last_mod_time, num_rows_cache_header_hash);
 }
 
 bool ReadFromFile::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
 {
-    if (!boost::iequals(storage->format_name, "Parquet"))
+    if (!formatSupportsTopKDynamicFilter(
+            storage->format_name, sort_column.type, storage->format_settings ? *storage->format_settings : getFormatSettings(getContext())))
         return false;
 
     if (info.formatReadsHivePartitionColumns())
@@ -3494,7 +3528,8 @@ bool ReadFromFile::canSkipDataByFilterOn(const ColumnWithTypeAndName & column) c
 
 bool ReadFromFile::supportsMinMaxFromStatistics() const
 {
-    if (!boost::iequals(storage->format_name, "Parquet") || storage->archive_info || need_only_count)
+    if (!(boost::iequals(storage->format_name, "Parquet") || boost::iequals(storage->format_name, "Vortex")) || storage->archive_info
+        || need_only_count)
         return false;
 
     if (info.formatReadsHivePartitionColumns() || filter_actions_dag || query_info.prewhere_info || query_info.row_level_filter)
@@ -3533,6 +3568,24 @@ void ReadFromFile::updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_valu
     info = updateFormatPrewhereInfo(info, prewhere_info_value);
     query_info.prewhere_info = prewhere_info_value;
     output_header = std::make_shared<const Block>(info.source_header);
+}
+
+bool ReadFromFile::canRemoveUnusedColumns() const
+{
+    return canRemoveUnusedPrewhereInputsFromFormatInfo(info, query_info.row_level_filter);
+}
+
+ReadFromFile::RemoveUnusedColumnsResult
+ReadFromFile::removeUnusedColumns(
+    const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & /*inputs*/)
+{
+    auto dropped_output_positions = removeUnusedPrewhereInputsFromFormatInfo(info, query_info.row_level_filter, unneeded_output_positions);
+    if (!dropped_output_positions)
+        return {};
+
+    query_info.prewhere_info = info.prewhere_info;
+    output_header = std::make_shared<const Block>(info.source_header);
+    return {true, std::move(*dropped_output_positions)};
 }
 
 bool ReadFromFile::canUseLazyMaterialization() const
@@ -3621,7 +3674,7 @@ std::unique_ptr<LazilyReadFromFile> ReadFromFile::keepOnlyRequiredColumnsAndCrea
     return lazy_step;
 }
 
-void StorageFile::checkAccessForRenamingFiles(const ContextPtr & context)
+void StorageFile::checkAccessForWritingFiles(const ContextPtr & context)
 {
     const auto access = context->getAccess();
     access->checkAccessWithFilter(AccessType::WRITE, toStringSource(AccessTypeObjects::Source::FILE), /* filter */ "");
@@ -3652,7 +3705,7 @@ void StorageFile::read(
     /// (`StorageFileSource::beforeDestroy`), so reading it needs `WRITE` on the source besides `READ`.
     /// This context is the reading query's, not that of the query which built the storage.
     if (!file_renamer.isEmpty())
-        checkAccessForRenamingFiles(context);
+        checkAccessForWritingFiles(context);
 
     if (distributed_processing && context->getSettingsRef()[Setting::max_streams_for_files_processing_in_cluster_functions])
         num_streams = clampClusterFunctionNumStreams(
@@ -3983,6 +4036,8 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
             format_filter_info->column_mapper.get(),
             storage->format_settings ? &*storage->format_settings : nullptr);
 
+    const bool count_in_one_chunk = need_only_count && readsOnlyRowCount(query_info, info);
+
     /// Held until the sources are constructed, see `trySplitSingleFile`.
     RWLockImpl::LockHolder split_file_read_lock;
     auto split_file = trySplitSingleFile(format_filter_info, query_condition_cache_table_id, split_file_read_lock);
@@ -4017,6 +4072,7 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
             files_iterator,
             std::move(read_buffer),
             need_only_count,
+            count_in_one_chunk,
             parser_shared_resources,
             format_filter_info,
             lazy_row_index_registry,
@@ -4031,7 +4087,10 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
     size_t output_ports = pipe.numOutputPorts();
     const bool parallelize_output = ctx->getSettingsRef()[Setting::parallelize_output_from_storages];
     /// `max_num_streams` is a read-parallelism request, not a thread budget.
-    const size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
+    size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
+    /// A read that only counts rows passes on chunks without values (see `readsOnlyRowCount`): more streams would only start threads.
+    if (count_in_one_chunk)
+        resize_to = std::min(resize_to, output_ports);
     if (parallelize_output && storage->parallelizeOutputAfterReading(ctx) && output_ports > 0 && output_ports < resize_to)
         pipe.resize(resize_to);
     /// The sources of a split file read whole buckets, and the rows passing a filter may all be in one of them.
@@ -4082,6 +4141,16 @@ public:
 
     String getName() const override { return "StorageFileLazyRows"; }
 
+    void cancel(CancelReason reason) noexcept override
+    {
+        /// A partial result must still get the deferred columns of the rows already selected by the main branch.
+        if (reason == CancelReason::PartialResult)
+            return;
+
+        ISource::cancel(reason);
+    }
+    using ISource::cancel;
+
     Chunk generate() override
     {
         while (true)
@@ -4117,8 +4186,8 @@ public:
                 read_buf = createReadBuffer(path, file_stat, /*use_table_fd=*/ false, -1, storage->compression_method, getContext());
 
                 /// `createReadBuffer` opens the file by path, strictly after the `stat` above;
-                /// re-stat to close that window the same way the main pass does.
-                if (!fileCacheVersionTokenStillHolds(path, file.file.version_token))
+                /// check the opened file to close that window the same way the main pass does.
+                if (!fileCacheVersionTokenHoldsForReadBuffer(*read_buf, path, file.file.version_token))
                     throwFileChanged(path);
 
                 /// Exactly the synthetic metadata the main pass builds - unconditionally, under the
@@ -4137,9 +4206,11 @@ public:
                     md.etag = file.file.version_token;
                     md.etag_is_strong = isFileCacheVersionTokenSettled(static_cast<Int64>(file_stat.st_mtime));
                     object_with_metadata.emplace(path, std::move(md));
+                    object_with_metadata->path_for_content_cache = path;
+                    object_with_metadata->credentials_identity_for_content_cache = String{};
+                    object_with_metadata->read_pinned_to_etag = true;
                     if (auto table_uuid = getColumnsCacheTableUUIDOfExternalFile(storage->getStorageID()))
                     {
-                        object_with_metadata->path_for_content_cache = path;
                         object_with_metadata->storage_type_for_content_cache = ObjectStorageType::Local;
                         object_with_metadata->table_uuid_for_content_cache = *table_uuid;
                     }
@@ -4530,12 +4601,25 @@ private:
 };
 
 
+void StorageFile::throwIfReadOnly() const
+{
+    if (read_only)
+        throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "Table '{}' is in readonly mode", getStorageID().getNameForLogs());
+}
+
+void StorageFile::checkInsertIsAllowed(ContextPtr) const
+{
+    throwIfReadOnly();
+}
+
 SinkToStoragePtr StorageFile::write(
     const ASTPtr & query,
     const StorageMetadataPtr & metadata_snapshot,
     ContextPtr context,
     bool /*async_insert*/)
 {
+    throwIfReadOnly();
+
     if (!use_table_fd && archive_info.has_value())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Writing to archives is not supported");
 
@@ -4715,6 +4799,8 @@ void StorageFile::truncate(
     ContextPtr /* context */,
     TableExclusiveLockHolder &)
 {
+    throwIfReadOnly();
+
     if (is_path_with_globs)
         throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "Can't truncate table '{}' in readonly mode", getStorageID().getNameForLogs());
 
@@ -4981,7 +5067,7 @@ To read data stored in Hive-style `key=value/` directories, use the [`file`](/re
 
 SchemaCache & StorageFile::getSchemaCache(const ContextPtr & context)
 {
-    static SchemaCache schema_cache(context->getConfigRef().getUInt("schema_inference_cache_max_elements_for_file", DEFAULT_SCHEMA_CACHE_ELEMENTS));
+    static SchemaCache schema_cache(context->getConfigRefSlow().getUInt("schema_inference_cache_max_elements_for_file", DEFAULT_SCHEMA_CACHE_ELEMENTS));
     return schema_cache;
 }
 

@@ -4,13 +4,13 @@
 #include <Core/Field.h>
 #include <DataTypes/DataTypeCustom.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 
 
 namespace DB
 {
 
 class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
 
 /** The type SimpleAggregateFunction(fct, type) is meant to be used in an AggregatingMergeTree. It behaves like a standard
@@ -52,5 +52,9 @@ DataTypePtr createSimpleAggregateFunctionType(const AggregateFunctionPtr & funct
 
 /// True for `SimpleAggregateFunction(f, Bool)` whose `f` returns `Bool`; such a type keeps `Bool` values under its own name.
 bool isSimpleAggregateFunctionOfBool(const IDataType & type);
+
+/// Stored `SimpleAggregateFunction` values are results of its function, and merges apply the current one, also to `Tuple` elements.
+/// False if `from` to `to` changes a function or its parameters, or moves the aggregation between a whole tuple and its elements.
+bool haveSameSimpleAggregateFunctions(const DataTypePtr & from, const DataTypePtr & to);
 
 }
