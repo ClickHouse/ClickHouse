@@ -206,7 +206,7 @@ FROM numbers(320);
 SELECT
     countIf(explain LIKE '%FilterTransform%') > 0
         AND minIf(line_no, explain LIKE '%FilterTransform%') < minIf(line_no, explain LIKE '%FilterSortedStreamByRange%'),
-    countIf(explain LIKE '%Description: filter values in%((144,%(key range)') = 2
+    countIf(endsWith(explain, 'Description: filter values in the primary key range of the layer (key range)')) = 2
 FROM (
     SELECT rowNumberInAllBlocks() AS line_no, explain
     FROM (

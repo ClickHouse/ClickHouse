@@ -150,7 +150,9 @@ void SettingsConstraints::set(const String & full_name, const Field & min_value,
         for (const auto & allowed_value : disallowed_values)
             constraint.disallowed_values.emplace_back(settingCastValueUtil(resolved_name, allowed_value));
     }
-    constraint.writability = writability;
+    /// As in `merge`, without `settings_constraints_replace_previous` a `READONLY` constraint cannot be made writable again.
+    if (writability == SettingConstraintWritability::CONST || access_control->doesSettingsConstraintsReplacePrevious())
+        constraint.writability = writability;
 }
 
 void SettingsConstraints::get(const Settings & current_settings, std::string_view short_name, Field & min_value, Field & max_value, VectorWithMemoryTracking<Field> & disallowed_values, SettingConstraintWritability & writability) const
@@ -482,6 +484,7 @@ void SettingsConstraints::clampResetToDefault(
     const Settings & current_settings,
     std::vector<String> & names,
     SettingsChanges & clamped_changes,
+    std::vector<String> & unchanged_names,
     SettingSource source) const
 {
     std::vector<String> allowed_resets;
@@ -513,6 +516,9 @@ void SettingsConstraints::clampResetToDefault(
                         && change.value == default_value)
                         allowed_resets.push_back(name);
                 }
+                else if (SettingChange unchanged{name, default_value};
+                         checkImpl(current_settings, unchanged, CLAMP_ON_VIOLATION, source, /*ignore_unchanged_settings=*/ true))
+                    unchanged_names.push_back(name);
                 continue;
             }
 
