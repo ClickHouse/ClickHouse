@@ -1144,7 +1144,9 @@ static QueryTreeNodePtr tryGetExpressionOfInList(const QueryTreeNodePtr & node)
     else
         return {};
 
-    if (!isTotallyOrderedType(expression->getResultType()))
+    /// A `Bool` can hold a number that is not 0 or 1 (`reinterpret(toUInt8(2), 'Bool')`). A comparison sees the number,
+    /// and the `IN` function makes it `true`, so a list for such an expression is not what its comparisons are.
+    if (!isTotallyOrderedType(expression->getResultType()) || isBool(removeLowCardinality(expression->getResultType())))
         return {};
     return expression;
 }

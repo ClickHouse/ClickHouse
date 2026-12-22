@@ -66,6 +66,9 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 SELECT groupArray(x) FROM values('x UInt8', 1, 2, 3) WHERE x IN (reinterpret(toUInt8(2), 'Bool'), 3) AND x IN (1, 2);
 SELECT groupArray(x) FROM values('x UInt8', 1, 2, 3) WHERE x NOT IN (reinterpret(toUInt8(2), 'Bool'), 3) AND x IN (1, 2);
 SELECT groupArray(x) FROM values('x UInt8', 1, 2, 3) WHERE x IN [reinterpret(toUInt8(2), 'Bool')] AND x IN (1, 2);
+SELECT '-- nor the comparisons of a Bool expression, which see the number that it holds';
+SELECT groupArray(toUInt8(b)) FROM (SELECT reinterpret(toUInt8(number), 'Bool') AS b FROM numbers(5)) WHERE (b = 1 OR b = 2 OR b = 3) AND (b = 2 OR b = 3 OR b = 4) SETTINGS optimize_min_equality_disjunction_chain_length = 4;
+SELECT groupArray(toUInt8(b)) FROM (SELECT reinterpret(toUInt8(number), 'Bool') AS b FROM numbers(5)) WHERE (b = 1 OR b = 2) AND b IN (true, false);
 SELECT '-- repeated values, and long lists: the values are not compared each with each';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2, 3, 2, 1) AND x IN (3, 2, 4, 2)) WHERE explain LIKE 'WHERE%';
 SELECT count() FROM numbers(10) WHERE number IN range(100000) AND number % 2 = 0;
