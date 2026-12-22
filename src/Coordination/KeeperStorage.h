@@ -199,7 +199,7 @@ public:
     void dumpWatchesByPath(WriteBufferFromOwnString & buf) const;
     void dumpSessionsAndEphemerals(WriteBufferFromOwnString & buf) const;
 
-    bool containsWatch(const String & path, Coordination::CheckWatchRequest::CheckWatchType check_type, int64_t session_id) const;
+    bool containsWatch(const String & path, Coordination::CheckWatchRequest::CheckWatchType check_type) const;
     void addPersistentWatch(const String & path, Coordination::AddWatchRequest::AddWatchMode mode, int64_t session_id);
 
     bool removePersistentWatch(const String& path, Coordination::RemoveWatchRequest::WatchType type, int64_t session_id);
@@ -365,8 +365,6 @@ public:
     bool containsTTLPath(const std::string & path) const;
 
     void nodeLoadedFromSnapshot(std::string_view path, const KeeperNodeStats & stats);
-    /// Whether `nodeLoadedFromSnapshot` records anything for a node with these stats.
-    static bool isRecordedOnLoad(const KeeperNodeStats & stats) { return stats.isEphemeral() || stats.isTTL() || stats.isContainer(); }
 
     /// Undoes the bookkeeping done by `nodeLoadedFromSnapshot` for an orphaned node that is
     /// removed from the snapshot during startup recovery (`remove_orphaned_nodes_on_startup`).

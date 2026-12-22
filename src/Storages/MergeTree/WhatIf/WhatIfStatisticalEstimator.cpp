@@ -13,6 +13,7 @@ bool tryEstimateWithStatistics(
     WhatIfCandidateResult & result,
     const MergeTreeIndexPtr & index_helper,
     ReadFromMergeTree * read_step,
+    const ReadFromMergeTree::AnalysisResult & analysis,
     const RangesInDataParts & parts,
     const ActionsDAG::Node * filter_node,
     ContextPtr context)
@@ -26,7 +27,7 @@ bool tryEstimateWithStatistics(
         return false;
 
     /// Only when filter touches just the index's columns, else other columns'
-    /// selectivity leaks into the estimate
+    /// selectivity leaks into the skip ratio
     NameSet index_columns_set;
     for (const auto & col : index_helper->getColumnsRequiredForIndexCalc())
         index_columns_set.insert(col);
@@ -44,8 +45,8 @@ bool tryEstimateWithStatistics(
     auto statistics_cache = context->getStatisticsCache();
     for (const auto & part : parts)
     {
-        /// Every selected part counts towards the row count, like in `getConditionSelectivityEstimator`,
-        /// even without statistics for the filter columns
+        /// Every analyzed part counts towards the baseline row count, like in `getConditionSelectivityEstimator`,
+        /// even if it has no statistics for the filter columns: `analysis.selected_marks` covers all parts.
         builder.incrementRowCount(part.data_part->rows_count);
         auto stats = part.data_part->loadStatistics(filter_input_columns, statistics_cache.get());
         if (!stats.empty())
@@ -68,7 +69,10 @@ bool tryEstimateWithStatistics(
     if (unfiltered.rows == 0)
         return false;
 
-    result.row_selectivity = std::min(1.0, static_cast<double>(profile.rows) / static_cast<double>(unfiltered.rows));
+    /// Row-level selectivity as upper bound for granule-level skip ratio
+    double selectivity = std::min(1.0, static_cast<double>(profile.rows) / static_cast<double>(unfiltered.rows));
+    result.skip_ratio = 1.0 - selectivity;
+    result.estimated_marks = std::max<UInt64>(1, static_cast<UInt64>(static_cast<double>(analysis.selected_marks) * selectivity));
     result.estimate_source = WhatIfCandidateResult::Statistical;
     return true;
 }

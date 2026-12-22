@@ -31,8 +31,9 @@ HelpFormatter::HelpFormatter(const OptionSet& options):
 	_indent(0),
 	_unixStyle(true)
 {
-	// Upstream shows the options in the Windows style (/option) on the platforms that are not Unix.
-	// Here they are taken in the Unix style on every platform, see Application::setup().
+#if !defined(POCO_OS_FAMILY_UNIX)
+	_unixStyle = false;
+#endif
 	_indent = calcIndent();
 }
 
@@ -68,7 +69,7 @@ void HelpFormatter::setFooter(const std::string& footer)
 
 void HelpFormatter::format(std::ostream& ostr) const
 {
-	ostr << "Usage: " << _command;
+	ostr << "usage: " << _command;
 	if (!_usage.empty())
 	{
 		ostr << ' ';

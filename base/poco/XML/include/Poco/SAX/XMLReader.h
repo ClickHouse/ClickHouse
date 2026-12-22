@@ -160,7 +160,7 @@ namespace XML
         /// Parse an XML document.
         ///
         /// The application can use this method to instruct the XML reader to begin parsing an
-        /// XML document from any valid input source (an input or a system identifier).
+        /// XML document from any valid input source (a character stream, a byte stream, or a URI).
         ///
         /// Applications may not invoke this method while a parse is in progress (they should create
         /// a new XMLReader instead for each nested XML document). Once a parse is complete, an
@@ -177,8 +177,7 @@ namespace XML
         /// wants to terminate parsing early, it should throw an exception.
 
         virtual void parse(const XMLString & systemId) = 0;
-        /// Parse an XML document from a system identifier:
-        /// the path of a file or a URI with the "file" scheme.
+        /// Parse an XML document from a system identifier.
         /// See also parse(InputSource*).
 
         virtual void parseMemoryNP(const char * xml, std::size_t size) = 0;

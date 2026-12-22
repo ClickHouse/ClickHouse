@@ -1,7 +1,6 @@
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ProcessList.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
 
 namespace DB
@@ -43,13 +42,6 @@ BuildQueryPipelineSettings::BuildQueryPipelineSettings(ContextPtr from)
     enable_multiple_filters_transforms_for_and_chain = settings[Setting::query_plan_merge_filters];
 
     block_marshalling_callback = from->getBlockMarshallingCallback();
-
-    query_condition_cache_sink = from->getQueryConditionCacheSink();
-}
-
-bool BuildQueryPipelineSettings::isSchedulerSpillingEnabled() const
-{
-    return process_list_element && temp_data_on_disk && process_list_element->getMemoryReservation();
 }
 
 }

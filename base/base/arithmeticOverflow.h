@@ -2,20 +2,14 @@
 
 #include <base/extended_types.h>
 #include <base/defines.h>
-#include <base/sanitizer_defs.h>
 
 // NOLINTBEGIN(google-runtime-int)
 
 namespace common
 {
     /// Multiply and ignore overflow.
-    ///
-    /// These four do the arithmetic in the unsigned type on purpose, which is what keeps them free of
-    /// *signed* overflow - but an unsigned wrap is exactly what they exist to perform, so they are the
-    /// one place that must stay exempt from `unsigned-integer-overflow`. Without the attribute every
-    /// caller in the tree aborts.
     template <typename T1, typename T2>
-    inline auto NO_SANITIZE_UNSIGNED_OVERFLOW mulIgnoreOverflow(T1 x, T2 y)
+    inline auto mulIgnoreOverflow(T1 x, T2 y)
     {
         using Result = decltype(x * y);
         if constexpr (is_integer<Result>)
@@ -29,7 +23,7 @@ namespace common
     }
 
     template <typename T1, typename T2>
-    inline auto NO_SANITIZE_UNSIGNED_OVERFLOW addIgnoreOverflow(T1 x, T2 y)
+    inline auto addIgnoreOverflow(T1 x, T2 y)
     {
         using Result = decltype(x + y);
         if constexpr (is_integer<Result>)
@@ -43,7 +37,7 @@ namespace common
     }
 
     template <typename T1, typename T2>
-    inline auto NO_SANITIZE_UNSIGNED_OVERFLOW subIgnoreOverflow(T1 x, T2 y)
+    inline auto subIgnoreOverflow(T1 x, T2 y)
     {
         using Result = decltype(x - y);
         if constexpr (is_integer<Result>)
@@ -57,7 +51,7 @@ namespace common
     }
 
     template <typename T>
-    inline auto NO_SANITIZE_UNSIGNED_OVERFLOW negateIgnoreOverflow(T x)
+    inline auto negateIgnoreOverflow(T x)
     {
         using Result = decltype(-x);
         if constexpr (is_integer<Result>)
@@ -67,31 +61,6 @@ namespace common
         }
         else
             return -x;
-    }
-
-    namespace detail
-    {
-        /// Only the most significant limbs hold the signs. An addition overflows iff both operands have the sign the result
-        /// lacks; a subtraction iff the operands' signs differ and the result lacks the sign of the minuend.
-        template <typename T>
-        inline Int64 signedHighLimb(const T & x)
-        {
-            return static_cast<Int64>(x.items[T::_impl::big(0)]);
-        }
-
-        template <typename T>
-        inline bool addOverflowBySigns(T x, T y, T & res)
-        {
-            res = addIgnoreOverflow(x, y);
-            return ((signedHighLimb(x) ^ signedHighLimb(res)) & (signedHighLimb(y) ^ signedHighLimb(res))) < 0;
-        }
-
-        template <typename T>
-        inline bool subOverflowBySigns(T x, T y, T & res)
-        {
-            res = subIgnoreOverflow(x, y);
-            return ((signedHighLimb(x) ^ signedHighLimb(y)) & (signedHighLimb(x) ^ signedHighLimb(res))) < 0;
-        }
     }
 
     template <typename T>
@@ -121,7 +90,9 @@ namespace common
     template <>
     inline bool addOverflow(Int128 x, Int128 y, Int128 & res)
     {
-        return detail::addOverflowBySigns(x, y, res);
+        res = addIgnoreOverflow(x, y);
+        return (y > 0 && x > std::numeric_limits<Int128>::max() - y) ||
+            (y < 0 && x < std::numeric_limits<Int128>::min() - y);
     }
 
     template <>
@@ -134,7 +105,9 @@ namespace common
     template <>
     inline bool addOverflow(Int256 x, Int256 y, Int256 & res)
     {
-        return detail::addOverflowBySigns(x, y, res);
+        res = addIgnoreOverflow(x, y);
+        return (y > 0 && x > std::numeric_limits<Int256>::max() - y) ||
+            (y < 0 && x < std::numeric_limits<Int256>::min() - y);
     }
 
     template <>
@@ -142,19 +115,6 @@ namespace common
     {
         res = addIgnoreOverflow(x, y);
         return x > std::numeric_limits<UInt256>::max() - y;
-    }
-
-    template <>
-    inline bool addOverflow(Int512 x, Int512 y, Int512 & res)
-    {
-        return detail::addOverflowBySigns(x, y, res);
-    }
-
-    template <>
-    inline bool addOverflow(UInt512 x, UInt512 y, UInt512 & res)
-    {
-        res = addIgnoreOverflow(x, y);
-        return x > std::numeric_limits<UInt512>::max() - y;
     }
 
     template <typename T>
@@ -184,7 +144,9 @@ namespace common
     template <>
     inline bool subOverflow(Int128 x, Int128 y, Int128 & res)
     {
-        return detail::subOverflowBySigns(x, y, res);
+        res = subIgnoreOverflow(x, y);
+        return (y < 0 && x > std::numeric_limits<Int128>::max() + y) ||
+            (y > 0 && x < std::numeric_limits<Int128>::min() + y);
     }
 
     template <>
@@ -197,24 +159,13 @@ namespace common
     template <>
     inline bool subOverflow(Int256 x, Int256 y, Int256 & res)
     {
-        return detail::subOverflowBySigns(x, y, res);
+        res = subIgnoreOverflow(x, y);
+        return (y < 0 && x > std::numeric_limits<Int256>::max() + y) ||
+            (y > 0 && x < std::numeric_limits<Int256>::min() + y);
     }
 
     template <>
     inline bool subOverflow(UInt256 x, UInt256 y, UInt256 & res)
-    {
-        res = subIgnoreOverflow(x, y);
-        return x < y;
-    }
-
-    template <>
-    inline bool subOverflow(Int512 x, Int512 y, Int512 & res)
-    {
-        return detail::subOverflowBySigns(x, y, res);
-    }
-
-    template <>
-    inline bool subOverflow(UInt512 x, UInt512 y, UInt512 & res)
     {
         res = subIgnoreOverflow(x, y);
         return x < y;
@@ -282,20 +233,6 @@ namespace common
 
     template <>
     inline bool mulOverflow(UInt256 x, UInt256 y, UInt256 & res)
-    {
-        res = mulIgnoreOverflow(x, y);
-        return false;
-    }
-
-    template <>
-    inline bool mulOverflow(Int512 x, Int512 y, Int512 & res)
-    {
-        res = mulIgnoreOverflow(x, y);
-        return false;
-    }
-
-    template <>
-    inline bool mulOverflow(UInt512 x, UInt512 y, UInt512 & res)
     {
         res = mulIgnoreOverflow(x, y);
         return false;
