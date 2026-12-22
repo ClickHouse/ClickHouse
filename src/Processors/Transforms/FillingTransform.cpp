@@ -343,7 +343,7 @@ static FillColumnDescription::StepFunction getStepFunction(
                         else \
                         { \
                             const Int64 multiplier = DecimalUtils::scaleMultiplier<Int64>(field_decimal.getScale()); \
-                            const auto whole = std::div(value, multiplier); \
+                            const auto whole = divTicksRoundingDown(value, multiplier); \
                             const Int64 whole_res = Add##NAME##sImpl::execute(DateTime64(whole.quot), delta, time_zone, utc_time_zone, 0).value; \
                             res = static_cast<Int128>(whole_res) * multiplier + whole.rem; \
                         } \
@@ -442,7 +442,7 @@ static bool tryConvertFields(FillColumnDescription & descr, const DataTypePtr & 
     else if (isInteger(type) || which.isDate() || which.isDate32() || which.isDateTime())
     {
         max_type = Field::Types::Int64;
-        to_type = std::make_shared<DataTypeInt64>();
+        to_type = make_intrusive<DataTypeInt64>();
     }
     else if (which.isDateTime64())
     {
@@ -450,12 +450,12 @@ static bool tryConvertFields(FillColumnDescription & descr, const DataTypePtr & 
         const auto & date_type = static_cast<const DataTypeDateTime64 &>(*type);
         size_t precision = date_type.getPrecision();
         size_t scale = date_type.getScale();
-        to_type = std::make_shared<DataTypeDecimal<Decimal64>>(precision, scale);
+        to_type = make_intrusive<DataTypeDecimal<Decimal64>>(static_cast<UInt32>(precision), static_cast<UInt32>(scale));
     }
     else if (which.isFloat())
     {
         max_type = Field::Types::Float64;
-        to_type = std::make_shared<DataTypeFloat64>();
+        to_type = make_intrusive<DataTypeFloat64>();
     }
     else
         return false;
@@ -1160,10 +1160,10 @@ bool FillingTransform::generateSuffixIfNeeded(const Columns & input_columns, Mut
 
 bool FillingTransform::generateSuffixIfNeeded(
     const MutableColumns & result_columns,
-    MutableColumnRawPtrs res_fill_columns,
-    MutableColumnRawPtrs res_interpolate_columns,
-    MutableColumnRawPtrs res_sort_prefix_columns,
-    MutableColumnRawPtrs res_other_columns,
+    const MutableColumnRawPtrs & res_fill_columns,
+    const MutableColumnRawPtrs & res_interpolate_columns,
+    const MutableColumnRawPtrs & res_sort_prefix_columns,
+    const MutableColumnRawPtrs & res_other_columns,
     bool no_original_rows_seen)
 {
     logDebug("generateSuffixIfNeeded filling_row", filling_row);
