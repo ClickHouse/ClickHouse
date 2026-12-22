@@ -83,3 +83,7 @@ three tables unqualified matcher
 Array(Tuple(UInt64, Int8))
 three tables unqualified matcher direct oracle
 Tuple(UInt64, Int8)
+USING key from a SELECT alias, lambda
+lambda, own columns
+USING key from a SELECT alias, direct oracle
+direct, own columns

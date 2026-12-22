@@ -256,3 +256,33 @@ PREWHERE c1.z != 0;
 DROP TABLE n1;
 DROP TABLE n2;
 DROP TABLE c1;
+
+-- 10. With analyzer_compatibility_join_using_top_level_identifier, a USING key taken from a SELECT alias is
+-- resolved over the left side of the join with the flag off, like PREWHERE, so a matcher there keeps each
+-- table's own columns of an inner USING join instead of the merged key. A lambda body must do the same as
+-- the direct form. Both keys have the same type, so only the number of expanded columns differs.
+
+DROP TABLE IF EXISTS k1;
+DROP TABLE IF EXISTS k2;
+DROP TABLE IF EXISTS k3;
+CREATE TABLE k1 (`a` UInt64, `v` Int16) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE k2 (`a` UInt64, `w` UInt64) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE k3 (`k` String, `u` String) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO k1 VALUES (1, 10);
+INSERT INTO k2 VALUES (1, 11);
+INSERT INTO k3 VALUES
+    ('10 Tuple(UInt64, Int16, UInt64)', 'direct, own columns'), ('10 Tuple(UInt64, Int16)', 'direct, merged key'),
+    ('10 Array(Tuple(UInt64, Int16, UInt64))', 'lambda, own columns'), ('10 Array(Tuple(UInt64, Int16))', 'lambda, merged key');
+
+SELECT 'USING key from a SELECT alias, lambda';
+SELECT u FROM (SELECT concat(toString(v), ' ', toTypeName(arrayMap(z -> tuple(* EXCEPT w), [1]))) AS k, u
+    FROM k1 INNER JOIN k2 USING (a) INNER JOIN k3 USING (k)
+    SETTINGS analyzer_compatibility_join_using_top_level_identifier = 1);
+SELECT 'USING key from a SELECT alias, direct oracle';
+SELECT u FROM (SELECT concat(toString(v), ' ', toTypeName(tuple(* EXCEPT w))) AS k, u
+    FROM k1 INNER JOIN k2 USING (a) INNER JOIN k3 USING (k)
+    SETTINGS analyzer_compatibility_join_using_top_level_identifier = 1);
+
+DROP TABLE k1;
+DROP TABLE k2;
+DROP TABLE k3;
