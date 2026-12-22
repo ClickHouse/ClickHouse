@@ -747,7 +747,7 @@ bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const Strin
             moved_parts_generation_in_lease = moved_parts_generation_to_record;
             max_mutation_version_in_lease = max_mutation_version_to_record;
             /// A write that acquires the lease says nothing about the time before it.
-            if (!is_renewal)
+            if (is_renewal)
                 lease_renewal_requests_served = lease_renewal_requests_to_serve;
         }
         lease_record_written.notify_all();

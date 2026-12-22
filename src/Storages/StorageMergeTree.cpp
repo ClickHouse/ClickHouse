@@ -785,6 +785,11 @@ void StorageMergeTree::startup()
                     /// election task will retry on the next heartbeat.
                     try
                     {
+                        /// No operation of an earlier leadership epoch of this server publishes a part from here
+                        /// on, and the ones that had checked their epoch have finished the rename: the listing
+                        /// below sees their parts. See `takeover_publication_mutex`.
+                        std::lock_guard publication_lock(takeover_publication_mutex);
+
                         /// Strict load: broken/duplicate parts get the cleanup (detach/remove)
                         /// that the read-only pre-lease and follower loaders skipped, replayed
                         /// here under the held lease — bounded by `max_suspicious_broken_parts`,
