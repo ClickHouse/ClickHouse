@@ -168,6 +168,9 @@ struct Reader
         /// the null rows; the group null map is later used to wrap the assembled ColumnTuple in
         /// ColumnNullable. See OutputColumnInfo::nullable_group.
         bool group_nullable = false;
+        /// The decoded type cannot be Nullable, but the requested type holds NULL itself (`Geometry`,
+        /// `Dynamic`, `Variant`), so a null row is neither an error nor a missing value.
+        bool output_holds_null = false;
         /// TODO [parquet]: Consider also adding output_low_cardinality to allow producing LowCardinality
         ///       column directly from parquet dictionary+indices. This is not straightforward
         ///       because ColumnLowCardinality requires values to be unique and the first value to

@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Tags: no-fasttest
+#       ^ no Parquet support in fasttest
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+# A NULL geometry read from Parquet into a type that holds NULL itself (`Geometry`, `Dynamic`, `Variant`)
+# stays NULL: a column DEFAULT does not replace it, and `input_format_null_as_default = 0` does not throw.
+# A type that cannot hold NULL (`Point`) keeps the DEFAULT / the exception.
+
+G="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_g.parquet"
+GL="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_gl.parquet"
+X="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_x.parquet"
+N="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_n.parquet"
+POINT="$CUR_DIR/data_parquet/03445_geoparquet_null_point.parquet"
+POLYGON="$CUR_DIR/data_parquet/03445_geoparquet_null_polygon.parquet"
+
+# WKB without geo metadata (read as `String` unless `Geometry` is requested), and with the `GEOMETRY` logical type.
+$CLICKHOUSE_LOCAL -q "INSERT INTO FUNCTION file('$G', Parquet) SELECT 1::Int32 AS id, CAST(NULL, 'Geometry') AS g UNION ALL SELECT 2::Int32, CAST((3., 4.)::Point, 'Geometry') SETTINGS engine_file_truncate_on_insert = 1"
+$CLICKHOUSE_LOCAL -q "INSERT INTO FUNCTION file('$GL', Parquet) SELECT 1::Int32 AS id, CAST(NULL, 'Geometry') AS g UNION ALL SELECT 2::Int32, CAST((3., 4.)::Point, 'Geometry') SETTINGS engine_file_truncate_on_insert = 1, output_format_parquet_geometry_logical_type = 1"
+# WKB strings nested in Array and Tuple, read with a nested `Geometry` type.
+$CLICKHOUSE_LOCAL -q "INSERT INTO FUNCTION file('$N', Parquet) WITH (SELECT g FROM file('$G', Parquet, 'id Int32, g String') WHERE id = 2) AS w SELECT 1::Int32 AS id, [NULL, w]::Array(Nullable(String)) AS a, tuple(NULL)::Tuple(g Nullable(String)) AS t UNION ALL SELECT 2::Int32, [w]::Array(Nullable(String)), tuple(w)::Tuple(g Nullable(String)) SETTINGS engine_file_truncate_on_insert = 1"
+
+for s in 1 0; do
+    SETTINGS="input_format_null_as_default = $s, input_format_defaults_for_omitted_fields = 1"
+    echo "=== input_format_null_as_default = $s"
+
+    echo "--- Geometry DEFAULT"
+    $CLICKHOUSE_LOCAL -q "SELECT id, g, variantType(g) FROM file('$G', Parquet, 'id Int32, g Geometry DEFAULT CAST((1., 1.)::Point, ''Geometry'')') ORDER BY id SETTINGS $SETTINGS"
+
+    echo "--- GEOMETRY logical type, inferred Geometry"
+    $CLICKHOUSE_LOCAL -q "SELECT id, g, variantType(g), toTypeName(g) FROM file('$GL') ORDER BY id SETTINGS $SETTINGS"
+
+    echo "--- Dynamic DEFAULT: Geometry, Point, Polygon"
+    $CLICKHOUSE_LOCAL -q "SELECT id, g, dynamicType(g) FROM file('$GL', Parquet, 'id Int32, g Dynamic DEFAULT 42') ORDER BY id SETTINGS $SETTINGS"
+    $CLICKHOUSE_LOCAL -q "SELECT name, geometry, dynamicType(geometry) FROM file('$POINT', Parquet, 'geometry Dynamic DEFAULT 42, name Nullable(String)') ORDER BY name SETTINGS $SETTINGS"
+    $CLICKHOUSE_LOCAL -q "SELECT name, geometry, dynamicType(geometry) FROM file('$POLYGON', Parquet, 'geometry Dynamic DEFAULT 42, name Nullable(String)') ORDER BY name SETTINGS $SETTINGS"
+
+    echo "--- Geometry DEFAULT: Point"
+    $CLICKHOUSE_LOCAL -q "SELECT name, geometry, variantType(geometry) FROM file('$POINT', Parquet, 'geometry Geometry DEFAULT CAST((7., 7.)::Point, ''Geometry''), name Nullable(String)') ORDER BY name SETTINGS $SETTINGS"
+
+    echo "--- Variant DEFAULT: Polygon"
+    $CLICKHOUSE_LOCAL -q "SELECT name, geometry, variantType(geometry) FROM file('$POLYGON', Parquet, 'geometry Variant(Polygon, String) DEFAULT ''x'', name Nullable(String)') ORDER BY name SETTINGS $SETTINGS"
+
+    echo "--- IS NULL, filter push-down on and off"
+    $CLICKHOUSE_LOCAL -q "SELECT countIf(g IS NULL), countIf(g IS NOT NULL) FROM file('$GL') SETTINGS $SETTINGS"
+    $CLICKHOUSE_LOCAL -q "SELECT id FROM file('$GL') WHERE g IS NULL SETTINGS $SETTINGS"
+    $CLICKHOUSE_LOCAL -q "SELECT countIf(g IS NULL), countIf(g IS NOT NULL) FROM file('$GL') SETTINGS $SETTINGS, input_format_parquet_filter_push_down = 0, input_format_parquet_page_filter_push_down = 0, input_format_parquet_bloom_filter_push_down = 0"
+
+    echo "--- nested Array(Geometry) and Tuple(g Geometry)"
+    $CLICKHOUSE_LOCAL -q "SELECT id, a, arrayMap(x -> variantType(x), a) FROM file('$N', Parquet, 'id Int32, a Array(Geometry)') ORDER BY id SETTINGS $SETTINGS"
+    $CLICKHOUSE_LOCAL -q "SELECT id, t, variantType(t.g) FROM file('$N', Parquet, 'id Int32, t Tuple(g Geometry)') ORDER BY id SETTINGS $SETTINGS"
+done
+
+echo "=== Point cannot hold NULL"
+$CLICKHOUSE_LOCAL -q "SELECT name, geometry FROM file('$POINT', Parquet, 'geometry Point DEFAULT (7., 7.), name Nullable(String)') ORDER BY name SETTINGS input_format_null_as_default = 1, input_format_defaults_for_omitted_fields = 1"
+$CLICKHOUSE_LOCAL -q "SELECT * FROM file('$POINT') SETTINGS input_format_null_as_default = 0" 2>&1 | grep -o 'CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN' | head -1
+
+echo "=== https://github.com/ClickHouse/ClickHouse/issues/145462"
+$CLICKHOUSE_LOCAL -q "
+SET engine_file_truncate_on_insert = 1;
+INSERT INTO FUNCTION file('$X', Parquet)
+SELECT NULL::Nullable(String) AS x;
+
+SELECT x IS NULL
+FROM file('$X', Parquet, 'x Geometry')
+SETTINGS input_format_null_as_default = 1;
+
+SELECT x, variantType(x)
+FROM file('$X', Parquet,
+          'x Geometry DEFAULT CAST((1., 2.), \'Point\')')
+SETTINGS input_format_null_as_default = 1,
+         input_format_defaults_for_omitted_fields = 1;
+"
+
+rm -f "$G" "$GL" "$X" "$N"

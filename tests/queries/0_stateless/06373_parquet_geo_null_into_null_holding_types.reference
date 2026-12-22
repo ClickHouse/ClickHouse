@@ -1,0 +1,65 @@
+=== input_format_null_as_default = 1
+--- Geometry DEFAULT
+1	\N	None
+2	(3,4)	Point
+--- GEOMETRY logical type, inferred Geometry
+1	\N	None	Geometry
+2	(3,4)	Point	Geometry
+--- Dynamic DEFAULT: Geometry, Point, Polygon
+1	\N	None
+2	(3,4)	Point
+Point1	(1,1)	Point
+Point2	\N	None
+Polygon1	[[(0,0),(2,0),(2,2),(0,2),(0,0)]]	Polygon
+Polygon2	\N	None
+--- Geometry DEFAULT: Point
+Point1	(1,1)	Point
+Point2	\N	None
+--- Variant DEFAULT: Polygon
+Polygon1	[[(0,0),(2,0),(2,2),(0,2),(0,0)]]	Polygon
+Polygon2	\N	None
+--- IS NULL, filter push-down on and off
+1	1
+1
+1	1
+--- nested Array(Geometry) and Tuple(g Geometry)
+1	[NULL,(3,4)]	['None','Point']
+2	[(3,4)]	['Point']
+1	(NULL)	None
+2	((3,4))	Point
+=== input_format_null_as_default = 0
+--- Geometry DEFAULT
+1	\N	None
+2	(3,4)	Point
+--- GEOMETRY logical type, inferred Geometry
+1	\N	None	Geometry
+2	(3,4)	Point	Geometry
+--- Dynamic DEFAULT: Geometry, Point, Polygon
+1	\N	None
+2	(3,4)	Point
+Point1	(1,1)	Point
+Point2	\N	None
+Polygon1	[[(0,0),(2,0),(2,2),(0,2),(0,0)]]	Polygon
+Polygon2	\N	None
+--- Geometry DEFAULT: Point
+Point1	(1,1)	Point
+Point2	\N	None
+--- Variant DEFAULT: Polygon
+Polygon1	[[(0,0),(2,0),(2,2),(0,2),(0,0)]]	Polygon
+Polygon2	\N	None
+--- IS NULL, filter push-down on and off
+1	1
+1
+1	1
+--- nested Array(Geometry) and Tuple(g Geometry)
+1	[NULL,(3,4)]	['None','Point']
+2	[(3,4)]	['Point']
+1	(NULL)	None
+2	((3,4))	Point
+=== Point cannot hold NULL
+Point1	(1,1)
+Point2	(7,7)
+CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN
+=== https://github.com/ClickHouse/ClickHouse/issues/145462
+1
+\N	None

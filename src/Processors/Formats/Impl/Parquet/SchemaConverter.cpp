@@ -870,12 +870,14 @@ bool SchemaConverter::processSubtreePrimitive(TraversalNode & node)
     /// Geometry (Variant) is also not Nullable-compatible.
     /// Point (Tuple) can be inside Nullable, but it is inferred as non-nullable. If `Nullable(Point)`
     /// is requested explicitly, keep the null map, otherwise NULLs would silently become (0, 0).
+    bool output_holds_null = false;
     if (typeid_cast<const DataTypeArray *>(inferred_type.get())
         || (typeid_cast<const DataTypeTuple *>(inferred_type.get()) && !output_nullable_requested)
         || typeid_cast<const DataTypeVariant *>(inferred_type.get()))
     {
         output_nullable = false;
         output_nullable_if_not_json = false;
+        output_holds_null = canContainNull(node.type_hint ? *node.type_hint : *inferred_type);
     }
 
     size_t primitive_idx = primitive_columns.size();
@@ -885,6 +887,7 @@ bool SchemaConverter::processSubtreePrimitive(TraversalNode & node)
     primitive.name = node.name;
     primitive.levels = levels;
     primitive.output_nullable = output_nullable || (output_nullable_if_not_json && !typeid_cast<const DataTypeObject *>(inferred_type.get()));
+    primitive.output_holds_null = output_holds_null;
     /// Leaf of a physically-nullable struct read as Nullable(Tuple(...)): its def-level null map is
     /// the group null map. Keep that null map (don't throw on the group-null rows) and fill defaults
     /// there; the group null map wraps the ColumnTuple in Reader::formOutputColumn.
