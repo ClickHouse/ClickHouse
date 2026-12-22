@@ -3,9 +3,9 @@
 # Tag no-fasttest: Iceberg needs the Avro and Parquet libraries and MinIO
 # Tag no-parallel-replicas: counts the S3 requests of a query, and under parallel replicas they are made by other replicas
 
-# Reading an Iceberg table makes no object-metadata request (S3 HEAD) for its manifests and, through a table,
-# for its Parquet data files: they are never overwritten, and the data file sizes are recorded in the table
-# metadata. Avro data files (`t2`) keep the request. Each INSERT adds one data file and one manifest, so the
+# Reading an Iceberg table makes no object-metadata request (S3 HEAD) for its metadata file, manifest list and
+# manifests and, through a table, for its Parquet data files: they are never overwritten, and the data file sizes
+# are recorded in the table metadata. Avro data files (`t2`) keep the request. Each INSERT adds one data file and one manifest, so the
 # requests of a read are compared between 3 and 6 files.
 # t3 is a fixture whose data file records a negative size, which keeps the request.
 
@@ -97,6 +97,13 @@ ${CLICKHOUSE_CLIENT} --query "
         anyIf(ProfileEvents['S3HeadObject'], query_id = '${Q}r3') - anyIf(ProfileEvents['S3HeadObject'], query_id = '${Q}r2') = 6
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND query_id IN ('${Q}r2', '${Q}r3')
+"
+
+# Neither the metadata file nor the manifest list is read with the request.
+${CLICKHOUSE_CLIENT} --query "
+    SELECT count(), sum(ProfileEvents['S3HeadObject'])
+    FROM system.query_log
+    WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND query_id IN ('${Q}a_3', '${Q}a_6')
 "
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t0"
