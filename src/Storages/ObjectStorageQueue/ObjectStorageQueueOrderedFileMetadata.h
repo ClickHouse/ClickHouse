@@ -29,7 +29,7 @@ public:
     using LastProcessedFileInfo = ObjectStorageQueueIFileMetadata::LastProcessedFileInfo;
 
     explicit ObjectStorageQueueOrderedFileMetadata(
-        const std::filesystem::path & zk_path_,
+        const std::string & zk_path_,
         const std::string & path_,
         FileStatusPtr file_status_,
         BucketInfoPtr bucket_info_,
@@ -59,7 +59,7 @@ public:
     [[nodiscard]] const std::string & getProcessedBucketPath() const override { return processed_bucket_path; }
 
     static BucketHolderPtr tryAcquireBucket(
-        const std::filesystem::path & zk_path,
+        const std::string & zk_path,
         const Bucket & bucket,
         bool use_persistent_processing_nodes_,
         const std::atomic<size_t> & persistent_processing_node_ttl_seconds_,
@@ -76,7 +76,7 @@ public:
     static std::vector<std::string> getMetadataPaths(size_t buckets_num);
 
     static std::vector<std::string> getLastProcessedPaths(
-        const std::filesystem::path & zk_path,
+        const std::string & zk_path,
         size_t buckets_num,
         ObjectStorageQueuePartitioningMode partitioning_mode,
         const std::string & zookeeper_name,
@@ -109,7 +109,7 @@ public:
     /// Removes from `paths` the files that are already processed or failed.
     static void filterOutProcessedAndFailed(
         std::vector<std::string> & paths,
-        const std::filesystem::path & zk_path_,
+        const std::string & zk_path_,
         size_t buckets_num,
         const std::string & zookeeper_name_,
         ObjectStorageQueueBucketingMode bucketing_mode,

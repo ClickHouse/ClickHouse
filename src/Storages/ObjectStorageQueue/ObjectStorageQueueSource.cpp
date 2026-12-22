@@ -1074,7 +1074,6 @@ ObjectStorageQueueSource::ObjectStorageQueueSource(
     LoggerPtr log_,
     bool commit_once_processed_,
     bool is_direct_select_,
-    bool add_deduplication_info_,
     bool is_deduplication_v2_,
     IStreamingStorage & streaming_storage_,
     std::shared_ptr<CommittingSelectLockHandle> committing_select_reading_)
@@ -1103,7 +1102,6 @@ ObjectStorageQueueSource::ObjectStorageQueueSource(
     , committing_select_reading(std::move(committing_select_reading_))
     , streaming_storage(streaming_storage_)
     , cancel_epoch(streaming_storage_.currentCancelEpoch())
-    , add_deduplication_info(add_deduplication_info_)
     , is_deduplication_v2(is_deduplication_v2_)
     , log(log_)
 {
@@ -1176,6 +1174,24 @@ void ObjectStorageQueueSource::onFinish() { parser_shared_resources->finishStrea
 
 Chunk ObjectStorageQueueSource::generateImpl()
 {
+    auto reserve_file = [&]
+    {
+        if (!commit_settings.max_processed_files_before_commit
+            || progress->processed_files.fetch_add(1) < commit_settings.max_processed_files_before_commit)
+            return true;
+
+        LOG_DEBUG(log, "Number of max processed files before commit reached "
+                "(rows: {}, bytes: {}, files: {}, time: {:.3f})",
+                progress->processed_rows.load(), progress->processed_bytes.load(),
+                progress->processed_files.load(), progress->elapsed_time.elapsedSeconds());
+
+        --progress->processed_files;
+        return false;
+    };
+
+    /// In ordered mode without buckets a claimed file must be committed by this INSERT.
+    const bool reserve_before_claim = mode == ObjectStorageQueueMode::ORDERED && !file_iterator->useBucketsForProcessing();
+
     while (true)
     {
         if (is_direct_select && streaming_storage.isConsumeCancelRequested(cancel_epoch))
@@ -1184,7 +1200,7 @@ Chunk ObjectStorageQueueSource::generateImpl()
         if (isCancelled())
         {
             if (reader)
-                reader->cancel();
+                reader.cancel();
 
             /// Are there any started, but not finished files?
             if (processed_files.empty() || processed_files.back().state != FileState::Processing)
@@ -1269,6 +1285,9 @@ Chunk ObjectStorageQueueSource::generateImpl()
                 break;
             }
 
+            if (reserve_before_claim && !reserve_file())
+                break;
+
             const auto context = getContext();
             reader = StorageObjectStorageSource::createReader(
                 processor_id,
@@ -1289,6 +1308,9 @@ Chunk ObjectStorageQueueSource::generateImpl()
 
             if (!reader)
             {
+                if (reserve_before_claim && commit_settings.max_processed_files_before_commit)
+                    --progress->processed_files;
+
                 LOG_TEST(log, "No reader");
                 break;
             }
@@ -1296,20 +1318,10 @@ Chunk ObjectStorageQueueSource::generateImpl()
             const auto * object_info = dynamic_cast<const ObjectStorageQueueObjectInfo *>(reader.getObjectInfo().get());
             file_metadata = object_info->file_metadata;
 
-            if (commit_settings.max_processed_files_before_commit)
+            if (!reserve_before_claim && !reserve_file())
             {
-                auto old_processed_files = progress->processed_files.fetch_add(1);
-                if (old_processed_files >= commit_settings.max_processed_files_before_commit)
-                {
-                    LOG_DEBUG(log, "Number of max processed files before commit reached "
-                            "(rows: {}, bytes: {}, files: {}, time: {:.3f})",
-                            progress->processed_rows.load(), progress->processed_bytes.load(),
-                            progress->processed_files.load(), progress->elapsed_time.elapsedSeconds());
-
-                    --progress->processed_files;
-                    file_iterator->returnForRetry(reader.getObjectInfo(), file_metadata);
-                    break;
-                }
+                file_iterator->returnForRetry(reader.getObjectInfo(), file_metadata);
+                break;
             }
 
             LOG_TEST(log, "Will process file: {}", file_metadata->getPath());
@@ -1407,7 +1419,7 @@ Chunk ObjectStorageQueueSource::generateImpl()
 
             auto timer = DB::CurrentThread::getProfileEvents().timer(ProfileEvents::ObjectStorageQueuePullMicroseconds);
 
-            result = reader->pull(chunk);
+            result = reader.pull(chunk);
         }
         catch (...)
         {
@@ -1449,7 +1461,7 @@ Chunk ObjectStorageQueueSource::generateImpl()
             const auto row_offset = file_status->processed_rows.load();
 
             std::string dedup_token;
-            if (add_deduplication_info)
+            if (is_deduplication_v2)
             {
                 /// Etag is quoted for some reason.
                 std::string etag = object_metadata->etag;
