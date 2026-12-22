@@ -197,6 +197,14 @@ ClusterDiscovery::ClusterDiscovery(
         if (!password.empty() && !cluster_secret.empty())
             throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG, "Both 'password' and 'secret' are specified for cluster '{}', only one option can be used at the same time", key);
 
+        /// Warn here, once per cluster, and not in `makeCluster`, which runs on every change of the members.
+        if (!cluster_secret.empty() && !config.getBool(cluster_config_prefix + ".secure", false))
+            LOG_WARNING(log,
+                "Cluster '{}' has a `<secret>` in its `<discovery>` configuration, but not `<secure>1</secure>`. "
+                "The secret authenticates the queries between the servers, but it does not encrypt them and does not protect them "
+                "from changes on the network. Use `<secure>1</secure>` if the network between the servers is not trusted",
+                key);
+
         if (!zk_multicluster_name_and_root.empty())
         {
             if (!zk_name_and_root.empty())
@@ -913,10 +921,7 @@ String ClusterDiscovery::NodeInfo::serialize() const
     json.set("secure", secure);
     json.set("shard_id", shard_id);
 
-    std::ostringstream oss;     // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    oss.exceptions(std::ios::failbit);
-    Poco::JSON::Stringifier::stringify(json, oss);
-    return oss.str();
+    return Poco::JSON::Stringifier::stringify(json);
 }
 
 }
