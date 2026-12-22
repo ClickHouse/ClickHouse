@@ -3,81 +3,15 @@
 #if USE_NURAFT
 #include <Coordination/tests/gtest_coordination_common.h>
 
-#include <Coordination/InMemoryLogStore.h>
 #include <Coordination/KeeperLogStore.h>
-#include <Coordination/ChangelogPrefiller.h>
-#include <Disks/DiskEncrypted.h>
-#include <base/defines.h>
-#include <Common/CurrentThread.h>
-#include <Common/MemoryTracker.h>
-#include <Common/Stopwatch.h>
-#include <Common/ThreadStatus.h>
-#include <Common/scope_guard_safe.h>
-#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/FailPoint.h>
-#include <Common/ProfileEvents.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 
-#include <Poco/AutoPtr.h>
-#include <Poco/Util/MapConfiguration.h>
-
-#include <algorithm>
-#include <atomic>
-#include <cstring>
-#include <fstream>
-#include <future>
-#include <optional>
-#include <set>
 #include <thread>
 
-#include <fcntl.h>
-#include <unistd.h>
-
-
-namespace DB
+namespace DB::FailPoints
 {
-namespace FailPoints
-{
-    extern const char keeper_changelog_read_plan_resolved[];
-    extern const char keeper_changelog_removed_from_disk_set[];
     extern const char keeper_changelog_preallocate_no_space[];
-    extern const char keeper_changelog_write_thread_before_append[];
-    extern const char keeper_changelog_zero_tail_truncate_error[];
-    extern const char keeper_changelog_finalize_truncate_error[];
-    extern const char keeper_changelog_prefill_write_error[];
-    extern const char keeper_changelog_prefill_before_write[];
-}
-
-namespace ErrorCodes
-{
-    extern const int NOT_IMPLEMENTED;
-    extern const int BAD_ARGUMENTS;
-    extern const int CORRUPTED_DATA;
-}
-
-namespace CoordinationSetting
-{
-    extern const CoordinationSettingsUInt64 log_readahead_commit_window_bytes;
-}
-}
-
-namespace ProfileEvents
-{
-    extern const Event KeeperLogsEntryReadFromFile;
-    extern const Event KeeperLogsReadAheadFillDecodedEntries;
-    extern const Event KeeperLogsReadAheadFillReopens;
-    extern const Event KeeperLogsReadAheadCursorsInstalled;
-    extern const Event KeeperLogsReadAheadScheduleRejected;
-    extern const Event KeeperLogsReadAheadReadersCreated;
-    extern const Event KeeperLogsReadAheadTimeoutFallbacks;
-    extern const Event KeeperLogsReadAheadPlanEpochMismatches;
-    extern const Event KeeperLogsEntryReadFromCommitReadAhead;
-    extern const Event KeeperLogsEntryReadFromLatestCache;
-    extern const Event KeeperChangelogStartupReadEntries;
-    extern const Event KeeperChangelogZeroTailTruncations;
-    extern const Event KeeperChangelogZeroFillBytes;
-    extern const Event KeeperChangelogZeroFillMicroseconds;
-    extern const Event KeeperChangelogPrefilledFiles;
-    extern const Event KeeperChangelogPrefilledFileNotReady;
 }
 
 
@@ -93,7 +27,7 @@ public:
 
     void SetUp() override
     {
-        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
+        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
         Poco::Logger::root().setChannel(channel);
         Poco::Logger::root().setLevel("trace");
 
@@ -116,209 +50,7 @@ using ChangelogImplementation = testing::Types<ChangelogTestParam<true>, Changel
 
 TYPED_TEST_SUITE(CoordinationChangelogTest, ChangelogImplementation);
 
-// Guards against pool_threads < max_peer_readers, which can pin every pool thread to a parked fill
-// task and starve the commit reader. Plain TEST: exercises a free function, no changelog fixture needed.
-TEST(ReadAheadSettingsValidation, RejectsPoolThreadsBelowMaxPeerReaders)
-{
-    DB::ReadAheadSettings settings;
-    settings.max_peer_readers = 8;
-    settings.pool_threads = 4;
-
-    EXPECT_THROW(DB::validateReadAheadSettings(settings), DB::Exception);
-
-    // Equal to max_peer_readers is the minimum accepted explicit value.
-    settings.pool_threads = 8;
-    EXPECT_NO_THROW(DB::validateReadAheadSettings(settings));
-
-    // Above max_peer_readers is accepted.
-    settings.pool_threads = 16;
-    EXPECT_NO_THROW(DB::validateReadAheadSettings(settings));
-
-    // 0 means "derive from max_peer_readers" and is always accepted.
-    settings.pool_threads = 0;
-    EXPECT_NO_THROW(DB::validateReadAheadSettings(settings));
-}
-
-// commit_logs_cache_size_threshold is OBSOLETE but must map onto log_readahead_commit_window_bytes
-// when the latter isn't itself set.
-TEST(CoordinationSettingsLoadFromConfig, MapsObsoleteCommitLogsCacheSizeThreshold)
-{
-    const auto make_config = []
-    {
-        Poco::AutoPtr<Poco::Util::MapConfiguration> config = new Poco::Util::MapConfiguration;
-        config->setString("keeper_server.coordination_settings", "");
-        return config;
-    };
-
-    const auto get_commit_window_bytes_from_config = [](const auto & config)
-    {
-        DB::CoordinationSettings settings;
-        settings.loadFromConfig("keeper_server.coordination_settings", *config);
-        return settings[DB::CoordinationSetting::log_readahead_commit_window_bytes];
-    };
-
-    {
-        SCOPED_TRACE("only old setting set, to 0");
-        auto config = make_config();
-        config->setString("keeper_server.coordination_settings.commit_logs_cache_size_threshold", "0");
-        EXPECT_EQ(get_commit_window_bytes_from_config(config), 0u);
-    }
-
-    {
-        SCOPED_TRACE("both settings set, new wins");
-        auto config = make_config();
-        config->setString("keeper_server.coordination_settings.commit_logs_cache_size_threshold", "0");
-        config->setString("keeper_server.coordination_settings.log_readahead_commit_window_bytes", "1048576");
-        EXPECT_EQ(get_commit_window_bytes_from_config(config), 1048576u);
-    }
-
-    {
-        SCOPED_TRACE("neither setting set, default");
-        auto config = make_config();
-        EXPECT_EQ(get_commit_window_bytes_from_config(config), 16ull * 1024 * 1024);
-    }
-}
-
-TEST(ChangelogValidRuns, ForwardGapAfterCompactionStartsNewRun)
-{
-    /// Regression: compaction drops pending locations below its new start before refreshCache folds
-    /// them in, so the next located record has a forward gap. It must open a fresh run, not throw.
-    DB::ChangelogFileDescription::ValidRuns runs;
-    runs.addLocatedRecord(1597, /*position=*/0, /*size_in_file=*/10);
-    runs.addLocatedRecord(1598, /*position=*/10, /*size_in_file=*/10);
-
-    /// end_index is now 1599; index 1600 skips the compacted 1599.
-    EXPECT_NO_THROW(runs.addLocatedRecord(1600, /*position=*/30, /*size_in_file=*/10));
-
-    ASSERT_EQ(runs.runs.size(), 2u);
-    EXPECT_EQ(runs.runs[0].first_index, 1597u);
-    EXPECT_EQ(runs.runs[0].start_position, 0u);
-    EXPECT_EQ(runs.runs[1].first_index, 1600u);
-    EXPECT_EQ(runs.runs[1].start_position, 30u);
-    EXPECT_EQ(runs.end_index, 1601u);
-    EXPECT_EQ(runs.end_position, 40u);
-}
-
-/// Not built under ASan, TSan or MSan: their runtimes replace `operator new`, so
-/// `Memory::trackMemory` never runs and the tracker has nothing to report.
-#if !defined(ADDRESS_SANITIZER) && !defined(THREAD_SANITIZER) && !defined(MEMORY_SANITIZER)
-
-/// The cache's accounting is only worth having if it matches what the allocator actually hands out.
-/// Add a few entries to a `LogEntryStorage` on a thread of its own and compare the size it charges
-/// against a memory tracker parented to that thread. `Memory::trackMemory` sizes an allocation
-/// through the same `getActualAllocationSize` that `cachedLogEntryBytes` uses, so the two agree to
-/// within tens of bytes whether or not the allocator rounds to size classes, and any future drift in
-/// what a cached entry really costs shows up here.
-TEST(CachedLogEntryBytes, MatchesTrackedAllocation)
-{
-    struct Measurement
-    {
-        Int64 tracked = 0;
-        size_t charged = 0;
-        size_t expected = 0;
-    };
-
-    /// Every entry gets the same term, so `log_term_infos` does not grow while measuring.
-    const auto make_entry = [](size_t payload_size)
-    {
-        auto payload = nuraft::buffer::alloc(payload_size);
-        /// `buffer::alloc` leaves the payload uninitialized while `log_entry` checksums it, which
-        /// MSan reports. Real entries always carry written content; the contents are irrelevant here,
-        /// only the allocation is.
-        memset(payload->data_begin(), 0, payload_size);
-        return nuraft::cs_new<nuraft::log_entry>(/*term=*/1, payload, nuraft::log_val_type::app_log);
-    };
-
-    /// Entries must live and die on the measuring thread: a free elsewhere is charged to that other
-    /// thread's tracker, and an own `ThreadStatus` keeps this independent of whatever
-    /// `current_thread` the rest of `unit_tests_dbms` has set up.
-    const auto measure = [&](size_t payload_size, size_t count)
-    {
-        Measurement measurement;
-
-        std::thread measured([&]
-        {
-            /// Built before the tracker is attached, so its own allocations are not measured.
-            auto keeper_context = makeKeeperContext(/*use_lsmt_storage=*/false);
-            DB::LogEntryStorage storage(
-                DB::LogFileSettings{.latest_logs_cache_size_threshold = 0},
-                DB::ReadAheadSettings{},
-                keeper_context);
-
-            /// The first entry of a fresh storage also pays for the first block of `log_term_infos`,
-            /// a `std::deque` whose block is 4 KiB no matter how many entries follow. That cost is
-            /// per storage rather than per entry, so it is paid here, outside the measured window.
-            storage.addEntry(1, make_entry(payload_size));
-            DB::KeeperLogInfo log_info_before;
-            storage.getKeeperLogInfo(log_info_before);
-
-            DB::ThreadStatus thread_status;
-            auto & thread_tracker = DB::CurrentThread::get().memory_tracker;
-            MemoryTracker scope_tracker(
-                &total_memory_tracker, VariableContext::Process, /*log_peak_memory_usage_in_destructor=*/false);
-            MemoryTracker * prev_parent = thread_tracker.getParent();
-            Int64 prev_untracked_limit = DB::CurrentThread::get().untracked_memory_limit;
-
-            /// Whatever the `ThreadStatus` constructor deferred must not land on `scope_tracker`.
-            DB::CurrentThread::flushUntrackedMemory();
-            SCOPE_EXIT_SAFE({
-                DB::CurrentThread::flushUntrackedMemory();
-                DB::CurrentThread::get().untracked_memory_limit = prev_untracked_limit;
-                thread_tracker.setParent(prev_parent);
-            });
-
-            /// Without this these small allocations are batched below the default 4 MiB and never
-            /// reach the tracker at all.
-            DB::CurrentThread::get().untracked_memory_limit = 1;
-            thread_tracker.setParent(&scope_tracker);
-
-            for (size_t i = 0; i < count; ++i)
-            {
-                auto entry = make_entry(payload_size);
-                measurement.expected += DB::cachedLogEntryBytes(entry);
-                storage.addEntry(2 + i, entry);
-            }
-
-            DB::CurrentThread::flushUntrackedMemory();
-            measurement.tracked = scope_tracker.get();
-
-            DB::KeeperLogInfo log_info_after;
-            storage.getKeeperLogInfo(log_info_after);
-            measurement.charged = log_info_after.latest_logs_cache_size - log_info_before.latest_logs_cache_size;
-        });
-        measured.join();
-
-        return measurement;
-    };
-
-    /// The two sides cannot agree exactly at these counts, because the accounting charges one bucket
-    /// slot per entry while `unordered_map` allocates its bucket array in steps: a single entry can
-    /// be charged 8 bytes it has not allocated yet, and the entry that triggers a rehash allocates
-    /// more than it is charged. Both are tens of bytes, far below the hundreds per entry that
-    /// payload-only accounting used to miss.
-    constexpr Int64 unaccounted_slack = 128;
-
-    for (size_t payload_size : {64UL, 500UL, 4096UL})
-    {
-        for (size_t count : {1UL, 2UL, 3UL})
-        {
-            SCOPED_TRACE(fmt::format("payload_size={} count={}", payload_size, count));
-
-            const Measurement measurement = measure(payload_size, count);
-
-            /// The storage charges exactly what `cachedLogEntryBytes` says, nothing else.
-            EXPECT_EQ(measurement.charged, measurement.expected);
-
-            EXPECT_LE(std::abs(measurement.tracked - static_cast<Int64>(measurement.charged)), unaccounted_slack)
-                << "cache charges " << measurement.charged << " bytes while the allocator handed out "
-                << measurement.tracked;
-        }
-    }
-}
-
-#endif
-
-TEST_P(CoordinationTestWithCompression, ChangelogTestSimple)
+TYPED_TEST(CoordinationChangelogTest, ChangelogTestSimple)
 {
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
@@ -326,7 +58,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestSimple)
     DB::KeeperLogStore changelog(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog.init(0, 0);
     auto entry = getLogEntry("hello world", 77);
@@ -340,38 +71,11 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestSimple)
     EXPECT_EQ(changelog.log_entries(1, 2)->size(), 1);
 }
 
-TEST_P(CoordinationTestWithCompression, ChangelogTestFlushThrottling)
-{
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    DB::KeeperLogStore changelog(
-        DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 1000},
-        DB::FlushSettings{.max_flush_batch_size = 1000, .min_time_between_fsyncs_ms = 100},
-        DB::ReadAheadSettings{},
-        this->keeper_context);
-    changelog.init(0, 0);
-
-    Stopwatch watch;
-
-    /// The first flush is not throttled.
-    auto entry = getLogEntry("hello world", 77);
-    changelog.append(entry);
-    EXPECT_TRUE(changelog.flush());
-
-    /// The second flush must not start earlier than min_time_between_fsyncs_ms
-    /// after the start of the first one.
-    changelog.append(entry);
-    EXPECT_TRUE(changelog.flush());
-
-    EXPECT_GE(watch.elapsedMilliseconds(), 100);
-}
-
 /// A failed preallocation (e.g. `ENOSPC`) fails the batch, but must leave the writer usable:
 /// the next append retries the preallocation. Previously the append completion thread
 /// finalized the writer without holding the writer lock, and the next append dereferenced
 /// the destroyed file buffer.
-TEST_P(CoordinationTestWithCompression, ChangelogTestAppendAfterPreallocationFailure)
+TYPED_TEST(CoordinationChangelogTest, ChangelogTestAppendAfterPreallocationFailure)
 {
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
@@ -380,7 +84,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestAppendAfterPreallocationFai
         DB::LogFileSettings{
             .force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 1000, .max_size = 1024 * 1024},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog.init(0, 0);
 
@@ -397,7 +100,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestAppendAfterPreallocationFai
     }
 }
 
-TEST_P(CoordinationTestWithCompression, ChangelogTestFile)
+TYPED_TEST(CoordinationChangelogTest, ChangelogTestFile)
 {
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
@@ -405,7 +108,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestFile)
     DB::KeeperLogStore changelog(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog.init(0, 0);
     auto entry = getLogEntry("hello world", 77);
@@ -431,7 +133,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestFile)
     EXPECT_TRUE(fs::exists("./logs/changelog_6_10.bin" + this->extension));
 }
 
-TEST_P(CoordinationTestWithCompression, ChangelogReadWrite)
+TYPED_TEST(CoordinationChangelogTest, ChangelogReadWrite)
 {
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
@@ -439,7 +141,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogReadWrite)
     DB::KeeperLogStore changelog(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 1000},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog.init(0, 0);
 
@@ -457,7 +158,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogReadWrite)
     DB::KeeperLogStore changelog_reader(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 1000},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog_reader.init(0, 0);
     EXPECT_EQ(changelog_reader.size(), 10);
@@ -474,56 +174,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogReadWrite)
     EXPECT_EQ(10, entries_from_range->size());
 }
 
-#if USE_SSL
-/// Without `force_sync`, a flush on `DiskEncrypted` must still pass the encrypted records to the file.
-TEST_P(CoordinationTestWithCompression, ChangelogTestEncryptedDisk)
-{
-    ChangelogDirTest test("./logs");
-    auto disk_settings = std::make_unique<DB::DiskEncryptedSettings>();
-    disk_settings->wrapped_disk = std::make_shared<DB::DiskLocal>("LogDisk", "./logs");
-    disk_settings->current_algorithm = DB::FileEncryption::Algorithm::AES_128_CTR;
-    disk_settings->current_key = DB::SecretString(16, 'k');
-    disk_settings->current_key_fingerprint = DB::FileEncryption::calculateKeyFingerprint(disk_settings->current_key);
-    disk_settings->all_keys[disk_settings->current_key_fingerprint] = disk_settings->current_key;
-    this->keeper_context->setLogDisk(std::make_shared<DB::DiskEncrypted>("EncryptedLogDisk", std::move(disk_settings)));
-
-    DB::LogFileSettings settings{
-        .force_sync = false, .compress_logs = this->enable_compression, .latest_logs_cache_entry_count_threshold = 1};
-
-    /// Appends 10 entries and reads the second of them, which is not in the cache anymore if the log is uncompressed.
-    const auto append_and_read = [](DB::KeeperLogStore & changelog, size_t first_term)
-    {
-        const auto first_index = changelog.next_slot();
-        for (size_t i = 0; i < 10; ++i)
-        {
-            auto entry = getLogEntry("hello world", first_term + i);
-            changelog.append(entry);
-        }
-        changelog.end_of_append_batch(0, 0);
-        waitDurableLogs(changelog);
-        changelog.end_of_append_batch(0, 0);
-        EXPECT_EQ(changelog.entry_at(first_index + 1)->get_term(), first_term + 1);
-    };
-
-    {
-        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        changelog.init(0, 0);
-        append_and_read(changelog, 100);
-
-        /// The writer is still open, so the reader gets only what a killed process would leave in the file.
-        DB::KeeperLogStore changelog_reader(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        changelog_reader.init(0, 0);
-        EXPECT_EQ(changelog_reader.size(), 10);
-    }
-
-    /// The positions of the entries appended after a restart must count what the file already had.
-    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-    changelog.init(0, 0);
-    append_and_read(changelog, 200);
-}
-#endif
-
-TEST_P(CoordinationTestWithCompression, ChangelogWriteAt)
+TYPED_TEST(CoordinationChangelogTest, ChangelogWriteAt)
 {
 
     ChangelogDirTest test("./logs");
@@ -532,7 +183,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogWriteAt)
     DB::KeeperLogStore changelog(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 1000},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog.init(0, 0);
     for (size_t i = 0; i < 10; ++i)
@@ -558,7 +208,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogWriteAt)
     DB::KeeperLogStore changelog_reader(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 1000},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog_reader.init(0, 0);
 
@@ -569,7 +218,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogWriteAt)
 }
 
 
-TEST_P(CoordinationTestWithCompression, ChangelogTestAppendAfterRead)
+TYPED_TEST(CoordinationChangelogTest, ChangelogTestAppendAfterRead)
 {
 
     ChangelogDirTest test("./logs");
@@ -578,7 +227,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestAppendAfterRead)
     DB::KeeperLogStore changelog(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog.init(0, 0);
     for (size_t i = 0; i < 7; ++i)
@@ -598,7 +246,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestAppendAfterRead)
     DB::KeeperLogStore changelog_reader(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog_reader.init(0, 0);
 
@@ -644,7 +291,7 @@ namespace
 
 }
 
-TEST_P(CoordinationTestWithCompression, ChangelogTestCompaction)
+TYPED_TEST(CoordinationChangelogTest, ChangelogTestCompaction)
 {
 
     ChangelogDirTest test("./logs");
@@ -653,7 +300,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestCompaction)
     DB::KeeperLogStore changelog(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog.init(0, 0);
 
@@ -708,7 +354,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestCompaction)
     DB::KeeperLogStore changelog_reader(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog_reader.init(6, 0);
 
@@ -718,163 +363,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestCompaction)
     EXPECT_EQ(changelog_reader.last_entry()->get_term(), 60);
 }
 
-TEST_P(CoordinationTestWithCompression, ChangelogTestDiscardAll)
-{
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    DB::KeeperLogStore changelog(
-        DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
-        DB::FlushSettings(),
-        DB::ReadAheadSettings{},
-        this->keeper_context);
-    changelog.init(0, 0);
-
-    for (size_t i = 0; i < 12; ++i)
-    {
-        auto entry = getLogEntry("hello world", 1);
-        changelog.append(entry);
-    }
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-    EXPECT_TRUE(fs::exists("./logs/changelog_1_5.bin" + this->extension));
-    EXPECT_TRUE(fs::exists("./logs/changelog_6_10.bin" + this->extension));
-    EXPECT_TRUE(fs::exists("./logs/changelog_11_15.bin" + this->extension));
-
-    /// The files are removed newest first: pause at the second removal.
-    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
-    bool discarded = false;
-    std::thread discarder([&] { discarded = changelog.discard_all(5); });
-    DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_removed_from_disk_set);
-    DB::FailPointInjection::notifyFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
-    DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_removed_from_disk_set);
-    assertFileDeleted("./logs/changelog_11_15.bin" + this->extension);
-    EXPECT_TRUE(fs::exists("./logs/changelog_1_5.bin" + this->extension));
-    EXPECT_TRUE(fs::exists("./logs/changelog_6_10.bin" + this->extension));
-    /// What a restart at this point finds on disk.
-    ChangelogDirTest crash_logs("./logs_crash");
-    fs::copy("./logs", "./logs_crash", fs::copy_options::recursive);
-    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
-    discarder.join();
-    EXPECT_TRUE(discarded);
-    EXPECT_EQ(changelog.last_durable_index(), 5);
-
-    {
-        auto crash_context = this->makeKeeperContext();
-        crash_context->setLogDisk(std::make_shared<DB::DiskLocal>("LogDisk", "./logs_crash"));
-        DB::KeeperLogStore crash_reader(
-            DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
-            DB::FlushSettings(),
-            DB::ReadAheadSettings{},
-            crash_context);
-        crash_reader.init(5, 1000);
-        EXPECT_EQ(crash_reader.start_index(), 1);
-        EXPECT_EQ(crash_reader.next_slot(), 11);
-    }
-
-    /// The next changelog has the path of a removed one.
-    EXPECT_EQ(changelog.size(), 0);
-    EXPECT_EQ(changelog.start_index(), 6);
-    EXPECT_EQ(changelog.next_slot(), 6);
-
-    for (size_t i = 0; i < 2; ++i)
-    {
-        auto entry = getLogEntry("new term", 2);
-        changelog.append(entry);
-    }
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-
-    assertFileDeleted("./logs/changelog_1_5.bin" + this->extension);
-    assertFileDeleted("./logs/changelog_11_15.bin" + this->extension);
-    EXPECT_TRUE(fs::exists("./logs/changelog_6_10.bin" + this->extension));
-
-    DB::KeeperLogStore changelog_reader(
-        DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
-        DB::FlushSettings(),
-        DB::ReadAheadSettings{},
-        this->keeper_context);
-    changelog_reader.init(5, 0);
-
-    EXPECT_EQ(changelog_reader.size(), 2);
-    EXPECT_EQ(changelog_reader.start_index(), 6);
-    EXPECT_EQ(changelog_reader.next_slot(), 8);
-    EXPECT_EQ(changelog_reader.entry_at(6)->get_term(), 2);
-    EXPECT_EQ(changelog_reader.entry_at(7)->get_term(), 2);
-
-    DB::InMemoryLogStore in_memory_store;
-    for (size_t i = 0; i < 3; ++i)
-    {
-        auto entry = getLogEntry("hello world", 1);
-        in_memory_store.append(entry);
-    }
-    EXPECT_TRUE(in_memory_store.discard_all(1));
-    EXPECT_EQ(in_memory_store.start_index(), 2);
-    EXPECT_EQ(in_memory_store.next_slot(), 2);
-}
-
-TEST_P(CoordinationTestWithCompression, ChangelogTestCompactPastLastEntryWaitsForQueuedAppends)
-{
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    const DB::LogFileSettings settings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5};
-
-    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-    changelog.init(0, 0);
-
-    for (size_t i = 1; i <= 2; ++i)
-    {
-        auto entry = getLogEntry("hello world", i);
-        changelog.append(entry);
-    }
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-
-    /// The write thread stops before writing entry 3, so 3, 4 and their flush stay queued.
-    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_write_thread_before_append);
-    for (size_t i = 3; i <= 4; ++i)
-    {
-        auto entry = getLogEntry("hello world", i);
-        changelog.append(entry);
-    }
-    changelog.end_of_append_batch(0, 0);
-    DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_write_thread_before_append);
-
-    /// A follower installing a snapshot at 7 compacts past its last entry and removes the active file.
-    auto compacted = std::async(std::launch::async, [&] { changelog.compact(7); });
-    SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_write_thread_before_append));
-
-    EXPECT_EQ(compacted.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout);
-
-    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_write_thread_before_append);
-    compacted.get();
-
-    for (size_t i = 8; i <= 9; ++i)
-    {
-        auto entry = getLogEntry("hello world", i);
-        changelog.append(entry);
-    }
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-
-    EXPECT_EQ(changelog.start_index(), 8);
-    EXPECT_EQ(changelog.next_slot(), 10);
-
-    assertFileDeleted("./logs/changelog_1_5.bin" + this->extension);
-    EXPECT_TRUE(fs::exists("./logs/changelog_8_12.bin" + this->extension));
-
-    DB::KeeperLogStore changelog_reader(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-    changelog_reader.init(7, /*logs_to_keep=*/10);
-
-    EXPECT_EQ(changelog_reader.start_index(), 8);
-    EXPECT_EQ(changelog_reader.next_slot(), 10);
-    EXPECT_EQ(changelog_reader.size(), 2);
-    EXPECT_EQ(changelog_reader.entry_at(8)->get_term(), 8);
-    EXPECT_EQ(changelog_reader.entry_at(9)->get_term(), 9);
-}
-
-TEST_P(CoordinationTestWithCompression, ChangelogTestBatchOperations)
+TYPED_TEST(CoordinationChangelogTest, ChangelogTestBatchOperations)
 {
 
     ChangelogDirTest test("./logs");
@@ -883,7 +372,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestBatchOperations)
     DB::KeeperLogStore changelog(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog.init(0, 0);
     for (size_t i = 0; i < 10; ++i)
@@ -902,7 +390,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestBatchOperations)
     DB::KeeperLogStore apply_changelog(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     apply_changelog.init(0, 0);
 
@@ -931,7 +418,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestBatchOperations)
     EXPECT_EQ(apply_changelog.entry_at(12)->get_term(), 40);
 }
 
-TEST_P(CoordinationTestWithCompression, ChangelogTestBatchOperationsEmpty)
+TYPED_TEST(CoordinationChangelogTest, ChangelogTestBatchOperationsEmpty)
 {
 
     ChangelogDirTest test("./logs");
@@ -942,7 +429,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestBatchOperationsEmpty)
         DB::KeeperLogStore changelog(
             DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         changelog.init(0, 0);
         for (size_t i = 0; i < 10; ++i)
@@ -964,7 +450,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestBatchOperationsEmpty)
     DB::KeeperLogStore changelog_new(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog_new.init(0, 0);
     EXPECT_EQ(changelog_new.size(), 0);
@@ -987,17 +472,14 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestBatchOperationsEmpty)
     EXPECT_EQ(changelog_new.start_index(), 5);
     EXPECT_EQ(changelog_new.next_slot(), 11);
 
-    waitDurableLogs(changelog_new);
-
     DB::KeeperLogStore changelog_reader(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog_reader.init(5, 0);
 }
 
-TEST_P(CoordinationTestWithCompression, ChangelogTestBatchOperationsInvalidSize)
+TYPED_TEST(CoordinationChangelogTest, ChangelogTestBatchOperationsInvalidSize)
 {
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
@@ -1005,7 +487,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestBatchOperationsInvalidSize)
     DB::KeeperLogStore changelog(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog.init(0, 0);
     auto entry = getLogEntry("hello_world", 10);
@@ -1038,7 +519,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestBatchOperationsInvalidSize)
 }
 
 
-TEST_P(CoordinationTestWithCompression, ChangelogTestWriteAtPreviousFile)
+TYPED_TEST(CoordinationChangelogTest, ChangelogTestWriteAtPreviousFile)
 {
 
     ChangelogDirTest test("./logs");
@@ -1047,7 +528,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestWriteAtPreviousFile)
     DB::KeeperLogStore changelog(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog.init(0, 0);
 
@@ -1072,20 +552,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestWriteAtPreviousFile)
 
     auto e1 = getLogEntry("helloworld", 5555);
     changelog.write_at(7, e1);
-
-    /// writeAt must unlink superseded segments before the rewrite can be appended/acked (#112101).
-    EXPECT_TRUE(fs::exists("./logs/changelog_1_5.bin" + this->extension));
-    EXPECT_TRUE(fs::exists("./logs/changelog_6_10.bin" + this->extension));
-    EXPECT_FALSE(fs::exists("./logs/changelog_11_15.bin" + this->extension));
-    EXPECT_FALSE(fs::exists("./logs/changelog_16_20.bin" + this->extension));
-    EXPECT_FALSE(fs::exists("./logs/changelog_21_25.bin" + this->extension));
-    EXPECT_FALSE(fs::exists("./logs/changelog_26_30.bin" + this->extension));
-    EXPECT_FALSE(fs::exists("./logs/changelog_31_35.bin" + this->extension));
-    /// The flush queued by writeAt before the rewrite does not raise the durable index past it.
-    for (size_t i = 0; i < 20 && changelog.last_durable_index() == 6; ++i)
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    EXPECT_EQ(changelog.last_durable_index(), 6);
-
     changelog.end_of_append_batch(0, 0);
     EXPECT_EQ(changelog.size(), 7);
     EXPECT_EQ(changelog.start_index(), 1);
@@ -1094,10 +560,18 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestWriteAtPreviousFile)
 
     waitDurableLogs(changelog);
 
+    EXPECT_TRUE(fs::exists("./logs/changelog_1_5.bin" + this->extension));
+    EXPECT_TRUE(fs::exists("./logs/changelog_6_10.bin" + this->extension));
+
+    EXPECT_FALSE(fs::exists("./logs/changelog_11_15.bin" + this->extension));
+    EXPECT_FALSE(fs::exists("./logs/changelog_16_20.bin" + this->extension));
+    EXPECT_FALSE(fs::exists("./logs/changelog_21_25.bin" + this->extension));
+    EXPECT_FALSE(fs::exists("./logs/changelog_26_30.bin" + this->extension));
+    EXPECT_FALSE(fs::exists("./logs/changelog_31_35.bin" + this->extension));
+
     DB::KeeperLogStore changelog_read(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog_read.init(0, 0);
     EXPECT_EQ(changelog_read.size(), 7);
@@ -1106,7 +580,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestWriteAtPreviousFile)
     EXPECT_EQ(changelog_read.last_entry()->get_term(), 5555);
 }
 
-TEST_P(CoordinationTestWithCompression, ChangelogTestWriteAtFileBorder)
+TYPED_TEST(CoordinationChangelogTest, ChangelogTestWriteAtFileBorder)
 {
 
     ChangelogDirTest test("./logs");
@@ -1115,7 +589,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestWriteAtFileBorder)
     DB::KeeperLogStore changelog(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog.init(0, 0);
 
@@ -1160,7 +633,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestWriteAtFileBorder)
     DB::KeeperLogStore changelog_read(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog_read.init(0, 0);
     EXPECT_EQ(changelog_read.size(), 11);
@@ -1169,7 +641,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestWriteAtFileBorder)
     EXPECT_EQ(changelog_read.last_entry()->get_term(), 5555);
 }
 
-TEST_P(CoordinationTestWithCompression, ChangelogTestWriteAtAllFiles)
+TYPED_TEST(CoordinationChangelogTest, ChangelogTestWriteAtAllFiles)
 {
 
     ChangelogDirTest test("./logs");
@@ -1178,7 +650,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestWriteAtAllFiles)
     DB::KeeperLogStore changelog(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog.init(0, 0);
     for (size_t i = 0; i < 33; ++i)
@@ -1220,7 +691,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestWriteAtAllFiles)
     EXPECT_FALSE(fs::exists("./logs/changelog_31_35.bin" + this->extension));
 }
 
-TEST_P(CoordinationTestWithCompression, ChangelogTestStartNewLogAfterRead)
+TYPED_TEST(CoordinationChangelogTest, ChangelogTestStartNewLogAfterRead)
 {
 
     ChangelogDirTest test("./logs");
@@ -1229,7 +700,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestStartNewLogAfterRead)
     DB::KeeperLogStore changelog(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog.init(0, 0);
 
@@ -1254,7 +724,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestStartNewLogAfterRead)
     DB::KeeperLogStore changelog_reader(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog_reader.init(0, 0);
 
@@ -1293,7 +762,7 @@ void assertBrokenFileRemoved(const fs::path & directory, const fs::path & filena
 
 }
 
-TEST_P(CoordinationTestWithCompression, ChangelogTestReadAfterBrokenTruncate)
+TYPED_TEST(CoordinationChangelogTest, ChangelogTestReadAfterBrokenTruncate)
 {
     static const fs::path log_folder{"./logs"};
 
@@ -1304,7 +773,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestReadAfterBrokenTruncate)
     DB::KeeperLogStore changelog(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog.init(0, 0);
 
@@ -1334,7 +802,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestReadAfterBrokenTruncate)
         DB::KeeperLogStore changelog_reader(
             DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         ASSERT_THROW(changelog_reader.init(0, 0), DB::Exception);
     }
@@ -1347,7 +814,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestReadAfterBrokenTruncate)
     DB::KeeperLogStore changelog_reader(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog_reader.init(0, 0);
     EXPECT_EQ(changelog_reader.size(), 10);
@@ -1372,7 +838,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestReadAfterBrokenTruncate)
     DB::KeeperLogStore changelog_reader2(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog_reader2.init(0, 0);
     EXPECT_EQ(changelog_reader2.size(), 11);
@@ -1380,7 +845,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestReadAfterBrokenTruncate)
 }
 
 /// Truncating all entries
-TEST_P(CoordinationTestWithCompression, ChangelogTestReadAfterBrokenTruncate2)
+TYPED_TEST(CoordinationChangelogTest, ChangelogTestReadAfterBrokenTruncate2)
 {
 
     ChangelogDirTest test("./logs");
@@ -1389,7 +854,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestReadAfterBrokenTruncate2)
     DB::KeeperLogStore changelog(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 20},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog.init(0, 0);
 
@@ -1413,7 +877,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestReadAfterBrokenTruncate2)
         DB::KeeperLogStore changelog_reader(
             DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 20},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         ASSERT_THROW(changelog_reader.init(0, 0), DB::Exception);
     }
@@ -1423,7 +886,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestReadAfterBrokenTruncate2)
     DB::KeeperLogStore changelog_reader(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 20},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog_reader.init(0, 0);
 
@@ -1441,7 +903,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestReadAfterBrokenTruncate2)
     DB::KeeperLogStore changelog_reader2(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 1},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog_reader2.init(0, 0);
     EXPECT_EQ(changelog_reader2.size(), 1);
@@ -1451,7 +912,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestReadAfterBrokenTruncate2)
 /// Truncating only some entries from the end
 /// For compressed logs we have no reliable way of knowing how many log entries were lost
 /// after we truncate some bytes from the end
-TEST_P(CoordinationTestWithCompression, ChangelogTestReadAfterBrokenTruncate3)
+TYPED_TEST(CoordinationChangelogTest, ChangelogTestReadAfterBrokenTruncate3)
 {
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
@@ -1459,7 +920,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestReadAfterBrokenTruncate3)
     DB::KeeperLogStore changelog(
         DB::LogFileSettings{.force_sync = true, .compress_logs = false, .rotate_interval = 20},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog.init(0, 0);
 
@@ -1483,7 +943,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestReadAfterBrokenTruncate3)
     DB::KeeperLogStore changelog_reader(
         DB::LogFileSettings{.force_sync = true, .compress_logs = false, .rotate_interval = 20},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog_reader.init(0, 0);
 
@@ -1501,7 +960,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestReadAfterBrokenTruncate3)
     EXPECT_EQ(changelog_reader.last_entry()->get_term(), 7777);
 }
 
-TEST_P(CoordinationTestWithCompression, ChangelogTestMixedLogTypes)
+TYPED_TEST(CoordinationChangelogTest, ChangelogTestMixedLogTypes)
 {
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
@@ -1536,7 +995,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestMixedLogTypes)
         DB::KeeperLogStore changelog(
             DB::LogFileSettings{.force_sync = true, .compress_logs = false, .rotate_interval = 20},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         changelog.init(0, 0);
 
@@ -1558,7 +1016,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestMixedLogTypes)
         DB::KeeperLogStore changelog_compressed(
             DB::LogFileSettings{.force_sync = true, .compress_logs = true, .rotate_interval = 20},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         changelog_compressed.init(0, 0);
 
@@ -1581,7 +1038,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestMixedLogTypes)
         DB::KeeperLogStore changelog(
             DB::LogFileSettings{.force_sync = true, .compress_logs = false, .rotate_interval = 20},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         changelog.init(0, 0);
 
@@ -1600,64 +1056,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestMixedLogTypes)
     }
 }
 
-TYPED_TEST(CoordinationChangelogTest, WriteAtKeepsFileEncodingAfterCompressionToggle)
-{
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    const std::string old_extension = this->extension;
-    const std::string new_extension = this->enable_compression ? "" : ".zstd";
-
-    const auto append_range = [](DB::KeeperLogStore & store, uint64_t from, uint64_t to, std::optional<uint64_t> term)
-    {
-        for (uint64_t i = from; i <= to; ++i)
-        {
-            auto entry = getLogEntry("value_" + std::to_string(i), term.value_or(i));
-            store.append(entry);
-        }
-        store.end_of_append_batch(0, 0);
-        waitDurableLogs(store);
-    };
-
-    DB::LogFileSettings settings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 10};
-    {
-        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        changelog.init(0, 0);
-        append_range(changelog, 1, 35, std::nullopt); /// term == index; files 1_10, 11_20, 21_30, 31_40
-    }
-
-    settings.compress_logs = !this->enable_compression;
-    {
-        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        changelog.init(0, 0);
-        EXPECT_EQ(changelog.next_slot(), 36);
-
-        /// A conflicting tail from a new leader overwrites index 25, stored in a file written before the toggle.
-        auto rewritten = getLogEntry("rewritten_25", 1000);
-        changelog.write_at(25, rewritten);
-        changelog.end_of_append_batch(0, 0);
-        waitDurableLogs(changelog);
-
-        /// 26..30 stay in the reopened file, 31 starts a new file in the new encoding.
-        append_range(changelog, 26, 32, 1000);
-        changelog.flush();
-    }
-
-    EXPECT_TRUE(fs::exists("./logs/changelog_21_30.bin" + old_extension));
-    EXPECT_TRUE(fs::exists("./logs/changelog_31_40.bin" + new_extension));
-
-    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-    changelog.init(0, 0);
-    EXPECT_EQ(changelog.next_slot(), 33);
-    for (uint64_t i = 21; i <= 32; ++i)
-    {
-        auto entry = changelog.entry_at(i);
-        ASSERT_NE(entry, nullptr) << "index " << i;
-        EXPECT_EQ(entry->get_term(), i < 25 ? i : 1000) << "index " << i;
-    }
-}
-
-TEST_P(CoordinationTestWithCompression, ChangelogTestLostFiles)
+TYPED_TEST(CoordinationChangelogTest, ChangelogTestLostFiles)
 {
 
     ChangelogDirTest test("./logs");
@@ -1666,7 +1065,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestLostFiles)
     DB::KeeperLogStore changelog(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 20},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog.init(0, 0);
 
@@ -1686,13 +1084,12 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestLostFiles)
     DB::KeeperLogStore changelog_reader(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 20},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
 
     ASSERT_THROW(changelog_reader.init(5, 0), DB::Exception);
 }
 
-TEST_P(CoordinationTestWithCompression, ChangelogTestLostFiles2)
+TYPED_TEST(CoordinationChangelogTest, ChangelogTestLostFiles2)
 {
 
     ChangelogDirTest test("./logs");
@@ -1701,7 +1098,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestLostFiles2)
     DB::KeeperLogStore changelog(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 10},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog.init(0, 0);
 
@@ -1725,133 +1121,11 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestLostFiles2)
     DB::KeeperLogStore changelog_reader(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 10},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     ASSERT_THROW(changelog_reader.init(5, 0), DB::Exception);
 }
 
-namespace ProfileEvents
-{
-    extern const Event DirectorySync;
-}
-
-namespace
-{
-
-/// Remembers the global `DirectorySync` count at the moment each changelog file is created.
-class ChangelogCreationTrackingDisk : public DB::DiskLocal
-{
-public:
-    ChangelogCreationTrackingDisk(const String & name_, const String & path_)
-        : DB::DiskLocal(name_, path_)
-    {
-    }
-
-    std::unique_ptr<DB::WriteBufferFromFileBase>
-    writeFile(const String & path, size_t buf_size, DB::WriteMode mode, const DB::WriteSettings & settings) override
-    {
-        if (mode == DB::WriteMode::Rewrite && fs::path(path).filename().string().starts_with("changelog_"))
-        {
-            std::lock_guard lock(mutex);
-            created_files.emplace_back(path, ProfileEvents::global_counters[ProfileEvents::DirectorySync]);
-        }
-        return DB::DiskLocal::writeFile(path, buf_size, mode, settings);
-    }
-
-    /// (file path, `DirectorySync` count when the file was created)
-    std::vector<std::pair<String, UInt64>> createdFiles() const
-    {
-        std::lock_guard lock(mutex);
-        return created_files;
-    }
-
-private:
-    mutable std::mutex mutex;
-    std::vector<std::pair<String, UInt64>> created_files;
-};
-
-}
-
-TEST_P(CoordinationTestWithCompression, ChangelogTestRotateSyncsDirectory)
-{
-    ChangelogDirTest test("./logs");
-    auto disk = std::make_shared<ChangelogCreationTrackingDisk>("LogDisk", "./logs");
-    this->keeper_context->setLogDisk(disk);
-
-    DB::KeeperLogStore changelog(
-        DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
-        DB::FlushSettings(),
-        DB::ReadAheadSettings{},
-        this->keeper_context);
-    changelog.init(0, 0);
-
-    for (size_t i = 0; i < 12; ++i)
-    {
-        auto entry = getLogEntry(std::to_string(i) + "_hello_world", 1);
-        changelog.append(entry);
-    }
-    ASSERT_TRUE(changelog.flush());
-
-    /// changelog_1_5 (created by init), changelog_6_10 and changelog_11_15 (created by appends)
-    const auto created = disk->createdFiles();
-    ASSERT_EQ(created.size(), 3u);
-
-    /// Each file's directory is synced after the file is created, before the next file is created and before
-    /// the entries are reported durable.
-    const UInt64 syncs_after_flush = ProfileEvents::global_counters[ProfileEvents::DirectorySync];
-    for (size_t i = 0; i < created.size(); ++i)
-    {
-        const UInt64 next = i + 1 < created.size() ? created[i + 1].second : syncs_after_flush;
-        EXPECT_GT(next, created[i].second) << created[i].first;
-    }
-}
-
-TEST_P(CoordinationTestWithCompression, ChangelogTestContinuedSegmentSyncsDirectory)
-{
-    ChangelogDirTest test("./logs");
-    auto disk = std::make_shared<ChangelogCreationTrackingDisk>("LogDisk", "./logs");
-    this->keeper_context->setLogDisk(disk);
-
-    /// A run without `force_sync` never syncs the directory entry of changelog_6_10.
-    {
-        DB::KeeperLogStore changelog(
-            DB::LogFileSettings{.force_sync = false, .compress_logs = this->enable_compression, .rotate_interval = 5},
-            DB::FlushSettings(),
-            DB::ReadAheadSettings{},
-            this->keeper_context);
-        changelog.init(0, 0);
-
-        for (size_t i = 0; i < 7; ++i)
-        {
-            auto entry = getLogEntry(std::to_string(i) + "_hello_world", 1);
-            changelog.append(entry);
-        }
-        ASSERT_TRUE(changelog.flush());
-    }
-    /// changelog_1_5 and changelog_6_10
-    ASSERT_EQ(disk->createdFiles().size(), 2u);
-
-    DB::KeeperLogStore changelog(
-        DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
-        DB::FlushSettings(),
-        DB::ReadAheadSettings{},
-        this->keeper_context);
-    changelog.init(0, 0);
-
-    /// `init` continues changelog_6_10 instead of creating a file.
-    ASSERT_EQ(disk->createdFiles().size(), 2u);
-
-    const UInt64 syncs_before_flush = ProfileEvents::global_counters[ProfileEvents::DirectorySync];
-    auto entry = getLogEntry("7_hello_world", 1);
-    changelog.append(entry);
-    ASSERT_TRUE(changelog.flush());
-
-    /// The continued file's directory is synced before its entries are reported durable.
-    const UInt64 syncs_after_flush = ProfileEvents::global_counters[ProfileEvents::DirectorySync];
-    EXPECT_GT(syncs_after_flush, syncs_before_flush);
-}
-
-TEST_P(CoordinationTestWithCompression, TestRotateIntervalChanges)
+TYPED_TEST(CoordinationChangelogTest, TestRotateIntervalChanges)
 {
     using namespace Coordination;
 
@@ -1861,7 +1135,6 @@ TEST_P(CoordinationTestWithCompression, TestRotateIntervalChanges)
         DB::KeeperLogStore changelog(
             DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
 
         changelog.init(0, 3);
@@ -1883,7 +1156,6 @@ TEST_P(CoordinationTestWithCompression, TestRotateIntervalChanges)
     DB::KeeperLogStore changelog_1(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 10},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog_1.init(0, 50);
     for (size_t i = 0; i < 55; ++i)
@@ -1903,7 +1175,6 @@ TEST_P(CoordinationTestWithCompression, TestRotateIntervalChanges)
     DB::KeeperLogStore changelog_2(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 7},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog_2.init(98, 55);
 
@@ -1931,7 +1202,6 @@ TEST_P(CoordinationTestWithCompression, TestRotateIntervalChanges)
     DB::KeeperLogStore changelog_3(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 5},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog_3.init(116, 3);
     for (size_t i = 0; i < 17; ++i)
@@ -1958,7 +1228,7 @@ TEST_P(CoordinationTestWithCompression, TestRotateIntervalChanges)
     EXPECT_TRUE(fs::exists("./logs/changelog_142_146.bin" + this->extension));
 }
 
-TEST_P(CoordinationTestWithCompression, ChangelogTestMaxLogSize)
+TYPED_TEST(CoordinationChangelogTest, ChangelogTestMaxLogSize)
 {
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
@@ -1971,7 +1241,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestMaxLogSize)
             DB::LogFileSettings{
                 .force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 20, .max_size = 50 * 1024 * 1024},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         changelog.init(0, 0);
 
@@ -1992,7 +1261,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestMaxLogSize)
             DB::LogFileSettings{
                 .force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100'000, .max_size = 4000},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         changelog.init(0, 0);
 
@@ -2015,14 +1283,13 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestMaxLogSize)
             DB::LogFileSettings{
                 .force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100'000, .max_size = 4000},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         changelog.init(0, 0);
         ASSERT_EQ(changelog.entry_at(last_entry_index)->get_term(), (i - 1 + 44) * 10);
     }
 }
 
-TEST_P(CoordinationTestWithCompression, TestCompressedLogsMultipleRewrite)
+TYPED_TEST(CoordinationChangelogTest, TestCompressedLogsMultipleRewrite)
 {
     using namespace Coordination;
     ChangelogDirTest logs("./logs");
@@ -2030,7 +1297,6 @@ TEST_P(CoordinationTestWithCompression, TestCompressedLogsMultipleRewrite)
     DB::KeeperLogStore changelog(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
 
     changelog.init(0, 3);
@@ -2048,7 +1314,6 @@ TEST_P(CoordinationTestWithCompression, TestCompressedLogsMultipleRewrite)
     DB::KeeperLogStore changelog1(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog1.init(0, 3);
     for (size_t i = 55; i < 70; ++i)
@@ -2065,7 +1330,6 @@ TEST_P(CoordinationTestWithCompression, TestCompressedLogsMultipleRewrite)
     DB::KeeperLogStore changelog2(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog2.init(0, 3);
     for (size_t i = 70; i < 80; ++i)
@@ -2078,7 +1342,7 @@ TEST_P(CoordinationTestWithCompression, TestCompressedLogsMultipleRewrite)
     }
 }
 
-TEST_P(CoordinationTestWithCompression, ChangelogInsertThreeTimesSmooth)
+TYPED_TEST(CoordinationChangelogTest, ChangelogInsertThreeTimesSmooth)
 {
 
     ChangelogDirTest test("./logs");
@@ -2088,7 +1352,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogInsertThreeTimesSmooth)
         DB::KeeperLogStore changelog(
             DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         changelog.init(0, 0);
         auto entry = getLogEntry("hello_world", 1000);
@@ -2103,7 +1366,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogInsertThreeTimesSmooth)
         DB::KeeperLogStore changelog(
             DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         changelog.init(0, 0);
         auto entry = getLogEntry("hello_world", 1000);
@@ -2118,7 +1380,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogInsertThreeTimesSmooth)
         DB::KeeperLogStore changelog(
             DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         changelog.init(0, 0);
         auto entry = getLogEntry("hello_world", 1000);
@@ -2133,7 +1394,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogInsertThreeTimesSmooth)
         DB::KeeperLogStore changelog(
             DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         changelog.init(0, 0);
         auto entry = getLogEntry("hello_world", 1000);
@@ -2145,7 +1405,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogInsertThreeTimesSmooth)
 }
 
 
-TEST_P(CoordinationTestWithCompression, ChangelogInsertMultipleTimesSmooth)
+TYPED_TEST(CoordinationChangelogTest, ChangelogInsertMultipleTimesSmooth)
 {
 
     ChangelogDirTest test("./logs");
@@ -2156,7 +1416,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogInsertMultipleTimesSmooth)
         DB::KeeperLogStore changelog(
             DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         changelog.init(0, 0);
         for (size_t j = 0; j < 7; ++j)
@@ -2171,13 +1430,12 @@ TEST_P(CoordinationTestWithCompression, ChangelogInsertMultipleTimesSmooth)
     DB::KeeperLogStore changelog(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog.init(0, 0);
     EXPECT_EQ(changelog.next_slot(), 36 * 7 + 1);
 }
 
-TEST_P(CoordinationTestWithCompression, ChangelogInsertThreeTimesHard)
+TYPED_TEST(CoordinationChangelogTest, ChangelogInsertThreeTimesHard)
 {
 
     ChangelogDirTest test("./logs");
@@ -2187,7 +1445,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogInsertThreeTimesHard)
         DB::KeeperLogStore changelog1(
             DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         changelog1.init(0, 0);
         auto entry = getLogEntry("hello_world", 1000);
@@ -2202,7 +1459,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogInsertThreeTimesHard)
         DB::KeeperLogStore changelog2(
             DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         changelog2.init(0, 0);
         auto entry = getLogEntry("hello_world", 1000);
@@ -2217,7 +1473,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogInsertThreeTimesHard)
         DB::KeeperLogStore changelog3(
             DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         changelog3.init(0, 0);
         auto entry = getLogEntry("hello_world", 1000);
@@ -2232,7 +1487,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogInsertThreeTimesHard)
         DB::KeeperLogStore changelog4(
             DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         changelog4.init(0, 0);
         auto entry = getLogEntry("hello_world", 1000);
@@ -2243,7 +1497,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogInsertThreeTimesHard)
     }
 }
 
-TEST_P(CoordinationTestWithCompression, TestLogGap)
+TYPED_TEST(CoordinationChangelogTest, TestLogGap)
 {
     using namespace Coordination;
     ChangelogDirTest logs("./logs");
@@ -2252,7 +1506,6 @@ TEST_P(CoordinationTestWithCompression, TestLogGap)
     DB::KeeperLogStore changelog(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
 
     changelog.init(0, 3);
@@ -2265,15 +1518,9 @@ TEST_P(CoordinationTestWithCompression, TestLogGap)
         changelog.end_of_append_batch(0, 0);
     }
 
-    /// append/end_of_append_batch flush asynchronously on a background thread. Wait for the
-    /// log to be durable before opening a second store that reads the same file, otherwise
-    /// the reader races the writer.
-    waitDurableLogs(changelog);
-
     DB::KeeperLogStore changelog1(
         DB::LogFileSettings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog1.init(60, 3);
 
@@ -2283,11 +1530,10 @@ TEST_P(CoordinationTestWithCompression, TestLogGap)
     EXPECT_EQ(changelog1.next_slot(), 61);
 }
 
-TEST_P(CoordinationTestWithCompression, ChangelogTestBrokenWriteAt)
+TYPED_TEST(CoordinationChangelogTest, ChangelogTestBrokenWriteAt)
 {
     if (this->enable_compression)
-        GTEST_SKIP() << "Body always writes with compress_logs=false; running under the compressed type "
-                        "parameter would be a duplicate.";
+        return;
 
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
@@ -2296,7 +1542,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestBrokenWriteAt)
         DB::KeeperLogStore changelog(
             DB::LogFileSettings{.force_sync = true, .compress_logs = false, .rotate_interval = 20},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         changelog.init(0, 0);
 
@@ -2321,7 +1566,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestBrokenWriteAt)
         DB::KeeperLogStore changelog(
             DB::LogFileSettings{.force_sync = true, .compress_logs = false, .rotate_interval = 20},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         changelog.init(0, 0);
 
@@ -2353,7 +1597,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestBrokenWriteAt)
         DB::KeeperLogStore changelog(
             DB::LogFileSettings{.force_sync = true, .compress_logs = false, .rotate_interval = 20},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         changelog.init(0, 0);
 
@@ -2361,257 +1604,10 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestBrokenWriteAt)
     }
 }
 
-/// Like ChangelogTestBrokenWriteAt, but with one more restart between the broken tail and the write_at.
-/// After that restart the broken file is no longer the last one. It runs with the serial startup read
-/// (`startup_read_max_streams = 1`) and with the parallel one (4 streams, and two files in scope after the first restart).
-TEST_P(CoordinationTestWithCompression, ChangelogTestBrokenWriteAtAfterRestart)
+TYPED_TEST(CoordinationChangelogTest, ChangelogLoadingFromInvalidName)
 {
     if (this->enable_compression)
-        GTEST_SKIP() << "Body always writes with compress_logs=false";
-
-    for (const uint64_t streams : {1, 4})
-    {
-        SCOPED_TRACE("startup_read_max_streams=" + std::to_string(streams));
-
-        ChangelogDirTest test("./logs");
-        this->setLogDirectory("./logs");
-
-        const DB::LogFileSettings settings{
-            .force_sync = true, .compress_logs = false, .rotate_interval = 5, .startup_read_max_streams = streams};
-
-        /// The parallel driver is the only one that counts these entries. Two files are in scope after the first restart.
-        const auto parallel_entries_before = ProfileEvents::global_counters[ProfileEvents::KeeperChangelogStartupReadEntries];
-        const auto expect_driver = [&](bool two_files_in_scope)
-        {
-            const bool parallel_was_used
-                = ProfileEvents::global_counters[ProfileEvents::KeeperChangelogStartupReadEntries] > parallel_entries_before;
-            EXPECT_EQ(parallel_was_used, streams > 1 && two_files_in_scope);
-        };
-
-        /// 1. Entries 1-3 in changelog_1_5.bin.
-        {
-            DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-            changelog.init(0, 0);
-            for (size_t i = 1; i <= 3; ++i)
-            {
-                auto entry = getLogEntry(std::to_string(i) + "_hello_world", i * 10);
-                changelog.append(entry);
-            }
-            changelog.end_of_append_batch(0, 0);
-            waitDurableLogs(changelog);
-        }
-        ASSERT_TRUE(fs::exists("./logs/changelog_1_5.bin"));
-
-        /// 2. A torn tail after entry 3: 20 bytes, which is shorter than a record header (37 bytes), with the version byte 0.
-        /// The reader fails with `CANNOT_READ_ALL_DATA` on it, before it looks at any field, and this is a read error of the
-        /// file. A full header with a version byte that is not known (for example 171) would fail the start with
-        /// `UNKNOWN_FORMAT_VERSION` instead, and the test would never reach the code under test.
-        {
-            DB::WriteBufferFromFile plain_buf(
-                "./logs/changelog_1_5.bin", DB::DBMS_DEFAULT_BUFFER_SIZE, O_APPEND | O_CREAT | O_WRONLY);
-            std::string garbage = std::string(8, '\x11') + std::string(1, '\0') + std::string(11, '\x22');
-            plain_buf.write(garbage.data(), garbage.size());
-            plain_buf.finalize();
-        }
-
-        /// 3. Restart 1: changelog_1_5.bin is the last file and broken at end, so entries 4-6 go to a new file.
-        {
-            DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-            changelog.init(0, 0);
-            EXPECT_EQ(changelog.size(), 3);
-            expect_driver(/*two_files_in_scope=*/false);
-            for (size_t i = 4; i <= 6; ++i)
-            {
-                auto entry = getLogEntry(std::to_string(i) + "_hello_world", i * 10);
-                changelog.append(entry);
-            }
-            changelog.end_of_append_batch(0, 0);
-            waitDurableLogs(changelog);
-        }
-        ASSERT_TRUE(fs::exists("./logs/changelog_4_8.bin"));
-
-        /// 4. Restart 2: changelog_1_5.bin is not the last file now. Overwrite from index 2 (a Raft log conflict).
-        {
-            DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-            changelog.init(0, 0);
-            expect_driver(/*two_files_in_scope=*/true);
-            EXPECT_EQ(changelog.size(), 6);
-            auto rewritten_entry = getLogEntry("2_rewritten", 777);
-            changelog.write_at(2, rewritten_entry);
-            changelog.end_of_append_batch(0, 0);
-            waitDurableLogs(changelog);
-            EXPECT_EQ(changelog.size(), 2);
-            EXPECT_EQ(changelog.last_entry()->get_term(), 777);
-        }
-
-        /// 5. Restart 3: the durable entry 2 with term 777 must be read back.
-        {
-            DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-            changelog.init(0, 0);
-            EXPECT_EQ(changelog.size(), 2);
-            EXPECT_EQ(changelog.last_entry()->get_term(), 777);
-            EXPECT_EQ(changelog.entry_at(2)->get_term(), 777);
-        }
-    }
-}
-
-/// A `write_at` at the first index of a file that is broken at its end rewrites that file from empty (`writeAt` removes it, and
-/// `rotate` makes a new file and a new description for the same start index): the file is not broken any more.
-TEST_P(CoordinationTestWithCompression, ChangelogTestBrokenWriteAtFileStart)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Body always writes with compress_logs=false";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    const DB::LogFileSettings settings{.force_sync = true, .compress_logs = false, .rotate_interval = 5};
-
-    const auto append_entries = [&](DB::KeeperLogStore & changelog, size_t first, size_t last, size_t term_base)
-    {
-        for (size_t i = first; i <= last; ++i)
-        {
-            auto entry = getLogEntry(std::to_string(i) + "_hello_world", term_base + i);
-            changelog.append(entry);
-        }
-        changelog.end_of_append_batch(0, 0);
-        waitDurableLogs(changelog);
-    };
-
-    /// Entries 1-3 and a torn tail in changelog_1_5.bin; after a restart the entries 4-6 are in changelog_4_8.bin.
-    {
-        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        changelog.init(0, 0);
-        append_entries(changelog, 1, 3, 0);
-    }
-    {
-        DB::WriteBufferFromFile plain_buf("./logs/changelog_1_5.bin", DB::DBMS_DEFAULT_BUFFER_SIZE, O_APPEND | O_CREAT | O_WRONLY);
-        std::string garbage = std::string(8, '\x11') + std::string(1, '\0') + std::string(11, '\x22');
-        plain_buf.write(garbage.data(), garbage.size());
-        plain_buf.finalize();
-    }
-    {
-        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        changelog.init(0, 0);
-        append_entries(changelog, 4, 6, 0);
-    }
-    ASSERT_TRUE(fs::exists("./logs/changelog_4_8.bin"));
-
-    /// The file starts at index 1 and is broken, and it is not the last one: write_at at index 1 rewrites it.
-    {
-        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        changelog.init(0, 0);
-        EXPECT_EQ(changelog.size(), 6);
-
-        const auto broken_before = [&]
-        {
-            for (const auto & status : changelog.getChangelogsStatus())
-                if (fs::path(status.path).filename() == "changelog_1_5.bin")
-                    return status.is_broken;
-            return false;
-        }();
-        EXPECT_TRUE(broken_before);
-
-        auto rewritten_entry = getLogEntry("1_rewritten", 1001);
-        changelog.write_at(1, rewritten_entry);
-        changelog.end_of_append_batch(0, 0);
-        waitDurableLogs(changelog);
-        append_entries(changelog, 2, 3, 1000);
-        EXPECT_EQ(changelog.size(), 3);
-
-        bool found = false;
-        for (const auto & status : changelog.getChangelogsStatus())
-        {
-            if (fs::path(status.path).filename() != "changelog_1_5.bin")
-                continue;
-            found = true;
-            EXPECT_TRUE(status.active);
-            EXPECT_FALSE(status.is_broken);
-        }
-        EXPECT_TRUE(found);
-    }
-
-    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-    changelog.init(0, 0);
-    EXPECT_EQ(changelog.size(), 3);
-    EXPECT_EQ(changelog.entry_at(1)->get_term(), 1001);
-    EXPECT_EQ(changelog.entry_at(3)->get_term(), 1003);
-}
-
-/// A `write_at` at the first index of a broken file that was moved to the log disk, when the latest log disk is another
-/// one: the old file is removed, and the rewrite goes into a new file on the latest log disk.
-TEST_P(CoordinationTestWithCompression, ChangelogTestBrokenWriteAtFileStartOnOtherDisk)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Body always writes with compress_logs=false";
-
-    ChangelogDirTest test("./logs");
-    ChangelogDirTest test_latest("./logs_latest");
-    this->setLogDirectory("./logs");
-    this->keeper_context->setLatestLogDisk(std::make_shared<DB::DiskLocal>("LatestLogDisk", "./logs_latest"));
-
-    const DB::LogFileSettings settings{.force_sync = true, .compress_logs = false, .rotate_interval = 5};
-
-    const auto append_entries = [&](DB::KeeperLogStore & changelog, size_t first, size_t last, size_t term_base)
-    {
-        for (size_t i = first; i <= last; ++i)
-        {
-            auto entry = getLogEntry(std::to_string(i) + "_hello_world", term_base + i);
-            changelog.append(entry);
-        }
-        changelog.end_of_append_batch(0, 0);
-        waitDurableLogs(changelog);
-    };
-
-    /// Entries 1-3 and a torn tail in changelog_1_5.bin. The next start moves it to the log disk, and entries 4-6 go to
-    /// changelog_4_8.bin on the latest log disk.
-    {
-        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        changelog.init(0, 0);
-        append_entries(changelog, 1, 3, 0);
-    }
-    {
-        DB::WriteBufferFromFile plain_buf("./logs_latest/changelog_1_5.bin", DB::DBMS_DEFAULT_BUFFER_SIZE, O_APPEND | O_CREAT | O_WRONLY);
-        std::string garbage = std::string(8, '\x11') + std::string(1, '\0') + std::string(11, '\x22');
-        plain_buf.write(garbage.data(), garbage.size());
-        plain_buf.finalize();
-    }
-    {
-        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        changelog.init(0, 0);
-        append_entries(changelog, 4, 6, 0);
-    }
-    ASSERT_TRUE(fs::exists("./logs/changelog_1_5.bin"));
-    ASSERT_TRUE(fs::exists("./logs_latest/changelog_4_8.bin"));
-
-    {
-        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        changelog.init(0, 0);
-        EXPECT_EQ(changelog.size(), 6);
-
-        auto rewritten_entry = getLogEntry("1_rewritten", 1001);
-        changelog.write_at(1, rewritten_entry);
-        changelog.end_of_append_batch(0, 0);
-        waitDurableLogs(changelog);
-        append_entries(changelog, 2, 3, 1000);
-        EXPECT_EQ(changelog.size(), 3);
-
-        EXPECT_FALSE(fs::exists("./logs/changelog_1_5.bin"));
-        EXPECT_TRUE(fs::exists("./logs_latest/changelog_1_5.bin"));
-    }
-
-    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-    changelog.init(0, 0);
-    EXPECT_EQ(changelog.size(), 3);
-    EXPECT_EQ(changelog.entry_at(1)->get_term(), 1001);
-    EXPECT_EQ(changelog.entry_at(3)->get_term(), 1003);
-}
-
-TEST_P(CoordinationTestWithCompression, ChangelogLoadingFromInvalidName)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "The renamed changelog path below hardcodes the .bin extension, which is "
-                        "incompatible with the .zstd suffix a compressed changelog would need.";
+        return;
 
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
@@ -2621,7 +1617,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogLoadingFromInvalidName)
             DB::LogFileSettings{
                 .force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100'000, .max_size = 500},
             DB::FlushSettings(),
-            DB::ReadAheadSettings{},
             this->keeper_context);
         changelog.init(0, 0);
 
@@ -2658,4783 +1653,10 @@ TEST_P(CoordinationTestWithCompression, ChangelogLoadingFromInvalidName)
         DB::LogFileSettings{
             .force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 100'000, .max_size = 500},
         DB::FlushSettings(),
-        DB::ReadAheadSettings{},
         this->keeper_context);
     changelog.init(15, 0);
 
     ASSERT_EQ(changelog.next_slot(), 501);
 }
-
-// Tests: PLAN/EXECUTE split + removed_from_disk fence
-
-// Verify the PLAN/EXECUTE split releases changelog_lock before disk I/O.
-// An append must complete while a reader is parked between PLAN and EXECUTE.
-TYPED_TEST(CoordinationChangelogTest, ConcurrentAppendWhileHistoricalReadPaused)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Lock behaviour is independent of compression; body always uses compress_logs=false.";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    // Tiny cache forces entries to disk.
-    DB::KeeperLogStore changelog(
-        DB::LogFileSettings{
-            .force_sync = false,
-            .compress_logs = false,
-            .rotate_interval = 100,
-            .latest_logs_cache_size_threshold = 1,
-        },
-        DB::FlushSettings(),
-        DB::ReadAheadSettings{.commit_window_bytes = 1},
-        this->keeper_context);
-    changelog.init(0, 0);
-
-
-    for (size_t i = 0; i < 10; ++i)
-    {
-        auto entry = getLogEntry("data", i + 1);
-        changelog.append(entry);
-    }
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-
-    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_read_plan_resolved);
-
-    std::promise<nuraft::ptr<std::vector<nuraft::ptr<nuraft::log_entry>>>> entries_promise;
-
-    std::thread reader([&]
-    {
-        // log_entries_ext calls getReadPlan (under shared lock), then
-        // pauseFailPoint (no lock held), then executeReadPlan.
-        auto entries = changelog.log_entries_ext(1, 6, /*batch_size_hint_in_bytes=*/0, DB::KeeperLogStore::NO_PEER_ID);
-        entries_promise.set_value(std::move(entries));
-    });
-
-    DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_read_plan_resolved);
-
-    std::promise<void> append_done_promise;
-    std::thread appender([&]
-    {
-        auto entry = getLogEntry("new_entry", 11);
-        changelog.append(entry);
-        changelog.end_of_append_batch(0, 0);
-        append_done_promise.set_value();
-    });
-
-    auto append_future = append_done_promise.get_future();
-    ASSERT_EQ(append_future.wait_for(std::chrono::seconds(5)), std::future_status::ready)
-        << "append deadlocked — changelog_lock was held across the EXECUTE disk read";
-
-    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_read_plan_resolved);
-
-    reader.join();
-    appender.join();
-
-    auto entries = entries_promise.get_future().get();
-    ASSERT_NE(entries, nullptr);
-    ASSERT_EQ(entries->size(), 5u);
-    for (size_t i = 0; i < 5; ++i)
-        EXPECT_EQ((*entries)[i]->get_term(), static_cast<uint64_t>(i + 1));
-}
-
-
-// Verify removed_from_disk fence: compaction between PLAN and EXECUTE must
-// produce nullptr (snapshot fallback), not a throw or a read of a deleted file.
-TYPED_TEST(CoordinationChangelogTest, CompactionRemovesFileAfterPlanBeforeRead)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "The compaction/removed_from_disk race is independent of compression; body always "
-                        "uses compress_logs=false.";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    const DB::LogFileSettings settings{
-        .force_sync = false,
-        .compress_logs = false,
-        .rotate_interval = 5,
-        .latest_logs_cache_size_threshold = 1,
-    };
-
-    // Write+close, then re-derive from disk so B1's compaction race hits an actual disk read, not an
-    // in-memory cache hit that would be served regardless of compact()'s effect on the file.
-    {
-        DB::KeeperLogStore writer(settings, DB::FlushSettings(), DB::ReadAheadSettings{.commit_window_bytes = 1}, this->keeper_context);
-        writer.init(0, 0);
-        for (size_t i = 0; i < 10; ++i)
-        {
-            auto entry = getLogEntry("d", i + 1);
-            writer.append(entry);
-        }
-        writer.end_of_append_batch(0, 0);
-        waitDurableLogs(writer);
-    }
-
-    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{.commit_window_bytes = 1}, this->keeper_context);
-    changelog.init(0, 0);
-
-    {
-        SCOPED_TRACE("Sub-case B1: compact first file after PLAN, before EXECUTE");
-        DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_read_plan_resolved);
-        // compact() defers the disk unlink to a background thread; pause at removed_from_disk_set and
-        // drain it deterministically so the race is not flaky (same idiom as CommitReadAheadCompactionFallback).
-        DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
-
-        std::promise<nuraft::ptr<std::vector<nuraft::ptr<nuraft::log_entry>>>> entries_promise;
-
-        std::thread reader([&]
-        {
-            auto entries = changelog.log_entries_ext(1, 4, /*batch_size_hint_in_bytes=*/0, DB::KeeperLogStore::NO_PEER_ID);
-            entries_promise.set_value(std::move(entries));
-        });
-
-        DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_read_plan_resolved);
-
-        this->keeper_context->setLastCommitIndex(5);
-        changelog.compact(5); // schedules async removal of changelog_1_5.bin
-
-        DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_removed_from_disk_set);
-        DB::FailPointInjection::notifyFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
-        DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
-
-        DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_read_plan_resolved);
-
-        reader.join();
-
-        EXPECT_EQ(entries_promise.get_future().get(), nullptr) << "Compacted-before-EXECUTE range must return nullptr, not throw";
-    }
-
-    {
-        SCOPED_TRACE("Sub-case B2: fully compacted store must return nullptr, not throw");
-        DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
-
-        this->keeper_context->setLastCommitIndex(10);
-        changelog.compact(10); // schedules async removal of the one remaining changelog file
-
-        // Deterministically wait for the async removal to finish instead of a fixed sleep.
-        DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_removed_from_disk_set);
-        DB::FailPointInjection::notifyFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
-        DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
-
-        auto entries = changelog.log_entries_ext(1, 4, 0, DB::KeeperLogStore::NO_PEER_ID);
-        EXPECT_EQ(entries, nullptr);
-    }
-}
-
-/// Compaction that removes the active changelog must also drop the locations of records the writer appended to it but has not flushed yet.
-TYPED_TEST(CoordinationChangelogTest, CompactionOfActiveChangelogDropsUnflushedLocations)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Log locations are recorded only for uncompressed changelogs.";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    DB::KeeperLogStore changelog(
-        DB::LogFileSettings{
-            .force_sync = false,
-            .compress_logs = false,
-            .rotate_interval = 5,
-            .latest_logs_cache_size_threshold = 1,
-        },
-        DB::FlushSettings(),
-        DB::ReadAheadSettings{.commit_window_bytes = 1},
-        this->keeper_context);
-    changelog.init(0, 0);
-
-    for (size_t i = 0; i < 5; ++i)
-    {
-        auto entry = getLogEntry("d", i + 1);
-        changelog.append(entry);
-    }
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-
-    /// Entry 6 rotates the writer to changelog_6_10.bin. No flush is requested, so its location stays unflushed.
-    auto entry_6 = getLogEntry("d", 6);
-    changelog.append(entry_6);
-    for (size_t i = 0; i < 100 && !fs::exists("./logs/changelog_6_10.bin"); ++i)
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    ASSERT_TRUE(fs::exists("./logs/changelog_6_10.bin"));
-
-    /// A snapshot past max_log_id (a follower catching up from the leader's snapshot) removes every changelog, the active one included.
-    this->keeper_context->setLastCommitIndex(10);
-    changelog.compact(10);
-
-    auto entry_11 = getLogEntry("d", 11);
-    changelog.append(entry_11);
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-    /// Folds the locations published by that flush into the storage.
-    EXPECT_TRUE(changelog.flush());
-
-    ASSERT_EQ(changelog.start_index(), 11);
-    EXPECT_EQ(changelog.size(), 1);
-    EXPECT_EQ(changelog.entry_at(6), nullptr);
-    EXPECT_EQ(changelog.entry_at(11)->get_term(), 11);
-}
-
-
-// write_at never physically overwrites old records on disk (see ChangelogFileDescription::ValidRuns), so a
-// plan built before write_at, served after, can silently decode stale-but-valid old records unless
-// executeReadPlan's truncation-epoch check discards it.
-TYPED_TEST(CoordinationChangelogTest, WriteAtRaceHistoricalRead)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Compressed logs not supported in executeReadPlan seek path";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    DB::KeeperLogStore changelog(
-        DB::LogFileSettings{
-            .force_sync = false,
-            .compress_logs = false,
-            .rotate_interval = 5,
-            .latest_logs_cache_size_threshold = 1,
-        },
-        DB::FlushSettings(),
-        DB::ReadAheadSettings{.commit_window_bytes = 1},
-        this->keeper_context);
-    changelog.init(0, 0);
-
-    for (size_t i = 0; i < 10; ++i)
-    {
-        auto entry = getLogEntry("d", i + 1);
-        changelog.append(entry);
-    }
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-
-    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_read_plan_resolved);
-
-    std::promise<nuraft::ptr<std::vector<nuraft::ptr<nuraft::log_entry>>>> entries_promise;
-
-    std::thread reader([&]
-    {
-        try
-        {
-            auto entries = changelog.log_entries_ext(1, 6, 0, DB::KeeperLogStore::NO_PEER_ID);
-            entries_promise.set_value(std::move(entries));
-        }
-        catch (...) // Ok: promise handles exception-case via nullptr
-        {
-            entries_promise.set_value(nullptr);
-        }
-    });
-
-    DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_read_plan_resolved);
-
-    auto new_entry = getLogEntry("overwrite", 999);
-    changelog.write_at(5, new_entry);
-    changelog.end_of_append_batch(0, 0);
-
-    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_read_plan_resolved);
-    reader.join();
-
-    auto entries = entries_promise.get_future().get();
-    // The plan was fully built (and epoch-stamped) before write_at ran, so the truncation-epoch check must discard it.
-    EXPECT_EQ(entries, nullptr) << "A plan built before write_at must not be served with possibly-stale content afterwards";
-    if (entries != nullptr && !entries->empty())
-    {
-        // Defensive: whatever is returned must never mix pre- and post-truncation terms in one batch.
-        bool seen_new_term = false;
-        for (size_t i = 0; i < entries->size(); ++i)
-        {
-            const auto term = (*entries)[i]->get_term();
-            EXPECT_TRUE(term == static_cast<uint64_t>(i + 1) || term == 999u) << "Unexpected term " << term << " at position " << i;
-            if (term == 999u)
-                seen_new_term = true;
-            else
-                EXPECT_FALSE(seen_new_term) << "Old-term entry served after a new-term entry at position " << i;
-        }
-    }
-
-    // A follow-up read (fresh plan, current epoch) must observe the rewritten entry.
-    auto follow_up = changelog.log_entries_ext(1, 6, 0, DB::KeeperLogStore::NO_PEER_ID);
-    ASSERT_NE(follow_up, nullptr);
-    ASSERT_EQ(follow_up->size(), 5u);
-    for (size_t i = 0; i < 4; ++i)
-        EXPECT_EQ((*follow_up)[i]->get_term(), static_cast<uint64_t>(i + 1));
-    EXPECT_EQ((*follow_up)[4]->get_term(), 999u);
-}
-
-// Same truncation-epoch race as WriteAtRaceHistoricalRead, but on the peer read-ahead path
-// (getReadAheadPlan/serveReadAhead) instead of the direct one.
-TYPED_TEST(CoordinationChangelogTest, ReadAheadPeerWriteAtEpochRace)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Compressed logs not supported in executeReadPlan seek path";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    DB::KeeperLogStore changelog(
-        DB::LogFileSettings{
-            .force_sync = false,
-            .compress_logs = false,
-            .rotate_interval = 100,
-            .latest_logs_cache_size_threshold = 1,
-        },
-        DB::FlushSettings(),
-        DB::ReadAheadSettings{.enabled = true, .max_peer_readers = 8, .serve_wait_timeout_ms = 5000, .chunk_size = 1},
-        this->keeper_context);
-    changelog.init(0, 0);
-
-    for (uint64_t i = 1; i <= 10; ++i)
-    {
-        auto entry = getLogEntry("epoch_race_peer_" + std::to_string(i), i);
-        changelog.append(entry);
-    }
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-
-    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_read_plan_resolved);
-
-    std::promise<nuraft::ptr<std::vector<nuraft::ptr<nuraft::log_entry>>>> entries_promise;
-    std::thread reader([&]
-    {
-        entries_promise.set_value(changelog.log_entries_ext(1, 6, /*batch_size_hint_in_bytes=*/0, /*peer_id=*/7));
-    });
-
-    DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_read_plan_resolved);
-
-    // Truncate at index 3 (inside the paused [1,6) plan) and rewrite 3..10 with distinct new terms,
-    // simulating a leader-change log conflict resolution racing a follower catch-up read.
-    auto rewrite_entry = getLogEntry("epoch_race_peer_rewrite_3", 999);
-    changelog.write_at(3, rewrite_entry);
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-    for (uint64_t i = 4; i <= 10; ++i)
-    {
-        auto entry = getLogEntry("epoch_race_peer_new_" + std::to_string(i), 900 + i);
-        changelog.append(entry);
-    }
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-    changelog.end_of_append_batch(0, 0);
-
-    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_read_plan_resolved);
-    reader.join();
-
-    auto entries = entries_promise.get_future().get();
-    ASSERT_EQ(entries, nullptr)
-        << "A read-ahead plan built before write_at must not be served with possibly pre-truncation content";
-
-    // A follow-up read (fresh plan, current epoch) must observe the rewritten content consistently --
-    // never the pre-truncation terms.
-    auto follow_up = changelog.log_entries_ext(1, 6, /*batch_size_hint_in_bytes=*/0, /*peer_id=*/7);
-    ASSERT_NE(follow_up, nullptr);
-    ASSERT_EQ(follow_up->size(), 5u);
-    EXPECT_EQ((*follow_up)[0]->get_term(), 1u);
-    EXPECT_EQ((*follow_up)[1]->get_term(), 2u);
-    EXPECT_EQ((*follow_up)[2]->get_term(), 999u);
-    EXPECT_EQ((*follow_up)[3]->get_term(), 904u);
-    EXPECT_EQ((*follow_up)[4]->get_term(), 905u);
-}
-
-// Same truncation-epoch race, but on the commit path: index 2 is always safe (Raft never truncates a committed
-// entry), but the plan's speculative cursors past it must not get installed into the commit reader with
-// pre-truncation file positions.
-TYPED_TEST(CoordinationChangelogTest, CommitReadAheadWriteAtEpochRace)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Compressed logs not supported in executeReadPlan seek path";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    DB::KeeperLogStore changelog(
-        DB::LogFileSettings{
-            .force_sync = false,
-            .compress_logs = false,
-            .rotate_interval = 100,
-            .latest_logs_cache_size_threshold = 1,
-        },
-        DB::FlushSettings(),
-        DB::ReadAheadSettings{.enabled = false, .serve_wait_timeout_ms = 5000, .commit_window_bytes = 64 * 1024 * 1024},
-        this->keeper_context);
-    changelog.init(0, 0);
-
-    for (uint64_t i = 1; i <= 10; ++i)
-    {
-        auto entry = getLogEntry("epoch_race_commit_" + std::to_string(i), i);
-        changelog.append(entry);
-    }
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-    // A second end_of_append_batch after waiting for durability is needed to apply the locations
-    // registered during the wait and evict index 2 out of latest_logs_cache.
-    changelog.end_of_append_batch(0, 0);
-
-    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_read_plan_resolved);
-
-    std::promise<nuraft::ptr<nuraft::log_entry>> entry_promise;
-    std::thread reader([&]
-    {
-        entry_promise.set_value(changelog.entry_at_ext(2, /*for_commit=*/true));
-    });
-
-    DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_read_plan_resolved);
-
-    // Truncate above the requested index 2 (never a committed entry) and rewrite 3..10.
-    auto rewrite_entry = getLogEntry("epoch_race_commit_rewrite_3", 999);
-    changelog.write_at(3, rewrite_entry);
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-    for (uint64_t i = 4; i <= 10; ++i)
-    {
-        auto entry = getLogEntry("epoch_race_commit_new_" + std::to_string(i), 1000 + i);
-        changelog.append(entry);
-    }
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-    changelog.end_of_append_batch(0, 0);
-
-    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_read_plan_resolved);
-    reader.join();
-
-    auto entry2 = entry_promise.get_future().get();
-    ASSERT_NE(entry2, nullptr);
-    EXPECT_EQ(entry2->get_term(), 2u) << "Index below the truncation point is always safe to serve as-is";
-
-    // Later commit reads for the rewritten indices must observe the new terms, never pre-truncation ones.
-    auto entry3 = changelog.entry_at_ext(3, /*for_commit=*/true);
-    ASSERT_NE(entry3, nullptr);
-    EXPECT_EQ(entry3->get_term(), 999u) << "Commit read-ahead must not resurrect the pre-truncation term for index 3";
-
-    auto entry4 = changelog.entry_at_ext(4, /*for_commit=*/true);
-    ASSERT_NE(entry4, nullptr);
-    EXPECT_EQ(entry4->get_term(), 1004u) << "Commit read-ahead must not resurrect the pre-truncation term for index 4";
-}
-
-
-// Entries evicted from cache must be readable from disk on the direct path, and byte-hint truncation on
-// that same path must behave the same way as it does for cached data.
-TYPED_TEST(CoordinationChangelogTest, DirectPathEvictedReadsAndByteHints)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Compressed logs not supported in executeReadPlan seek path";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    DB::LogFileSettings settings{
-        .force_sync = true,
-        .compress_logs = this->enable_compression,
-        .rotate_interval = 1000,
-        .latest_logs_cache_size_threshold = 1,
-    };
-
-    {
-        DB::KeeperLogStore writer(settings, DB::FlushSettings(), DB::ReadAheadSettings{.commit_window_bytes = 1}, this->keeper_context);
-        writer.init(0, 0);
-
-        for (size_t i = 0; i < 20; ++i)
-        {
-            auto entry = getLogEntry("data", i + 1);
-            writer.append(entry);
-        }
-        writer.end_of_append_batch(0, 0);
-        waitDurableLogs(writer);
-    }
-
-    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{.commit_window_bytes = 1}, this->keeper_context);
-    changelog.init(0, 0);
-
-    uint64_t counter_before = ProfileEvents::global_counters[ProfileEvents::KeeperLogsEntryReadFromFile];
-
-    auto entries = changelog.log_entries_ext(1, 11, 0, DB::KeeperLogStore::NO_PEER_ID);
-    ASSERT_NE(entries, nullptr);
-    ASSERT_EQ(entries->size(), 10u);
-
-    for (size_t i = 0; i < 10; ++i)
-    {
-        EXPECT_EQ((*entries)[i]->get_term(), static_cast<uint64_t>(i + 1))
-            << "Wrong term at index " << (i + 1);
-    }
-
-    uint64_t counter_after
-        = ProfileEvents::global_counters[ProfileEvents::KeeperLogsEntryReadFromFile];
-    EXPECT_GT(counter_after, counter_before);
-
-    // Byte-hint truncation on the direct path (the read above already covers the hint=0 case).
-    auto hint_1b = changelog.log_entries_ext(1, 21, /*batch_size_hint_in_bytes=*/1, DB::KeeperLogStore::NO_PEER_ID);
-    ASSERT_NE(hint_1b, nullptr);
-    ASSERT_GE(hint_1b->size(), 1u); // a 1-byte hint must still return at least one entry
-
-    auto hint_max = changelog.log_entries_ext(1, 21, /*batch_size_hint_in_bytes=*/0x7FFFFFFF, DB::KeeperLogStore::NO_PEER_ID);
-    ASSERT_NE(hint_max, nullptr);
-    ASSERT_EQ(hint_max->size(), 20u); // a huge hint must not truncate
-}
-
-
-
-// Stress: concurrent appends and disk reads detect races under TSan.
-TYPED_TEST(CoordinationChangelogTest, ConcurrentAppendVsActiveFileRead)
-{
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    DB::KeeperLogStore changelog(
-        DB::LogFileSettings{
-            .force_sync = false,
-            .compress_logs = this->enable_compression,
-            .rotate_interval = 5,
-            .latest_logs_cache_size_threshold = 1,
-        },
-        DB::FlushSettings(),
-        DB::ReadAheadSettings{.commit_window_bytes = 1},
-        this->keeper_context);
-    changelog.init(0, 0);
-
-    for (size_t i = 0; i < 10; ++i)
-    {
-        auto entry = getLogEntry("base", i + 1);
-        changelog.append(entry);
-    }
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-
-    std::atomic<bool> stop{false};
-    std::atomic<size_t> appended{10};
-
-    std::thread writer([&]
-    {
-        while (!stop.load(std::memory_order_relaxed))
-        {
-            size_t idx = appended.fetch_add(1, std::memory_order_relaxed) + 1;
-            auto entry = getLogEntry("w", idx);
-            changelog.append(entry);
-            changelog.end_of_append_batch(0, 0);
-        }
-    });
-
-    std::thread reader_thread([&]
-    {
-        for (int iter = 0; iter < 200 && !stop.load(std::memory_order_relaxed); ++iter)
-        {
-            try
-            {
-                auto entries = changelog.log_entries_ext(1, 6, 0, DB::KeeperLogStore::NO_PEER_ID);
-                // Either nullptr (if compacted) or non-empty.
-                if (entries && !entries->empty())
-                {
-                    EXPECT_LE(entries->size(), 5u);
-                }
-            }
-            catch (const DB::Exception &) // NOLINT(bugprone-empty-catch) - a read racing concurrent appends/rotation may throw; this test only hunts data races
-            {
-            }
-        }
-        stop.store(true, std::memory_order_relaxed);
-    });
-
-    reader_thread.join();
-    writer.join();
-}
-
-// Tests: valid-run metadata maintenance, checked via Changelog::checkValidRunsConsistencyForTests.
-
-// Live writeAt-driven rewrites (including a go-to-previous-file rewrite that removes later files)
-// must keep valid-run metadata consistent at every step, and a fresh instance's init scan must
-// reconstruct equally-consistent metadata from the resulting on-disk layout.
-TYPED_TEST(CoordinationChangelogTest, ValidRunsMaintenanceInvariants)
-{
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    const DB::LogFileSettings settings{
-        .force_sync = false,
-        .compress_logs = this->enable_compression,
-        .rotate_interval = 10,
-        .latest_logs_cache_size_threshold = 1,
-    };
-
-    DB::Changelog changelog(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-    changelog.readChangelogAndInitWriter(0, 0);
-
-    for (uint64_t i = 1; i <= 35; ++i)
-        changelog.appendEntry(i, getLogEntry("valid_runs_" + std::to_string(i), i));
-
-    if (this->enable_compression)
-    {
-        // Compressed appends record no runtime locations, so live-maintenance checks would be
-        // vacuous; only the fresh-init scan reconstruction below applies to compressed logs.
-        changelog.flush();
-    }
-    else
-    {
-        // flush() twice: the first waits for durability, the second drains locations into
-        // logs_location, which checkValidRunsConsistencyForTests reads right after.
-        changelog.flush();
-        changelog.flush();
-        changelog.checkValidRunsConsistencyForTests();
-
-        changelog.writeAt(23, getLogEntry("valid_runs_rewrite_23", 9923));
-        changelog.flush();
-        for (uint64_t i = 24; i <= 30; ++i)
-            changelog.appendEntry(i, getLogEntry("valid_runs_" + std::to_string(i), i));
-        changelog.flush();
-        changelog.flush();
-        changelog.checkValidRunsConsistencyForTests();
-
-        // Go-to-previous-file rewrite: removes changelog_11_20, changelog_21_30, changelog_31_40.
-        changelog.writeAt(7, getLogEntry("valid_runs_rewrite_7", 9907));
-        changelog.flush();
-        assertFileDeleted("./logs/changelog_11_20.bin" + this->extension);
-        assertFileDeleted("./logs/changelog_21_30.bin" + this->extension);
-        assertFileDeleted("./logs/changelog_31_40.bin" + this->extension);
-        for (uint64_t i = 8; i <= 12; ++i)
-            changelog.appendEntry(i, getLogEntry("valid_runs_" + std::to_string(i), i));
-        changelog.flush();
-        changelog.flush();
-        changelog.checkValidRunsConsistencyForTests();
-    }
-
-    // A fresh instance's init scan must rebuild equally-consistent valid-run metadata.
-    DB::Changelog changelog_read(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-    changelog_read.readChangelogAndInitWriter(0, 0);
-    changelog_read.checkValidRunsConsistencyForTests();
-}
-
-// Tests: compressed changelog files with a bounded latest logs cache.
-
-namespace
-{
-
-void appendAndWaitDurable(DB::KeeperLogStore & store, uint64_t from, uint64_t to)
-{
-    for (uint64_t i = from; i <= to; ++i)
-    {
-        auto entry = getLogEntry("value_" + std::to_string(i), i);
-        store.append(entry);
-    }
-    store.end_of_append_batch(0, 0);
-    waitDurableLogs(store);
-}
-
-}
-
-// Entries of compressed files cannot be read back from disk, so the latest logs cache thresholds are ignored
-// for compressed logs and every entry stays readable after a restart and later flushes.
-TYPED_TEST(CoordinationChangelogTest, CompressedEntriesStayCachedAcrossRestart)
-{
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    const DB::LogFileSettings settings{
-        .force_sync = false,
-        .compress_logs = this->enable_compression,
-        .rotate_interval = 10,
-        .latest_logs_cache_size_threshold = 1,
-        .latest_logs_cache_entry_count_threshold = 5,
-    };
-    const DB::ReadAheadSettings readahead_settings{.enabled = true, .serve_wait_timeout_ms = 5000, .commit_window_bytes = 64 * 1024 * 1024};
-
-    const auto check_readable = [](DB::KeeperLogStore & store, uint64_t last)
-    {
-        auto entries = store.log_entries(1, last + 1);
-        ASSERT_NE(entries, nullptr);
-        ASSERT_EQ(entries->size(), last);
-        for (uint64_t i = 1; i <= last; ++i)
-        {
-            EXPECT_EQ((*entries)[i - 1]->get_term(), i);
-            for (const auto & entry : {store.entry_at(i), store.entry_at_ext(i, /*for_commit=*/true)})
-            {
-                ASSERT_NE(entry, nullptr);
-                EXPECT_EQ(entry->get_term(), i);
-            }
-        }
-
-        auto peer_entries = store.log_entries_ext(1, last + 1, /*batch_size_hint_in_bytes=*/0, /*peer_id=*/1);
-        ASSERT_NE(peer_entries, nullptr);
-        EXPECT_EQ(peer_entries->size(), last);
-    };
-
-    {
-        DB::KeeperLogStore writer(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
-        writer.init(0, 0);
-        appendAndWaitDurable(writer, 1, 35);
-    }
-
-    {
-        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
-        changelog.init(0, 0);
-        check_readable(changelog, 35);
-
-        appendAndWaitDurable(changelog, 36, 45);
-        changelog.flush();
-        check_readable(changelog, 45);
-
-        DB::KeeperLogInfo log_info;
-        changelog.getKeeperLogInfo(log_info);
-        if (this->enable_compression)
-            EXPECT_EQ(log_info.latest_logs_cache_entries, 45u);
-        else
-            EXPECT_LE(log_info.latest_logs_cache_entries, 5u);
-    }
-
-    // Existing compressed files stay after compress_logs is turned off.
-    DB::LogFileSettings uncompressed_settings = settings;
-    uncompressed_settings.compress_logs = false;
-    DB::KeeperLogStore changelog(uncompressed_settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
-    changelog.init(0, 0);
-    check_readable(changelog, 45);
-}
-
-// Turning compress_logs on for a node with uncompressed logs must keep them readable with read-ahead.
-TYPED_TEST(CoordinationChangelogTest, UncompressedThenCompressedEntriesStayReadable)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Mixes compressed and uncompressed files itself";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    {
-        DB::KeeperLogStore writer(
-            DB::LogFileSettings{.force_sync = false, .compress_logs = false, .rotate_interval = 3},
-            DB::FlushSettings(),
-            DB::ReadAheadSettings{},
-            this->keeper_context);
-        writer.init(0, 0);
-        appendAndWaitDurable(writer, 1, 3);
-    }
-
-    const DB::LogFileSettings compressed_settings{
-        .force_sync = false, .compress_logs = true, .rotate_interval = 3, .latest_logs_cache_entry_count_threshold = 2};
-
-    {
-        DB::KeeperLogStore writer(compressed_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        writer.init(0, 0);
-        DB::KeeperLogInfo log_info;
-        writer.getKeeperLogInfo(log_info);
-        EXPECT_EQ(log_info.latest_logs_cache_entries, 3u);
-        appendAndWaitDurable(writer, 4, 6);
-    }
-
-    EXPECT_TRUE(fs::exists("./logs/changelog_1_3.bin"));
-    EXPECT_TRUE(fs::exists("./logs/changelog_4_6.bin.zstd"));
-
-    DB::KeeperLogStore changelog(
-        compressed_settings,
-        DB::FlushSettings(),
-        DB::ReadAheadSettings{.enabled = true, .serve_wait_timeout_ms = 5000, .commit_window_bytes = 64 * 1024},
-        this->keeper_context);
-    changelog.init(0, 0);
-
-    auto entry = changelog.entry_at_ext(2, /*for_commit=*/true);
-    ASSERT_NE(entry, nullptr);
-    EXPECT_EQ(entry->get_term(), 2u);
-
-    auto peer_entries = changelog.log_entries_ext(2, 7, /*batch_size_hint_in_bytes=*/0, /*peer_id=*/2);
-    ASSERT_NE(peer_entries, nullptr);
-    ASSERT_EQ(peer_entries->size(), 5u);
-    for (uint64_t i = 0; i < 5; ++i)
-        EXPECT_EQ((*peer_entries)[i]->get_term(), i + 2);
-}
-
-// Tests: per-peer read-ahead
-
-namespace DB
-{
-namespace FailPoints
-{
-    extern const char keeper_changelog_readahead_fill_wedge[];
-    extern const char keeper_changelog_readahead_serve_wait[];
-    extern const char keeper_changelog_readahead_park_armed[];
-    extern const char keeper_changelog_readahead_pre_drain[];
-    extern const char keeper_changelog_readahead_fill_exception[];
-}
-}
-
-// Bounded fill cursors, tested directly against DB::Changelog since KeeperLogStore::changelog is
-// private. getReadAheadPlan emits a natural cursor over the active file's flushed prefix; this test
-// shrinks that cursor's count to exercise the bound explicitly.
-
-// A bounded cursor stops exactly at its count bound, whether the fill runs straight through (served via
-// direct-read fallback for the rest) or parks mid-range (byte budget reached before the bound) and must
-// resume correctly on refill.
-TYPED_TEST(CoordinationChangelogTest, ReadAheadBoundedCursor)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Compressed logs not supported in executeReadPlan seek path";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    const DB::LogFileSettings settings{
-        .force_sync = false,
-        .compress_logs = false,
-        .rotate_interval = 100,
-        .latest_logs_cache_size_threshold = 1,
-    };
-
-    // Write+close with a throwaway writer, then re-derive caches from disk via a fresh Changelog's
-    // init-read path: flushAsync()'s refreshCache() runs before write locations are registered, so it
-    // can't be relied on to evict latest_logs_cache deterministically on this instance.
-    {
-        DB::Changelog writer(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        writer.readChangelogAndInitWriter(0, 0);
-        for (uint64_t i = 1; i <= 40; ++i)
-            writer.appendEntry(i, getLogEntry("bounded_cursor_" + std::to_string(i), i));
-        writer.flush();
-    }
-
-    this->keeper_context->setLastCommitIndex(40);
-
-    // Each phase below is scoped so two Changelog instances are never simultaneously live on the same
-    // directory.
-
-    // Phase A: the fill runs straight through with no park and must still stop exactly at the bound.
-    {
-        DB::Changelog changelog(
-            this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{.enabled = true, .serve_wait_timeout_ms = 5000}, this->keeper_context);
-        changelog.readChangelogAndInitWriter(0, 0);
-
-        auto plan = changelog.getReadAheadPlan(1, 41, 0);
-        // The active file's flushed prefix is a valid run, so the planner emits one natural cursor
-        // covering it (previously excluded by the seal). Truncate it to exercise the bound.
-        ASSERT_TRUE(plan.read_ahead_window.has_value());
-        ASSERT_EQ(plan.read_ahead_window->size(), 1u);
-        EXPECT_EQ(plan.read_ahead_window->front().first_index, 1u);
-        EXPECT_EQ(plan.read_ahead_window->front().count, 40u);
-        ASSERT_FALSE(plan.items.empty());
-
-        plan.read_ahead_window->front().count = 25;
-
-        const uint64_t decoded_before = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadFillDecodedEntries];
-
-        auto entries = changelog.serveReadAhead(/*reader_id=*/7, plan);
-        ASSERT_NE(entries, nullptr);
-        ASSERT_EQ(entries->size(), 40u);
-        for (uint64_t i = 0; i < 40; ++i)
-            EXPECT_EQ((*entries)[i]->get_term(), i + 1) << "Wrong term at index " << (i + 1);
-
-        const uint64_t decoded_after = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadFillDecodedEntries];
-        EXPECT_EQ(decoded_after - decoded_before, 25u) << "Fill must stop exactly at the bounded cursor's count";
-    }
-
-    // Phase B: a small window_bytes budget forces the fill to park mid-range before reaching the bound;
-    // it must resume correctly on refill and still stop exactly at the bound.
-    {
-        DB::Changelog changelog(
-            this->log,
-            settings,
-            DB::FlushSettings(),
-            // window_bytes sized to roughly 3 "bounded_cursor_N" entries so the fill parks well before
-            // reaching the count=25 bound below.
-            DB::ReadAheadSettings{.enabled = true, .window_bytes = 54, .serve_wait_timeout_ms = 5000},
-            this->keeper_context);
-        changelog.readChangelogAndInitWriter(0, 0);
-
-        auto plan = changelog.getReadAheadPlan(1, 41, 0);
-        ASSERT_TRUE(plan.read_ahead_window.has_value());
-        ASSERT_EQ(plan.read_ahead_window->size(), 1u);
-        EXPECT_EQ(plan.read_ahead_window->front().first_index, 1u);
-        EXPECT_EQ(plan.read_ahead_window->front().count, 40u);
-        ASSERT_FALSE(plan.items.empty());
-
-        plan.read_ahead_window->front().count = 25;
-
-        const uint64_t decoded_before = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadFillDecodedEntries];
-
-        DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_readahead_park_armed);
-
-        std::promise<DB::LogEntriesPtr> result_promise;
-        std::thread reader([&]
-        {
-            auto served = changelog.serveReadAhead(/*reader_id=*/9, plan);
-            result_promise.set_value(served);
-        });
-
-        // Wait for one park, then let the fill and the concurrent drain finish via notify-on-pop -- no sleeps.
-        DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_readahead_park_armed);
-        DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_readahead_park_armed);
-
-        auto entries = result_promise.get_future().get();
-        reader.join();
-
-        ASSERT_NE(entries, nullptr);
-        ASSERT_EQ(entries->size(), 40u);
-        for (uint64_t i = 0; i < 40; ++i)
-            EXPECT_EQ((*entries)[i]->get_term(), i + 1) << "Wrong term at index " << (i + 1);
-
-        const uint64_t decoded_after = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadFillDecodedEntries];
-        EXPECT_EQ(decoded_after - decoded_before, 25u) << "Fill must stop exactly at the bounded cursor's count after park/refill";
-    }
-}
-
-// Regression test for the peer stale-serve hole: writeAt never truncates the on-disk file, so a live
-// rewrite whose tail lines up with the (renamed) file end leaves a stale interior run behind. The old
-// unbounded fill cursor decoded straight through it and Eofed silently, no failpoint needed. A restart
-// (fresh instance opening the same on-disk layout) must rebuild metadata that keeps the peer planner off
-// the stale run just as reliably as the live writeAt path did.
-TYPED_TEST(CoordinationChangelogTest, ReadAheadWriteAtInvalidation)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Compressed logs not supported in executeReadPlan seek path";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    const DB::LogFileSettings settings{
-        .force_sync = false,
-        .compress_logs = false,
-        .rotate_interval = 10,
-        .latest_logs_cache_size_threshold = 1,
-    };
-
-    // Phase 1 (live): the live instance must be fully destroyed (scope exit) before phase 2 opens the
-    // same directory below -- two live instances on one directory are forbidden.
-    {
-        DB::KeeperLogStore changelog(
-            settings, DB::FlushSettings(), DB::ReadAheadSettings{.enabled = true, .serve_wait_timeout_ms = 5000}, this->keeper_context);
-        changelog.init(0, 0);
-
-        for (uint64_t i = 1; i <= 50; ++i)
-        {
-            auto entry = getLogEntry("write_at_invalidation_" + std::to_string(i), i);
-            changelog.append(entry);
-        }
-        changelog.end_of_append_batch(0, 0);
-        // KeeperLogStore settle sequence: refreshCache's synchronous drain (inside flushAsync) races the
-        // write thread's addLogLocations, so a second end_of_append_batch after waiting for durability is
-        // needed to actually apply the locations registered during the wait.
-        waitDurableLogs(changelog);
-        changelog.end_of_append_batch(0, 0);
-
-        auto rewrite_entry = getLogEntry("write_at_invalidation_rewrite", 999);
-        changelog.write_at(45, rewrite_entry);
-        changelog.end_of_append_batch(0, 0);
-        waitDurableLogs(changelog);
-        for (uint64_t i = 46; i <= 50; ++i)
-        {
-            auto entry = getLogEntry("write_at_invalidation_new_" + std::to_string(i), 900 + i);
-            changelog.append(entry);
-        }
-        changelog.end_of_append_batch(0, 0);
-        waitDurableLogs(changelog);
-        changelog.end_of_append_batch(0, 0);
-
-        // Rotate changelog_41_50 out from under the active writer, finalizing it with the rewritten tail
-        // still lined up exactly at the renamed to_log_index -- the deterministic silent sub-case.
-        for (uint64_t i = 51; i <= 55; ++i)
-        {
-            auto entry = getLogEntry("write_at_invalidation_tail_" + std::to_string(i), i);
-            changelog.append(entry);
-        }
-        changelog.end_of_append_batch(0, 0);
-        waitDurableLogs(changelog);
-        changelog.end_of_append_batch(0, 0);
-
-        auto b1 = changelog.log_entries_ext(41, 45, /*batch_size_hint_in_bytes=*/0, /*peer_id=*/7);
-        ASSERT_NE(b1, nullptr);
-        ASSERT_EQ(b1->size(), 4u);
-        for (uint64_t i = 41; i < 45; ++i)
-            EXPECT_EQ((*b1)[i - 41]->get_term(), i) << "Wrong term at index " << i;
-
-        auto b2 = changelog.log_entries_ext(45, 51, /*batch_size_hint_in_bytes=*/0, /*peer_id=*/7);
-        ASSERT_NE(b2, nullptr);
-        ASSERT_EQ(b2->size(), 6u);
-        EXPECT_EQ((*b2)[0]->get_term(), 999u) << "Peer must see the rewritten entry at index 45, not the stale one";
-        for (uint64_t i = 45; i < 51; ++i)
-            EXPECT_EQ((*b2)[i - 45]->get_term(), changelog.entry_at(i)->get_term()) << "Wrong term at index " << i;
-    }
-
-    // Phase 2 (restart): same on-disk layout, but a fresh instance's init scan (not live writeAt) must
-    // rebuild equally-consistent metadata. No consistency-checker call here (it's DB::Changelog-only;
-    // KeeperLogStore::changelog is private) -- re-running the same served-terms assertions below is this
-    // phase's end-to-end validation.
-    DB::KeeperLogStore changelog(
-        settings, DB::FlushSettings(), DB::ReadAheadSettings{.enabled = true, .serve_wait_timeout_ms = 5000}, this->keeper_context);
-    changelog.init(0, 0);
-
-    auto b1 = changelog.log_entries_ext(41, 45, /*batch_size_hint_in_bytes=*/0, /*peer_id=*/7);
-    ASSERT_NE(b1, nullptr);
-    ASSERT_EQ(b1->size(), 4u);
-    for (uint64_t i = 41; i < 45; ++i)
-        EXPECT_EQ((*b1)[i - 41]->get_term(), i) << "Wrong term at index " << i;
-
-    auto b2 = changelog.log_entries_ext(45, 51, /*batch_size_hint_in_bytes=*/0, /*peer_id=*/7);
-    ASSERT_NE(b2, nullptr);
-    ASSERT_EQ(b2->size(), 6u);
-    EXPECT_EQ((*b2)[0]->get_term(), 999u) << "Peer must see the rewritten entry at index 45, not the stale one";
-    for (uint64_t i = 45; i < 51; ++i)
-        EXPECT_EQ((*b2)[i - 45]->get_term(), changelog.entry_at(i)->get_term()) << "Wrong term at index " << i;
-}
-
-// New capability: the active (unrotated) file's flushed prefix is now covered by a natural read-ahead
-// cursor, and further appends to the SAME active file are picked up by the next plan.
-TYPED_TEST(CoordinationChangelogTest, ReadAheadActiveFileFlushedPrefix)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Compressed logs not supported in executeReadPlan seek path";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    const DB::LogFileSettings settings{
-        .force_sync = false,
-        .compress_logs = false,
-        .rotate_interval = 1000, // single active (unrotated) file for the whole test
-        .latest_logs_cache_size_threshold = 1,
-    };
-
-    {
-        DB::Changelog writer(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        writer.readChangelogAndInitWriter(0, 0);
-        for (uint64_t i = 1; i <= 50; ++i)
-            writer.appendEntry(i, getLogEntry("active_prefix_" + std::to_string(i), i));
-        writer.flush();
-    }
-
-    this->keeper_context->setLastCommitIndex(50);
-
-    DB::Changelog changelog(
-        this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{.enabled = true, .serve_wait_timeout_ms = 5000}, this->keeper_context);
-    changelog.readChangelogAndInitWriter(0, 0);
-
-    auto plan = changelog.getReadAheadPlan(1, 11, 0);
-    ASSERT_TRUE(plan.read_ahead_window.has_value());
-    ASSERT_EQ(plan.read_ahead_window->size(), 1u);
-    EXPECT_EQ(plan.read_ahead_window->front().first_index, 1u);
-    EXPECT_EQ(plan.read_ahead_window->front().count, 50u);
-
-    auto entries = changelog.serveReadAhead(/*reader_id=*/13, plan);
-    ASSERT_NE(entries, nullptr);
-    ASSERT_EQ(entries->size(), 10u);
-    for (uint64_t i = 0; i < 10; ++i)
-        EXPECT_EQ((*entries)[i]->get_term(), i + 1) << "Wrong term at index " << (i + 1);
-
-    // Extend the SAME active file: further appends must be picked up by the next plan.
-    for (uint64_t i = 51; i <= 80; ++i)
-        changelog.appendEntry(i, getLogEntry("active_prefix_" + std::to_string(i), i));
-    changelog.flush();
-
-    auto plan2 = changelog.getReadAheadPlan(51, 61, 0);
-    auto entries2 = changelog.serveReadAhead(/*reader_id=*/14, plan2);
-    ASSERT_NE(entries2, nullptr);
-    ASSERT_EQ(entries2->size(), 10u);
-    for (uint64_t i = 0; i < 10; ++i)
-        EXPECT_EQ((*entries2)[i]->get_term(), 51 + i) << "Wrong term at index " << (51 + i);
-}
-
-// A broken_at_end file (readable prefix + corrupt physical tail) must be included in read-ahead
-// with an exact bound at the last valid index. The decoded-counter delta is deterministic here
-// since the request spans the full bounded window and each cursor decodes in a single chunk.
-TYPED_TEST(CoordinationChangelogTest, ReadAheadBrokenFileBounded)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Compressed logs not supported in executeReadPlan seek path";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    const DB::LogFileSettings settings{
-        .force_sync = false,
-        .compress_logs = false,
-        .rotate_interval = 10,
-        .latest_logs_cache_size_threshold = 1,
-    };
-
-    {
-        DB::Changelog writer(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        writer.readChangelogAndInitWriter(0, 0);
-        for (uint64_t i = 1; i <= 15; ++i)
-            writer.appendEntry(i, getLogEntry("broken_bounded_" + std::to_string(i + 10), i));
-        writer.flush();
-    }
-
-    EXPECT_TRUE(fs::exists("./logs/changelog_1_10.bin"));
-    EXPECT_TRUE(fs::exists("./logs/changelog_11_20.bin"));
-
-    // The 5 records (11..15) have equal-length content, so truncating to 3.5 records (same technique
-    // as ChangelogTestReadAfterBrokenTruncate) leaves 11..13 valid and 14 partially corrupted.
-    const size_t file_size = fs::file_size("./logs/changelog_11_20.bin");
-    const size_t record_size = file_size / 5;
-    ASSERT_EQ(record_size * 5, file_size) << "Records must be equal-sized for a deterministic truncation point";
-    {
-        DB::WriteBufferFromFile plain_buf(
-            "./logs/changelog_11_20.bin", DB::DBMS_DEFAULT_BUFFER_SIZE, O_APPEND | O_CREAT | O_WRONLY);
-        plain_buf.truncate(3 * record_size + record_size / 2);
-        plain_buf.finalize();
-    }
-
-    this->keeper_context->setLastCommitIndex(13);
-    DB::Changelog changelog(
-        this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{.enabled = true, .serve_wait_timeout_ms = 5000}, this->keeper_context);
-    changelog.readChangelogAndInitWriter(0, 0);
-    ASSERT_EQ(changelog.size(), 13u);
-
-    auto plan = changelog.getReadAheadPlan(1, 14, 0);
-    ASSERT_TRUE(plan.read_ahead_window.has_value());
-    size_t total_count = 0;
-    for (const auto & cursor : *plan.read_ahead_window)
-        total_count += cursor.count;
-    EXPECT_EQ(total_count, 13u) << "No cursor may cover the corrupted tail past the last valid index";
-
-    const uint64_t decoded_before = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadFillDecodedEntries];
-    auto entries = changelog.serveReadAhead(/*reader_id=*/11, plan);
-    ASSERT_NE(entries, nullptr);
-    ASSERT_EQ(entries->size(), 13u);
-    for (uint64_t i = 0; i < 13; ++i)
-        EXPECT_EQ((*entries)[i]->get_term(), i + 1) << "Wrong term at index " << (i + 1);
-
-    const uint64_t decoded_after = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadFillDecodedEntries];
-    EXPECT_EQ(decoded_after - decoded_before, 13u) << "The bounded window must decode exactly through the last valid index";
-}
-
-// Strictly sequential entry_at_ext(i, true) calls across a changelog spanning many files must all return
-// the correct entry, with the commit reader engaging (not falling back to a pure direct-read path), and
-// once the reader's window covers the requested range, subsequent calls must be served via the fast path
-// without rebuilding the plan / installing more cursors than one benign duplicate per file boundary.
-TYPED_TEST(CoordinationChangelogTest, CommitReadAheadSequentialCatchup)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Compressed logs not supported in executeReadPlan seek path";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    const DB::LogFileSettings settings{
-        .force_sync = false,
-        .compress_logs = false,
-        .rotate_interval = 10,
-        .latest_logs_cache_size_threshold = 1,
-    };
-    const DB::ReadAheadSettings readahead_settings{.enabled = false, .serve_wait_timeout_ms = 100, .commit_window_bytes = 64 * 1024 * 1024};
-
-    constexpr uint64_t total = 200;
-
-    // Write+close, then re-derive from disk via a fresh instance's init-read path (see
-    // ReadAheadBoundedCursor) so the ≥150 counter assertion below isn't flaky.
-    {
-        DB::KeeperLogStore writer(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
-        writer.init(0, 0);
-        for (uint64_t i = 1; i <= total; ++i)
-        {
-            auto entry = getLogEntry("commit_ra_seq", i);
-            writer.append(entry);
-        }
-        writer.end_of_append_batch(0, 0);
-        waitDurableLogs(writer);
-    }
-
-    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
-    changelog.init(0, 0);
-
-    const uint64_t cra_before = ProfileEvents::global_counters[ProfileEvents::KeeperLogsEntryReadFromCommitReadAhead];
-    const uint64_t cursors_before = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadCursorsInstalled];
-
-    // First fetch triggers the initial miss: plan build + cursor installation.
-    auto first = changelog.entry_at_ext(1, /*for_commit=*/true);
-    ASSERT_NE(first, nullptr);
-    EXPECT_EQ(first->get_term(), 1u);
-
-    const uint64_t cursors_after_first = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadCursorsInstalled];
-    EXPECT_GT(cursors_after_first, cursors_before) << "The initial miss must build a plan and install at least one read-ahead cursor";
-
-    // Subsequent indices are covered by the already-installed window: no further plan/cursor rebuilds.
-    for (uint64_t i = 2; i <= total; ++i)
-    {
-        auto entry = changelog.entry_at_ext(i, /*for_commit=*/true);
-        ASSERT_NE(entry, nullptr) << "Missing entry at index " << i;
-        EXPECT_EQ(entry->get_term(), i) << "Wrong term at index " << i;
-    }
-
-    const uint64_t cra_after = ProfileEvents::global_counters[ProfileEvents::KeeperLogsEntryReadFromCommitReadAhead];
-    const uint64_t cursors_after_all = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadCursorsInstalled];
-    EXPECT_GE(cra_after - cra_before, 150u) << "Most entries must be served through the commit read-ahead reader";
-
-    const uint64_t num_files = total / settings.rotate_interval;
-    // With N+1 lookahead, a genuine miss's rebuilt plan can install up to 2 cursors instead of 1, but
-    // misses then happen at roughly every OTHER boundary, so the two effects largely offset. Bound at
-    // the worst case of 2 per boundary so this still catches an O(total) per-entry rebuild regression.
-    EXPECT_LE(cursors_after_all - cursors_after_first, 2 * num_files)
-        << "Cursor count must not grow by more than N+1's worst case of 2 cursors per file boundary once "
-           "the commit reader's window already covers subsequent indices";
-}
-
-
-// A single, unrotated (unsealed) file must still support bounded commit cursors over its flushed prefix,
-// and further appends to the SAME active file must be picked up by the next miss's plan rebuild.
-TYPED_TEST(CoordinationChangelogTest, CommitReadAheadActiveFileExtension)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Compressed logs not supported in executeReadPlan seek path";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    DB::KeeperLogStore changelog(
-        DB::LogFileSettings{
-            .force_sync = false,
-            .compress_logs = false,
-            .rotate_interval = 1000, // single unsealed file for the whole test
-            .latest_logs_cache_size_threshold = 1,
-        },
-        DB::FlushSettings(),
-        DB::ReadAheadSettings{.enabled = false, .serve_wait_timeout_ms = 100, .commit_window_bytes = 64 * 1024 * 1024},
-        this->keeper_context);
-    changelog.init(0, 0);
-
-    for (uint64_t i = 1; i <= 50; ++i)
-    {
-        auto entry = getLogEntry("commit_ra_active_ext", i);
-        changelog.append(entry);
-    }
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-
-    for (uint64_t i = 1; i <= 50; ++i)
-    {
-        auto entry = changelog.entry_at_ext(i, /*for_commit=*/true);
-        ASSERT_NE(entry, nullptr) << "Missing entry at index " << i;
-        EXPECT_EQ(entry->get_term(), i) << "Wrong term at index " << i;
-    }
-
-    for (uint64_t i = 51; i <= 100; ++i)
-    {
-        auto entry = getLogEntry("commit_ra_active_ext", i);
-        changelog.append(entry);
-    }
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-
-    for (uint64_t i = 51; i <= 100; ++i)
-    {
-        auto entry = changelog.entry_at_ext(i, /*for_commit=*/true);
-        ASSERT_NE(entry, nullptr) << "Missing entry at index " << i;
-        EXPECT_EQ(entry->get_term(), i) << "Wrong term at index " << i;
-    }
-}
-
-
-// Compaction racing with a paused commit-plan resolution must yield nullptr only when the requested
-// index is genuinely gone, and must still serve entries above the compaction boundary correctly.
-TYPED_TEST(CoordinationChangelogTest, CommitReadAheadCompactionFallback)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Compressed logs not supported in executeReadPlan seek path";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    const DB::LogFileSettings settings{
-        .force_sync = false,
-        .compress_logs = false,
-        .rotate_interval = 10,
-        .latest_logs_cache_size_threshold = 1,
-    };
-    const DB::ReadAheadSettings readahead_settings{.enabled = false, .serve_wait_timeout_ms = 5000, .commit_window_bytes = 64 * 1024 * 1024};
-
-    // Write+close, then re-derive from disk via a fresh instance's init-read path so indices 15/25 are
-    // deterministically NOT in latest_logs_cache; otherwise entry_at_ext could skip the
-    // keeper_changelog_read_plan_resolved pause and waitForPause below would hang.
-    {
-        DB::KeeperLogStore writer(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
-        writer.init(0, 0);
-        for (uint64_t i = 1; i <= 30; ++i)
-        {
-            auto entry = getLogEntry("commit_ra_compaction", i);
-            writer.append(entry);
-        }
-        writer.end_of_append_batch(0, 0);
-        waitDurableLogs(writer);
-    }
-
-    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
-    changelog.init(0, 0);
-
-    {
-        SCOPED_TRACE("Sub-case A: compaction removes the requested index's file after PLAN, before EXECUTE -> nullptr, not a throw");
-        DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_read_plan_resolved);
-        // compact() marks files for removal and defers the disk unlink to the background
-        // changelog-operations thread; pause at removed_from_disk_set to wait for it deterministically
-        // instead of racing the fallback direct-read against an in-flight removal.
-        DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
-
-        std::promise<nuraft::ptr<nuraft::log_entry>> entry_promise;
-        std::thread reader([&]
-        {
-            entry_promise.set_value(changelog.entry_at_ext(15, /*for_commit=*/true));
-        });
-
-        DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_read_plan_resolved);
-
-        this->keeper_context->setLastCommitIndex(20);
-        changelog.compact(20); // schedules async removal of changelog_1_10.bin and changelog_11_20.bin
-
-        // Both removals run sequentially on the background changelog-operations thread and each pauses
-        // at keeper_changelog_removed_from_disk_set; drain both before the fallback direct-read proceeds.
-        for (int removed = 0; removed < 2; ++removed)
-        {
-            DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_removed_from_disk_set);
-            DB::FailPointInjection::notifyFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
-        }
-        DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
-
-        DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_read_plan_resolved);
-
-        reader.join();
-        EXPECT_EQ(entry_promise.get_future().get(), nullptr) << "Compacted entry must return nullptr, not throw";
-    }
-
-    {
-        SCOPED_TRACE("Sub-case B: compaction only removes files strictly below the requested index -> entry still served");
-        DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_read_plan_resolved);
-
-        std::promise<nuraft::ptr<nuraft::log_entry>> entry_promise;
-        std::thread reader([&]
-        {
-            entry_promise.set_value(changelog.entry_at_ext(25, /*for_commit=*/true));
-        });
-
-        DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_read_plan_resolved);
-
-        this->keeper_context->setLastCommitIndex(20);
-        changelog.compact(20); // well below the requested index 25; no-op the second time around
-
-        DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_read_plan_resolved);
-
-        reader.join();
-        auto entry = entry_promise.get_future().get();
-        ASSERT_NE(entry, nullptr) << "Entry above the compaction boundary must still be served";
-        EXPECT_EQ(entry->get_term(), 25u);
-    }
-}
-
-// A wedged fill task must not stall the commit thread beyond serve_wait_timeout_ms: the serve must fall
-// back to a blocking direct read, and shutdown must still join the wedged fill cleanly afterwards.
-TYPED_TEST(CoordinationChangelogTest, CommitReadAheadServeTimeoutFallback)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Compressed logs not supported in executeReadPlan seek path";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    const DB::LogFileSettings settings{
-        .force_sync = false,
-        .compress_logs = false,
-        .rotate_interval = 10,
-        .latest_logs_cache_size_threshold = 1,
-    };
-    const DB::ReadAheadSettings readahead_settings{.enabled = false, .serve_wait_timeout_ms = 100, .commit_window_bytes = 64 * 1024 * 1024};
-
-    // Write+close, then re-derive from disk via a fresh instance's init-read path so index 1 is
-    // deterministically NOT in latest_logs_cache; otherwise entry_at_ext could skip the wedged fill,
-    // making the KeeperLogsEntryReadFromFile assertion below flaky.
-    {
-        DB::KeeperLogStore writer(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
-        writer.init(0, 0);
-        for (uint64_t i = 1; i <= 20; ++i)
-        {
-            auto entry = getLogEntry("commit_ra_timeout", i);
-            writer.append(entry);
-        }
-        writer.end_of_append_batch(0, 0);
-        waitDurableLogs(writer);
-    }
-
-    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
-    changelog.init(0, 0);
-
-    const uint64_t file_reads_before = ProfileEvents::global_counters[ProfileEvents::KeeperLogsEntryReadFromFile];
-
-    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_readahead_fill_wedge);
-
-    const auto start = std::chrono::steady_clock::now();
-    auto entry = changelog.entry_at_ext(1, /*for_commit=*/true);
-    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - start).count();
-
-    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_readahead_fill_wedge);
-
-    EXPECT_LE(elapsed_ms, 5000);
-
-    ASSERT_NE(entry, nullptr);
-    EXPECT_EQ(entry->get_term(), 1u);
-
-    const uint64_t file_reads_after = ProfileEvents::global_counters[ProfileEvents::KeeperLogsEntryReadFromFile];
-    EXPECT_GT(file_reads_after, file_reads_before) << "Serve timeout must fall back to a blocking direct read";
-
-    // KeeperLogStore's destructor (via ~Changelog -> shutdown) must join the still-wedged fill task
-    // cleanly once the failpoint is disabled -- no deadlock on test teardown.
-}
-
-// Once the latest logs cache holds the tail of the changelog, entries at/above that boundary must be
-// served as cheap in-memory hits and must never engage the commit read-ahead reader.
-TYPED_TEST(CoordinationChangelogTest, CommitReadAheadExhaustedLatestCacheHandoff)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Compressed logs not supported in executeReadPlan seek path";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    constexpr uint64_t total = 100;
-    constexpr uint64_t cached_tail = 20;
-    const std::string payload = "commit_ra_cache_pad_entry"; // fixed-size payload, so the threshold below
-                                                              // deterministically admits `cached_tail` entries
-    // The cache charges resident bytes per entry, not payload bytes, so size the threshold with the
-    // same accounting the cache uses.
-    const uint64_t threshold = cached_tail * DB::cachedLogEntryBytes(getLogEntry(payload, 1));
-
-    const DB::LogFileSettings settings{
-        .force_sync = false,
-        .compress_logs = false,
-        .rotate_interval = 10,
-        .latest_logs_cache_size_threshold = threshold,
-    };
-    const DB::ReadAheadSettings readahead_settings{.enabled = false, .serve_wait_timeout_ms = 100, .commit_window_bytes = 64 * 1024 * 1024};
-
-    // Write+close, then re-derive latest_logs_cache deterministically via a fresh instance's init-read
-    // path (see ReadAheadBoundedCursor) for exact-boundary assertions.
-    {
-        DB::KeeperLogStore writer(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
-        writer.init(0, 0);
-        for (uint64_t i = 1; i <= total; ++i)
-        {
-            auto entry = getLogEntry(payload, i);
-            writer.append(entry);
-        }
-        writer.end_of_append_batch(0, 0);
-        waitDurableLogs(writer);
-    }
-
-    // Forced serial startup read: this test depends on the old behavior of fully populating
-    // latest_logs_cache, whereas the parallel path only seeds the last entry (see
-    // StartupReadCacheIndependence).
-    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
-    changelog.setForceSerialStartupReadForTesting(true);
-    changelog.init(0, 0);
-
-    const uint64_t latest_cache_before = ProfileEvents::global_counters[ProfileEvents::KeeperLogsEntryReadFromLatestCache];
-
-    for (uint64_t i = 1; i <= total; ++i)
-    {
-        auto entry = changelog.entry_at_ext(i, /*for_commit=*/true);
-        ASSERT_NE(entry, nullptr) << "Missing entry at index " << i;
-        EXPECT_EQ(entry->get_term(), i) << "Wrong term at index " << i;
-    }
-
-    const uint64_t latest_cache_after = ProfileEvents::global_counters[ProfileEvents::KeeperLogsEntryReadFromLatestCache];
-    EXPECT_GE(latest_cache_after - latest_cache_before, cached_tail)
-        << "Entries at/above the latest-cache boundary must be served as cheap hits, never via the commit reader";
-}
-
-
-// Peer read-ahead and commit read-ahead must coexist safely: concurrent streaming reads through both
-// paths must complete correctly with no starvation or deadlock (pool sized peers+1).
-TYPED_TEST(CoordinationChangelogTest, CommitReadAheadWithPeerReadAheadConcurrent)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Compressed logs not supported in executeReadPlan seek path";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    DB::KeeperLogStore changelog(
-        DB::LogFileSettings{
-            .force_sync = false,
-            .compress_logs = false,
-            .rotate_interval = 10,
-            .latest_logs_cache_size_threshold = 1,
-        },
-        DB::FlushSettings(),
-        DB::ReadAheadSettings{
-            .enabled = true, .window_bytes = 64 * 1024 * 1024, .max_peer_readers = 2, .serve_wait_timeout_ms = 100, .commit_window_bytes = 64 * 1024 * 1024},
-        this->keeper_context);
-    changelog.init(0, 0);
-
-    constexpr uint64_t total = 100;
-    for (uint64_t i = 1; i <= total; ++i)
-    {
-        auto entry = getLogEntry("commit_ra_concurrent_stress", i);
-        changelog.append(entry);
-    }
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-
-    std::atomic<bool> peer_ok{true};
-    std::atomic<bool> commit_ok{true};
-
-    std::thread peer_reader([&]
-    {
-        uint64_t start = 1;
-        while (start < total)
-        {
-            uint64_t end = std::min(start + 5, total + 1);
-            auto result = changelog.log_entries_ext(start, end, 0, /*peer_id=*/42);
-            if (result == nullptr || result->empty())
-            {
-                peer_ok.store(false, std::memory_order_relaxed);
-                break;
-            }
-            for (size_t i = 0; i < result->size(); ++i)
-            {
-                if ((*result)[i]->get_term() != start + i)
-                {
-                    peer_ok.store(false, std::memory_order_relaxed);
-                    break;
-                }
-            }
-            start += result->size();
-        }
-    });
-
-    std::thread commit_reader([&]
-    {
-        for (uint64_t i = 1; i <= total; ++i)
-        {
-            auto entry = changelog.entry_at_ext(i, /*for_commit=*/true);
-            if (entry == nullptr || entry->get_term() != i)
-            {
-                commit_ok.store(false, std::memory_order_relaxed);
-                break;
-            }
-        }
-    });
-
-    peer_reader.join();
-    commit_reader.join();
-
-    EXPECT_TRUE(peer_ok.load());
-    EXPECT_TRUE(commit_ok.load());
-}
-
-// NO_PEER_ID or disabled read-ahead must return identical results to the direct path.
-// Verify read-ahead returns the same entries as the direct path.
-TYPED_TEST(CoordinationChangelogTest, ReadAheadMatchesDirectPath)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Read-ahead engine mechanics are independent of compression; body always uses "
-                        "compress_logs=false.";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    DB::KeeperLogStore changelog(
-        DB::LogFileSettings{
-            .force_sync = false,
-            .compress_logs = false,
-            .rotate_interval = 10,
-            .latest_logs_cache_size_threshold = 1,
-        },
-        DB::FlushSettings(),
-        // commit_window_bytes = 1 (not 0) keeps the commit reader out of the way without disabling it.
-        DB::ReadAheadSettings{.enabled = true, .window_bytes = 64 * 1024 * 1024, .max_peer_readers = 4, .serve_wait_timeout_ms = 100, .commit_window_bytes = 1},
-        this->keeper_context);
-    changelog.init(0, 0);
-
-    for (size_t i = 0; i < 20; ++i)
-    {
-        auto entry = getLogEntry("readahead_test_l2_test1", i + 1);
-        changelog.append(entry);
-    }
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-
-    // Direct path (NO_PEER_ID skips read-ahead).
-    auto direct_result = changelog.log_entries_ext(1, 11, /*batch_size_hint_in_bytes=*/0, DB::KeeperLogStore::NO_PEER_ID);
-    ASSERT_NE(direct_result, nullptr);
-    ASSERT_EQ(direct_result->size(), 10u);
-
-    // Read-ahead path (peer_id != NO_PEER_ID, enabled = true).
-    auto ra_result = changelog.log_entries_ext(1, 11, /*batch_size_hint_in_bytes=*/0, /*peer_id=*/42);
-    ASSERT_NE(ra_result, nullptr);
-    ASSERT_EQ(ra_result->size(), 10u);
-
-    for (size_t i = 0; i < 10; ++i)
-        EXPECT_EQ((*direct_result)[i]->get_term(), (*ra_result)[i]->get_term());
-
-    // Disabled read-ahead (enabled = false) must also match the direct path.
-    DB::KeeperLogStore changelog_disabled(
-        DB::LogFileSettings{
-            .force_sync = false,
-            .compress_logs = false,
-            .rotate_interval = 10,
-            .latest_logs_cache_size_threshold = 1,
-        },
-        DB::FlushSettings(),
-        DB::ReadAheadSettings{.enabled = false, .commit_window_bytes = 1},
-        this->keeper_context);
-    changelog_disabled.init(0, 0);
-    for (size_t i = 0; i < 20; ++i)
-    {
-        auto entry = getLogEntry("readahead_test_l2_test1", i + 1);
-        changelog_disabled.append(entry);
-    }
-    changelog_disabled.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog_disabled);
-
-    auto disabled_result = changelog_disabled.log_entries_ext(1, 11, /*batch_size_hint_in_bytes=*/0, /*peer_id=*/42);
-    ASSERT_NE(disabled_result, nullptr);
-    ASSERT_EQ(disabled_result->size(), 10u);
-    for (size_t i = 0; i < 10; ++i)
-        EXPECT_EQ((*direct_result)[i]->get_term(), (*disabled_result)[i]->get_term());
-}
-
-// serveReadAhead runs without changelog_lock, so a concurrent append must not deadlock while a fill is
-// wedged; and the wedged fill's serve must escape via the serve_wait timeout fallback (blocking direct
-// read), still returning the correct entries, all while the failpoint remains enabled.
-TYPED_TEST(CoordinationChangelogTest, ReadAheadWedgedFill)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Read-ahead engine mechanics are independent of compression; body always uses "
-                        "compress_logs=false.";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    DB::KeeperLogStore changelog(
-        DB::LogFileSettings{
-            .force_sync = false,
-            .compress_logs = false,
-            .rotate_interval = 10,
-            .latest_logs_cache_size_threshold = 1,
-        },
-        DB::FlushSettings(),
-        DB::ReadAheadSettings{.enabled = true, .window_bytes = 64 * 1024 * 1024, .max_peer_readers = 4, .serve_wait_timeout_ms = 100, .commit_window_bytes = 1},
-        this->keeper_context);
-    changelog.init(0, 0);
-
-    for (size_t i = 0; i < 10; ++i)
-    {
-        auto entry = getLogEntry("readahead_test_l2_test5", i + 1);
-        changelog.append(entry);
-    }
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-
-    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_readahead_fill_wedge);
-
-    std::atomic<int64_t> elapsed_ms{0};
-    std::promise<nuraft::ptr<std::vector<nuraft::ptr<nuraft::log_entry>>>> result_promise;
-    std::thread reader([&]
-    {
-        const auto start = std::chrono::steady_clock::now();
-        auto result = changelog.log_entries_ext(1, 6, /*batch_size_hint_in_bytes=*/0, /*peer_id=*/1);
-        elapsed_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - start).count());
-        result_promise.set_value(std::move(result));
-    });
-
-    std::promise<void> append_done;
-    std::thread appender([&]
-    {
-        auto entry = getLogEntry("new_entry", 11);
-        changelog.append(entry);
-        changelog.end_of_append_batch(0, 0);
-        append_done.set_value();
-    });
-
-    auto append_fut = append_done.get_future();
-    ASSERT_EQ(append_fut.wait_for(std::chrono::seconds(5)), std::future_status::ready)
-        << "append deadlocked while the read-ahead fill is wedged";
-
-    // The serve must escape the still-wedged fill via the serve_wait timeout fallback and deliver the
-    // correct entries -- checked here, before the failpoint is disabled, to prove the escape is
-    // deterministic rather than an artifact of releasing the fill early.
-    auto result_fut = result_promise.get_future();
-    ASSERT_EQ(result_fut.wait_for(std::chrono::seconds(5)), std::future_status::ready)
-        << "serve did not escape the wedged fill via the serve_wait timeout fallback";
-
-    auto result = result_fut.get();
-    EXPECT_LE(elapsed_ms.load(), 5000);
-    ASSERT_NE(result, nullptr);
-    ASSERT_EQ(result->size(), 5u);
-    for (size_t i = 0; i < 5; ++i)
-        EXPECT_EQ((*result)[i]->get_term(), static_cast<uint64_t>(i + 1));
-
-    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_readahead_fill_wedge);
-
-    reader.join();
-    appender.join();
-}
-
-// When a serve-wait timeout falls back to a direct read, the reader must be left alone: the fill
-// keeps its cursor and its open file, so the next request is served from the deque rather than
-// paying another fallback. It re-decodes the range the fallback served, which appendChunk clamps;
-// that waste is bounded by that range and paid once, not once per request.
-TYPED_TEST(CoordinationChangelogTest, ReadAheadTimeoutFallbackKeepsFillRunning)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Read-ahead engine mechanics are independent of compression; body always uses "
-                        "compress_logs=false.";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    constexpr uint64_t total = 10;
-
-    const DB::LogFileSettings settings{
-        .force_sync = false,
-        .compress_logs = false,
-        .rotate_interval = 1000, // keep every entry in a single file: no boundary confounds the fill accounting
-        .latest_logs_cache_size_threshold = 1,
-    };
-    const DB::ReadAheadSettings readahead_settings{
-        .enabled = true, .window_bytes = 64 * 1024 * 1024, .max_peer_readers = 4, .serve_wait_timeout_ms = 2000, .chunk_size = 1, .commit_window_bytes = 1};
-
-    // Write+close, then re-derive from disk so every entry is deterministically NOT in latest_logs_cache
-    // (a live instance's refreshCache() races the write thread and could serve from memory instead).
-    {
-        DB::KeeperLogStore writer(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
-        writer.init(0, 0);
-        for (uint64_t i = 1; i <= total; ++i)
-        {
-            auto entry = getLogEntry("readahead_timeout_fast_forward", i);
-            writer.append(entry);
-        }
-        writer.end_of_append_batch(0, 0);
-        waitDurableLogs(writer);
-    }
-
-    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
-    changelog.init(0, 0);
-
-    const uint64_t decoded_baseline = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadFillDecodedEntries];
-    const uint64_t fallbacks_baseline = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadTimeoutFallbacks];
-    const uint64_t reopens_baseline = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadFillReopens];
-
-    constexpr int32_t peer_id = 7;
-
-    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_readahead_fill_wedge);
-
-    // Requests [1, 6): the wedged fill produces nothing within serve_wait_timeout_ms, so this must
-    // escape via the timeout fallback and serve entries 1-5 directly.
-    auto first_batch = changelog.log_entries_ext(1, 6, /*batch_size_hint_in_bytes=*/0, peer_id);
-
-    const uint64_t fallbacks_after_first = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadTimeoutFallbacks];
-    EXPECT_EQ(fallbacks_after_first - fallbacks_baseline, 1u) << "Exactly one timeout fallback must be recorded for the wedged batch";
-
-    ASSERT_NE(first_batch, nullptr);
-    ASSERT_EQ(first_batch->size(), 5u);
-    for (size_t i = 0; i < 5; ++i)
-        EXPECT_EQ((*first_batch)[i]->get_term(), static_cast<uint64_t>(i + 1));
-
-    // Still wedged: the cursor has not yet been given a chance to run at all -- no decode should
-    // have happened yet.
-    EXPECT_EQ(ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadFillDecodedEntries], decoded_baseline)
-        << "The wedged fill must not have decoded anything before being unwedged";
-
-    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_readahead_fill_wedge);
-
-    // advance_reader_to moved the deque front to index 6, so this batch is served from the deque with
-    // no further timeout fallback.
-    auto second_batch = changelog.log_entries_ext(6, 11, /*batch_size_hint_in_bytes=*/0, peer_id);
-
-    const uint64_t fallbacks_after_second = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadTimeoutFallbacks];
-    EXPECT_EQ(fallbacks_after_second, fallbacks_after_first)
-        << "The second batch must be served from the read-ahead deque, not another timeout fallback";
-
-    ASSERT_NE(second_batch, nullptr);
-    ASSERT_EQ(second_batch->size(), 5u);
-    for (size_t i = 0; i < 5; ++i)
-        EXPECT_EQ((*second_batch)[i]->get_term(), static_cast<uint64_t>(i + 6));
-
-    // The fallback no longer resets the reader, so the cursor resumes where it was and re-decodes the
-    // already-served [1, 5] before appendChunk clamps it against decoded_front_index. That waste is
-    // bounded by the range the fallback served, which is what matters: it is paid once, not once per
-    // request, because the reader survives.
-    const uint64_t decoded_total = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadFillDecodedEntries] - decoded_baseline;
-    EXPECT_GE(decoded_total, 5u) << "The fill must have decoded the legitimate entries for [6, 11)";
-    EXPECT_LE(decoded_total, total) << "The re-decode must be bounded by the range the fallback served";
-
-    // The load-bearing property of keeping the reader: the fill never lost its open file, so the next
-    // request costs no reopen. Resetting it here used to drop held_buf and pay a fresh open per serve.
-    const uint64_t reopens_total = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadFillReopens] - reopens_baseline;
-    EXPECT_LE(reopens_total, 1u) << "The timeout fallback must not have cost the fill its open changelog file";
-}
-
-// A fill-task exception must not poison the shared read-ahead pool: the reader transitions to Error,
-// wakes the blocked serve immediately, and a later serve recreates a fresh reader.
-TYPED_TEST(CoordinationChangelogTest, ReadAheadFillExceptionRecovers)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Read-ahead engine mechanics are independent of compression; body always uses "
-                        "compress_logs=false.";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    constexpr uint64_t total = 10;
-
-    const DB::LogFileSettings settings{
-        .force_sync = false,
-        .compress_logs = false,
-        .rotate_interval = 1000,
-        .latest_logs_cache_size_threshold = 1,
-    };
-    const DB::ReadAheadSettings readahead_settings{
-        .enabled = true, .window_bytes = 64 * 1024 * 1024, .max_peer_readers = 4, .serve_wait_timeout_ms = 5000, .chunk_size = 1, .commit_window_bytes = 1};
-
-    // Write+close, then re-derive from disk so entries aren't in latest_logs_cache.
-    {
-        DB::KeeperLogStore writer(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
-        writer.init(0, 0);
-        for (uint64_t i = 1; i <= total; ++i)
-        {
-            auto entry = getLogEntry("readahead_fill_exception", i);
-            writer.append(entry);
-        }
-        writer.end_of_append_batch(0, 0);
-        waitDurableLogs(writer);
-    }
-
-    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
-    changelog.init(0, 0);
-
-    constexpr int32_t peer_id = 3;
-
-    const uint64_t fallbacks_baseline = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadTimeoutFallbacks];
-    const uint64_t created_baseline = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadReadersCreated];
-
-    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_readahead_fill_exception);
-
-    auto first_batch = changelog.log_entries_ext(1, 6, /*batch_size_hint_in_bytes=*/0, peer_id);
-
-    ASSERT_NE(first_batch, nullptr);
-    ASSERT_EQ(first_batch->size(), 5u);
-    for (size_t i = 0; i < 5; ++i)
-        EXPECT_EQ((*first_batch)[i]->get_term(), static_cast<uint64_t>(i + 1));
-
-    EXPECT_EQ(ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadTimeoutFallbacks], fallbacks_baseline)
-        << "Must wake via the reader's Error state, not the serve_wait timeout";
-
-    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_readahead_fill_exception);
-
-    auto second_batch = changelog.log_entries_ext(6, 11, /*batch_size_hint_in_bytes=*/0, peer_id);
-    ASSERT_NE(second_batch, nullptr);
-    ASSERT_EQ(second_batch->size(), 5u);
-    for (size_t i = 0; i < 5; ++i)
-        EXPECT_EQ((*second_batch)[i]->get_term(), static_cast<uint64_t>(i + 6));
-
-    EXPECT_GE(ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadReadersCreated] - created_baseline, 2u)
-        << "The Error reader must have been retired and a fresh one created";
-}
-
-// A wedged fill task keeps occupying its pool thread even after its reader is logically retired, since
-// the OS thread hasn't returned to the pool yet. makeReaderLocked must trySchedule (fail fast) rather
-// than block under readers_mutex, and the caller must degrade to a direct read instead of hanging.
-TYPED_TEST(CoordinationChangelogTest, ReadAheadPoolSaturationFallsBackToDirectRead)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Read-ahead engine mechanics are independent of compression; body always uses "
-                        "compress_logs=false.";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    const DB::LogFileSettings settings{
-        .force_sync = false,
-        .compress_logs = false,
-        .rotate_interval = 100,
-        .latest_logs_cache_size_threshold = 1,
-    };
-    const DB::ReadAheadSettings readahead_settings{
-        .enabled = true,
-        .window_bytes = 64 * 1024 * 1024,
-        .max_peer_readers = 2,
-        .eviction_timeout_ms = 1,
-        .pool_threads = 0,
-        .serve_wait_timeout_ms = 100,
-        .commit_window_bytes = 1,
-    };
-
-    // Write+close, then re-derive from disk so logs_location/valid_runs are ready for read-ahead
-    // (see ReadAheadBoundedCursor for the same pitfall with a live instance).
-    {
-        DB::KeeperLogStore writer(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
-        writer.init(0, 0);
-        for (uint64_t i = 1; i <= 20; ++i)
-        {
-            auto entry = getLogEntry("readahead_pool_saturation", i);
-            writer.append(entry);
-        }
-        writer.end_of_append_batch(0, 0);
-        waitDurableLogs(writer);
-    }
-
-    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
-    changelog.init(0, 0);
-
-    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_readahead_fill_wedge);
-
-    const uint64_t rejected_before = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadScheduleRejected];
-
-    // The pool holds (max_peer_readers + 1) threads and 2x that as total queue capacity (running +
-    // queued). eviction_timeout_ms=1 lets evictIdleReadersLocked reap each reader's map entry while
-    // its fill task is still wedged occupying a pool slot, so repeated distinct requests each consume
-    // a fresh slot without ever freeing an old one.
-    const size_t pool_capacity = 2 * (readahead_settings.max_peer_readers + 1);
-    int32_t next_peer_id = 1;
-    for (size_t i = 0; i < pool_capacity; ++i)
-    {
-        if (i == pool_capacity / 2)
-        {
-            auto commit_entry = changelog.entry_at_ext(1, /*for_commit=*/true);
-            ASSERT_NE(commit_entry, nullptr);
-            EXPECT_EQ(commit_entry->get_term(), 1u);
-            continue;
-        }
-        auto peer_batch = changelog.log_entries_ext(1, 6, /*batch_size_hint_in_bytes=*/0, next_peer_id++);
-        ASSERT_NE(peer_batch, nullptr);
-        EXPECT_EQ(peer_batch->size(), 5u);
-    }
-
-    // The pool is now fully occupied; a new reader's fill scheduling must trySchedule-fail and fall
-    // back to a direct read instead of wedging on the saturated pool.
-    auto peer_final = changelog.log_entries_ext(1, 6, /*batch_size_hint_in_bytes=*/0, next_peer_id);
-    ASSERT_NE(peer_final, nullptr);
-    ASSERT_EQ(peer_final->size(), 5u);
-    for (size_t i = 0; i < 5; ++i)
-        EXPECT_EQ((*peer_final)[i]->get_term(), static_cast<uint64_t>(i + 1));
-
-    const uint64_t rejected_after = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadScheduleRejected];
-    EXPECT_GT(rejected_after, rejected_before)
-        << "A saturated read-ahead pool must reject the new reader's fill scheduling instead of blocking, "
-           "and the caller must fall back to a direct read";
-
-    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_readahead_fill_wedge);
-}
-
-// Rewind must clear the deque and return contiguous entries from the new start.
-TYPED_TEST(CoordinationChangelogTest, ReadAheadNonSequentialRewind)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Read-ahead engine mechanics are independent of compression; body always uses "
-                        "compress_logs=false.";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    DB::KeeperLogStore changelog(
-        DB::LogFileSettings{
-            .force_sync = false,
-            .compress_logs = false,
-            .rotate_interval = 5,
-            .latest_logs_cache_size_threshold = 1,
-        },
-        DB::FlushSettings(),
-        DB::ReadAheadSettings{.enabled = true, .window_bytes = 64 * 1024 * 1024, .max_peer_readers = 4, .serve_wait_timeout_ms = 100, .commit_window_bytes = 1},
-        this->keeper_context);
-    changelog.init(0, 0);
-
-    for (size_t i = 0; i < 20; ++i)
-    {
-        auto entry = getLogEntry("readahead_test_l2_test9", i + 1);
-        changelog.append(entry);
-    }
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-
-    auto r1 = changelog.log_entries_ext(1, 6, 0, /*peer_id=*/2);
-    ASSERT_NE(r1, nullptr);
-    ASSERT_EQ(r1->size(), 5u);
-
-    auto r2 = changelog.log_entries_ext(1, 4, 0, /*peer_id=*/2);
-    ASSERT_NE(r2, nullptr);
-    ASSERT_EQ(r2->size(), 3u);
-    for (size_t i = 0; i < 3; ++i)
-        EXPECT_EQ((*r2)[i]->get_term(), static_cast<uint64_t>(i + 1));
-}
-
-// Compaction must retire the peer's terminal reader (the next request must create a fresh one), and
-// reads of fully-compacted ranges must not crash or deadlock.
-TYPED_TEST(CoordinationChangelogTest, ReadAheadCompactionReaderLifecycle)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Read-ahead engine mechanics are independent of compression; body always uses "
-                        "compress_logs=false.";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    DB::KeeperLogStore changelog(
-        DB::LogFileSettings{
-            .force_sync = false,
-            .compress_logs = false,
-            .rotate_interval = 5,
-            .latest_logs_cache_size_threshold = 1,
-        },
-        DB::FlushSettings(),
-        DB::ReadAheadSettings{.enabled = true, .window_bytes = 64 * 1024 * 1024, .max_peer_readers = 4, .serve_wait_timeout_ms = 100, .commit_window_bytes = 1},
-        this->keeper_context);
-    changelog.init(0, 0);
-
-    for (size_t i = 0; i < 20; ++i)
-    {
-        auto entry = getLogEntry("compaction_lifecycle", i + 1);
-        changelog.append(entry);
-    }
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-
-    auto r1 = changelog.log_entries_ext(1, 6, 0, /*peer_id=*/6);
-    ASSERT_NE(r1, nullptr);
-    ASSERT_EQ(r1->size(), 5u);
-    for (size_t i = 0; i < 5; ++i)
-        EXPECT_EQ((*r1)[i]->get_term(), static_cast<uint64_t>(i + 1));
-
-    changelog.compact(15);
-
-    // The next serve call reaps the terminal reader (Compacted due to compaction) and creates a new one
-    // for entries 16-20. The fill may still be in-flight when compact returns; serve_wait_timeout_ms
-    // (100ms) bounds the wait, and the direct-read fallback still returns correct data.
-    auto r2 = changelog.log_entries_ext(16, 21, 0, /*peer_id=*/6);
-    ASSERT_NE(r2, nullptr);
-    ASSERT_EQ(r2->size(), 5u);
-    for (size_t i = 0; i < 5; ++i)
-        EXPECT_EQ((*r2)[i]->get_term(), static_cast<uint64_t>(16 + i));
-
-    changelog.compact(20);
-
-    // Fully compacted range: nullptr is the expected steady-state result, but this must not crash or
-    // deadlock even if a reader still in flight hands back a short batch instead.
-    auto r3 = changelog.log_entries_ext(1, 6, 0, /*peer_id=*/6);
-    if (r3 != nullptr)
-        EXPECT_LE(r3->size(), 5u);
-}
-
-
-// TSan stress: interleave appends, read-ahead serves, and compaction.
-TYPED_TEST(CoordinationChangelogTest, ReadAheadTSanStress)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Read-ahead engine mechanics are independent of compression; body always uses "
-                        "compress_logs=false.";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    DB::KeeperLogStore changelog(
-        DB::LogFileSettings{
-            .force_sync = false,
-            .compress_logs = false,
-            .rotate_interval = 5,
-            .latest_logs_cache_size_threshold = 1,
-        },
-        DB::FlushSettings(),
-        DB::ReadAheadSettings{.enabled = true, .window_bytes = 64 * 1024 * 1024, .max_peer_readers = 4, .serve_wait_timeout_ms = 100, .commit_window_bytes = 1},
-        this->keeper_context);
-    changelog.init(0, 0);
-
-    for (size_t i = 0; i < 50; ++i)
-    {
-        auto entry = getLogEntry("l2_stress", i + 1);
-        changelog.append(entry);
-    }
-    changelog.end_of_append_batch(0, 0);
-    waitDurableLogs(changelog);
-
-    std::atomic<bool> stop{false};
-    std::atomic<int> appended{50};
-
-    std::thread appender([&]
-    {
-        while (!stop.load(std::memory_order_relaxed))
-        {
-            int idx = appended.fetch_add(1, std::memory_order_relaxed);
-            auto entry = getLogEntry("l2_stress", static_cast<size_t>(idx) + 1);
-            changelog.append(entry);
-            changelog.end_of_append_batch(0, 0);
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }
-    });
-
-    constexpr int NUM_READERS = 3;
-    std::vector<std::thread> readers;
-    readers.reserve(NUM_READERS);
-    for (int peer = 0; peer < NUM_READERS; ++peer)
-    {
-        readers.emplace_back([&, peer]
-        {
-            size_t start = 1;
-            while (!stop.load(std::memory_order_relaxed))
-            {
-                size_t end = std::min(start + 5, static_cast<size_t>(appended.load(std::memory_order_relaxed)));
-                if (end <= start)
-                {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                    continue;
-                }
-                auto result = changelog.log_entries_ext(
-                    start, end, /*batch_size_hint_in_bytes=*/0, static_cast<int32_t>(peer + 1));
-                if (result != nullptr)
-                    start += result->size();
-                else
-                    start = 1;
-            }
-        });
-    }
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
-    stop.store(true, std::memory_order_relaxed);
-
-    appender.join();
-    for (auto & t : readers)
-        t.join();
-}
-
-// A peer catching up across several sealed-file rotations must reuse the same reader instead of being
-// torn down and recreated at every boundary: fillTask now parks on a cursor-less EOF instead of exiting.
-TYPED_TEST(CoordinationChangelogTest, ReadAheadReaderSurvivesFileBoundaries)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Read-ahead engine mechanics are independent of compression; body always uses "
-                        "compress_logs=false.";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    const DB::LogFileSettings settings{
-        .force_sync = false,
-        .compress_logs = false,
-        .rotate_interval = 5,
-        .latest_logs_cache_size_threshold = 1,
-    };
-
-    // Write+close, then re-derive from disk via a fresh instance's init-read path (see
-    // ReadAheadBoundedCursor) so latest_logs_cache eviction is deterministic.
-    {
-        DB::Changelog writer(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        writer.readChangelogAndInitWriter(0, 0);
-        for (uint64_t i = 1; i <= 40; ++i)
-            writer.appendEntry(i, getLogEntry("boundary_survive_" + std::to_string(i), i));
-        writer.flush();
-    }
-
-    DB::Changelog changelog(
-        this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{.enabled = true, .serve_wait_timeout_ms = 5000}, this->keeper_context);
-    changelog.readChangelogAndInitWriter(0, 0);
-
-    const int32_t peer_id = 31;
-    const uint64_t created_before = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadReadersCreated];
-    const uint64_t fill_decoded_before = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadFillDecodedEntries];
-    const uint64_t from_file_before = ProfileEvents::global_counters[ProfileEvents::KeeperLogsEntryReadFromFile];
-
-    // 8 files of 5 entries each: 7 file-boundary crossings, well over the required 3.
-    for (uint64_t start = 1; start <= 40; start += 5)
-    {
-        auto plan = changelog.getReadAheadPlan(start, start + 5, 0);
-        ASSERT_TRUE(plan.read_ahead_window.has_value());
-        auto entries = changelog.serveReadAhead(peer_id, plan);
-        ASSERT_NE(entries, nullptr);
-        ASSERT_EQ(entries->size(), 5u);
-        for (uint64_t i = 0; i < 5; ++i)
-            EXPECT_EQ((*entries)[i]->get_term(), start + i) << "Wrong term at index " << (start + i);
-    }
-
-    const uint64_t created_after = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadReadersCreated];
-    EXPECT_EQ(created_after - created_before, 1u)
-        << "Crossing sealed-file boundaries must not tear down and recreate the read-ahead reader";
-
-    // The fill's decodes count only into KeeperLogsReadAheadFillDecodedEntries, never into
-    // KeeperLogsEntryReadFromFile (the direct-read counter), so no direct-read fallback should have occurred.
-    const uint64_t fill_decoded_after = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadFillDecodedEntries];
-    const uint64_t from_file_after = ProfileEvents::global_counters[ProfileEvents::KeeperLogsEntryReadFromFile];
-    EXPECT_EQ(from_file_after, from_file_before) << "No entry should have needed a direct-read fallback across the boundaries";
-    EXPECT_GT(fill_decoded_after, fill_decoded_before) << "Entries must have been decoded by the fill";
-}
-
-
-// A reader chasing the moving tip of the active (unrotated) file must resume in place rather than being
-// recreated -- same park-on-EOF mechanism as a sealed-file boundary, against a moving tip instead.
-TYPED_TEST(CoordinationChangelogTest, ReadAheadReaderSurvivesActiveFileTipCatchup)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Read-ahead engine mechanics are independent of compression; body always uses "
-                        "compress_logs=false.";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    const DB::LogFileSettings settings{
-        .force_sync = false,
-        .compress_logs = false,
-        .rotate_interval = 1000, // single active (unrotated) file for the whole test
-        .latest_logs_cache_size_threshold = 1,
-    };
-
-    {
-        DB::Changelog writer(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        writer.readChangelogAndInitWriter(0, 0);
-        for (uint64_t i = 1; i <= 20; ++i)
-            writer.appendEntry(i, getLogEntry("tip_catchup_" + std::to_string(i), i));
-        writer.flush();
-    }
-
-    this->keeper_context->setLastCommitIndex(20);
-
-    DB::Changelog changelog(
-        this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{.enabled = true, .serve_wait_timeout_ms = 5000}, this->keeper_context);
-    changelog.readChangelogAndInitWriter(0, 0);
-
-    const int32_t peer_id = 41;
-    const uint64_t created_before = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadReadersCreated];
-
-    auto plan1 = changelog.getReadAheadPlan(1, 11, 0);
-    ASSERT_TRUE(plan1.read_ahead_window.has_value());
-    auto entries1 = changelog.serveReadAhead(peer_id, plan1);
-    ASSERT_NE(entries1, nullptr);
-    ASSERT_EQ(entries1->size(), 10u);
-    for (uint64_t i = 0; i < 10; ++i)
-        EXPECT_EQ((*entries1)[i]->get_term(), i + 1) << "Wrong term at index " << (i + 1);
-
-    // The window covers the whole flushed file, so the fill parks at the tip once it catches up. Two
-    // more rounds chase that tip: append past the boundary, flush, read with the SAME reader.
-    for (int round = 0; round < 2; ++round)
-    {
-        const uint64_t base = 20 + static_cast<uint64_t>(round) * 30;
-        for (uint64_t i = base + 1; i <= base + 30; ++i)
-            changelog.appendEntry(i, getLogEntry("tip_catchup_" + std::to_string(i), i));
-        changelog.flush();
-
-        auto plan = changelog.getReadAheadPlan(base + 1, base + 11, 0);
-        auto entries = changelog.serveReadAhead(peer_id, plan);
-        ASSERT_NE(entries, nullptr);
-        ASSERT_EQ(entries->size(), 10u);
-        for (uint64_t i = 0; i < 10; ++i)
-            EXPECT_EQ((*entries)[i]->get_term(), base + 1 + i) << "Wrong term at index " << (base + 1 + i);
-    }
-
-    const uint64_t created_after = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadReadersCreated];
-    EXPECT_EQ(created_after - created_before, 1u)
-        << "Chasing the active file's moving tip must not force the reader to be recreated";
-}
-
-// Race installing a new cursor while the fill task is parked at the "EOF with nothing queued" decision
-// point: must never miss the wakeup or force the reader to be recreated.
-TYPED_TEST(CoordinationChangelogTest, ReadAheadParkOnEofRace)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Read-ahead engine mechanics are independent of compression; body always uses "
-                        "compress_logs=false.";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    const DB::LogFileSettings settings{
-        .force_sync = false,
-        .compress_logs = false,
-        .rotate_interval = 5,
-        .latest_logs_cache_size_threshold = 1,
-    };
-
-    {
-        DB::Changelog writer(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        writer.readChangelogAndInitWriter(0, 0);
-        for (uint64_t i = 1; i <= 10; ++i)
-            writer.appendEntry(i, getLogEntry("park_race_" + std::to_string(i), i));
-        writer.flush();
-    }
-
-    DB::Changelog changelog(
-        this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{.enabled = true, .serve_wait_timeout_ms = 5000}, this->keeper_context);
-    changelog.readChangelogAndInitWriter(0, 0);
-
-    const int32_t peer_id = 51;
-    const uint64_t created_before = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadReadersCreated];
-
-    auto plan1 = changelog.getReadAheadPlan(1, 6, 0);
-    ASSERT_TRUE(plan1.read_ahead_window.has_value());
-    ASSERT_EQ(plan1.read_ahead_window->front().count, 5u) << "file1 holds exactly 5 entries with rotate_interval=5";
-
-    auto plan2 = changelog.getReadAheadPlan(6, 11, 0);
-    ASSERT_TRUE(plan2.read_ahead_window.has_value());
-
-    // Must arm before the fill task reaches the Eof/park point, or waitForPause() below would hang.
-    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_readahead_park_armed);
-
-    // Runs on a separate thread: the failpoint blocks while holding deque_mutex, which drainReader also
-    // needs, so calling this synchronously would self-deadlock.
-    std::promise<DB::LogEntriesPtr> first_promise;
-    std::thread first_reader([&]
-    {
-        first_promise.set_value(changelog.serveReadAhead(peer_id, plan1));
-    });
-
-    DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_readahead_park_armed);
-
-    // The fill is parked holding deque_mutex; this install will block on it until the failpoint releases.
-    std::promise<DB::LogEntriesPtr> second_promise;
-    std::thread second_reader([&]
-    {
-        second_promise.set_value(changelog.serveReadAhead(peer_id, plan2));
-    });
-
-    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_readahead_park_armed);
-
-    auto entries1 = first_promise.get_future().get();
-    auto entries2 = second_promise.get_future().get();
-    first_reader.join();
-    second_reader.join();
-
-    ASSERT_NE(entries1, nullptr);
-    ASSERT_EQ(entries1->size(), 5u);
-    for (uint64_t i = 0; i < 5; ++i)
-        EXPECT_EQ((*entries1)[i]->get_term(), i + 1) << "Wrong term at index " << (i + 1);
-
-    ASSERT_NE(entries2, nullptr);
-    ASSERT_EQ(entries2->size(), 5u);
-    for (uint64_t i = 0; i < 5; ++i)
-        EXPECT_EQ((*entries2)[i]->get_term(), 6 + i) << "Wrong term at index " << (6 + i);
-
-    const uint64_t created_after = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadReadersCreated];
-    EXPECT_EQ(created_after - created_before, 1u)
-        << "Racing an install against the EOF park must never force the reader to be recreated";
-}
-
-// Without byte-aware chunking, a single decodeChunk call can overshoot window_budget_bytes by up to
-// chunk_size * entry_size; the fix must keep the buffered total within budget + one entry's size.
-TYPED_TEST(CoordinationChangelogTest, ReadAheadByteAwareChunking)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Compressed logs not supported in executeReadPlan seek path";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    const DB::LogFileSettings settings{
-        .force_sync = false,
-        .compress_logs = false,
-        .rotate_interval = 100,
-        .latest_logs_cache_size_threshold = 1,
-    };
-
-    // Measured directly so the test doesn't guess at internal serialization overhead.
-    const std::string big_payload(20000, 'x');
-    const size_t entry_size = getLogEntry(big_payload, 1)->get_buf().size();
-
-    {
-        DB::Changelog writer(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        writer.readChangelogAndInitWriter(0, 0);
-        for (uint64_t i = 1; i <= 20; ++i)
-            writer.appendEntry(i, getLogEntry(big_payload, i));
-        writer.flush();
-    }
-
-    this->keeper_context->setLastCommitIndex(20);
-
-    // budget sized to ~1.5 entries; chunk_size covers the whole 20-entry file, so an unbounded chunk
-    // decode (the pre-fix behavior) would pull in all 20 entries in a single decodeChunk call.
-    const size_t budget = entry_size + entry_size / 2;
-    DB::Changelog changelog(
-        this->log,
-        settings,
-        DB::FlushSettings(),
-        DB::ReadAheadSettings{
-            .enabled = true, .window_bytes = budget, .max_peer_readers = 8, .serve_wait_timeout_ms = 5000, .chunk_size = 25},
-        this->keeper_context);
-    changelog.readChangelogAndInitWriter(0, 0);
-
-    const int32_t peer_id = 61;
-
-    // Request only the first entry; the window naturally covers the whole file, so the fill decodes ahead.
-    auto plan = changelog.getReadAheadPlan(1, 2, 0);
-    ASSERT_TRUE(plan.read_ahead_window.has_value());
-    ASSERT_FALSE(plan.read_ahead_window->empty());
-    EXPECT_EQ(plan.read_ahead_window->front().count, 20u);
-
-    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_readahead_park_armed);
-
-    // Runs on a separate thread: the failpoint blocks while holding deque_mutex, which drainReader also
-    // needs, so calling this synchronously would self-deadlock.
-    std::promise<DB::LogEntriesPtr> result_promise;
-    std::thread reader([&]
-    {
-        result_promise.set_value(changelog.serveReadAhead(peer_id, plan));
-    });
-
-    // Wait for the background fill to park at the byte budget, then let it enter cv.wait (which
-    // releases deque_mutex) before reading the buffered byte total below.
-    DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_readahead_park_armed);
-    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_readahead_park_armed);
-
-    const size_t decoded_bytes_at_park = changelog.getReaderDecodedBytesForTests(peer_id);
-
-    auto entries = result_promise.get_future().get();
-    reader.join();
-
-    ASSERT_NE(entries, nullptr);
-    ASSERT_EQ(entries->size(), 1u);
-
-    EXPECT_GT(decoded_bytes_at_park, 0u) << "Forward-progress guarantee: at least one entry must have been buffered";
-    EXPECT_LE(decoded_bytes_at_park, budget + entry_size)
-        << "Byte-aware chunking must not overshoot the budget by more than one entry's size";
-}
-
-
-// A peer reader idle after disk catch-up must be evicted even once follow-up requests are served
-// purely from latest_logs_cache (never re-entering the reader-acquisition path).
-TYPED_TEST(CoordinationChangelogTest, ReadAheadIdleReaderEvictedAfterCacheHitCatchup)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Compressed logs not supported in executeReadPlan seek path";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    constexpr uint64_t total = 100;
-    constexpr uint64_t cached_tail = 20;
-    const std::string payload = "peer_idle_evict_pad_entry";
-    const uint64_t threshold = cached_tail * DB::cachedLogEntryBytes(getLogEntry(payload, 1));
-
-    const DB::LogFileSettings settings{
-        .force_sync = false,
-        .compress_logs = false,
-        .rotate_interval = 10,
-        .latest_logs_cache_size_threshold = threshold,
-    };
-    const DB::ReadAheadSettings readahead_settings{
-        .enabled = true,
-        .window_bytes = 64 * 1024 * 1024,
-        .max_peer_readers = 8,
-        .eviction_timeout_ms = 0,
-        .serve_wait_timeout_ms = 5000,
-        .commit_window_bytes = 1,
-    };
-
-    // Fresh instance's init-read path deterministically pins the cache boundary.
-    {
-        DB::KeeperLogStore writer(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
-        writer.init(0, 0);
-        for (uint64_t i = 1; i <= total; ++i)
-        {
-            auto entry = getLogEntry(payload, i);
-            writer.append(entry);
-        }
-        writer.end_of_append_batch(0, 0);
-        waitDurableLogs(writer);
-    }
-
-    // Forced serial startup read: this test depends on the old behavior of fully populating
-    // latest_logs_cache, whereas the parallel path only seeds the last entry (see
-    // StartupReadCacheIndependence).
-    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
-    changelog.setForceSerialStartupReadForTesting(true);
-    changelog.init(0, 0);
-
-    constexpr int32_t peer_id = 4;
-
-    auto disk_batch = changelog.log_entries_ext(1, 6, /*batch_size_hint_in_bytes=*/0, peer_id);
-    ASSERT_NE(disk_batch, nullptr);
-    ASSERT_EQ(disk_batch->size(), 5u);
-
-    const uint64_t created_before_hit = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadReadersCreated];
-
-    // Entirely within the cached tail: serveReadAhead takes the cache-hit early return.
-    auto cache_hit
-        = changelog.log_entries_ext(total - cached_tail + 1, total - cached_tail + 2, /*batch_size_hint_in_bytes=*/0, peer_id);
-    ASSERT_NE(cache_hit, nullptr);
-    ASSERT_EQ(cache_hit->size(), 1u);
-
-    EXPECT_EQ(changelog.getReaderDecodedBytesForTests(peer_id), 0u) << "The idle peer reader must be evicted";
-
-    auto disk_batch2 = changelog.log_entries_ext(6, 11, /*batch_size_hint_in_bytes=*/0, peer_id);
-    ASSERT_NE(disk_batch2, nullptr);
-    ASSERT_EQ(disk_batch2->size(), 5u);
-
-    const uint64_t created_after_hit = ProfileEvents::global_counters[ProfileEvents::KeeperLogsReadAheadReadersCreated];
-    EXPECT_GT(created_after_hit, created_before_hit) << "The evicted reader must have been recreated";
-}
-
-// The commit reader is exempt from capacity limits but not idle eviction; refreshCache is the only
-// scan opportunity when serveReadAhead never runs (single-node/write-only).
-TYPED_TEST(CoordinationChangelogTest, CommitReadAheadIdleReaderEvictedViaRefreshCache)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Compressed logs not supported in executeReadPlan seek path";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    constexpr uint64_t total = 100;
-    constexpr uint64_t cached_tail = 20;
-    const std::string payload = "commit_idle_evict_pad_entry";
-    const uint64_t threshold = cached_tail * DB::cachedLogEntryBytes(getLogEntry(payload, 1));
-
-    const DB::LogFileSettings settings{
-        .force_sync = false,
-        .compress_logs = false,
-        .rotate_interval = 10,
-        .latest_logs_cache_size_threshold = threshold,
-    };
-    const DB::ReadAheadSettings readahead_settings{
-        .enabled = false, .eviction_timeout_ms = 0, .serve_wait_timeout_ms = 5000, .commit_window_bytes = 64 * 1024 * 1024};
-
-    {
-        DB::KeeperLogStore writer(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
-        writer.init(0, 0);
-        for (uint64_t i = 1; i <= total; ++i)
-        {
-            auto entry = getLogEntry(payload, i);
-            writer.append(entry);
-        }
-        writer.end_of_append_batch(0, 0);
-        waitDurableLogs(writer);
-    }
-
-    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), readahead_settings, this->keeper_context);
-    changelog.init(0, 0);
-
-    auto entry1 = changelog.entry_at_ext(1, /*for_commit=*/true);
-    ASSERT_NE(entry1, nullptr);
-    EXPECT_EQ(entry1->get_term(), 1u);
-    ASSERT_TRUE(changelog.hasCommitReaderForTests());
-
-    // Hand off to the latest cache; the commit reader is now idle.
-    for (uint64_t i = total - cached_tail + 1; i <= total; ++i)
-    {
-        auto entry = changelog.entry_at_ext(i, /*for_commit=*/true);
-        ASSERT_NE(entry, nullptr);
-        EXPECT_EQ(entry->get_term(), i);
-    }
-
-    // flush() -> refreshCache() -> maybeEvictIdleReaders() is what triggers the retirement below.
-    changelog.flush();
-
-    EXPECT_FALSE(changelog.hasCommitReaderForTests()) << "The idle commit reader must be retired";
-
-    auto entry2 = changelog.entry_at_ext(2, /*for_commit=*/true);
-    ASSERT_NE(entry2, nullptr);
-    EXPECT_EQ(entry2->get_term(), 2u);
-    EXPECT_TRUE(changelog.hasCommitReaderForTests());
-}
-
-// Tests: parallel startup read (log_startup_read_max_streams / log_startup_read_buffer_size).
-
-// A file that disappears between directory discovery and the actual read must abort startup with
-// an exception on every dispatch path, not be silently treated as empty/missing.
-TYPED_TEST(CoordinationChangelogTest, StartupReadOpenFailureAbortsStartup)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "compressed changelogs always dispatch to serial";
-
-    for (bool delete_last_file : {true, false})
-    {
-        SCOPED_TRACE(std::string("delete_last_file=") + (delete_last_file ? "true" : "false"));
-
-        ChangelogDirTest test("./logs");
-        this->setLogDirectory("./logs");
-
-        const DB::LogFileSettings settings{
-            .force_sync = false,
-            .compress_logs = false,
-            .rotate_interval = 10,
-        };
-
-        {
-            DB::Changelog writer(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-            writer.readChangelogAndInitWriter(0, 0);
-            for (uint64_t i = 1; i <= 30; ++i)
-                writer.appendEntry(i, getLogEntry("entry_" + std::to_string(i), i));
-            writer.flush();
-        }
-
-        const std::vector<std::string> all_files{"./logs/changelog_1_10.bin", "./logs/changelog_11_20.bin", "./logs/changelog_21_30.bin"};
-        for (const auto & path : all_files)
-            ASSERT_TRUE(fs::exists(path)) << path;
-
-        const std::string & file_to_delete = delete_last_file ? all_files[2] : all_files[1];
-
-        /// Construct readers (directory discovery) before the file disappears.
-        DB::LogFileSettings serial_via_streams_settings = settings;
-        serial_via_streams_settings.startup_read_max_streams = 1;
-
-        DB::Changelog default_dispatch_reader(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        DB::Changelog force_serial_reader(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        force_serial_reader.setForceSerialStartupReadForTesting(true);
-        DB::Changelog streams_one_reader(
-            this->log, serial_via_streams_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-
-        fs::remove(file_to_delete);
-
-        EXPECT_THROW(default_dispatch_reader.readChangelogAndInitWriter(0, 0), DB::Exception);
-        EXPECT_THROW(force_serial_reader.readChangelogAndInitWriter(0, 0), DB::Exception);
-        EXPECT_THROW(streams_one_reader.readChangelogAndInitWriter(0, 0), DB::Exception);
-
-        for (const auto & path : all_files)
-            if (path != file_to_delete)
-                EXPECT_TRUE(fs::exists(path)) << path << " must survive a failed startup read";
-    }
-}
-
-
-// A stale out-of-scope compressed file must not force the serial fallback.
-TYPED_TEST(CoordinationChangelogTest, StartupReadOutOfScopeCompressionDoesNotForceSerial)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    /// Write compressed files, then continue uncompressed past them.
-    {
-        const DB::LogFileSettings compressed_settings{.force_sync = false, .compress_logs = true, .rotate_interval = 10};
-        DB::Changelog writer(this->log, compressed_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        writer.readChangelogAndInitWriter(0, 0);
-        for (uint64_t i = 1; i <= 20; ++i)
-            writer.appendEntry(i, getLogEntry("entry_" + std::to_string(i), i));
-        writer.flush();
-    }
-    ASSERT_TRUE(fs::exists("./logs/changelog_1_10.bin.zstd"));
-    ASSERT_TRUE(fs::exists("./logs/changelog_11_20.bin.zstd"));
-
-    const DB::LogFileSettings uncompressed_settings{.force_sync = false, .compress_logs = false, .rotate_interval = 10};
-    {
-        DB::Changelog writer(this->log, uncompressed_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        writer.readChangelogAndInitWriter(0, 0);
-        for (uint64_t i = 21; i <= 50; ++i)
-            writer.appendEntry(i, getLogEntry("entry_" + std::to_string(i), i));
-        writer.flush();
-    }
-    ASSERT_TRUE(fs::exists("./logs/changelog_21_30.bin"));
-    ASSERT_TRUE(fs::exists("./logs/changelog_31_40.bin"));
-    ASSERT_TRUE(fs::exists("./logs/changelog_41_50.bin"));
-
-    /// start_to_read_from = 26, so both compressed files are out of scope.
-    const uint64_t before = ProfileEvents::global_counters[ProfileEvents::KeeperChangelogStartupReadEntries];
-    DB::Changelog parallel_reader(this->log, uncompressed_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-    parallel_reader.readChangelogAndInitWriter(25, 0);
-    EXPECT_GT(ProfileEvents::global_counters[ProfileEvents::KeeperChangelogStartupReadEntries], before)
-        << "an out-of-scope compressed file must not force the serial fallback";
-
-    DB::Changelog reference(this->log, uncompressed_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-    reference.setForceSerialStartupReadForTesting(true);
-    reference.readChangelogAndInitWriter(25, 0);
-
-    ASSERT_EQ(reference.size(), parallel_reader.size());
-    ASSERT_EQ(reference.getStartIndex(), parallel_reader.getStartIndex());
-    ASSERT_EQ(reference.getNextEntryIndex(), parallel_reader.getNextEntryIndex());
-    for (uint64_t i = reference.getStartIndex(); i < reference.getNextEntryIndex(); ++i)
-        EXPECT_EQ(reference.termAt(i), parallel_reader.termAt(i)) << "index " << i;
-}
-
-
-// Zero tail: zero bytes after the last record of a changelog file are the clean end of the file. A crash in a prefilled file
-// (see `ChangelogPrefiller`) leaves them. The startup read cuts them off.
-
-namespace
-{
-
-/// A record header on disk: checksum 8, version 1, index 8, term 8, value type 4 and blob size 8 bytes.
-constexpr size_t ZERO_TAIL_TEST_HEADER_BYTES = 37;
-
-UInt64 profileEventValue(ProfileEvents::Event event)
-{
-    return ProfileEvents::global_counters[event];
-}
-
-void appendBytes(const std::string & path, const std::string & bytes)
-{
-    DB::WriteBufferFromFile file(path, DB::DBMS_DEFAULT_BUFFER_SIZE, O_APPEND | O_CREAT | O_WRONLY);
-    file.write(bytes.data(), bytes.size());
-    file.finalize();
-}
-
-/// Appends `size` zero bytes to the end of the file.
-void appendZeroBytes(const std::string & path, size_t size)
-{
-    appendBytes(path, std::string(size, '\0'));
-}
-
-/// Overwrites `size` bytes of the file at `offset` with zeros. The size of the file does not change.
-void overwriteWithZeroBytes(const std::string & path, size_t offset, size_t size)
-{
-    const int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
-    ASSERT_NE(fd, -1) << path;
-    const std::string zeros(size, '\0');
-    EXPECT_EQ(::pwrite(fd, zeros.data(), zeros.size(), static_cast<off_t>(offset)), static_cast<ssize_t>(size));
-    EXPECT_EQ(::close(fd), 0);
-}
-
-std::string readFirstBytes(const std::string & path, size_t size)
-{
-    std::ifstream file(path, std::ios::binary);
-    std::string bytes(size, '\0');
-    file.read(bytes.data(), static_cast<std::streamsize>(size));
-    EXPECT_EQ(static_cast<size_t>(file.gcount()), size) << path;
-    return bytes;
-}
-
-/// Opens a `Changelog` on the log disk of the context and reads it. The context must point to the log directory.
-std::unique_ptr<DB::Changelog> openZeroTailChangelog(
-    const LoggerPtr & log, const DB::KeeperContextPtr & context, const DB::LogFileSettings & settings, bool force_serial)
-{
-    auto changelog = std::make_unique<DB::Changelog>(log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, context);
-    changelog->setForceSerialStartupReadForTesting(force_serial);
-    changelog->readChangelogAndInitWriter(0, 0);
-    return changelog;
-}
-
-/// Appends the entries [first, last] with `appendEntry`, and waits until they are durable. Entry `i` has the term `i * 10`.
-void appendZeroTailEntries(DB::Changelog & changelog, uint64_t first, uint64_t last)
-{
-    ASSERT_EQ(changelog.getNextEntryIndex(), first);
-    for (uint64_t i = first; i <= last; ++i)
-        changelog.appendEntry(i, getLogEntry("entry_" + std::to_string(i), i * 10));
-    ASSERT_TRUE(changelog.flush());
-}
-
-/// Writes the entries [first, last] with a new `Changelog` and closes it.
-void writeZeroTailEntries(
-    const LoggerPtr & log, const DB::KeeperContextPtr & context, const DB::LogFileSettings & settings, uint64_t first, uint64_t last)
-{
-    auto changelog = openZeroTailChangelog(log, context, settings, /*force_serial=*/true);
-    appendZeroTailEntries(*changelog, first, last);
-}
-
-/// The changelog has exactly the entries [1, count] written by `appendZeroTailEntries`.
-void expectZeroTailEntries(const DB::Changelog & changelog, uint64_t count)
-{
-    ASSERT_EQ(changelog.size(), count);
-    for (uint64_t i = 1; i <= count; ++i)
-    {
-        const auto entry = changelog.entryAt(i);
-        ASSERT_NE(entry, nullptr) << "index " << i;
-        EXPECT_EQ(entry->get_term(), i * 10) << "index " << i;
-    }
-}
-
-/// The status of the changelog file with this name in `system.keeper_changelogs`.
-std::optional<DB::KeeperChangelogStatus> changelogStatus(const DB::Changelog & changelog, const std::string & file_name)
-{
-    for (const auto & status : changelog.getChangelogsStatus())
-        if (fs::path(status.path).filename() == file_name)
-            return status;
-    return std::nullopt;
-}
-
-DB::LogFileSettings zeroTailSettings(uint64_t rotate_interval, bool compress_logs = false)
-{
-    return DB::LogFileSettings{
-        .force_sync = true, .compress_logs = compress_logs, .rotate_interval = rotate_interval, .startup_read_max_streams = 4};
-}
-
-std::string serialOrParallelTrace(bool force_serial)
-{
-    return force_serial ? "serial startup read" : "parallel startup read";
-}
-
-}
-
-/// A real record never has an all-zero header: the checksum of that header is not 0, so zeros cannot pass the
-/// checksum check, and a Raft index is never 0.
-TEST(ChangelogZeroRecord, ZeroRecordChecksumIsNotZero)
-{
-    DB::ChangelogRecord record;
-    record.header.version = DB::ChangelogVersion::V0;
-    record.header.index = 0;
-    record.header.term = 0;
-    record.header.value_type = 0;
-    record.header.blob_size = 0;
-    record.blob = nullptr;
-
-    EXPECT_NE(DB::computeRecordChecksum(record), 0u);
-}
-
-TYPED_TEST(CoordinationChangelogTest, ZeroTailIsCleanEnd)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    for (const bool force_serial : {true, false})
-    {
-        SCOPED_TRACE(serialOrParallelTrace(force_serial));
-
-        ChangelogDirTest test("./logs");
-        this->setLogDirectory("./logs");
-        const auto settings = zeroTailSettings(/*rotate_interval=*/5);
-
-        /// changelog_1_5.bin has entries 1-5, changelog_6_10.bin has entries 6-7
-        writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 7);
-        const std::string last_file = "./logs/changelog_6_10.bin";
-        ASSERT_TRUE(fs::exists(last_file));
-        const auto data_size = fs::file_size(last_file);
-
-        appendZeroBytes(last_file, 1024 * 1024 + 123);
-        ASSERT_EQ(fs::file_size(last_file), data_size + 1024 * 1024 + 123);
-
-        const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
-        {
-            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
-            expectZeroTailEntries(*changelog, 7);
-
-            const auto status = changelogStatus(*changelog, "changelog_6_10.bin");
-            ASSERT_TRUE(status.has_value());
-            EXPECT_FALSE(status->is_broken);
-            EXPECT_TRUE(status->active);
-
-            EXPECT_EQ(fs::file_size(last_file), data_size);
-            EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before + 1);
-
-            /// The writer continues in the same file: nothing is lost behind the zeros that were there.
-            appendZeroTailEntries(*changelog, 8, 9);
-            EXPECT_FALSE(fs::exists("./logs/changelog_8_12.bin"));
-        }
-
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
-        expectZeroTailEntries(*changelog, 9);
-        EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before + 1);
-    }
-}
-
-/// 1-36 bytes before the end of the file that are all zero are a zero tail too, and so are exactly 37 and 38 bytes.
-TYPED_TEST(CoordinationChangelogTest, ZeroTailShort)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    for (const size_t zero_bytes : {1, 20, 36, 37, 38})
-    {
-        SCOPED_TRACE("zero_bytes=" + std::to_string(zero_bytes));
-
-        ChangelogDirTest test("./logs");
-        this->setLogDirectory("./logs");
-        const auto settings = zeroTailSettings(/*rotate_interval=*/10);
-
-        writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 7);
-        const std::string file = "./logs/changelog_1_10.bin";
-        const auto data_size = fs::file_size(file);
-        appendZeroBytes(file, zero_bytes);
-
-        const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-        expectZeroTailEntries(*changelog, 7);
-
-        const auto status = changelogStatus(*changelog, "changelog_1_10.bin");
-        ASSERT_TRUE(status.has_value());
-        EXPECT_FALSE(status->is_broken);
-        EXPECT_EQ(fs::file_size(file), data_size);
-        EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before + 1);
-    }
-}
-
-/// A file that is not the last one is cut as well, and a `Changelog::writeAt` into it appends right after its records.
-TYPED_TEST(CoordinationChangelogTest, ZeroTailInNonLastFile)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    for (const bool force_serial : {true, false})
-    {
-        SCOPED_TRACE(serialOrParallelTrace(force_serial));
-
-        ChangelogDirTest test("./logs");
-        this->setLogDirectory("./logs");
-        const auto settings = zeroTailSettings(/*rotate_interval=*/5);
-
-        /// changelog_1_5.bin, changelog_6_10.bin, changelog_11_15.bin
-        writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 12);
-        const std::string first_file = "./logs/changelog_1_5.bin";
-        const auto data_size = fs::file_size(first_file);
-        appendZeroBytes(first_file, 1024 * 1024);
-
-        const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
-        {
-            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
-            expectZeroTailEntries(*changelog, 12);
-            EXPECT_EQ(fs::file_size(first_file), data_size);
-            EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before + 1);
-
-            const auto status = changelogStatus(*changelog, "changelog_1_5.bin");
-            ASSERT_TRUE(status.has_value());
-            EXPECT_FALSE(status->is_broken);
-
-            /// Overwrite from index 3: the new entry goes into changelog_1_5.bin, after its last record (entry 5). The old
-            /// entries 3-5 stay in the file, and are superseded by the new one.
-            changelog->writeAt(3, getLogEntry("entry_3_rewritten", 31));
-            ASSERT_TRUE(changelog->flush());
-            EXPECT_EQ(changelog->size(), 3);
-        }
-
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
-        ASSERT_EQ(changelog->size(), 3);
-        EXPECT_EQ(changelog->entryAt(1)->get_term(), 10);
-        EXPECT_EQ(changelog->entryAt(2)->get_term(), 20);
-        EXPECT_EQ(changelog->entryAt(3)->get_term(), 31);
-    }
-}
-
-/// An all-zero header followed by non-zero data is a hole where a record was written, not the end of the file.
-/// It is a read error, as on master: the file is broken at its end, and it is not truncated.
-TYPED_TEST(CoordinationChangelogTest, ZeroHoleIsNotCleanEnd)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    for (const bool force_serial : {true, false})
-    {
-        SCOPED_TRACE(serialOrParallelTrace(force_serial));
-
-        ChangelogDirTest test("./logs");
-        this->setLogDirectory("./logs");
-        const auto settings = zeroTailSettings(/*rotate_interval=*/5);
-
-        /// changelog_1_5.bin has entries 1-5, changelog_6_10.bin has entries 6-7
-        writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 7);
-        const std::string last_file = "./logs/changelog_6_10.bin";
-        const auto data_size = fs::file_size(last_file);
-
-        /// All records have the same size. Zero the header of entry 7, its blob stays.
-        ASSERT_EQ(data_size % 2, 0u);
-        overwriteWithZeroBytes(last_file, data_size / 2, ZERO_TAIL_TEST_HEADER_BYTES);
-
-        const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
-        {
-            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
-            ASSERT_EQ(changelog->size(), 6);
-
-            const auto status = changelogStatus(*changelog, "changelog_6_10.bin");
-            ASSERT_TRUE(status.has_value());
-            EXPECT_TRUE(status->is_broken);
-
-            EXPECT_EQ(fs::file_size(last_file), data_size);
-            EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before);
-
-            /// The broken file is not appended to: the next entry goes into a new file.
-            appendZeroTailEntries(*changelog, 7, 7);
-        }
-
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
-        expectZeroTailEntries(*changelog, 7);
-        EXPECT_EQ(fs::file_size(last_file), data_size);
-        EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before);
-    }
-}
-
-/// A torn record followed by zeros is not a zero tail: the file ends with a read error, as on master.
-TYPED_TEST(CoordinationChangelogTest, ZeroTailAfterTornRecord)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    for (const bool force_serial : {true, false})
-    {
-        SCOPED_TRACE(serialOrParallelTrace(force_serial));
-
-        ChangelogDirTest test("./logs");
-        this->setLogDirectory("./logs");
-        const auto settings = zeroTailSettings(/*rotate_interval=*/5);
-
-        writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 7);
-        const std::string last_file = "./logs/changelog_6_10.bin";
-        const auto data_size = fs::file_size(last_file);
-
-        /// The first 20 bytes of the first record (checksum, version, index and a part of the term), then zeros.
-        appendBytes(last_file, readFirstBytes("./logs/changelog_1_5.bin", 20));
-        appendZeroBytes(last_file, 1024 * 1024);
-        const auto size_with_garbage = fs::file_size(last_file);
-        ASSERT_EQ(size_with_garbage, data_size + 20 + 1024 * 1024);
-
-        const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
-        expectZeroTailEntries(*changelog, 7);
-
-        const auto status = changelogStatus(*changelog, "changelog_6_10.bin");
-        ASSERT_TRUE(status.has_value());
-        EXPECT_TRUE(status->is_broken);
-        EXPECT_EQ(fs::file_size(last_file), size_with_garbage);
-        EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before);
-    }
-}
-
-/// A zero tail before a gap in the sequence of files means lost records, as a clean end before a gap does: the start throws
-/// `CORRUPTED_DATA` and removes nothing. A torn record before the gap is a read error: the files after the gap are removed.
-TYPED_TEST(CoordinationChangelogTest, ZeroTailBeforeGap)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    for (const bool force_serial : {true, false})
-    {
-        for (const bool torn_record : {false, true})
-        {
-            SCOPED_TRACE(serialOrParallelTrace(force_serial) + (torn_record ? ", torn record" : ", zeros"));
-
-            ChangelogDirTest test("./logs");
-            this->setLogDirectory("./logs");
-            const auto settings = zeroTailSettings(/*rotate_interval=*/5);
-
-            /// changelog_1_5.bin, changelog_6_10.bin, changelog_11_15.bin; changelog_6_10.bin is lost
-            writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 12);
-            fs::remove("./logs/changelog_6_10.bin");
-            const std::string first_file = "./logs/changelog_1_5.bin";
-            if (torn_record)
-                appendBytes(first_file, readFirstBytes(first_file, 20));
-            appendZeroBytes(first_file, 1024 * 1024);
-
-            if (!torn_record)
-            {
-                try
-                {
-                    openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
-                    ADD_FAILURE() << "the start did not throw";
-                }
-                catch (const DB::Exception & e)
-                {
-                    EXPECT_EQ(e.code(), DB::ErrorCodes::CORRUPTED_DATA);
-                }
-                EXPECT_TRUE(fs::exists("./logs/changelog_11_15.bin"));
-                continue;
-            }
-
-            {
-                auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
-                expectZeroTailEntries(*changelog, 5);
-                EXPECT_FALSE(fs::exists("./logs/changelog_11_15.bin"));
-                const auto status = changelogStatus(*changelog, "changelog_1_5.bin");
-                ASSERT_TRUE(status.has_value());
-                EXPECT_TRUE(status->is_broken);
-                appendZeroTailEntries(*changelog, 6, 6);
-            }
-
-            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
-            expectZeroTailEntries(*changelog, 6);
-        }
-    }
-}
-
-/// A crash right after a rotation leaves a new file that has zeros and no record: the zero tail starts at position 0, and the file has no
-/// entry. The start must not throw, and must not lose the entries of the previous file. The code takes this path: the file is read as an
-/// empty one (`first_read_index == 0`, it does not become the last read file), its zero tail is truncated to 0 bytes (or, if the truncation
-/// fails, the file is marked `broken_at_end`), and then the writer, which has to start a new file at index 6 because the previous one is
-/// complete, finds no file at that index (the start removed this very file, which is empty after the cut) and makes a new one of the same
-/// name, with a new description (`rotate`). So the file is the active file at the end, and it is not broken.
-TYPED_TEST(CoordinationChangelogTest, ZeroTailOnlyFile)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    for (const bool force_serial : {true, false})
-    {
-        for (const bool truncate_fails : {false, true})
-        {
-            SCOPED_TRACE(serialOrParallelTrace(force_serial) + (truncate_fails ? ", truncation fails" : ", truncation works"));
-
-            ChangelogDirTest test("./logs");
-            this->setLogDirectory("./logs");
-            const auto settings = zeroTailSettings(/*rotate_interval=*/5);
-
-            /// changelog_1_5.bin is complete; changelog_6_10.bin has only zeros
-            writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 5);
-            const std::string zero_file = "./logs/changelog_6_10.bin";
-            appendZeroBytes(zero_file, 1024 * 1024);
-
-            if (truncate_fails)
-                DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_zero_tail_truncate_error);
-            SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_zero_tail_truncate_error));
-
-            const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
-            {
-                std::unique_ptr<DB::Changelog> changelog;
-                ASSERT_NO_THROW(changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial));
-                expectZeroTailEntries(*changelog, 5);
-                EXPECT_EQ(
-                    profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations),
-                    truncations_before + (truncate_fails ? 0 : 1));
-
-                const auto status = changelogStatus(*changelog, "changelog_6_10.bin");
-                ASSERT_TRUE(status.has_value());
-                EXPECT_TRUE(status->active);
-                EXPECT_FALSE(status->is_broken);
-                EXPECT_EQ(fs::file_size(zero_file), 0u);
-
-                /// The writer continues in this file
-                appendZeroTailEntries(*changelog, 6, 7);
-                EXPECT_GT(fs::file_size(zero_file), 0u);
-            }
-
-            DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_zero_tail_truncate_error);
-            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, force_serial);
-            expectZeroTailEntries(*changelog, 7);
-        }
-    }
-}
-
-/// An empty `.bin` file that a run without appends left, and then `compress_logs` is turned on: the new file is a `.zstd` one. (The
-/// rotation at the start used to reuse the description of the empty file, and wrote zstd data into the `.bin` file. Now the start
-/// removes the empty file before the rotation.)
-TYPED_TEST(CoordinationChangelogTest, EmptyFileThenCompressLogs)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    /// changelog_1_5.bin is complete, and a run without appends leaves the empty changelog_6_10.bin
-    writeZeroTailEntries(this->log, this->keeper_context, zeroTailSettings(/*rotate_interval=*/5), 1, 5);
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, zeroTailSettings(5), /*force_serial=*/true);
-        expectZeroTailEntries(*changelog, 5);
-    }
-    ASSERT_TRUE(fs::exists("./logs/changelog_6_10.bin"));
-    ASSERT_EQ(fs::file_size("./logs/changelog_6_10.bin"), 0u);
-
-    const auto compressed_settings = zeroTailSettings(5, /*compress_logs=*/true);
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, compressed_settings, /*force_serial=*/true);
-        expectZeroTailEntries(*changelog, 5);
-        appendZeroTailEntries(*changelog, 6, 7);
-    }
-
-    EXPECT_FALSE(fs::exists("./logs/changelog_6_10.bin"));
-    EXPECT_TRUE(fs::exists("./logs/changelog_6_10.bin.zstd"));
-
-    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, compressed_settings, /*force_serial=*/true);
-    expectZeroTailEntries(*changelog, 7);
-}
-
-/// A zero-only spare whose zero tail could not be cut, then `compress_logs` on: the rotation must not reuse its `.bin` file (the
-/// file has bytes, so the start moves it to `detached` before the rotation).
-TYPED_TEST(CoordinationChangelogTest, ZeroTailOnlyFileThenCompressLogsAfterTruncateFailure)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    writeZeroTailEntries(this->log, this->keeper_context, zeroTailSettings(/*rotate_interval=*/5), 1, 5);
-
-    /// A process killed just after rotation can leave a prefilled file with no records.
-    appendZeroBytes("./logs/changelog_6_10.bin", 64 * 1024);
-
-    const auto compressed_settings = zeroTailSettings(/*rotate_interval=*/5, /*compress_logs=*/true);
-    {
-        std::unique_ptr<DB::Changelog> changelog;
-        {
-            DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_zero_tail_truncate_error);
-            SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_zero_tail_truncate_error));
-            changelog = openZeroTailChangelog(this->log, this->keeper_context, compressed_settings, /*force_serial=*/true);
-        }
-
-        expectZeroTailEntries(*changelog, 5);
-        appendZeroTailEntries(*changelog, 6, 7);
-    }
-
-    EXPECT_TRUE(fs::exists("./logs/changelog_6_10.bin.zstd"));
-    EXPECT_FALSE(fs::exists("./logs/changelog_6_10.bin"));
-    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, compressed_settings, /*force_serial=*/true);
-    expectZeroTailEntries(*changelog, 7);
-}
-
-/// A file that is not finished, and a leftover file after it that has no record, which the start reads as a file with no record
-/// (not as a gap): an empty file that a run with the other `compress_logs` left (that run did not continue the file, and made
-/// the next one at the start), a file with a torn first record, or a file with only zeros whose cut failed. The next start
-/// continues the file that is not finished, and all entries are read back after a restart, also when the appends go past the start
-/// index of the leftover. The start removes an empty leftover, and moves one with bytes to `detached`: a `writeAt` into the
-/// continued file rewrites that file, and the leftover must not stay between the files, where `writeAt` would pick it for the
-/// indexes of the continued file.
-TYPED_TEST(CoordinationChangelogTest, EmptyFileAfterContinuedFile)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    enum class Leftover
-    {
-        Empty,
-        TornFirstRecord,
-        ZerosOnly,
-    };
-
-    const auto settings = zeroTailSettings(/*rotate_interval=*/5);
-
-    /// changelog_1_5.bin has the entries 1-3, and the leftover starts at index 4. Then `changelog` continues changelog_1_5.bin
-    /// up to `last_index`.
-    const auto make_files = [&](Leftover leftover, uint64_t last_index, std::unique_ptr<DB::Changelog> & changelog) -> std::string
-    {
-        writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 3);
-
-        std::string leftover_name;
-        switch (leftover)
-        {
-            case Leftover::Empty:
-            {
-                /// A run with compress_logs and without appends leaves the empty changelog_4_8.bin.zstd
-                leftover_name = "changelog_4_8.bin.zstd";
-                const auto compressed_settings = zeroTailSettings(/*rotate_interval=*/5, /*compress_logs=*/true);
-                auto compressed_changelog
-                    = openZeroTailChangelog(this->log, this->keeper_context, compressed_settings, /*force_serial=*/true);
-                expectZeroTailEntries(*compressed_changelog, 3);
-                break;
-            }
-            case Leftover::TornFirstRecord:
-                /// The first 20 bytes of a real record, then zeros
-                leftover_name = "changelog_4_8.bin";
-                appendBytes("./logs/" + leftover_name, readFirstBytes("./logs/changelog_1_5.bin", 20));
-                appendZeroBytes("./logs/" + leftover_name, 64 * 1024);
-                break;
-            case Leftover::ZerosOnly:
-                leftover_name = "changelog_4_8.bin";
-                appendZeroBytes("./logs/" + leftover_name, 64 * 1024);
-                break;
-        }
-        EXPECT_TRUE(fs::exists("./logs/" + leftover_name));
-        if (leftover == Leftover::Empty)
-            EXPECT_EQ(fs::file_size("./logs/" + leftover_name), 0u);
-
-        {
-            /// The cut of the zeros fails: the file stays as it is
-            if (leftover == Leftover::ZerosOnly)
-                DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_zero_tail_truncate_error);
-            SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_zero_tail_truncate_error));
-
-            changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-        }
-        expectZeroTailEntries(*changelog, 3);
-        appendZeroTailEntries(*changelog, 4, last_index);
-        return leftover_name;
-    };
-
-    /// The files of the log directory, and the files that the start moved to `detached` (an empty leftover is removed)
-    const auto list_files = [](const std::string & directory)
-    {
-        std::set<std::string> files;
-        for (const auto & file : fs::directory_iterator(directory))
-            if (file.path().filename() != "detached")
-                files.insert(file.path().filename());
-        return files;
-    };
-    const auto list_detached = []
-    {
-        std::set<std::string> files;
-        if (fs::exists("./logs/detached"))
-            for (const auto & file : fs::recursive_directory_iterator("./logs/detached"))
-                if (file.is_regular_file())
-                    files.insert(file.path().filename());
-        return files;
-    };
-
-    const auto expected_detached = [](Leftover leftover, const std::string & leftover_name)
-    {
-        return leftover == Leftover::Empty ? std::set<std::string>{} : std::set<std::string>{leftover_name};
-    };
-
-    for (const auto leftover : {Leftover::Empty, Leftover::TornFirstRecord, Leftover::ZerosOnly})
-    {
-        SCOPED_TRACE(fmt::format("leftover {}", static_cast<int>(leftover)));
-
-        for (const uint64_t last_index : {4, 7})
-        {
-            SCOPED_TRACE("append up to " + std::to_string(last_index));
-
-            ChangelogDirTest test("./logs");
-            this->setLogDirectory("./logs");
-            std::unique_ptr<DB::Changelog> changelog;
-            std::string leftover_name;
-            ASSERT_NO_FATAL_FAILURE(leftover_name = make_files(leftover, last_index, changelog));
-            changelog.reset();
-            EXPECT_EQ(list_detached(), expected_detached(leftover, leftover_name));
-
-            changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-            expectZeroTailEntries(*changelog, last_index);
-        }
-
-        /// changelog_1_5.bin has the entries 1-5 and changelog_6_10.bin the entries 6-7. A rewrite at 4 or 5 (a Raft log conflict)
-        /// goes into changelog_1_5.bin and removes changelog_6_10.bin: no other file has an entry of changelog_1_5.bin.
-        for (const uint64_t rewrite_index : {4, 5})
-        {
-            SCOPED_TRACE("rewrite at " + std::to_string(rewrite_index));
-
-            ChangelogDirTest test("./logs");
-            this->setLogDirectory("./logs");
-            constexpr uint64_t new_term = 1000;
-            std::string leftover_name;
-            {
-                std::unique_ptr<DB::Changelog> changelog;
-                ASSERT_NO_FATAL_FAILURE(leftover_name = make_files(leftover, /*last_index=*/7, changelog));
-                ASSERT_TRUE(fs::exists("./logs/changelog_6_10.bin"));
-                changelog->writeAt(rewrite_index, getLogEntry("rewritten", new_term));
-                ASSERT_TRUE(changelog->flush());
-            }
-
-            EXPECT_EQ(list_files("./logs"), std::set<std::string>{"changelog_1_5.bin"});
-            EXPECT_EQ(list_detached(), expected_detached(leftover, leftover_name));
-
-            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-            ASSERT_EQ(changelog->size(), rewrite_index);
-            for (uint64_t i = 1; i < rewrite_index; ++i)
-                EXPECT_EQ(changelog->entryAt(i)->get_term(), i * 10) << "index " << i;
-            EXPECT_EQ(changelog->entryAt(rewrite_index)->get_term(), new_term);
-        }
-    }
-}
-
-/// A file whose first record is torn (a crash in the first write after a rotation), then `compress_logs` is switched. The file is
-/// read as one with no record, and the rotation into its start index must not reuse its name and encoding: the start moves the file
-/// to `detached` before the rotation.
-TYPED_TEST(CoordinationChangelogTest, TornFirstRecordThenOtherCompressLogs)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    for (const bool compress_after : {true, false})
-    {
-        SCOPED_TRACE(compress_after ? "compress_logs turned on" : "compress_logs turned off");
-
-        ChangelogDirTest test("./logs");
-        this->setLogDirectory("./logs");
-        const auto settings_before = zeroTailSettings(/*rotate_interval=*/5, /*compress_logs=*/!compress_after);
-        const auto settings_after = zeroTailSettings(/*rotate_interval=*/5, /*compress_logs=*/compress_after);
-        const std::string extension_before = compress_after ? ".bin" : ".bin.zstd";
-        const std::string extension_after = compress_after ? ".bin.zstd" : ".bin";
-
-        /// changelog_1_5 is complete; changelog_6_10 has the first 20 bytes of a record (or of a zstd frame), then zeros
-        writeZeroTailEntries(this->log, this->keeper_context, settings_before, 1, 5);
-        const std::string torn_file = "./logs/changelog_6_10" + extension_before;
-        ASSERT_FALSE(fs::exists(torn_file));
-        appendBytes(torn_file, readFirstBytes("./logs/changelog_1_5" + extension_before, 20));
-        appendZeroBytes(torn_file, 64 * 1024);
-
-        {
-            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings_after, /*force_serial=*/true);
-            expectZeroTailEntries(*changelog, 5);
-            appendZeroTailEntries(*changelog, 6, 7);
-        }
-
-        EXPECT_FALSE(fs::exists(torn_file));
-        EXPECT_TRUE(fs::exists("./logs/changelog_6_10" + extension_after));
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings_after, /*force_serial=*/true);
-        expectZeroTailEntries(*changelog, 7);
-    }
-}
-
-/// Raw zeros that are appended to a compressed file do not become a zero tail: the reader works on the decompressed stream,
-/// where they are not a record header, and `truncateZeroTail` is not reached for a compressed file (its branch for such a file
-/// is only a guard). The prefill never makes a compressed file either (`compress_logs` closes its gate). What the
-/// zstd reader (`src/IO`, not changed by this branch) makes of the zeros is not what this test is about. It pins what is certain:
-/// the start does not throw, the entries 1-7 are read, and nothing is truncated.
-TYPED_TEST(CoordinationChangelogTest, ZeroTailCompressed)
-{
-    if constexpr (!TestFixture::enable_compression)
-        GTEST_SKIP() << "compressed changelogs only";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    const auto settings = zeroTailSettings(/*rotate_interval=*/5, /*compress_logs=*/true);
-
-    writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 7);
-    const std::string last_file = "./logs/changelog_6_10.bin.zstd";
-    ASSERT_TRUE(fs::exists(last_file));
-    appendZeroBytes(last_file, 1024 * 1024);
-
-    const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
-    {
-        std::unique_ptr<DB::Changelog> changelog;
-        ASSERT_NO_THROW(changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true));
-        expectZeroTailEntries(*changelog, 7);
-        EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before);
-
-        appendZeroTailEntries(*changelog, 8, 9);
-    }
-
-    /// Observed, not asserted: whether entries 8 and 9 are read back after the restart.
-    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-    std::cerr << "ZeroTailCompressed: entries after the restart: " << changelog->size() << " (9 means that 8 and 9 survived)\n";
-    this->RecordProperty("entries_after_restart", static_cast<int>(changelog->size()));
-    EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before);
-}
-
-/// When the truncation fails, nothing may be appended after the zeros, in the last file and in the files after it:
-/// the file is `broken_at_end` as long as it keeps its zero tail.
-TYPED_TEST(CoordinationChangelogTest, ZeroTailTruncateFails)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    const auto settings = zeroTailSettings(/*rotate_interval=*/5);
-
-    /// changelog_1_5.bin has entries 1-5, changelog_6_10.bin has entries 6-7 and then the zeros
-    writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 7);
-    const std::string zero_tail_file = "./logs/changelog_6_10.bin";
-    const auto data_size = fs::file_size(zero_tail_file);
-    appendZeroBytes(zero_tail_file, 1024 * 1024);
-    const auto size_with_zeros = fs::file_size(zero_tail_file);
-
-    const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
-
-    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_zero_tail_truncate_error);
-    SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_zero_tail_truncate_error));
-
-    /// Restart 1: the zero-tail file is the last one. It is broken, and the entries 8-9 go to a new file.
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/false);
-        expectZeroTailEntries(*changelog, 7);
-
-        const auto status = changelogStatus(*changelog, "changelog_6_10.bin");
-        ASSERT_TRUE(status.has_value());
-        EXPECT_TRUE(status->is_broken);
-
-        appendZeroTailEntries(*changelog, 8, 9);
-        EXPECT_TRUE(fs::exists("./logs/changelog_8_12.bin"));
-    }
-    EXPECT_EQ(fs::file_size(zero_tail_file), size_with_zeros);
-    EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before);
-
-    /// Restart 2: the zero-tail file is not the last one any more, and it is still broken.
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/false);
-        expectZeroTailEntries(*changelog, 9);
-
-        const auto status = changelogStatus(*changelog, "changelog_6_10.bin");
-        ASSERT_TRUE(status.has_value());
-        EXPECT_TRUE(status->is_broken);
-        EXPECT_FALSE(status->active);
-    }
-    EXPECT_EQ(fs::file_size(zero_tail_file), size_with_zeros);
-    EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before);
-
-    /// Restart 3, the failpoint is off: the next start truncates the old zero tail.
-    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_zero_tail_truncate_error);
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/false);
-        expectZeroTailEntries(*changelog, 9);
-
-        const auto status = changelogStatus(*changelog, "changelog_6_10.bin");
-        ASSERT_TRUE(status.has_value());
-        EXPECT_FALSE(status->is_broken);
-    }
-    EXPECT_EQ(fs::file_size(zero_tail_file), data_size);
-    EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before + 1);
-}
-
-/// `Changelog::spliceChangelog` (used by `keeper-utils`) ends a source file at its zero tail, and does not copy it.
-TYPED_TEST(CoordinationChangelogTest, SpliceChangelogStopsAtZeroTail)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    ChangelogDirTest dest_dir("./logs_dest");
-    this->setLogDirectory("./logs");
-    const auto settings = zeroTailSettings(/*rotate_interval=*/10);
-
-    writeZeroTailEntries(this->log, this->keeper_context, settings, 1, 7);
-    const auto data_size = fs::file_size("./logs/changelog_1_10.bin");
-    appendZeroBytes("./logs/changelog_1_10.bin", 1024 * 1024);
-
-    /// The path is relative to the disk
-    auto source = DB::Changelog::getChangelogFileDescription("changelog_1_10.bin");
-    source->disk = std::make_shared<DB::DiskLocal>("Src", "./logs");
-
-    auto destination = std::make_shared<DB::ChangelogFileDescription>();
-    destination->prefix = "changelog";
-    destination->from_log_index = 1;
-    destination->to_log_index = 7;
-    destination->extension = "bin";
-    destination->is_compressed = false;
-    destination->path = "changelog_1_7.bin";
-    destination->disk = std::make_shared<DB::DiskLocal>("Dst", "./logs_dest");
-
-    DB::Changelog::spliceChangelog(source, destination);
-
-    EXPECT_EQ(fs::file_size("./logs_dest/changelog_1_7.bin"), data_size);
-
-    this->setLogDirectory("./logs_dest");
-    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-    expectZeroTailEntries(*changelog, 7);
-}
-
-#ifdef OS_LINUX
-
-// Prefill of the next file: a background thread writes zeros into a spare file (`ChangelogPrefiller`), and at a rotation the
-// writer renames the spare to the name of the new segment and writes over the zeros. A crash leaves zeros after the last record
-// of the last file, and the startup read cuts them off.
-
-namespace
-{
-
-/// Waits until the condition is true, or fails the test after 60 seconds.
-template <typename Condition>
-void waitUntilTrue(Condition && condition)
-{
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-    while (!condition())
-    {
-        ASSERT_LT(std::chrono::steady_clock::now(), deadline) << "timeout";
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-}
-
-/// `max_size` is small, so that a file is preallocated and a spare is written fast.
-DB::LogFileSettings prefillSettings(
-    uint64_t rotate_interval,
-    bool prefill_next_file = true,
-    bool compress_logs = false,
-    uint64_t max_size = 1024 * 1024,
-    uint64_t startup_wait_ms = 10000)
-{
-    return DB::LogFileSettings{
-        .force_sync = true,
-        .compress_logs = compress_logs,
-        .rotate_interval = rotate_interval,
-        .max_size = max_size,
-        .overallocate_size = 1024 * 1024,
-        .startup_read_max_streams = 4,
-        .prefill_next_file = prefill_next_file,
-        .prefill_startup_wait_ms = startup_wait_ms};
-}
-
-const char * const PREFILL_SPARE_FILE = "./logs/tmp_zero_filled_changelog.bin";
-
-UInt64 prefilledFiles()
-{
-    return profileEventValue(ProfileEvents::KeeperChangelogPrefilledFiles);
-}
-
-UInt64 prefilledFilesNotReady()
-{
-    return profileEventValue(ProfileEvents::KeeperChangelogPrefilledFileNotReady);
-}
-
-/// The file ends with zeros: its last 37 bytes are zero. A record never ends with that many zero bytes.
-bool endsWithZeroHeader(const std::string & path)
-{
-    const size_t size = fs::file_size(path);
-    if (size < ZERO_TAIL_TEST_HEADER_BYTES)
-        return false;
-
-    std::ifstream file(path, std::ios::binary);
-    file.seekg(static_cast<std::streamoff>(size - ZERO_TAIL_TEST_HEADER_BYTES));
-    std::string tail(ZERO_TAIL_TEST_HEADER_BYTES, '\1');
-    file.read(tail.data(), static_cast<std::streamsize>(tail.size()));
-    return std::all_of(tail.begin(), tail.end(), [](char c) { return c == 0; });
-}
-
-/// Entry `i` has a payload of 2 KiB.
-LogEntryPtr prefillEntry(uint64_t index)
-{
-    return getLogEntry(std::string(2048, static_cast<char>('a' + index % 26)), index * 10);
-}
-
-/// An entry with another term and another payload than `prefillEntry(index)` has.
-LogEntryPtr rewrittenEntry(uint64_t index)
-{
-    return getLogEntry(std::string(1500, 'W') + std::to_string(index), index * 10 + 7);
-}
-
-bool sameEntry(const LogEntryPtr & lhs, const LogEntryPtr & rhs)
-{
-    if (!lhs || !rhs || lhs->get_term() != rhs->get_term() || lhs->get_buf().size() != rhs->get_buf().size())
-        return false;
-    return std::memcmp(lhs->get_buf().data_begin(), rhs->get_buf().data_begin(), lhs->get_buf().size()) == 0;
-}
-
-/// Appends the entries [first, last] made by `prefillEntry`, and waits until they are durable.
-void appendPrefillEntries(DB::Changelog & changelog, uint64_t first, uint64_t last)
-{
-    ASSERT_EQ(changelog.getNextEntryIndex(), first);
-    for (uint64_t i = first; i <= last; ++i)
-        changelog.appendEntry(i, prefillEntry(i));
-    ASSERT_TRUE(changelog.flush());
-}
-
-/// The changelog has exactly the entries [1, count] made by `prefillEntry`.
-void expectPrefillEntries(const DB::Changelog & changelog, uint64_t count)
-{
-    ASSERT_EQ(changelog.size(), count);
-    for (uint64_t i = 1; i <= count; ++i)
-        EXPECT_TRUE(sameEntry(changelog.entryAt(i), prefillEntry(i))) << "index " << i;
-}
-
-/// The changelog files of the directory
-std::vector<std::string> changelogFiles(const std::string & directory)
-{
-    std::vector<std::string> result;
-    for (const auto & entry : fs::directory_iterator(directory))
-        if (entry.path().filename().string().starts_with("changelog_"))
-            result.push_back(entry.path().string());
-    std::sort(result.begin(), result.end());
-    return result;
-}
-
-}
-
-/// Every rotation that finds a spare ready uses it. After a clean close no file ends with zeros, the spare is gone, and a restart
-/// reads everything, with the setting on and off.
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileUsedAtRotation)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    const auto settings = prefillSettings(/*rotate_interval=*/5);
-
-    const auto prefilled_before = prefilledFiles();
-    const auto zero_fill_bytes_before = profileEventValue(ProfileEvents::KeeperChangelogZeroFillBytes);
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-        appendPrefillEntries(*changelog, 1, 5);
-
-        /// The rotation of each of the next files has a spare that is ready
-        for (uint64_t first = 6; first <= 16; first += 5)
-        {
-            waitUntilTrue([&] { return changelog->isPrefilledFileReadyForTests(); });
-            appendPrefillEntries(*changelog, first, first + 4);
-        }
-
-        EXPECT_GE(prefilledFiles(), prefilled_before + 3);
-        EXPECT_GT(profileEventValue(ProfileEvents::KeeperChangelogZeroFillBytes), zero_fill_bytes_before);
-        expectPrefillEntries(*changelog, 20);
-    }
-
-    /// The files that were finished, and the last one, have no zeros after their last record
-    const auto files = changelogFiles("./logs");
-    EXPECT_EQ(files.size(), 4u);
-    for (const auto & file : files)
-        EXPECT_FALSE(endsWithZeroHeader(file)) << file;
-    EXPECT_FALSE(fs::exists(PREFILL_SPARE_FILE));
-
-    const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
-    for (const bool prefill : {true, false})
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(5, prefill), /*force_serial=*/false);
-        expectPrefillEntries(*changelog, 20);
-    }
-    EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before);
-}
-
-/// What a crash leaves: a copy of the directory of a running changelog, whose active file is a prefilled one, has zeros after the
-/// last record (and a spare file). It is read to the last record, with the setting on and off, the zeros are truncated, the spare is
-/// removed, and the writer goes on in the same file.
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileCrashCopyReadsClean)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    ChangelogDirTest copy_with_prefill("./logs_crash_on");
-    ChangelogDirTest copy_without_prefill("./logs_crash_off");
-    this->setLogDirectory("./logs");
-    const auto settings = prefillSettings(/*rotate_interval=*/10);
-
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-        appendPrefillEntries(*changelog, 1, 10);
-
-        /// The active file is the spare that is taken at this rotation
-        waitUntilTrue([&] { return changelog->isPrefilledFileReadyForTests(); });
-        const auto prefilled_before = prefilledFiles();
-        appendPrefillEntries(*changelog, 11, 14);
-        ASSERT_EQ(prefilledFiles(), prefilled_before + 1);
-
-        const std::string active_file = "./logs/changelog_11_20.bin";
-        ASSERT_TRUE(endsWithZeroHeader(active_file));
-
-        fs::copy("./logs", "./logs_crash_on", fs::copy_options::recursive | fs::copy_options::overwrite_existing);
-        fs::copy("./logs", "./logs_crash_off", fs::copy_options::recursive | fs::copy_options::overwrite_existing);
-    }
-
-    /// After the clean close the file has no zeros: this is the size of the data
-    const auto data_size = fs::file_size("./logs/changelog_11_20.bin");
-    ASSERT_GT(fs::file_size("./logs_crash_on/changelog_11_20.bin"), data_size);
-    ASSERT_GT(fs::file_size("./logs_crash_off/changelog_11_20.bin"), data_size);
-
-    for (const bool prefill : {true, false})
-    {
-        SCOPED_TRACE(prefill ? "restart with prefill" : "restart without prefill");
-
-        const std::string directory = prefill ? "./logs_crash_on" : "./logs_crash_off";
-        this->setLogDirectory(directory);
-        const auto restart_settings = prefillSettings(10, prefill);
-
-        const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
-        {
-            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, restart_settings, /*force_serial=*/true);
-            expectPrefillEntries(*changelog, 14);
-            EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before + 1);
-
-            /// With prefill the file is finished at the start, and has the name of the last entry that is in it
-            const std::string old_name = prefill ? "changelog_11_14.bin" : "changelog_11_20.bin";
-            EXPECT_EQ(fs::file_size(directory + "/" + old_name), data_size);
-
-            const auto status = changelogStatus(*changelog, old_name);
-            ASSERT_TRUE(status.has_value());
-            EXPECT_FALSE(status->is_broken);
-
-            /// With prefill on the file is not continued (a prefilled file is never written in append mode): the entries go to a new
-            /// file that starts after it, which is prefilled. Without it, the writer goes on in the same file.
-            const auto prefilled_before = prefilledFiles();
-            appendPrefillEntries(*changelog, 15, 16);
-            EXPECT_EQ(changelogFiles(directory).size(), prefill ? 3u : 2u);
-            if (prefill)
-            {
-                EXPECT_EQ(fs::file_size(directory + "/changelog_11_14.bin"), data_size);
-                EXPECT_TRUE(fs::exists(directory + "/changelog_15_24.bin"));
-            }
-            else
-            {
-                EXPECT_GT(fs::file_size(directory + "/changelog_11_20.bin"), data_size);
-            }
-            EXPECT_EQ(prefilledFiles(), prefilled_before);
-        }
-
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, restart_settings, /*force_serial=*/true);
-        expectPrefillEntries(*changelog, 16);
-    }
-}
-
-/// The thread of the preparer is paused: no spare is ready, and the rotations use the usual way, and are counted.
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileNotReady)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    /// The rotation at the start does not wait: the thread is paused
-    const auto settings = prefillSettings(/*rotate_interval=*/5, /*prefill_next_file=*/true, /*compress_logs=*/false, 1024 * 1024, /*startup_wait_ms=*/0);
-
-    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_prefill_before_write);
-
-    const auto prefilled_before = prefilledFiles();
-    const auto not_ready_before = prefilledFilesNotReady();
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-
-        /// Declared after the changelog, so it releases the paused thread before the changelog waits for it.
-        SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_prefill_before_write));
-        DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_prefill_before_write);
-
-        /// 3 files: the first one at the start of the changelog, and two rotations
-        appendPrefillEntries(*changelog, 1, 12);
-        EXPECT_FALSE(changelog->isPrefilledFileReadyForTests());
-        EXPECT_GE(prefilledFilesNotReady(), not_ready_before + 3);
-        EXPECT_EQ(prefilledFiles(), prefilled_before);
-        expectPrefillEntries(*changelog, 12);
-    }
-
-    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(5, /*prefill_next_file=*/false), /*force_serial=*/true);
-    expectPrefillEntries(*changelog, 12);
-}
-
-/// The zeros cannot be written: no spare, no file of it is left, and the rotations work.
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileError)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    const auto settings = prefillSettings(/*rotate_interval=*/5);
-
-    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_prefill_write_error);
-    SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_prefill_write_error));
-
-    const auto prefilled_before = prefilledFiles();
-    const auto microseconds_before = profileEventValue(ProfileEvents::KeeperChangelogZeroFillMicroseconds);
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-
-        /// The thread tried and failed. It tries again only when a rotation asks for a spare.
-        waitUntilTrue([&] { return profileEventValue(ProfileEvents::KeeperChangelogZeroFillMicroseconds) > microseconds_before; });
-        waitUntilTrue([&] { return !fs::exists(PREFILL_SPARE_FILE); });
-        EXPECT_FALSE(changelog->isPrefilledFileReadyForTests());
-
-        appendPrefillEntries(*changelog, 1, 12);
-        expectPrefillEntries(*changelog, 12);
-        EXPECT_EQ(prefilledFiles(), prefilled_before);
-    }
-
-    EXPECT_FALSE(fs::exists(PREFILL_SPARE_FILE));
-    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(5, /*prefill_next_file=*/false), /*force_serial=*/true);
-    expectPrefillEntries(*changelog, 12);
-}
-
-/// A spare file that a crash left (complete, or half written, or garbage) is removed at the start, and is never read as a changelog.
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileLeftoverRemovedAtStart)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(5, false), /*force_serial=*/true);
-        appendPrefillEntries(*changelog, 1, 3);
-    }
-
-    for (const bool zeros : {true, false})
-    {
-        SCOPED_TRACE(zeros ? "a spare with zeros" : "a spare with garbage");
-
-        const std::string content = zeros ? std::string(256 * 1024, '\0') : std::string(1000, '\xAB');
-        appendBytes(PREFILL_SPARE_FILE, content);
-        ASSERT_TRUE(fs::exists(PREFILL_SPARE_FILE));
-
-        /// The setting is off, so that no new spare is made: the file is removed by the start, not by the preparer
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(5, false), /*force_serial=*/true);
-        EXPECT_FALSE(fs::exists(PREFILL_SPARE_FILE));
-        expectPrefillEntries(*changelog, 3);
-    }
-
-    /// With the setting on, the leftover is removed, and a new spare is made, which is not read as a changelog either
-    appendZeroBytes(PREFILL_SPARE_FILE, 256 * 1024);
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(5), /*force_serial=*/true);
-        expectPrefillEntries(*changelog, 3);
-        appendPrefillEntries(*changelog, 4, 12);
-        expectPrefillEntries(*changelog, 12);
-    }
-    EXPECT_FALSE(fs::exists(PREFILL_SPARE_FILE));
-}
-
-/// With `compress_logs` on there is no thread and no spare, and no zeros in the files: zeros before the first record of a compressed
-/// file would be misread (after an unclosed zstd frame they decode as empty blocks).
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileOffForCompressedLogs)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    const auto settings = prefillSettings(/*rotate_interval=*/5, /*prefill_next_file=*/true, /*compress_logs=*/true);
-
-    const auto prefilled_before = prefilledFiles();
-    const auto not_ready_before = prefilledFilesNotReady();
-    const auto zero_fill_bytes_before = profileEventValue(ProfileEvents::KeeperChangelogZeroFillBytes);
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-        appendPrefillEntries(*changelog, 1, 20);
-        EXPECT_FALSE(changelog->isPrefilledFileReadyForTests());
-        EXPECT_FALSE(fs::exists(PREFILL_SPARE_FILE));
-    }
-
-    EXPECT_EQ(prefilledFiles(), prefilled_before);
-    EXPECT_EQ(prefilledFilesNotReady(), not_ready_before);
-    EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroFillBytes), zero_fill_bytes_before);
-
-    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-    expectPrefillEntries(*changelog, 20);
-}
-
-/// A `write_at` at the first index of a broken file removes that file first, so the rotation makes a new file of the same name,
-/// and it takes the spare.
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileWriteAtBrokenFileStart)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    const auto settings = prefillSettings(/*rotate_interval=*/5);
-
-    /// Entries 1-3 and a torn tail in changelog_1_5.bin; after a restart the entries 4-6 are in changelog_4_8.bin.
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-        appendPrefillEntries(*changelog, 1, 3);
-    }
-    appendBytes("./logs/changelog_1_5.bin", std::string(8, '\x11') + std::string(1, '\0') + std::string(11, '\x22'));
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-        appendPrefillEntries(*changelog, 4, 6);
-    }
-    ASSERT_TRUE(fs::exists("./logs/changelog_4_8.bin"));
-
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-        waitUntilTrue([&] { return changelog->isPrefilledFileReadyForTests(); });
-
-        const auto prefilled_before = prefilledFiles();
-        const auto not_ready_before = prefilledFilesNotReady();
-
-        changelog->writeAt(1, rewrittenEntry(1));
-        ASSERT_TRUE(changelog->flush());
-        for (uint64_t i = 2; i <= 3; ++i)
-            changelog->appendEntry(i, rewrittenEntry(i));
-        ASSERT_TRUE(changelog->flush());
-
-        /// The new file is the spare
-        EXPECT_EQ(prefilledFiles(), prefilled_before + 1);
-        EXPECT_EQ(prefilledFilesNotReady(), not_ready_before);
-
-        const auto status = changelogStatus(*changelog, "changelog_1_5.bin");
-        ASSERT_TRUE(status.has_value());
-        EXPECT_TRUE(status->active);
-        EXPECT_FALSE(status->is_broken);
-        EXPECT_EQ(changelog->size(), 3);
-    }
-
-    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-    ASSERT_EQ(changelog->size(), 3);
-    for (uint64_t i = 1; i <= 3; ++i)
-        EXPECT_TRUE(sameEntry(changelog->entryAt(i), rewrittenEntry(i))) << "index " << i;
-}
-
-/// A `write_at` into a previous file opens it for append. The spare that is ready is not used, and the entries with another term and
-/// payload are read back after a restart.
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileWriteAtPreviousFile)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    const auto settings = prefillSettings(/*rotate_interval=*/5);
-
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-        appendPrefillEntries(*changelog, 1, 5);
-        waitUntilTrue([&] { return changelog->isPrefilledFileReadyForTests(); });
-        appendPrefillEntries(*changelog, 6, 12);
-        waitUntilTrue([&] { return changelog->isPrefilledFileReadyForTests(); });
-
-        /// Overwrite from index 3: the file changelog_1_5.bin is opened for append, and the later files are removed. The new entries
-        /// have other terms and payloads than the old ones, so that the test sees which of them is read back.
-        const auto prefilled_before = prefilledFiles();
-        changelog->writeAt(3, rewrittenEntry(3));
-        ASSERT_TRUE(changelog->flush());
-        for (uint64_t i = 4; i <= 5; ++i)
-            changelog->appendEntry(i, rewrittenEntry(i));
-        ASSERT_TRUE(changelog->flush());
-
-        EXPECT_EQ(prefilledFiles(), prefilled_before);
-        EXPECT_TRUE(changelog->isPrefilledFileReadyForTests());
-        EXPECT_EQ(changelog->size(), 5);
-    }
-
-    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-    ASSERT_EQ(changelog->size(), 5);
-    for (uint64_t i = 1; i <= 5; ++i)
-        EXPECT_TRUE(sameEntry(changelog->entryAt(i), i <= 2 ? prefillEntry(i) : rewrittenEntry(i))) << "index " << i;
-}
-
-/// If `ftruncate` of a finished prefilled file fails, the file keeps its zeros. It is marked `broken_at_end`, so that a `write_at`
-/// into it does not append after the zeros, and rotates instead; after a restart all entries are read back.
-TYPED_TEST(CoordinationChangelogTest, PrefillFinalizeTruncateFails)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    const auto settings = prefillSettings(/*rotate_interval=*/5);
-
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-        appendPrefillEntries(*changelog, 1, 5);
-
-        /// changelog_6_10.bin is the spare
-        waitUntilTrue([&] { return changelog->isPrefilledFileReadyForTests(); });
-        const auto prefilled_before = prefilledFiles();
-        appendPrefillEntries(*changelog, 6, 10);
-        ASSERT_EQ(prefilledFiles(), prefilled_before + 1);
-
-        const std::string prefilled_file = "./logs/changelog_6_10.bin";
-        ASSERT_TRUE(endsWithZeroHeader(prefilled_file));
-
-        /// The rotation finishes changelog_6_10.bin, and its `ftruncate` fails
-        DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_finalize_truncate_error);
-        SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_finalize_truncate_error));
-        appendPrefillEntries(*changelog, 11, 11);
-        DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_finalize_truncate_error);
-
-        EXPECT_TRUE(endsWithZeroHeader(prefilled_file));
-        const auto status = changelogStatus(*changelog, "changelog_6_10.bin");
-        ASSERT_TRUE(status.has_value());
-        EXPECT_TRUE(status->is_broken);
-
-        /// A conflict in the finished file: the new entries must not be appended after its zeros
-        changelog->writeAt(8, rewrittenEntry(8));
-        ASSERT_TRUE(changelog->flush());
-        changelog->appendEntry(9, rewrittenEntry(9));
-        ASSERT_TRUE(changelog->flush());
-        EXPECT_EQ(changelog->size(), 9);
-        EXPECT_TRUE(fs::exists("./logs/changelog_8_12.bin"));
-    }
-
-    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-    ASSERT_EQ(changelog->size(), 9);
-    for (uint64_t i = 1; i <= 9; ++i)
-        EXPECT_TRUE(sameEntry(changelog->entryAt(i), i <= 7 ? prefillEntry(i) : rewrittenEntry(i))) << "index " << i;
-}
-
-/// Without prefill, a failed `ftruncate` of a finished file leaves no zeros after its last record, so the file is not broken at end,
-/// and a later `write_at` into it appends to it.
-TYPED_TEST(CoordinationChangelogTest, FinalizeTruncateFailsWithoutPrefill)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    const auto settings = prefillSettings(/*rotate_interval=*/5, /*prefill_next_file=*/false);
-
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-        appendPrefillEntries(*changelog, 1, 5);
-
-        /// The rotation finishes changelog_1_5.bin, and its `ftruncate` fails
-        DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_finalize_truncate_error);
-        SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_finalize_truncate_error));
-        appendPrefillEntries(*changelog, 6, 6);
-        DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_finalize_truncate_error);
-
-        const auto status = changelogStatus(*changelog, "changelog_1_5.bin");
-        ASSERT_TRUE(status.has_value());
-        EXPECT_FALSE(status->is_broken);
-
-        changelog->writeAt(4, rewrittenEntry(4));
-        ASSERT_TRUE(changelog->flush());
-        EXPECT_EQ(changelog->size(), 4);
-        EXPECT_TRUE(fs::exists("./logs/changelog_1_5.bin"));
-        EXPECT_FALSE(fs::exists("./logs/changelog_4_8.bin"));
-    }
-
-    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-    ASSERT_EQ(changelog->size(), 4);
-    for (uint64_t i = 1; i <= 4; ++i)
-        EXPECT_TRUE(sameEntry(changelog->entryAt(i), i <= 3 ? prefillEntry(i) : rewrittenEntry(i))) << "index " << i;
-}
-
-/// The commit read-ahead parks at the end of the active file, and the next cursor starts at the same position. Its read buffer must
-/// not keep the zeros of a prefilled file, nor the end that a file without prefill had when the buffer was opened.
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileCommitReadAheadAfterPark)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    for (const bool prefill : {true, false})
-    {
-        SCOPED_TRACE(prefill ? "prefill" : "no prefill");
-        ChangelogDirTest test("./logs");
-        this->setLogDirectory("./logs");
-        auto settings = prefillSettings(/*rotate_interval=*/1000, prefill);
-        settings.latest_logs_cache_size_threshold = 1;
-
-        const auto prefilled_before = prefilledFiles();
-        DB::KeeperLogStore changelog(
-            settings,
-            DB::FlushSettings(),
-            DB::ReadAheadSettings{.enabled = false, .serve_wait_timeout_ms = 5000, .commit_window_bytes = 64 * 1024 * 1024},
-            this->keeper_context);
-        changelog.init(0, 0);
-        ASSERT_EQ(prefilledFiles(), prefilled_before + (prefill ? 1 : 0));
-
-        const auto append = [&](uint64_t first, uint64_t last)
-        {
-            for (uint64_t i = first; i <= last; ++i)
-            {
-                auto entry = prefillEntry(i);
-                changelog.append(entry);
-            }
-            changelog.end_of_append_batch(0, 0);
-            waitDurableLogs(changelog);
-            /// The next flush moves the durable entries out of the latest logs cache, so that they are read from the file
-            changelog.end_of_append_batch(0, 0);
-            waitDurableLogs(changelog);
-        };
-        const auto read_for_commit = [&](uint64_t first, uint64_t last)
-        {
-            for (uint64_t i = first; i <= last; ++i)
-                EXPECT_TRUE(sameEntry(changelog.entry_at_ext(i, /*for_commit=*/true), prefillEntry(i))) << "index " << i;
-        };
-
-        const auto readers_before = profileEventValue(ProfileEvents::KeeperLogsReadAheadReadersCreated);
-        const auto from_read_ahead_before = profileEventValue(ProfileEvents::KeeperLogsEntryReadFromCommitReadAhead);
-
-        append(1, 20);
-        ASSERT_EQ(endsWithZeroHeader("./logs/changelog_1_1000.bin"), prefill);
-        /// The fill decodes up to the last record and parks
-        read_for_commit(1, 20);
-
-        append(21, 40);
-        read_for_commit(21, 40);
-
-        /// One reader for both reads: a decode error would retire it, and the next miss would make a new one
-        EXPECT_EQ(profileEventValue(ProfileEvents::KeeperLogsReadAheadReadersCreated), readers_before + 1);
-        /// Almost all entries come from the read-ahead
-        EXPECT_GE(profileEventValue(ProfileEvents::KeeperLogsEntryReadFromCommitReadAhead), from_read_ahead_before + 30);
-    }
-}
-
-/// The rotation at the start of the changelog waits for the first spare: the first file of a new changelog is prefilled, and the
-/// rotations that follow have a spare as soon as they are ready.
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileFirstFileAtStart)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    const auto settings = prefillSettings(/*rotate_interval=*/5);
-
-    const auto prefilled_before = prefilledFiles();
-    const auto not_ready_before = prefilledFilesNotReady();
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-        EXPECT_EQ(prefilledFiles(), prefilled_before + 1);
-        EXPECT_EQ(prefilledFilesNotReady(), not_ready_before);
-
-        appendPrefillEntries(*changelog, 1, 3);
-
-        /// The first file is the prefilled one: it has the zeros after its records
-        EXPECT_TRUE(endsWithZeroHeader("./logs/changelog_1_5.bin"));
-        expectPrefillEntries(*changelog, 3);
-    }
-
-    EXPECT_FALSE(endsWithZeroHeader("./logs/changelog_1_5.bin"));
-}
-
-/// The wait of the rotation at the start is bounded: the thread of the preparer is paused, and the start goes on with the usual way of
-/// a rotation, and counts it.
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileStartupWaitIsBounded)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    const auto settings = prefillSettings(/*rotate_interval=*/5, /*prefill_next_file=*/true, /*compress_logs=*/false, 1024 * 1024, /*startup_wait_ms=*/300);
-
-    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_prefill_before_write);
-
-    const auto prefilled_before = prefilledFiles();
-    const auto not_ready_before = prefilledFilesNotReady();
-
-    Stopwatch watch;
-    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-    const auto elapsed_ms = watch.elapsedMilliseconds();
-
-    /// Declared after the changelog, so it releases the paused thread before the changelog waits for it.
-    SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_prefill_before_write));
-
-    /// It waited. There is no upper bound: the wall clock of the test host says nothing about the bound of the wait.
-    EXPECT_GE(elapsed_ms, 250u);
-    EXPECT_EQ(prefilledFiles(), prefilled_before);
-    EXPECT_EQ(prefilledFilesNotReady(), not_ready_before + 1);
-
-    appendPrefillEntries(*changelog, 1, 3);
-    expectPrefillEntries(*changelog, 3);
-}
-
-/// With prefill on a start does not reopen the last file that was not finished for append: it rotates into a new, prefilled file. With
-/// prefill off the file is continued, as before.
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileRestartDoesNotAppend)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    for (const bool prefill : {true, false})
-    {
-        SCOPED_TRACE(prefill ? "restart with prefill" : "restart without prefill");
-
-        ChangelogDirTest test("./logs");
-        this->setLogDirectory("./logs");
-
-        {
-            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(10, /*prefill_next_file=*/false), /*force_serial=*/true);
-            appendPrefillEntries(*changelog, 1, 3);
-        }
-        const std::string old_file_name = "./logs/changelog_1_10.bin";
-        const auto old_size = fs::file_size(old_file_name);
-
-        /// With prefill the old file is finished at the start: its name has the last entry that is in it
-        const std::string old_file = prefill ? "./logs/changelog_1_3.bin" : old_file_name;
-
-        const auto prefilled_before = prefilledFiles();
-        {
-            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(10, prefill), /*force_serial=*/true);
-            expectPrefillEntries(*changelog, 3);
-            appendPrefillEntries(*changelog, 4, 6);
-
-            if (prefill)
-            {
-                /// The old file is not written, and it is a finished file: it is not active, and it is not broken. The new file
-                /// starts after the last entry of the old one, and it is prefilled.
-                EXPECT_FALSE(fs::exists(old_file_name));
-                EXPECT_EQ(fs::file_size(old_file), old_size);
-                EXPECT_TRUE(fs::exists("./logs/changelog_4_13.bin"));
-                EXPECT_TRUE(endsWithZeroHeader("./logs/changelog_4_13.bin"));
-                EXPECT_EQ(prefilledFiles(), prefilled_before + 1);
-
-                const auto old_status = changelogStatus(*changelog, "changelog_1_3.bin");
-                ASSERT_TRUE(old_status.has_value());
-                EXPECT_FALSE(old_status->active);
-                EXPECT_FALSE(old_status->is_broken);
-                EXPECT_EQ(old_status->to_log_index, 3u);
-                EXPECT_EQ(old_status->last_entry_index, std::optional<uint64_t>(3));
-                const auto new_status = changelogStatus(*changelog, "changelog_4_13.bin");
-                ASSERT_TRUE(new_status.has_value());
-                EXPECT_TRUE(new_status->active);
-            }
-            else
-            {
-                EXPECT_GT(fs::file_size(old_file), old_size);
-                EXPECT_FALSE(fs::exists("./logs/changelog_4_13.bin"));
-                EXPECT_EQ(prefilledFiles(), prefilled_before);
-            }
-        }
-
-        /// All entries are read back, whatever the setting of the next start is
-        for (const bool prefill_next_start : {true, false})
-        {
-            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(10, prefill_next_start), /*force_serial=*/false);
-            expectPrefillEntries(*changelog, 6);
-        }
-
-        /// An entry that is written into the old file later (a `write_at`) is appended to it, and read back
-        {
-            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(10, prefill), /*force_serial=*/true);
-            changelog->writeAt(2, rewrittenEntry(2));
-            ASSERT_TRUE(changelog->flush());
-            EXPECT_EQ(changelog->size(), 2);
-        }
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(10, prefill), /*force_serial=*/false);
-        ASSERT_EQ(changelog->size(), 2);
-        EXPECT_TRUE(sameEntry(changelog->entryAt(1), prefillEntry(1)));
-        EXPECT_TRUE(sameEntry(changelog->entryAt(2), rewrittenEntry(2)));
-    }
-}
-
-/// A prefilled file that got no record is cut to 0 bytes at a clean close, and the next start has no zero tail to truncate.
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileWithoutRecordsIsEmpty)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    const auto settings = prefillSettings(/*rotate_interval=*/5);
-
-    const auto prefilled_before = prefilledFiles();
-    {
-        /// The rotation at the start takes the spare, and nothing is appended
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-        EXPECT_EQ(prefilledFiles(), prefilled_before + 1);
-        ASSERT_TRUE(fs::exists("./logs/changelog_1_5.bin"));
-        EXPECT_GT(fs::file_size("./logs/changelog_1_5.bin"), 0u);
-    }
-
-    ASSERT_TRUE(fs::exists("./logs/changelog_1_5.bin"));
-    EXPECT_EQ(fs::file_size("./logs/changelog_1_5.bin"), 0u);
-
-    const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
-
-    /// The file is empty and has the name that the rotation at the start has: the start still uses a spare for it
-    {
-        const auto prefilled_before_restart = prefilledFiles();
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-        EXPECT_EQ(prefilledFiles(), prefilled_before_restart + 1);
-        EXPECT_EQ(changelog->size(), 0);
-    }
-    EXPECT_EQ(fs::file_size("./logs/changelog_1_5.bin"), 0u);
-
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(5, /*prefill_next_file=*/false), /*force_serial=*/true);
-        EXPECT_EQ(changelog->size(), 0);
-        appendPrefillEntries(*changelog, 1, 2);
-    }
-    EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before);
-
-    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-    expectPrefillEntries(*changelog, 2);
-}
-
-/// The spare is gone when the rotation takes it (somebody removed it): the rotation uses the usual way, a new spare is prepared, and the
-/// next rotation uses it.
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileSpareIsGone)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    const auto settings = prefillSettings(/*rotate_interval=*/5);
-
-    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-    appendPrefillEntries(*changelog, 1, 5);
-    waitUntilTrue([&] { return changelog->isPrefilledFileReadyForTests(); });
-
-    ASSERT_TRUE(fs::remove(PREFILL_SPARE_FILE));
-
-    const auto prefilled_before = prefilledFiles();
-    const auto not_ready_before = prefilledFilesNotReady();
-    appendPrefillEntries(*changelog, 6, 10);
-    EXPECT_EQ(prefilledFiles(), prefilled_before);
-    EXPECT_EQ(prefilledFilesNotReady(), not_ready_before + 1);
-
-    /// A new spare is prepared, and the next rotation uses it
-    waitUntilTrue([&] { return changelog->isPrefilledFileReadyForTests(); });
-    appendPrefillEntries(*changelog, 11, 15);
-    EXPECT_EQ(prefilledFiles(), prefilled_before + 1);
-    expectPrefillEntries(*changelog, 15);
-}
-
-/// The spare reserves disk space, and the writer cannot preallocate its own file (`ENOSPC`): the spare is removed, and the
-/// preallocation is tried again. The file that gets no spare here is one that exists already (a `write_at` at the start of a file).
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileNoSpaceDropsSpare)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    const auto settings = prefillSettings(/*rotate_interval=*/5);
-
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-        appendPrefillEntries(*changelog, 1, 3);
-    }
-
-    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-    waitUntilTrue([&] { return changelog->isPrefilledFileReadyForTests(); });
-    ASSERT_TRUE(fs::exists(PREFILL_SPARE_FILE));
-
-    /// The first `fallocate` of the next file fails once
-    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_preallocate_no_space);
-    SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_preallocate_no_space));
-
-    /// changelog_1_3.bin exists: it is opened for append, and the spare is not used for it
-    changelog->writeAt(1, rewrittenEntry(1));
-    EXPECT_TRUE(changelog->flush());
-
-    EXPECT_FALSE(changelog->isPrefilledFileReadyForTests());
-    EXPECT_FALSE(fs::exists(PREFILL_SPARE_FILE));
-
-    appendPrefillEntries(*changelog, 2, 3);
-    ASSERT_EQ(changelog->size(), 3);
-    EXPECT_TRUE(sameEntry(changelog->entryAt(1), rewrittenEntry(1)));
-    EXPECT_TRUE(sameEntry(changelog->entryAt(2), prefillEntry(2)));
-    EXPECT_TRUE(sameEntry(changelog->entryAt(3), prefillEntry(3)));
-}
-
-/// The sizes of the zeros: `last_size * 9 / 8` rounded up to 1 MiB, at least 1 MiB, never more than the reservation; a small file gives
-/// a smaller next spare.
-TEST(ChangelogPrefiller, PrefillSizeRule)
-{
-    constexpr size_t mib = 1024 * 1024;
-    const size_t preallocate_size = 100 * mib;
-
-    EXPECT_EQ(DB::ChangelogPrefiller::nextPrefillSize(0, preallocate_size), mib);
-    EXPECT_EQ(DB::ChangelogPrefiller::nextPrefillSize(10 * 1024, preallocate_size), mib);
-    EXPECT_EQ(DB::ChangelogPrefiller::nextPrefillSize(mib, preallocate_size), 2 * mib);
-    EXPECT_EQ(DB::ChangelogPrefiller::nextPrefillSize(3 * mib, preallocate_size), 4 * mib);
-    EXPECT_EQ(DB::ChangelogPrefiller::nextPrefillSize(50 * mib, preallocate_size), 57 * mib);
-    EXPECT_EQ(DB::ChangelogPrefiller::nextPrefillSize(100 * mib, preallocate_size), 100 * mib);
-    EXPECT_EQ(DB::ChangelogPrefiller::nextPrefillSize(1000 * mib, preallocate_size), 100 * mib);
-
-    /// The limit is the last step: not more than the reservation, even if it is smaller than 1 MiB
-    EXPECT_EQ(DB::ChangelogPrefiller::nextPrefillSize(0, 512 * 1024), 512 * 1024u);
-}
-
-/// The spare that the thread prepares has the size of the rule, and the first one is seeded from the last file that is on the disk.
-TEST(ChangelogPrefiller, PrefillSpareSizes)
-{
-    constexpr size_t mib = 1024 * 1024;
-
-    ChangelogDirTest test("./logs");
-
-    const auto spare_size = [&](DB::ChangelogPrefiller & prefiller)
-    {
-        waitUntilTrue([&] { return prefiller.isReady(); });
-        return fs::file_size(PREFILL_SPARE_FILE);
-    };
-
-    {
-        /// No file on the disk: the whole `max_size`
-        DB::ChangelogPrefiller prefiller(fs::absolute("./logs").string(), 8 * mib, 8 * mib, std::nullopt);
-        EXPECT_EQ(spare_size(prefiller), 8 * mib);
-    }
-    EXPECT_FALSE(fs::exists(PREFILL_SPARE_FILE));
-
-    DB::ChangelogPrefiller prefiller(fs::absolute("./logs").string(), 8 * mib, 8 * mib, std::optional<size_t>(10 * 1024));
-    EXPECT_EQ(spare_size(prefiller), mib);
-
-    /// The spare is renamed, and not replaced over a file that exists. The size of the finished file is told before the spare is taken, as
-    /// the writer does it: the next spare is prepared at once
-    prefiller.setLastFileSize(3 * mib);
-    const auto taken = prefiller.take("taken.bin");
-    ASSERT_TRUE(taken.has_value());
-    EXPECT_TRUE(fs::exists(*taken));
-    EXPECT_EQ(fs::file_size(*taken), mib);
-
-    EXPECT_EQ(spare_size(prefiller), 4 * mib);
-
-    /// A rename over a file that exists fails and does not replace the file. The prefiller then prepares a new spare.
-    EXPECT_FALSE(prefiller.take("taken.bin").has_value());
-    EXPECT_EQ(fs::file_size(*taken), mib);
-    EXPECT_EQ(spare_size(prefiller), 4 * mib);
-
-    /// A small file: the next spare is small again
-    prefiller.setLastFileSize(10 * 1024);
-    ASSERT_TRUE(prefiller.take("taken2.bin").has_value());
-    EXPECT_EQ(spare_size(prefiller), mib);
-}
-
-/// A segment that is larger than the zeros of its spare: the records go past the zeros, the positions are right, the final `ftruncate`
-/// leaves exactly the records, and a copy of the directory (a crash) is read to the last record without a zero tail.
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileSegmentLargerThanPrefill)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    ChangelogDirTest copy("./logs_crash");
-    this->setLogDirectory("./logs");
-    /// The cache of the latest entries holds almost nothing, so that the entries are read by the positions that the writer recorded
-    auto settings = prefillSettings(/*rotate_interval=*/1000, /*prefill_next_file=*/true, /*compress_logs=*/false, 4 * 1024 * 1024);
-    settings.latest_logs_cache_size_threshold = 1;
-
-    /// A small last file: the first spare of the next start has 1 MiB of zeros
-    {
-        auto changelog = openZeroTailChangelog(
-            this->log, this->keeper_context, prefillSettings(1000, /*prefill_next_file=*/false, false, 4 * 1024 * 1024), /*force_serial=*/true);
-        appendPrefillEntries(*changelog, 1, 3);
-    }
-
-    const auto truncations_before = profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations);
-    const std::string new_file = "./logs/changelog_4_1003.bin";
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-
-        /// 700 entries of 2 KiB are 1.4 MiB
-        for (uint64_t first = 4; first <= 700; first += 100)
-            appendPrefillEntries(*changelog, first, std::min<uint64_t>(first + 99, 700));
-        expectPrefillEntries(*changelog, 700);
-
-        ASSERT_TRUE(fs::exists(new_file));
-        EXPECT_GT(fs::file_size(new_file), 1024u * 1024);
-        EXPECT_FALSE(endsWithZeroHeader(new_file));
-
-        fs::copy("./logs", "./logs_crash", fs::copy_options::recursive | fs::copy_options::overwrite_existing);
-    }
-
-    /// The final size is the size of the records
-    const auto data_size = fs::file_size(new_file);
-    EXPECT_GT(data_size, 1024u * 1024);
-    EXPECT_FALSE(endsWithZeroHeader(new_file));
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/false);
-        expectPrefillEntries(*changelog, 700);
-    }
-
-    this->setLogDirectory("./logs_crash");
-    {
-        auto copy_settings = settings;
-        copy_settings.prefill_next_file = false;
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, copy_settings, /*force_serial=*/true);
-        expectPrefillEntries(*changelog, 700);
-    }
-    EXPECT_EQ(profileEventValue(ProfileEvents::KeeperChangelogZeroTailTruncations), truncations_before);
-}
-
-/// A start with prefill finishes the last unfinished file the way a rotation does: the file has the last index that is in it in its name, so
-/// `system.keeper_changelogs` is exact and `compact` is not blocked by a name that is longer than the content.
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileFinishedFileName)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    const auto settings = prefillSettings(/*rotate_interval=*/10);
-
-    /// Three starts, each of them writes a few entries: changelog_1_3.bin, changelog_4_6.bin and the file that is active
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(10, /*prefill_next_file=*/false), /*force_serial=*/true);
-        appendPrefillEntries(*changelog, 1, 3);
-    }
-    for (const auto & [first, last] : std::vector<std::pair<uint64_t, uint64_t>>{{4, 6}, {7, 8}})
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-        appendPrefillEntries(*changelog, first, last);
-    }
-
-    ASSERT_TRUE(fs::exists("./logs/changelog_1_3.bin"));
-    ASSERT_TRUE(fs::exists("./logs/changelog_4_6.bin"));
-    ASSERT_TRUE(fs::exists("./logs/changelog_7_16.bin"));
-    EXPECT_FALSE(fs::exists("./logs/changelog_1_10.bin"));
-    EXPECT_FALSE(fs::exists("./logs/changelog_4_13.bin"));
-
-    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/false);
-    expectPrefillEntries(*changelog, 8);
-
-    /// The status of the finished files is exact
-    for (const auto & [name, last_entry] :
-         std::vector<std::pair<std::string, uint64_t>>{{"changelog_1_3.bin", 3}, {"changelog_4_6.bin", 6}, {"changelog_7_8.bin", 8}})
-    {
-        const auto status = changelogStatus(*changelog, name);
-        ASSERT_TRUE(status.has_value()) << name;
-        EXPECT_FALSE(status->active);
-        EXPECT_EQ(status->to_log_index, last_entry) << name;
-        EXPECT_EQ(status->last_entry_index, std::optional<uint64_t>(last_entry)) << name;
-    }
-
-    /// `compact` past the finished files removes them, and only them
-    changelog->compact(6);
-    assertFileDeleted("./logs/changelog_1_3.bin");
-    assertFileDeleted("./logs/changelog_4_6.bin");
-    EXPECT_TRUE(fs::exists("./logs/changelog_7_8.bin"));
-    EXPECT_EQ(changelog->getStartIndex(), 7);
-    EXPECT_EQ(changelog->size(), 2);
-}
-
-/// Files with records, then starts with prefill and no append: the empty file that a start leaves is removed by the next start, and
-/// the next start still has a spare for the first file.
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileStartsWithoutAppend)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    const auto settings = prefillSettings(/*rotate_interval=*/10);
-
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(10, /*prefill_next_file=*/false), /*force_serial=*/true);
-        appendPrefillEntries(*changelog, 1, 3);
-    }
-
-    for (size_t start = 0; start < 3; ++start)
-    {
-        SCOPED_TRACE("start " + std::to_string(start));
-
-        const auto prefilled_before = prefilledFiles();
-        {
-            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/start % 2 == 0);
-            expectPrefillEntries(*changelog, 3);
-
-            /// Each start has a prefilled file for its first file, also if the previous start left an empty one with the same name
-            EXPECT_EQ(prefilledFiles(), prefilled_before + 1);
-        }
-
-        /// The closed file has no records and no zeros; it is the only file after changelog_1_3.bin
-        EXPECT_EQ(changelogFiles("./logs").size(), 2u);
-        EXPECT_EQ(fs::file_size("./logs/changelog_4_13.bin"), 0u);
-    }
-
-    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-    appendPrefillEntries(*changelog, 4, 5);
-    expectPrefillEntries(*changelog, 5);
-}
-
-/// The size of the first spare comes from the largest of the last files, not from the newest one: it can be small (a run with few
-/// records), or it can still have the zeros of its spare (a crash).
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileFirstSpareSize)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    constexpr size_t mib = 1024 * 1024;
-    const auto settings = prefillSettings(/*rotate_interval=*/5, /*prefill_next_file=*/true, /*compress_logs=*/false, 8 * mib);
-
-    /// Three files of 5 entries of 300 KiB (1.5 MiB), and a newest file with one small entry
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(5, false, false, 8 * mib), /*force_serial=*/true);
-        for (uint64_t i = 1; i <= 15; ++i)
-            changelog->appendEntry(i, getLogEntry(std::string(300 * 1024, 'x'), i));
-        ASSERT_TRUE(changelog->flush());
-        changelog->appendEntry(16, prefillEntry(16));
-        ASSERT_TRUE(changelog->flush());
-    }
-    /// The zeros that a crash leaves in a prefilled file: with them the newest file is the largest one
-    appendBytes("./logs/changelog_16_20.bin", std::string(6 * mib, '\0'));
-
-    /// 1.5 MiB * 9 / 8 is 1.69 MiB, which is rounded up to 2 MiB. The newest file would give 7 MiB with its zeros.
-    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-    ASSERT_TRUE(fs::exists("./logs/changelog_17_21.bin"));
-    EXPECT_EQ(fs::file_size("./logs/changelog_17_21.bin"), 2 * mib);
-}
-
-/// The start finds no spare (the thread is paused, or it failed): the last unfinished file is continued, as without prefill, and a failed
-/// preparer does not make the start wait for the whole bound.
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileContinuesLastFileWithoutSpare)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    for (const bool paused : {true, false})
-    {
-        SCOPED_TRACE(paused ? "the thread is paused" : "the thread fails");
-
-        ChangelogDirTest test("./logs");
-        this->setLogDirectory("./logs");
-
-        {
-            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(10, /*prefill_next_file=*/false), /*force_serial=*/true);
-            appendPrefillEntries(*changelog, 1, 3);
-        }
-        const auto old_size = fs::file_size("./logs/changelog_1_10.bin");
-
-        /// If the failed thread did not make the start give up, the start would wait for an hour: the test would not end.
-        const auto settings = prefillSettings(
-            10, /*prefill_next_file=*/true, /*compress_logs=*/false, 1024 * 1024, /*startup_wait_ms=*/paused ? 300 : 3600 * 1000);
-
-        const char * failpoint = paused ? DB::FailPoints::keeper_changelog_prefill_before_write : DB::FailPoints::keeper_changelog_prefill_write_error;
-        DB::FailPointInjection::enableFailPoint(failpoint);
-
-        const auto prefilled_before = prefilledFiles();
-        const auto not_ready_before = prefilledFilesNotReady();
-        {
-            auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-            SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(failpoint));
-
-            EXPECT_EQ(prefilledFiles(), prefilled_before);
-            EXPECT_EQ(prefilledFilesNotReady(), not_ready_before + 1);
-
-            /// The last file is continued
-            expectPrefillEntries(*changelog, 3);
-            appendPrefillEntries(*changelog, 4, 5);
-            EXPECT_GT(fs::file_size("./logs/changelog_1_10.bin"), old_size);
-            EXPECT_EQ(changelogFiles("./logs").size(), 1u);
-        }
-        DB::FailPointInjection::disableFailPoint(failpoint);
-
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(10, false), /*force_serial=*/true);
-        expectPrefillEntries(*changelog, 5);
-    }
-}
-
-/// `dropSpare` while a spare is being prepared: the thread stops, and the file is removed.
-TEST(ChangelogPrefiller, PrefillDropSpareWhilePreparing)
-{
-    constexpr size_t mib = 1024 * 1024;
-
-    ChangelogDirTest test("./logs");
-
-    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_prefill_before_write);
-    DB::ChangelogPrefiller prefiller(fs::absolute("./logs").string(), 8 * mib, 8 * mib, std::nullopt);
-    SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_prefill_before_write));
-
-    /// The thread is in `prepare`
-    DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_prefill_before_write);
-
-    auto dropped = std::async(std::launch::async, [&] { return prefiller.dropSpare(); });
-    EXPECT_EQ(dropped.wait_for(std::chrono::milliseconds(50)), std::future_status::timeout);
-
-    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_prefill_before_write);
-    EXPECT_TRUE(dropped.get());
-
-    EXPECT_FALSE(prefiller.isReady());
-    EXPECT_FALSE(fs::exists(PREFILL_SPARE_FILE));
-
-    /// It does not ask for a new spare, and `take` does
-    EXPECT_FALSE(prefiller.take("taken.bin").has_value());
-    waitUntilTrue([&] { return prefiller.isReady(); });
-}
-
-/// `ftruncate` of a prefilled file that has no records fails: the writer goes on.
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileNoRecordsTruncateFails)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    const auto settings = prefillSettings(/*rotate_interval=*/5);
-
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, prefillSettings(5, false), /*force_serial=*/true);
-        appendPrefillEntries(*changelog, 1, 3);
-    }
-
-    {
-        /// The start has a prefilled file for the new entries. `write_at` makes the writer leave it without a record: the cut to 0 fails,
-        /// which is a warning, and the file is marked as broken (it is removed by this `write_at` anyway, so only that nothing fails is
-        /// seen here).
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-        ASSERT_TRUE(fs::exists("./logs/changelog_4_8.bin"));
-        EXPECT_GT(fs::file_size("./logs/changelog_4_8.bin"), 0u);
-
-        DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_finalize_truncate_error);
-        SCOPE_EXIT(DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_finalize_truncate_error));
-        changelog->writeAt(2, rewrittenEntry(2));
-        ASSERT_TRUE(changelog->flush());
-        EXPECT_EQ(changelog->size(), 2);
-    }
-
-    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-    ASSERT_EQ(changelog->size(), 2);
-    EXPECT_TRUE(sameEntry(changelog->entryAt(1), prefillEntry(1)));
-    EXPECT_TRUE(sameEntry(changelog->entryAt(2), rewrittenEntry(2)));
-}
-
-/// A latest log disk that is not a local disk: no prefiller, no spare, whatever the setting says. (`force_sync` is off here, which is what
-/// a non-local latest log disk allows.)
-#if USE_SSL
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileOffForNonLocalDisk)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    auto disk_settings = std::make_unique<DB::DiskEncryptedSettings>();
-    disk_settings->wrapped_disk = std::make_shared<DB::DiskLocal>("LogDisk", "./logs");
-    disk_settings->current_algorithm = DB::FileEncryption::Algorithm::AES_128_CTR;
-    disk_settings->current_key = DB::SecretString(16, 'k');
-    disk_settings->current_key_fingerprint = DB::FileEncryption::calculateKeyFingerprint(disk_settings->current_key);
-    disk_settings->all_keys[disk_settings->current_key_fingerprint] = disk_settings->current_key;
-    this->keeper_context->setLogDisk(std::make_shared<DB::DiskEncrypted>("EncryptedLogDisk", std::move(disk_settings)));
-
-    auto settings = prefillSettings(/*rotate_interval=*/5);
-    settings.force_sync = false;
-
-    const auto prefilled_before = prefilledFiles();
-    const auto not_ready_before = prefilledFilesNotReady();
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-        EXPECT_FALSE(changelog->isPrefilledFileReadyForTests());
-        appendPrefillEntries(*changelog, 1, 12);
-        EXPECT_FALSE(fs::exists(PREFILL_SPARE_FILE));
-        expectPrefillEntries(*changelog, 12);
-    }
-
-    EXPECT_EQ(prefilledFiles(), prefilled_before);
-    EXPECT_EQ(prefilledFilesNotReady(), not_ready_before);
-
-    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-    expectPrefillEntries(*changelog, 12);
-}
-#endif
-
-/// `force_sync` is not a gate: a local latest log disk is enough. The file of a rotation is a spare, and everything is read back.
-TYPED_TEST(CoordinationChangelogTest, PrefillNextFileWithoutForceSync)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "test doesn't depend on the fixture's compression parameter; avoid running it twice";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-    auto settings = prefillSettings(/*rotate_interval=*/5);
-    settings.force_sync = false;
-
-    const auto prefilled_before = prefilledFiles();
-    {
-        auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
-        EXPECT_EQ(prefilledFiles(), prefilled_before + 1);
-
-        appendPrefillEntries(*changelog, 1, 5);
-        waitUntilTrue([&] { return changelog->isPrefilledFileReadyForTests(); });
-        appendPrefillEntries(*changelog, 6, 7);
-        EXPECT_EQ(prefilledFiles(), prefilled_before + 2);
-        EXPECT_TRUE(endsWithZeroHeader("./logs/changelog_6_10.bin"));
-        expectPrefillEntries(*changelog, 7);
-    }
-
-    EXPECT_FALSE(endsWithZeroHeader("./logs/changelog_6_10.bin"));
-    EXPECT_FALSE(fs::exists(PREFILL_SPARE_FILE));
-
-    auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/false);
-    expectPrefillEntries(*changelog, 7);
-}
-
-#endif
 
 #endif

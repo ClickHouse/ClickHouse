@@ -5,9 +5,6 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Core/ProtocolDefines.h>
-#include <base/arithmeticOverflow.h>
-
-#include <limits>
 
 
 namespace DB
@@ -15,19 +12,6 @@ namespace DB
 
 namespace
 {
-    /// Saturates: the read progress reported by a remote server can be arbitrarily large.
-    void addSaturating(std::atomic<UInt64> & counter, UInt64 value)
-    {
-        UInt64 old_value = counter.load();
-        UInt64 new_value = 0;
-        do
-        {
-            if (common::addOverflow(old_value, value, new_value))
-                new_value = std::numeric_limits<UInt64>::max();
-        }
-        while (!counter.compare_exchange_weak(old_value, new_value));
-    }
-
     UInt64 getApproxTotalRowsToRead(UInt64 read_rows, UInt64 read_bytes, UInt64 total_bytes_to_read)
     {
         if (!read_rows || !read_bytes)
@@ -124,10 +108,6 @@ void ProgressValues::writeJSON(WriteBuffer & out, bool write_zero_values) const
     write("\"read_bytes\"", read_bytes);
     write("\"written_rows\"", written_rows);
     write("\"written_bytes\"", written_bytes);
-    if (write_zero_values && async_accepted_rows)
-        write("\"async_accepted_rows\"", async_accepted_rows);
-    if (write_zero_values && async_accepted_bytes)
-        write("\"async_accepted_bytes\"", async_accepted_bytes);
     write("\"total_rows_to_read\"", total_rows_to_read);
     write("\"result_rows\"", result_rows);
     write("\"result_bytes\"", result_bytes);
@@ -138,17 +118,14 @@ void ProgressValues::writeJSON(WriteBuffer & out, bool write_zero_values) const
 
 bool Progress::incrementPiecewiseAtomically(const Progress & rhs)
 {
-    addSaturating(read_rows, rhs.read_rows);
-    addSaturating(read_bytes, rhs.read_bytes);
+    read_rows += rhs.read_rows;
+    read_bytes += rhs.read_bytes;
 
     total_rows_to_read += rhs.total_rows_to_read;
     total_bytes_to_read += rhs.total_bytes_to_read;
 
     written_rows += rhs.written_rows;
     written_bytes += rhs.written_bytes;
-
-    async_accepted_rows += rhs.async_accepted_rows;
-    async_accepted_bytes += rhs.async_accepted_bytes;
 
     result_rows += rhs.result_rows;
     result_bytes += rhs.result_bytes;
@@ -171,9 +148,6 @@ void Progress::reset()
     written_rows = 0;
     written_bytes = 0;
 
-    async_accepted_rows = 0;
-    async_accepted_bytes = 0;
-
     result_rows = 0;
     result_bytes = 0;
 
@@ -194,9 +168,6 @@ ProgressValues Progress::getValues() const
 
     res.written_rows = written_rows.load(std::memory_order_relaxed);
     res.written_bytes = written_bytes.load(std::memory_order_relaxed);
-
-    res.async_accepted_rows = async_accepted_rows.load(std::memory_order_relaxed);
-    res.async_accepted_bytes = async_accepted_bytes.load(std::memory_order_relaxed);
 
     res.result_rows = result_rows.load(std::memory_order_relaxed);
     res.result_bytes = result_bytes.load(std::memory_order_relaxed);
@@ -221,9 +192,6 @@ ProgressValues Progress::fetchValuesAndResetPiecewiseAtomically()
     res.written_rows = written_rows.fetch_and(0);
     res.written_bytes = written_bytes.fetch_and(0);
 
-    res.async_accepted_rows = async_accepted_rows.fetch_and(0);
-    res.async_accepted_bytes = async_accepted_bytes.fetch_and(0);
-
     res.result_rows = result_rows.fetch_and(0);
     res.result_bytes = result_bytes.fetch_and(0);
 
@@ -247,9 +215,6 @@ Progress Progress::fetchAndResetPiecewiseAtomically()
     res.written_rows = written_rows.fetch_and(0);
     res.written_bytes = written_bytes.fetch_and(0);
 
-    res.async_accepted_rows = async_accepted_rows.fetch_and(0);
-    res.async_accepted_bytes = async_accepted_bytes.fetch_and(0);
-
     res.result_rows = result_rows.fetch_and(0);
     res.result_bytes = result_bytes.fetch_and(0);
 
@@ -270,9 +235,6 @@ Progress & Progress::operator=(Progress && other) noexcept
 
     written_rows = other.written_rows.load(std::memory_order_relaxed);
     written_bytes = other.written_bytes.load(std::memory_order_relaxed);
-
-    async_accepted_rows = other.async_accepted_rows.load(std::memory_order_relaxed);
-    async_accepted_bytes = other.async_accepted_bytes.load(std::memory_order_relaxed);
 
     result_rows = other.result_rows.load(std::memory_order_relaxed);
     result_bytes = other.result_bytes.load(std::memory_order_relaxed);

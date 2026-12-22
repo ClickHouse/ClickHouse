@@ -5,11 +5,9 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeFactory.h>
-#include <DataTypes/NestedUtils.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
-#include <Functions/CastOverloadResolver.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -55,7 +53,6 @@ void DataTypeCustomSimpleAggregateFunction::checkSupportedFunctions(const Aggreg
         "sumMappedArrays",
         "minMappedArrays",
         "maxMappedArrays",
-        "timeSeriesGroupArray",
     };
 
     // check function
@@ -176,26 +173,6 @@ String DataTypeCustomSimpleAggregateFunction::getFunctionName() const
     return function->getName();
 }
 
-DataTypeCustomDescPtr DataTypeCustomSimpleAggregateFunction::rederiveFor(
-    const DataTypePtr &, const RewriteNestedFn & rewrite_nested) const
-{
-    /// This name keeps its own copy of the argument types, and both the printed name and the binary
-    /// type encoding are built from that copy rather than from the storage type. It has to go through
-    /// the same rewrite as the storage type: for an aggregate state below a wrapper, announcing the
-    /// copy untouched would name one state version while the payload is written with another.
-    DataTypes new_argument_types = argument_types;
-    for (auto & argument_type : new_argument_types)
-    {
-        auto rewritten = rewrite_nested(argument_type);
-        if (!rewritten)
-            return nullptr;
-        argument_type = std::move(rewritten);
-    }
-
-    return std::make_unique<DataTypeCustomDesc>(
-        std::make_unique<DataTypeCustomSimpleAggregateFunction>(function, new_argument_types, parameters));
-}
-
 DataTypePtr createSimpleAggregateFunctionType(const AggregateFunctionPtr & function, const DataTypes & argument_types, const Array & parameters)
 {
     auto custom_desc = std::make_unique<DataTypeCustomDesc>(
@@ -204,159 +181,9 @@ DataTypePtr createSimpleAggregateFunctionType(const AggregateFunctionPtr & funct
     return DataTypeFactory::instance().getCustom(std::move(custom_desc));
 }
 
-bool isSimpleAggregateFunctionOfBool(const IDataType & type)
-{
-    const auto * simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type.getCustomName());
-    return simple && isBool(simple->getArgumentsDataTypes().front()) && isBool(simple->getFunction()->getResultType());
-}
-
-static bool hasSimpleAggregateFunction(const DataTypePtr & type)
-{
-    if (typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type->getCustomName()))
-        return true;
-
-    const auto * tuple = Nested::tryGetFlattenableTuple(type);
-    if (!tuple)
-        return false;
-
-    for (const auto & element : tuple->getElements())
-        if (hasSimpleAggregateFunction(element))
-            return true;
-    return false;
-}
-
-bool haveSameSimpleAggregateFunctions(const DataTypePtr & from, const DataTypePtr & to)
-{
-    const auto * from_simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(from->getCustomName());
-    const auto * to_simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(to->getCustomName());
-    if (from_simple && to_simple)
-        return from_simple->getFunctionName() == to_simple->getFunctionName() && from_simple->getParameters() == to_simple->getParameters();
-
-    /// A plain type on the other side is allowed, a tuple with aggregated elements is not.
-    if (from_simple || to_simple)
-        return !hasSimpleAggregateFunction(from_simple ? to : from);
-
-    const auto * from_tuple = Nested::tryGetFlattenableTuple(from);
-    const auto * to_tuple = Nested::tryGetFlattenableTuple(to);
-    if (!from_tuple || !to_tuple)
-        return true;
-
-    const auto positions = tryGetTupleCastElementPositions(*from_tuple, *to_tuple);
-    if (!positions)
-        return true;
-
-    for (size_t i = 0; i < positions->size(); ++i)
-    {
-        const auto & position = (*positions)[i];
-        if (position && !haveSameSimpleAggregateFunctions(from_tuple->getElements()[*position], to_tuple->getElements()[i]))
-            return false;
-    }
-    return true;
-}
-
 void registerDataTypeDomainSimpleAggregateFunction(DataTypeFactory & factory)
 {
-    factory.registerDataTypeCustom("SimpleAggregateFunction", create, DataTypeFactory::Case::Sensitive, Documentation{
-            .description = R"DOCS_MD(
-## Description {#description}
-
-The `SimpleAggregateFunction` data type stores the intermediate state of an
-aggregate function, but not its full state as the [`AggregateFunction`](/reference/data-types/aggregatefunction)
-type does.
-
-This optimization can be applied to functions for which the following property
-holds:
-
-> the result of applying a function `f` to a row set `S1 UNION ALL S2` can
-be obtained by applying `f` to parts of the row set separately, and then again
-applying `f` to the results: `f(S1 UNION ALL S2) = f(f(S1) UNION ALL f(S2))`.
-
-This property guarantees that partial aggregation results are enough to compute
-the combined one, so we do not have to store and process any extra data. For
-example, the result of the `min` or `max` functions require no extra steps to
-calculate the final result from the intermediate steps, whereas the `avg` function
-requires keeping track of a sum and a count, which will be divided to get the
-average in a final `Merge` step which combines the intermediate states.
-
-Aggregate function values are commonly produced by calling an aggregate function
-with the [`-SimpleState`](/reference/functions/aggregate-functions/combinators#-simplestate) combinator appended to the function name.
-
-## Syntax {#syntax}
-
-```sql
-SimpleAggregateFunction(aggregate_function_name, types_of_arguments...)
-```
-
-**Parameters**
-
-- `aggregate_function_name` - The name of an aggregate function.
-- `Type` - Types of the aggregate function arguments.
-
-## Supported functions {#supported-functions}
-
-The following aggregate functions are supported:
-
-- [`any`](/reference/functions/aggregate-functions/any)
-- [`any_respect_nulls`](/reference/functions/aggregate-functions/any)
-- [`anyLast`](/reference/functions/aggregate-functions/anyLast)
-- [`anyLast_respect_nulls`](/reference/functions/aggregate-functions/anyLast)
-- [`min`](/reference/functions/aggregate-functions/min)
-- [`max`](/reference/functions/aggregate-functions/max)
-- [`sum`](/reference/functions/aggregate-functions/sum)
-- [`sumWithOverflow`](/reference/functions/aggregate-functions/sumWithOverflow)
-- [`groupBitAnd`](/reference/functions/aggregate-functions/groupBitAnd)
-- [`groupBitOr`](/reference/functions/aggregate-functions/groupBitOr)
-- [`groupBitXor`](/reference/functions/aggregate-functions/groupBitXor)
-- [`groupArrayArray`](/reference/functions/aggregate-functions/groupArrayArray)
-- [`groupUniqArrayArray`](/reference/functions/aggregate-functions/groupUniqArray)
-- [`groupUniqArrayArrayMap`](/reference/functions/aggregate-functions/combinators#-map)
-- [`sumMap` (`sumMappedArrays`)](/reference/functions/aggregate-functions/sumMap)
-- [`minMap` (`minMappedArrays`)](/reference/functions/aggregate-functions/minMap)
-- [`maxMap` (`maxMappedArrays`)](/reference/functions/aggregate-functions/maxMap)
-- [`timeSeriesGroupArray`](/reference/functions/aggregate-functions/timeSeriesGroupArray) (with a single argument of type `Array(Tuple(timestamp, value))` or of the type of the `histograms` column of a `TimeSeries` table)
-
-<Note>
-Values of the `SimpleAggregateFunction(func, Type)` have the same `Type`,
-so unlike with the `AggregateFunction` type there is no need to apply
-`-Merge`/`-State` combinators.
-
-The `SimpleAggregateFunction` type has better performance than the `AggregateFunction`
-for the same aggregate functions.
-</Note>
-
-## Example {#example}
-
-```sql
-CREATE TABLE simple (id UInt64, val SimpleAggregateFunction(sum, Double)) ENGINE=AggregatingMergeTree ORDER BY id;
-```
-
-## Changing the type with `ALTER` {#changing-the-type-with-alter}
-
-Since version 27.1, `ALTER TABLE ... MODIFY COLUMN` refuses to change the aggregate function of a `SimpleAggregateFunction` column or its parameters.
-It also refuses a change between a `SimpleAggregateFunction` of a whole `Tuple` and a `Tuple` with `SimpleAggregateFunction` elements.
-It fails with the `CANNOT_CONVERT_TYPE` error.
-The stored values are results of the old function, so merges with the new function would return wrong results.
-
-The following changes are allowed:
-
-- A change of only the argument types, for example from `SimpleAggregateFunction(max, UInt32)` to `SimpleAggregateFunction(max, UInt64)`. The values are converted as for the plain type.
-- A change to the plain type, for example from `SimpleAggregateFunction(sum, UInt64)` to `UInt64`, and back.
-
-A change to the plain type and then to another function is accepted too, in two `ALTER` queries or in two `MODIFY COLUMN` commands of one query.
-It does not recompute the stored values: they keep the results of the old function, and merges apply the new function to them.
-
-`MODIFY COLUMN ... ADD ENUM VALUES` is refused for a `SimpleAggregateFunction` column, since the new type would be a plain `Enum`.
-Use `MODIFY COLUMN` with the full new type instead, for example `SimpleAggregateFunction(min, Enum8('a' = 1, 'b' = 2, 'c' = 3))`.
-
-## Related Content {#related-content}
-
-- Blog: [Using Aggregate Combinators in ClickHouse](https://clickhouse.com/blog/aggregate-functions-combinators-in-clickhouse-for-arrays-maps-and-states)
-- [AggregateFunction](/reference/data-types/aggregatefunction) type.
-)DOCS_MD",
-            .syntax = "SimpleAggregateFunction(name, types...)",
-            .examples = {},
-            .related = {"AggregateFunction"},
-        });
+    factory.registerDataTypeCustom("SimpleAggregateFunction", create);
 }
 
 }

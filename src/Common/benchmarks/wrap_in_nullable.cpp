@@ -13,23 +13,23 @@ static void BM_WrapInNullable1(benchmark::State & state)
     UInt64 limit = DEFAULT_BLOCK_SIZE;
     UInt64 max_array_length = 10;
     UInt64 max_string_length = 10;
-    DataTypePtr nullable_float64 = DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeFloat64>());
+    DataTypePtr nullable_float64 = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>());
 
-    ColumnPtr arg_column = fillColumnWithRandomData(nullable_float64, limit, max_array_length, max_string_length, rng);
+    ColumnPtr arg_column = fillColumnWithRandomData(nullable_float64, limit, max_array_length, max_string_length, rng, nullptr);
     ColumnsWithTypeAndName args{{arg_column, nullable_float64, "arg"}};
 
     ColumnPtr denull_src_column
-        = fillColumnWithRandomData(removeNullable(nullable_float64), limit, max_array_length, max_string_length, rng);
+        = fillColumnWithRandomData(removeNullable(nullable_float64), limit, max_array_length, max_string_length, rng, nullptr);
 
-    DataTypePtr uint8_type = DB::make_intrusive<DataTypeUInt8>();
-    for (auto _ [[maybe_unused]] : state)
+    DataTypePtr uint8_type = std::make_shared<DataTypeUInt8>();
+    for (auto _ : state)
     {
         state.PauseTiming();
-        ColumnPtr null_map_column = fillColumnWithRandomData(uint8_type, limit, max_array_length, max_string_length, rng);
-        ColumnPtr src_column = ColumnNullable::create(denull_src_column, null_map_column);
+        ColumnPtr null_map_column = fillColumnWithRandomData(uint8_type, limit, max_array_length, max_string_length, rng, nullptr);
+        ColumnPtr src_column = ColumnNullable::create(denull_src_column, std::move(null_map_column));
         state.ResumeTiming();
 
-        auto result = wrapInNullable(src_column, args, nullable_float64, limit);
+        auto result = wrapInNullable(std::move(src_column), args, nullable_float64, limit);
         benchmark::DoNotOptimize(result);
     }
 }
@@ -41,14 +41,14 @@ static void BM_WrapInNullable2(benchmark::State & state)
     UInt64 max_array_length = 10;
     UInt64 max_string_length = 10;
 
-    DataTypePtr nullable_float64 = DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeFloat64>());
-    ColumnPtr src_column = fillColumnWithRandomData(nullable_float64, limit, max_array_length, max_string_length, rng);
+    DataTypePtr nullable_float64 = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>());
+    ColumnPtr src_column = fillColumnWithRandomData(nullable_float64, limit, max_array_length, max_string_length, rng, nullptr);
 
-    DataTypePtr uint8_type = DB::make_intrusive<DataTypeUInt8>();
-    for (auto _ [[maybe_unused]] : state)
+    DataTypePtr uint8_type = std::make_shared<DataTypeUInt8>();
+    for (auto _ : state)
     {
         state.PauseTiming();
-        ColumnPtr null_map_column = fillColumnWithRandomData(uint8_type, limit, max_array_length, max_string_length, rng);
+        ColumnPtr null_map_column = fillColumnWithRandomData(uint8_type, limit, max_array_length, max_string_length, rng, nullptr);
         state.ResumeTiming();
 
         auto result = wrapInNullable(src_column, std::move(null_map_column));
