@@ -31,6 +31,9 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (n > 5 OR id = 7) AND (n < 3 OR id = 7)) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (rand() % 9 > 5 OR id = 7) AND (rand() % 9 < 3 OR id = 7)) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (x > 5 OR rand() = 7) AND (x < 3 OR rand() = 7)) WHERE explain LIKE 'WHERE%';
+SELECT '-- kept: a String is compared with a FixedString after padding, so `s >= toFixedString(\'9\', 2) AND s <= \'9\'` holds for 9';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (s >= toFixedString('9', 2) OR id = 7) AND (s <= '9' OR id = 7)) WHERE explain LIKE 'WHERE%';
+SELECT count() FROM t_common_disjuncts WHERE (s >= toFixedString('9', 2) OR id = 7) AND (s <= '9' OR id = 7);
 SELECT '-- kept without the setting';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (x > 5 OR id = 7) AND (x < 3 OR id = 7) SETTINGS optimize_extract_common_expressions = 0) WHERE explain LIKE 'WHERE%';
 

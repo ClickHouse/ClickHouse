@@ -2423,6 +2423,19 @@ private:
             conjunction = flattened ? std::move(flattened) : std::move(and_node);
         }
 
+        /// A `String` is compared with a `FixedString` after padding with zero bytes, while the comparison rewrites take
+        /// the constant for a value of the type of the expression (issue #116850): such a comparison decides nothing here.
+        for (const auto & conjunct : conjunction->as<FunctionNode &>().getArguments().getNodes())
+        {
+            const auto * comparison = conjunct->as<FunctionNode>();
+            if (!comparison || !toComparisonFunction(comparison->getFunctionName()))
+                continue;
+            const auto & lhs_type = removeLowCardinality(comparison->getArguments().getNodes()[0]->getResultType());
+            const auto & rhs_type = removeLowCardinality(comparison->getArguments().getNodes()[1]->getResultType());
+            if (isStringOrFixedString(lhs_type) && isStringOrFixedString(rhs_type) && isFixedString(lhs_type) != isFixedString(rhs_type))
+                return false;
+        }
+
         const auto is_false = [&] { return tryGetBooleanConstant(conjunction) == std::optional<UInt64>(0); };
         const auto is_and = [&]
         {
