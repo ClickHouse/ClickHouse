@@ -92,10 +92,10 @@ try
             break;
         }
         case ExternalResultDescription::ValueType::vtFloat32:
-            assert_cast<ColumnFloat32 &>(column).insertValue(pqxx::from_string<float>(value));
+            assert_cast<ColumnFloat32 &>(column).insertValue(parse<Float32>(value.data(), value.size()));
             break;
         case ExternalResultDescription::ValueType::vtFloat64:
-            assert_cast<ColumnFloat64 &>(column).insertValue(pqxx::from_string<double>(value));
+            assert_cast<ColumnFloat64 &>(column).insertValue(parse<Float64>(value.data(), value.size()));
             break;
         case ExternalResultDescription::ValueType::vtEnum8:
             assert_cast<ColumnInt8 &>(column).insertValue(assert_cast<const DataTypeEnum8 &>(*data_type).getValue(value));
@@ -279,9 +279,9 @@ void preparePostgreSQLArrayInfo(
             return v;
         };
     else if (which.isFloat32())
-        parser = [](std::string & field) -> Field { return pqxx::from_string<float>(field); };
+        parser = [](std::string & field) -> Field { return parse<Float32>(field); };
     else if (which.isFloat64())
-        parser = [](std::string & field) -> Field { return pqxx::from_string<double>(field); };
+        parser = [](std::string & field) -> Field { return parse<Float64>(field); };
     else if (which.isUUID())
         parser = [](std::string & field) -> Field { return parse<UUID>(field); };
     else if (which.isString() || which.isFixedString())
