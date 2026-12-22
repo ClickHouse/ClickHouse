@@ -204,6 +204,7 @@ DatabaseTablesIteratorPtr DatabaseMySQL::getTablesIterator(ContextPtr local_cont
 DatabaseDetachedTablesSnapshotIteratorPtr DatabaseMySQL::getDetachedTablesIterator(
     ContextPtr /* context */, const FilterByNameFunction & filter_by_table_name, bool /* skip_not_loaded */) const
 {
+    auto component_guard = Coordination::setCurrentComponent("DatabaseMySQL::getDetachedTablesIterator");
     SnapshotDetachedTables snapshot;
     std::lock_guard lock(mutex);
     for (const auto & table_name : remove_or_detach_tables)
@@ -337,6 +338,7 @@ void DatabaseMySQL::fetchTablesIntoLocalCache(ContextPtr local_context) const
 
 void DatabaseMySQL::destroyLocalCacheExtraTables(const std::map<String, UInt64> & tables_with_modification_time) const
 {
+    auto component_guard = Coordination::setCurrentComponent("DatabaseMySQL::destroyLocalCacheExtraTables");
     for (auto iterator = local_tables_cache.begin(); iterator != local_tables_cache.end();)
     {
         if (tables_with_modification_time.contains(iterator->first))
@@ -437,8 +439,8 @@ std::map<String, UInt64> DatabaseMySQL::fetchTablesWithModificationTime(ContextP
 {
     Block tables_status_sample_block
     {
-        { std::make_shared<DataTypeString>(),   "table_name" },
-        { std::make_shared<DataTypeDateTime>(), "modification_time" },
+        { make_intrusive<DataTypeString>(),   "table_name" },
+        { make_intrusive<DataTypeDateTime>(), "modification_time" },
     };
 
     WriteBufferFromOwnString query;
@@ -508,6 +510,7 @@ void DatabaseMySQL::drop(ContextPtr)
 void DatabaseMySQL::cleanOutdatedTables()
 {
     DB::setThreadName(ThreadName::MYSQL_DATABASE_CLEANUP);
+    auto component_guard = Coordination::setCurrentComponent("DatabaseMySQL::cleanOutdatedTables");
 
     std::unique_lock lock{mutex};
 
@@ -701,6 +704,7 @@ void DatabaseMySQL::detachTablePermanently(ContextPtr local_context, const Strin
     if (!persistent)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "DETACH TABLE is not supported for non-persistent MySQL database");
 
+    auto component_guard = Coordination::setCurrentComponent("DatabaseMySQL::detachTablePermanently");
     auto db_disk = getDisk();
     std::lock_guard lock{mutex};
 
@@ -815,6 +819,7 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
         if (auto named_collection = tryGetNamedCollectionWithOverrides(
                 arguments,
                 args.context,
+                mysqlPostgreSQLSecretArguments(3),
                 /*throw_unknown_collection=*/ true,
                 /*complex_args=*/ nullptr,
                 /*dependent_table_id=*/ nullptr,
@@ -899,6 +904,7 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
         .supports_settings = true,
         .is_external = true,
         .source_access_type = AccessTypeObjects::Source::MYSQL,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = MySQLSettings::hasBuiltin,
     }, Documentation{
         .description = R"DOCS_MD(

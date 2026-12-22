@@ -49,7 +49,7 @@ TEST(SupportsTrivialCountOptimization, NullMutationsSnapshot)
     StorageInMemoryMetadata metadata;
 
     ColumnsDescription columns;
-    columns.add(ColumnDescription("a", std::make_shared<DataTypeUInt64>()));
+    columns.add(ColumnDescription("a", make_intrusive<DataTypeUInt64>()));
     metadata.setColumns(columns);
 
     /// ORDER BY tuple() — empty sorting key.

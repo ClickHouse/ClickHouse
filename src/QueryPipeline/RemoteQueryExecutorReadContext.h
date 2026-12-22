@@ -16,6 +16,11 @@ namespace Poco::Net
 class Socket;
 }
 
+/// Grants the unit test access to checkTimeout/cancelBefore and to the receive-timeout state,
+/// which are otherwise internal. Keep in sync with the struct name in
+/// src/QueryPipeline/tests/gtest_remote_read_context_timeout_latch.cpp.
+struct RemoteReadContextTestAccess;
+
 namespace DB
 {
 
@@ -41,14 +46,16 @@ public:
 
     bool isInProgress() const { return is_in_progress.load(std::memory_order_relaxed); }
 
-    /// Cancel without waiting for the packet that is already in flight. Only valid when the
-    /// connection will be disconnected rather than returned to the pool, since it leaves the
-    /// socket part-way through a packet.
+    /// Cancel without waiting for the packet that is already in flight, once the query is sent.
+    /// Only valid when the connection will be disconnected rather than returned to the pool, since
+    /// it leaves the socket part-way through a packet.
     void skipDrainOnCancel() { skip_drain_on_cancel.store(true, std::memory_order_relaxed); }
 
     bool isCancelled() const { return AsyncTaskExecutor::isCancelled() || is_pipe_alarmed; }
 
     bool isQuerySent() const { return is_query_sent;  }
+
+    bool isCancelSent() const { return cancel_sent; }
 
     int getFileDescriptor() const { return epoll.getFileDescriptor(); }
 
@@ -108,7 +115,9 @@ private:
     TimerDescriptor timer;
     Poco::Timespan timeout;
     AsyncEventTimeoutType timeout_type{};
-    std::atomic_bool is_timer_alarmed = false;
+    /// Whether a receive timeout was DECLARED (timer fd ready while the socket was not),
+    /// not merely whether the timer fd was ever observed ready.
+    std::atomic_bool is_timeout_declared = false;
     int connection_fd = -1;
     int pipe_fd[2] = { -1, -1 };
     std::atomic_bool is_pipe_alarmed = false;
@@ -118,7 +127,10 @@ private:
     std::string connection_fd_description;
     bool suspend_when_query_sent = false;
     bool is_query_sent = false;
+    bool cancel_sent = false;
     const bool read_packet_type_separately = false;
+
+    friend struct ::RemoteReadContextTestAccess;
 };
 
 }
@@ -133,6 +145,7 @@ public:
     void cancel() {}
     void setTimer() {}
     void skipDrainOnCancel() {}
+    bool isCancelSent() const { return false; }
 };
 
 }
