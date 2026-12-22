@@ -182,8 +182,8 @@ public:
     /// Copies a file from the backup to a specified destination disk. Returns the number of bytes written.
     /// When `sync` is true the destination file's contents are fsynced before this call returns, so a
     /// restored part can be made as durable as an inserted one (see MergeTreeData::restorePartFromBackup).
-    /// `wrapper` (if set) is called only when this process writes the bytes itself, in the form in which the
-    /// destination disk's `readFile` returns them: not for a native copy, nor for a file encrypted in the backup.
+    /// `wrapper` (if set) is called when `BackupImpl` or `BackupReaderDefault` writes the bytes, as `readFile` returns them, to the disk;
+    /// not when the disk or the S3/Azure client copies them (even by reading and writing), nor for a file encrypted in the backup.
     virtual size_t copyFileToDisk(
         const String & file_name, DiskPtr destination_disk, const String & destination_path, WriteMode write_mode, bool sync,
         const CopyFileToDiskWrapper & wrapper) const = 0;

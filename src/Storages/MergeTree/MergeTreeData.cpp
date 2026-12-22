@@ -202,6 +202,7 @@
 #include <Common/StackTrace.h>
 #include <Common/Stopwatch.h>
 #include <Common/StringUtils.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/ThreadFuzzer.h>
 #include <Common/ThreadStatus.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -12452,9 +12453,8 @@ public:
         pos = working_buffer.begin();
     }
 
-    /// Known after `finalize()`. Members whose ranges overlap each other or the index are not hashed.
-    bool isIndexValid() const { return index_complete; }
-    bool areMembersHashed() const { return members_hashed; }
+    /// Known after `finalize()`. An index is invalid if it cannot be parsed or its members overlap each other or the index.
+    bool isIndexValid() const { return index_complete && !index_invalid; }
 
     MergeTreeDataPartChecksums getMembers()
     {
@@ -12481,13 +12481,13 @@ private:
 
     void consume(const char * data, size_t size)
     {
+        if (index_invalid)
+            return;
         if (index_complete)
         {
             hashMembers(data, size);
             return;
         }
-        if (index_invalid)
-            return;
 
         index.append(data, size);
         parseIndex();
@@ -12496,56 +12496,64 @@ private:
         if (!index_complete)
             return;
 
-        String data_after_index = index.substr(parsed);
+        StringWithMemoryTracking data_after_index = std::move(index);
         index = {};
         position = parsed;
         std::sort(members.begin(), members.end(), [](const auto & a, const auto & b) { return std::tie(a.offset, a.end) < std::tie(b.offset, b.end); });
+        /// `PackedFilesWriter` lays the members out back to back after the index.
         UInt64 previous_end = parsed;
         for (const auto & member : members)
         {
             if (member.offset < previous_end)
-                members_hashed = false;
-            previous_end = std::max(previous_end, member.end);
+            {
+                index_invalid = true;
+                return;
+            }
+            previous_end = member.end;
         }
         hashMembers(data_after_index.data(), data_after_index.size());
     }
 
-    /// Parses the layout of `PackedFilesReader::readIndex` as far as the bytes go.
+    /// Parses the layout of `PackedFilesReader::readIndex` as far as the bytes go, and drops the parsed bytes from `index`.
     void parseIndex()
     {
+        size_t entry_pos = 0;
         if (!num_files)
         {
             if (index.size() < sizeof(UInt8) + sizeof(UInt64))
                 return;
             version = static_cast<UInt8>(index[0]);
             num_files = unalignedLoad<UInt64>(index.data() + sizeof(UInt8));
-            parsed = sizeof(UInt8) + sizeof(UInt64);
+            entry_pos = sizeof(UInt8) + sizeof(UInt64);
             index_invalid = (version > PackedFilesIO::MAX_VERSION);
         }
 
         const size_t num_numbers = (version >= PackedFilesIO::VERSION_WITH_UNCOMPRESSED_SIZE) ? 3 : 2;
         while (!index_invalid && members.size() < *num_files)
         {
-            size_t name_pos = parsed;
+            size_t name_pos = entry_pos;
             UInt64 name_size = 0;
             if (!readVarUInt(name_pos, name_size))
-                return;
+                break;
             if (name_size > DEFAULT_MAX_STRING_SIZE)
             {
                 index_invalid = true;
-                return;
+                break;
             }
             if (index.size() - name_pos < name_size + num_numbers * sizeof(UInt64))
-                return;
+                break;
 
-            Member member{.name = index.substr(name_pos, name_size), .offset = unalignedLoad<UInt64>(index.data() + name_pos + name_size)};
+            Member member{
+                .name = String(index.data() + name_pos, name_size), .offset = unalignedLoad<UInt64>(index.data() + name_pos + name_size)};
             UInt64 size = unalignedLoad<UInt64>(index.data() + name_pos + name_size + sizeof(UInt64));
             member.end = (size > std::numeric_limits<UInt64>::max() - member.offset) ? std::numeric_limits<UInt64>::max() : member.offset + size;
             index_invalid = !names.insert(member.name).second;
             members.push_back(std::move(member));
-            parsed = name_pos + name_size + num_numbers * sizeof(UInt64);
+            entry_pos = name_pos + name_size + num_numbers * sizeof(UInt64);
         }
-        index_complete = !index_invalid;
+        index.erase(0, entry_pos);
+        parsed += entry_pos;
+        index_complete = !index_invalid && members.size() == *num_files;
     }
 
     /// Like `readVarUInt`, false if the bytes end first.
@@ -12573,7 +12581,7 @@ private:
         const UInt64 begin = position;
         const UInt64 end = begin + size;
         position = end;
-        for (; members_hashed && current < members.size(); ++current)
+        for (; current < members.size(); ++current)
         {
             const auto & member = members[current];
             if (member.offset >= end)
@@ -12594,8 +12602,6 @@ private:
 
     void finishMember(const Member & member)
     {
-        if (!members_hashed)
-            return;
         if (!member_hashing_out)
         {
             result.addFile(member.name, 0, {});
@@ -12610,17 +12616,16 @@ private:
 
     WriteBuffer & out;
 
-    /// The archive from its start until the index is parsed.
-    String index;
+    /// The bytes of the archive from position `parsed` on, until the index is parsed; `parseIndex` leaves at most one entry.
+    StringWithMemoryTracking index;
     size_t parsed = 0;
     UInt8 version = 0;
     std::optional<UInt64> num_files;
-    std::unordered_set<String> names;
+    UnorderedSetWithMemoryTracking<String> names;
     bool index_invalid = false;
     bool index_complete = false;
 
-    std::vector<Member> members;
-    bool members_hashed = true;
+    VectorWithMemoryTracking<Member> members;
     /// The position in the archive of the next byte.
     UInt64 position = 0;
     size_t current = 0;
@@ -12653,7 +12658,7 @@ void checkRestoredPartFiles(const IMergeTreeDataPart & part, const RestoredPartF
     {
         auto storage = directory_name.empty() ? part.getDataPartStoragePtr() : part.getDataPartStorage().getProjection(directory_name);
         if (directory.packed_index_invalid)
-            throw Exception(ErrorCodes::CORRUPTED_DATA, "Cannot parse the index of {}",
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "The index of {} is damaged",
                 (fs::path(storage->getFullPath()) / DataPartStorageOnDiskPacked::DATA_FILE_NAME).string());
         if (directory.hashed.files.empty() && !file_hashes.read_back_not_hashed)
             continue;
@@ -12859,7 +12864,7 @@ void MergeTreeData::restorePartFromBackup(
         auto & directory = file_hashes->directories[directory_name];
         if (hashing_out)
             directory.hashed.addFile(file_name, hashing_out->count(), hashing_out->getHash());
-        else if (!packed_out || (packed_out->isIndexValid() && !packed_out->areMembersHashed()))
+        else if (!packed_out)
             directory.not_hashed.insert(file_name);
         else if (!packed_out->isIndexValid())
             directory.packed_index_invalid = true;

@@ -197,9 +197,9 @@ struct RestoreSettings
     /// Files without an entry in `checksums.txt` (`checksums.txt`, `columns.txt`, ...) are not compared.
     bool check_parts = true;
 
-    /// With `check_parts`, also compare the files whose bytes RESTORE does not write itself (a copy between disks of
-    /// the same kind, a server-side copy in object storage, a file kept encrypted in the backup) by reading them from
-    /// the destination disk after the copy.
+    /// With `check_parts`, also compare the files whose bytes RESTORE does not write itself (a copy between disks of the
+    /// same kind; a server-side copy in object storage, also when the client falls back to reading and writing; a file
+    /// kept encrypted in the backup) by reading them from the destination disk after the copy.
     bool check_parts_by_reading_back = false;
 
     /// Internal, should not be specified by user.

@@ -73,6 +73,7 @@ $CLICKHOUSE_LOCAL -q "
     BACKUP TABLE packed_native TO File('${dir}/backup/packed_native/') FORMAT Null;
     BACKUP TABLE obj_packed TO File('${dir}/backup/obj_packed/') FORMAT Null;
     BACKUP TABLE obj_packed AS obj_packed_proj TO File('${dir}/backup/obj_packed_proj/') FORMAT Null;
+    BACKUP TABLE obj_packed AS obj_packed_overlap TO File('${dir}/backup/obj_packed_overlap/') FORMAT Null;
     BACKUP TABLE obj_full TO File('${dir}/backup/obj_full/') FORMAT Null;
     BACKUP TABLE obj_full AS obj_full_proj TO File('${dir}/backup/obj_full_proj/') FORMAT Null;
     BACKUP TABLE enc TO File('${dir}/backup/enc/') FORMAT Null;
@@ -89,6 +90,7 @@ function restore_all()
         RESTORE TABLE packed_native AS r_packed_native_$2 FROM File('${dir}/backup/packed_native/') SETTINGS check_parts_by_reading_back = $1 FORMAT Null;
         RESTORE TABLE obj_packed AS r_obj_packed_$2 FROM File('${dir}/backup/obj_packed/') SETTINGS check_parts_by_reading_back = $1 FORMAT Null;
         RESTORE TABLE obj_packed_proj AS r_obj_packed_proj_$2 FROM File('${dir}/backup/obj_packed_proj/') SETTINGS check_parts_by_reading_back = $1 FORMAT Null;
+        RESTORE TABLE obj_packed_overlap AS r_obj_packed_overlap_$2 FROM File('${dir}/backup/obj_packed_overlap/') SETTINGS check_parts_by_reading_back = $1 FORMAT Null;
         RESTORE TABLE obj_full AS r_obj_full_$2 FROM File('${dir}/backup/obj_full/') SETTINGS check_parts_by_reading_back = $1 FORMAT Null;
         RESTORE TABLE obj_full_proj AS r_obj_full_proj_$2 FROM File('${dir}/backup/obj_full_proj/') SETTINGS check_parts_by_reading_back = $1 FORMAT Null;
         RESTORE TABLE enc AS r_enc_$2 FROM File('${dir}/backup/enc/') SETTINGS check_parts_by_reading_back = $1 FORMAT Null;
@@ -111,6 +113,9 @@ damage_marker marker_native -v '\.proj/'
 damage_marker packed_native -v '\.proj/'
 damage_marker obj_packed -v '\.proj/'
 damage_marker obj_packed_proj '\.proj/'
+# The index of data.packed holds each member's name followed by its 8-byte offset: data.bin at offset 0 overlaps the index.
+zero_offset="concat(substring(raw_blob, 1, position(raw_blob, 'data.bin') + 7), repeat(char(0), 8), substring(raw_blob, position(raw_blob, 'data.bin') + 16))"
+rewrite "${dir}/backup/obj_packed_overlap/data/default/obj_packed_overlap/all_1_1_0/data.packed" "$zero_offset"
 damage_marker obj_full -v '\.proj/'
 damage_marker obj_full_proj '\.proj/'
 damage_marker enc_plain -v '\.proj/'
@@ -139,6 +144,8 @@ $CLICKHOUSE_LOCAL -q "
     SELECT 'object storage, packed', ($check);
     RESTORE TABLE obj_packed_proj AS d_obj_packed_proj FROM File('${dir}/backup/obj_packed_proj/') FORMAT Null; -- { serverError BACKUP_DAMAGED }
     SELECT 'object storage, packed, projection', ($check);
+    RESTORE TABLE obj_packed_overlap AS d_obj_packed_overlap FROM File('${dir}/backup/obj_packed_overlap/') FORMAT Null; -- { serverError BACKUP_DAMAGED }
+    SELECT 'object storage, packed, overlapping members', (SELECT last_error_message LIKE 'The index of %/data.packed is damaged%' FROM system.errors WHERE name = 'BACKUP_DAMAGED');
     RESTORE TABLE obj_full AS d_obj_full FROM File('${dir}/backup/obj_full/') FORMAT Null; -- { serverError BACKUP_DAMAGED }
     SELECT 'object storage, full', ($check);
     RESTORE TABLE obj_full_proj AS d_obj_full_proj FROM File('${dir}/backup/obj_full_proj/') FORMAT Null; -- { serverError BACKUP_DAMAGED }
