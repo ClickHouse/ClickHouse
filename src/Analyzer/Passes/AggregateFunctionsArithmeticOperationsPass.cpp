@@ -168,6 +168,11 @@ bool mustStayInsideSumOrAvg(std::string_view lower_aggregate_function_name, cons
         && isInteger(removeNullable(removeLowCardinality(moved_argument->getResultType()))))
         return true;
 
+    /// `avg` returns `Float64`, on which a moved out integer `plus` or `minus` rounds: `avg((x + 1e18) - 1e18)` would be `0` for `x` in `[0, 2]`.
+    if (lower_aggregate_function_name == "avg" && (function_name == "plus" || function_name == "minus")
+        && isInteger(removeNullable(removeLowCardinality(node.getResultType()))))
+        return true;
+
     /// `avg` returns `Float64`, and only a division has a result for a `Float64` and an integer wider than 64 bits.
     if (lower_aggregate_function_name == "avg" && function_name != "divide" && function_name != "divideExact"
         && isWideInteger(constant_node->getResultType()))
