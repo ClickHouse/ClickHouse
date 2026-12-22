@@ -1177,6 +1177,7 @@ static std::pair<bool, size_t> fileSegmentationEngineCSVWithBom(
                     ProfileEvents::increment(ProfileEvents::TextFormatRowsSkippedInBatches, skipped.rows);
                     number_of_rows += skipped.rows;
                     pos = const_cast<char *>(skipped.end);
+                    quote_start = QuoteStart::Yes;
                 }
 
                 if (skipped.rows >= min_rows_to_skip_at_once)
