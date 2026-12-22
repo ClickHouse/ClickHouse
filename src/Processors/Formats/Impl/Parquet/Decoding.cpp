@@ -2926,6 +2926,13 @@ void BigEndianDecimalStringConverter<T>::convertColumn(std::span<const char> cha
         if (size > sizeof(T))
             throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unexpectedly wide Decimal value: {} > {} bytes", size, sizeof(T));
 
+        /// An empty value is zero. `convertPaddedValue` would return the bytes after it instead.
+        if (size == 0)
+        {
+            to[i] = 0;
+            continue;
+        }
+
         /// `convertPaddedValue` reads `sizeof(T)` bytes, and `chars` is not always followed by padding,
         /// see `BigEndianDecimalFixedSizeConverter::convertColumn`.
         BigEndianHelper<T> helper(size);
