@@ -169,9 +169,10 @@ void MergeTreeIndexReader::read(
     const IMergeTreeIndexCondition * condition,
     MergeTreeIndexGranulePtr & granule,
     const MarkRanges * readable_ranges,
-    const IndexReadTask * index_read_task)
+    const IndexReadTask * index_read_task,
+    bool text_index_read_postings)
 {
-    auto load_func = [this, mark, condition, readable_ranges, index_read_task](auto & res) ALWAYS_INLINE
+    auto load_func = [this, mark, condition, readable_ranges, index_read_task, text_index_read_postings](auto & res) ALWAYS_INLINE
     {
         initStreamIfNeeded();
 
@@ -191,7 +192,7 @@ void MergeTreeIndexReader::read(
             .part_info = *data_part_info,
             .index = *index,
             .readable_ranges = readable_ranges,
-            .text_index_read_postings = true,
+            .text_index_read_postings = text_index_read_postings,
             .index_read_task = index_read_task,
             .reader_settings = settings,
         };

@@ -1,6 +1,9 @@
 #pragma once
 
 #include <memory>
+#include <atomic>
+#include <mutex>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Storages/MergeTree/MergeTreeReaderStream.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/IMergeTreeDataPartInfoForReader.h>
@@ -41,7 +44,8 @@ public:
         const IMergeTreeIndexCondition * condition,
         MergeTreeIndexGranulePtr & granule,
         const MarkRanges * readable_ranges,
-        const IndexReadTask * index_read_task);
+        const IndexReadTask * index_read_task,
+        bool text_index_read_postings = true);
     void read(size_t mark, size_t current_granule_num, MergeTreeIndexBulkGranulesPtr & granules);
     void adjustRightMark(size_t right_mark);
     void prefetchBeginOfRange(size_t from_mark, Priority priority);
@@ -70,6 +74,21 @@ private:
     MergeTreeIndexGranulePtr reusable_granule;
 
     void initStreamIfNeeded();
+};
+
+/// The text index granules of one part, shared by its read tasks that evaluate the skip indexes over their own ranges.
+/// Each is analyzed once, over the ranges of the part, without reading postings, and every task reads the postings of
+/// its own rows (see `MergeTreeIndexGranuleText::readPostingsForRows`). The analysis looks the tokens up in the dictionary
+/// of the part and may scan it for patterns, which costs the same over any rows: the tasks of a part, which start
+/// together, would all do it at once, and over the rows of one task the scan for patterns is skipped as too costly.
+struct TextIndexGranulesOfPart
+{
+    /// Held while the granules are built.
+    std::mutex mutex;
+    /// Set once the granules are built: they are only read after that, without the mutex.
+    std::atomic<bool> ready = false;
+    /// By the name of the index. An index without an entry is not evaluated over the part, e.g. a part without its file.
+    UnorderedMapWithMemoryTracking<String, MergeTreeIndexGranulePtr> granules;
 };
 
 }

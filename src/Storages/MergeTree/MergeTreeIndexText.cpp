@@ -47,6 +47,7 @@
 #include <Storages/MergeTree/MergeTreeWriterStream.h>
 #include <Storages/MergeTree/SmallFloat.h>
 #include <Storages/MergeTree/TextIndexCache.h>
+#include <Storages/MergeTree/PostingListCursor.h>
 #include <Storages/MergeTree/TextIndexUtils.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 
@@ -986,7 +987,8 @@ void MergeTreeIndexGranuleText::deserializeBinaryWithMultipleStreams(MergeTreeIn
     analyzeDictionaryForTokens(text_index_header->sparse_index, *dictionary_stream, state);
     analyzeDictionaryForPatterns(text_index_header->sparse_index, *dictionary_stream, state);
 
-    if (state.text_index_read_postings)
+    postings_read = state.text_index_read_postings;
+    if (postings_read)
         analyzePostings(postings_serialization, state);
 
     const auto & settings = condition_text.getContext()->getSettingsRef();
@@ -1372,6 +1374,107 @@ PostingListPtr MergeTreeIndexGranuleText::readPostingsBlock(
     auto hash = TextIndexPostingsCache::hash(index_id_for_caches, token_info.offsets[block_idx], static_cast<UInt8>(TextIndexPostingsCacheKind::Roaring));
     auto cell = condition_text.postingsCache()->getOrSet(hash, load_postings);
     return std::get<PostingListPtr>(cell->value);
+}
+
+TextIndexTaskPostings MergeTreeIndexGranuleText::readPostingsForRows(
+    const IMergeTreeDataPartInfoForReader & part_info,
+    const IMergeTreeIndex & index,
+    const MergeTreeReaderSettings & reader_settings,
+    const MergeTreeIndexConditionText & condition_text,
+    const RowsRange & rows) const
+{
+    if (postings_read)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The postings of a text index granule are read for some rows, but the granule has read them all");
+
+    TextIndexTaskPostings result;
+    if (analyzer->alwaysFalse())
+        return result;
+
+    /// The tokens `analyzePostings` reads.
+    const auto needs_postings = [&](std::string_view token, const TokenPostingsInfo & token_info)
+    {
+        return token_info.offsets.size() == 1 && analyzer->isTokenNeeded(token) && !analyzer->hasReadPostings(token);
+    };
+
+    size_t largest_segment_bytes = 0;
+    for (const auto & [hash, query_builder] : analyzer->getQueryBuilders())
+    {
+        if (query_builder.is_failed || query_builder.is_analysis_incomplete || !query_builder.rows_range || !query_builder.needReadPostings())
+            continue;
+        for (const auto & [token, token_info] : query_builder.tokens)
+            if (needs_postings(token, *token_info))
+                largest_segment_bytes = std::max(largest_segment_bytes, estimatePostingListBufferSize(*token_info));
+    }
+    if (largest_segment_bytes == 0)
+        return result;
+
+    /// use_page_cache_lookahead: the tasks read the segments by their rows, not in file order.
+    auto stream = makeTextIndexInputStream(
+        part_info,
+        index.getFileName(),
+        getSubstream(index, MergeTreeIndexSubstream::Type::TextIndexPostings),
+        reader_settings,
+        largest_segment_bytes,
+        /*use_page_cache_lookahead=*/ false);
+
+    PostingList rows_bitmap;
+    rows_bitmap.addRange(rows.begin, static_cast<UInt64>(rows.end) + 1);
+
+    std::optional<PostingsSerialization> postings_serialization;
+    PaddedPODArray<UInt32> row_ids;
+    const auto read_token = [&](const TokenPostingsInfo & token_info) -> PostingList
+    {
+        /// A segment with a block index is decoded only in the blocks that hold the rows. The segment itself is shared
+        /// by the tasks through the postings cache.
+        if (token_info.header & PostingsSerialization::Flags::HasBlockIndex)
+        {
+            PostingListCursor cursor(*stream, token_info, scoring, condition_text.postingsCache().get(), index_id_for_caches);
+            row_ids.clear();
+            for (cursor.advance(static_cast<UInt32>(rows.begin)); cursor.valid() && cursor.value() <= rows.end; cursor.next())
+                row_ids.push_back(cursor.value());
+            return PostingList(row_ids.size(), row_ids.data());
+        }
+
+        if (!postings_serialization)
+            postings_serialization.emplace(
+                PostingListCodecFactory::createPostingListCodec(postings_codec_type), serialization_version, scoring);
+        MergeTreeIndexDeserializationState state{
+            .condition = &condition_text, .part_info = part_info, .index = index, .reader_settings = reader_settings};
+        return *readPostingsBlock(*stream, state, token_info, 0, *postings_serialization, index_id_for_caches) & rows_bitmap;
+    };
+
+    for (const auto & [hash, query_builder] : analyzer->getQueryBuilders())
+    {
+        if (query_builder.is_failed || query_builder.is_analysis_incomplete || !query_builder.rows_range || !query_builder.needReadPostings())
+            continue;
+
+        const auto search_mode = query_builder.query->getSearchMode();
+        const bool need_all_tokens = search_mode == TextSearchMode::All || search_mode == TextSearchMode::Phrase;
+        auto & task_query = result.queries[hash];
+        if (query_builder.postings)
+            task_query.postings = *query_builder.postings & rows_bitmap;
+
+        size_t num_folded = query_builder.num_read_postings;
+        for (const auto & [token, token_info] : query_builder.tokens)
+        {
+            if (need_all_tokens && task_query.postings && task_query.postings->isEmpty())
+                break;
+            if (!needs_postings(token, *token_info))
+                continue;
+
+            auto token_postings = read_token(*token_info);
+            if (!task_query.postings)
+                task_query.postings = std::move(token_postings);
+            else if (need_all_tokens)
+                *task_query.postings &= token_postings;
+            else
+                *task_query.postings |= token_postings;
+            ++num_folded;
+        }
+        task_query.complete = num_folded == query_builder.tokens.size();
+    }
+
+    return result;
 }
 
 void MergeTreeIndexGranuleText::analyzePostings(PostingsSerialization & postings_serialization, MergeTreeIndexDeserializationState & state)

@@ -33,6 +33,9 @@ struct SkipIndexReadersOfPart
     /// A null reader: the part has no file of the index (e.g. added by `ALTER TABLE ... ADD INDEX` and not materialized),
     /// later tasks skip it without looking for the file again.
     UnorderedMapWithMemoryTracking<String, std::unique_ptr<MergeTreeIndexReader>> readers;
+    /// The text index granules shared by the tasks of the part, built before the task evaluates. Set by the task before
+    /// each call, null without a text index.
+    const TextIndexGranulesOfPart * text_index_granules = nullptr;
 };
 
 struct SkipIndexReadResult
@@ -116,10 +119,21 @@ public:
     /// must not be built before the build side has published the filters.
     bool hasRuntimeFilters() const;
 
-    /// The largest `GRANULARITY` of the skip indexes `read` evaluates, or 0 if it also prunes by top-K, by JOIN runtime
-    /// filters or by a text index, which are evaluated per part. `read` decides each mark of its input by the index
+    /// The largest `GRANULARITY` of the skip indexes `read` evaluates (1 for a text index), or 0 if it also prunes by
+    /// top-K or by JOIN runtime filters, which are evaluated per part. `read` decides each mark of its input by the index
     /// granules of that mark alone, so each task of a part can call it over its own ranges.
     size_t getMaxGranularityOfPlainSkipIndexes() const;
+    bool hasTextIndex() const;
+
+    /// Builds the granules of the text indexes over `part_ranges` of the part, without postings, for its read tasks to
+    /// share (see `TextIndexGranulesOfPart`). The caller holds `granules.mutex`.
+    void buildTextIndexGranules(
+        const MergeTreeDataPartInfoForReaderPtr & part_info,
+        const MarkRanges & part_ranges,
+        const StorageMetadataPtr & metadata_snapshot,
+        const NameSet & all_updated_columns,
+        const NameSet & value_updated_columns,
+        TextIndexGranulesOfPart & granules) const;
 
     /// Lets `canSkipMark` skip granules by the primary key against a top-K threshold that becomes known
     /// while reading (see `TopKThresholdTracker`): the threshold column is the primary key column at
@@ -425,11 +439,25 @@ public:
     /// Whether index read results may include a skip index part (for any part of the query).
     bool hasSkipIndexReader() const { return skip_index_reader != nullptr; }
 
+    /// See `MergeTreeSkipIndexReader::buildTextIndexGranules`.
+    void buildTextIndexGranules(
+        const MergeTreeDataPartInfoForReaderPtr & part_info,
+        const MarkRanges & part_ranges,
+        const StorageMetadataPtr & metadata_snapshot,
+        const NameSet & all_updated_columns,
+        const NameSet & value_updated_columns,
+        TextIndexGranulesOfPart & granules) const
+    {
+        chassert(skip_index_reader);
+        skip_index_reader->buildTextIndexGranules(part_info, part_ranges, metadata_snapshot, all_updated_columns, value_updated_columns, granules);
+    }
+
     /// See `MergeTreeSkipIndexReader::getMaxGranularityOfPlainSkipIndexes`; 0 also with a projection index.
     size_t getMaxGranularityOfPlainSkipIndexes() const
     {
         return skip_index_reader && !projection_index_reader ? skip_index_reader->getMaxGranularityOfPlainSkipIndexes() : 0;
     }
+    bool hasTextIndex() const { return skip_index_reader && skip_index_reader->hasTextIndex(); }
 
     /// Whether index read results depend on JOIN runtime filters (see `MergeTreeSkipIndexReader::hasRuntimeFilters`).
     bool hasRuntimeFilters() const { return skip_index_reader && skip_index_reader->hasRuntimeFilters(); }

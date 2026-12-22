@@ -13,6 +13,7 @@
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/MergeTreeIndexReader.h>
+#include <Storages/MergeTree/TextIndexAnalyzer.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -3613,7 +3614,8 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     PartialDisjunctionResult & partial_disjunction_result,
     const QueryStatusPtr & query_status,
     LoggerPtr log,
-    std::unique_ptr<MergeTreeIndexReader> * kept_reader)
+    std::unique_ptr<MergeTreeIndexReader> * kept_reader,
+    const TextIndexGranulesOfPart * shared_text_index_granules)
 {
     /// A reader kept between calls is only created for an index whose file the part has.
     if (!(kept_reader && *kept_reader) && !index_helper->getDeserializedFormat(*part_info, index_helper->getFileName()))
@@ -3710,10 +3712,31 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
 
     if (index_helper->isTextIndex())
     {
+        const auto & condition_text = typeid_cast<const MergeTreeIndexConditionText &>(*condition);
         MergeTreeIndexGranulePtr granule;
-        /// The ranges are passed even when they cover the whole part: the cost of the pattern scan is weighed against them.
-        reader.read(0, condition.get(), granule, &ranges, index_read_task);
-        auto & granule_text = assert_cast<MergeTreeIndexGranuleText &>(*granule);
+        std::optional<TextIndexTaskPostings> task_postings;
+        if (shared_text_index_granules)
+        {
+            chassert(shared_text_index_granules->ready.load(std::memory_order_acquire));
+            auto it = shared_text_index_granules->granules.find(index_helper->index.name);
+            if (it == shared_text_index_granules->granules.end())
+                return {ranges, in_read_hints};
+            granule = it->second;
+
+            const size_t first_mark = std::ranges::min(ranges, {}, &MarkRange::begin).begin;
+            const size_t end_mark = std::ranges::max(ranges, {}, &MarkRange::end).end;
+            const size_t rows_begin = index_granularity.getMarkStartingRow(first_mark);
+            const size_t rows_end = index_granularity.getMarkStartingRow(end_mark);
+            if (rows_begin < rows_end)
+                task_postings = assert_cast<const MergeTreeIndexGranuleText &>(*granule).readPostingsForRows(
+                    *part_info, *index_helper, reader_settings, condition_text, RowsRange(rows_begin, rows_end - 1));
+        }
+        else
+        {
+            /// The ranges are passed even when they cover the whole part: the cost of the pattern scan is weighed against them.
+            reader.read(0, condition.get(), granule, &ranges, index_read_task);
+        }
+        const auto & granule_text = assert_cast<const MergeTreeIndexGranuleText &>(*granule);
 
         auto may_be_true_on_range = [&](size_t mark_begin, size_t mark_end, auto && disjunction_result_fn) -> bool
         {
@@ -3723,8 +3746,8 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
             if (row_begin == row_end)
                 return false;
 
-            granule_text.setCurrentRange(RowsRange(row_begin, row_end - 1));
-            return condition->mayBeTrueOnGranule(granule, disjunction_result_fn);
+            return condition_text.mayBeTrueInRange(
+                granule_text, RowsRange(row_begin, row_end - 1), task_postings ? &*task_postings : nullptr, disjunction_result_fn);
         };
 
         if (use_skip_indexes_for_disjunctions && key_condition_rpn_template)

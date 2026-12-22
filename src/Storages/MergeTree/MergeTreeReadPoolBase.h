@@ -79,6 +79,7 @@ public:
     RangesInDataPartsDescription buildAnnouncementDescriptions() const;
 
     const RangesInDataParts & getPartsRanges() const { return parts_ranges; }
+    const std::vector<MergeTreeReadTaskInfoPtr> & getPerPartInfos() const { return per_part_infos; }
 
     /// Must be called before the pipeline starts to call getTask. Not every pool applies the
     /// refiner: see refineReadRanges calls in getTask of the concrete pools.

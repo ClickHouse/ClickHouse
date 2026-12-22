@@ -506,6 +506,10 @@ struct TextIndexSerialization
 using TokenToPostingsMap = absl::flat_hash_map<String, PostingListPtr>;
 
 class TextIndexAnalyzer;
+struct TextIndexTaskPostings;
+class MergeTreeIndexConditionText;
+class IMergeTreeDataPartInfoForReader;
+struct MergeTreeReaderSettings;
 
 /// Text index granule created on reading of the index.
 struct MergeTreeIndexGranuleText final : public IMergeTreeIndexGranule
@@ -525,13 +529,24 @@ public:
 
     [[nodiscard]] const TextIndexAnalyzer & getAnalyzer() const { return *analyzer; }
 
-    void setCurrentRange(RowsRange range) { current_range = std::move(range); }
-    [[nodiscard]] const std::optional<RowsRange> & getCurrentRange() const { return current_range; }
     [[nodiscard]] const String & getIndexIdForCaches() const { return index_id_for_caches; }
     [[nodiscard]] IPostingListCodec::Type getPostingsCodecType() const { return postings_codec_type; }
     [[nodiscard]] MergeTreeTextIndexSerializationVersion getSerializationVersion() const { return serialization_version; }
     [[nodiscard]] UInt8 getPositionsCodec() const { return positions_codec; }
     [[nodiscard]] TextIndexScoringKind getScoringKind() const { return scoring; }
+
+    /// Whether the postings were read with the granule (`MergeTreeIndexDeserializationState::text_index_read_postings`).
+    [[nodiscard]] bool hasReadPostings() const { return postings_read; }
+
+    /// For a granule read without postings: the postings of its queries over `rows` only. The read tasks of a part share
+    /// such a granule, analyzed once, and each of them reads the postings of its own rows. Reads the postings of the same
+    /// tokens as the analysis of a granule with postings: those not embedded into the dictionary, in a single segment.
+    [[nodiscard]] TextIndexTaskPostings readPostingsForRows(
+        const IMergeTreeDataPartInfoForReader & part_info,
+        const IMergeTreeIndex & index,
+        const MergeTreeReaderSettings & reader_settings,
+        const MergeTreeIndexConditionText & condition_text,
+        const RowsRange & rows) const;
 
     static PostingListPtr readPostingsBlock(
         MergeTreeIndexReaderStream & stream,
@@ -555,11 +570,10 @@ private:
     void analyzePostings(PostingsSerialization & postings_serialization, MergeTreeIndexDeserializationState & state);
 
     bool is_empty = true;
+    bool postings_read = true;
     MergeTreeIndexTextParams params;
     /// Analyzer for the text index. Tracks regular tokens, pattern tokens, and per-query state.
     std::unique_ptr<TextIndexAnalyzer> analyzer;
-    /// Current range of rows that is being processed. If set, mayBeTrueOnGranule returns more precise result.
-    std::optional<RowsRange> current_range;
     /// Unique identifier for text index in the current data part.
     String index_id_for_caches;
     /// Codec type used to serialize postings in this granule.

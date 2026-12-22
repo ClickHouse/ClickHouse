@@ -4,6 +4,7 @@
 #include <Storages/MergeTree/PostingListSegment.h>
 #include <absl/container/flat_hash_map.h>
 #include <absl/container/node_hash_map.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <mutex>
 
 namespace DB
@@ -86,6 +87,8 @@ public:
     [[nodiscard]] const TokenToPostingsInfosMap & getAllTokenInfos() const { return all_token_infos; }
     [[nodiscard]] const absl::flat_hash_set<String> & getMissingTokens() const { return missing_tokens; }
     [[nodiscard]] const QueryBuilder & getQueryBuilder(const TextSearchQuery & query) const;
+    /// By the hash of the query (`TextSearchQuery::getHash`).
+    [[nodiscard]] const absl::node_hash_map<UInt128, QueryBuilder> & getQueryBuilders() const { return query_builders; }
 
     /// True if at least one active query still depends on this token.
     [[nodiscard]] bool isTokenNeeded(std::string_view token) const;
@@ -161,6 +164,29 @@ private:
     absl::flat_hash_set<String> tokens_with_postings;
     /// Row ranges still readable after the analysis of the primary key and prior skip indexes.
     std::optional<ReadableRows> readable_rows;
+};
+
+/// The postings of the queries of a text index granule over the rows of one read task. The granule of a part is analyzed
+/// once for all its tasks, without reading postings, and each task reads them only for its own rows (see
+/// `MergeTreeIndexGranuleText::readPostingsForRows`).
+struct TextIndexTaskPostings
+{
+    struct Query
+    {
+        /// The postings of the query over the rows of the task, folded across its tokens by its search mode.
+        std::optional<PostingList> postings;
+        /// Whether every token of the query is folded into `postings`. If not, an `Any` query cannot prune.
+        bool complete = false;
+    };
+
+    /// By the hash of the query. A query that needs no postings (failed, or with all of them embedded) is not here.
+    UnorderedMapWithMemoryTracking<UInt128, Query> queries;
+
+    [[nodiscard]] const Query * tryGet(const TextSearchQuery & query) const
+    {
+        auto it = queries.find(query.getHash());
+        return it == queries.end() ? nullptr : &it->second;
+    }
 };
 
 }

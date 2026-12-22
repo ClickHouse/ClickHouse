@@ -2,6 +2,7 @@
 
 #include <Storages/MergeTree/IMergeTreeReadPool.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreeIndexReader.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Storages/MergeTree/MergeTreeSelectAlgorithms.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
@@ -127,6 +128,23 @@ struct MergeTreeIndexBuildContext
     /// up their part without locking the map.
     UnorderedMapWithMemoryTracking<size_t, std::unique_ptr<PartEvaluatedPerTask>> parts_evaluated_per_task;
 
+    /// With a text index evaluated per task: by `part_index_in_query`, the text index granules shared by the tasks of each
+    /// part, and the part, made before the read starts like `parts_evaluated_per_task`.
+    struct TextIndexPart
+    {
+        std::unique_ptr<TextIndexGranulesOfPart> granules;
+        MergeTreeReadTaskInfoPtr info;
+    };
+    UnorderedMapWithMemoryTracking<size_t, TextIndexPart> text_index_parts;
+    /// The keys of `text_index_parts`, in the order of the parts.
+    VectorWithMemoryTracking<size_t> text_index_parts_order;
+
+    /// Builds the text index granules of the part before a task evaluates the indexes over its ranges. While another
+    /// thread builds them, builds those of a part no thread has started instead of waiting: the coordinator of parallel
+    /// replicas hands all threads of a replica pieces of the same part, so they would otherwise build them one part after
+    /// another.
+    void prepareTextIndexGranules(size_t part_index, const StorageMetadataPtr & metadata_snapshot) const;
+
     /// Parts whose `read_ranges` were replaced by `addAnalyzedReadRanges`.
     std::unordered_set<size_t> parts_with_analyzed_ranges;
 
@@ -151,6 +169,10 @@ struct MergeTreeIndexBuildContext
     /// Decides before the read that the tasks of `parts` evaluate the indexes over their own ranges, for the parts in
     /// `parts_evaluated_per_task` no task has decided for yet.
     void setPartsEvaluatedPerTask(const RangesInDataParts & parts);
+
+    /// With a text index, adds the parts of `infos` that are not there yet to `text_index_parts`, so that their tasks
+    /// share the analysis of the text index over the ranges of the part.
+    void addTextIndexParts(const std::vector<MergeTreeReadTaskInfoPtr> & infos);
 
     /// Replaces the whole-part ranges the skip indexes of a part are evaluated over with the analyzed ones. Later calls
     /// for the same part extend them: an in-order read splits a part between streams that share this context, and each

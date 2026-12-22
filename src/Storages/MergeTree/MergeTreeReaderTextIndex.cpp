@@ -914,7 +914,22 @@ MergeTreeReaderTextIndex::ResolvedSearch MergeTreeReaderTextIndex::resolveSearch
             if (!analyzer.isTokenNeeded(token) || analyzer.hasReadPostings(token))
                 continue;
 
-            auto cursor = makeLazyCursor(token, *token_info);
+            PostingListCursorPtr cursor;
+            if (token_info->header & PostingsSerialization::Flags::RawPostings)
+            {
+                /// A granule analyzed without postings (`TextIndexGranulesOfPart`) has not read the raw posting lists,
+                /// which are not compressed for a lazy cursor. Such a list is one block of a few rows, read whole.
+                chassert(token_info->ranges.size() == 1);
+                auto blocks = readPostingsBlocksForToken(token, *token_info, token_info->ranges.front());
+                chassert(blocks.size() == 1);
+                auto values = std::make_shared<PaddedPODArray<UInt32>>(blocks.front()->cardinality());
+                blocks.front()->toUint32Array(values->data());
+                cursor = std::make_shared<PostingListCursor>(std::move(values));
+            }
+            else
+            {
+                cursor = makeLazyCursor(token, *token_info);
+            }
             resolved.cursors.emplace_back(cursor.get());
             lazy_cursors.emplace_back(std::move(cursor));
         }
