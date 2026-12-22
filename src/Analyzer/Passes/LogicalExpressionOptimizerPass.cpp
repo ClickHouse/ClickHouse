@@ -1179,6 +1179,25 @@ static bool hasBoolInTypeTree(const DataTypePtr & type)
         *type, [](const IDataType & nested) { return nested.getName() == "Bool" || isSimpleAggregateFunctionOfBool(nested); });
 }
 
+/// @type with `UInt8` in place of a `Bool` under `Nullable` and `LowCardinality`, or nullptr if it is not such a `Bool`.
+/// A `UInt8` keeps the byte of a `Bool` in the set as is, so a chain on a `Bool` is rewritten as a chain on its `UInt8` cast.
+static DataTypePtr replaceBoolWithUInt8(const DataTypePtr & type)
+{
+    if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(type.get()))
+    {
+        auto dictionary_type = replaceBoolWithUInt8(low_cardinality_type->getDictionaryType());
+        return dictionary_type ? make_intrusive<DataTypeLowCardinality>(std::move(dictionary_type)) : nullptr;
+    }
+
+    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type.get()))
+    {
+        auto nested_type = replaceBoolWithUInt8(nullable_type->getNestedType());
+        return nested_type ? make_intrusive<DataTypeNullable>(std::move(nested_type)) : nullptr;
+    }
+
+    return type->getName() == "Bool" ? make_intrusive<DataTypeUInt8>() : nullptr;
+}
+
 /// Convert surviving notEquals chains to NOT IN when the chain is long enough.
 /// Output is appended to `output` with original indices for deterministic sorting.
 static void convertNotEqualsChainToNotIn(
@@ -1205,8 +1224,12 @@ static void convertNotEqualsChainToNotIn(
             continue;
         }
 
-        /// Also covers a `Bool` inside a `Tuple`, `Array` and so on.
-        if (hasBoolInTypeTree(expression.node->getResultType()))
+        QueryTreeNodePtr expression_node = expression.node;
+        if (auto uint8_type = replaceBoolWithUInt8(expression_node->getResultType()))
+            expression_node = createCastFunction(expression_node, std::move(uint8_type), context);
+
+        /// A `Bool` inside a `Tuple`, `Array` and so on.
+        if (hasBoolInTypeTree(expression_node->getResultType()))
         {
             std::move(not_equals_entries.begin(), not_equals_entries.end(), std::back_inserter(output));
             continue;
@@ -1214,14 +1237,14 @@ static void convertNotEqualsChainToNotIn(
 
         /// `transform_null_in` renames the `in` family during resolution, which every pass runs after.
         const auto not_in_function_name
-            = getInFunctionNameForPassCreatedNode("notIn", expression.node->getResultType(), context);
+            = getInFunctionNameForPassCreatedNode("notIn", expression_node->getResultType(), context);
         if (!not_in_function_name)
         {
             std::move(not_equals_entries.begin(), not_equals_entries.end(), std::back_inserter(output));
             continue;
         }
 
-        const auto expr_type = removeLowCardinality(expression.node->getResultType());
+        const auto expr_type = removeLowCardinality(expression_node->getResultType());
 
         size_t min_index = not_equals_entries.front().first;
         Tuple args;
@@ -1243,16 +1266,20 @@ static void convertNotEqualsChainToNotIn(
                 chassert(literal);
             }
 
+            auto literal_type = literal->getResultType();
+            if (auto uint8_type = replaceBoolWithUInt8(literal_type))
+                literal_type = std::move(uint8_type);
+
             args.push_back(literal->getValue());
-            tuple_element_types.push_back(literal->getResultType());
+            tuple_element_types.push_back(literal_type);
 
             /// The set converts each element to the expression's type, while the comparison it
             /// replaces is evaluated in the wider of the two: a lossy conversion makes them disagree.
             if (!tryConvertToColumnType(literal, expr_type, context))
                 all_constants_convert_losslessly = false;
 
-            /// A `Bool` constant compared with a non-`Bool` expression is normalized in the set too.
-            if (hasBoolInTypeTree(literal->getResultType()))
+            /// A `Bool` inside a `Tuple` constant is normalized in the set.
+            if (hasBoolInTypeTree(literal_type))
                 all_constants_convert_losslessly = false;
         }
 
@@ -1272,7 +1299,7 @@ static void convertNotEqualsChainToNotIn(
 
         QueryTreeNodes not_in_arguments;
         not_in_arguments.reserve(2);
-        not_in_arguments.push_back(expression.node);
+        not_in_arguments.push_back(std::move(expression_node));
         not_in_arguments.push_back(std::move(rhs_node));
 
         not_in_function->getArguments().getNodes() = std::move(not_in_arguments);
@@ -3033,8 +3060,12 @@ private:
                 continue;
             }
 
-            /// Also covers a `Bool` inside a `Tuple`, `Array` and so on.
-            if (hasBoolInTypeTree(expression.node->getResultType()))
+            QueryTreeNodePtr expression_node = expression.node;
+            if (auto uint8_type = replaceBoolWithUInt8(expression_node->getResultType()))
+                expression_node = createCastFunction(expression_node, std::move(uint8_type), getContext());
+
+            /// A `Bool` inside a `Tuple`, `Array` and so on.
+            if (hasBoolInTypeTree(expression_node->getResultType()))
             {
                 std::move(equals_functions.begin(), equals_functions.end(), std::back_inserter(or_operands));
                 continue;
@@ -3042,14 +3073,14 @@ private:
 
             /// `transform_null_in` renames the `in` family during resolution, which every pass runs after.
             const auto in_function_name
-                = getInFunctionNameForPassCreatedNode("in", expression.node->getResultType(), getContext());
+                = getInFunctionNameForPassCreatedNode("in", expression_node->getResultType(), getContext());
             if (!in_function_name)
             {
                 std::move(equals_functions.begin(), equals_functions.end(), std::back_inserter(or_operands));
                 continue;
             }
 
-            const auto expr_type = removeLowCardinality(expression.node->getResultType());
+            const auto expr_type = removeLowCardinality(expression_node->getResultType());
 
             bool is_any_nullable = false;
             bool all_constants_convert_losslessly = true;
@@ -3079,8 +3110,12 @@ private:
                     chassert(literal);
                 }
 
+                auto literal_type = literal->getResultType();
+                if (auto uint8_type = replaceBoolWithUInt8(literal_type))
+                    literal_type = std::move(uint8_type);
+
                 args.push_back(literal->getValue());
-                tuple_element_types.push_back(literal->getResultType());
+                tuple_element_types.push_back(literal_type);
 
                 /// The set converts each element to the expression's type, while the comparison it
                 /// replaces is evaluated in the wider of the two: a lossy conversion makes them disagree.
@@ -3088,8 +3123,8 @@ private:
                 if (!tryConvertToColumnType(literal, expr_type, getContext()))
                     all_constants_convert_losslessly = false;
 
-                /// A `Bool` constant compared with a non-`Bool` expression is normalized in the set too.
-                if (hasBoolInTypeTree(literal->getResultType()))
+                /// A `Bool` inside a `Tuple` constant is normalized in the set.
+                if (hasBoolInTypeTree(literal_type))
                     all_constants_convert_losslessly = false;
 
                 if (anyInTypeTree(*literal->getResultType(), loses_type_in_field))
@@ -3109,7 +3144,7 @@ private:
 
             QueryTreeNodes in_arguments;
             in_arguments.reserve(2);
-            in_arguments.push_back(expression.node);
+            in_arguments.push_back(std::move(expression_node));
             in_arguments.push_back(std::move(rhs_node));
 
             in_function->getArguments().getNodes() = std::move(in_arguments);
