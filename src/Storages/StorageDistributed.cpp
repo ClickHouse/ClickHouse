@@ -4,6 +4,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 
+#include <Databases/DatabaseBackup.h>
 #include <Databases/IDatabase.h>
 #include <Databases/LoadingStrictnessLevel.h>
 
@@ -572,6 +573,45 @@ size_t getClusterQueriedNodes(const ContextPtr & context, const ClusterPtr & clu
     return (num_remote_shards + num_local_shards) * max_parallel_replicas;
 }
 
+/// True if `target` sits, within the join tree `node`, on a side that an outer join fills with
+/// defaults for unmatched rows. `padded_by_ancestor` carries that state down from enclosing joins.
+bool isTableExpressionOnOuterJoinNullSide(const QueryTreeNodePtr & node, const QueryTreeNodePtr & target, bool padded_by_ancestor)
+{
+    if (node == target)
+        return padded_by_ancestor;
+
+    if (const auto * join_node = node->as<JoinNode>())
+    {
+        const auto kind = join_node->getKind();
+        /// `SEMI JOIN` keeps only rows that have a match, so it never emits default-padded rows on the
+        /// kept side and does not break the shard-local invariant. Every other strictness that keeps
+        /// unmatched rows (including `ANTI`, which keeps the non-matching rows of the kept side and thus
+        /// defaults the other side's columns) is treated as padding per the join kind.
+        const bool pads = join_node->getStrictness() != JoinStrictness::Semi;
+        /// A `RIGHT`/`FULL` join pads the left side; a `LEFT`/`FULL` join pads the right side.
+        const bool left_padded = padded_by_ancestor || (pads && isRightOrFull(kind));
+        const bool right_padded = padded_by_ancestor || (pads && isLeftOrFull(kind));
+        return isTableExpressionOnOuterJoinNullSide(join_node->getLeftTableExpressionNode(), target, left_padded)
+            || isTableExpressionOnOuterJoinNullSide(join_node->getRightTableExpressionNode(), target, right_padded);
+    }
+
+    if (const auto * array_join_node = node->as<ArrayJoinNode>())
+        return isTableExpressionOnOuterJoinNullSide(array_join_node->getTableExpressionNode(), target, padded_by_ancestor);
+
+    /// A cross/comma join never pads its own operands, but it does not shield them from padding by an
+    /// enclosing outer join: `t CROSS JOIN u RIGHT JOIN v` builds `JoinNode(RIGHT){CrossJoinNode[t, u], v}`,
+    /// so `t` and `u` are on the padded left side.
+    if (const auto * cross_join_node = node->as<CrossJoinNode>())
+    {
+        for (const auto & table_expression : cross_join_node->getTableExpressions())
+            if (isTableExpressionOnOuterJoinNullSide(table_expression, target, padded_by_ancestor))
+                return true;
+        return false;
+    }
+
+    return false;
+}
+
 }
 
 /// For destruction of std::unique_ptr of type that is incomplete in class definition.
@@ -693,6 +733,7 @@ StorageDistributed::StorageDistributed(
     if (!relative_data_path.empty())
     {
         storage_policy = getContext()->getStoragePolicy(storage_policy_name_);
+        DatabaseBackup::checkStoragePolicyOwner(*storage_policy, id_);
         data_volume = storage_policy->getVolume(0);
         if (storage_policy->getVolumes().size() > 1)
             LOG_WARNING(log, "Storage policy for Distributed table has multiple volumes. "
@@ -919,6 +960,22 @@ bool StorageDistributed::isShardingKeySuitsQueryTreeNodeExpression(
     /// The set registry of a planner context derived per child table is empty, and
     /// `PlannerActionsVisitor` resolves `IN` through it.
     collectSets(expr, *query_info.planner_context);
+
+    /// A group lives on one shard only if the expression is over this table's own columns: another
+    /// table's column may share the sharding key's name yet span shards.
+    if (query_info.table_expression && hasUnknownColumn(expr, query_info.table_expression))
+        return false;
+
+    /// On an outer-join padded side even this table's own sharding-key column takes the same default
+    /// on every shard for unmatched rows, so that group spans shards.
+    if (query_info.query_tree && query_info.table_expression)
+    {
+        if (const auto * query_node = query_info.query_tree->as<QueryNode>())
+        {
+            if (isTableExpressionOnOuterJoinNullSide(query_node->getJoinTreeNode(), query_info.table_expression, /*padded_by_ancestor=*/ false))
+                return false;
+        }
+    }
 
     // When comparing sharding key expressions, we need to ignore table qualifiers in column names
     // because the sharding key is defined without table qualifiers, but the query expression
@@ -1309,7 +1366,7 @@ void StorageDistributed::read(
 }
 
 
-SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
+SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool async_insert)
 {
     checkLocalShardAccess(AccessType::INSERT, local_context);
 
@@ -1356,8 +1413,17 @@ SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadata
     else
         columns_to_send = metadata_snapshot->getSampleBlockNonMaterialized().getNames();
 
+    ContextPtr sink_context = local_context;
+    /// Shards must not queue a synchronous send from a flush: flushes of different servers can wait for each other.
+    if (insert_sync && async_insert)
+    {
+        auto context_copy = Context::createCopy(local_context);
+        context_copy->setSetting("async_insert", false);
+        sink_context = std::move(context_copy);
+    }
+
     /// DistributedSink will not own cluster, but will own ConnectionPools of the cluster
-    return std::make_shared<DistributedSink>(local_context, *this, metadata_snapshot, cluster, insert_sync, timeout, columns_to_send);
+    return std::make_shared<DistributedSink>(sink_context, *this, metadata_snapshot, cluster, insert_sync, timeout, columns_to_send);
 }
 
 
@@ -2553,16 +2619,12 @@ bool tryGetDatabaseNameOrQualifiedTableName(
     res_qualified_table_name.reset();
 
     String str;
-    if (!finder.tryGetStringFromArgument(arg_idx, &str, /* allow_identifier= */ true))
+    const bool is_string_literal = finder.tryGetStringFromArgument(arg_idx, &str, /* allow_identifier= */ false);
+    if (!is_string_literal && !finder.tryGetStringFromArgument(arg_idx, &str, /* allow_identifier= */ true))
         return false;
 
-    if (str.empty())
-    {
-        res_database = "";
-        return true;
-    }
-
-    auto qualified_table_name = QualifiedTableName::tryParseFromString(str);
+    /// An empty string stands for the current database, whose name can have a dot: it fails here, so the layout is unknown.
+    auto qualified_table_name = tryParseRemoteDatabaseArgument(str, is_string_literal);
     if (!qualified_table_name)
         return false;
 
@@ -2601,31 +2663,15 @@ void findRemoteFunctionSecretArguments(FunctionSecretArgumentsFinder & finder)
     }
     else
     {
+        /// An unknown layout is read as `db.table`, the shorter one: every string from its password slot on is hidden
+        /// below, which covers the `'db', 'table'` layout too.
         std::optional<String> database;
         std::optional<QualifiedTableName> qualified_table_name;
-        if (!tryGetDatabaseNameOrQualifiedTableName(finder, arg_num, database, qualified_table_name))
-        {
-            /// We couldn't evaluate the argument so we don't know whether it is 'db.table' or just 'db'.
-            /// Hence we can't figure out whether we should skip one argument 'user' or two arguments 'table', 'user'
-            /// before the argument 'password'. So it's safer to wipe two arguments just in case.
-            /// The last argument can be also a `sharding_key`, so we need to check that argument is a literal string
-            /// before wiping it (because the `password` argument is always a literal string).
-            if (finder.tryGetStringFromArgument(arg_num + 2, nullptr, /* allow_identifier= */ false))
-            {
-                /// Wipe either `password` or `user`.
-                finder.markSecretArgument(arg_num + 2);
-            }
-            if (finder.tryGetStringFromArgument(arg_num + 3, nullptr, /* allow_identifier= */ false))
-            {
-                /// Wipe either `password` or `sharding_key`.
-                finder.markSecretArgument(arg_num + 3);
-            }
-            return;
-        }
+        bool is_known_layout = tryGetDatabaseNameOrQualifiedTableName(finder, arg_num, database, qualified_table_name);
 
         /// Skip the current argument (which is either a database name or a qualified table name).
         ++arg_num;
-        if (database)
+        if (is_known_layout && database)
         {
             /// Skip the 'table' argument if the previous argument was a database name.
             ++arg_num;
@@ -2637,11 +2683,13 @@ void findRemoteFunctionSecretArguments(FunctionSecretArgumentsFinder & finder)
 
     /// Do our replacement:
     /// remote('addresses_expr', db.table, 'user', 'password', ...) -> remote('addresses_expr', db.table, 'user', '[HIDDEN]', ...)
-    /// The last argument can be also a `sharding_key`, so we need to check that argument is a literal string
-    /// before wiping it (because the `password` argument is always a literal string).
-    bool can_be_password = finder.tryGetStringFromArgument(arg_num, nullptr, /* allow_identifier= */ false);
-    if (can_be_password)
-        finder.markSecretArgument(arg_num);
+    /// A string after the user is the password or invalid (a sharding key is never a string). The intended password can
+    /// be further on, e.g. remote('addresses_expr', `my.db`, 'table', 'user', 'password') reads `my.db` as `db.table`.
+    for (size_t i = arg_num; i < finder.function->arguments->size(); ++i)
+    {
+        if (finder.tryGetStringFromArgument(i, nullptr, /* allow_identifier= */ false))
+            finder.markSecretArgument(i);
+    }
 }
 
 }
@@ -2726,8 +2774,7 @@ void registerStorageDistributed(StorageFactory & factory)
                 *structure_context->getCluster(expanded_cluster_name),
                 StorageID{remote_database, remote_table},
                 structure_context,
-                /* table_func_ptr = */ nullptr);
-            columns.clearColumnTTLs();
+                /* table_func_ptr = */ nullptr).cloneNamesTypesAndDefaults();
         }
 
         return std::make_shared<StorageDistributed>(
@@ -2759,8 +2806,7 @@ void registerStorageDistributed(StorageFactory & factory)
     Documentation{
         .description = R"DOCS_MD(
 <Warning title="Distributed engine in Cloud">
-To create a distributed table engine in ClickHouse Cloud, you can use the [`remote` and `remoteSecure`](/reference/functions/table-functions/remote) table functions.
-The `Distributed(...)` syntax cannot be used in ClickHouse Cloud.
+Tables with the `Distributed` engine cannot be created in ClickHouse Cloud. To query remote ClickHouse servers persistently without defining a cluster in the server configuration — including from ClickHouse Cloud — use the [`RemoteSecure`](/reference/engines/table-engines/special/remote) table engine instead.
 </Warning>
 
 Tables with Distributed engine do not store any data of their own, but allow distributed query processing on multiple servers.
@@ -2788,32 +2834,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster] AS [db2.]name2
 
 ### Remote and RemoteSecure engines {#distributed-remote-engines}
 
-`Remote` and `RemoteSecure` are persistent table engines that accept the same address expressions and credentials as the [`remote` and `remoteSecure`](/reference/functions/table-functions/remote) table functions:
-
-```sql
-CREATE TABLE [IF NOT EXISTS] [db.]table_name
-(
-    name1 [type1],
-    name2 [type2],
-    ...
-) ENGINE = Remote(addresses_expr, [db, table, [user [, password], sharding_key]])
-[SETTINGS name = value, ...]
-```
-
-`RemoteSecure` accepts the same arguments and connects over a secure connection (the secure TCP port is used by default). The arguments are interpreted exactly as for the `remote` and `remoteSecure` table functions, see their description for the supported signatures. The table structure may be omitted, in which case it is inferred from the remote table.
-
-The [settings of the created storage](#distributed-settings), such as `skip_unavailable_shards`, are specified after the engine definition, for example `ENGINE = Remote('127.0.0.1', system, one) SETTINGS skip_unavailable_shards = 1`. Note that the `remote` and `remoteSecure` table functions accept the `SETTINGS` clause among their arguments instead, `remote('127.0.0.1', system.one, SETTINGS skip_unavailable_shards = 1)`, because a table function has nowhere else to put it; the engines do not accept that form.
-
-For example:
-
-```sql
-CREATE TABLE remote_one ENGINE = Remote('127.0.0.1', system, one);
-SELECT * FROM remote_one;
-```
-
-This is the persistent equivalent of `CREATE TABLE ... AS remote(...)`. Like the `remote` table function, these engines are convenient but do not let you set up shards and replicas declaratively the way [`Distributed`](#distributed-creating-a-table) over a configured cluster does, so for a permanent, frequently used set of servers prefer defining a cluster and using the `Distributed` engine.
-
-The target may also be a table function, for example `Remote('127.0.0.1', numbers(10))` or `Remote('127.0.0.1', merge(db, '^table_'))`. Such a table is read-only: there is no remote table to insert into, so `INSERT` is rejected with a `NOT_IMPLEMENTED` exception. This read-only limitation applies equally to the `remote` and `remoteSecure` table functions: `SELECT` and `INSERT` are both supported for an ordinary `db`/`table` target, but a table-function target (`remote('127.0.0.1', numbers(10))`) is read-only for the same reason.
+The `Remote` and `RemoteSecure` table engines are the persistent, configuration-free counterparts of `Distributed`: they build the cluster from an address expression instead of the `<remote_servers>` server configuration, which is useful when editing that configuration is impractical or impossible (for example in ClickHouse Cloud, where `Distributed` is unavailable). See [Remote and RemoteSecure table engines](/reference/engines/table-engines/special/remote).
 
 ### Distributed parameters {#distributed-parameters}
 
@@ -3151,10 +3172,7 @@ void registerStorageRemote(StorageFactory & factory)
                     args.getLocalContext(),
                     parsed.remote_table_function_ptr);
                 if (columns.empty())
-                {
-                    columns = std::move(inferred);
-                    columns.clearColumnTTLs();
-                }
+                    columns = inferred.cloneNamesTypesAndDefaults();
             }
             catch (const Exception & e)
             {
@@ -3222,25 +3240,63 @@ void registerStorageRemote(StorageFactory & factory)
     };
 
     const String common_description = R"DOCS_MD(
-The `Remote` and `RemoteSecure` table engines are the persistent counterparts of the [`remote` and `remoteSecure`](/reference/functions/table-functions/remote) table functions.
-They accept the same arguments and let you access remote servers without listing a cluster in the server configuration file: the engine builds a [`Distributed`](/reference/engines/table-engines/special/distributed)-like storage over an ad-hoc cluster created from the supplied addresses on the fly.
+The `Remote` and `RemoteSecure` table engines create a persistent table over one or more remote ClickHouse servers. They are the persistent counterparts of the [`remote` and `remoteSecure`](/reference/functions/table-functions/remote) table functions and are implemented on top of the [`Distributed`](/reference/engines/table-engines/special/distributed) table engine: the table stores no data of its own and forwards queries to the remote servers, with reads parallelized across shards. Available from ClickHouse 26.7.
 
-Unlike the table functions, the addresses and credentials are stored in the table definition, so the password is hidden in `SHOW CREATE TABLE` and the engine is exposed as `Distributed` in `system.tables.engine`.
+Reach for them for the same jobs as `Distributed`, but when defining a cluster in the server configuration is impractical or impossible — for example in ClickHouse Cloud, where `Distributed` is unavailable. The difference is only how the servers are configured: a `Distributed` table reads its shards and replicas from the `<remote_servers>` section of the server configuration file, while a `Remote` or `RemoteSecure` table takes them from the address expression, with the credentials supplied positionally or, as recommended, in a [named collection](/concepts/features/configuration/server-config/named-collections).
 
-The first argument `addresses_expr` is a remote server address or an expression that generates several addresses, in the form `host` or `host:port`.
-The `host` can be a server name or an IPv4/IPv6 address (an IPv6 address must be specified in `[]`).
-The address expression supports globbing patterns such as `{a,b,c}`, `{N..M}` and `{a|b}` to expand into multiple shards and replicas.
-If `db` and `table` are omitted, `system.one` is used.
+`Remote` connects over the plain TCP port (`tcp_port`, `9000` by default) and `RemoteSecure` over a secure TLS connection on the secure TCP port (`tcp_port_secure`, `9440` by default), when the port is omitted.
 
-The remaining arguments are `user` (default: `default`), `password` (default: empty) and a `sharding_key` expression.
+The engine is exposed as `Distributed` in `system.tables.engine`; use `SHOW CREATE TABLE` to see the `Remote` or `RemoteSecure` declaration you wrote. The password is masked (`[HIDDEN]`) in `SHOW CREATE TABLE` whether it is given positionally or through a named collection. A named collection additionally keeps the password out of the table's on-disk `.sql` metadata file and lets it be rotated in one place, which is why it is the recommended way to configure these engines. `ALTER NAMED COLLECTION` does not reach a table that already exists; such a table picks up the rotated value after a `DETACH TABLE` / `ATTACH TABLE` or a server restart.
 
-The settings of the created storage, such as `skip_unavailable_shards`, are specified after the engine definition:
-`ENGINE = Remote('127.0.0.1', system, one) SETTINGS skip_unavailable_shards = 1`.
-Note that the `remote` and `remoteSecure` table functions accept the `SETTINGS` clause among their arguments instead,
-`remote('127.0.0.1', system.one, SETTINGS skip_unavailable_shards = 1)`, because a table function has nowhere else to put it;
-the engines do not accept that form.
+## Creating a table {#creating-a-table}
 
-The target may also be a table function, e.g. `Remote('127.0.0.1', numbers(10))`. Such a table is read-only: there is no remote table to insert into, so `INSERT` is rejected with a `NOT_IMPLEMENTED` error.
+```sql
+CREATE TABLE [IF NOT EXISTS] [db.]table_name
+(
+    name1 [type1],
+    name2 [type2],
+    ...
+) ENGINE = Remote(addresses_expr[, db, table, user[, password], sharding_key])
+[SETTINGS name = value, ...]
+```
+
+`RemoteSecure` takes the same arguments and connects over TLS. The table structure may be omitted, in which case it is inferred from the remote table. This is the persistent equivalent of `CREATE TABLE ... AS remote(...)`.
+
+The recommended way to supply the connection parameters is a [named collection](/concepts/features/configuration/server-config/named-collections) — see [Example of using named collections with the Remote/RemoteSecure table engines](/concepts/features/configuration/server-config/named-collections#example-of-using-named-collections-with-the-remoteremotesecure-table-engines), which also shows how a collection describes shards and replicas and the `sharding_key`.
+
+### Arguments {#arguments}
+
+The arguments are interpreted exactly as for the [`remote` and `remoteSecure`](/reference/functions/table-functions/remote#parameters) table functions:
+
+| Argument | Description |
+|---|---|
+| `addresses_expr` | One or more remote server addresses, in the form `host` or `host:port`. The `host` may be a server name or an IPv4/IPv6 address (an IPv6 address must be given in `[]`). Several addresses are combined with commas and [brace patterns](/reference/functions/table-functions/remote#globs-in-addresses): `,`, `{a,b,c}` and `{N..M}` add shards (servers holding different data, read in parallel), while `{a\|b}` lists the replicas of a shard (interchangeable copies; with the default `load_balancing`, one is chosen per query and the rest serve as failover). When the port is omitted, `Remote` uses the plain TCP port (`tcp_port`, `9000` by default) and `RemoteSecure` uses the secure TCP port (`tcp_port_secure`, `9440` by default). A `port` argument (or `port` collection key) is appended only to the last address of a comma-separated list, so write each `host:port` directly in the address expression for such a list; a port suffix is copied into every expansion of a brace pattern. |
+| `db` | Remote database name. If `db` and `table` are omitted, `system.one` is used. |
+| `table` | Remote table name. |
+| `user` | Remote user name. Optional, default: `default`. |
+| `password` | Remote user password. Optional, default: empty. |
+| `sharding_key` | Sharding key expression that distributes inserted rows across shards. Optional, but give it in the engine definition rather than in a named collection: a `sharding_key` stored in the collection is accepted at `CREATE` and then ignored, and an `INSERT` into a multi-shard table then fails because no sharding key is effectively set. |
+
+### Settings {#settings}
+
+The [settings of the created storage](/reference/engines/table-engines/special/distributed#distributed-settings), such as `skip_unavailable_shards`, are specified after the engine definition:
+
+```sql
+CREATE TABLE remote_one ENGINE = Remote('127.0.0.1', system, one) SETTINGS skip_unavailable_shards = 1;
+```
+
+Note that the `remote` and `remoteSecure` table functions accept the `SETTINGS` clause among their arguments instead, `remote('127.0.0.1', system.one, SETTINGS skip_unavailable_shards = 1)`, because a table function has nowhere else to put it; the engines do not accept that form.
+
+### Read-only table-function targets {#read-only-table-function-targets}
+
+The target may also be a table function, for example `Remote('127.0.0.1', numbers(10))` or `Remote('127.0.0.1', merge(db, '^table_'))`. Such a table is read-only: there is no remote table to insert into, so `INSERT` is rejected with a `NOT_IMPLEMENTED` exception. This read-only limitation applies equally to the `remote` and `remoteSecure` table functions: `SELECT` and `INSERT` are both supported for an ordinary `db`/`table` target, but a table-function target (`remote('127.0.0.1', numbers(10))`) is read-only for the same reason.
+
+**See Also**
+
+- [`remote` and `remoteSecure`](/reference/functions/table-functions/remote) table functions
+- [`Distributed`](/reference/engines/table-engines/special/distributed) table engine
+- [`Remote` and `RemoteSecure`](/reference/engines/database-engines/remote) database engines
+- [Named collections](/concepts/features/configuration/server-config/named-collections)
 )DOCS_MD";
 
     factory.registerStorage("Remote", [create](const StorageFactory::Arguments & args)
@@ -3248,9 +3304,7 @@ The target may also be a table function, e.g. `Remote('127.0.0.1', numbers(10))`
         return create(args, /* secure = */ false);
     }, remoteSecretArguments(), features,
     Documentation{
-        .description = common_description + R"DOCS_MD(
-`Remote` connects over the plain TCP port (`tcp_port`, `9000` by default) when the port is omitted.
-)DOCS_MD",
+        .description = common_description,
         .syntax = "ENGINE = Remote(addresses_expr[, db, table, user[, password], sharding_key]) [SETTINGS name = value, ...]",
         .related = {"Distributed"}});
 
@@ -3259,9 +3313,7 @@ The target may also be a table function, e.g. `Remote('127.0.0.1', numbers(10))`
         return create(args, /* secure = */ true);
     }, remoteSecretArguments(), features,
     Documentation{
-        .description = common_description + R"DOCS_MD(
-`RemoteSecure` connects over a secure TLS connection using the secure TCP port (`tcp_port_secure`, `9440` by default) when the port is omitted.
-)DOCS_MD",
+        .description = common_description,
         .syntax = "ENGINE = RemoteSecure(addresses_expr[, db, table, user[, password], sharding_key]) [SETTINGS name = value, ...]",
         .related = {"Distributed"}});
 }

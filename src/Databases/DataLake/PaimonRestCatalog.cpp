@@ -10,7 +10,6 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <sstream>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -552,10 +551,8 @@ bool PaimonRestCatalog::tryGetTableMetadata(const String & database_name, const 
             }
             else
             {
-                std::ostringstream ss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-                table_json_ptr->stringify(ss);
-                result.setTableIsNotReadable(
-                    fmt::format("Cannot read table {}, because no 'location' in response: {}", table_name, ss.str()));
+                result.setTableIsNotReadable(fmt::format(
+                    "Cannot read table {}, because no 'location' in response: {}", table_name, table_json_ptr->stringify()));
             }
         }
 

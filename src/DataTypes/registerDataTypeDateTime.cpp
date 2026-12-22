@@ -137,7 +137,7 @@ The point in time is saved as a [Unix timestamp](https://en.wikipedia.org/wiki/U
 
 Timezone agnostic Unix timestamp is stored in tables, and the timezone is used to transform it to text format or back during data import/export or to make calendar calculations on the values (example: `toDate`, `toHour` functions etc.). The time zone is not stored in the rows of the table (or in resultset), but is stored in the column metadata.
 
-The supported time zone names are exactly the ones that `SELECT * FROM system.time_zones` lists: the [IANA Time Zone Database](https://www.iana.org/time-zones) that is shipped with the server, so that results do not depend on the host's own database. [The list](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) is also available at Wikipedia. A fixed offset from UTC, spelled `Fixed/UTC±HH:MM:SS`, e.g. `Fixed/UTC+05:30:00`, is accepted as well; such a name is what reading an Arrow or ORC timestamp column with a fixed-offset time zone produces. Any other name is rejected.
+A time zone is specified by a name of the [IANA Time Zone Database](https://www.iana.org/time-zones) such as `Europe/Berlin`, by an offset from UTC such as `+03:00`, or by an abbreviation such as `PST`. See [Time zone names](#time-zone-names) for the details.
 
 You can explicitly set a time zone for `DateTime`-type columns when creating a table. Example: `DateTime('UTC')`. If the time zone isn't set, ClickHouse uses the value of the [timezone](/reference/settings/server-settings/settings/other#timezone) parameter in the server settings or the operating system settings at the moment of the ClickHouse server start.
 
@@ -146,6 +146,82 @@ The [clickhouse-client](/concepts/features/interfaces/client) applies the server
 ClickHouse outputs values depending on the value of the [date_time_output_format](/reference/settings/formats/date-time#date_time_output_format) setting. `YYYY-MM-DD hh:mm:ss` text format by default. Additionally, you can change the output with the [formatDateTime](/reference/functions/regular-functions/date-time-functions#formatDateTime) function.
 
 When inserting data into ClickHouse, you can use different formats of date and time strings, depending on the value of the [date_time_input_format](/reference/settings/formats/date-time#date_time_input_format) setting.
+
+## Time zone names {#time-zone-names}
+
+A time zone is specified in one of these ways:
+
+- A name of the [IANA Time Zone Database](https://www.iana.org/time-zones), for example `Europe/Berlin` or `UTC`. The database is shipped with the server, so that results do not depend on the host's own database, and `SELECT * FROM system.time_zones` lists its names. [The list](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) is also available at Wikipedia. A name that only the operating system's database has is rejected.
+- An offset from UTC: `+03:00`, `-05:30`, `+0300`, `+03` or `+3`, optionally after `UTC` or `GMT`: `UTC+3`, `GMT-05:00`. A positive offset is east of Greenwich, as in ISO 8601: `UTC+3` is three hours ahead of UTC. The offset has to be a whole number of quarters of an hour and no further from UTC than 14 hours, which covers every offset that a time zone has today.
+- One of the abbreviations from the table below. An abbreviation is the name of a fixed offset and not of a region: `PST` is eight hours behind UTC in summer as well. For the time of a region, with its daylight saving time, use the name from the database, for example `America/Los_Angeles`.
+
+| Abbreviation | Offset from UTC | Meaning |
+|--------------|-----------------|---------|
+| `ACDT` | +10:30 | Australian Central Daylight Time |
+| `ACST` | +09:30 | Australian Central Standard Time |
+| `ADT` | -03:00 | Atlantic Daylight Time |
+| `AEDT` | +11:00 | Australian Eastern Daylight Time |
+| `AEST` | +10:00 | Australian Eastern Standard Time |
+| `AKDT` | -08:00 | Alaska Daylight Time |
+| `AKST` | -09:00 | Alaska Standard Time |
+| `AST` | -04:00 | Atlantic Standard Time |
+| `AWST` | +08:00 | Australian Western Standard Time |
+| `BST` | +01:00 | British Summer Time |
+| `CAT` | +02:00 | Central Africa Time |
+| `CDT` | -05:00 | Central Daylight Time (North America) |
+| `CEST` | +02:00 | Central European Summer Time |
+| `CST` | -06:00 | Central Standard Time (North America) |
+| `ChST` | +10:00 | Chamorro Standard Time |
+| `EAT` | +03:00 | East Africa Time |
+| `EDT` | -04:00 | Eastern Daylight Time (North America) |
+| `EEST` | +03:00 | Eastern European Summer Time |
+| `HDT` | -09:00 | Hawaii-Aleutian Daylight Time |
+| `HKT` | +08:00 | Hong Kong Time |
+| `IDT` | +03:00 | Israel Daylight Time |
+| `JST` | +09:00 | Japan Standard Time |
+| `KST` | +09:00 | Korea Standard Time |
+| `MDT` | -06:00 | Mountain Daylight Time (North America) |
+| `MSK` | +03:00 | Moscow Time |
+| `NDT` | -02:30 | Newfoundland Daylight Time |
+| `NST` | -03:30 | Newfoundland Standard Time |
+| `NZDT` | +13:00 | New Zealand Daylight Time |
+| `NZST` | +12:00 | New Zealand Standard Time |
+| `PDT` | -07:00 | Pacific Daylight Time (North America) |
+| `PKT` | +05:00 | Pakistan Time |
+| `PST` | -08:00 | Pacific Standard Time (North America) |
+| `SAST` | +02:00 | South Africa Standard Time |
+| `SST` | -11:00 | Samoa Standard Time |
+| `UT` | +00:00 | Universal Time |
+| `WAT` | +01:00 | West Africa Time |
+| `WEST` | +01:00 | Western European Summer Time |
+| `WIB` | +07:00 | Western Indonesia Time |
+| `WIT` | +09:00 | Eastern Indonesia Time |
+| `WITA` | +08:00 | Central Indonesia Time |
+| `Z` | +00:00 | Zulu time, the designator of UTC in ISO 8601 |
+
+An offset and an abbreviation are aliases. The time zone with a fixed offset has a canonical name spelled `Fixed/UTC±HH:MM:SS`, for example `Fixed/UTC+05:30:00`, and the canonical name is what the type of a column, the `timeZone` function and the `session_timezone` setting show: `DateTime('PST')` is `DateTime('Fixed/UTC-08:00:00')`. The canonical name is accepted as well, and it is what reading an Arrow or ORC timestamp column with a fixed-offset time zone produces. A zero offset, `Z` and `UT` are aliases of `UTC`.
+
+```sql
+SELECT
+    toTimeZone(toDateTime('2024-01-15 10:30:45', 'UTC'), 'PST') AS pst,
+    toTimeZone(toDateTime('2024-01-15 10:30:45', 'UTC'), '+05:30') AS india,
+    toTypeName(pst),
+    toTypeName(india)
+```
+
+```text
+┌─────────────────pst─┬───────────────india─┬─toTypeName(pst)────────────────┬─toTypeName(india)──────────────┐
+│ 2024-01-15 02:30:45 │ 2024-01-15 16:00:45 │ DateTime('Fixed/UTC-08:00:00') │ DateTime('Fixed/UTC+05:30:00') │
+└─────────────────────┴─────────────────────┴────────────────────────────────┴────────────────────────────────┘
+```
+
+All names are case-sensitive, and any other name is rejected. Keep in mind:
+
+- `CET`, `EET`, `EST`, `GMT`, `HST`, `MET`, `MST`, `UTC` and `WET` are names of the IANA Time Zone Database, and they have the meaning that the database gives them. In particular, `CET`, `EET`, `MET` and `WET` are zones with daylight saving time there.
+- `CST`, `CDT` and `PST` are also used for the time of China, of Cuba and of the Philippines. Here they have their North American meaning, as in RFC 2822.
+- `IST` is not accepted, because it stands for the time of India, of Israel and of Ireland.
+- The sign of an offset after `UTC` or `GMT` is the opposite of the one in a POSIX `TZ` specification, and of the one in the `Etc/GMT+3` names of the database, which follow POSIX: `UTC+3` is three hours ahead of UTC, while `Etc/GMT+3` is three hours behind it.
+- The aliases are for queries, settings and the server configuration. Where a time zone is named by the metadata of a file, as in the `Arrow` and `ORC` formats, an abbreviation is not accepted, because another program can mean another time zone by it. The same holds for the `TZ` environment variable, where a text like `UTC+3` is a POSIX specification.
 
 ## Examples {#examples}
 

@@ -101,6 +101,10 @@ public:
 
     bool needRewriteQueryWithFinal(const Names & column_names) const override;
 
+    /// `_sign` and `_version` decide which rows `read` returns: reading `_sign` keeps the deleted rows,
+    /// and reading `_version` turns off `FINAL`. A query that needs no column must count its rows by another column.
+    NameSet getUnreadableColumns(const ContextPtr & query_context) const override;
+
     /// The read is delegated to the nested `ReplacingMergeTree` (see `read`), which receives the very same
     /// `SelectQueryInfo`, so the wrapper must advertise the capabilities and the statistics of the nested
     /// table instead of the `IStorage` defaults. Otherwise a query over the wrapper - directly or through
@@ -208,6 +212,9 @@ private:
     /// Save nested storageID to be able to fetch it. It is set once nested is created and will be
     /// updated only when nested is reloaded or renamed.
     std::optional<StorageID> nested_table_id;
+    /// The nested table with its UUID, found by the first attempt of `dropInnerTableIfAny` (empty if there was none),
+    /// so that a later attempt does not drop another table that took its name.
+    std::optional<StorageID> nested_table_id_to_drop TSA_GUARDED_BY(replication_handler_mutex);
 
     /// Needed only for the case of single MaterializedPostgreSQL storage - in order to make
     /// delayed storage forwarding into replication handler.

@@ -12,10 +12,12 @@
 #include <Access/ContextAccess.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageAlias.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/MaterializedView/RefreshSet.h>
 #include <Storages/MaterializedView/RefreshTask.h>
 
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/TableNameHints.h>
@@ -76,6 +78,7 @@ namespace ErrorCodes
     extern const int UNKNOWN_TABLE;
     extern const int TABLE_UUID_MISMATCH;
     extern const int SEMI_ANTI_JOIN_COLUMN_ACCESS_DENIED;
+    extern const int QUERY_NOT_ALLOWED;
 }
 
 QueryTreeNodePtr IdentifierResolver::convertJoinedColumnTypeToNullIfNeeded(
@@ -437,8 +440,9 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
         if (database)
             storage = database->tryGetTable(storage_id.table_name, context);
         /// Adopt the replacement's identity so TableNode stays resolvable by UUID.
+        /// Copy only uuid since table_name might be meanwhile replaced in very rare scenario by renameInMemory
         if (storage)
-            storage_id = storage->getStorageID();
+            storage_id.uuid = storage->getStorageID().uuid;
     }
     if (!storage)
         return {};
@@ -576,6 +580,25 @@ void IdentifierResolver::checkAccessToTableMetadata(
         context->checkAccess(AccessType::SELECT, storage_id);
 }
 
+/// An expression executed later in the background must not read a stream-like table: each read consumes messages.
+static void checkStreamLikeTableNotReadInBackground(const TableNode & table_node, const ContextPtr & context)
+{
+    if (!context->isAnalyzingBackgroundExpressions())
+        return;
+
+    /// A replica replaying a DDL entry that the initiator already committed does not repeat the check.
+    if (isSecondaryDDLReplay(context))
+        return;
+
+    /// A table of a database with `lazy_load_tables` can still be a `StorageTableProxy`.
+    auto storage = resolveStorageProxyLoading(table_node.getStorage());
+    /// `FileLog` is read like a stream, but it is not an `IStreamingStorage`.
+    if (storage->isStreamingStorage() || storage->getName() == "FileLog")
+        throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
+            "Table {} with engine {} cannot be read in an expression that is executed in the background, such as a mutation",
+            table_node.getStorageID().getNameForLogs(), storage->getName());
+}
+
 IdentifierResolveResult IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
     const Identifier & table_identifier,
     const ContextPtr & context,
@@ -583,7 +606,10 @@ IdentifierResolveResult IdentifierResolver::tryResolveTableIdentifierFromDatabas
     const StoragePtr & replaced_storage)
 {
     if (auto result = tryResolveTableIdentifier(table_identifier, context, allow_compound_table_identifier_qualification, replaced_storage))
+    {
+        checkStreamLikeTableNotReadInBackground(*result, context);
         return { .resolved_identifier = std::move(result), .resolve_place = IdentifierResolvePlace::DATABASE_CATALOG };
+    }
 
     return {};
 }

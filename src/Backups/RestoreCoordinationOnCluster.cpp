@@ -4,7 +4,7 @@
 #include <Backups/BackupCoordinationStageSync.h>
 #include <Backups/RestoreCoordinationOnCluster.h>
 #include <Parsers/ASTCreateQuery.h>
-#include <Parsers/CreateQueryUUIDs.h>
+#include <Interpreters/CreateQueryUUIDs.h>
 #include <Functions/UserDefined/UserDefinedSQLObjectType.h>
 #include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
 #include <Common/ZooKeeper/KeeperException.h>

@@ -20,7 +20,6 @@
 #include <Common/filesystemHelpers.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
-#include <Common/maskURIPassword.h>
 
 #include <algorithm>
 #include <atomic>
@@ -138,20 +137,14 @@ Exception::MessageMasked::MessageMasked(const std::string & msg_, std::string fo
     : msg(msg_)
     , format_string(std::move(format_string_))
 {
-    /// The configured rules first: they may match text that the built-in masking would change.
-    if (auto masker = SensitiveDataMasker::getInstance())
-        masker->wipeSensitiveData(msg);
-    maskSecretsInText(msg);
+    maskMessageText(msg);
 }
 
 Exception::MessageMasked::MessageMasked(std::string && msg_, std::string format_string_)
     : msg(std::move(msg_))
     , format_string(std::move(format_string_))
 {
-    /// The configured rules first: they may match text that the built-in masking would change.
-    if (auto masker = SensitiveDataMasker::getInstance())
-        masker->wipeSensitiveData(msg);
-    maskSecretsInText(msg);
+    maskMessageText(msg);
 }
 
 const Exception::ThreadFramePointersBase Exception::dummy_frame_pointers = {};
@@ -187,9 +180,7 @@ void Exception::recordToSystemErrors()
 /// A message that did not come through `MessageMasked`, masked the same way.
 static String maskedForeignMessage(String message)
 {
-    if (auto masker = SensitiveDataMasker::getInstance())
-        masker->wipeSensitiveData(message);
-    maskSecretsInText(message);
+    maskMessageText(message);
     return message;
 }
 

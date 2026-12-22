@@ -16,7 +16,7 @@
 #include <Disks/WriteMode.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 
 #include <cstddef>
 #include <memory>
@@ -929,7 +929,10 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
             continue;
         }
 
-        remote_layout[std::move(result.local_path)] = std::move(result.info);
+        /// The logical path in `prefix.path` ends with a slash, while the directories reused from the base above are keyed
+        /// by the normalized path. Key both the same way, so that two `prefix.path` objects claiming the same directory
+        /// (written by different servers sharing the disk) collapse into one entry instead of being recorded twice.
+        remote_layout[pathToGenericString(normalizePath(result.local_path))] = std::move(result.info);
     }
 
     /// Root folder is a special case. Files are stored as /__root/{file-name}, unless the root has switched to the explicit file list.
@@ -1449,17 +1452,11 @@ std::optional<StoredObjects> MetadataStorageFromPlainRewritableObjectStorage::ge
 {
     const auto tree = fs.takeReadOnlySnapshot();
 
-    const auto normalized_path = normalizePath(path);
-    const auto directory_remote_info = tree->getDirectoryRemoteInfo(pathToGenericString(normalized_path.parent_path()));
-    if (!directory_remote_info)
+    const auto file = tree->getFileBlobKeyAndRemoteInfo(path);
+    if (!file)
         return std::nullopt;
 
-    const auto file_name = pathToGenericString(normalized_path.filename());
-    const auto file_it = directory_remote_info->files.find(file_name);
-    if (file_it == directory_remote_info->files.end())
-        return std::nullopt;
-
-    auto object_key = layout->constructBlobObjectKey(getBlobKey(*directory_remote_info, file_name, file_it->second));
+    auto object_key = layout->constructBlobObjectKey(file->first);
     if (isReadOnlyDisk())
     {
         /// Taken from the same snapshot as the file, so that the size and the key of the blob come from the same load.
@@ -1468,7 +1465,7 @@ std::optional<StoredObjects> MetadataStorageFromPlainRewritableObjectStorage::ge
                 object_key = it->second;
     }
 
-    return StoredObjects{StoredObject(object_key, path, file_it->second.bytes_size)};
+    return StoredObjects{StoredObject(object_key, path, file->second.bytes_size)};
 }
 
 uint32_t MetadataStorageFromPlainRewritableObjectStorage::getHardlinkCount(const std::string & path) const

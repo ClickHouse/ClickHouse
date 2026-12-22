@@ -913,10 +913,7 @@ String ClusterDiscovery::NodeInfo::serialize() const
     json.set("secure", secure);
     json.set("shard_id", shard_id);
 
-    std::ostringstream oss;     // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    oss.exceptions(std::ios::failbit);
-    Poco::JSON::Stringifier::stringify(json, oss);
-    return oss.str();
+    return Poco::JSON::Stringifier::stringify(json);
 }
 
 }

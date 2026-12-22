@@ -61,7 +61,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/ProcessList.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/Cache/QueryResultCache.h>
 #include <Interpreters/Cache/QueryResultCacheOnDisk.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
@@ -73,6 +73,7 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageDummy.h>
+#include <Storages/StorageInput.h>
 #include <Storages/StorageMerge.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageView.h>
@@ -92,7 +93,6 @@
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/WindowFunctionsUtils.h>
-#include <Analyzer/traverseQueryTree.h>
 
 #include <Planner/CollectColumnIdentifiers.h>
 #include <Planner/CollectMaterializedCTE.h>
@@ -247,6 +247,20 @@ void extendQueryContextAndStoragesLifetime(QueryPlan & query_plan, const Planner
     }
 }
 
+/// A `Distributed` read is planned on the shards, which evaluate its PREWHERE there against the
+/// external table a `GLOBAL IN` materialized for them; `ReadFromRemote` never reads `prewhere_info`.
+/// Exact type, not `isRemote()`: a wrapper storage reports a remote child while reading locally.
+bool isDistributedTableExpression(const QueryTreeNodePtr & table_expression_node)
+{
+    if (const auto * table_node = table_expression_node->as<TableNode>())
+        return typeid_cast<const StorageDistributed *>(table_node->getStorage().get()) != nullptr;
+
+    if (const auto * table_function_node = table_expression_node->as<TableFunctionNode>())
+        return typeid_cast<const StorageDistributed *>(table_function_node->getStorage().get()) != nullptr;
+
+    return false;
+}
+
 /// The `GROUP BY` top-K heap (`enable_group_by_top_k_optimization`) and the shared kept-keys
 /// cutoff target the same `GROUP BY ... LIMIT n` shape and exclude each other: both top-K entry
 /// points (`applyTopKPushdownToPartialAggregation` and `tryOptimizeGroupByTopK`) bail out on
@@ -288,6 +302,38 @@ void addReadFromQueryResultCacheStep(
         std::shared_ptr<SourceFromChunks>(std::move(source_totals)),
         std::shared_ptr<SourceFromChunks>(std::move(source_extremes)));
     query_plan.addStep(std::move(read_from_query_result_cache_step));
+}
+
+/// `input()` is a one-shot stream from the client: the data arrives on the connection that carries
+/// the query, so the storage is only readable on the server the client is talking to.
+/// An unresolved table function node, such as one inside the query `view()` takes, has no storage, so only its name identifies it.
+bool readsInputTableFunction(const QueryTreeNodePtr & root)
+{
+    std::vector<const IQueryTreeNode *> to_visit{root.get()};
+    while (!to_visit.empty())
+    {
+        const auto * node = to_visit.back();
+        to_visit.pop_back();
+
+        if (const auto * table_function_node = node->as<TableFunctionNode>())
+        {
+            if (table_function_node->getTableFunctionName() == "input"
+                || typeid_cast<const StorageInput *>(table_function_node->getStorage().get()))
+                return true;
+        }
+
+        /// A reused materialized CTE reaches a replica as an external table under its temporary name, so its subquery is not sent.
+        const auto * table_node = node->as<TableNode>();
+        const auto * materialized_cte_subquery = table_node && table_node->isMaterializedCTE()
+            ? table_node->getMaterializedCTESubquery().get()
+            : nullptr;
+
+        for (const auto & child : node->getChildren())
+            if (child && child.get() != materialized_cte_subquery)
+                to_visit.push_back(child.get());
+    }
+
+    return false;
 }
 
 }
@@ -552,6 +598,7 @@ static bool tryAddReadFromQueryResultCacheStep(
     const ContextPtr & query_context,
     const Settings & settings,
     const Settings & settings_for_key,
+    const StorageLimitsList & storage_limits,
     const QueryResultCachePtr & query_result_cache,
     const QueryResultCacheOnDiskPtr & query_result_cache_on_disk)
 {
@@ -560,7 +607,9 @@ static bool tryAddReadFromQueryResultCacheStep(
     if (!reads_from_memory && !reads_from_disk)
         return false;
 
-    QueryResultCache::Key key(ast, query_context->getCurrentDatabase(), settings_for_key, query_context->getCurrentQueryId(), query_context->getUserID(), query_context->getCurrentRoles(), /* is_subquery = */ true);
+    QueryResultCache::Key key(
+        ast, query_context->getCurrentDatabase(), settings_for_key, query_context->getCurrentQueryId(),
+        query_context->getUserID(), query_context->getCurrentRoles(), &storage_limits);
 
     std::optional<QueryResultCacheReader> reader;
     if (reads_from_memory)
@@ -596,6 +645,7 @@ static void addStreamInQueryResultCacheStepIfNeeded(
     const ContextPtr & query_context,
     const Settings & settings,
     const Settings & settings_for_key,
+    const StorageLimitsList & storage_limits,
     const QueryResultCachePtr & query_result_cache,
     const QueryResultCacheOnDiskPtr & query_result_cache_on_disk,
     bool skip_context_check)
@@ -612,7 +662,7 @@ static void addStreamInQueryResultCacheStepIfNeeded(
         settings[Setting::query_cache_share_between_users],
         created_at, expires_at,
         settings[Setting::query_cache_compress_entries],
-        /* is_subquery = */ true);
+        &storage_limits);
 
     const size_t num_query_runs = settings[Setting::query_cache_min_query_runs] ? query_result_cache->recordQueryRun(key) : 1; /// try to avoid locking a mutex in recordQueryRun()
     if (num_query_runs <= settings[Setting::query_cache_min_query_runs])
@@ -825,7 +875,8 @@ void Planner::buildPlanForUnionNode()
         query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(settings);
 
         if (shouldReadFromQueryCacheForSubquery(settings, select_query_options, query_context)
-            && tryAddReadFromQueryResultCacheStep(query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk))
+            && tryAddReadFromQueryResultCacheStep(
+                query_plan, ast, query_context, settings, *settings_copy, storage_limits, query_result_cache, query_result_cache_on_disk))
             return;
     }
 
@@ -982,7 +1033,7 @@ void Planner::buildPlanForUnionNode()
 
     if (should_cache)
         addStreamInQueryResultCacheStepIfNeeded(
-            query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk,
+            query_plan, ast, query_context, settings, *settings_copy, storage_limits, query_result_cache, query_result_cache_on_disk,
             /* skip_context_check = */ !can_use_query_result_cache);
 }
 
@@ -1040,7 +1091,8 @@ void Planner::buildPlanForQueryNode()
 
     /// If it is a non-internal SELECT, and passive (read) use of the query cache is enabled, and the cache knows the query, then add a ReadFromQueryResultCacheStep instead of building the rest of the plan.
     if (should_cache && shouldReadFromQueryCacheForSubquery(settings, select_query_options, query_context)
-        && tryAddReadFromQueryResultCacheStep(query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk))
+        && tryAddReadFromQueryResultCacheStep(
+            query_plan, ast, query_context, settings, *settings_copy, storage_limits, query_result_cache, query_result_cache_on_disk))
         return;
 
     StorageLimitsList current_storage_limits = storage_limits;
@@ -1119,6 +1171,14 @@ void Planner::buildPlanForQueryNode()
         auto & mutable_context = planner_context->getMutableQueryContext();
         mutable_context->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
         LOG_DEBUG(log, "Disabling parallel replicas to execute a query with additional_table_filters");
+    }
+
+    /// Custom-key parallel replicas send the whole query to every replica, which cannot read `input()`.
+    if (query_context->canUseParallelReplicasCustomKey() && readsInputTableFunction(query_tree))
+    {
+        auto & mutable_context = planner_context->getMutableQueryContext();
+        mutable_context->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
+        LOG_DEBUG(log, "Disabling parallel replicas to execute a query reading input()");
     }
 
     collectTableExpressionData(query_tree, planner_context);
@@ -1228,9 +1288,12 @@ void Planner::buildPlanForQueryNode()
 
     auto useful_sets = std::move(join_tree_query_plan.useful_sets);
 
-    for (auto & [_, table_expression_data] : planner_context->getTableExpressionNodeToData())
+    for (auto & [table_expression_node, table_expression_data] : planner_context->getTableExpressionNodeToData())
     {
-        if (table_expression_data.getPrewhereFilterActions())
+        /// In `build_logical_plan` mode PREWHERE becomes a filter step in this plan rather than the
+        /// `prewhere_info` handed to the storage, so its sets need sources even for a remote read.
+        if (table_expression_data.getPrewhereFilterActions()
+            && (select_query_options.build_logical_plan || !isDistributedTableExpression(table_expression_node)))
             appendSetsFromActionsDAG(*table_expression_data.getPrewhereFilterActions(), useful_sets);
 
         if (table_expression_data.getRowLevelFilterActions())
@@ -1720,7 +1783,7 @@ void Planner::buildPlanForQueryNode()
     /// then add a step which stores the result in the query cache.
     if (should_cache)
         addStreamInQueryResultCacheStepIfNeeded(
-            query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk,
+            query_plan, ast, query_context, settings, *settings_copy, storage_limits, query_result_cache, query_result_cache_on_disk,
             /* skip_context_check = */ !can_use_query_result_cache);
 
     query_node_to_plan_step_mapping[&query_node] = query_plan.getRootNode();

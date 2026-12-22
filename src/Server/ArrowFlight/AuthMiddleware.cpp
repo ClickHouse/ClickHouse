@@ -32,6 +32,11 @@ namespace ServerSetting
     extern const ServerSettingsString default_session_user;
 }
 
+void AuthMiddleware::requestCloseSession()
+{
+    session_close = true;
+}
+
 void AuthMiddleware::sendingHeaders(grpc::ServerContext & context) const
 {
     if (!token.empty())
@@ -47,21 +52,21 @@ void AuthMiddleware::callCompleted()
     {
         if (session_close)
         {
-            calls_data.closeSessionPreparedStatements(session_id, username);
+            calls_data.closeSessionPreparedStatements(session_id, user_id);
             session->closeSession(session_id);
         }
         else
         {
             if (calls_data.usesSessionTimeoutForPsLifetime() && session_timeout.count() > 0)
-                calls_data.refreshSessionPreparedStatements(session_id, username, std::chrono::duration_cast<ArrowFlight::Duration>(session_timeout));
+                calls_data.refreshSessionPreparedStatements(session_id, user_id, std::chrono::duration_cast<ArrowFlight::Duration>(session_timeout));
             else if (auto ps_lifetime = calls_data.getPreparedStatementsLifetime())
-                calls_data.refreshSessionPreparedStatements(session_id, username, *ps_lifetime);
+                calls_data.refreshSessionPreparedStatements(session_id, user_id, *ps_lifetime);
             session->releaseSessionID();
         }
     }
     else if (auto ps_lifetime = calls_data.getPreparedStatementsLifetime())
     {
-        calls_data.refreshSessionPreparedStatements("", username, *ps_lifetime);
+        calls_data.refreshSessionPreparedStatements("", user_id, *ps_lifetime);
     }
 }
 
@@ -230,6 +235,7 @@ ArrowFlight::Status AuthMiddlewareFactory::startCall(grpc::ServerContext & conte
     std::string username;
     std::string password;
     std::string token;
+    UUID user_id;
     auto session = std::make_shared<Session>(server.context(), ClientInfo::Interface::ARROW_FLIGHT);
 
     bool auth = false;
@@ -279,6 +285,7 @@ ArrowFlight::Status AuthMiddlewareFactory::startCall(grpc::ServerContext & conte
         }
 
         session->authenticate(username, password, getClientAddress(context));
+        user_id = session->getUserID().value();
     }
     catch (DB::Exception & e)
     {
@@ -311,16 +318,16 @@ ArrowFlight::Status AuthMiddlewareFactory::startCall(grpc::ServerContext & conte
         if (session_id.empty())
             session->makeSessionContext();
         else
-            session->makeSessionContext(session_id, parseSessionTimeout(server.context()->getConfigRef(), session_timeout), session_check == "1");
+            session->makeSessionContext(session_id, parseSessionTimeout(server.context()->getConfigRefSlow(), session_timeout), session_check == "1");
 
         if (auth)
             token = token_storage.getToken(username, password);
 
         auto parsed_session_timeout = session_id.empty()
             ? std::chrono::steady_clock::duration{0}
-            : parseSessionTimeout(server.context()->getConfigRef(), session_timeout);
+            : parseSessionTimeout(server.context()->getConfigRefSlow(), session_timeout);
 
-        middleware = std::make_unique<AuthMiddleware>(session, token, username, calls_data, session_id, session_close == "1" && server.config().getBool("enable_arrow_close_session", true), parsed_session_timeout);
+        middleware = std::make_unique<AuthMiddleware>(session, token, username, user_id, calls_data, session_id, session_close == "1" && server.config().getBool("enable_arrow_close_session", true), parsed_session_timeout);
     }
     catch (DB::Exception & e)
     {

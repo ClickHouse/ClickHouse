@@ -3,8 +3,8 @@
 #include <mutex>
 #include <unordered_set>
 #include <base/chrono_io.h>
-#include <boost/range/adaptor/map.hpp>
-#include <boost/range/algorithm/copy.hpp>
+#include <ranges>
+#include <algorithm>
 #include <Common/Config/AbstractConfigurationComparison.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
@@ -122,9 +122,10 @@ public:
         auto * ptr = repository.get();
         repositories.emplace(ptr, RepositoryInfo{std::move(repository), {}});
         need_collect_object_configs = true;
+        has_uncollected_changes = true;
     }
 
-    void removeConfigRepository(Repository * repository)
+    void removeConfigRepository(Repository * repository, bool objects_removed = false)
     {
         std::lock_guard lock{mutex};
         auto it = repositories.find(repository);
@@ -132,6 +133,8 @@ public:
             return;
         repositories.erase(it);
         need_collect_object_configs = true;
+        if (!objects_removed)
+            has_uncollected_changes = true;
     }
 
     void setConfigSettings(const ExternalLoaderConfigSettings & settings_)
@@ -144,9 +147,28 @@ public:
     {
         std::unordered_map<String /* object's name */, std::shared_ptr<const ObjectConfig>> configs_by_name;
         size_t counter = 0;
+        bool has_duplicate_names = false;
     };
 
     using ObjectConfigsPtr = std::shared_ptr<const ObjectConfigs>;
+
+    /// Names of the repository's objects, or nothing if removing it needs the whole configuration applied again.
+    std::optional<Strings> getObjectNamesToRemove(Repository * repository, const ObjectConfigsPtr & applied_configs)
+    {
+        std::lock_guard lock{mutex};
+        if (!object_configs || object_configs != applied_configs || object_configs->has_duplicate_names || has_uncollected_changes)
+            return {};
+
+        auto it = repositories.find(repository);
+        if (it == repositories.end())
+            return {};
+
+        Strings names;
+        for (const auto & [path, file_info] : it->second.files)
+            for (const auto & [object_name, key_in_config] : file_info.objects)
+                names.push_back(object_name);
+        return names;
+    }
 
     /// Reads all repositories.
     ObjectConfigsPtr read()
@@ -201,7 +223,7 @@ private:
             if (only_repository_name && (repository->getName() != *only_repository_name))
                 continue;
 
-            for (auto & file_info : repository_info.files | boost::adaptors::map_values)
+            for (auto & file_info : repository_info.files | std::views::values)
                 file_info.in_use = false;
 
             Strings existing_paths;
@@ -211,7 +233,7 @@ private:
                     existing_paths.push_back(*only_path);
             }
             else
-                boost::copy(repository->getAllLoadablesDefinitionNames(), std::back_inserter(existing_paths));
+                std::ranges::copy(repository->getAllLoadablesDefinitionNames(), std::back_inserter(existing_paths));
 
             for (const auto & path : existing_paths)
             {
@@ -220,7 +242,10 @@ private:
                 {
                     FileInfo & file_info = it->second;
                     if (readFileInfo(file_info, *repository, path))
+                    {
                         need_collect_object_configs = true;
+                        has_uncollected_changes = true;
+                    }
                 }
                 else
                 {
@@ -229,6 +254,7 @@ private:
                     {
                         repository_info.files.emplace(path, std::move(file_info));
                         need_collect_object_configs = true;
+                        has_uncollected_changes = true;
                     }
                 }
             }
@@ -250,6 +276,7 @@ private:
                 for (const String & deleted_path : deleted_paths)
                     repository_info.files.erase(deleted_path);
                 need_collect_object_configs = true;
+                has_uncollected_changes = true;
             }
         }
     }
@@ -370,6 +397,7 @@ private:
                     }
                     else
                     {
+                        new_configs->has_duplicate_names = true;
                         const auto & already_added = already_added_it->second;
                         if (!already_added->from_temp_repository && !repository->isTemporary())
                         {
@@ -387,6 +415,7 @@ private:
 
         new_configs->counter = counter++;
         object_configs = new_configs;
+        has_uncollected_changes = false;
     }
 
     const String type_name;
@@ -397,6 +426,8 @@ private:
     std::unordered_map<Repository *, RepositoryInfo> repositories;
     ObjectConfigsPtr object_configs;
     bool need_collect_object_configs = false;
+    /// Like `need_collect_object_configs`, but not set when the caller removed the objects of a removed repository itself.
+    bool has_uncollected_changes = false;
     size_t counter = 0;
 };
 
@@ -526,13 +557,7 @@ public:
         for (const auto & [name, _] : removed)
         {
             if (auto it = infos.find(name); it != infos.end())
-            {
-                auto & info = it->second;
-                if (info.loaded() || info.isLoading())
-                    LOG_TRACE(log, "Unloading '{}' because its configuration has been removed or detached", name);
-                cancelLoading(info);
-                infos.erase(it);
-            }
+                removeInfo(it);
         }
 
         /// Assigned only after the changes are applied, so a call that threw is not skipped when retried.
@@ -542,6 +567,33 @@ public:
         /// or maybe we have just removed object which were been loaded,
         /// so we should notify `event` to recheck conditions in load() and loadAll() now.
         event.notify_all();
+    }
+
+    bool removeObjects(
+        const std::function<std::optional<Strings>(const ObjectConfigsPtr &)> & get_names,
+        const std::function<void()> & remove_repository)
+    {
+        /// Destroyed after `mutex` and `config_mutex` are unlocked.
+        std::vector<LoadableMutablePtr> removed_objects;
+        std::lock_guard config_lock{config_mutex};
+        auto names = get_names(configs);
+        if (!names)
+            return false;
+        /// Allocated before anything is changed.
+        removed_objects.reserve(names->size());
+        remove_repository();
+
+        std::lock_guard lock{mutex};
+        for (const auto & name : *names)
+        {
+            if (auto it = infos.find(name); it != infos.end())
+            {
+                removed_objects.push_back(it->second.object);
+                removeInfo(it);
+            }
+        }
+        event.notify_all();
+        return true;
     }
 
     /// Sets whether all the objects from the configuration should be always loaded (even if they aren't used).
@@ -1125,6 +1177,16 @@ private:
         info.loading_end_time = std::chrono::system_clock::now();
     }
 
+    /// Allocates nothing except logging.
+    void removeInfo(std::unordered_map<String, Info>::iterator it)
+    {
+        auto & info = it->second;
+        if (info.loaded() || info.isLoading())
+            LOG_TRACE(log, "Unloading '{}' because its configuration has been removed or detached", info.name);
+        cancelLoading(info);
+        infos.erase(it);
+    }
+
     /// Returns a thread-local set of object names currently being loaded by the current thread.
     /// Used to detect circular dependencies that would cause a deadlock.
     static std::unordered_set<String> & objects_being_loaded_by_current_thread()
@@ -1392,7 +1454,7 @@ private:
     const LoggerPtr log;
     const ExternalLoader & external_loader;
 
-    /// Serializes setConfiguration(). Lock order: `config_mutex`, the reader's mutex (released again), `mutex`.
+    /// Serializes setConfiguration() and removeObjects(). Lock order: `config_mutex`, the reader's mutex (released again), `mutex`.
     /// Nothing run under it (`read_configs`, repository callbacks, synchronous loads, destructors) may call setConfiguration().
     std::mutex config_mutex;
     mutable std::mutex mutex;
@@ -1532,6 +1594,14 @@ scope_guard ExternalLoader::addConfigRepository(std::unique_ptr<IExternalLoaderC
 
     return [this, ptr, name]()
     {
+        auto get_names = [&](const LoadablesConfigReader::ObjectConfigsPtr & applied_configs)
+        {
+            return config_files_reader->getObjectNamesToRemove(ptr, applied_configs);
+        };
+        auto remove_repository = [&] { config_files_reader->removeConfigRepository(ptr, /* objects_removed */ true); };
+        if (loading_dispatcher->removeObjects(get_names, remove_repository))
+            return;
+
         loading_dispatcher->setConfiguration([&]
         {
             config_files_reader->removeConfigRepository(ptr);
@@ -1683,7 +1753,7 @@ template <typename ReturnType, typename>
 ReturnType ExternalLoader::reloadAllTriedToLoad() const
 {
     std::unordered_set<String> names;
-    boost::range::copy(getAllTriedToLoadNames(), std::inserter(names, names.end()));
+    std::ranges::copy(getAllTriedToLoadNames(), std::inserter(names, names.end()));
     return loadOrReload<ReturnType>([&names](const String & name) { return names.contains(name); });
 }
 

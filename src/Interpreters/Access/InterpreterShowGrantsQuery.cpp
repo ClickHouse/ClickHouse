@@ -16,7 +16,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <Interpreters/Context.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
-#include <boost/range/algorithm_ext/push_back.hpp>
+#include <algorithm>
 #include <base/sort.h>
 
 
@@ -229,7 +229,10 @@ ASTs InterpreterShowGrantsQuery::getGrantQueries() const
     const auto & show_query = query_ptr->as<const ASTShowGrantsQuery &>();
     ASTs grant_queries;
     for (const auto & entity : entities)
-        boost::range::push_back(grant_queries, getGrantQueries(*entity, access_control, show_query.with_implicit, show_query.final));
+    {
+        auto entity_grant_queries = getGrantQueries(*entity, access_control, show_query.with_implicit, show_query.final);
+        grant_queries.insert(grant_queries.end(), entity_grant_queries.begin(), entity_grant_queries.end());
+    }
 
     return grant_queries;
 }

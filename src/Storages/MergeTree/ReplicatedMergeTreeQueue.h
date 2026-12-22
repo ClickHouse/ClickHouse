@@ -350,6 +350,7 @@ private:
     private:
         ReplicatedMergeTreeQueue::LogEntryPtr entry;
         ReplicatedMergeTreeQueue & queue;
+        const time_t previous_last_attempt_time;
 
         friend class ReplicatedMergeTreeQueue;
 
@@ -469,6 +470,9 @@ public:
     using SelectedEntryPtr = std::shared_ptr<SelectedEntry>;
     SelectedEntryPtr selectEntryToProcess(MergeTreeDataMergerMutator & merger_mutator, MergeTreeData & data);
 
+    /// Only valid while nothing has run the entry, i.e. after a refusal.
+    void rollbackAttemptForRejectedEntry(const SelectedEntryPtr & selected_entry);
+
     /** Execute `func` function to handle the action.
       * In this case, at runtime, mark the queue element as running
       *  (add into future_parts and more).
@@ -532,6 +536,9 @@ public:
     /// Returns true if part_info is covered by some DROP_RANGE or DROP_PART
     bool isGoingToBeDropped(const MergeTreePartInfo & part_info, MergeTreePartInfo * out_drop_range_info = nullptr) const;
     bool isGoingToBeDroppedImpl(const MergeTreePartInfo & part_info, MergeTreePartInfo * out_drop_range_info) const;
+
+    /// Parts this replica has according to the executed entries, and the parts of every queued entry, including those a covering entry hides.
+    std::vector<MergeTreePartInfo> getCurrentAndQueuedPartInfos() const;
 
     /// Check that part produced by some entry in queue and get source parts for it.
     /// If there are several entries return largest source_parts set. This rarely possible

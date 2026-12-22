@@ -190,6 +190,11 @@ public:
     static NameAndTypePair getCheapestColumnToRead(
         const NamesAndTypesList & columns, const std::unordered_map<std::string, ColumnSize> & column_sizes, bool skip_subcolumns = true);
 
+    /// Nodes executed lazily (inside a short-circuit argument) that cannot be executed on all rows, see `canBeExecutedOnMoreRows`.
+    /// A DAG output is always executed on all rows, so such a node must not become one.
+    static UnorderedSetWithMemoryTracking<const Node *> findLazyExecutedNodesThatCannotBeExecutedOnMoreRows(
+        const ActionsDAG & actions_dag, const ExpressionActionsSettings & settings);
+
     [[nodiscard]] ExpressionActionsPtr clone() const;
 
 private:

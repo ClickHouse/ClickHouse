@@ -7,13 +7,16 @@
 #include <ranges>
 #include <variant>
 #include <vector>
+#include <fcntl.h>
 #include <Coordination/Changelog.h>
+#include <Coordination/ChangelogPrefiller.h>
 #include <Coordination/Keeper4LWInfo.h>
 #include <Coordination/KeeperContext.h>
 #include <Coordination/CoordinationSettings.h>
 #include <Coordination/KeeperCommon.h>
 #include <Disks/DiskLocal.h>
 #include <IO/ReadBufferFromFile.h>
+#include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
@@ -36,6 +39,7 @@
 #include <Common/ThreadPool.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <libnuraft/log_val_type.hxx>
 #include <libnuraft/log_entry.hxx>
 #include <libnuraft/raft_server.hxx>
@@ -54,10 +58,13 @@ namespace ProfileEvents
     extern const Event KeeperLogsEntryReadFromCommitReadAhead;
     extern const Event KeeperChangelogWrittenBytes;
     extern const Event KeeperChangelogFileSyncMicroseconds;
+    extern const Event KeeperChangelogCompactions;
+    extern const Event KeeperChangelogCompactMicroseconds;
     extern const Event KeeperChangelogStartupReadMicroseconds;
     extern const Event KeeperChangelogStartupStitchMicroseconds;
     extern const Event KeeperChangelogStartupReadEntries;
     extern const Event KeeperChangelogStartupReadBytes;
+    extern const Event KeeperChangelogZeroTailTruncations;
     extern const Event DirectorySync;
     extern const Event DirectorySyncElapsedMicroseconds;
 }
@@ -87,6 +94,7 @@ namespace ErrorCodes
     extern const int FAULT_INJECTED;
     extern const int CANNOT_OPEN_FILE;
     extern const int CANNOT_FSYNC;
+    extern const int CANNOT_READ_ALL_DATA;
 }
 
 namespace FailPoints
@@ -100,6 +108,8 @@ namespace FailPoints
     extern const char keeper_changelog_readahead_fill_exception[];
     extern const char keeper_changelog_preallocate_no_space[];
     extern const char keeper_changelog_write_thread_before_append[];
+    extern const char keeper_changelog_zero_tail_truncate_error[];
+    extern const char keeper_changelog_finalize_truncate_error[];
 }
 
 namespace
@@ -136,18 +146,10 @@ void moveChangelogBetweenDisks(
 
 constexpr auto DEFAULT_PREFIX = "changelog";
 
-Checksum computeRecordChecksum(const ChangelogRecord & record)
-{
-    SipHash hash;
-    hash.update(record.header.version);
-    hash.update(record.header.index);
-    hash.update(record.header.term);
-    hash.update(record.header.value_type);
-    hash.update(record.header.blob_size);
-    if (record.header.blob_size != 0)
-        hash.update(reinterpret_cast<char *>(record.blob->data_begin()), record.blob->size());
-    return hash.get64();
-}
+/// Size of a record header on disk: checksum, version, index, term, value type and blob size.
+constexpr size_t CHANGELOG_RECORD_HEADER_BYTES
+    = sizeof(Checksum) + sizeof(ChangelogVersion) + sizeof(uint64_t) + sizeof(uint64_t) + sizeof(int32_t) + sizeof(uint64_t);
+static_assert(CHANGELOG_RECORD_HEADER_BYTES == 37);
 
 struct RemoveChangelog
 {
@@ -159,6 +161,19 @@ struct MoveChangelog
     DiskPtr new_disk;
 };
 
+}
+
+Checksum computeRecordChecksum(const ChangelogRecord & record)
+{
+    SipHash hash;
+    hash.update(record.header.version);
+    hash.update(record.header.index);
+    hash.update(record.header.term);
+    hash.update(record.header.value_type);
+    hash.update(record.header.blob_size);
+    if (record.header.blob_size != 0)
+        hash.update(reinterpret_cast<char *>(record.blob->data_begin()), record.blob->size());
+    return hash.get64();
 }
 
 using ChangelogFileOperationVariant = std::variant<RemoveChangelog, MoveChangelog>;
@@ -293,6 +308,84 @@ public:
         , log(getLogger("Changelog"))
         , move_changelog_cb(std::move(move_changelog_cb_))
     {
+        /// All gates of the prefill (see `ChangelogPrefiller`). If one is closed, there is no thread and no spare file.
+        /// `force_sync` is not a gate: without it the prefill is safe, but it does not help, as there is no `fsync` to make faster.
+        if (!log_file_settings.prefill_next_file)
+            return;
+
+#ifndef OS_LINUX
+        LOG_INFO(log, "Prefill of the next changelog file is disabled: it is supported on Linux only");
+#else
+        const auto * local_disk = dynamic_cast<const DiskLocal *>(getLatestLogDisk().get());
+        if (!local_disk)
+        {
+            LOG_INFO(log, "Prefill of the next changelog file is disabled: the latest log disk is not a local disk");
+            return;
+        }
+
+        if (log_file_settings.max_size == 0)
+        {
+            LOG_INFO(log, "Prefill of the next changelog file is disabled: max_log_file_size is 0, the files are not preallocated");
+            return;
+        }
+
+        if (log_file_settings.compress_logs)
+        {
+            /// A new file has the encoding of the setting. Zeros before the first record of a compressed file are not
+            /// read as nothing: after an unclosed zstd frame they decode as empty blocks and misalign the next append.
+            LOG_INFO(log, "Prefill of the next changelog file is disabled: compress_logs is on");
+            return;
+        }
+
+        /// The sizes of the finished files give the size of the first spare. The newest file is skipped when there is an older
+        /// one: after a crash it still has the zeros of its spare, and after a close without records it has 0 bytes. The thread
+        /// starts to prepare the spare at once, while the startup read goes on.
+        std::optional<size_t> last_file_size;
+        constexpr size_t files_to_measure = 4;
+        auto it = existing_changelogs.rbegin();
+        if (existing_changelogs.size() > 1)
+            ++it;
+        for (size_t measured = 0; it != existing_changelogs.rend() && measured < files_to_measure; ++it, ++measured)
+        {
+            const auto & file = *it->second;
+            if (file.disk->existsFile(file.path))
+                last_file_size = std::max<size_t>(last_file_size.value_or(0), file.disk->getFileSize(file.path));
+        }
+
+        prefiller = std::make_unique<ChangelogPrefiller>(
+            local_disk->getPath(), log_file_settings.max_size, log_file_settings.overallocate_size, last_file_size);
+#endif
+    }
+
+    /// The start of the changelog: waits for the first spare, for a bounded time, and returns whether it is ready. The wait is bounded
+    /// because a startup waits (writing the zeros of a spare takes a time that depends on the disk), and the usual way is always
+    /// possible. Only the start waits: a rotation at run time never does, the writer is on the commit path of requests.
+    bool waitForPrefilledFile()
+    {
+#ifdef OS_LINUX
+        return prefiller && prefiller->waitForSpare(std::chrono::milliseconds(log_file_settings.prefill_startup_wait_ms));
+#else
+        return false;
+#endif
+    }
+
+    /// The start has no spare and continues the last file: counts it, and asks for a spare.
+    void noteNoPrefilledFile()
+    {
+#ifdef OS_LINUX
+        if (prefiller)
+            prefiller->noteNotReady();
+#endif
+    }
+
+    /// For tests: a prefilled file is ready for the next rotation.
+    bool isPrefilledFileReady() const
+    {
+#ifdef OS_LINUX
+        return prefiller && prefiller->isReady();
+#else
+        return false;
+#endif
     }
 
     void setFile(ChangelogFileDescriptionPtr file_description, WriteMode mode)
@@ -350,11 +443,28 @@ public:
 
             auto latest_log_disk = getLatestLogDisk();
             chassert(file_description->disk == latest_log_disk);
-            if (!dynamic_cast<const DiskLocal *>(latest_log_disk.get()))
-                initial_file_size = mode == WriteMode::Append && latest_log_disk->existsFile(file_description->path)
-                    ? latest_log_disk->getFileSize(file_description->path) : 0;
-            file_buf = latest_log_disk->writeFile(file_description->path, DBMS_DEFAULT_BUFFER_SIZE, mode);
+            current_file_prefilled = false;
+#ifdef OS_LINUX
+            /// A new segment takes the spare, if one is ready: no rotation waits for it. A file that exists is opened as before.
+            /// `flush` syncs the directory (`directory_sync_pending`) before the first records are durable, so a crash before that
+            /// leaves at most a `tmp_` spare with no acknowledged record, which the next start removes.
+            std::optional<std::string> prefilled_path;
+            if (prefiller && mode == WriteMode::Rewrite && !latest_log_disk->existsFile(file_description->path))
+                prefilled_path = prefiller->take(file_description->path);
+            current_file_prefilled = prefilled_path.has_value();
+
+            if (prefilled_path)
+                /// Not `O_TRUNC`, and not `O_APPEND`: the file has zeros from the spare, and the records are written over them from 0
+                file_buf = std::make_unique<WriteBufferFromFile>(*prefilled_path, DBMS_DEFAULT_BUFFER_SIZE, O_WRONLY | O_CLOEXEC);
+            else
+#endif
+                file_buf = latest_log_disk->writeFile(file_description->path, DBMS_DEFAULT_BUFFER_SIZE, mode);
             chassert(file_buf);
+            /// Record positions are offsets in the file as the disk reads it.
+            /// A rewritten file starts empty, and object storage reports its old size until finalize.
+            initial_file_size = mode == WriteMode::Append && latest_log_disk->existsFile(file_description->path)
+                ? latest_log_disk->getFileSize(file_description->path) : 0;
+
             last_index_written.reset();
             current_file_description = std::move(file_description);
             directory_sync_pending = log_file_settings.force_sync;
@@ -444,7 +554,6 @@ public:
                 LogLocation{
                     .file_description = current_file_description,
                     .position = current_position,
-                    .entry_size = record.header.blob_size,
                     .size_in_file = initial_file_size + write_buffer.count() - current_position});
         }
 
@@ -518,6 +627,12 @@ public:
 
         LOG_TRACE(log, "Starting new changelog {}", new_description->path);
         auto [it, inserted] = existing_changelogs.insert(std::make_pair(new_start_log_index, std::move(new_description)));
+        if (!inserted)
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Cannot start a new changelog at index {}, the changelog {} already starts there",
+                new_start_log_index,
+                it->second->path);
 
         setFile(it->second, WriteMode::Rewrite);
     }
@@ -551,14 +666,22 @@ private:
 
         if (log_file_settings.max_size != 0 && file_buffer)
         {
-            int res = -1;
-            do
-            {
-                res = ftruncate(file_buffer->getFD(), initial_file_size + file_buffer->count());
-            } while (res < 0 && errno == EINTR);
+            const size_t file_size = initial_file_size + file_buffer->count();
 
-            if (res != 0)
+#ifdef OS_LINUX
+            if (prefiller)
+                prefiller->setLastFileSize(file_size);
+#endif
+
+            /// Cuts the preallocated size, and the zeros of a prefilled file, after the last record
+            if (truncateFile(file_buffer->getFD(), file_size) != 0)
+            {
                 LOG_WARNING(log, "Could not ftruncate file. Error: {}, errno: {}", errnoToString(), errno);
+
+                /// The zeros of a prefilled file stay: nothing may append after them, as the next start stops reading there.
+                if (current_file_prefilled)
+                    current_file_description->broken_at_end = true;
+            }
         }
 
         compressed_buffer.reset();
@@ -567,6 +690,20 @@ private:
 
     void cancelCurrentFile()
     {
+        /// A prefilled file that got no record is all zeros: cut them off, or the file keeps them for ever. A file that is deleted
+        /// (by compaction) is removed anyway. If this fails, the zeros stay, and nothing may append after them: broken at end.
+        if (current_file_prefilled && current_file_description && !current_file_description->marked_as_deleted)
+        {
+            const auto * file_buffer = tryGetFileBuffer();
+            if (file_buffer && truncateFile(file_buffer->getFD(), 0) != 0)
+            {
+                LOG_WARNING(
+                    log, "Could not ftruncate the prefilled file that has no records. Error: {}, errno: {}", errnoToString(), errno);
+                current_file_description->broken_at_end = true;
+            }
+        }
+        current_file_prefilled = false;
+
         if (compressed_buffer)
             compressed_buffer->cancel();
 
@@ -577,6 +714,24 @@ private:
         file_buf.reset();
         /// The records of an abandoned file must not be published to entry_storage.
         unflushed_indices_with_log_location.clear();
+    }
+
+    static int truncateFile(int fd, off_t size)
+    {
+        bool inject_error = false;
+        fiu_do_on(FailPoints::keeper_changelog_finalize_truncate_error, { inject_error = true; });
+        if (inject_error)
+        {
+            errno = EIO;
+            return -1;
+        }
+
+        int res = -1;
+        do
+        {
+            res = ftruncate(fd, size);
+        } while (res < 0 && errno == EINTR);
+        return res;
     }
 
     WriteBuffer & getBuffer()
@@ -624,8 +779,14 @@ private:
     {
         const auto * file_buffer = tryGetFileBuffer();
 
-        if (file_buffer)
-            initial_file_size = getSizeFromFileDescriptor(file_buffer->getFD());
+        /// The file of the spare is as large as the zeros are: the records are written from 0, so the file starts empty for the
+        /// writer, and it is preallocated already. `initial_file_size` is not its size.
+        if (current_file_prefilled)
+        {
+            initial_file_size = 0;
+            prealloc_done = true;
+            return;
+        }
 
         if (log_file_settings.max_size == 0 || !file_buffer)
         {
@@ -635,18 +796,32 @@ private:
 
 #ifdef OS_LINUX
         {
-            int res = -1;
-            do
-            {
-                res = fallocate(
-                    file_buffer->getFD(), FALLOC_FL_KEEP_SIZE, 0, log_file_settings.max_size + log_file_settings.overallocate_size);
-            } while (res < 0 && errno == EINTR);
+            const size_t preallocate_size = log_file_settings.max_size + log_file_settings.overallocate_size;
 
-            fiu_do_on(FailPoints::keeper_changelog_preallocate_no_space,
+            const auto preallocate = [&]
             {
-                res = -1;
-                errno = ENOSPC;
-            });
+                int result = -1;
+                do
+                {
+                    result = fallocate(file_buffer->getFD(), FALLOC_FL_KEEP_SIZE, 0, preallocate_size);
+                } while (result < 0 && errno == EINTR);
+
+                fiu_do_on(FailPoints::keeper_changelog_preallocate_no_space,
+                {
+                    result = -1;
+                    errno = ENOSPC;
+                });
+                return result;
+            };
+
+            int res = preallocate();
+
+            /// The spare file reserves the same space: free it and try once more. The next rotation makes a new spare.
+            if (res != 0 && errno == ENOSPC && prefiller && prefiller->dropSpare())
+            {
+                LOG_WARNING(log, "No space to preallocate the changelog file: the prefilled file is removed, and the preallocation is tried again");
+                res = preallocate();
+            }
 
             if (res != 0)
             {
@@ -695,6 +870,14 @@ private:
     LoggerPtr const log;
 
     MoveChangelogCallback move_changelog_cb;
+
+    /// The current file was the spare of `prefiller`: it is written from 0 over zeros, and is preallocated.
+    bool current_file_prefilled{false};
+
+#ifdef OS_LINUX
+    /// Prepares the file of the next segment. Null if one of the gates is closed, see the constructor.
+    std::unique_ptr<ChangelogPrefiller> prefiller;
+#endif
 };
 
 namespace
@@ -726,21 +909,25 @@ struct ChangelogReadResult
     /// Whether the changelog file was written using compression
     bool compressed_log;
     bool error;
+
+    /// The file ends with zeros after its last valid record (see `readChangelogRecordOrZeroTail`). This is the clean end
+    /// of the file, not an error.
+    bool zero_tail{false};
 };
 
-ChangelogRecord readChangelogRecord(ReadBuffer & read_buf, const std::string & filepath)
+/// Reads the rest of a record whose checksum is already read. The header fields come from `header_buf` and the blob
+/// from `read_buf`: these are the same buffer, or `header_buf` is a memory buffer with the header bytes that are
+/// already read from `read_buf`.
+ChangelogRecord
+readChangelogRecordAfterChecksum(Checksum record_checksum, ReadBuffer & header_buf, ReadBuffer & read_buf, const std::string & filepath)
 {
-    /// Read checksum
-    Checksum record_checksum = 0;
-    readIntBinary(record_checksum, read_buf);
-
     /// Read header
     ChangelogRecord record;
-    readIntBinary(record.header.version, read_buf);
-    readIntBinary(record.header.index, read_buf);
-    readIntBinary(record.header.term, read_buf);
-    readIntBinary(record.header.value_type, read_buf);
-    readIntBinary(record.header.blob_size, read_buf);
+    readIntBinary(record.header.version, header_buf);
+    readIntBinary(record.header.index, header_buf);
+    readIntBinary(record.header.term, header_buf);
+    readIntBinary(record.header.value_type, header_buf);
+    readIntBinary(record.header.blob_size, header_buf);
 
     if (record.header.version > CURRENT_CHANGELOG_VERSION)
         throw Exception(
@@ -773,9 +960,85 @@ ChangelogRecord readChangelogRecord(ReadBuffer & read_buf, const std::string & f
     return record;
 }
 
+ChangelogRecord readChangelogRecord(ReadBuffer & read_buf, const std::string & filepath)
+{
+    /// Read checksum
+    Checksum record_checksum = 0;
+    readIntBinary(record_checksum, read_buf);
+
+    return readChangelogRecordAfterChecksum(record_checksum, read_buf, read_buf, filepath);
+}
+
+/// Whether all bytes of [begin, end) are zero. `memcmp` of the range with itself shifted by one byte is vectorized by libc.
+bool isAllZero(const char * begin, const char * end)
+{
+    return begin == end || (*begin == 0 && memcmp(begin, begin + 1, end - begin - 1) == 0);
+}
+
+/// Consumes the rest of `buf`. Returns whether every byte of it is zero.
+bool restOfBufferIsZero(ReadBuffer & buf)
+{
+    while (!buf.eof())
+    {
+        if (!isAllZero(buf.position(), buf.buffer().end()))
+            return false;
+        buf.position() = buf.buffer().end();
+    }
+    return true;
+}
+
+/// Reads the next record. Returns `nullopt` if the rest of the file is zeros: the end of a prefilled file after a crash.
+/// A real record never starts with zeros (its index is never 0), so zeros followed by other data are corruption and throw.
+std::optional<ChangelogRecord> readChangelogRecordOrZeroTail(ReadBuffer & read_buf, const std::string & filepath)
+{
+    char header_bytes[CHANGELOG_RECORD_HEADER_BYTES];
+    const size_t bytes_read = read_buf.read(header_bytes, sizeof(header_bytes));
+    const size_t header_position = read_buf.count() - bytes_read;
+
+    if (bytes_read != 0 && isAllZero(header_bytes, header_bytes + bytes_read))
+    {
+        if (restOfBufferIsZero(read_buf))
+            return std::nullopt;
+
+        throw Exception(
+            ErrorCodes::CHECKSUM_DOESNT_MATCH,
+            "Found an all-zero record header at position {} of log {} followed by non-zero data",
+            header_position,
+            filepath);
+    }
+
+    if (bytes_read < sizeof(header_bytes))
+        throw Exception(
+            ErrorCodes::CANNOT_READ_ALL_DATA,
+            "Cannot read the header of a record at position {} of log {}: {} bytes found, {} bytes expected",
+            header_position,
+            filepath,
+            bytes_read,
+            sizeof(header_bytes));
+
+    ReadBufferFromMemory header_buf(header_bytes, sizeof(header_bytes));
+    Checksum record_checksum = 0;
+    readIntBinary(record_checksum, header_buf);
+
+    return readChangelogRecordAfterChecksum(record_checksum, header_buf, read_buf, filepath);
+}
+
 LogEntryPtr logEntryFromRecord(const ChangelogRecord & record)
 {
     return nuraft::cs_new<nuraft::log_entry>(record.header.term, record.blob, static_cast<nuraft::log_val_type>(record.header.value_type));
+}
+
+/// Decode one record from buf, validate the index, and emit the entry.
+/// IO errors propagate as exceptions (caller decides the policy).
+/// Returns false on index mismatch without throwing or logging.
+/// Caller increments the appropriate ProfileEvent so a decode is never double-counted.
+bool decodeOneRecord(ReadBuffer & buf, const String & path, uint64_t expected_index, LogEntryPtr & out)
+{
+    auto record = readChangelogRecord(buf, path);
+    if (record.header.index != expected_index)
+        return false;
+    out = logEntryFromRecord(record);
+    return true;
 }
 
 size_t logEntrySize(const LogEntryPtr & log_entry)
@@ -845,7 +1108,13 @@ public:
             {
                 result.last_position = read_buf->count();
 
-                auto record = readChangelogRecord(*read_buf, filepath);
+                auto maybe_record = readChangelogRecordOrZeroTail(*read_buf, filepath);
+                if (!maybe_record)
+                {
+                    result.zero_tail = true;
+                    break;
+                }
+                auto & record = *maybe_record;
 
                 /// Check for duplicated changelog ids
                 if (entry_storage.contains(record.header.index))
@@ -870,7 +1139,6 @@ public:
                     LogLocation{
                         .file_description = changelog_description,
                         .position = static_cast<size_t>(result.last_position),
-                        .entry_size = record.header.blob_size,
                         .size_in_file = read_buf->count() - result.last_position});
                 result.last_read_index = record.header.index;
 
@@ -880,7 +1148,7 @@ public:
         }
         catch (const Exception & ex)
         {
-            if (ex.code() == ErrorCodes::UNKNOWN_FORMAT_VERSION)
+            if (ex.code() == ErrorCodes::UNKNOWN_FORMAT_VERSION || ex.code() == ErrorCodes::LOGICAL_ERROR)
                 throw;
 
             result.error = true;
@@ -915,7 +1183,6 @@ struct ChangelogEntryMetadata
     int32_t value_type = 0;
     size_t position = 0;
     size_t size_in_file = 0;
-    size_t blob_size = 0;
 
     /// Set only when the record must survive by value: nuraft::conf records >= start (feeds
     /// latest_config), or every record >= start in unlimited-cache mode (feeds the cache install).
@@ -962,7 +1229,13 @@ ChangelogFileStartupReadResult readChangelogFile(
             const size_t last_position = read_buf->count();
             result.read_result.last_position = static_cast<off_t>(last_position);
 
-            auto record = readChangelogRecord(*read_buf, filepath);
+            auto maybe_record = readChangelogRecordOrZeroTail(*read_buf, filepath);
+            if (!maybe_record)
+            {
+                result.read_result.zero_tail = true;
+                break;
+            }
+            auto & record = *maybe_record;
 
             result.read_result.total_entries_read_from_log += 1;
             result.read_result.total_bytes_read_from_log = read_buf->count();
@@ -975,7 +1248,6 @@ ChangelogFileStartupReadResult readChangelogFile(
                 meta.value_type = record.header.value_type;
                 meta.position = last_position;
                 meta.size_in_file = read_buf->count() - last_position;
-                meta.blob_size = record.header.blob_size;
 
                 if (result.read_result.first_read_index == 0)
                     result.read_result.first_read_index = record.header.index;
@@ -1009,6 +1281,19 @@ ChangelogFileStartupReadResult readChangelogFile(
 
     LOG_TRACE(log, "Totally read from changelog {} {} entries", filepath, result.read_result.total_entries_read_from_log);
     return result;
+}
+
+/// Keeps on the description what the startup read found at the end of the file. Both startup readers call it for every file
+/// that they read.
+/// - A read error: the file has garbage after its last record. Never append to it, also when it is not the last file: the
+///   appended records would be after the garbage, where the next start does not read them.
+/// - A zero tail: `finalizeChangelogsAfterRead` cuts the zeros off.
+void applyReadResult(ChangelogFileDescription & file_description, const ChangelogReadResult & read_result)
+{
+    if (read_result.error)
+        file_description.broken_at_end = true;
+    if (read_result.zero_tail)
+        file_description.zero_tail_valid_end = read_result.total_bytes_read_from_log;
 }
 
 /// Shared between the serial and parallel startup readers: validates the very first in-scope
@@ -1065,6 +1350,10 @@ struct StitchState
     uint64_t last_read_index = 0; /// doubles as the new max_log_id
     uint64_t remove_logs_before_index = 0;
     bool last_log_is_not_complete = false;
+
+    /// Indices into `results` of the files that the serial loop would have read, in order. The parallel driver
+    /// applies the per-file effects of a read (which `replayStartupMetadata` must not do) to exactly these files.
+    VectorWithMemoryTracking<size_t> read_result_indices;
 };
 
 /// Replays the serial control flow over metadata only -- decisions, no LogEntryStorage mutation.
@@ -1150,6 +1439,13 @@ StitchState replayStartupMetadata(
                         "is necessary for recovery but removing changelogs can lead to data loss.",
                         stitch_state.last_read_index,
                         file_description->from_log_index);
+
+                LOG_WARNING(
+                    log,
+                    "The log ends at index {} with a read error, and the next changelog starts at index {}. The changelogs after the gap "
+                    "are removed",
+                    stitch_state.last_read_index,
+                    file_description->from_log_index);
                 break;
             }
         }
@@ -1157,6 +1453,8 @@ StitchState replayStartupMetadata(
         /// Point where serial would have opened this file -- surface a captured fatal here.
         if (result.fatal_exception)
             std::rethrow_exception(result.fatal_exception);
+
+        stitch_state.read_result_indices.push_back(i);
 
         for (size_t offset = 0; offset < result.entries.size(); ++offset)
         {
@@ -1222,11 +1520,6 @@ void materializeEntryStorage(
         entry_storage.setLatestConfig(index, meta.retained_entry);
     }
 
-    size_t total_locations = 0;
-    for (const auto & segment : stitch_state.segments)
-        total_locations += segment.count;
-    entry_storage.reserveLocations(total_locations);
-
     std::optional<size_t> previous_result_idx;
     for (const auto & segment : stitch_state.segments)
     {
@@ -1243,7 +1536,6 @@ void materializeEntryStorage(
             LogLocation location{
                 .file_description = result.file_description,
                 .position = meta.position,
-                .entry_size = meta.blob_size,
                 .size_in_file = meta.size_in_file};
             entry_storage.addLocation(meta.index, meta.term, meta.value_type, /*log_entry=*/nullptr, location);
 
@@ -1267,6 +1559,91 @@ void validateReadAheadSettings(const ReadAheadSettings & settings)
             "log_readahead_pool_threads={} and log_readahead_max_peer_readers={}",
             settings.pool_threads,
             settings.max_peer_readers);
+}
+
+void LogLocationIndex::add(uint64_t index, const LogLocation & location)
+{
+    static_assert(std::is_trivially_destructible_v<Slot> && sizeof(Slot) == 16);
+    if (slots.empty())
+    {
+        first_index = index;
+        /// An add that threw after `runs.push_back` can leave a run with no slot.
+        runs.clear();
+    }
+    else if (index != lastIndex() + 1)
+    {
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Location of log entry with index {} is not next to the located range [{}, {}]",
+            index,
+            first_index,
+            lastIndex());
+    }
+
+    if (runs.empty() || runs.back().file != location.file_description)
+        runs.push_back(FileRun{.first_index = index, .file = location.file_description});
+    slots.push_back(Slot{.position = location.position, .size_in_file = location.size_in_file});
+}
+
+size_t LogLocationIndex::runOf(uint64_t index) const
+{
+    auto it = std::upper_bound(runs.begin(), runs.end(), index, [](uint64_t i, const FileRun & run) { return i < run.first_index; });
+    chassert(it != runs.begin());
+    return static_cast<size_t>(it - runs.begin()) - 1;
+}
+
+std::optional<LogLocationView> LogLocationIndex::find(uint64_t index) const
+{
+    if (!contains(index))
+        return std::nullopt;
+    const auto & slot = slots[index - first_index];
+    return LogLocationView{runs[runOf(index)].file, slot.position, slot.size_in_file};
+}
+
+LogLocationView LogLocationIndex::at(uint64_t index) const
+{
+    if (auto view = find(index))
+        return *view;
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Location of log entry with index {} is missing", index);
+}
+
+void LogLocationIndex::eraseBefore(uint64_t index)
+{
+    if (slots.empty() || index <= first_index)
+        return;
+    if (index > lastIndex())
+    {
+        clear();
+        return;
+    }
+    /// Slot is trivially destructible: erasing the head only frees whole deque blocks.
+    slots.erase(slots.begin(), slots.begin() + static_cast<std::ptrdiff_t>(index - first_index));
+    first_index = index;
+    size_t runs_to_drop = 0;
+    while (runs_to_drop + 1 < runs.size() && runs[runs_to_drop + 1].first_index <= index)
+        ++runs_to_drop;
+    runs.erase(runs.begin(), runs.begin() + static_cast<std::ptrdiff_t>(runs_to_drop));
+}
+
+void LogLocationIndex::eraseAfter(uint64_t index)
+{
+    if (slots.empty() || index >= lastIndex())
+        return;
+    if (index < first_index)
+    {
+        clear();
+        return;
+    }
+    slots.erase(slots.begin() + static_cast<std::ptrdiff_t>(index - first_index + 1), slots.end());
+    while (runs.back().first_index > index)
+        runs.pop_back();
+}
+
+void LogLocationIndex::clear()
+{
+    slots.clear();
+    runs.clear();
+    first_index = 0;
 }
 
 LogEntryStorage::LogEntryStorage(const LogFileSettings & log_settings, ReadAheadSettings readahead_settings_, KeeperContextPtr keeper_context_)
@@ -1468,21 +1845,16 @@ void LogEntryStorage::updateTermInfoWithNewEntry(uint64_t index, uint64_t term)
     log_term_infos.push_back(LogTermInfo{.term = term, .first_index = index});
 }
 
-void LogEntryStorage::addEntryWithLocation(uint64_t index, const LogEntryPtr & log_entry, LogLocation log_location)
+void LogEntryStorage::addEntryWithLocation(uint64_t index, const LogEntryPtr & log_entry, const LogLocation & log_location)
 {
     addEntryToLatestCache(index, log_entry);
-    addLocation(index, log_entry->get_term(), log_entry->get_val_type(), log_entry, std::move(log_location));
+    addLocation(index, log_entry->get_term(), log_entry->get_val_type(), log_entry, log_location);
 }
 
-void LogEntryStorage::addLocation(uint64_t index, uint64_t term, int32_t value_type, const LogEntryPtr & log_entry, LogLocation log_location)
+void LogEntryStorage::addLocation(uint64_t index, uint64_t term, int32_t value_type, const LogEntryPtr & log_entry, const LogLocation & log_location)
 {
     log_location.file_description->valid_runs.addLocatedRecord(index, log_location.position, log_location.size_in_file);
-    logs_location.emplace(index, std::move(log_location));
-
-    if (logs_location.size() == 1)
-        min_index_with_location = index;
-
-    max_index_with_location = index;
+    logs_location.add(index, log_location);
 
     if (value_type == nuraft::conf)
     {
@@ -1507,11 +1879,6 @@ void LogEntryStorage::addEntryToLatestCache(uint64_t index, const LogEntryPtr & 
     latest_logs_cache.addEntry(index, log_entry);
 }
 
-void LogEntryStorage::reserveLocations(size_t count)
-{
-    logs_location.reserve(count);
-}
-
 void LogEntryStorage::setLatestConfig(uint64_t index, LogEntryPtr log_entry)
 {
     latest_config = std::move(log_entry);
@@ -1524,27 +1891,8 @@ void LogEntryStorage::cleanUpTo(uint64_t index)
     /// over-claim harmlessly -- planners clip every cursor to the plan's start (>= retained_start).
     latest_logs_cache.cleanUpTo(index);
 
-    if (!logs_location.empty() && index > min_index_with_location)
-    {
-        if (index > max_index_with_location)
-        {
-            logs_location.clear();
-        }
-        else
-        {
-            for (size_t i = min_index_with_location; i < index; ++i)
-            {
-                auto it = logs_location.find(i);
-                if (it == logs_location.end())
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Log entry with index {} unexpectedly missing from logs location", i);
-
-                logs_location.erase(it);
-            }
-
-            min_index_with_location = index;
-
-        }
-    }
+    /// Drops whole deque blocks instead of erasing every compacted index one by one.
+    logs_location.eraseBefore(index);
 
     {
         std::lock_guard lock(logs_location_mutex);
@@ -1594,37 +1942,33 @@ void LogEntryStorage::cleanAfter(uint64_t index)
 
     latest_logs_cache.cleanAfter(index);
 
-    if (!logs_location.empty() && index < max_index_with_location)
+    if (!logs_location.empty() && index < logs_location.lastIndex())
     {
-        if (index < min_index_with_location)
+        if (index < logs_location.firstIndex())
         {
             /// Everything located lies above index: clear runs for every distinct file first.
-            for (const auto & [located_index, loc] : logs_location)
-                loc.file_description->valid_runs.clear();
+            logs_location.forEachFile(
+                logs_location.firstIndex(), [](const ChangelogFileDescriptionPtr & file) { file->valid_runs.clear(); });
 
             logs_location.clear();
         }
         else
         {
-            /// Truncate the boundary file's runs before the erase loop below removes anything, so a
-            /// concurrent planner call never observes stale runs past the truncation point.
-            const auto & boundary_loc = logs_location.at(index);
-            boundary_loc.file_description->valid_runs.truncateAt(index + 1, boundary_loc.position + boundary_loc.size_in_file);
+            /// Use `boundary_loc` before `eraseAfter`, because a `LogLocationView` is valid only until the next change of the index.
+            const auto boundary_loc = logs_location.at(index);
+            const ChangelogFileDescriptionPtr boundary_file = boundary_loc.file_description;
+            boundary_file->valid_runs.truncateAt(index + 1, boundary_loc.position + boundary_loc.size_in_file);
 
-            for (size_t i = index + 1; i <= max_index_with_location; ++i)
-            {
-                auto it = logs_location.find(i);
-                if (it == logs_location.end())
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Log entry with index {} unexpectedly missing from logs location", i);
+            /// Clear all runs of every later file, except the boundary file (already truncated above).
+            logs_location.forEachFile(
+                index + 1,
+                [&](const ChangelogFileDescriptionPtr & file)
+                {
+                    if (file != boundary_file)
+                        file->valid_runs.clear();
+                });
 
-                /// Clear the whole file's runs unless it's the boundary file (already truncated above).
-                if (it->second.file_description != boundary_loc.file_description)
-                    it->second.file_description->valid_runs.clear();
-
-                logs_location.erase(it);
-            }
-
-            max_index_with_location = index;
+            logs_location.eraseAfter(index);
         }
     }
 
@@ -1711,25 +2055,30 @@ LogEntryPtr LogEntryStorage::getEntry(uint64_t index) const
 
     LogEntryPtr entry = nullptr;
 
-    if (auto it = logs_location.find(index); it != logs_location.end())
+    if (auto location = logs_location.find(index))
     {
-        assertNotCompressed(it->second.file_description);
-        it->second.file_description->withReadLock(
+        assertNotCompressed(location->file_description);
+        location->file_description->withReadLock(
             [&]
             {
-                const auto & [changelog_description, position, entry_size, size_in_file] = it->second;
+                const auto & [changelog_description, position, size_in_file] = *location;
                 auto file = changelog_description->disk->readFile(changelog_description->path, getReadSettings());
                 file->seek(position, SEEK_SET);
                 LOG_TRACE(
                     log,
-                    "Reading log entry at index {} from path {}, position {}, size {}",
+                    "Reading log entry at index {} from path {}, position {}, size in file {}",
                     index,
                     changelog_description->path,
                     position,
-                    entry_size);
+                    size_in_file);
 
-                auto record = readChangelogRecord(*file, changelog_description->path);
-                entry = logEntryFromRecord(record);
+                if (!decodeOneRecord(*file, changelog_description->path, index, entry))
+                    throw Exception(
+                        ErrorCodes::LOGICAL_ERROR,
+                        "Index mismatch while reading from {} at position {}, expected index {}",
+                        changelog_description->path,
+                        position,
+                        index);
             });
 
         /// if we fetched the first log entry, we will cache it because it's often accessed
@@ -1749,12 +2098,10 @@ void LogEntryStorage::clear()
 {
     latest_logs_cache.clear();
 
-    for (const auto & [index, loc] : logs_location)
-        loc.file_description->valid_runs.clear();
+    if (!logs_location.empty())
+        logs_location.forEachFile(logs_location.firstIndex(), [](const ChangelogFileDescriptionPtr & file) { file->valid_runs.clear(); });
 
     logs_location.clear();
-    max_index_with_location = 0;
-    min_index_with_location = 0;
 
     unapplied_indices_with_log_locations.clear();
 
@@ -1819,14 +2166,10 @@ void LogEntryStorage::refreshCache()
         new_unapplied_indices_with_log_locations.swap(unapplied_indices_with_log_locations);
     }
 
-    for (auto & [index, log_location] : new_unapplied_indices_with_log_locations)
+    for (const auto & [index, log_location] : new_unapplied_indices_with_log_locations)
     {
-        if (logs_location.empty())
-            min_index_with_location = index;
-
         log_location.file_description->valid_runs.addLocatedRecord(index, log_location.position, log_location.size_in_file);
-        logs_location.emplace(index, std::move(log_location));
-        max_index_with_location = index;
+        logs_location.add(index, log_location);
     }
 
     if (logs_location.empty())
@@ -1841,7 +2184,7 @@ void LogEntryStorage::refreshCache()
     {
         return latest_logs_cache.count_threshold != 0 && latest_logs_cache.numberOfEntries() > latest_logs_cache.count_threshold;
     };
-    while (latest_logs_cache.numberOfEntries() > 1 && latest_logs_cache.min_index_in_cache <= max_index_with_location
+    while (latest_logs_cache.numberOfEntries() > 1 && latest_logs_cache.min_index_in_cache <= logs_location.lastIndex()
            && (latest_log_cache_over_size_threshold() || latest_log_cache_over_count_threshold()))
         latest_logs_cache.popOldestEntry();
 }
@@ -1873,7 +2216,7 @@ LogReadPlan LogEntryStorage::getReadPlan(uint64_t start, uint64_t end, int64_t m
     std::optional<LogReadPlan::FileSpan> run;
     size_t next_position = 0;
 
-    const auto set_new_file = [&](uint64_t idx, const LogLocation & loc)
+    const auto set_new_file = [&](uint64_t idx, const LogLocationView & loc)
     {
         run.emplace(LogReadPlan::FileSpan{
             .file_description = loc.file_description,
@@ -1911,8 +2254,8 @@ LogReadPlan LogEntryStorage::getReadPlan(uint64_t start, uint64_t end, int64_t m
             }
         }
 
-        auto it = logs_location.find(i);
-        if (it == logs_location.end())
+        auto location = logs_location.find(i);
+        if (!location)
         {
             if (i < retained_start)
             {
@@ -1923,7 +2266,7 @@ LogReadPlan LogEntryStorage::getReadPlan(uint64_t start, uint64_t end, int64_t m
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Location of log entry with index {} is missing", i);
         }
 
-        const auto & loc = it->second;
+        const auto & loc = *location;
         assertNotCompressed(loc.file_description);
         if (try_account_entry(static_cast<int64_t>(loc.size_in_file)))
             break;
@@ -1948,24 +2291,6 @@ LogReadPlan LogEntryStorage::getReadPlan(uint64_t start, uint64_t end, int64_t m
 
     flush_run();
     return plan;
-}
-
-namespace
-{
-
-/// Decode one record from buf, validate the index, and emit the entry.
-/// IO errors propagate as exceptions (caller decides the policy).
-/// Returns false on index mismatch without throwing or logging.
-/// Caller increments the appropriate ProfileEvent so a decode is never double-counted.
-bool decodeOneRecord(ReadBuffer & buf, const String & path, uint64_t expected_index, LogEntryPtr & out)
-{
-    auto record = readChangelogRecord(buf, path);
-    if (record.header.index != expected_index)
-        return false;
-    out = logEntryFromRecord(record);
-    return true;
-}
-
 }
 
 LogEntriesPtr LogEntryStorage::executeReadPlan(const LogReadPlan & plan, uint64_t read_deadline_ms) const
@@ -2654,7 +2979,7 @@ uint64_t LogEntryStorage::appendRunCursors(
 
     const auto & vr = file->valid_runs;
     /// Clamp to the flushed-and-located prefix: exact end for sealed files, live bound for the active file.
-    const uint64_t effective_end = std::min<uint64_t>(vr.end_index, max_index_with_location + 1);
+    const uint64_t effective_end = std::min<uint64_t>(vr.end_index, logs_location.lastIndex() + 1);
     const uint64_t end = std::min(effective_end, end_limit);
     if (from_index >= end)
         return from_index;
@@ -2700,10 +3025,10 @@ uint64_t LogEntryStorage::appendRunCursors(
 
 void LogEntryStorage::appendNextFileCursors(LogReadPlan::ReadAheadWindow & window, uint64_t coverage_end) const
 {
-    if (coverage_end > max_index_with_location)
+    if (coverage_end > logs_location.lastIndex())
         return;
     const auto & next_loc = logs_location.at(coverage_end);
-    appendRunCursors(window, next_loc.file_description, coverage_end, max_index_with_location + 1);
+    appendRunCursors(window, next_loc.file_description, coverage_end, logs_location.lastIndex() + 1);
 }
 
 /// Build a read-ahead plan: direct-read items via getReadPlan, plus speculative fill cursors covering
@@ -2759,8 +3084,8 @@ LogReadPlan LogEntryStorage::getCommitReadPlan(uint64_t index, uint64_t retained
     plan.requested_entry_count = 1;
     plan.epoch = truncation_epoch.load();
 
-    auto base_it = logs_location.find(index);
-    if (base_it == logs_location.end())
+    auto base_location = logs_location.find(index);
+    if (!base_location)
     {
         if (index < retained_start)
         {
@@ -2770,7 +3095,7 @@ LogReadPlan LogEntryStorage::getCommitReadPlan(uint64_t index, uint64_t retained
         }
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Location of log entry with index {} is missing", index);
     }
-    const auto & base_loc = base_it->second;
+    const auto & base_loc = *base_location;
     assertNotCompressed(base_loc.file_description);
     plan.items.emplace_back(
         LogReadPlan::FileSpan{
@@ -2781,10 +3106,10 @@ LogReadPlan LogEntryStorage::getCommitReadPlan(uint64_t index, uint64_t retained
         return plan;
 
     /// N+1 planning: covers the base file's remainder plus one file beyond it, bounded by
-    /// max_index_with_location (not commit_window_bytes, which only gates enablement above). No
+    /// the last located index (not commit_window_bytes, which only gates enablement above). No
     /// per-batch renewal here, so crossing into a third file costs one serve-wait before the next rebuild.
     LogReadPlan::ReadAheadWindow window;
-    uint64_t coverage_end = appendRunCursors(window, base_loc.file_description, index, max_index_with_location + 1);
+    uint64_t coverage_end = appendRunCursors(window, base_loc.file_description, index, logs_location.lastIndex() + 1);
     appendNextFileCursors(window, coverage_end);
     if (!window.empty())
         plan.read_ahead_window = std::move(window);
@@ -2837,6 +3162,11 @@ try
             case CursorOutcome::Terminal: return;
             case CursorOutcome::Restart: continue;
             case CursorOutcome::Eof: {
+                /// The held buffer does not see records appended after it was opened (a prefilled file shows stale zeros instead), and
+                /// `ensureOpenAt` does not seek at the same position. A remote disk keeps the buffer: a reopen can be an expensive GET.
+                if (reader->opened_disk && reader->opened_disk == keeper_context->getLatestLogDisk() && !reader->opened_disk->isRemote())
+                    reader->closeHeld();
+
                 std::lock_guard fill_serve_lock(reader->fill_serve_mutex);
                 reader->resume_cursor.reset();
                 if (reader->state != ReaderState::Running)
@@ -3472,8 +3802,8 @@ size_t LogEntryStorage::size() const
 
     if (!logs_location.empty())
     {
-        min_index = min_index_with_location;
-        max_index = max_index_with_location;
+        min_index = logs_location.firstIndex();
+        max_index = logs_location.lastIndex();
     }
     else
         min_index = latest_logs_cache.min_index_in_cache;
@@ -3487,7 +3817,7 @@ size_t LogEntryStorage::size() const
 size_t LogEntryStorage::getFirstIndex() const
 {
     if (!logs_location.empty())
-        return min_index_with_location;
+        return logs_location.firstIndex();
 
     if (!latest_logs_cache.empty())
         return latest_logs_cache.min_index_in_cache;
@@ -3497,30 +3827,35 @@ size_t LogEntryStorage::getFirstIndex() const
 
 void LogEntryStorage::checkValidRunsConsistency() const
 {
-    for (const auto & [index, loc] : logs_location)
-    {
-        const auto & vr = loc.file_description->valid_runs;
-        chassert(index < vr.end_index);
+    logs_location.forEach(
+        [](uint64_t index, const LogLocationView & loc)
+        {
+            const auto & vr = loc.file_description->valid_runs;
+            chassert(index < vr.end_index);
 
-        auto run_it = std::ranges::upper_bound(vr.runs, index, {}, &ChangelogFileDescription::ValidRuns::Run::first_index);
-        chassert(run_it != vr.runs.begin());
-        --run_it;
+            auto run_it = std::ranges::upper_bound(vr.runs, index, {}, &ChangelogFileDescription::ValidRuns::Run::first_index);
+            chassert(run_it != vr.runs.begin());
+            --run_it;
 
-        if (index == run_it->first_index)
-            chassert(loc.position == run_it->start_position);
-    }
+            if (index == run_it->first_index)
+                chassert(loc.position == run_it->start_position);
+        });
+
+    if (logs_location.empty())
+        return;
 
     std::unordered_set<const ChangelogFileDescription *> checked_files;
-    for (const auto & [index, loc] : logs_location)
-    {
-        const auto * file = loc.file_description.get();
-        if (!checked_files.insert(file).second)
-            continue;
+    logs_location.forEachFile(
+        logs_location.firstIndex(),
+        [&](const ChangelogFileDescriptionPtr & file)
+        {
+            if (!checked_files.insert(file.get()).second)
+                return;
 
-        const auto & runs = file->valid_runs.runs;
-        for (size_t i = 1; i < runs.size(); ++i)
-            chassert(runs[i - 1].first_index < runs[i].first_index);
-    }
+            const auto & runs = file->valid_runs.runs;
+            for (size_t i = 1; i < runs.size(); ++i)
+                chassert(runs[i - 1].first_index < runs[i].first_index);
+        });
 }
 
 size_t LogEntryStorage::getReaderDecodedBytesForTests(int32_t reader_id) const
@@ -3708,6 +4043,8 @@ Changelog::Changelog(
                 if (file_name == changelogs_detached_dir)
                     continue;
 
+                /// `ChangelogPrefiller` relies on this rule: its spare file is `tmp_zero_filled_changelog.bin`, which no changelog has the
+                /// name `zero_filled_changelog.bin` for, so a spare that a crash left is removed below. Do not change it without it.
                 if (file_name.starts_with(tmp_keeper_file_prefix))
                 {
                     incomplete_files.emplace(file_name.substr(tmp_keeper_file_prefix.size()), it->path());
@@ -3760,12 +4097,9 @@ Changelog::Changelog(
         if (existing_changelogs.empty())
             LOG_WARNING(log, "No logs exists in {}. It's Ok if it's the first run of clickhouse-keeper.", disk->getPath());
 
-        background_changelog_operations_thread = std::make_unique<ThreadFromGlobalPool>([this] { backgroundChangelogOperationsThread(); });
-
-        write_thread = std::make_unique<ThreadFromGlobalPool>([this] { writeThread(); });
-
-        append_completion_thread = std::make_unique<ThreadFromGlobalPool>([this] { appendCompletionThread(); });
-
+        /// Made before the threads: its constructor can throw (it starts the thread of the prefill), and a `ThreadFromGlobalPool` that
+        /// is not joined must not be destroyed. It needs the files that are found above, but not the threads of this class: its
+        /// callback is called only when a file is finished, which is after the start.
         current_writer = std::make_unique<ChangelogWriter>(
             existing_changelogs,
             entry_storage,
@@ -3773,12 +4107,24 @@ Changelog::Changelog(
             log_file_settings,
             /*move_changelog_cb=*/[&](ChangelogFileDescriptionPtr changelog, std::string new_path, DiskPtr new_disk)
             { moveChangelogAsync(std::move(changelog), std::move(new_path), std::move(new_disk)); });
+
+        background_changelog_operations_thread = std::make_unique<ThreadFromGlobalPool>([this] { backgroundChangelogOperationsThread(); });
+
+        write_thread = std::make_unique<ThreadFromGlobalPool>([this] { writeThread(); });
+
+        append_completion_thread = std::make_unique<ThreadFromGlobalPool>([this] { appendCompletionThread(); });
     }
     catch (...)
     {
         tryLogCurrentException(log);
         throw;
     }
+}
+
+bool Changelog::isPrefilledFileReadyForTests() const
+{
+    std::lock_guard lock(writer_mutex);
+    return current_writer && current_writer->isPrefilledFileReady();
 }
 
 void Changelog::readChangelogAndInitWriter(uint64_t last_commited_log_index, uint64_t logs_to_keep, bool load_last_commited_entry)
@@ -3884,12 +4230,21 @@ void Changelog::readChangelogAndInitWriterSerialLocked(
                             last_read_index,
                             changelog_description.from_log_index);
                     }
+
+                    LOG_WARNING(
+                        log,
+                        "The log ends at index {} with a read error, and the next changelog starts at index {}. The changelogs after the "
+                        "gap are removed",
+                        last_read_index,
+                        changelog_description.from_log_index);
                     break;
                 }
             }
 
             ChangelogReader reader(changelog_description_ptr);
             auto log_read_result = reader.readChangelog(entry_storage, start_to_read_from, log);
+
+            applyReadResult(*changelog_description_ptr, log_read_result);
 
             /// We didn't find the first required log in this changelog so we move to the next changelog
             /// This can happen in case we failed to rename changelog to a name with correct first and last log index
@@ -3928,14 +4283,86 @@ void Changelog::readChangelogAndInitWriterSerialLocked(
     finalizeChangelogsAfterRead(last_commited_log_index, remove_logs_before_index, last_log_read_outcome, last_log_is_not_complete);
 }
 
+bool Changelog::truncateZeroTail(ChangelogFileDescription & description, uint64_t valid_end)
+{
+    DiskPtr disk;
+    std::string path;
+    uint64_t size = 0;
+    description.withReadLock(
+        [&]
+        {
+            disk = description.disk;
+            path = description.path;
+        });
+
+    try
+    {
+        fiu_do_on(FailPoints::keeper_changelog_zero_tail_truncate_error,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "keeper_changelog_zero_tail_truncate_error");
+        });
+
+        /// A compressed file or a file on a non-local disk cannot be cut: its positions or sizes are not those of the file
+        /// on disk. This is rare (a torn zstd header that starts with zeros, or a failed cut at the finish before a move to
+        /// the log disk). The caller then marks the file, and nothing appends after the zeros.
+        if (description.is_compressed || !dynamic_cast<const DiskLocal *>(disk.get()))
+        {
+            LOG_WARNING(
+                log,
+                "Cannot truncate the zeros after the last record of changelog {}: it is {}",
+                path,
+                description.is_compressed ? "compressed" : "not on a local disk");
+            return false;
+        }
+
+        size = disk->getFileSize(path);
+        disk->truncateFile(path, valid_end);
+
+        /// The new size must be durable before anything appends to the file or moves it.
+        auto buffer = disk->writeFile(path, DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Append);
+        buffer->sync();
+        buffer->finalize();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, fmt::format("Cannot truncate the zero tail of changelog {}", path));
+        return false;
+    }
+
+    ProfileEvents::increment(ProfileEvents::KeeperChangelogZeroTailTruncations);
+    LOG_INFO(log, "Changelog {} ends with zeros after its last record, truncated from {} to {} bytes", path, size, valid_end);
+    return true;
+}
+
 void Changelog::finalizeChangelogsAfterRead(
     uint64_t last_commited_log_index,
     uint64_t remove_logs_before_index,
-    const std::optional<LastChangelogReadOutcome> & last_log_read_outcome,
+    std::optional<LastChangelogReadOutcome> last_log_read_outcome,
     bool last_log_is_not_complete)
 {
     if (remove_logs_before_index)
         removeAllLogFilesBefore(remove_logs_before_index);
+
+    /// Zero bytes after the last record are the clean end of a file, but nothing may be written after them: the writer
+    /// opens an existing file with `O_APPEND`, and the records would land behind the zeros, where the next read stops.
+    /// So cut the zeros off, and make that durable, before the writer is initialized or any file is moved.
+    for (const auto & [start_index, description] : existing_changelogs)
+    {
+        if (!description->zero_tail_valid_end.has_value())
+            continue;
+
+        const bool truncated = truncateZeroTail(*description, *description->zero_tail_valid_end);
+        description->zero_tail_valid_end.reset();
+        if (truncated)
+            continue;
+
+        /// Fail closed: nothing ever appends after the zeros of this file (`Changelog::writeAt` rotates instead)
+        description->broken_at_end = true;
+
+        /// The last file is not continued either, the writer starts a new one as for a read error
+        if (last_log_read_outcome && last_log_read_outcome->log_start_index == description->from_log_index)
+            last_log_read_outcome->error = true;
+    }
 
     const auto move_from_latest_logs_disks = [&](auto & description)
     {
@@ -3946,6 +4373,11 @@ void Changelog::finalizeChangelogsAfterRead(
         if (latest_log_disk != disk && latest_log_disk == description->disk)
             moveChangelogBetweenDisks(latest_log_disk, description, disk, description->path, keeper_context);
     };
+
+    /// With prefill, the start waits once, for a bounded time, for the first spare, before it decides what to do with the last file:
+    /// a file that is reopened for append is never prefilled, so the unfinished last file is not continued if a spare is ready (see
+    /// below). Without prefill this is false at once.
+    const bool prefilled_file_ready = current_writer->waitForPrefilledFile();
 
     /// we can have empty log (with zero entries) and last_log_read_outcome will be initialized
     if (!last_log_read_outcome || entry_storage.empty()) /// We just may have no logs (only snapshot or nothing)
@@ -3970,14 +4402,16 @@ void Changelog::finalizeChangelogsAfterRead(
         chassert(last_log_read_outcome != std::nullopt);
         chassert(!existing_changelogs.empty());
 
+        /// The files after the last file that the read used are removed (see `removeAllLogsAfter`): an empty one is deleted, any
+        /// other is moved to `detached`. A file that stayed would be picked by `writeAt` (inside the range of the continued file)
+        /// or reused by `rotate`.
+        removeAllLogsAfter(last_log_read_outcome->log_start_index);
+
         /// Continue to write into incomplete existing log if it didn't finish with error
         auto & description = existing_changelogs[last_log_read_outcome->log_start_index];
 
         const auto remove_invalid_logs = [&]
         {
-            /// Actually they shouldn't exist, but to be sure we remove them
-            removeAllLogsAfter(last_log_read_outcome->log_start_index);
-
             /// This log, even if it finished with error shouldn't be removed
             chassert(existing_changelogs.contains(last_log_read_outcome->log_start_index));
             chassert(existing_changelogs.find(last_log_read_outcome->log_start_index)->first == existing_changelogs.rbegin()->first);
@@ -4002,11 +4436,35 @@ void Changelog::finalizeChangelogsAfterRead(
         /// don't mix compressed and uncompressed writes
         else if (compress_logs == last_log_read_outcome->compressed_log)
         {
-            initWriter(description);
+            if (prefilled_file_ready)
+            {
+                /// A file that is reopened for append is never prefilled. So when a spare is ready, finish the last file as a
+                /// rotation does (name it by its last index, move it to the log disk), and the writer starts in the prefilled file.
+                LOG_INFO(log, "Changelog {} is not continued because the next file is prefilled, a new changelog starts after it", description->path);
+
+                std::string new_path = description->path;
+                if (last_log_read_outcome->last_read_index != description->to_log_index)
+                {
+                    new_path = formatChangelogPath(
+                        description->prefix, description->from_log_index, last_log_read_outcome->last_read_index, description->extension);
+                    description->to_log_index = last_log_read_outcome->last_read_index;
+                }
+
+                moveChangelogAsync(description, std::move(new_path), getDisk());
+                description->waitAllAsyncOperations();
+            }
+            else
+            {
+                current_writer->noteNoPrefilledFile();
+                initWriter(description);
+            }
         }
     }
     else if (last_log_read_outcome.has_value())
     {
+        /// As above: the files after the last file that the read used are removed (see `removeAllLogsAfter`), a file that stayed
+        /// would be reused by `rotate` at the next index
+        removeAllLogsAfter(last_log_read_outcome->log_start_index);
         move_from_latest_logs_disks(existing_changelogs.at(last_log_read_outcome->log_start_index));
     }
 
@@ -4085,6 +4543,8 @@ void Changelog::readChangelogAndInitWriterParallelLocked(
     /// (2) metadata replay, decisions only. (3) build entry_storage state from the result.
     Stopwatch stitch_watch;
     StitchState stitch_state = replayStartupMetadata(results, start_to_read_from, reserved_logs_start, last_commited_log_index, log);
+    for (const size_t i : stitch_state.read_result_indices)
+        applyReadResult(*results[i].file_description, results[i].read_result);
     materializeEntryStorage(entry_storage, results, stitch_state, unlimited_cache_mode);
     max_log_id.store(stitch_state.last_read_index, std::memory_order_relaxed);
     ProfileEvents::increment(ProfileEvents::KeeperChangelogStartupStitchMicroseconds, stitch_watch.elapsedMicroseconds());
@@ -4205,13 +4665,30 @@ void Changelog::removeAllLogsAfter(uint64_t remove_after_log_start_index)
     if (start_to_remove_from_itr == existing_changelogs.end())
         return;
 
-    size_t start_to_remove_from_log_id = start_to_remove_from_itr->first;
+    LOG_WARNING(log, "Removing changelogs after the last changelog that the read used");
 
-    /// All subsequent logs shouldn't exist. But they may exist if we crashed after writeAt started. Remove them.
-    LOG_WARNING(log, "Removing changelogs that go after broken changelog entry");
-    removeExistingLogs(start_to_remove_from_itr, existing_changelogs.end());
+    for (auto itr = start_to_remove_from_itr; itr != existing_changelogs.end();)
+    {
+        const auto & description = itr->second;
+        const auto & file_disk = description->disk;
 
-    entry_storage.cleanAfter(start_to_remove_from_log_id - 1);
+        if (!file_disk->existsFile(description->path))
+        {
+            itr = existing_changelogs.erase(itr);
+        }
+        else if (file_disk->getFileSize(description->path) == 0)
+        {
+            LOG_INFO(log, "Removing the empty changelog {}", description->path);
+            file_disk->removeFile(description->path);
+            itr = existing_changelogs.erase(itr);
+        }
+        else
+        {
+            auto next = std::next(itr);
+            removeExistingLogs(itr, next);
+            itr = next;
+        }
+    }
 }
 
 void Changelog::removeAllLogFilesBefore(uint64_t remove_before_log_start_index)
@@ -4291,11 +4768,14 @@ void Changelog::writeThread()
         {
             std::lock_guard writer_lock(writer_mutex);
             current_writer->flush();
+            batch_append_ok = !first_unwritten_index || *first_unwritten_index > flush.index;
         }
 
         {
             std::lock_guard lock{durable_idx_mutex};
-            if (flush.epoch == durable_idx_epoch)
+            if (!batch_append_ok)
+                *flush.failed = true;
+            else if (flush.epoch == durable_idx_epoch)
                 last_durable_idx = flush.index;
         }
 
@@ -4380,7 +4860,18 @@ void Changelog::writeThread()
                 std::lock_guard writer_lock(writer_mutex);
                 chassert(current_writer);
 
+                /// Writing an entry after an unwritten one would leave a gap in the changelog file.
+                if (first_unwritten_index && append_log->index > *first_unwritten_index)
+                {
+                    batch_append_ok = false;
+                    continue;
+                }
+
                 batch_append_ok = current_writer->appendRecord(buildRecord(append_log->index, append_log->log_entry));
+                if (batch_append_ok)
+                    first_unwritten_index.reset();
+                else
+                    first_unwritten_index = append_log->index;
                 ++pending_appends;
             }
             else
@@ -4449,11 +4940,39 @@ void Changelog::writeAt(uint64_t index, const LogEntryPtr & log_entry)
                 description = std::prev(index_changelog)->second;
 
             description->waitAllAsyncOperations();
-            /// if the changelog is broken at end, we cannot append it with new logs
-            /// we create a new file starting with the required index
+            /// Append only to a file that is not broken at end (the records would land after its garbage, where the next start
+            /// does not read them). The writer keeps the encoding of the file, so a file of the other encoding than `compress_logs`
+            /// is appended in its own encoding, and the next rotation starts a file in the encoding of the setting. Otherwise
+            /// write a new file that starts at `index`.
             if (description->broken_at_end)
             {
                 LOG_INFO(log, "Cannot write into {} because it has broken changelog at end, rotating", description->path);
+
+                /// The file starts at `index`, so the rewrite replaces all of it. Remove it, durably, before `rotate` makes a file
+                /// with the same start index: then `rotate` makes a new description (on the latest log disk, with the encoding of
+                /// the setting), an async removal cannot delete the new file of the same path, and a start after a crash does not
+                /// find two files with the same start index (it keeps only one of them).
+                if (index_changelog->first == index)
+                {
+                    const auto remove_operation = removeChangelogAsync(description);
+                    existing_changelogs.erase(index_changelog);
+                    remove_operation->done.wait(false);
+                    if (auto error = remove_operation->getError())
+                    {
+                        tryLogException(
+                            std::move(error),
+                            log,
+                            fmt::format(
+                                "Failed to remove changelog {} that is rewritten from index {}. Terminating to avoid an inconsistent "
+                                "changelog state",
+                                description->path,
+                                index),
+                            LogsLevel::fatal);
+                        std::terminate();
+                    }
+                    syncParentDirectory(description->disk, description->path);
+                }
+
                 current_writer->rotate(index);
             }
             else
@@ -4507,6 +5026,8 @@ void Changelog::compact(uint64_t up_to_log_index)
     if (!initialized)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Changelog must be initialized before compacting records");
 
+    Stopwatch watch;
+
     /// wait for all appends to finish before removing the active changelog file
     flush();
 
@@ -4521,6 +5042,10 @@ void Changelog::compact(uint64_t up_to_log_index)
         max_log_id.store(up_to_log_index, std::memory_order_relaxed);
         remove_all_logs = true;
     }
+
+    /// No live record at or after first_unwritten_index is on disk, so a compaction past it covers every file.
+    if (first_unwritten_index && *first_unwritten_index <= up_to_log_index)
+        remove_all_logs = true;
 
     bool need_rotate = false;
     for (auto itr = existing_changelogs.begin(); itr != existing_changelogs.end();)
@@ -4551,9 +5076,14 @@ void Changelog::compact(uint64_t up_to_log_index)
 
     entry_storage.cleanUpTo(up_to_log_index + 1);
 
+    if (first_unwritten_index)
+        first_unwritten_index = std::max(*first_unwritten_index, up_to_log_index + 1);
+
     if (need_rotate)
         current_writer->rotate(up_to_log_index + 1);
 
+    ProfileEvents::increment(ProfileEvents::KeeperChangelogCompactions);
+    ProfileEvents::increment(ProfileEvents::KeeperChangelogCompactMicroseconds, watch.elapsedMicroseconds());
     LOG_INFO(log, "Compaction up to {} finished new min index {}, new max index {}", up_to_log_index, getStartIndex(), max_log_id.load(std::memory_order_relaxed));
 }
 
@@ -4617,6 +5147,8 @@ void Changelog::discardAllEntries(uint64_t last_log_index)
     entry_storage.cleanAfter(last_log_index);
 
     std::lock_guard lock(writer_mutex);
+    /// Every file is removed, so no unwritten entry blocks the appends of the new log.
+    first_unwritten_index.reset();
     current_writer->rotate(last_log_index + 1);
 }
 

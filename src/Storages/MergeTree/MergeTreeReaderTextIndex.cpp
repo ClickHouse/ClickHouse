@@ -130,7 +130,7 @@ void MergeTreeReaderTextIndex::setIndexGranule(MergeTreeIndexGranulePtr index_gr
         && granule->getSerializationVersion() >= MergeTreeTextIndexSerializationVersion::V1_WithCodec
         && !condition_text->hasSearchPatterns();
 
-    postings_serialization = PostingsSerialization(std::move(postings_codec), granule->getSerializationVersion());
+    postings_serialization = PostingsSerialization(std::move(postings_codec), granule->getSerializationVersion(), granule->getScoringKind());
 }
 
 void MergeTreeReaderTextIndex::initializeFallbackReader()
@@ -431,6 +431,7 @@ PostingListCursorPtr MergeTreeReaderTextIndex::makeLazyCursor(std::string_view t
     return std::make_shared<PostingListCursor>(
         getPostingsStream(token, token_info),
         token_info,
+        granule->getScoringKind(),
         condition_text->postingsCache().get(),
         granule->getIndexIdForCaches());
 }
@@ -517,15 +518,21 @@ size_t MergeTreeReaderTextIndex::readRows(
         size_t col_idx = 0;
         for (const auto & col_name_type : fallback_columns_list)
         {
-            if (fallback_cols[col_idx])
-                fallback_block.insert({std::move(fallback_cols[col_idx]), col_name_type.type, col_name_type.name});
-            else
-                fallback_block.insert({fallback_shared_cols[col_idx], col_name_type.type, col_name_type.name});
+            ColumnPtr col = fallback_cols[col_idx] ? std::move(fallback_cols[col_idx]) : fallback_shared_cols[col_idx];
+            if (!col)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "Fallback reader of text index '{}' returned no data for column '{}' of part '{}'",
+                    index_read_task.index.index->index.name, col_name_type.name, data_part_info_for_read->getPartName());
+            fallback_block.insert({col, col_name_type.type, col_name_type.name});
             ++col_idx;
         }
     }
 
-    size_t fallback_offset = 0;
+    auto is_filled_from_fallback = [&](size_t i)
+    {
+        return !fallback_block.empty() && use_fallback[i] && !is_always_true[i] && !getFoldedPostings(i);
+    };
+
     std::optional<size_t> last_processed_mark;
 
     while (read_rows < max_rows_to_read && from_mark < total_marks)
@@ -554,7 +561,7 @@ size_t MergeTreeReaderTextIndex::readRows(
         for (size_t i = 0; i < res_columns.size(); ++i)
         {
             /// Filled once for all rows read, after the loop.
-            if (getFoldedPostings(i))
+            if (getFoldedPostings(i) || is_filled_from_fallback(i))
                 continue;
 
             auto & column_mutable = *res_columns[i];
@@ -563,15 +570,6 @@ size_t MergeTreeReaderTextIndex::readRows(
             {
                 auto & column_data = assert_cast<ColumnUInt8 &>(column_mutable).getData();
                 column_data.resize_fill(column_mutable.size() + rows_to_read, 1);
-            }
-            else if (use_fallback[i] && !fallback_block.empty())
-            {
-                fillColumnFallback(
-                    column_mutable,
-                    columns_to_read[i].name,
-                    fallback_block,
-                    fallback_offset,
-                    rows_to_read);
             }
             else if (const auto & search_query = search_queries[i];
                      search_query && search_query->getSearchMode() == TextSearchMode::Phrase)
@@ -591,7 +589,6 @@ size_t MergeTreeReaderTextIndex::readRows(
 
         from_row += rows_to_read;
         read_rows += rows_to_read;
-        fallback_offset += rows_to_read;
         last_processed_mark = from_mark;
 
         if (from_row == mark_end_row)
@@ -610,7 +607,23 @@ size_t MergeTreeReaderTextIndex::readRows(
         for (size_t i = 0; i < res_columns.size(); ++i)
         {
             if (const auto * folded_postings = getFoldedPostings(i))
+            {
                 fillColumnFromPostings(*res_columns[i], *folded_postings, from_row - read_rows, read_rows);
+            }
+            else if (is_filled_from_fallback(i))
+            {
+                /// Evaluated once for all rows read, as a slice of the physical columns per mark would copy them,
+                /// and one column at a time, so that only one result is alive.
+                auto result = evaluateFallback(columns_to_read[i].name, fallback_block);
+                const auto & result_data = assert_cast<const ColumnUInt8 &>(*result).getData();
+                if (read_rows > result_data.size())
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "The fallback evaluation of the text index returned {} rows, but rows [0, {}) are needed",
+                        result_data.size(), read_rows);
+
+                auto & column_data = assert_cast<ColumnUInt8 &>(*res_columns[i]).getData();
+                column_data.insert(result_data.begin(), result_data.begin() + read_rows);
+            }
         }
     }
 
@@ -1018,35 +1031,20 @@ void MergeTreeReaderTextIndex::applyPostingsPhrase(IColumn & column, size_t colu
     }
 }
 
-void MergeTreeReaderTextIndex::fillColumnFallback(
-    IColumn & column,
-    const String & column_name,
-    const Block & physical_block,
-    size_t offset,
-    size_t num_rows) const
+ColumnPtr MergeTreeReaderTextIndex::evaluateFallback(const String & column_name, const Block & physical_block) const
 {
     auto it = fallback_expressions.find(column_name);
     chassert(it != fallback_expressions.end());
 
-    /// Build a block slice for this granule: cut [offset, offset + num_rows) from each physical column.
-    Block slice;
-    for (const auto & col : physical_block)
-        slice.insert({col.column->cut(offset, num_rows), col.type, col.name});
-
-    /// Execute the virtual column's default expression (the original search predicate) on the slice.
+    /// Execute the virtual column's default expression (the original search predicate) on a shallow copy of the block.
     /// After execution the block contains both the physical columns and the computed virtual column.
-    it->second->execute(slice);
+    Block block = physical_block;
+    it->second->execute(block);
 
     /// The predicate result can be sparse/const (inputs may be sparse), so make it full before the dense cast.
-    const auto & result_col = slice.getByName(column_name);
-    auto result_full = result_col.column->convertToFullIfWrapped();
-    const auto & result_data = assert_cast<const ColumnUInt8 &>(*result_full).getData();
-    chassert(result_data.size() == num_rows);
-
-    auto & column_data = assert_cast<ColumnUInt8 &>(column).getData();
-    const size_t old_size = column_data.size();
-    column_data.resize(old_size + num_rows);
-    memcpy(&column_data[old_size], result_data.data(), num_rows);
+    auto result = block.getByName(column_name).column->convertToFullIfWrapped();
+    chassert(result->size() == physical_block.rows());
+    return result;
 }
 
 void MergeTreeReaderTextIndex::setPrecomputedGranule(const IndexGranulesMap & granules)

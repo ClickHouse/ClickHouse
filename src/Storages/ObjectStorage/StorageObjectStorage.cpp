@@ -45,7 +45,7 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeRefreshCursorStore.h>
 #include <Storages/ObjectStorage/DataLakes/IDataLakeMetadata.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTIdentifier.h>
@@ -157,6 +157,12 @@ String StorageObjectStorage::getPathSample(ContextPtr context)
         /// the sample path is never one the reader would not read.
         else if (auto first = tryExpandSelectionGlobFirstMatchedByRegexp(path.path))
             return *first + archive_suffix;
+    }
+
+    if (!local_distributed_processing)
+    {
+        if (auto sample = tryGetHivePartitioningSamplePathOfFileNameGlobs(*configuration))
+            return *sample;
     }
 
     auto query_settings = configuration->getQuerySettings(context);
@@ -832,7 +838,7 @@ StoragePtr StorageObjectStorage::getStorageForParallelReplicasRead(const Storage
 
 bool StorageObjectStorage::isReadOnReplicaForInitiator(const ContextPtr & context, const SelectQueryInfo & query_info) const
 {
-    if (!has_cluster_variant || is_table_function)
+    if (!has_cluster_variant)
         return false;
 
     const auto & client_info = context->getClientInfo();
@@ -1418,7 +1424,7 @@ SchemaCache & StorageObjectStorage::getSchemaCache(const ContextPtr & context, c
     if (storage_engine_name == "s3")
     {
         static SchemaCache schema_cache(
-            context->getConfigRef().getUInt(
+            context->getConfigRefSlow().getUInt(
                 "schema_inference_cache_max_elements_for_s3",
                 DEFAULT_SCHEMA_CACHE_ELEMENTS));
         return schema_cache;
@@ -1426,7 +1432,7 @@ SchemaCache & StorageObjectStorage::getSchemaCache(const ContextPtr & context, c
     if (storage_engine_name == "gcs")
     {
         static SchemaCache schema_cache(
-            context->getConfigRef().getUInt(
+            context->getConfigRefSlow().getUInt(
                 "schema_inference_cache_max_elements_for_gcs",
                 DEFAULT_SCHEMA_CACHE_ELEMENTS));
         return schema_cache;
@@ -1434,25 +1440,31 @@ SchemaCache & StorageObjectStorage::getSchemaCache(const ContextPtr & context, c
     if (storage_engine_name == "hdfs")
     {
         static SchemaCache schema_cache(
-            context->getConfigRef().getUInt("schema_inference_cache_max_elements_for_hdfs", DEFAULT_SCHEMA_CACHE_ELEMENTS));
+            context->getConfigRefSlow().getUInt("schema_inference_cache_max_elements_for_hdfs", DEFAULT_SCHEMA_CACHE_ELEMENTS));
+        return schema_cache;
+    }
+    if (storage_engine_name == "sftp")
+    {
+        static SchemaCache schema_cache(
+            context->getConfigRefSlow().getUInt("schema_inference_cache_max_elements_for_sftp", DEFAULT_SCHEMA_CACHE_ELEMENTS));
         return schema_cache;
     }
     if (storage_engine_name == "azure")
     {
         static SchemaCache schema_cache(
-            context->getConfigRef().getUInt("schema_inference_cache_max_elements_for_azure", DEFAULT_SCHEMA_CACHE_ELEMENTS));
+            context->getConfigRefSlow().getUInt("schema_inference_cache_max_elements_for_azure", DEFAULT_SCHEMA_CACHE_ELEMENTS));
         return schema_cache;
     }
     if (storage_engine_name == "local")
     {
         static SchemaCache schema_cache(
-            context->getConfigRef().getUInt("schema_inference_cache_max_elements_for_local", DEFAULT_SCHEMA_CACHE_ELEMENTS));
+            context->getConfigRefSlow().getUInt("schema_inference_cache_max_elements_for_local", DEFAULT_SCHEMA_CACHE_ELEMENTS));
         return schema_cache;
     }
     if (storage_engine_name == "web")
     {
         static SchemaCache schema_cache(
-            context->getConfigRef().getUInt("schema_inference_cache_max_elements_for_url", DEFAULT_SCHEMA_CACHE_ELEMENTS));
+            context->getConfigRefSlow().getUInt("schema_inference_cache_max_elements_for_url", DEFAULT_SCHEMA_CACHE_ELEMENTS));
         return schema_cache;
     }
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Unsupported storage type: {}", storage_engine_name);

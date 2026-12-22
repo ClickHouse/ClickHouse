@@ -390,7 +390,8 @@ bool MergeTreeDataSelectExecutor::hasFewerMarksToReadThan(
     const ConditionTemplate<KeyCondition>::Ptr & key_condition,
     size_t limit,
     const Settings & settings,
-    LoggerPtr log)
+    LoggerPtr log,
+    PrimaryKeyProbeCache * probe_cache)
 {
     if (limit == 0)
         return false;
@@ -400,6 +401,8 @@ bool MergeTreeDataSelectExecutor::hasFewerMarksToReadThan(
 
     if (!metadata_snapshot->hasPrimaryKey() || !key_condition || key_condition->generateUnsubstituted().alwaysUnknownOrTrue())
         return false;
+
+    const size_t key_condition_transformations = probe_cache ? key_condition->getNumTransformations() : 0;
 
     std::vector<std::optional<size_t>> pk_to_minmax_slot;
     if (settings[Setting::use_partition_minmax_for_primary_key_pruning] && !parts.empty())
@@ -417,9 +420,33 @@ bool MergeTreeDataSelectExecutor::hasFewerMarksToReadThan(
 
     auto probe_part = [&](const RangesInDataPart & part) -> size_t
     {
-        return markRangesFromPKRange(
-            part, metadata_snapshot, key_condition->generateForPart(part.data_part), nullptr, nullptr,
-            /*exact_ranges=*/nullptr, pk_to_minmax_slot_ptr, probe_settings, log).getNumberOfMarks();
+        std::optional<size_t> part_marks;
+        String cache_key;
+        if (probe_cache)
+        {
+            cache_key = SkipIndexOrderCache::makeKey(*part.data_part);
+            std::lock_guard lock(probe_cache->mutex);
+            auto it = probe_cache->marks.find(cache_key);
+            if (it != probe_cache->marks.end() && it->second.key_condition_transformations == key_condition_transformations
+                && std::ranges::equal(it->second.ranges, part.ranges))
+                part_marks = it->second.marks;
+        }
+
+        if (!part_marks)
+        {
+            part_marks = markRangesFromPKRange(
+                part, metadata_snapshot, key_condition->generateForPart(part.data_part), nullptr, nullptr,
+                /*exact_ranges=*/nullptr, pk_to_minmax_slot_ptr, probe_settings, log).getNumberOfMarks();
+
+            if (probe_cache)
+            {
+                std::lock_guard lock(probe_cache->mutex);
+                probe_cache->marks.insert_or_assign(
+                    cache_key, PrimaryKeyProbeCache::Entry{part.ranges, key_condition_transformations, *part_marks});
+            }
+        }
+
+        return *part_marks;
     };
 
     size_t num_threads = std::min<size_t>(parts.size(), settings[Setting::max_threads]);
@@ -529,7 +556,6 @@ QueryPlanPtr MergeTreeDataSelectExecutor::read(
 
 MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
     const SelectQueryInfo & select_query_info,
-    const NamesAndTypesList & available_real_columns,
     const RangesInDataParts & parts,
     ConditionTemplate<KeyCondition>::Ptr & key_condition,
     const MergeTreeData & data,
@@ -774,7 +800,8 @@ MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
                 sampling.filter_function->children.push_back(sampling.filter_function->arguments);
             }
 
-            sampling.filter_expression = std::make_shared<const ActionsDAG>(analyzeExpressionToActionsDAG(sampling.filter_function, available_real_columns, context));
+            sampling.filter_expression = std::make_shared<const ActionsDAG>(
+                analyzeExpressionToActionsDAG(sampling.filter_function, metadata_snapshot->getColumns().getAllPhysical(), context));
         }
     }
 
@@ -887,7 +914,8 @@ std::optional<std::unordered_set<String>> MergeTreeDataSelectExecutor::filterPar
     const MergeTreeData & data,
     const RangesInDataParts & parts,
     const ActionsDAG::Node * predicate,
-    ContextPtr context)
+    ContextPtr context,
+    const std::optional<SizeLimits> & keep_set_elements_within_limits)
 {
     if (!predicate)
         return {};
@@ -935,7 +963,8 @@ std::optional<std::unordered_set<String>> MergeTreeDataSelectExecutor::filterPar
     if (!virtual_columns_block.has("_part"))
         return {};
 
-    VirtualColumnUtils::filterBlockWithExpression(VirtualColumnUtils::buildFilterExpression(std::move(*dag), context), virtual_columns_block);
+    VirtualColumnUtils::filterBlockWithExpression(
+        VirtualColumnUtils::buildFilterExpression(std::move(*dag), context, keep_set_elements_within_limits), virtual_columns_block);
     auto result = VirtualColumnUtils::extractSingleValueFromBlock<String>(virtual_columns_block, "_part");
 
     auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start_time).count();
@@ -1158,7 +1187,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
     LoggerPtr log,
     ReadFromMergeTree::IndexStats & index_stats,
     RangesInDataParts * deferred_parts,
-    NameSet * deferred_statistics_columns)
+    NameSet * deferred_statistics_columns,
+    PrimaryKeyProbeCache * probe_cache)
 {
     const auto & settings = context->getSettingsRef();
 
@@ -1276,7 +1306,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
         min_marks_per_part_to_load_statistics, parts_to_load_statistics.size());
 
     const bool load_statistics = !hasFewerMarksToReadThan(
-        parts_to_load_statistics, metadata_snapshot, key_condition, min_marks_to_load_statistics, settings, log);
+        parts_to_load_statistics, metadata_snapshot, key_condition, min_marks_to_load_statistics, settings, log, probe_cache);
 
     if (!load_statistics)
         LOG_TRACE(log, "Not pruning {} parts without statistics in memory, because fewer than {} marks are left to read in them by the primary key",
@@ -2697,7 +2727,8 @@ QueryPlanStepPtr MergeTreeDataSelectExecutor::readFromParts(
     PartitionIdToMaxBlockPtr max_block_numbers_to_read,
     ReadFromMergeTree::AnalysisResultPtr merge_tree_select_result_ptr,
     bool enable_parallel_reading,
-    std::shared_ptr<ParallelReadingExtension> extension_) const
+    std::shared_ptr<ParallelReadingExtension> extension_,
+    bool build_empty_step_for_distributed_read) const
 {
     /// If merge_tree_select_result_ptr != nullptr, we use analyzed result so parts will always be empty.
     if (merge_tree_select_result_ptr)
@@ -2707,7 +2738,10 @@ QueryPlanStepPtr MergeTreeDataSelectExecutor::readFromParts(
     }
     else if (!parts)
         return {};
-    else if (parts->empty())
+    /// A deserialized bucketed read still needs a step when this replica's snapshot is empty;
+    /// initializePipeline resolves it to an empty read, or to a retryable divergence error when the
+    /// coordinator pinned bucket marks to parts this replica does not have.
+    else if (parts->empty() && !build_empty_step_for_distributed_read)
         return {};
 
     std::optional<MergeTreeAllRangesCallback> all_ranges_callback;
@@ -3665,7 +3699,8 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     if (index_helper->isTextIndex())
     {
         MergeTreeIndexGranulePtr granule;
-        reader.read(0, condition.get(), granule, all_match ? nullptr : &ranges, index_read_task);
+        /// The ranges are passed even when they cover the whole part: the cost of the pattern scan is weighed against them.
+        reader.read(0, condition.get(), granule, &ranges, index_read_task);
         auto & granule_text = assert_cast<MergeTreeIndexGranuleText &>(*granule);
 
         auto may_be_true_on_range = [&](size_t mark_begin, size_t mark_end, auto && disjunction_result_fn) -> bool

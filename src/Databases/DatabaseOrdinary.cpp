@@ -67,6 +67,7 @@ namespace Setting
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsString storage_policy;
+    extern const MergeTreeSettingsBool leader_election;
     extern const MergeTreeSettingsBool table_readonly;
 }
 
@@ -79,6 +80,7 @@ namespace ServerSetting
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int TABLE_ALREADY_EXISTS;
     extern const int UNFINISHED;
     extern const int UNKNOWN_DATABASE_ENGINE;
@@ -148,17 +150,46 @@ static void checkReplicaPathExists(const TableZnodeInfo & znode_info, const Stor
         );
 }
 
-bool DatabaseOrdinary::isTableReadonlyAsReplicated(const ASTCreateQuery & create_query, ContextPtr local_context)
+/// The definition's own `SETTINGS` if they state the setting, otherwise `default_value`.
+/// A setting may be repeated in the definition; the settings loader applies the changes in order, so the last one wins.
+static bool isBoolSettingEnabledInDefinition(const ASTCreateQuery & create_query, std::string_view name, bool default_value)
 {
-    /// Resolved the way `registerStorageMergeTree` resolves the settings of a `ReplicatedMergeTree`:
-    /// the definition's own `SETTINGS` over the `merge_tree` and `replicated_merge_tree` config defaults.
     if (create_query.storage && create_query.storage->settings)
     {
-        if (const Field * readonly_setting = create_query.storage->settings->changes.tryGet("table_readonly"))
-            return SettingFieldBool{*readonly_setting}.value;
+        const auto & changes = create_query.storage->settings->changes;
+        for (auto it = changes.rbegin(); it != changes.rend(); ++it)
+        {
+            if (it->name == name)
+                return SettingFieldBool{it->value}.value;
+        }
     }
 
-    return local_context->getReplicatedMergeTreeSettings()[MergeTreeSetting::table_readonly];
+    return default_value;
+}
+
+/// Resolved the way `registerStorageMergeTree` resolves the settings of a `ReplicatedMergeTree`:
+/// the definition's own `SETTINGS` over the `merge_tree` and `replicated_merge_tree` config defaults.
+static bool isBoolSettingEnabledAsReplicated(
+    const ASTCreateQuery & create_query, ContextPtr local_context, std::string_view name, MergeTreeSettingsBool setting)
+{
+    return isBoolSettingEnabledInDefinition(create_query, name, local_context->getReplicatedMergeTreeSettings()[setting]);
+}
+
+bool DatabaseOrdinary::isTableReadonlyAsReplicated(const ASTCreateQuery & create_query, ContextPtr local_context)
+{
+    return isBoolSettingEnabledAsReplicated(create_query, local_context, "table_readonly", MergeTreeSetting::table_readonly);
+}
+
+bool DatabaseOrdinary::hasLeaderElectionAsReplicated(const ASTCreateQuery & create_query, ContextPtr local_context)
+{
+    return isBoolSettingEnabledAsReplicated(create_query, local_context, "leader_election", MergeTreeSetting::leader_election);
+}
+
+bool DatabaseOrdinary::hasLeaderElectionAsNotReplicated(const ASTCreateQuery & create_query, ContextPtr local_context)
+{
+    /// Resolved the way the `MergeTree` loader resolves it: the definition's own `SETTINGS` over the `merge_tree` defaults.
+    return isBoolSettingEnabledInDefinition(
+        create_query, "leader_election", local_context->getMergeTreeSettings()[MergeTreeSetting::leader_election]);
 }
 
 TableZnodeInfo DatabaseOrdinary::checkReplicaPathIsSafe(const ASTCreateQuery & create_query, ContextPtr local_context, bool stores_path_literally)
@@ -346,6 +377,24 @@ void DatabaseOrdinary::convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const Qu
             "`merge_tree` / `replicated_merge_tree` defaults), which is not supported for "
             "ReplicatedMergeTree. Turn it off with `ALTER TABLE ... MODIFY SETTING table_readonly = 0`; the {} flag is kept, "
             "so the conversion runs on the next start.",
+            backQuote(qualified_name.getFullName()),
+            CONVERT_TO_REPLICATED_FLAG_NAME);
+        return;
+    }
+
+    /// `leader_election` is supported only for `MergeTree`, and `StorageReplicatedMergeTree` refuses
+    /// to attach with it. Converting would persist a definition that can no longer be loaded at all,
+    /// so the table is left alone the same way. The table is also left alone when its own effective
+    /// value (its definition, or the `merge_tree` defaults) enables `leader_election`, even if the
+    /// `replicated_merge_tree` defaults turn it off: the shared data of such a table may be owned
+    /// through the lease by other nodes, and the conversion would take it out of that coordination.
+    if (hasLeaderElectionAsReplicated(create_query, getContext()) || hasLeaderElectionAsNotReplicated(create_query, getContext()))
+    {
+        LOG_ERROR(
+            log,
+            "Not converting table {} to replicated: it has or would have `leader_election = 1` (from its definition or the "
+            "server's `merge_tree` / `replicated_merge_tree` defaults), which is not supported for "
+            "ReplicatedMergeTree. The {} flag is kept, so the conversion runs on the next start once the setting is off.",
             backQuote(qualified_name.getFullName()),
             CONVERT_TO_REPLICATED_FLAG_NAME);
         return;
@@ -639,6 +688,11 @@ static bool isEagerEngine(const String & engine_name)
     return eager_engines.contains(engine_name);
 }
 
+bool DatabaseOrdinary::loadsTablesLazily() const
+{
+    return database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables];
+}
+
 bool DatabaseOrdinary::shouldLazyLoad(const ASTCreateQuery & query, const QualifiedTableName & name, LoadingStrictnessLevel mode) const
 {
     if (!database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables])
@@ -656,6 +710,10 @@ bool DatabaseOrdinary::shouldLazyLoad(const ASTCreateQuery & query, const Qualif
     /// A lazy proxy would hide the `Alias` type from the target-table access checks, so the alias's
     /// metadata could be read without a grant on the target. Load it eagerly, as for views.
     if (query.storage && query.storage->engine && query.storage->engine->name == "Alias")
+        return false;
+
+    /// A lazy proxy would hide the dictionary kind from the access checks of `DROP` and `RENAME`.
+    if (query.storage && query.storage->engine && query.storage->engine->name == "Dictionary")
         return false;
 
     if (query.storage && query.storage->engine && isEagerEngine(query.storage->engine->name))
@@ -723,6 +781,16 @@ void DatabaseOrdinary::loadTableLazy(
         const auto & create_query = parsed_ast->as<const ASTCreateQuery &>();
         auto [_, table] = createTableFromAST(
             create_query, db_name, table_data_path, load_context, mode);
+
+        /// The database keeps a `StorageTableProxy` in place of a lazily loaded table, and the proxy does not pass
+        /// `dropSkipsDataDirectoryCleanup` and `checkTableCanBeRenamed` to the table: `DROP TABLE` would remove
+        /// the shared data of a table with `leader_election`, and `RENAME TABLE` would not be refused.
+        if (table->dropSkipsDataDirectoryCleanup())
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "Table {} has `leader_election` enabled, which is not supported for a lazily loaded table "
+                "(the `lazy_load_tables` setting of the database)",
+                table->getStorageID().getNameForLogs());
+
         return table;
     };
 

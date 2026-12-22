@@ -1,5 +1,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/Set.h>
+#include <Common/StackWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/ProfileEvents.h>
@@ -25,6 +26,7 @@
 #include <base/scope_guard.h>
 #include <base/sort.h>
 #include <Common/JSONBuilder.h>
+#include <Common/SensitiveDataMasker.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Storages/ColumnSize.h>
 
@@ -184,7 +186,8 @@ namespace
     struct LazyExecutionInfo
     {
         bool can_be_lazy_executed{};
-        /// For each node we need to know all it's ancestors that are short-circuit functions.
+        /// For each node we need to know its ancestors that are short-circuit functions, except the ones that reach it
+        /// only through a lazily executed argument of another short-circuit function.
         /// Also we need to know which arguments of this short-circuit functions are ancestors for the node
         /// (we will store the set of indexes of arguments), because for some short-circuit function we shouldn't
         /// enable lazy execution for nodes that are common descendants of different function arguments.
@@ -220,6 +223,7 @@ static void setLazyExecutionInfo(
     for (const auto & parent : node_info.parents)
     {
         setLazyExecutionInfo(parent, reverse_info, short_circuit_nodes, lazy_execution_infos);
+        bool is_executed_on_all_rows_of_parent = true;
         /// Update current node info according to parent info.
         if (short_circuit_nodes.contains(parent))
         {
@@ -232,10 +236,13 @@ static void setLazyExecutionInfo(
                     indexes.insert(i);
             }
 
+            /// Only the arguments with disabled lazy execution are executed on all rows of the function.
+            is_executed_on_all_rows_of_parent = false;
             for (auto idx : short_circuit_nodes.at(parent).arguments_with_disabled_lazy_execution)
             {
                 if (idx < parent->children.size() && node == parent->children[idx])
                 {
+                    is_executed_on_all_rows_of_parent = true;
                     /// We shouldn't add this index in node info in this case.
                     indexes.erase(idx);
                     /// Disable lazy execution for current node only if it's disabled for short-circuit node,
@@ -250,6 +257,10 @@ static void setLazyExecutionInfo(
         else
             /// If lazy execution is disabled for one of parents, we should disable it for current node.
             lazy_execution_info.can_be_lazy_executed &= lazy_execution_infos[parent].can_be_lazy_executed;
+
+        /// Example: if(cond1, expr, if(cond2, expr, 0)), expr is not a common descendant of the outer if arguments.
+        if (!is_executed_on_all_rows_of_parent)
+            continue;
 
         /// Update info about short-circuit ancestors according to parent info.
         for (const auto & [short_circuit_node, indexes] : lazy_execution_infos[parent].short_circuit_ancestors_info)
@@ -401,6 +412,49 @@ static size_t countConsumers(const ActionsDAG::Node * node, const ActionsDAGReve
     return res;
 }
 
+static bool isLazilyExecuted(const ActionsDAG::Node * node, const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes)
+{
+    while (node->type == ActionsDAG::ActionType::ALIAS)
+        node = node->children.front();
+    return lazy_executed_nodes.contains(node);
+}
+
+static bool hasLazilyExecutedNodesUsedOutside(
+    const ActionsDAG::Node * argument,
+    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes,
+    const ActionsDAGReverseInfo & reverse_info)
+{
+    auto get_parents = [&](const ActionsDAG::Node * node) -> const auto &
+    {
+        return reverse_info.nodes_info[reverse_info.reverse_index.at(node)].parents;
+    };
+
+    if (!isLazilyExecuted(argument, lazy_executed_nodes))
+        return false;
+    if (get_parents(argument).size() != 1)
+        return true;
+
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> part;
+    part.insert(argument);
+    StackWithMemoryTracking<const ActionsDAG::Node *> nodes;
+    nodes.push(argument);
+    while (!nodes.empty())
+    {
+        const auto * node = nodes.top();
+        nodes.pop();
+        for (const auto * child : node->children)
+            if (isLazilyExecuted(child, lazy_executed_nodes) && part.insert(child).second)
+                nodes.push(child);
+    }
+
+    for (const auto * node : part)
+        if (node != argument)
+            for (const auto * parent : get_parents(node))
+                if (!part.contains(parent))
+                    return true;
+    return false;
+}
+
 static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> processShortCircuitFunctions(
     const ActionsDAG & actions_dag,
     ShortCircuitFunctionEvaluation short_circuit_function_evaluation,
@@ -466,24 +520,47 @@ static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> processShortCirc
 
     auto reverse_info = getActionsDAGReverseInfo(nodes, actions_dag.getOutputs());
 
-    /// For each node we fill LazyExecutionInfo.
-    std::unordered_map<const ActionsDAG::Node *, LazyExecutionInfo> lazy_execution_infos;
-    for (const auto & node : nodes)
-        setLazyExecutionInfo(&node, reverse_info, short_circuit_nodes, lazy_execution_infos);
-
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> lazy_executed_nodes;
-    for (const auto & [node, settings] : short_circuit_nodes)
+    auto find_lazy_executed_nodes = [&]
     {
-        /// `force_enable_lazy_execution` can differ between functions, so the nodes found not lazy executed are not shared.
-        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> not_lazy_executed_nodes;
-        /// Recursively find nodes that should be lazy executed.
-        findLazyExecutedNodes(
-            node->children,
-            lazy_execution_infos,
-            settings.force_enable_lazy_execution || short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::FORCE_ENABLE,
-            lazy_executed_nodes,
-            not_lazy_executed_nodes);
+        /// For each node we fill LazyExecutionInfo.
+        std::unordered_map<const ActionsDAG::Node *, LazyExecutionInfo> lazy_execution_infos;
+        for (const auto & node : nodes)
+            setLazyExecutionInfo(&node, reverse_info, short_circuit_nodes, lazy_execution_infos);
+
+        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> lazy_executed_nodes;
+        for (const auto & [node, settings] : short_circuit_nodes)
+        {
+            /// `force_enable_lazy_execution` can differ between functions, so the nodes found not lazy executed are not shared.
+            UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> not_lazy_executed_nodes;
+            /// Recursively find nodes that should be lazy executed.
+            findLazyExecutedNodes(
+                node->children,
+                lazy_execution_infos,
+                settings.force_enable_lazy_execution || short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::FORCE_ENABLE,
+                lazy_executed_nodes,
+                not_lazy_executed_nodes);
+        }
+        return lazy_executed_nodes;
+    };
+
+    auto lazy_executed_nodes = find_lazy_executed_nodes();
+
+    /// A lazily executed node of a reordered argument that is also used outside it is executed again by each use, so such an argument
+    /// is executed first again. This only shrinks the lazy set.
+    /// A lazily executed function keeps its `short_circuit_eager_arguments` entry: its heavy argument is lazy in either order.
+    bool order_restored = false;
+    for (const auto & [node, _] : short_circuit_eager_arguments)
+    {
+        if (hasLazilyExecutedNodesUsedOutside(node->children.front(), lazy_executed_nodes, reverse_info))
+        {
+            short_circuit_nodes.at(node).arguments_with_disabled_lazy_execution = {0};
+            order_restored = true;
+        }
     }
+
+    if (order_restored)
+        lazy_executed_nodes = find_lazy_executed_nodes();
+
     return lazy_executed_nodes;
 }
 
@@ -558,6 +635,35 @@ static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> findReorderableS
             if (lazy_executed_nodes.contains(child) && canBeExecutedOnMoreRows(child, lazy_executed_nodes, cache))
                 res.insert(child);
         }
+    }
+
+    return res;
+}
+
+UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ExpressionActions::findLazyExecutedNodesThatCannotBeExecutedOnMoreRows(
+    const ActionsDAG & actions_dag, const ExpressionActionsSettings & settings)
+{
+    std::unordered_map<const ActionsDAG::Node *, size_t> short_circuit_eager_arguments;
+    auto lazy_executed_nodes = processShortCircuitFunctions(
+        actions_dag,
+        settings.short_circuit_function_evaluation,
+        settings.short_circuit_function_evaluation_reorder_arguments,
+        short_circuit_eager_arguments);
+
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> res;
+    if (lazy_executed_nodes.empty())
+        return res;
+
+    std::unordered_map<const ActionsDAG::Node *, bool> cache;
+    for (const auto & node : actions_dag.getNodes())
+    {
+        /// The column of a lazily executed function is passed through aliases as is.
+        const auto * function = &node;
+        while (function->type == ActionsDAG::ActionType::ALIAS)
+            function = function->children.front();
+
+        if (lazy_executed_nodes.contains(function) && !canBeExecutedOnMoreRows(function, lazy_executed_nodes, cache))
+            res.insert(&node);
     }
 
     return res;
@@ -727,13 +833,22 @@ std::string ExpressionActions::Action::toString() const
 {
     WriteBufferFromOwnString out;
 
-    auto display_preview = [&](auto && name)
+    auto display_preview = [&](std::string_view name)
     {
         static constexpr size_t max_length_to_display = 100;
         if (name.size() <= max_length_to_display)
+        {
             out << name;
+            return;
+        }
+        /// Masked before it is cut: the masking of the whole message does not find a cut secret.
+        String masked(name);
+        maskMessageText(masked);
+        std::string_view shown = masked;
+        if (shown.size() <= max_length_to_display)
+            out << shown;
         else
-            out << std::string_view(name).substr(0, max_length_to_display) << "...";
+            out << shown.substr(0, max_length_to_display) << "...";
         /// Note: it will cut UTF-8 strings incorrectly, but it's acceptable here.
     };
 

@@ -23,7 +23,7 @@
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Interpreters/TreeRewriter.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/Context.h>
 #include <IO/WriteBufferFromString.h>
 #include <Storages/IStorage.h>
@@ -501,11 +501,85 @@ bool removeNullMembersFromINSet(ASTFunction & function)
     return true;
 }
 
+/// Position in the filter: only whether a predicate is TRUE (`Positive`) or FALSE (`Negative`, under `NOT`) matters; `Exact`: its value.
+enum class Polarity
+{
+    Positive,
+    Negative,
+    Exact,
+};
+
+/// Appends the elements of the row value `node` that can be `NULL` (a nested row value contributes its own elements).
+void collectNullableRowValueElements(const ASTPtr & node, const NamesAndTypesList & columns, ASTs & result)
+{
+    checkStackSize();
+
+    if (const auto * function = node->as<ASTFunction>();
+        function && (function->name == "tuple" || function->name.empty()) && function->arguments)
+    {
+        for (const auto & element : function->arguments->children)
+            collectNullableRowValueElements(element, columns, result);
+        return;
+    }
+
+    if (const auto * literal = node->as<ASTLiteral>())
+    {
+        if (fieldContainsNull(literal->value))
+            result.push_back(make_intrusive<ASTLiteral>(Field()));
+        return;
+    }
+
+    if (const auto * identifier = node->as<ASTIdentifier>())
+        if (auto column = columns.tryGetByName(identifier->name()); column && !isNullableOrLowCardinalityNullable(column->type))
+            return;
+
+    result.push_back(node->clone());
+}
+
+/// ClickHouse's `in` / `notIn` of a row value with a `NULL` element is false / true, SQL's is UNKNOWN: test such elements.
+void addNullTestsToRowValueIN(ASTPtr & node, Polarity polarity, const NamesAndTypesList & columns)
+{
+    checkStackSize();
+
+    auto * function = node->as<ASTFunction>();
+    if (!function || !function->arguments)
+        return;
+
+    const String name = function->name;
+    Polarity arguments_polarity = Polarity::Exact;
+    if (name == "and" || name == "or")
+        arguments_polarity = polarity;
+    else if (name == "not" && polarity != Polarity::Exact)
+        arguments_polarity = polarity == Polarity::Positive ? Polarity::Negative : Polarity::Positive;
+    for (auto & argument : function->arguments->children)
+        addNullTestsToRowValueIN(argument, arguments_polarity, columns);
+
+    const bool is_in = name == "in";
+    if (!((is_in && polarity != Polarity::Positive) || (name == "notIn" && polarity != Polarity::Negative)))
+        return;
+
+    const auto & lhs = function->arguments->children.at(0);
+    const auto * lhs_function = lhs->as<ASTFunction>();
+    if (!lhs_function || !(lhs_function->name == "tuple" || lhs_function->name.empty()))
+        return;
+
+    ASTs elements;
+    collectNullableRowValueElements(lhs, columns, elements);
+    if (elements.empty())
+        return;
+
+    auto tests = makeASTOperator(is_in ? "and" : "or");
+    for (auto & element : elements)
+        tests->arguments->children.push_back(makeASTOperator(is_in ? "isNotNull" : "isNull", std::move(element)));
+    tests->arguments->children.push_back(node);
+    node = std::move(tests);
+}
+
 /// Returns true if the field can only be written back in ClickHouse-specific syntax that an
 /// external database cannot parse: an `Array` / `Map` at any depth, or a tuple with fewer than
 /// two elements (which has no plain parenthesized form and can only be written as `tuple(...)`).
 /// Mirrors what `FieldVisitorToStringForDialect` rejects at format time for the PostgreSQL /
-/// SQLite escaping styles, for use where the `Regular` style (MySQL) is formatted instead.
+/// SQLite escaping styles, for use where the `Regular` or the `MySQL` style is formatted instead.
 bool fieldRequiresClickHouseOnlySyntax(const Field & field)
 {
     checkStackSize();
@@ -946,8 +1020,9 @@ bool isCompatible(
         }
 
         /// SQLite cannot represent NUL bytes in string literals, and PostgreSQL cannot store NUL
-        /// bytes in string values, so do not push such predicates down.
-        if (literal_escaping_style != LiteralEscapingStyle::Regular && fieldHasStringWithNulByte(literal->value))
+        /// bytes in string values, so do not push such predicates down. MySQL reads `\0` back as a NUL byte.
+        if ((literal_escaping_style == LiteralEscapingStyle::PostgreSQL || literal_escaping_style == LiteralEscapingStyle::SQLite)
+            && fieldHasStringWithNulByte(literal->value))
             return false;
 
         /// The caller does not know which dialect reads the literal back (see
@@ -1181,7 +1256,7 @@ bool isRowPreservingExpressionImpl(const IAST & node, UnorderedSetWithMemoryTrac
         /// to the number of rows, the query does as well. The verdict must not depend on whether
         /// the inlining has already happened for the AST at hand, so the body is inspected here.
         /// Each body is walked at most once, so that a cycle among them cannot recurse forever.
-        auto udf_body = UserDefinedSQLFunctionFactory::instance().tryGet(function->name);
+        auto udf_body = canBeUserDefinedSQLFunctionCall(*function) ? UserDefinedSQLFunctionFactory::instance().tryGet(function->name) : nullptr;
         if (udf_body && visited_udfs.insert(function->name).second
             && !isRowPreservingExpressionImpl(*udf_body, visited_udfs))
             return false;
@@ -1416,6 +1491,12 @@ String transformQueryForExternalDatabaseImpl(
         else
             original_where = makeASTOperator("equals", make_intrusive<ASTLiteral>(1), make_intrusive<ASTLiteral>(0));
         select->setExpression(ASTSelectQuery::Expression::WHERE, std::move(original_where));
+    }
+
+    if (auto where = select->where())
+    {
+        addNullTestsToRowValueIN(where, Polarity::Positive, pushdown_columns);
+        select->setExpression(ASTSelectQuery::Expression::WHERE, std::move(where));
     }
 
     auto limit_len_expr = original_select.limitLength();
@@ -1829,10 +1910,10 @@ static void normalizeSubqueryForExternalDatabaseImpl(ASTPtr & node, LiteralEscap
                 "only valid as an operand of a comparison or IN there. Rewrite the query passed "
                 "to the external database without it");
         /// For PostgreSQL / SQLite the dialect field visitors reject such literals at format time
-        /// (see `FieldVisitorToStringForDialect`); the `Regular` style - used for MySQL, whose
-        /// string literals interpret backslash escapes the same way as ClickHouse - formats them
-        /// in ClickHouse-only syntax (`[...]`, `tuple(x)`) without complaint, so reject them here.
-        if (literal_escaping_style == LiteralEscapingStyle::Regular
+        /// (see `FieldVisitorToStringForDialect`); the `Regular` style formats them in ClickHouse-only
+        /// syntax (`[...]`, `tuple(x)`) without complaint, so reject them here. The `MySQL` style is
+        /// rejected here as well, to keep one error message for every caller that reads backslash escapes.
+        if ((literal_escaping_style == LiteralEscapingStyle::Regular || literal_escaping_style == LiteralEscapingStyle::MySQL)
             && fieldRequiresClickHouseOnlySyntax(literal->value))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Cannot format a literal of type {} for the external database: it can only be "

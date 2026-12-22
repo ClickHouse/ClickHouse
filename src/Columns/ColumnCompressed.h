@@ -82,8 +82,12 @@ public:
     /// Note: shared_ptr is to allow to be captured by std::function.
     static std::shared_ptr<Memory<>> compressBuffer(const void * data, size_t data_size, bool force_compression);
 
+    /// `compressed_data` must come from `compressBuffer`,
+    /// and `decompressed_data` must have `decompress_padding_bytes` writable bytes after its end.
     static void decompressBuffer(
         const void * compressed_data, void * decompressed_data, size_t compressed_size, size_t decompressed_size);
+
+    static constexpr size_t decompress_padding_bytes = 64;
 
     /// All other methods throw exception.
 

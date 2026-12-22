@@ -113,12 +113,18 @@ public:
         const StorageMetadataPtr & /*metadata_snapshot*/,
         ContextPtr context,
         bool async_insert) override;
+    bool locksTableUntilSinkFinishes() const override { return true; }
 
     void truncate(
         const ASTPtr & /*query*/,
         const StorageMetadataPtr & /* metadata_snapshot */,
         ContextPtr /* context */,
         TableExclusiveLockHolder &) override;
+
+    /// Puts the table in readonly mode: `INSERT` and `TRUNCATE` are refused, as for a path with globs.
+    void setReadOnly() { read_only = true; }
+
+    void checkInsertIsAllowed(ContextPtr context) const override;
 
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
 
@@ -210,6 +216,8 @@ private:
 
     Strings getPathsSnapshot() const;
 
+    void throwIfReadOnly() const;
+
     std::string format_name;
     // We use format settings from global context + CREATE query for File table
     // function -- in this case, format_settings is set.
@@ -260,6 +268,7 @@ private:
     // Counts the number of readers
     std::atomic<int32_t> readers_counter = 0;
     FileRenamer file_renamer;
+    std::atomic<bool> read_only = false;
     bool was_renamed = false;
     bool distributed_processing = false;
     NamesAndTypesList file_columns;
@@ -499,6 +508,8 @@ private:
     NamesAndTypesList requested_columns;
     NamesAndTypesList requested_virtual_columns;
     Block block_for_format;
+    /// See `getColumnNamesHashForNumRowsCache`, computed once since the header and the format do not change between files.
+    std::optional<UInt128> num_rows_cache_header_hash;
     SerializationInfoByName serialization_hints;
     NameSet map_columns_read_by_keys;
     NameSet map_columns_read_by_values;
@@ -530,6 +541,11 @@ public:
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
     void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
     bool canUpdatePrewhereInfoMultipleTimes() const override { return false; }
+
+    /// Removes only the PREWHERE inputs that the steps above do not use.
+    bool canRemoveUnusedColumns() const override;
+    RemoveUnusedColumnsResult removeUnusedColumns(
+        const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
 
     /// TopN dynamic filtering: only the Parquet reader consumes `FormatFilterInfo::top_k_filter`,
     /// and only for a sort column it physically reads from the file.

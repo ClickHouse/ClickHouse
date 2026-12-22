@@ -2,7 +2,7 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Formats/FormatFilterInfo.h>
 #include <IO/Progress.h>
 #include <Common/Logger.h>
@@ -24,6 +24,7 @@ extern const int LOGICAL_ERROR;
 
 struct FileBucketInfo;
 using FileBucketInfoPtr = std::shared_ptr<FileBucketInfo>;
+struct SplitObjectReadState;
 class RuntimeFilterPruningPredicate;
 
 struct ObjectInfo
@@ -78,6 +79,8 @@ struct ObjectInfo
     /// match, rather than splitting the file between readers: only then does reading the buckets tell
     /// which row groups of the whole file match.
     bool file_bucket_info_from_query_condition_cache = false;
+    /// Shared by the buckets of an object split between the sources of one query (see `DeferredObjectSplit`).
+    std::shared_ptr<SplitObjectReadState> split_object_read_state;
 
     /// Lazy materialization: if set, read only these rows of the file.
     /// Sorted absolute row indexes within the file, see FormatFilterInfo::rows_to_read.
@@ -85,6 +88,12 @@ struct ObjectInfo
 
     /// Set for an archive entry whose name an earlier entry of the archive has, see `ArchiveEntryPositions`.
     std::optional<size_t> archive_entry_index;
+
+    /// The object is read only up to the size it had when it was listed (or stat-ed), as `sftp` and `sftpCluster` read
+    /// a file. If the file grows after that, the rows read are not the rows of the file as it is now, and the count
+    /// cache cannot tell: it is validated by the modification time against the time of the entry, and the growth may
+    /// come before the entry is written. So their number must not be cached, and a cached number must not be used.
+    bool read_bounded_by_listed_size = false;
 
     [[nodiscard]] String getIdentifier(bool include_file_bucket_info = true) const;
     [[nodiscard]] String getIdentifierForPath(const String & path, bool include_file_bucket_info = true) const;
@@ -110,12 +119,38 @@ struct ObjectInfoWithFileSizeHint : public ObjectInfo
 using ObjectInfos = std::vector<ObjectInfoPtr>;
 class ExpressionActions;
 
+/// How much all the objects of an iterator hold, for the progress of the query that reads them.
+struct ObjectIteratorScanTotals
+{
+    /// The number of rows of all the objects, as the table metadata records it, before applying deletes.
+    /// Not set when the metadata lacks the number of rows of at least one object: a sum over the rest
+    /// would look like the total while being less than it.
+    std::optional<UInt64> rows;
+    /// The size of all the objects.
+    UInt64 bytes = 0;
+};
+
 struct IObjectIterator
 {
     virtual ~IObjectIterator() = default;
     virtual ObjectInfoPtr next(size_t) = 0;
     virtual size_t estimatedKeysCount() = 0;
     [[nodiscard]] virtual std::optional<UInt64> getSnapshotVersion() const { return std::nullopt; }
+
+    /// Asks the iterator to find out the totals of the whole scan (the objects left after its own pruning)
+    /// from the table metadata ahead of handing the objects out, so that the query knows how much it has
+    /// to read soon after it starts, not only when it gets to the last object.
+    ///
+    /// Returns false if the iterator cannot do it. Otherwise the totals come from `takeScanTotals`, and the
+    /// iterator no longer reports them per object: the objects it hands out have no `getNumRowsHint`, and
+    /// the file progress callback is not called for them.
+    ///
+    /// Must be called before the first `next`, by a caller that polls `takeScanTotals`.
+    virtual bool requestScanTotals() { return false; }
+
+    /// The totals of the scan, once: when they become known after `requestScanTotals`, at the latest when
+    /// `next` has returned the last object. Not set otherwise.
+    [[nodiscard]] virtual std::optional<ObjectIteratorScanTotals> takeScanTotals() { return std::nullopt; }
 
     /// When false, the iterator should not emit ProfileEvents.
     /// Used when the iterator is created for metadata purposes (e.g. `getPathSample`)
@@ -163,6 +198,13 @@ public:
         iterator->setJoinRuntimeFilters(std::move(predicate));
     }
 
+    bool requestScanTotals() override;
+    [[nodiscard]] std::optional<ObjectIteratorScanTotals> takeScanTotals() override
+    {
+        /// Not the totals of `iterator` if this iterator has refused to report them: it drops objects.
+        return scan_totals_requested ? iterator->takeScanTotals() : std::nullopt;
+    }
+
     void setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> top_k_filter) override
     {
         iterator->setTopKFilter(std::move(top_k_filter));
@@ -175,6 +217,8 @@ private:
     const NamesAndTypesList hive_partition_columns;
     const std::shared_ptr<ExpressionActions> filter_actions;
     const std::function<void(FileProgress)> file_progress_callback;
+    /// The size of the objects is in the totals of `iterator`, see `requestScanTotals`.
+    bool scan_totals_requested = false;
     LoggerPtr log = getLogger("ObjectIteratorWithPathAndFileFilter");
 };
 
@@ -218,6 +262,9 @@ public:
         iterator->setEmitProfileEvents(value);
     }
 
+    /// No `requestScanTotals`: the peeked objects were already taken from `iterator`, so it is too late to ask.
+    [[nodiscard]] std::optional<ObjectIteratorScanTotals> takeScanTotals() override { return iterator->takeScanTotals(); }
+
     void setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> top_k_filter) override
     {
         iterator->setTopKFilter(std::move(top_k_filter));
@@ -249,6 +296,9 @@ public:
 
     size_t estimatedKeysCount() override { return 1; }
     [[nodiscard]] std::optional<UInt64> getSnapshotVersion() const override { return snapshot_source->getSnapshotVersion(); }
+
+    /// The object comes from `snapshot_source`, which knows the totals of the scan it belongs to.
+    [[nodiscard]] std::optional<ObjectIteratorScanTotals> takeScanTotals() override { return snapshot_source->takeScanTotals(); }
 
 private:
     const ObjectInfoPtr object;

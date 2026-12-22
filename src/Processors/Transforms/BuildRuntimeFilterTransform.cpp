@@ -112,6 +112,14 @@ void BuildRuntimeFilterTransform::transform(Chunk & chunk)
             false);
     }
 
+    /// The join marks the filters it takes over after this transform is constructed and before the first chunk arrives.
+    if (!left_to_join_checked)
+    {
+        left_to_join_checked = true;
+        if (query_context && query_context->getRuntimeFilterLookup()->isLeftToJoinBloomFilter(filter_key))
+            built_filter->leaveBloomFilterToJoin();
+    }
+
     built_filter->insert(filter_column);
 }
 
