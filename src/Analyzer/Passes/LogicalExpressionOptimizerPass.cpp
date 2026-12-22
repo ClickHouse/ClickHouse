@@ -597,6 +597,15 @@ static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant
     return converted;
 }
 
+/// A tuple of strings compared with an `Array`, a `Tuple` or a `Map` is taken by the set for one value of that type,
+/// instead of a value parsed from each string.
+static bool isStringComparedWithCompoundType(const DataTypePtr & constant_type, const DataTypePtr & expr_type)
+{
+    const auto expr_type_not_null = removeNullable(expr_type);
+    return isStringOrFixedString(removeNullable(removeLowCardinality(constant_type)))
+        && (isArray(expr_type_not_null) || isTuple(expr_type_not_null) || isMap(expr_type_not_null));
+}
+
 /// A comparison of `DateTime` or a lower-scale `DateTime64` with a `DateTime64` widens the former to the latter's scale.
 static bool isLowerScaleTimePoint(const DataTypePtr & from, const DataTypePtr & to)
 {
@@ -1272,6 +1281,9 @@ static void convertNotEqualsChainToNotIn(
             /// The set converts each element to the expression's type, while the comparison it
             /// replaces is evaluated in the wider of the two: a lossy conversion makes them disagree.
             if (!tryConvertToColumnType(literal, expr_type, context))
+                all_constants_convert_losslessly = false;
+
+            if (isStringComparedWithCompoundType(literal->getResultType(), expr_type))
                 all_constants_convert_losslessly = false;
         }
 
@@ -3098,6 +3110,9 @@ private:
                 /// replaces is evaluated in the wider of the two: a lossy conversion makes them disagree.
                 /// A NULL constant is excluded above, so it never reaches this check.
                 if (!tryConvertToColumnType(literal, expr_type, getContext()))
+                    all_constants_convert_losslessly = false;
+
+                if (isStringComparedWithCompoundType(literal->getResultType(), expr_type))
                     all_constants_convert_losslessly = false;
 
                 if (anyInTypeTree(*literal->getResultType(), loses_type_in_field))
