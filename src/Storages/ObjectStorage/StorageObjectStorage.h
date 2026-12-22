@@ -46,7 +46,8 @@ class StorageObjectStorage : public IStorage, public IBackgroundOperation
 {
 public:
     /// The path from which the storage takes the hive partition columns, if it is known without listing the objects: the path
-    /// itself, or the first address of a pattern of `{...}` alternatives. Otherwise std::nullopt.
+    /// itself, the first address of a pattern of `{...}` alternatives, or a path whose globs are only in the file name (see
+    /// `tryGetHivePartitioningSamplePathOfFileNameGlobs`). Otherwise std::nullopt.
     static std::optional<String> tryGetPathSampleWithoutListing(
         const StorageObjectStorageConfiguration & configuration, bool distributed_processing);
 

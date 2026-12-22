@@ -2,6 +2,8 @@
 a
 _path
 k
+a
+k
 --- without globs, the hive partition columns are those of the path
 --- the hive partition columns of a pattern of alternatives are those of its first address, which needs no request
 --- a placeholder is not a glob, and a partition strategy has no hive partition columns

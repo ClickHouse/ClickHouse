@@ -60,9 +60,6 @@ String StorageObjectStorageCluster::getPathSample(ContextPtr context)
     if (auto sample = StorageObjectStorage::tryGetPathSampleWithoutListing(*configuration, /*distributed_processing=*/ false))
         return *sample;
 
-    if (auto sample = tryGetHivePartitioningSamplePathOfFileNameGlobs(*configuration))
-        return *sample;
-
     auto query_settings = configuration->getQuerySettings(context);
     /// We don't want to throw an exception if there are no files with specified path.
     query_settings.throw_on_zero_files_match = false;

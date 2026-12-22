@@ -154,6 +154,9 @@ std::optional<String> StorageObjectStorage::tryGetPathSampleWithoutListing(
             return *first + archive_suffix;
     }
 
+    if (!distributed_processing)
+        return tryGetHivePartitioningSamplePathOfFileNameGlobs(configuration);
+
     return std::nullopt;
 }
 
@@ -167,12 +170,6 @@ String StorageObjectStorage::getPathSample(ContextPtr context)
 
     if (auto sample = tryGetPathSampleWithoutListing(*configuration, local_distributed_processing))
         return *sample;
-
-    if (!local_distributed_processing)
-    {
-        if (auto sample = tryGetHivePartitioningSamplePathOfFileNameGlobs(*configuration))
-            return *sample;
-    }
 
     auto query_settings = configuration->getQuerySettings(context);
     /// We don't want to throw an exception if there are no files with specified path.

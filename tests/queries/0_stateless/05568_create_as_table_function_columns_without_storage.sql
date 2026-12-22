@@ -7,8 +7,13 @@
 
 SELECT '--- the files of a path with globs are not listed';
 -- The host is not reachable, so listing the files would retry for a long time.
-CREATE TABLE t_s3_glob (a UInt8, _path String, k String) AS s3('http://127.0.0.1:1/bucket/*.csv', 'CSV', 'a UInt8');
+-- With globs only in the file name, the hive partition columns are those of the directories.
+CREATE TABLE t_s3_glob (a UInt8, _path String, k String) AS s3('http://127.0.0.1:1/bucket/k=v/*.csv', 'CSV', 'a UInt8');
 SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 't_s3_glob' ORDER BY position;
+CREATE TABLE t_s3_glob_missing (a UInt8, k String) AS s3('http://127.0.0.1:1/bucket/*.csv', 'CSV', 'a UInt8'); -- { serverError THERE_IS_NO_COLUMN }
+-- A glob in a directory leaves the hive partition columns unknown without listing, so any column is accepted.
+CREATE TABLE t_s3_dir_glob (a UInt8, k String) AS s3('http://127.0.0.1:1/bucket/*/f.csv', 'CSV', 'a UInt8');
+SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 't_s3_dir_glob' ORDER BY position;
 
 SELECT '--- without globs, the hive partition columns are those of the path';
 CREATE TABLE t_s3_path (a UInt8, k String) AS s3('http://127.0.0.1:1/bucket/k=v/f.csv', 'CSV', 'a UInt8');
@@ -51,6 +56,7 @@ CREATE TABLE t_lake (a Int64, b String) AS icebergLocal(currentDatabase() || '_0
 SELECT a, b FROM t_lake;
 
 DROP TABLE t_s3_glob;
+DROP TABLE t_s3_dir_glob;
 DROP TABLE t_s3_path;
 DROP TABLE t_s3_pattern;
 DROP TABLE t_url;
