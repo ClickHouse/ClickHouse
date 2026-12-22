@@ -169,6 +169,15 @@ BlockIO InterpreterDropQuery::executeToTable(ASTDropQuery & query)
     return res;
 }
 
+static AccessType getDropAccessType(const IStorage & table)
+{
+    if (table.isView())
+        return AccessType::DROP_VIEW;
+    if (table.isDictionary())
+        return AccessType::DROP_DICTIONARY;
+    return AccessType::DROP_TABLE;
+}
+
 static void checkTableIsEmpty(const StoragePtr & table, const String & table_name, const ContextPtr & context)
 {
     auto rows = table->totalRows(context);
@@ -217,14 +226,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
         if (query.if_empty)
             checkTableIsEmpty(table, table_id.table_name, getContext());
 
-        AccessFlags drop_storage;
-
-        if (table->isView())
-            drop_storage = AccessType::DROP_VIEW;
-        else if (table->isDictionary())
-            drop_storage = AccessType::DROP_DICTIONARY;
-        else
-            drop_storage = AccessType::DROP_TABLE;
+        AccessFlags drop_storage = getDropAccessType(*table);
 
         /// Authorize before asking whether the table supports transactions: for a lazily loaded table
         /// (see the `lazy_load_tables` database setting) that loads the table and reveals its engine.
@@ -750,6 +752,8 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
                     auto table = database->tryGetTable(table_id.table_name, table_context);
                     if (!table)
                         continue;
+                    /// The checks below reveal the table's engine, dependents and size, so authorize first, as `executeToTableImpl` does.
+                    table_context->checkAccess(getDropAccessType(*table), table_id);
                     checkStorageSupportsTransactionsIfNeeded(table, table_context);
                     if (query_for_table.kind != ASTDropQuery::Kind::Drop)
                         continue;
