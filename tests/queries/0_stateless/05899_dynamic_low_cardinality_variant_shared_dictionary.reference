@@ -1,0 +1,8 @@
+13	LowCardinality(String)
+0	a0	LowCardinality(String)
+1	a1	LowCardinality(String)
+12	12	UInt64
+13	a13	LowCardinality(String)
+0	a0	LowCardinality(String)
+1	a1	LowCardinality(String)
+13	a13	LowCardinality(String)

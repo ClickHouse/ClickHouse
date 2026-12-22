@@ -270,9 +270,9 @@ Note: You can use Doxygen to generate documentation from these comments. But Dox
 
 **9.** Multi-line comments must not have empty lines at the beginning and end (except the line that closes a multi-line comment).
 
-**10.** For commenting out code, use basic comments, not "documenting" comments.
+**10.** Commented-out code is forbidden. Delete it before committing: code is either live or deleted, and Git remembers the deleted code. A commented-out fragment is not compiled, not tested and not reviewed again, so a "temporary" one quietly becomes permanent. The only exception is a short fragment (up to three lines) of debug logging, such as `// LOG_TRACE(log, "...");`; use basic comments for it, not "documenting" comments. If a workaround must be switchable, make it a setting or a named constant with a comment explaining why it exists and when to remove it.
 
-**11.** Delete the commented out parts of the code before committing.
+**11.** If an explanation needs a piece of code, write it as a sentence with the code in backticks, not as a bare line of code. The `commented_out_code` style check enforces this and the previous rule for C++, Python, shell and JavaScript.
 
 **12.** Do not use profanity in comments or code.
 
@@ -417,6 +417,12 @@ Incomplete words are acceptable if the shortened version is common use.
 You can also use an abbreviation if the full name is included next to it in the comments.
 
 **17.** File names with C++ source code must have the `.cpp` extension. Header files must have the `.h` extension.
+
+**18.** The product name is written `ClickHouse` - one word, with a capital `C` and a capital `H`. The `clickhouse_spelling` style check also accepts the conventional token spellings `clickhouse` and `CLICKHOUSE`; all other variants are misspellings. It checks code, comments, messages, documentation, and file names. Use `clickhouse` for lowercase-only tokens such as package, binary, and host names; use `ClickHouse` in CamelCase identifiers; and use `CLICKHOUSE` for macros and environment variables.
+
+    `ClickHouse`, `clickhouse-client`, `CLICKHOUSE_DATABASE`
+
+    Not `Clickhouse`, `clickHouse`, `click_house`, `CLICK_HOUSE`, `click-house`, `Click House`
 
 ## How to write code {#how-to-write-code}
 
@@ -738,9 +744,9 @@ auto func(const E<G> & e) // auto return type (C++14)
 
 But other things being equal, cross-platform or portable code is preferred.
 
-**2.** Language: C++20 (see the list of available [C++20 features](https://en.cppreference.com/w/cpp/compiler_support#C.2B.2B20_features)).
+**2.** Language: C++23 (see the list of available [C++23 features](https://en.cppreference.com/w/cpp/compiler_support#C.2B.2B23_features)).
 
-**3.** Compiler: `clang`. At the time of writing (March 2025), the code is compiled using clang version >= 19.
+**3.** Compiler: `clang`, version >= 22 (enforced by `CLANG_MINIMUM_VERSION` in `cmake/tools.cmake`). CI builds with clang 23.
 
 The standard library is used (`libc++`).
 
@@ -786,7 +792,7 @@ If your code in the `master` branch is not buildable yet, exclude it from the bu
 
 ## Libraries {#libraries}
 
-**1.** The C++20 standard library is used (experimental extensions are allowed), as well as `boost` and `Poco` frameworks.
+**1.** The C++23 standard library is used (experimental extensions are allowed), as well as `boost` and `Poco` frameworks.
 
 **2.** It is not allowed to use libraries from OS packages. It is also not allowed to use pre-installed libraries. All libraries should be placed in form of source code in `contrib` directory and built with ClickHouse. See [Guidelines for adding new third-party libraries](/resources/develop-contribute/contribute/contrib#adding-and-maintaining-third-party-libraries) for details.
 

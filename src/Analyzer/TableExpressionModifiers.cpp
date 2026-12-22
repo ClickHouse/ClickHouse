@@ -49,6 +49,10 @@ void TableExpressionModifiers::updateTreeHash(SipHash & hash_state) const
 
     if (stream_settings.has_value())
     {
+        hash_state.update(stream_settings->subscribe_for_updates);
+        hash_state.update(stream_settings->unordered);
+        hash_state.update(stream_settings->tail);
+
         if (stream_settings->cursor)
         {
             for (const auto & entry : cursorTreeToMap(stream_settings->cursor))
@@ -61,9 +65,17 @@ void TableExpressionModifiers::updateTreeHash(SipHash & hash_state) const
 
         if (stream_settings->watermark)
         {
-            hash_state.update(stream_settings->watermark->column);
+            hash_state.update(stream_settings->watermark->time_attribute_column);
             hash_state.update(stream_settings->watermark->idle_timeout.count());
             stream_settings->watermark->expression->updateTreeHash(hash_state, /*ignore_aliases=*/false);
+        }
+
+        if (stream_settings->window)
+        {
+            hash_state.update(stream_settings->window->size_kind.toBinary());
+            hash_state.update(stream_settings->window->size);
+            hash_state.update(stream_settings->window->slide_kind.toBinary());
+            hash_state.update(stream_settings->window->slide);
         }
     }
 }

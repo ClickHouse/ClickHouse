@@ -11,7 +11,7 @@ Una estructura de datos anidada es como una tabla dentro de una celda. Los pará
 <Tip>
   **Evite usar puntos en los nombres de las columnas**
 
-  Los nombres de columna que contienen puntos, las columnas que comparten un prefijo común separado por punto y las columnas con el tipo `Array` pueden interpretarse como parte de una estructura Nested aplanada cuando `flatten_nested = 1` (valor predeterminado). Esto puede provocar una validación inesperada de la longitud de los arrays en las operaciones de inserción y restricciones al cambiar el nombre.
+  Los nombres de columna que contienen puntos, las columnas que comparten un prefijo común separado por punto y las columnas con el tipo `Array` pueden interpretarse como parte de una estructura Nested aplanada, independientemente del valor del parámetro de configuración `flatten_nested`. Esto puede provocar una validación inesperada de la longitud de los arrays en las operaciones de inserción y restricciones al cambiar el nombre. En las tablas `MergeTree`, la única forma de deshabilitar esta interpretación es crear la tabla con el parámetro de configuración `share_nested_offsets = 0`.
 
   Evite usar puntos en los nombres de las columnas siempre que sea posible.
   Use guiones bajos (`_`) u otro separador en lugar de puntos en los nombres de las columnas, a menos que necesite intencionadamente la semántica de `Nested`.
@@ -57,7 +57,7 @@ VALUES
 La sentencia DDL `CREATE TABLE` anterior declara la estructura de datos anidada `Goals`, que contiene datos sobre conversiones, u objetivos alcanzados.
 Cada fila de la tabla &#39;visits&#39; corresponde a cero o más conversiones.
 
-Cuando la configuración [`flatten_nested`](/es/reference/settings/session-settings#flatten_nested) se establece en `0` (`flatten_nested=1` de forma predeterminada), se admiten niveles arbitrarios de anidamiento.
+Cuando la configuración [`flatten_nested`](/es/reference/settings/session-settings/other#flatten_nested) se establece en `0` (`flatten_nested=1` de forma predeterminada), se admiten niveles arbitrarios de anidamiento.
 
 En la mayoría de los casos, al trabajar con una estructura de datos anidada, sus columnas se especifican mediante nombres de columna separados por un punto.
 Estas columnas forman un array de tipos correspondientes.
@@ -105,9 +105,7 @@ LIMIT 10
   La forma más sencilla de entender una estructura de datos anidada es como un conjunto de varios arrays de columnas de igual longitud.
 </Tip>
 
-<div id="filtering-nested-columns-in-where">
-  ### Filtrado de columnas Nested en WHERE
-</div>
+### Filtrado de columnas Nested en WHERE {#filtering-nested-columns-in-where}
 
 Como cada columna de una estructura `Nested` se almacena como un `Array`, al referenciarla en una cláusula `WHERE` obtienes el array completo de cada fila, no un elemento individual. No puedes comparar directamente una columna anidada con un valor escalar, así que debes usar [funciones de arrays](/es/reference/functions/regular-functions/array-functions).
 
@@ -199,9 +197,7 @@ LIMIT 10
 
 No se puede realizar `SELECT` sobre una estructura de datos anidada completa. Solo se pueden enumerar explícitamente las columnas individuales que forman parte de ella.
 
-<div id="inserting-data">
-  ### Inserción de datos
-</div>
+### Inserción de datos {#inserting-data}
 
 Para una consulta `INSERT`, debe pasar por separado todos los arrays de las columnas que componen una estructura de datos anidada (como si fueran arrays de columnas individuales). Durante la inserción, el sistema comprueba que todos tengan la misma longitud.
 
@@ -237,9 +233,7 @@ VALUES
 
 En una consulta `DESCRIBE`, las columnas de una estructura de datos anidada también se muestran por separado, de la misma manera.
 
-<div id="alter-limitations">
-  ### Limitaciones de ALTER
-</div>
+### Limitaciones de ALTER {#alter-limitations}
 
 Las consultas `ALTER` sobre estructuras de datos anidadas tienen las siguientes limitaciones:
 

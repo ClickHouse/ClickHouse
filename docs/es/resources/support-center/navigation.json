@@ -1,10 +1,15 @@
 {
   "groups": [
     {
-      "group": "Base de conocimientos",
+      "group": "Explore articles",
+      "root": "es/resources/support-center/home",
+      "pages": []
+    },
+    {
+      "group": "Knowledgebase",
       "pages": [
         {
-          "group": "Rendimiento y optimización",
+          "group": "Performance & optimization",
           "pages": [
             "es/resources/support-center/knowledge-base/performance-optimization/insert-select-settings-tuning",
             "es/resources/support-center/knowledge-base/performance-optimization/async-vs-optimize-read-in-order",
@@ -16,7 +21,10 @@
             "es/resources/support-center/knowledge-base/performance-optimization/optimize-final-vs-final",
             "es/resources/support-center/knowledge-base/performance-optimization/query-max-execution-time",
             "es/resources/support-center/knowledge-base/performance-optimization/tips-tricks-optimizing-basic-data-types-in-clickhouse",
-            "es/resources/support-center/knowledge-base/performance-optimization/why-is-my-primary-key-not-used"
+            "es/resources/support-center/knowledge-base/performance-optimization/why-is-my-primary-key-not-used",
+            "es/resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance",
+            "es/resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes",
+            "es/resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility"
           ]
         },
         {
@@ -35,11 +43,15 @@
             "es/resources/support-center/knowledge-base/cloud-services/ingest-failures-23-9-release",
             "es/resources/support-center/knowledge-base/cloud-services/multi-region-replication",
             "es/resources/support-center/knowledge-base/cloud-services/opt-out-core-dump-collection",
-            "es/resources/support-center/knowledge-base/cloud-services/unable-to-access-cloud-service"
+            "es/resources/support-center/knowledge-base/cloud-services/unable-to-access-cloud-service",
+            "es/resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+            "es/resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables",
+            "es/resources/support-center/knowledge-base/cloud-services/manage-ip-access-list-with-cloud-api",
+            "es/resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules"
           ]
         },
         {
-          "group": "Importación y exportación de datos",
+          "group": "Data import & export",
           "pages": [
             "es/resources/support-center/knowledge-base/data-import-export/achieving-atomic-inserts",
             "es/resources/support-center/knowledge-base/data-import-export/cannot-append-data-to-parquet-format",
@@ -55,23 +67,31 @@
             "es/resources/support-center/knowledge-base/data-import-export/mysql-to-parquet-csv-json",
             "es/resources/support-center/knowledge-base/data-import-export/parquet-to-csv-json",
             "es/resources/support-center/knowledge-base/data-import-export/postgresql-to-parquet-csv-json",
-            "es/resources/support-center/knowledge-base/data-import-export/s3-export-data-year-month-folders"
+            "es/resources/support-center/knowledge-base/data-import-export/s3-export-data-year-month-folders",
+            "es/resources/support-center/knowledge-base/data-import-export/json-array-of-objects-to-rows",
+            "es/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic",
+            "es/resources/support-center/knowledge-base/data-import-export/s3queue-store-file-name-and-path",
+            "es/resources/support-center/knowledge-base/data-import-export/date-time-input-format-does-not-apply-to-date",
+            "es/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials"
           ]
         },
         {
-          "group": "Configuración y ajustes",
+          "group": "Configuration & settings",
           "pages": [
             "es/resources/support-center/knowledge-base/configuration-settings/about-quotas-and-query-complexity",
             "es/resources/support-center/knowledge-base/configuration-settings/alter-user-settings-exception",
             "es/resources/support-center/knowledge-base/configuration-settings/change-the-prompt-in-clickhouse-client",
             "es/resources/support-center/knowledge-base/configuration-settings/configure-a-user-setting",
-            "es/resources/support-center/knowledge-base/configuration-settings/configure-cap-ipc-lock-and-cap-sys-nice-in-docker",
             "es/resources/support-center/knowledge-base/configuration-settings/ignoring-incorrect-settings",
-            "es/resources/support-center/knowledge-base/configuration-settings/maximum-number-of-tables-and-databases"
+            "es/resources/support-center/knowledge-base/configuration-settings/maximum-number-of-tables-and-databases",
+            "es/resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server",
+            "es/resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging",
+            "es/resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart",
+            "es/resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored"
           ]
         },
         {
-          "group": "Integraciones y bibliotecas cliente",
+          "group": "Integrations & client libraries",
           "pages": [
             "es/resources/support-center/knowledge-base/integrations/node-js-example",
             "es/resources/support-center/knowledge-base/integrations/ODBC-authentication-failed-error-using-PowerBI-CH-connector",
@@ -79,12 +99,17 @@
             "es/resources/support-center/knowledge-base/integrations/how-to-set-up-ch-on-docker-odbc-connect-mssql",
             "es/resources/support-center/knowledge-base/integrations/python-clickhouse-connect-example",
             "es/resources/support-center/knowledge-base/integrations/python-http-requests",
-            "es/resources/support-center/knowledge-base/integrations/terraform-example"
+            "es/resources/support-center/knowledge-base/integrations/terraform-example",
+            "es/resources/support-center/knowledge-base/integrations/postgresql-more-connections-than-pool-size",
+            "es/resources/support-center/knowledge-base/integrations/python-clickhouse-connect-arrow-stream-chunk-size",
+            "es/resources/support-center/knowledge-base/integrations/log-pipeline-best-practices-duplicates-retry-storms-timestamps",
+            "es/resources/support-center/knowledge-base/integrations/tableau-cloud-ip-access-list"
           ]
         },
         {
-          "group": "Solución de problemas y errores",
+          "group": "Troubleshooting & errors",
           "pages": [
+            "es/resources/support-center/troubleshooting/index",
             "es/resources/support-center/troubleshooting/troubleshooting",
             "es/resources/support-center/knowledge-base/troubleshooting/certificate-verify-failed-error",
             "es/resources/support-center/knowledge-base/troubleshooting/configure-cap-ipc-lock-and-cap-sys-nice-in-docker",
@@ -94,12 +119,38 @@
             "es/resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos",
             "es/resources/support-center/knowledge-base/troubleshooting/part-intersects-previous-part",
             "es/resources/support-center/knowledge-base/troubleshooting/recovering-from-corrupt-keeper-snapshot",
-            "es/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure"
-          ],
-          "root": "es/resources/support-center/troubleshooting/index"
+            "es/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure",
+            "es/resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
+            "es/resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert",
+            "es/resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final",
+            "es/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations",
+            "es/resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge",
+            "es/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error",
+            "es/resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables",
+            "es/resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
+            "es/resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges",
+            "es/resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
+            "es/resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery",
+            "es/resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas",
+            "es/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select",
+            "es/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table",
+            "es/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
+            "es/resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts",
+            "es/resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
+            "es/resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
+            "es/resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response",
+            "es/resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long",
+            "es/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database",
+            "es/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration",
+            "es/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
+            "es/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling",
+            "es/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote",
+            "es/resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished",
+            "es/resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud"
+          ]
         },
         {
-          "group": "Tablas y esquema",
+          "group": "Tables & schema",
           "pages": [
             "es/resources/support-center/knowledge-base/tables-schema/add-column",
             "es/resources/support-center/knowledge-base/tables-schema/delete-old-data",
@@ -108,11 +159,15 @@
             "es/resources/support-center/knowledge-base/tables-schema/recreate-table-across-terminals",
             "es/resources/support-center/knowledge-base/tables-schema/runbook-json",
             "es/resources/support-center/knowledge-base/tables-schema/schema-migration-tools",
-            "es/resources/support-center/knowledge-base/tables-schema/search-across-node-for-tables-with-a-wildcard"
+            "es/resources/support-center/knowledge-base/tables-schema/search-across-node-for-tables-with-a-wildcard",
+            "es/resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key",
+            "es/resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse",
+            "es/resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name",
+            "es/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column"
           ]
         },
         {
-          "group": "Consultas y SQL",
+          "group": "Queries & SQL",
           "pages": [
             "es/resources/support-center/knowledge-base/queries-sql/calculate-pi-using-sql",
             "es/resources/support-center/knowledge-base/queries-sql/compare-resultsets",
@@ -122,20 +177,34 @@
             "es/resources/support-center/knowledge-base/queries-sql/how-to-insert-all-rows-from-another-table",
             "es/resources/support-center/knowledge-base/queries-sql/pivot",
             "es/resources/support-center/knowledge-base/queries-sql/useful-queries-for-troubleshooting",
-            "es/resources/support-center/knowledge-base/queries-sql/using-array-join-to-extract-and-query-attributes"
+            "es/resources/support-center/knowledge-base/queries-sql/using-array-join-to-extract-and-query-attributes",
+            "es/resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent",
+            "es/resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function",
+            "es/resources/support-center/knowledge-base/queries-sql/parse-string-as-array",
+            "es/resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone",
+            "es/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
+            "es/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes",
+            "es/resources/support-center/knowledge-base/queries-sql/softmax-udf",
+            "es/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column"
           ]
         },
         {
-          "group": "Vistas materializadas y proyecciones",
+          "group": "Materialized views & projections",
           "pages": [
             "es/resources/support-center/knowledge-base/materialized-views/are-materialized-views-inserted-asynchronously",
             "es/resources/support-center/knowledge-base/materialized-views/how-to-display-queries-using-mv",
             "es/resources/support-center/knowledge-base/materialized-views/how-to-use-parametrised-views",
-            "es/resources/support-center/knowledge-base/materialized-views/projection-example"
+            "es/resources/support-center/knowledge-base/materialized-views/projection-example",
+            "es/resources/support-center/knowledge-base/materialized-views/what-happens-to-refreshable-materialized-views-when-the-server-restarts",
+            "es/resources/support-center/knowledge-base/materialized-views/last-point-queries-materialized-view-vs-projection",
+            "es/resources/support-center/knowledge-base/materialized-views/materialized-view-join-inserts-default-values",
+            "es/resources/support-center/knowledge-base/materialized-views/group-by-modifiers-in-materialized-views",
+            "es/resources/support-center/knowledge-base/materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
+            "es/resources/support-center/knowledge-base/materialized-views/modify-refresh-append-refreshable-materialized-view"
           ]
         },
         {
-          "group": "Monitorización y depuración",
+          "group": "Monitoring & debugging",
           "pages": [
             "es/resources/support-center/knowledge-base/monitoring-debugging/check-query-cache-in-use",
             "es/resources/support-center/knowledge-base/monitoring-debugging/collect-and-draw-traces",
@@ -146,21 +215,34 @@
             "es/resources/support-center/knowledge-base/monitoring-debugging/send-logs-level",
             "es/resources/support-center/knowledge-base/monitoring-debugging/which-processes-are-currently-running",
             "es/resources/support-center/knowledge-base/monitoring-debugging/view-number-of-active-mutations",
-            "es/resources/support-center/knowledge-base/monitoring-debugging/why-default-logging-verbose"
+            "es/resources/support-center/knowledge-base/monitoring-debugging/why-default-logging-verbose",
+            "es/resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts",
+            "es/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation",
+            "es/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries",
+            "es/resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting",
+            "es/resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication"
           ]
         },
         {
-          "group": "Seguridad y control de acceso",
+          "group": "Security & access control",
           "pages": [
             "es/resources/support-center/knowledge-base/security/check-users-roles",
             "es/resources/support-center/knowledge-base/security/common-rbac-queries",
             "es/resources/support-center/knowledge-base/security/remove-default-user",
             "es/resources/support-center/knowledge-base/security/row-column-policy",
-            "es/resources/support-center/knowledge-base/security/windows-active-directory-to-ch-roles"
+            "es/resources/support-center/knowledge-base/security/set-role-not-persisting-in-sql-console",
+            "es/resources/support-center/knowledge-base/security/windows-active-directory-to-ch-roles",
+            "es/resources/support-center/knowledge-base/security/system-tables-empty-after-grant-select",
+            "es/resources/support-center/knowledge-base/security/grants-for-advanced-dashboard",
+            "es/resources/support-center/knowledge-base/security/create-read-only-user",
+            "es/resources/support-center/knowledge-base/security/grafana-dashboard-grants",
+            "es/resources/support-center/knowledge-base/security/remove-default-user-in-cluster-use-secret",
+            "es/resources/support-center/knowledge-base/security/dynamic-row-policy-with-custom-settings",
+            "es/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database"
           ]
         },
         {
-          "group": "Gestión de datos",
+          "group": "Data management",
           "pages": [
             "es/resources/support-center/knowledge-base/data-management/backing-up-a-specific-partition",
             "es/resources/support-center/knowledge-base/data-management/calculate-ratio-of-zero-sparse-serialization",
@@ -168,78 +250,89 @@
             "es/resources/support-center/knowledge-base/data-management/dictionary-using-strings",
             "es/resources/support-center/knowledge-base/data-management/read-consistency",
             "es/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats",
-            "es/resources/support-center/knowledge-base/data-management/when-is-ttl-applied"
+            "es/resources/support-center/knowledge-base/data-management/when-is-ttl-applied",
+            "es/resources/support-center/knowledge-base/data-management/backup-restore-on-cluster",
+            "es/resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary",
+            "es/resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition",
+            "es/resources/support-center/knowledge-base/data-management/reduce-backup-size"
           ]
         },
         {
-          "group": "Configuración e instalación",
+          "group": "Setup & installation",
           "pages": [
             "es/resources/support-center/knowledge-base/setup-installation/difference-between-official-builds-and-3rd-party",
             "es/resources/support-center/knowledge-base/setup-installation/enabling-ssl-with-lets-encrypt",
             "es/resources/support-center/knowledge-base/setup-installation/how-to-increase-thread-pool-size",
             "es/resources/support-center/knowledge-base/setup-installation/install-clickhouse-windows10",
             "es/resources/support-center/knowledge-base/setup-installation/llvm-clang-up-to-date",
-            "es/resources/support-center/knowledge-base/setup-installation/production"
+            "es/resources/support-center/knowledge-base/setup-installation/production",
+            "es/resources/support-center/knowledge-base/setup-installation/set-up-clickhouse-documentation-mcp-server",
+            "es/resources/support-center/knowledge-base/setup-installation/default-paths-and-files"
           ]
         },
         {
-          "group": "General y preguntas frecuentes",
+          "group": "General & FAQs",
           "pages": [
+            "es/resources/support-center/knowledge-base/general-faqs/faq-index",
             {
               "group": "General",
               "pages": [
+                "es/resources/support-center/knowledge-base/general-faqs/index",
                 "es/resources/support-center/knowledge-base/general-faqs/columnar-database",
                 "es/resources/support-center/knowledge-base/general-faqs/concurrency",
                 "es/resources/support-center/knowledge-base/general-faqs/cost-based",
                 "es/resources/support-center/knowledge-base/general-faqs/datalake",
                 "es/resources/support-center/knowledge-base/general-faqs/dbms-naming",
                 "es/resources/support-center/knowledge-base/general-faqs/dependencies",
+                "es/resources/support-center/knowledge-base/general-faqs/distributed-consensus",
                 "es/resources/support-center/knowledge-base/general-faqs/distributed-join",
                 "es/resources/support-center/knowledge-base/general-faqs/federated",
                 "es/resources/support-center/knowledge-base/general-faqs/how-do-i-contribute-code-to-clickhouse",
                 "es/resources/support-center/knowledge-base/general-faqs/mapreduce",
                 "es/resources/support-center/knowledge-base/general-faqs/ne-tormozit",
                 "es/resources/support-center/knowledge-base/general-faqs/olap",
+                "es/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy",
+                "es/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography",
                 "es/resources/support-center/knowledge-base/general-faqs/sql",
                 "es/resources/support-center/knowledge-base/general-faqs/updates",
                 "es/resources/support-center/knowledge-base/general-faqs/who-is-using-clickhouse",
-                "es/resources/support-center/knowledge-base/general-faqs/why-recommend-clickhouse-keeper-over-zookeeper"
-              ],
-              "root": "es/resources/support-center/knowledge-base/general-faqs/index"
+                "es/resources/support-center/knowledge-base/general-faqs/why-recommend-clickhouse-keeper-over-zookeeper",
+                "es/resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions",
+                "es/resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering"
+              ]
             },
             {
-              "group": "Casos de uso",
+              "group": "Use cases",
               "pages": [
+                "es/resources/support-center/knowledge-base/general-faqs/use-cases-index",
                 "es/resources/support-center/knowledge-base/general-faqs/key-value",
                 "es/resources/support-center/knowledge-base/general-faqs/time-series",
                 "es/resources/support-center/knowledge-base/general-faqs/use-clickhouse-for-log-analytics",
                 "es/resources/support-center/knowledge-base/general-faqs/vector-search"
-              ],
-              "root": "es/resources/support-center/knowledge-base/general-faqs/use-cases-index"
+              ]
             },
             {
-              "group": "Integración",
+              "group": "Integration",
               "pages": [
+                "es/resources/support-center/knowledge-base/integrations/index",
                 "es/resources/support-center/knowledge-base/data-import-export/json-import",
                 "es/resources/support-center/knowledge-base/integrations/oracle-odbc"
-              ],
-              "root": "es/resources/support-center/knowledge-base/integrations/index"
+              ]
             },
             {
-              "group": "Operaciones",
+              "group": "Operations",
               "pages": [
+                "es/resources/support-center/knowledge-base/general-faqs/operations-index",
                 "es/resources/support-center/knowledge-base/tables-schema/delete-old-data",
                 "es/resources/support-center/knowledge-base/cloud-services/multi-region-replication",
                 "es/resources/support-center/knowledge-base/setup-installation/production",
                 "es/resources/support-center/knowledge-base/general-faqs/separate-storage"
-              ],
-              "root": "es/resources/support-center/knowledge-base/general-faqs/operations-index"
+              ]
             }
-          ],
-          "root": "es/resources/support-center/knowledge-base/general-faqs/faq-index"
+          ]
         },
         {
-          "group": "Consejos y trucos",
+          "group": "Tips & tricks",
           "pages": [
             "es/resources/support-center/tips-and-tricks/community-wisdom",
             "es/resources/support-center/tips-and-tricks/cost-optimization",
@@ -250,10 +343,8 @@
             "es/resources/support-center/tips-and-tricks/too-many-parts"
           ]
         }
-      ],
-      "root": "es/resources/support-center/home"
+      ]
     }
   ],
-  "icon": "/images/icons/icon-support-center.svg",
-  "item": "Centro de soporte"
+  "item": "Knowledge base & FAQ"
 }
