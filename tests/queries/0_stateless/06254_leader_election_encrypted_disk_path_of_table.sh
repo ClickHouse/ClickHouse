@@ -36,7 +36,7 @@ function create_table()
                 path = '${path_of_disk}',
                 key = '1234567812345678'),
             leader_election = true
-    " 2>&1 | grep -o -m1 -E "BAD_ARGUMENTS|Code: [0-9]+"
+    " 2>&1 | grep -o -m1 -F "BAD_ARGUMENTS"
 }
 
 echo "the path of the disk is the beginning of the path of the table"
