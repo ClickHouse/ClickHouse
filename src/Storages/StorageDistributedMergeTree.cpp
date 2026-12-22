@@ -955,7 +955,7 @@ std::optional<StorageDistributedMergeTree::PartsToRead> StorageDistributedMergeT
                 res.local.push_back(std::move(source_part));
             else
                 res.remote.push_back(RemotePartToRead{
-                    .name = source_part_name, .replicas = get_other_replicas(entry.getReplicasWithDataOfPart(source_info, format_version))});
+                    .name = source_part_name, .replicas = get_other_replicas(entry.getReplicasOfSourcePart(source_part_name))});
         }
     }
 

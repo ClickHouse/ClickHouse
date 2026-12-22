@@ -186,11 +186,9 @@ void StorageDistributedMergeTree::stopProducingPart(const String & part_name)
 
 MergeTreeData::DataPartPtr StorageDistributedMergeTree::tryGetSourcePartOfAnotherReplica(const PartEntry & entry, const String & source_part_name)
 {
-    const auto source_info = MergeTreePartInfo::fromPartName(source_part_name, format_version);
-
     RemotePartToRead part_to_read;
     part_to_read.name = source_part_name;
-    part_to_read.replicas = entry.getReplicasWithDataOfPart(source_info, format_version);
+    part_to_read.replicas = entry.getReplicasOfSourcePart(source_part_name);
     std::erase(part_to_read.replicas, replica_name);
 
     return getRemotePart(part_to_read);

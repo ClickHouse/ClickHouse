@@ -110,6 +110,10 @@ String SimpleReplicatedPartEntry::toString(bool with_replicas) const
         out << "rows missing since: " << static_cast<UInt64>(elem.rows_missing_since) << "\n";
     }
 
+    out << "source part replicas: " << source_part_replicas.size() << "\n";
+    for (const auto & replicas_of_source_part : source_part_replicas)
+        writeStrings(out, replicas_of_source_part);
+
     return out.str();
 }
 
@@ -192,6 +196,12 @@ SimpleReplicatedPartEntry SimpleReplicatedPartEntry::parse(const String & str)
 
         res.replicas_with_some_sources.push_back(std::move(replica_with_some_sources));
     }
+
+    size_t num_source_part_replicas = 0;
+    in >> "source part replicas: " >> num_source_part_replicas >> "\n";
+    res.source_part_replicas.reserve(num_source_part_replicas);
+    for (size_t i = 0; i < num_source_part_replicas; ++i)
+        res.source_part_replicas.push_back(readStrings(in));
 
     assertEOF(in);
     return res;
@@ -338,6 +348,25 @@ bool SimpleReplicatedPartEntry::removeReplicaWithSourcePart(
         replicas_with_some_sources.erase(it);
 
     return true;
+}
+
+Strings SimpleReplicatedPartEntry::getReplicasOfSourcePart(const String & source_part_name) const
+{
+    for (size_t i = 0; i < source_parts.size() && i < source_part_replicas.size(); ++i)
+        if (source_parts[i] == source_part_name)
+            return source_part_replicas[i];
+
+    return {};
+}
+
+void SimpleReplicatedPartEntry::setSourcePartReplicas(const std::vector<SimpleReplicatedPartEntry> & source_entries)
+{
+    chassert(source_entries.size() == source_parts.size());
+
+    source_part_replicas.clear();
+    source_part_replicas.reserve(source_entries.size());
+    for (const auto & source_entry : source_entries)
+        source_part_replicas.push_back(source_entry.replicas);
 }
 
 void SimpleReplicatedPartEntry::setReplicasWithSources(const std::vector<SimpleReplicatedPartEntry> & source_entries)

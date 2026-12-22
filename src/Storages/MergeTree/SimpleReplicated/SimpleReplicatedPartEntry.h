@@ -127,6 +127,12 @@ struct SimpleReplicatedPartEntry
     };
     std::vector<ReplicaWithSomeSources> replicas_with_some_sources;
 
+    /// The replicas that had each of the source parts when the entry was created (for `Merge` and `Mutate`), in the order
+    /// of `source_parts`. It is filled only in `DistributedMergeTree`, where the source parts are read from other replicas
+    /// until the result is produced. Unlike the lists above, it is about the parts themselves: a replica that had the rows
+    /// of a source part in the form of the parts it was made of is not listed, such a replica cannot be asked for the part.
+    std::vector<Strings> source_part_replicas;
+
     /// Without `with_replicas` the names of the replicas that have the part are not written, see `replicas`.
     [[nodiscard]] String toString(bool with_replicas = true) const;
     static SimpleReplicatedPartEntry parse(const String & str);
@@ -166,6 +172,12 @@ struct SimpleReplicatedPartEntry
     /// this entry has inherited the registration. A replica that was counted as having all source parts is counted as having
     /// the other source parts. Returns false if nothing is changed.
     bool removeReplicaWithSourcePart(const String & replica, const String & part_name, MergeTreeDataFormatVersion format_version);
+
+    /// The replicas that had the source part itself when the entry was created, see `source_part_replicas`.
+    [[nodiscard]] Strings getReplicasOfSourcePart(const String & source_part_name) const;
+
+    /// Fills `source_part_replicas` of an entry that replaces the parts `source_entries` (they correspond to `source_parts`).
+    void setSourcePartReplicas(const std::vector<SimpleReplicatedPartEntry> & source_entries);
 
     /// Fills `replicas_with_sources`, `replicas_with_some_sources`, `oldest_rows_time` and the size of an entry that replaces
     /// the parts `source_entries` (they correspond to `source_parts`) in the common set.
