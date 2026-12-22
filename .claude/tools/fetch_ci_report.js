@@ -6,7 +6,8 @@
  *   node fetch_ci_report.js <url> [options]
  *
  * URL formats supported:
- *   - GitHub PR URLs: https://github.com/ClickHouse/ClickHouse/pull/12345 (fetches ALL CI reports)
+ *   - GitHub PR URLs: https://github.com/ClickHouse/ClickHouse/pull/12345 (fetches ALL CI reports), also
+ *     https://github.com/ClickHouse/clickhouse-private/pull/12345 (needs --credentials)
  *   - HTML URLs: https://s3.amazonaws.com/.../praktika.html?PR=...&sha=...&name_0=...
  *   - Direct JSON URLs: https://s3.amazonaws.com/.../result_*.json
  *
@@ -106,6 +107,7 @@ function fetchUrl(urlString, credentials = null) {
     const req = protocol.get(urlString, options, (res) => {
       if (res.statusCode === 301 || res.statusCode === 302) {
         // Follow redirect
+        res.resume();
         return fetchUrl(res.headers.location, credentials).then(resolve).catch(reject);
       }
 
@@ -116,13 +118,14 @@ function fetchUrl(urlString, credentials = null) {
         return fetchUrl(urlString + '.zst', credentials).then(resolve).catch(reject);
       }
 
-      if (res.statusCode === 403) {
-        reject(new Error('403 Forbidden - Report does not exist or expired'));
-        return;
-      }
-
       if (res.statusCode !== 200) {
-        reject(new Error(`HTTP ${res.statusCode}: ${res.statusMessage}`));
+        // Drain the body so the keep-alive socket is released instead of holding the process open.
+        res.resume();
+        const err = new Error(res.statusCode === 403
+          ? '403 Forbidden - Report does not exist or expired'
+          : `HTTP ${res.statusCode}: ${res.statusMessage}`);
+        err.statusCode = res.statusCode;
+        reject(err);
         return;
       }
 
@@ -209,17 +212,27 @@ async function parseReportUrl(htmlUrl, credentials = null) {
     throw new Error('At least name_0 parameter is required');
   }
 
-  return { baseUrl, suffix, sha: await resolveSha(baseUrl, suffix, sha, credentials), nameParams };
+  return { baseUrl, suffix, sha: await resolveSha(baseUrl, suffix, sha, nameParams[0], credentials), nameParams };
 }
 
 /**
- * Resolve sha=latest to the last commit listed in commits.json
+ * Resolve sha=latest to the last commit listed in commits.json. Newer praktika scopes it by workflow
+ * (<suffix>/<normalized_workflow>/commits.json), older reports keep it at <suffix>/commits.json.
  */
-async function resolveSha(baseUrl, suffix, sha, credentials) {
+async function resolveSha(baseUrl, suffix, sha, workflowName, credentials) {
   let resolvedSha = sha;
   if (sha === 'latest') {
-    const commitsUrl = `${baseUrl}/${suffix}/commits.json`;
-    const commitsText = await fetchUrlCached(commitsUrl, credentials);
+    const candidates = [`${baseUrl}/${suffix}/commits.json`];
+    if (workflowName) candidates.unshift(`${baseUrl}/${suffix}/${normalizeTaskName(workflowName)}/commits.json`);
+    let commitsText;
+    for (const commitsUrl of candidates) {
+      try {
+        commitsText = await fetchUrlCached(commitsUrl, credentials);
+        break;
+      } catch (e) {
+        if (commitsUrl === candidates[candidates.length - 1]) throw e;
+      }
+    }
     let commits;
     try {
       commits = JSON.parse(commitsText);
@@ -247,7 +260,7 @@ async function resolveLatestInUrls(urls, credentials) {
     if (!PR && !REF) return u;
     const baseUrl = url.searchParams.get('base_url') || url.origin + url.pathname.split('/').slice(0, -1).join('/');
     const suffix = PR ? `PRs/${encodeURIComponent(PR)}` : `REFs/${encodeURIComponent(REF)}`;
-    const sha = await resolveSha(baseUrl, suffix, 'latest', credentials);
+    const sha = await resolveSha(baseUrl, suffix, 'latest', url.searchParams.get('name_0'), credentials);
     return u.replace(/([?&]sha=)latest(?=&|$)/, `$1${sha}`);
   }));
   return [...new Set(resolved)];
@@ -257,9 +270,10 @@ async function resolveLatestInUrls(urls, credentials) {
  * Construct JSON URL for a given task name
  */
 /// Workflow names whose report is an index over every job of the workflow rather than one job's
-/// result. `PR` / `MasterCI` / `MergeQueueCI` run off master, `BackportPR` runs on backport pull
+/// result. `PR` / `MasterCI` / `MasterTests` / `MergeQueueCI` run off master, `BackportPR` runs on backport pull
 /// requests and `ReleaseBranchCI` on release branches; `REF`/`master` are the legacy tokens.
-const WORKFLOW_INDEX_NAMES = /^(PR|MasterCI|MergeQueueCI|BackportPR|ReleaseBranchCI|REF|master)$/i;
+const WORKFLOW_INDEX_LIST = ['PR', 'MasterCI', 'MasterTests', 'MergeQueueCI', 'BackportPR', 'ReleaseBranchCI', 'REF', 'master'];
+const WORKFLOW_INDEX_NAMES = new RegExp(`^(${WORKFLOW_INDEX_LIST.join('|')})$`, 'i');
 
 function jsonUrlCandidates(baseUrl, suffix, sha, workflowName, taskName) {
   // Two layouts are live at the same time, because the path is built by the praktika that ships
@@ -278,6 +292,51 @@ function jsonUrlCandidates(baseUrl, suffix, sha, workflowName, taskName) {
     `${base}/${workflowSegment}/result_${normalizedTask}.json`,
     `${base}/result_${normalizedTask}.json`,
   ];
+}
+
+/**
+ * Return { row, workflowStart } for the job report jobJson fetched from jobJsonUrl: its workflow-index row
+ * and the start time of the workflow run, or null when there is none to compare with. The workflow report sits in the same directory: its name is that directory in
+ * the master layout, and in the flat layout it is whichever known workflow report lists the job.
+ */
+async function findWorkflowRow(jobJsonUrl, jobJson, credentials) {
+  // Only the workflow report carries the run header (`commit_sha`, `report_url`, ...).
+  if (jobJson.ext && jobJson.ext.commit_sha) return null;
+  const url = new URL(jobJsonUrl);
+  const m = url.pathname.match(/^(.*\/[0-9a-f]{40})(?:\/([^/]+))?\/result_[^/]+\.json(?:\.zst)?$/i);
+  if (!m) return null;
+  const dir = url.origin + m[1] + (m[2] ? `/${m[2]}` : '');
+  const tokens = m[2] ? [m[2]] : WORKFLOW_INDEX_LIST.map(normalizeTaskName);
+  for (const token of tokens) {
+    let text;
+    try {
+      text = await fetchUrlCached(`${dir}/result_${token}.json`, credentials);
+    } catch (e) {
+      // S3 answers 403 for a missing key; any other failure leaves the job's state unknown.
+      if (e.statusCode === 403 || e.statusCode === 404) continue;
+      throw e;
+    }
+    const workflowJson = JSON.parse(text);
+    const row = (workflowJson.results || []).find(r => r.name === jobJson.name);
+    if (row) return { row, workflowStart: workflowJson.start_time };
+  }
+  console.log(`Note: no workflow report in ${dir} lists '${jobJson.name}', so a rerun in progress cannot be detected.\n`);
+  return null;
+}
+
+/**
+ * Return the workflow row when it describes a newer attempt than the job report, else null. A rerun sets
+ * the row when it starts and the job report only when it publishes one; within one attempt both share
+ * the start time. A row without one has not started in the current workflow run, whose report gets a
+ * fresh start time, so a job report from before that run is older and one from after it is newer.
+ */
+function newerRow(row, workflowStart, jobJson) {
+  if (!row) return null;
+  const rowStart = row.start_time || workflowStart;
+  const newer = rowStart && jobJson.start_time ? rowStart > jobJson.start_time : row.status !== jobJson.status;
+  if (!newer) return null;
+  console.log(`Note: the workflow report has a newer attempt of '${row.name}' (${row.status}) than its job report (${jobJson.status}); showing the workflow row.\n`);
+  return row;
 }
 
 /**
@@ -342,6 +401,23 @@ function extractFailureReason(info, maxLines = 40) {
 function isFailureStatus(status) {
   return status === 'failed' || status === 'FAIL' || status === 'failure' ||
          status === 'error' || status === 'ERROR';
+}
+
+// DROPPED: the job never ran or did not finish (cancelled run, or a dependency failed).
+function isUnfinishedStatus(status) {
+  return status === 'PENDING' || status === 'RUNNING' || status === 'DROPPED' ||
+         status === 'pending' || status === 'running';
+}
+
+/**
+ * Describe a workflow index with no failed jobs: "all-green" only when every job finished and the workflow passed.
+ */
+function describeNoFailures(jsonData) {
+  const jobs = (jsonData && Array.isArray(jsonData.results)) ? jsonData.results : [];
+  const unfinished = jobs.filter(j => isUnfinishedStatus(j.status)).length;
+  const status = jsonData && jsonData.status;
+  if (unfinished === 0 && !isUnfinishedStatus(status) && !isFailureStatus(status)) return 'all-green';
+  return `not green (${status}): ${unfinished} of ${jobs.length} job(s) pending, running or dropped, none failed`;
 }
 
 /**
@@ -551,8 +627,9 @@ function extractArtifactLinks(jsonData) {
  * was removed because it merged). Failures to query GitHub are reported and yield null: the PR
  * reports are still useful on their own.
  */
-function getMergeQueueRejection(prNumber, ghEnv) {
-  const query = `query { repository(owner: "ClickHouse", name: "ClickHouse") { pullRequest(number: ${prNumber}) {
+function getMergeQueueRejection(repo, prNumber, ghEnv) {
+  const [owner, name] = repo.split('/');
+  const query = `query { repository(owner: "${owner}", name: "${name}") { pullRequest(number: ${prNumber}) {
       mergeQueueEntry { state }
       commits(last: 1) { nodes { commit { committedDate } } }
       timelineItems(last: 1, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT]) {
@@ -579,7 +656,7 @@ function getMergeQueueRejection(prNumber, ghEnv) {
   // (the check runs link to GitHub Actions jobs instead).
   let targetUrls = [];
   try {
-    targetUrls = execFileSync('gh', ['api', `repos/ClickHouse/ClickHouse/commits/${sha}/statuses`, '--paginate',
+    targetUrls = execFileSync('gh', ['api', `repos/${repo}/commits/${sha}/statuses`, '--paginate',
       '--jq', '.[].target_url // empty'], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env: ghEnv })
       .split('\n').filter(Boolean);
   } catch (e) {
@@ -598,12 +675,15 @@ function getMergeQueueRejection(prNumber, ghEnv) {
  * Extract CI report URLs from a GitHub PR
  */
 async function getCIReportsFromPR(prUrl) {
-  // Parse PR number from URL
-  const match = prUrl.match(/github\.com\/ClickHouse\/ClickHouse\/pull\/(\d+)/);
+  // Parse the repository and the PR number from the URL
+  const match = prUrl.match(/github\.com\/ClickHouse\/(ClickHouse|clickhouse-private)\/pull\/(\d+)/i);
   if (!match) {
     throw new Error('Invalid GitHub PR URL format');
   }
-  const prNumber = match[1];
+  const isPrivate = match[1].toLowerCase() === 'clickhouse-private';
+  const repo = isPrivate ? 'ClickHouse/clickhouse-private' : 'ClickHouse/ClickHouse';
+  const botLogin = isPrivate ? 'clickhouse-cloud-ci[bot]' : 'clickhouse-gh[bot]';
+  const prNumber = match[2];
 
   console.log(`Fetching CI reports for PR #${prNumber}...\n`);
 
@@ -614,7 +694,7 @@ async function getCIReportsFromPR(prUrl) {
   const ghEnv = { ...process.env };
   delete ghEnv.GH_CONFIG_DIR;
   try {
-    const commentsJson = execSync(`gh api repos/ClickHouse/ClickHouse/issues/${prNumber}/comments --paginate --jq '.[] | select(.user.login == "clickhouse-gh[bot]") | {body, created_at}'`, {
+    const commentsJson = execSync(`gh api repos/${repo}/issues/${prNumber}/comments --paginate --jq '.[] | select(.user.login == "${botLogin}") | {body, created_at}'`, {
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'pipe'],
       env: ghEnv
@@ -636,13 +716,13 @@ async function getCIReportsFromPR(prUrl) {
     // quote chars so a URL quoted in markdown (e.g. inside the AI-review text) is not captured with
     // trailing junk, strip trailing punctuation, and dedupe -- otherwise the same report is fetched
     // twice and the summary is doubled.
-    const reportUrlPattern = /https:\/\/s3\.amazonaws\.com\/clickhouse(?:-private)?-test-reports\/(?:praktika|json)\.html\?[^\s)`'"]+/g;
+    const reportUrlPattern = /https:\/\/(?:s3\.amazonaws\.com\/clickhouse(?:-private)?-test-reports|d1k2gkhrlfqv31\.cloudfront\.net\/clickhouse-test-reports-private)\/(?:praktika|json)\.html\?[^\s)`'"]+/g;
     for (const comment of comments) {
       if (!comment.body) continue;
       let urls = comment.body.match(reportUrlPattern);
       if (urls && urls.length > 0) {
         urls = urls.map(u => u.replace(/[.,;]+$/, ''));
-        const mergeQueueUrl = getMergeQueueRejection(prNumber, ghEnv);
+        const mergeQueueUrl = getMergeQueueRejection(repo, prNumber, ghEnv);
         if (mergeQueueUrl) urls.push(mergeQueueUrl);
         return [...new Set(urls)];
       }
@@ -788,8 +868,9 @@ async function renderMultiReport(ciUrls, options) {
       totalSkipped += skipped.length;
     }
 
-    const status = failed.length > 0 ? '❌' : '✅';
-    console.log(`[${result.index}] ${status} ${result.jobName}`);
+    const pending = failed.length === 0 && isUnfinishedStatus(result.status);
+    const status = failed.length > 0 ? '❌' : pending ? '⏳' : '✅';
+    console.log(`[${result.index}] ${status} ${result.jobName}${pending ? ` (${result.status})` : ''}`);
     console.log(`    Total: ${testResults.length} | ✅ Passed: ${passed.length} | ❌ Failed: ${failed.length} | ⏭️  Skipped: ${skipped.length}`);
 
     // For reports with failures, show the HTML link (also for the PR report when it's the
@@ -874,7 +955,7 @@ async function fetchReport(inputUrl, options = {}) {
             failedChildCount += childUrls.length;
             console.log(`Top-level report ${topLevelUrl} is an index — descending into ${childUrls.length} failed job report(s).`);
           } else {
-            allGreenTopLevel.push({ topLevelUrl, jsonData: top.jsonData });
+            allGreenTopLevel.push({ topLevelUrl, jsonData: top.jsonData, state: describeNoFailures(top.jsonData) });
           }
         } catch (e) {
           console.log(`Note: could not expand the top-level report ${topLevelUrl} into job reports (${e.message}); showing job-level failures only.`);
@@ -884,13 +965,13 @@ async function fetchReport(inputUrl, options = {}) {
       // and --report N indices are consistent with each other. But when another workflow already
       // contributed failed jobs (e.g. a green `PR` run of a PR rejected by `MergeQueueCI`), its ~150
       // green jobs would only bury the failures, so leave it out.
-      for (const { topLevelUrl, jsonData } of allGreenTopLevel) {
+      for (const { topLevelUrl, jsonData, state } of allGreenTopLevel) {
         if (failedChildCount > 0) {
-          console.log(`Top-level report ${topLevelUrl} is all-green — not expanded, because another workflow has failed jobs.`);
+          console.log(`Top-level report ${topLevelUrl} is ${state} — not expanded, because another workflow has failed jobs.`);
           continue;
         }
         if (options.failedOnly && !options.reportIndex) {
-          console.log(`Top-level report ${topLevelUrl} is all-green — not expanded with --failed.`);
+          console.log(`Top-level report ${topLevelUrl} is ${state} — not expanded with --failed.`);
           continue;
         }
         const allChildren = allChildReportUrls(topLevelUrl, jsonData).filter(isConcreteJobUrl);
@@ -898,7 +979,7 @@ async function fetchReport(inputUrl, options = {}) {
           for (const childUrl of allChildren) {
             if (!ciUrls.includes(childUrl)) ciUrls.push(childUrl);
           }
-          console.log(`Top-level report ${topLevelUrl} is all-green — expanded into ${allChildren.length} concrete job report(s).`);
+          console.log(`Top-level report ${topLevelUrl} is ${state} — expanded into ${allChildren.length} concrete job report(s).`);
         }
       }
 
@@ -932,7 +1013,7 @@ async function fetchReport(inputUrl, options = {}) {
     // are result_<job>.json under the same directory, so they never match this and stay on the
     // single-report path. Setting name_0 to the captured workflow token reconstructs the same
     // <workflow> directory segment via jsonUrlCandidates.
-    const topJson = inputUrl.match(/\/(?:PRs\/(\d+)|REFs\/([^/]+))\/([0-9a-f]{40})\/(?:[^/?]+\/)?result_(pr|masterci|mergequeueci|backportpr|releasebranchci|ref)\.json(?:$|\?)/i);
+    const topJson = inputUrl.match(/\/(?:PRs\/(\d+)|REFs\/([^/]+))\/([0-9a-f]{40})\/(?:[^/?]+\/)?result_(pr|masterci|mastertests|mergequeueci|backportpr|releasebranchci|ref)\.json(?:$|\?)/i);
     if (topJson) {
       const prefix = inputUrl.slice(0, topJson.index);
       const workflowToken = topJson[4].toLowerCase();
@@ -957,7 +1038,8 @@ async function fetchReport(inputUrl, options = {}) {
       }
       const jsonText = await fetchUrl(inputUrl, options.credentials);
       jsonData = JSON.parse(jsonText);
-      targetData = jsonData;
+      const found = await findWorkflowRow(inputUrl, jsonData, options.credentials);
+      targetData = (found && newerRow(found.row, found.workflowStart, jsonData)) || jsonData;
     } else {
       // HTML URL with parameters - parse and construct JSON URLs
       const { baseUrl, suffix, sha, nameParams } = await parseReportUrl(inputUrl, options.credentials);
@@ -1010,7 +1092,7 @@ async function fetchReport(inputUrl, options = {}) {
           );
         }
         if (options.failedOnly && failedChildren.length === 0) {
-          console.log(`Top-level '${nameParams[0]}' index is all-green: ${displayList.length} job(s), none failed.`);
+          console.log(`Top-level '${nameParams[0]}' index is ${describeNoFailures(topJson)} (${displayList.length} job(s) listed).`);
           return { testResults: [], artifactLinks: [], jsonData: topJson };
         }
         const listDesc = failedChildren.length > 0 ? `${displayList.length} failed` : `all ${displayList.length}`;
@@ -1030,13 +1112,24 @@ async function fetchReport(inputUrl, options = {}) {
       }
 
       jsonData = JSON.parse(fetchResults[0]);
+      // name_0 may be a job rather than a workflow.
+      const found = await findWorkflowRow(json0.url, jsonData, options.credentials);
+      const name0Row = found && newerRow(found.row, found.workflowStart, jsonData);
+      if (name0Row) {
+        if (nameParams.length > 1 && isUnfinishedStatus(name0Row.status)) {
+          throw new Error(`'${nameParams[0]}' is not finished (${name0Row.status}), so '${nameParams[1]}' has no results yet`);
+        }
+        jsonData = name0Row;
+        fetchResults[1] = null;
+      }
 
       // Resolve target data: use dedicated name_1 JSON if available, fall back to navigating name_0.results
       targetData = jsonData;
       if (nameParams.length > 1) {
-        const json1Text = fetchResults[1];
-        if (json1Text) {
-          targetData = JSON.parse(json1Text);
+        const job1 = fetchResults[1] && JSON.parse(fetchResults[1]);
+        const row = (jsonData.results || []).find(r => r.name === nameParams[1]);
+        if (job1 && !newerRow(row, jsonData.start_time, job1)) {
+          targetData = job1;
         } else if (jsonData.results) {
           // Fallback: navigate name_0.results
           const found = jsonData.results.find(r => r.name === nameParams[1]);
@@ -1056,7 +1149,9 @@ async function fetchReport(inputUrl, options = {}) {
         // Resolve deeper names (name_2+) by walking results
         for (let i = 2; i < nameParams.length; i++) {
           if (!targetData.results) {
-            throw new Error(`Task not found: ${nameParams[i]}`);
+            throw new Error(isUnfinishedStatus(targetData.status)
+              ? `'${nameParams[i - 1]}' is not finished (${targetData.status}), so '${nameParams[i]}' has no results yet`
+              : `Task not found: ${nameParams[i]}`);
           }
           const found = targetData.results.find(r => r.name === nameParams[i]);
           if (!found) {
@@ -1091,7 +1186,7 @@ async function fetchReport(inputUrl, options = {}) {
 
     // If this is a single report being fetched (part of multi-report fetch), just return data
     if (options.isSingleReport) {
-      return { testResults, artifactLinks, jsonData };
+      return { testResults, artifactLinks, jsonData, status: targetData.status };
     }
 
     // When --binary is requested, print only the binary URL to stdout and exit.
@@ -1117,6 +1212,9 @@ async function fetchReport(inputUrl, options = {}) {
 
     // Print results for standalone report
     console.log('=== Test Results ===\n');
+    if (isUnfinishedStatus(targetData.status)) {
+      console.log(`⏳ Job is not finished (${targetData.status}): the results below are incomplete.\n`);
+    }
 
     const failed = filteredResults.filter(t => isFailureStatus(t.status));
     const passed = filteredResults.filter(t => t.status === 'success' || t.status === 'OK');
@@ -1212,7 +1310,7 @@ async function main() {
 Usage: node fetch_ci_report.js <url> [options]
 
 URL formats:
-  - GitHub PR: https://github.com/ClickHouse/ClickHouse/pull/12345 (fetches ALL CI reports, plus the
+  - GitHub PR: https://github.com/ClickHouse/ClickHouse/pull/12345 or .../clickhouse-private/pull/12345 (fetches ALL CI reports, plus the
                merge-queue run if the merge queue removed the PR after its last commit)
   - CI HTML:   https://s3.amazonaws.com/.../praktika.html?PR=...&sha=...&name_0=...
   - Direct JSON: https://s3.amazonaws.com/.../result_*.json

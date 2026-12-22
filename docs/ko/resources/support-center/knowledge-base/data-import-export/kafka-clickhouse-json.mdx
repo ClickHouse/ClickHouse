@@ -92,26 +92,27 @@ FROM wiki_queue;
 ## ClickHouse에서 JSON 데이터 쿼리하기 {#querying-json-data-in-clickhouse}
 
 이제 `wiki` 테이블에 대해 쿼리를 작성할 수 있습니다.
+`json` 컬럼의 경로는 `Dynamic` 타입이며, 이 타입은 기본적으로 `GROUP BY` 키로 사용할 수 없습니다. 따라서 아래 쿼리에서는 그룹화 기준이 되는 경로를 [타입이 지정된 서브컬럼](/ko/reference/data-types/newjson#reading-json-paths-as-sub-columns)으로 읽습니다.
 예를 들어, 변경 사항을 커밋한 봇 수를 셀 수 있습니다:
 
 ```sql
-SELECT json.bot, count()
+SELECT json.bot.:Bool AS bot, count()
 FROM wiki
 GROUP BY ALL
 ```
 
 ```text
-   ┌─json.bot─┬─count()─┐
-1. │ true     │    2526 │
-2. │ false    │    4691 │
-   └──────────┴─────────┘
+   ┌─bot───┬─count()─┐
+1. │ true  │    2526 │
+2. │ false │    4691 │
+   └───────┴─────────┘
 ```
 
 또는 `en.wikipedia.org`에서 가장 많은 편집을 한 사용자를 찾을 수 있습니다:
 
 ```sql
 SELECT
-    json.user,
+    json.user.:String AS user,
     count()
 FROM wiki
 WHERE json.server_name = 'en.wikipedia.org'
@@ -121,7 +122,7 @@ LIMIT 10
 ```
 
 ```text
-    ┌─json.user──────────────────────────────┬─count()─┐
+    ┌─user───────────────────────────────────┬─count()─┐
  1. │ Monkbot                                │     267 │
  2. │ Onel5969                               │     107 │
  3. │ Bangwiki                               │      37 │

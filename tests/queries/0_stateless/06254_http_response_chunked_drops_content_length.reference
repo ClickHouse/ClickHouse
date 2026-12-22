@@ -1,0 +1,22 @@
+static handler
+transfer-encoding: chunked
+hi
+http_response_headers setting
+transfer-encoding: chunked
+hi
+transfer-encoding: chunked
+static handler, HTTP/1.0
+hi
+hi
+http_response_headers setting, HTTP/1.0
+hi
+hi
+x-clickhouse-exception-code: 395
+http_response_headers setting, Transfer-Encoding: identity
+transfer-encoding: chunked
+hi
+HTTP/1.0 keep-alive request
+connection: close
+hi
+connection: close
+hi
