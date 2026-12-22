@@ -11,8 +11,10 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/ProcessList.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Common/FailPoint.h>
+#include <Common/Stopwatch.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/saturatedDuration.h>
 #include <Common/ZooKeeper/KeeperException.h>
@@ -430,7 +432,7 @@ String DatabaseReplicatedDDLWorker::enqueueQuery(DDLLogEntry & entry, const ZooK
     return enqueueQueryImpl(zookeeper, entry, database);
 }
 
-bool DatabaseReplicatedDDLWorker::waitForReplicaToProcessAllEntries(UInt64 timeout_ms)
+bool DatabaseReplicatedDDLWorker::waitForReplicaToProcessAllEntries(UInt64 timeout_ms, QueryStatus * query_status)
 {
     auto component_guard = Coordination::setCurrentComponent("DatabaseReplicatedDDLWorker::waitForReplicaToProcessAllEntries");
     auto zookeeper = getZooKeeperFromContext();
@@ -446,14 +448,39 @@ bool DatabaseReplicatedDDLWorker::waitForReplicaToProcessAllEntries(UInt64 timeo
     if (our_log_ptr == max_log_ptr)
         return true;
 
-    auto max_log =  DDLTask::getLogEntryName(max_log_ptr);
+    auto max_log = DDLTask::getLogEntryName(max_log_ptr);
+
+    /// `KILL QUERY` does not signal either wait. Poll the query without repeating Keeper
+    /// requests or registering new watches, preserving the timeout budget of each wait.
+    auto wait_with_cancellation = [&](auto && wait)
+    {
+        if (!query_status)
+            return wait(timeout_ms);
+
+        constexpr UInt64 poll_ms = 100;
+        Stopwatch elapsed;
+        UInt64 remaining = timeout_ms;
+        query_status->throwIfKilled();
+        while (true)
+        {
+            const bool ready = wait(std::min(remaining, poll_ms));
+            query_status->throwIfKilled();
+            const UInt64 elapsed_ms = elapsed.elapsedMilliseconds();
+            if (ready || elapsed_ms >= timeout_ms)
+                return ready;
+            remaining = timeout_ms - elapsed_ms;
+        }
+    };
 
     {
         std::unique_lock lock{mutex};
         LOG_TRACE(log, "Waiting for worker thread to process all entries before {}, current task is {}", max_log, current_task);
-        bool processed = wait_current_task_change.wait_for(lock, saturatedMilliseconds(timeout_ms), [&]()
+        const bool processed = wait_with_cancellation([&](UInt64 wait_ms)
         {
-            return zookeeper->expired() || current_task >= max_log || stop_flag;
+            return wait_current_task_change.wait_for(lock, saturatedMilliseconds(wait_ms), [&]
+            {
+                return zookeeper->expired() || current_task >= max_log || stop_flag;
+            });
         });
 
         if (!processed || stop_flag)
@@ -480,7 +507,7 @@ bool DatabaseReplicatedDDLWorker::waitForReplicaToProcessAllEntries(UInt64 timeo
     if (new_log == toString(max_log_ptr))
         return true;
 
-    return event_ptr->tryWait(toPocoMilliseconds(timeout_ms)) && !stop_flag;
+    return wait_with_cancellation([&](UInt64 wait_ms) { return event_ptr->tryWait(toPocoMilliseconds(wait_ms)); }) && !stop_flag;
 }
 
 

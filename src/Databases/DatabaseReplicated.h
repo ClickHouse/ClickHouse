@@ -23,6 +23,7 @@ class ZooKeeper;
 namespace DB
 {
 
+class QueryStatus;
 class DatabaseReplicatedDDLWorker;
 using ZooKeeperPtr = std::shared_ptr<zkutil::ZooKeeper>;
 
@@ -98,7 +99,8 @@ public:
     void detachTablePermanently(ContextPtr context, const String & table_name) override;
     void removeDetachedPermanentlyFlag(ContextPtr context, const String & table_name, const String & table_metadata_path, bool attach) override;
 
-    bool waitForReplicaToProcessAllEntries(UInt64 timeout_ms, SyncReplicaMode mode = SyncReplicaMode::DEFAULT);
+    bool waitForReplicaToProcessAllEntries(
+        UInt64 timeout_ms, SyncReplicaMode mode = SyncReplicaMode::DEFAULT, QueryStatus * query_status = nullptr);
 
     /// Try to execute DLL query on current host as initial query. If query is succeed,
     /// then it will be executed on all replicas.

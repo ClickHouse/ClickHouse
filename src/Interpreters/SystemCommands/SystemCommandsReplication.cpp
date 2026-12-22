@@ -465,7 +465,9 @@ void ReplicationCommands::syncReplicatedDatabase(ASTSystemQuery & query)
     {
         LOG_TRACE(log, "Synchronizing entries in the database replica's (name: {}) queue with the log", database_name);
         getContext()->onQueryExecutionStarted();
-        if (!ptr->waitForReplicaToProcessAllEntries(getContext()->getSettingsRef()[Setting::receive_timeout].totalMilliseconds(), query.sync_replica_mode))
+        auto query_status = getContext()->getProcessListElementSafe();
+        if (!ptr->waitForReplicaToProcessAllEntries(
+                getContext()->getSettingsRef()[Setting::receive_timeout].totalMilliseconds(), query.sync_replica_mode, query_status.get()))
         {
             throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "SYNC DATABASE REPLICA {}: database is readonly or command timed out. " \
                     "See the 'receive_timeout' setting", database_name);

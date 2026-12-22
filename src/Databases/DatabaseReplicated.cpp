@@ -35,6 +35,7 @@
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/SelectIntersectExceptQueryVisitor.h>
 #include <Interpreters/ReplicatedDatabaseQueryStatusSource.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -1044,7 +1045,7 @@ void DatabaseReplicated::createEmptyLogEntry(const ZooKeeperPtr & current_zookee
     DatabaseReplicatedDDLWorker::enqueueQueryImpl(current_zookeeper, entry, this, true);
 }
 
-bool DatabaseReplicated::waitForReplicaToProcessAllEntries(UInt64 timeout_ms, SyncReplicaMode mode)
+bool DatabaseReplicated::waitForReplicaToProcessAllEntries(UInt64 timeout_ms, SyncReplicaMode mode, QueryStatus * query_status)
 {
     auto component_guard = Coordination::setCurrentComponent("DatabaseReplicated::waitForReplicaToProcessAllEntries");
     chassert(mode == SyncReplicaMode::DEFAULT || mode == SyncReplicaMode::STRICT);
@@ -1055,7 +1056,7 @@ bool DatabaseReplicated::waitForReplicaToProcessAllEntries(UInt64 timeout_ms, Sy
         return false;
 
     if (mode == SyncReplicaMode::DEFAULT)
-        return worker->waitForReplicaToProcessAllEntries(timeout_ms);
+        return worker->waitForReplicaToProcessAllEntries(timeout_ms, query_status);
 
     /// In STRICT mode the sync is satisfied as soon as our replication lag is within the
     /// max_replication_lag_to_enqueue threshold - we do not require every entry to be fully
@@ -1067,6 +1068,9 @@ bool DatabaseReplicated::waitForReplicaToProcessAllEntries(UInt64 timeout_ms, Sy
     Stopwatch elapsed;
     while (true)
     {
+        if (query_status)
+            query_status->throwIfKilled();
+
         UInt32 our_log_ptr = worker->getLogPointer();
         UInt32 max_log_ptr = parse<UInt32>(getZooKeeper()->get(zkutil::joinZooKeeperPath(zookeeper_path, "max_log_ptr")));
         bool became_synced = our_log_ptr + db_settings[DatabaseReplicatedSetting::max_replication_lag_to_enqueue] >= max_log_ptr;
@@ -1081,7 +1085,7 @@ bool DatabaseReplicated::waitForReplicaToProcessAllEntries(UInt64 timeout_ms, Sy
         /// processing (our_log_ptr == max_log_ptr) is strictly stronger than the STRICT
         /// threshold, so return immediately in that case; otherwise loop and re-check the
         /// threshold above, re-reading max_log_ptr, which might have advanced while we waited.
-        if (worker->waitForReplicaToProcessAllEntries(std::min(wait_step_ms, timeout_ms - elapsed_ms)))
+        if (worker->waitForReplicaToProcessAllEntries(std::min(wait_step_ms, timeout_ms - elapsed_ms), query_status))
             return true;
 
         /// The worker was stopped (e.g. by `SYSTEM RESTORE DATABASE REPLICA` or `DROP DATABASE`), it will not make progress.

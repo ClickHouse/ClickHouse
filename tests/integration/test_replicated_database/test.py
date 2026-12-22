@@ -1790,6 +1790,56 @@ def test_lag_after_recovery(started_cluster):
     )
 
 
+def test_cancel_sync_database_replica(started_cluster):
+    database = "cancel_sync"
+    failpoint = "database_replicated_stop_entry_execution"
+    for replica, node in enumerate((main_node, dummy_node), start=1):
+        node.query(f"DROP DATABASE IF EXISTS {database} SYNC")
+        node.query(
+            f"CREATE DATABASE {database} ENGINE=Replicated('/clickhouse/databases/{database}', 'shard1', 'replica{replica}') "
+            "SETTINGS max_replication_lag_to_enqueue=1"
+        )
+
+    def cancel_sync(mode, query_id):
+        request = dummy_node.get_query_request(
+            f"SYSTEM SYNC DATABASE REPLICA {database} {mode}",
+            query_id=query_id,
+            settings={"receive_timeout": 120},
+            timeout=30,
+        )
+        assert_eq_with_retry(
+            dummy_node,
+            f"SELECT count() FROM system.processes WHERE query_id = '{query_id}' AND elapsed > 0.2",
+            "1",
+        )
+        dummy_node.query(f"KILL QUERY WHERE query_id = '{query_id}' ASYNC")
+        _, error = request.get_answer_and_error()
+        assert "QUERY_WAS_CANCELLED" in error, error
+
+    dummy_node.query(f"SYSTEM SYNC DATABASE REPLICA {database}")
+    dummy_node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+    try:
+        # The worker has reached the first task but cannot update its log pointer.
+        main_node.query(
+            f"CREATE TABLE {database}.t1 (n UInt64) ENGINE=Memory",
+            settings={"distributed_ddl_task_timeout": 0},
+        )
+        dummy_node.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=30)
+        cancel_sync("", "cancel_sync_log_pointer")
+
+        # A second task puts the target ahead of the worker and beyond the STRICT threshold.
+        main_node.query(
+            f"CREATE TABLE {database}.t2 (n UInt64) ENGINE=Memory",
+            settings={"distributed_ddl_task_timeout": 0},
+        )
+        cancel_sync("", "cancel_sync_current_task")
+        cancel_sync("STRICT", "cancel_sync_strict")
+    finally:
+        dummy_node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+        main_node.query(f"DROP DATABASE {database} SYNC")
+        dummy_node.query(f"DROP DATABASE {database} SYNC")
+
+
 def test_sync_database_replica_strict(started_cluster):
     # Differential test for SYSTEM SYNC DATABASE REPLICA ... STRICT.
     #
