@@ -55,7 +55,7 @@ ORDER BY event_time_microseconds;
 SELECT '-- the lines of `system.text_log`: all, and the ones that show the secret';
 SELECT count() > 0, countIf(position(message, 'K06348_secretkey') > 0)
 FROM system.text_log
-WHERE event_date >= yesterday() AND query_id IN (
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id IN (
     SELECT query_id FROM system.query_log
     WHERE current_database = currentDatabase() AND event_date >= yesterday() AND query LIKE 'RUN PLAN%');
 
