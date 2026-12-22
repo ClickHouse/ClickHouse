@@ -9,7 +9,7 @@
         {
           "expandable": true,
           "expanded": false,
-          "group": "أدلة البدء السريع",
+          "group": "الأدلة السريعة",
           "pages": [
             "ar/get-started/quickstarts/home",
             {
@@ -26,7 +26,7 @@
             },
             {
               "expanded": false,
-              "group": "تحليلات في الوقت الفعلي",
+              "group": "التحليلات في الوقت الفعلي",
               "pages": [
                 "ar/get-started/quickstarts/create-your-first-materialized-view",
                 "ar/get-started/quickstarts/create-your-first-projection"
@@ -34,7 +34,7 @@
             },
             {
               "expanded": false,
-              "group": "تخزين البيانات في مستودعات",
+              "group": "مستودعات البيانات",
               "pages": [
                 "ar/get-started/quickstarts/connect-your-iceberg-catalog",
                 "ar/get-started/quickstarts/mutations"
@@ -42,7 +42,7 @@
             },
             {
               "expanded": false,
-              "group": "إمكانية المراقبة",
+              "group": "أوبزرفابيليتي",
               "pages": [
                 "ar/get-started/quickstarts/working-with-the-map-type"
               ]

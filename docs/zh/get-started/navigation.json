@@ -34,7 +34,7 @@
             },
             {
               "expanded": false,
-              "group": "数据仓储",
+              "group": "数据仓库",
               "pages": [
                 "zh/get-started/quickstarts/connect-your-iceberg-catalog",
                 "zh/get-started/quickstarts/mutations"
