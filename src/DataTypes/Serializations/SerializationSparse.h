@@ -143,13 +143,16 @@ private:
 class SerializationSparseNullMap final : public SerializationNumber<UInt8>
 {
 private:
-    SerializationSparseNullMap() = default;
+    /// Every row is NULL, also a stored one, as in `Nullable(Nothing)`.
+    const bool only_null;
+
+    explicit SerializationSparseNullMap(bool only_null_) : only_null(only_null_) {}
 
 public:
     using Base = SerializationNumber<UInt8>;
 
-    static UInt128 getHash();
-    static SerializationPtr create();
+    static UInt128 getHash(bool only_null_);
+    static SerializationPtr create(bool only_null_);
     size_t allocatedBytes() const override;
 
     void serializeBinaryBulkStatePrefix(
