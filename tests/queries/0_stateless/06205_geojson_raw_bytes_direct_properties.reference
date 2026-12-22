@@ -1,0 +1,9 @@
+--- a lone properties column is emitted directly, whichever column carries the geometry
+the geometry is the Geometry variant: rejected
+an id column is not a property: rejected
+--- it takes exactly one property column
+a second property column: accepted
+no property column at all: accepted
+--- and a properties column of an object-like or Nothing type
+properties is Array(Tuple(...)): accepted
+properties is the Nothing type: accepted

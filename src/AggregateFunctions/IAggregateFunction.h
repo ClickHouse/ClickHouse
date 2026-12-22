@@ -8,6 +8,7 @@
 #include <Core/Field.h>
 #include <Core/IResolvedFunction.h>
 #include <Core/ValuesWithType.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <Interpreters/Context_fwd.h>
 #include <base/defines.h>
 #include <base/types.h>
@@ -40,7 +41,6 @@ class WriteBuffer;
 class IColumn;
 class IDataType;
 
-using DataTypePtr = std::shared_ptr<const IDataType>;
 using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
 
 struct AggregateFunctionProperties;
@@ -227,17 +227,29 @@ public:
         return false;
     }
 
+    /// Whether `intersect` is implemented. It is possible for the functions whose state holds the set of distinct
+    /// arguments (`uniqExact`, `groupUniqArray`, `groupBitmap`) or a deterministic sample or a sketch of it (`uniq`, `uniqTheta`).
+    virtual bool canIntersect() const { return false; }
+
+    /// Replaces the state in `place` with the state of the intersection of the sets of arguments aggregated in `place`
+    /// and in `rhs`, i.e. with the state that would be produced by aggregating only the arguments present in both.
+    /// The functions keeping the exact set produce exactly such a state. The functions keeping a sample or a sketch
+    /// produce a valid state of the intersection, which estimates it with an error of the same kind, but which is not
+    /// necessarily identical to a state aggregated from the intersection directly (it may be sampled more coarsely).
+    /// The states must belong to the same function or have the same state representation (see `haveSameStateRepresentation`).
+    /// Returns whether the resulting state has aggregated any value (for the `Nullable` adapter, which keeps a flag of that).
+    /// Throws `NOT_IMPLEMENTED` if `canIntersect` returns false.
+    virtual bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const;
+
     /// Return true if it is allowed to replace call of `addBatch`
     /// to `addBatchSinglePlace` for ranges of consecutive equal keys.
     virtual bool canOptimizeEqualKeysRanges() const { return true; }
 
-    /// Return true if adding a value that the state has already received leaves the state unchanged,
-    /// so that a caller may skip repeated values.
-    virtual bool ignoresRepeatedValues() const { return false; }
-
     /// Which rows of a group the result depends on, so that a caller may add fewer rows than the group has
-    /// (see `AggregateFunctionRowSelection`). Combinators keep the default, every row: they change which rows
-    /// reach the nested function, as `-If` and the `NULL` skipping of `-Null` do.
+    /// (see `AggregateFunctionRowSelection`). Most combinators keep the default, every row, because they
+    /// change which rows reach the nested function. `-Distinct` reports the distinct rows, whatever its
+    /// nested function. `-If` and `-Null` report them when the nested function ignores repeated rows (see
+    /// `AggregateFunctionRowSelection::ofRowFilter`).
     [[nodiscard]] virtual AggregateFunctionRowSelection getRowSelection() const { return {}; }
 
     /// Should be used only if isAbleToParallelizeMerge() returned true.
@@ -315,7 +327,7 @@ public:
     virtual void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> version = std::nullopt) const = 0; /// NOLINT
 
     /// Devirtualize serialize call.
-    virtual void serializeBatch(const PaddedPODArray<AggregateDataPtr> & data, size_t start, size_t size, WriteBuffer & buf, std::optional<size_t> version = std::nullopt) const = 0; /// NOLINT
+    virtual void serializeBatch(PaddedSpan<const AggregateDataPtr> data, size_t start, size_t size, WriteBuffer & buf, std::optional<size_t> version = std::nullopt) const = 0; /// NOLINT
 
     /// An upper bound on the bytes `serialize` writes, if one exists. When it does, `serializeBatch`
     /// fills the destination buffer with states back to back through `serializeToMemory` instead of
@@ -355,6 +367,9 @@ public:
     /// insertInto that inserts default value and then performs merge with provided AggregateData
     /// instead of just copying pointer to this AggregateData. Used in WindowTransform.
     virtual void insertMergeResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena * arena) const;
+
+    /// Calls `insertMergeResultInto` for each of the `size` states of `places`.
+    virtual void insertMergeResultIntoBatch(const AggregateDataPtr * places, size_t size, IColumn & to, Arena * arena) const;
 
     /// Undoes one insertResultInto(place, to): removes from `to` exactly the rows that call appended, in
     /// the reverse of the order it appended them, and leaves every state still owned by `place` alive.
@@ -490,6 +505,7 @@ public:
 
     /** Row `i` of [row_begin, row_end) goes to the state at `place + (i - row_begin) * place_stride`.
       * Used by -ForEach, whose nested states for one array are consecutive.
+      * With `place_stride` 0, all the rows go to one state, in order (used by `arrayReduceInRanges`).
       */
     virtual void addBatchConsecutivePlaces(
         size_t row_begin,
@@ -598,6 +614,17 @@ public:
         return true;
     }
 
+    /** Throws if the settings of the query scope that uses the function forbid what the function does,
+      * e.g. `estimateCompressionRatio` with a codec whose enable setting is disabled. It is called where a query
+      * uses the function, not by the factory: the factory also reconstructs the types of already stored states
+      * (`Dynamic`, `Native`), and these must stay readable. Combinators forward to the wrapped function.
+      */
+    virtual void checkAllowedBySettings(const Settings & settings) const
+    {
+        if (auto nested = getNestedFunction())
+            nested->checkAllowedBySettings(settings);
+    }
+
     const DataTypePtr & getResultType() const override { return result_type; }
     const DataTypes & getArgumentTypes() const override { return argument_types; }
 
@@ -650,7 +677,7 @@ private:
     /// run instead of being reloaded from the WriteBuffer for every field.
     void ALWAYS_INLINE serializeBatchToMemory(
         const Derived * function,
-        const PaddedPODArray<AggregateDataPtr> & data,
+        PaddedSpan<const AggregateDataPtr> data,
         size_t start,
         size_t end,
         WriteBuffer & buf,
@@ -699,8 +726,9 @@ public:
         size_t length,
         Arena * arena) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         for (size_t i = 0; i < length; ++i)
-            static_cast<const Derived *>(this)->add(place, columns, 0, arena);
+            derived.add(place, columns, 0, arena);
     }
 
     void addBatch( /// NOLINT
@@ -712,20 +740,21 @@ public:
         Arena * arena,
         ssize_t if_argument_pos = -1) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         if (if_argument_pos >= 0)
         {
             const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData();
             for (size_t i = row_begin; i < row_end; ++i)
             {
                 if (flags[i] && places[i])
-                    static_cast<const Derived *>(this)->add(places[i] + place_offset, columns, i, arena);
+                    derived.add(places[i] + place_offset, columns, i, arena);
             }
         }
         else
         {
             for (size_t i = row_begin; i < row_end; ++i)
                 if (places[i])
-                    static_cast<const Derived *>(this)->add(places[i] + place_offset, columns, i, arena);
+                    derived.add(places[i] + place_offset, columns, i, arena);
         }
     }
 
@@ -738,13 +767,14 @@ public:
         Arena * arena,
         ssize_t if_argument_pos = -1) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         if (if_argument_pos >= 0)
         {
             const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData();
             for (size_t i = row_begin; i < row_end; ++i)
             {
                 if (flags[i])
-                    static_cast<const Derived *>(this)->add(places[i] + place_offset, columns, i, arena);
+                    derived.add(places[i] + place_offset, columns, i, arena);
             }
         }
         else
@@ -753,11 +783,11 @@ public:
             /// the inliner does not consider the call hot, and `add` of a medium size (`groupArraySorted`, `entropy`)
             /// is not inlined, which makes such functions up to two times slower.
             for (size_t i = row_begin; likely(i < row_end); ++i)
-                static_cast<const Derived *>(this)->add(places[i] + place_offset, columns, i, arena);
+                derived.add(places[i] + place_offset, columns, i, arena);
         }
     }
 
-    void serializeBatch(const PaddedPODArray<AggregateDataPtr> & data, size_t start, size_t size, WriteBuffer & buf, std::optional<size_t> version) const final // NOLINT
+    void serializeBatch(PaddedSpan<const AggregateDataPtr> data, size_t start, size_t size, WriteBuffer & buf, std::optional<size_t> version) const final // NOLINT
     {
         if (start >= size)
             return;
@@ -784,16 +814,17 @@ public:
         std::optional<size_t> version,
         Arena * arena) const final
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         for (size_t i = 0; i < limit; ++i)
         {
             if (buf.eof())
                 break;
 
-            static_cast<const Derived *>(this)->create(place);
+            derived.create(place);
 
             try
             {
-                static_cast<const Derived *>(this)->deserialize(place, buf, version, arena);
+                derived.deserialize(place, buf, version, arena);
 
                 /// Appending the pointer allocates, so it can throw as well, and then the state
                 /// would be neither destroyed here nor owned by the column.
@@ -801,7 +832,7 @@ public:
             }
             catch (...)
             {
-                static_cast<const Derived *>(this)->destroy(place);
+                derived.destroy(place);
                 throw;
             }
 
@@ -817,13 +848,14 @@ public:
         const IColumn ** columns,
         Arena * arena) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         const auto & column_sparse = assert_cast<const ColumnSparse &>(*columns[0]);
         const auto * values = &column_sparse.getValuesColumn();
         auto offset_it = column_sparse.getIterator(row_begin);
 
         for (size_t i = row_begin; i < row_end; ++i, ++offset_it)
             if (places[offset_it.getCurrentRow()])
-                static_cast<const Derived *>(this)->add(places[offset_it.getCurrentRow()] + place_offset,
+                derived.add(places[offset_it.getCurrentRow()] + place_offset,
                                                         &values, offset_it.getValueIndex(), arena);
     }
 
@@ -837,6 +869,7 @@ public:
         std::atomic<bool> & is_cancelled,
         Arena * arena) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         for (size_t i = row_begin; i < row_end; ++i)
         {
             if (places[i])
@@ -847,15 +880,16 @@ public:
                 chassert(!this->isSelfMerge(places[i] + place_offset, rhs[i]),
                          "IAggregateFunction::mergeBatch called with the same source and destination state");
                 if constexpr (Derived::parallelizeMergeWithKey())
-                    static_cast<const Derived *>(this)->mergeImpl(places[i] + place_offset, rhs[i], thread_pool, is_cancelled, arena);
+                    derived.mergeImpl(places[i] + place_offset, rhs[i], thread_pool, is_cancelled, arena);
                 else
-                    static_cast<const Derived *>(this)->mergeImpl(places[i] + place_offset, rhs[i], arena);
+                    derived.mergeImpl(places[i] + place_offset, rhs[i], arena);
             }
         }
     }
 
     void mergeAndDestroyBatch(AggregateDataPtr * dst_places, AggregateDataPtr * rhs_places, size_t size, size_t offset, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled, Arena * arena) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         size_t i = 0;
         try
         {
@@ -867,11 +901,11 @@ public:
                 chassert(!this->isSelfMerge(dst_places[i] + offset, rhs_places[i] + offset),
                          "IAggregateFunction::mergeAndDestroyBatch called with the same source and destination state");
                 if constexpr (Derived::parallelizeMergeWithKey())
-                    static_cast<const Derived *>(this)->mergeImpl(dst_places[i] + offset, rhs_places[i] + offset, thread_pool, is_cancelled, arena);
+                    derived.mergeImpl(dst_places[i] + offset, rhs_places[i] + offset, thread_pool, is_cancelled, arena);
                 else
-                    static_cast<const Derived *>(this)->mergeImpl(dst_places[i] + offset, rhs_places[i] + offset, arena);
+                    derived.mergeImpl(dst_places[i] + offset, rhs_places[i] + offset, arena);
 
-                static_cast<const Derived *>(this)->destroy(rhs_places[i] + offset);
+                derived.destroy(rhs_places[i] + offset);
             }
         }
         catch (...)
@@ -890,6 +924,7 @@ public:
         Arena * arena,
         ssize_t if_argument_pos = -1) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         if (if_argument_pos >= 0)
         {
             alignas(32) const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData();
@@ -897,13 +932,13 @@ public:
             for (size_t i = row_begin; i < row_end; ++i)
             {
                 if (flags[i])
-                    static_cast<const Derived *>(this)->add(place, columns, i, arena);
+                    derived.add(place, columns, i, arena);
             }
         }
         else
         {
             for (size_t i = row_begin; i < row_end; ++i)
-                static_cast<const Derived *>(this)->add(place, columns, i, arena);
+                derived.add(place, columns, i, arena);
         }
     }
 
@@ -916,18 +951,19 @@ public:
         Arena * arena,
         ssize_t if_argument_pos = -1) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         if (if_argument_pos >= 0)
         {
             const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData();
             for (size_t i = row_begin; i < row_end; ++i)
                 if (!null_map[i] && flags[i])
-                    static_cast<const Derived *>(this)->add(place, columns, i, arena);
+                    derived.add(place, columns, i, arena);
         }
         else
         {
             for (size_t i = row_begin; i < row_end; ++i)
                 if (!null_map[i])
-                    static_cast<const Derived *>(this)->add(place, columns, i, arena);
+                    derived.add(place, columns, i, arena);
         }
     }
 
@@ -941,13 +977,14 @@ public:
         Arena * arena)
         const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         size_t current_offset = offsets[static_cast<ssize_t>(row_begin) - 1];
         for (size_t i = row_begin; i < row_end; ++i)
         {
             size_t next_offset = offsets[i];
             for (size_t j = current_offset; j < next_offset; ++j)
                 if (places[i])
-                    static_cast<const Derived *>(this)->add(places[i] + place_offset, columns, j, arena);
+                    derived.add(places[i] + place_offset, columns, j, arena);
             current_offset = next_offset;
         }
     }
@@ -960,8 +997,9 @@ public:
         const IColumn ** columns,
         Arena * arena) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         for (size_t i = row_begin; i < row_end; ++i, place += place_stride)
-            static_cast<const Derived *>(this)->add(place, columns, i, arena);
+            derived.add(place, columns, i, arena);
     }
 
     void addBatchConsecutivePlacesNotNull(
@@ -973,9 +1011,27 @@ public:
         const UInt8 * null_map,
         Arena * arena) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         for (size_t i = row_begin; i < row_end; ++i, place += place_stride)
             if (!null_map[i])
-                static_cast<const Derived *>(this)->add(place, columns, i, arena);
+                derived.add(place, columns, i, arena);
+    }
+
+    void insertMergeResultIntoBatch(const AggregateDataPtr * places, size_t size, IColumn & to, Arena * arena) const override
+    {
+        const auto & derived = static_cast<const Derived &>(*this);
+        if constexpr (std::is_same_v<decltype(&Derived::insertMergeResultInto), decltype(&IAggregateFunction::insertMergeResultInto)>)
+        {
+            if (!this->isState())
+            {
+                for (size_t i = 0; i < size; ++i)
+                    derived.insertResultInto(places[i], to, arena);
+                return;
+            }
+        }
+
+        for (size_t i = 0; i < size; ++i)
+            derived.insertMergeResultInto(places[i], to, arena);
     }
 
     void insertResultIntoBatchWithoutDestroying(
@@ -986,8 +1042,9 @@ public:
         IColumn & to,
         Arena * arena) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         for (size_t i = row_begin; i < row_end; ++i)
-            static_cast<const Derived *>(this)->insertResultInto(places[i] + place_offset, to, arena);
+            derived.insertResultInto(places[i] + place_offset, to, arena);
     }
 
     void insertResultIntoBatch(
@@ -998,22 +1055,23 @@ public:
         IColumn & to,
         Arena * arena) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         size_t batch_index = row_begin;
 
         try
         {
             for (; batch_index < row_end; ++batch_index)
             {
-                static_cast<const Derived *>(this)->insertResultInto(places[batch_index] + place_offset, to, arena);
+                derived.insertResultInto(places[batch_index] + place_offset, to, arena);
                 /// For State AggregateFunction ownership of aggregate place is passed to result column after insert,
                 /// so we need to destroy all states up to state of -State combinator.
-                static_cast<const Derived *>(this)->destroyUpToState(places[batch_index] + place_offset);
+                derived.destroyUpToState(places[batch_index] + place_offset);
             }
         }
         catch (...)
         {
             for (size_t destroy_index = batch_index; destroy_index < row_end; ++destroy_index)
-                static_cast<const Derived *>(this)->destroy(places[destroy_index] + place_offset);
+                derived.destroy(places[destroy_index] + place_offset);
 
             throw;
         }
@@ -1025,9 +1083,10 @@ public:
         AggregateDataPtr * places,
         size_t place_offset) const noexcept final
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         for (size_t i = row_begin; i < row_end; ++i)
         {
-            static_cast<const Derived *>(this)->destroy(places[i] + place_offset);
+            derived.destroy(places[i] + place_offset);
         }
     }
 };

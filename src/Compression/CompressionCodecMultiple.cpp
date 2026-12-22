@@ -225,7 +225,9 @@ UInt32 CompressionCodecMultiple::doDecompressData(const char * source, UInt32 so
     for (int idx = compression_methods_size - 1; idx >= 0; --idx)
     {
         UInt8 compression_method = source[idx + 1];
+        CompressionCodecFactory::instance().checkMethodByteIsNotGated(compression_method, /* allow_gated */ !refuse_gated_codecs);
         const auto codec = CompressionCodecFactory::instance().get(compression_method);
+        copyDecompressionFlagsTo(*codec);
         auto additional_size_at_the_end_of_buffer = codec->getAdditionalSizeAtTheEndOfBuffer();
         const bool is_first_stage = idx == compression_methods_size - 1;
         const bool is_last_stage = idx == 0;

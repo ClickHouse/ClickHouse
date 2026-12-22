@@ -76,7 +76,11 @@ public:
 
     bool isSpatialPredicate() const override { return function_overload_resolver->isSpatialPredicate(); }
 
+    bool isBooleanValued() const override { return function_overload_resolver->isBooleanValued(); }
+
     bool isExpensive() const override { return function_overload_resolver->isExpensive(); }
+
+    const IFunctionOverloadResolver & getFunctionOverloadResolver() const { return *function_overload_resolver; }
 
 private:
     /// We remember the original IFunctionOverloadResolver to be able to build function for types inside Dynamic column.
