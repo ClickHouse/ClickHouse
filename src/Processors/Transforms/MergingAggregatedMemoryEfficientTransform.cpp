@@ -1,5 +1,9 @@
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <algorithm>
 #include <limits>
+#include <set>
+#include <tuple>
 #include <Interpreters/Aggregator.h>
 #include <Interpreters/sortBlock.h>
 #include <Processors/ISimpleTransform.h>
@@ -24,6 +28,27 @@ GroupingAggregatedTransform::GroupingAggregatedTransform(const Block & header_, 
 {
 }
 
+VectorWithMemoryTracking<Int32> GroupingAggregatedTransform::getDelayedBucketsBefore(Int32 bucket) const
+{
+    /// A bucket with a smaller id can be pushed after `bucket` if either we already have its data buffered,
+    /// or some of the inputs told us that it delayed that bucket and it still can arrive.
+    SetWithMemoryTracking<Int32> delayed;
+
+    for (const auto & [delayed_bucket, num_inputs_delayed_that_bucket] : out_of_order_buckets)
+        if (delayed_bucket < bucket && num_inputs_delayed_that_bucket > 0)
+            delayed.insert(delayed_bucket);
+
+    for (const auto & [buffered_bucket, buffered_chunks] : chunks_map)
+    {
+        if (buffered_bucket >= bucket)
+            break;
+        if (!buffered_chunks.empty())
+            delayed.insert(buffered_bucket);
+    }
+
+    return {delayed.begin(), delayed.end()};
+}
+
 void GroupingAggregatedTransform::pushData(Chunks chunks, Int32 bucket, bool is_overflows)
 {
     auto & output = outputs.front();
@@ -32,10 +57,44 @@ void GroupingAggregatedTransform::pushData(Chunks chunks, Int32 bucket, bool is_
     info->bucket_num = bucket;
     info->is_overflows = is_overflows;
     info->chunks = std::make_shared<Chunks>(std::move(chunks));
+    if (!is_overflows)
+        info->out_of_order_buckets = getDelayedBucketsBefore(bucket);
+
+    /// Pushing the same bucket twice means it is merged twice and the same keys are returned twice.
+    /// This is the failure mode of a producer which sends buckets out of order without reporting them as delayed.
+    if (bucket >= 0 && !pushed_buckets.insert(bucket).second)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "GroupingAggregatedTransform pushed bucket {} twice", bucket);
 
     Chunk chunk;
     chunk.getChunkInfos().add(std::move(info));
     output.push(std::move(chunk));
+}
+
+Chunks GroupingAggregatedTransform::takeInInputOrder(InputChunks & chunks)
+{
+    std::sort(chunks.begin(), chunks.end(), [](const InputChunk & lhs, const InputChunk & rhs)
+    {
+        return std::tie(lhs.input, lhs.arrival) < std::tie(rhs.input, rhs.arrival);
+    });
+
+    Chunks result;
+    result.reserve(chunks.size());
+    for (auto & input_chunk : chunks)
+        result.emplace_back(std::move(input_chunk.chunk));
+
+    chunks.clear();
+    return result;
+}
+
+/// An input which has finished cannot send anything else, so it does not hold a bucket back. An input
+/// port reports itself finished only when it has no data left on it, so nothing of the bucket is lost.
+bool GroupingAggregatedTransform::everyLiveInputIsPastBucket(Int32 bucket)
+{
+    for (size_t input = 0; input < num_inputs; ++input)
+        if (last_bucket_number[input] <= bucket && !index_to_input[input]->isFinished())
+            return false;
+
+    return true;
 }
 
 bool GroupingAggregatedTransform::tryPushTwoLevelData()
@@ -45,14 +104,14 @@ bool GroupingAggregatedTransform::tryPushTwoLevelData()
         if (batch_it == chunks_map.end())
             return false;
 
-        Chunks & cur_chunks = batch_it->second;
+        InputChunks & cur_chunks = batch_it->second;
         if (cur_chunks.empty())
         {
             chunks_map.erase(batch_it);
             return false;
         }
 
-        pushData(std::move(cur_chunks), batch_it->first, false);
+        pushData(takeInInputOrder(cur_chunks), batch_it->first, false);
         chunks_map.erase(batch_it);
         return true;
     };
@@ -71,7 +130,14 @@ bool GroupingAggregatedTransform::tryPushTwoLevelData()
             /// The bucket is no longer delayed by any of the inputs.
             /// Either we received it from all sources (where it was not empty),
             /// or we received buckets with higher id-s and no delayed bucket information.
-            if (inputs_delayed_that_bucket == 0 && std::ranges::min(last_bucket_number) >= bucket)
+            ///
+            /// Every input which can still send something has to be strictly past the bucket, not at it:
+            /// an input whose last chunk is of this bucket can send more chunks of the same bucket, they
+            /// would be merged and pushed a second time, and the keys of the bucket would be returned
+            /// twice. The in order push below relies on the same: it pushes the buckets before
+            /// `current_bucket`, and `current_bucket` only moves on when every input has read a bucket
+            /// after it.
+            if (inputs_delayed_that_bucket == 0 && everyLiveInputIsPastBucket(bucket))
             {
                 if (try_push_by_iter(chunks_map.find(bucket)))
                 {
@@ -100,7 +166,7 @@ bool GroupingAggregatedTransform::tryPushSingleLevelData()
     if (single_level_chunks.empty())
         return false;
 
-    pushData(std::move(single_level_chunks), -1, false);
+    pushData(takeInInputOrder(single_level_chunks), -1, false);
     return true;
 }
 
@@ -109,7 +175,7 @@ bool GroupingAggregatedTransform::tryPushOverflowData()
     if (overflow_chunks.empty())
         return false;
 
-    pushData(std::move(overflow_chunks), -1, true);
+    pushData(takeInInputOrder(overflow_chunks), -1, true);
     return true;
 }
 
@@ -199,7 +265,10 @@ IProcessor::Status GroupingAggregatedTransform::prepare(const UpdatedInputPorts 
         for (size_t input_num = 0; input_num < num_inputs; ++input_num, ++in)
         {
             if (in->isFinished())
+            {
+                forgetOutOfOrderBucketsOfInput(input_num);
                 continue;
+            }
 
             finished = false;
 
@@ -273,6 +342,14 @@ IProcessor::Status GroupingAggregatedTransform::prepare(const UpdatedInputPorts 
     return Status::Finished;
 }
 
+void GroupingAggregatedTransform::forgetOutOfOrderBucketsOfInput(size_t input)
+{
+    for (const auto ooo_bucket : input_out_of_order_buckets[input])
+        out_of_order_buckets[ooo_bucket]--;
+
+    input_out_of_order_buckets[input].clear();
+}
+
 void GroupingAggregatedTransform::addChunk(Chunk chunk, size_t input)
 {
     if (!chunk.hasRows())
@@ -281,22 +358,23 @@ void GroupingAggregatedTransform::addChunk(Chunk chunk, size_t input)
     if (chunk.getChunkInfos().empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Chunk info was not set for chunk in GroupingAggregatedTransform.");
 
+    const size_t arrival = next_arrival++;
+
     if (auto agg_info = chunk.getChunkInfos().get<AggregatedChunkInfo>())
     {
         Int32 bucket = agg_info->bucket_num;
         bool is_overflows = agg_info->is_overflows;
 
         if (is_overflows)
-            overflow_chunks.emplace_back(std::move(chunk));
+            overflow_chunks.emplace_back(InputChunk{input, arrival, std::move(chunk)});
         else if (bucket < 0)
-            single_level_chunks.emplace_back(std::move(chunk));
+            single_level_chunks.emplace_back(InputChunk{input, arrival, std::move(chunk)});
         else
         {
-            chunks_map[bucket].emplace_back(std::move(chunk));
+            chunks_map[bucket].emplace_back(InputChunk{input, arrival, std::move(chunk)});
             has_two_level = true;
             last_bucket_number[input] = bucket;
-            for (const auto ooo_bucket : input_out_of_order_buckets[input])
-                out_of_order_buckets[ooo_bucket]--;
+            forgetOutOfOrderBucketsOfInput(input);
             input_out_of_order_buckets[input] = agg_info->out_of_order_buckets;
             for (const auto ooo_bucket : input_out_of_order_buckets[input])
                 out_of_order_buckets[ooo_bucket]++;
@@ -304,7 +382,7 @@ void GroupingAggregatedTransform::addChunk(Chunk chunk, size_t input)
     }
     else if (chunk.getChunkInfos().get<ChunkInfoWithAllocatedBytes>())
     {
-        single_level_chunks.emplace_back(std::move(chunk));
+        single_level_chunks.emplace_back(InputChunk{input, arrival, std::move(chunk)});
     }
     else
     {
@@ -318,9 +396,11 @@ void GroupingAggregatedTransform::work()
     /// Convert single level data to two level.
     if (!single_level_chunks.empty())
     {
-        auto & src_chunk = single_level_chunks.back();
-        auto rows = src_chunk.getNumRows();
-        auto columns = src_chunk.detachColumns();
+        auto & src = single_level_chunks.back();
+        const size_t input = src.input;
+        const size_t arrival = src.arrival;
+        auto rows = src.chunk.getNumRows();
+        auto columns = src.chunk.detachColumns();
         single_level_chunks.pop_back();
         auto split_chunks = params->aggregator.convertBlockToTwoLevel(columns, rows);
 
@@ -335,7 +415,7 @@ void GroupingAggregatedTransform::work()
 
             agg_chunk.chunk.getChunkInfos().add(std::move(chunk_info));
 
-            chunks_map[bucket].emplace_back(std::move(agg_chunk.chunk));
+            chunks_map[bucket].emplace_back(InputChunk{input, arrival, std::move(agg_chunk.chunk)});
         }
     }
 }
@@ -389,6 +469,7 @@ void MergingAggregatedBucketTransform::transform(Chunk & chunk)
     res_info->is_overflows = chunks_to_merge->is_overflows;
     res_info->bucket_num = chunks_to_merge->bucket_num;
     res_info->chunk_num = chunks_to_merge->chunk_num;
+    res_info->out_of_order_buckets = chunks_to_merge->out_of_order_buckets;
     chunk.getChunkInfos().add(std::move(res_info));
 
     auto agg_chunk = params->aggregator.mergeBlocks(chunks_list, params->final, is_cancelled, dataflow_cache_updater);
@@ -412,7 +493,23 @@ SortingAggregatedTransform::SortingAggregatedTransform(size_t num_inputs_, Aggre
     , params(std::move(params_))
     , last_bucket_number(num_inputs, std::numeric_limits<Int32>::min())
     , is_input_finished(num_inputs, false)
+    , input_out_of_order_buckets(num_inputs)
 {
+}
+
+VectorWithMemoryTracking<Int32> SortingAggregatedTransform::getDelayedBucketsBefore(Int32 bucket) const
+{
+    /// This transform never delays a bucket on its own: it always pushes the smallest bucket it has.
+    /// Hence a bucket with a smaller id can be pushed after `bucket` only if it hasn't arrived yet,
+    /// and in that case the input which will deliver it has already reported it as delayed.
+    SetWithMemoryTracking<Int32> delayed;
+
+    for (const auto & buckets_of_input : input_out_of_order_buckets)
+        for (const auto delayed_bucket : buckets_of_input)
+            if (delayed_bucket < bucket && !pushed_buckets.contains(delayed_bucket))
+                delayed.insert(delayed_bucket);
+
+    return {delayed.begin(), delayed.end()};
 }
 
 bool SortingAggregatedTransform::tryPushChunk()
@@ -430,6 +527,9 @@ bool SortingAggregatedTransform::tryPushChunk()
     for (size_t input = 0; input < num_inputs; ++input)
         if (!is_input_finished[input] && last_bucket_number[input] < cur_bucket)
             return false;
+
+    it->second.getChunkInfos().get<AggregatedChunkInfo>()->out_of_order_buckets = getDelayedBucketsBefore(cur_bucket);
+    pushed_buckets.insert(cur_bucket);
 
     output.push(std::move(it->second));
     chunks.erase(it);
@@ -456,6 +556,7 @@ void SortingAggregatedTransform::addChunk(Chunk chunk, size_t from_input)
                 "SortingAggregatedTransform already got bucket with number {}", bucket);
         }
 
+        input_out_of_order_buckets[from_input] = agg_info->out_of_order_buckets;
         chunks[bucket] = std::move(chunk);
         last_bucket_number[from_input] = bucket;
     }
@@ -498,6 +599,8 @@ IProcessor::Status SortingAggregatedTransform::prepare()
         if (in->isFinished())
         {
             is_input_finished[input_num] = true;
+            /// The buckets delayed by this input cannot arrive anymore.
+            input_out_of_order_buckets[input_num].clear();
             continue;
         }
 
@@ -524,6 +627,8 @@ IProcessor::Status SortingAggregatedTransform::prepare()
         if (in->isFinished())
         {
             is_input_finished[input_num] = true;
+            /// The buckets delayed by this input cannot arrive anymore.
+            input_out_of_order_buckets[input_num].clear();
         }
         else
         {

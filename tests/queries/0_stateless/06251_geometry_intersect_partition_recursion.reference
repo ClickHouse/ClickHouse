@@ -1,0 +1,7 @@
+parallel rows, both sides wide	0
+wide rows vs crossing verticals on both sides	1
+wide rows vs 12 verticals above and 12 crossing	1
+crossing verticals on both sides vs wide rows	1
+verticals above and crossing vs split rows	1
+wide rows vs verticals above and crossing	1
+verticals above and crossing vs wide rows	1

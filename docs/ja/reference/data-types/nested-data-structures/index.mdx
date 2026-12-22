@@ -11,7 +11,7 @@ doc_type: 'guide'
 <Tip>
   **カラム名にはドットを使用しないでください**
 
-  ドットを含むカラム名、共通のドット付きプレフィックスを持つカラム、`Array` 型のカラムは、それぞれ `flatten_nested = 1` (デフォルト) でフラット化された Nested 構造の一部として解釈される場合があります。これにより、INSERT 時に予期しない配列長の検証や、名前変更の制限が発生することがあります。
+  ドットを含むカラム名、共通のドット付きプレフィックスを持つカラム、`Array` 型のカラムは、`flatten_nested` 設定の値にかかわらず、それぞれフラット化された Nested 構造の一部として解釈される場合があります。これにより、INSERT 時に予期しない配列長の検証や、名前変更の制限が発生することがあります。`MergeTree` テーブルでは、設定 `share_nested_offsets = 0` を指定してテーブルを作成した場合にのみ、この解釈を無効にできます。
 
   可能であれば、カラム名にはドットを使用しないでください。
   意図的に `Nested` のセマンティクスが必要な場合を除き、カラム名ではドットの代わりにアンダースコア (`_`) や別の区切り文字を使用してください。
@@ -57,7 +57,7 @@ VALUES
 上記の`CREATE TABLE` DDLステートメントでは、`Goals`というネストされたデータ構造を宣言しており、コンバージョン、つまり達成された目標に関するデータが含まれています。
 `visits`テーブルの各行は、0 件以上のコンバージョンに対応します。
 
-[`flatten_nested`](/ja/reference/settings/session-settings#flatten_nested)設定を`0`にすると (デフォルトは`flatten_nested=1`) 、任意のレベルのネストをサポートできます。
+[`flatten_nested`](/ja/reference/settings/session-settings/other#flatten_nested)設定を`0`にすると (デフォルトは`flatten_nested=1`) 、任意のレベルのネストをサポートできます。
 
 通常、ネストされたデータ構造を扱う場合、そのカラムはドット区切りのカラム名で指定します。
 これらのカラムは、対応する型の配列を構成します。
@@ -105,9 +105,7 @@ LIMIT 10
   ネストされたデータ構造は、長さが одинаковい複数のカラム配列の集合と考えるのが最もわかりやすいです。
 </Tip>
 
-<div id="filtering-nested-columns-in-where">
-  ### WHERE 句での Nested カラムのフィルタリング
-</div>
+### WHERE 句での Nested カラムのフィルタリング {#filtering-nested-columns-in-where}
 
 `Nested` 構造の各カラムは `Array` として格納されるため、`WHERE` 句で参照すると、個々の要素ではなく各行の配列全体が返されます。ネストされたカラムをスカラー値と直接比較することはできないため、代わりに [array functions](/ja/reference/functions/regular-functions/array-functions) を使用する必要があります。
 
@@ -199,9 +197,7 @@ LIMIT 10
 
 ネストされたデータ構造全体に対して `SELECT` を実行することはできません。明示的に指定できるのは、その一部である個々のカラムだけです。
 
-<div id="inserting-data">
-  ### データの挿入
-</div>
+### データの挿入 {#inserting-data}
 
 `INSERT` クエリでは、ネストされたデータ構造を構成する各カラム配列を、個別のカラム配列としてそれぞれ別々に渡す必要があります。挿入時には、これらの長さがすべて同じであることがシステムによって検証されます。
 
@@ -237,9 +233,7 @@ VALUES
 
 `DESCRIBE` クエリでは、ネストされたデータ構造内のカラムも同様に個別に表示されます。
 
-<div id="alter-limitations">
-  ### ALTER の制限事項
-</div>
+### ALTER の制限事項 {#alter-limitations}
 
 ネストされたデータ構造に対する `ALTER` クエリには、次の制限があります。
 

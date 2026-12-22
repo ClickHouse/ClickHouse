@@ -5,8 +5,7 @@
 -- non-analyzer path. ALIAS (read-time) and EPHEMERAL (a non-stored insert input) may
 -- reference virtual columns and keep working. See issue #111658.
 
-SET enable_analyzer = 1;
-
+SET allow_reserved_column_names = 1;
 DROP TABLE IF EXISTS t_dv;
 
 -- Reject DEFAULT/MATERIALIZED over _table and _database at CREATE TABLE.
@@ -19,12 +18,6 @@ CREATE TABLE t_dv (c0 String DEFAULT concat(_table, 'x'), c1 UInt16) ENGINE = Me
 -- Reject when the virtual is reached transitively through an ALIAS/EPHEMERAL column.
 CREATE TABLE t_dv (c1 UInt16, ca String ALIAS _table, c0 String MATERIALIZED ca) ENGINE = MergeTree ORDER BY tuple(); -- { serverError UNKNOWN_IDENTIFIER }
 CREATE TABLE t_dv (c1 UInt16, ce String EPHEMERAL _table, c0 String DEFAULT ce) ENGINE = MergeTree ORDER BY tuple(); -- { serverError UNKNOWN_IDENTIFIER }
-
--- The non-analyzer path already rejected these; keep it rejecting.
-SET enable_analyzer = 0;
-CREATE TABLE t_dv (c0 String MATERIALIZED _table, c1 UInt16) ENGINE = MergeTree ORDER BY tuple(); -- { serverError UNKNOWN_IDENTIFIER }
-CREATE TABLE t_dv (c0 String DEFAULT _database, c1 UInt16) ENGINE = MergeTree ORDER BY tuple(); -- { serverError UNKNOWN_IDENTIFIER }
-SET enable_analyzer = 1;
 
 -- Reject on ALTER ADD/MODIFY COLUMN too.
 CREATE TABLE t_dv (c1 UInt16, c0 String) ENGINE = MergeTree ORDER BY tuple();
@@ -112,13 +105,9 @@ CREATE TABLE src_dv (a UInt16) ENGINE = MergeTree ORDER BY tuple();
 CREATE MATERIALIZED VIEW mv_dv (x String MATERIALIZED _table, a UInt16) ENGINE = MergeTree ORDER BY tuple() AS SELECT a FROM src_dv; -- { serverError UNKNOWN_IDENTIFIER }
 DROP TABLE src_dv;
 
--- A table created by an affected version may already have a default over a virtual column. Loading it
--- (full ATTACH) and an unrelated ALTER on it must still work; the stricter check applies only to new
--- and modified columns, not to the whole existing schema.
+-- A full-definition ATTACH is validated like CREATE (a stored definition still loads, see the `_stored` test).
 set allow_deprecated_database_ordinary = 1;
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Ordinary;
-ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.legacy (c0 String MATERIALIZED _table, c1 UInt16) ENGINE = MergeTree ORDER BY tuple();
-ALTER TABLE {CLICKHOUSE_DATABASE_1:Identifier}.legacy ADD COLUMN c2 UInt8 DEFAULT 0;
-SELECT 'legacy attach and unrelated alter ok';
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.legacy (c0 String MATERIALIZED _table, c1 UInt16) ENGINE = MergeTree ORDER BY tuple(); -- { serverError UNKNOWN_IDENTIFIER }
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};

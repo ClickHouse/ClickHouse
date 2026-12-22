@@ -5,11 +5,10 @@
 #include <Columns/ColumnConst.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeString.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ProcessList.h>
-#include <Common/CurrentThread.h>
 
 #include <functional>
 #include <limits>
@@ -21,7 +20,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_COLUMN;
-    extern const int TIMEOUT_EXCEEDED;
 }
 
 namespace Setting
@@ -44,63 +42,56 @@ public:
             regexp_jit_min_count = context->getSettingsRef()[Setting::min_count_to_compile_regular_expression];
     }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    size_t getNumberOfArguments() const override { return 3; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 3; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
     {
-        FunctionArgumentDescriptors args{
-            {"haystack", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isStringOrFixedString), nullptr, "String or FixedString"},
-            {"pattern", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), nullptr, "String"},
-            {"replacement", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), nullptr, "String"}
-        };
-
-        validateFunctionArguments(*this, arguments, args);
-
-        return std::make_shared<DataTypeString>();
+        return "(StringOrFixedString, String, String) -> String";
     }
 
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
-        /// Resolved from the executing thread rather than captured: this instance can be stored in table
-        /// metadata and then run by any later query.
-        QueryStatusPtr process_list_element;
-        if (auto query_context = CurrentThread::tryGetQueryContext())
-            process_list_element = query_context->getProcessListElementSafe();
-
-        /// `checkTimeLimit` returns false rather than throwing under the `break` overflow mode, but a
-        /// partially rewritten string is a wrong value rather than a shorter one, so it becomes a throw.
-        std::function<void()> check_cancellation;
-        if (process_list_element)
-            check_cancellation = [&process_list_element]
-            {
-                if (!process_list_element->checkTimeLimit())
-                    throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded: elapsed time limit reached in function {}", name);
-            };
+        std::function<void()> check_cancellation = makeCancellationCheck(name);
 
         /// Before materialization: expanding a constant into a full column is itself unbounded.
         if (check_cancellation)
             check_cancellation();
 
+        const ColumnPtr column_needle = arguments[1].column;
+        const ColumnPtr column_replacement = arguments[2].column;
+
         ColumnPtr column_haystack = arguments[0].column;
         column_haystack = column_haystack->convertToFullColumnIfConst();
+
+        /// Rows keep all `n` bytes, zero padding included, as in `vectorFixedConstantConstant`.
+        if (const auto * col_haystack_fixed_full = checkAndGetColumn<ColumnFixedString>(column_haystack.get());
+            col_haystack_fixed_full && !(isColumnConst(*column_needle) && isColumnConst(*column_replacement)))
+        {
+            chassert(col_haystack_fixed_full->size() == input_rows_count);
+            const size_t n = col_haystack_fixed_full->getN();
+            auto col_haystack_string = ColumnString::create();
+            col_haystack_string->getChars().assign(col_haystack_fixed_full->getChars().begin(), col_haystack_fixed_full->getChars().end());
+            auto & offsets = col_haystack_string->getOffsets();
+            offsets.resize(input_rows_count);
+            for (size_t i = 0; i < input_rows_count; ++i)
+                offsets[i] = (i + 1) * n;
+            column_haystack = std::move(col_haystack_string);
+        }
 
         /// After materialization, so that a deadline crossed by the expansion above is observed too.
         if (check_cancellation)
             check_cancellation();
-
-        const ColumnPtr column_needle = arguments[1].column;
-        const ColumnPtr column_replacement = arguments[2].column;
 
         const ColumnString * col_haystack = checkAndGetColumn<ColumnString>(column_haystack.get());
         const ColumnFixedString * col_haystack_fixed = checkAndGetColumn<ColumnFixedString>(column_haystack.get());

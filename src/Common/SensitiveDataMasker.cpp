@@ -1,4 +1,5 @@
 #include <Common/SensitiveDataMasker.h>
+#include <Common/maskURIPassword.h>
 
 #include <set>
 #include <string>
@@ -107,6 +108,21 @@ public:
 #endif
         return m;
 
+    }
+
+    /// Whether the regexp matches `data`, without replacing anything.
+    bool matches(std::string_view data) const
+    {
+        return RE2::PartialMatch(data, regexp);
+    }
+
+    /// Whether `applyNoThrow` would replace anything in `data`, without replacing it.
+    bool matchesNoThrow(std::string_view data) const
+    {
+        if (throw_on_match)
+            return false;
+
+        return RE2::PartialMatch(data, regexp);
     }
 
     const std::string & getName() const { return name; }
@@ -222,6 +238,34 @@ size_t SensitiveDataMasker::wipeSensitiveDataThrow(std::string & data) const
     return matches;
 }
 
+std::optional<std::string> SensitiveDataMasker::tryWipeSensitiveDataThrow(std::string_view data) const
+{
+    std::optional<std::string> result;
+    size_t matches = 0;
+    for (const auto & rule : all_masking_rules)
+    {
+        /// Nothing is copied until a rule matches: the rules before it did not change `data`.
+        if (!result)
+        {
+            if (!rule->matches(data))
+                continue;
+            result.emplace(data);
+        }
+        matches += rule->applyThrow(*result);
+    }
+    if (!matches)
+        return std::nullopt;
+    return result;
+}
+
+bool SensitiveDataMasker::hasSensitiveData(std::string_view data) const
+{
+    for (const auto & rule : all_masking_rules)
+        if (rule->matchesNoThrow(data))
+            return true;
+    return false;
+}
+
 size_t SensitiveDataMasker::wipeSensitiveData(std::string & data) const
 {
     size_t matches = 0;
@@ -250,6 +294,20 @@ size_t SensitiveDataMasker::rulesCount() const
     return all_masking_rules.size();
 }
 
+
+void maskMessageText(std::string & text)
+{
+    if (auto masker = SensitiveDataMasker::getInstance())
+        masker->wipeSensitiveData(text);
+    maskSecretsInText(text);
+}
+
+void maskExplainText(std::string & text)
+{
+    if (auto masker = SensitiveDataMasker::getInstance())
+        masker->wipeSensitiveData(text);
+    maskCredentialsInText(text);
+}
 
 std::string wipeSensitiveDataAndCutToLength(std::string str, size_t max_length, bool wipe_sensitive)
 {

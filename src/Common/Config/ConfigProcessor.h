@@ -16,6 +16,7 @@
 #include <Poco/DOM/NamedNodeMap.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/DirectoryIterator.h>
+#include <Poco/Event.h>
 #include <Poco/ConsoleChannel.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
@@ -61,10 +62,10 @@ public:
     ///    * If an element has a "replace" attribute, replace the matching element with it.
     ///    * If an element has a "remove" attribute, remove the matching element.
     ///    * Else, recursively merge child elements.
-    /// 2) Determine the includes file from the config: <include_from>/path2/metrika.xml</include_from>
-    ///    If this path is not configured, use /etc/metrika.xml
+    /// 2) Determine the includes file from the config: <include_from>/path2/substitutions.xml</include_from>
+    ///    If this path is not configured, no substitutions file is used.
     /// 3) Replace elements matching the "<foo incl="bar"/>" pattern with
-    ///    "<foo>contents of the clickhouse/bar element in metrika.xml</foo>"
+    ///    "<foo>contents of the clickhouse/bar element in the includes file</foo>"
     /// 4) If zk_node_cache is non-NULL, replace elements matching the "<foo from_zk="/bar">" pattern with
     ///    "<foo>contents of the /bar ZooKeeper node</foo>".
     ///    If has_zk_includes is non-NULL and there are such elements, set has_zk_includes to true.
@@ -73,18 +74,6 @@ public:
         zkutil::ZooKeeperNodeCache * zk_node_cache = nullptr,
         const Coordination::EventPtr & zk_changed_event = nullptr,
         bool is_config_changed = true);
-
-    static void processIncludes(
-        XMLDocumentPtr & config,
-        const Substitutions & substitutions,
-        const std::string & include_from_path,
-        bool throw_on_bad_incl,
-        Poco::XML::DOMParser & dom_parser,
-        const LoggerPtr & log,
-        std::unordered_set<std::string> * contributing_zk_paths = {},
-        std::vector<std::string> * contributing_files = {},
-        zkutil::ZooKeeperNodeCache * zk_node_cache = {},
-        const Coordination::EventPtr & zk_changed_event = {});
 
     static XMLDocumentPtr parseConfig(const std::string & config_path, Poco::XML::DOMParser & dom_parser);
 
@@ -129,6 +118,13 @@ public:
 #endif
     );
 
+    /// Loads the encryption keys from `encryption_codecs` of the configuration, if it has them, and decrypts its
+    /// elements with the `encrypted_by` attribute. `savePreprocessedConfig` does it after it has written the file;
+    /// this is for a caller that needs the values and must not write anything, such as a tool that looks at the
+    /// configuration of a server. With `skip_zk_encryption_keys`, nothing is done if the keys are to be taken from
+    /// ZooKeeper. In a build without SSL there is no encryption, and nothing is done.
+    static void decryptConfig(LoadedConfig & loaded_config, bool skip_zk_encryption_keys = false);
+
     /// Set path of main config.xml. It will be cut from all configs placed to preprocessed_configs/
     static void setConfigPath(const std::string & config_path);
 
@@ -144,7 +140,7 @@ public:
     static std::string encryptValue(const std::string & codec_name, const std::string & value);
 
     /// Decrypt value
-    static std::string decryptValue(const std::string & codec_name, const std::string & value);
+    static Poco::XML::XMLString decryptValue(std::string_view codec_name, std::string_view value);
 #endif
 
     static inline const auto SUBSTITUTION_ATTRS = {"incl", "from_zk", "from_env"};
@@ -173,11 +169,11 @@ private:
     static void decryptEncryptedElements(LoadedConfig & loaded_config);
 
     /// Determine if there is a node starting inside config_root which has a descendant with a given attribute
-    static bool hasNodeWithAttribute(Poco::XML::Node * config_root, const std::string & attribute_name);
+    static bool hasNodeWithAttribute(Poco::XML::Node * config_root, const Poco::XML::XMLString & attribute_name);
     /// Determine if there is a node starting inside config_root with a given node_name which has a descendant with a given attribute
-    static bool hasNodeWithNameAndChildNodeWithAttribute(Poco::XML::Node * config_root, const std::string & node_name, const std::string & attribute_name);
+    static bool hasNodeWithNameAndChildNodeWithAttribute(Poco::XML::Node * config_root, std::string_view node_name, const Poco::XML::XMLString & attribute_name);
     /// Determine if there is a node in loaded_config with a given node_name which has a descendant with a given attribute
-    static bool hasNodeWithNameAndChildNodeWithAttribute(LoadedConfig & loaded_config, const std::string & node_name, const std::string & attribute_name);
+    static bool hasNodeWithNameAndChildNodeWithAttribute(LoadedConfig & loaded_config, std::string_view node_name, const Poco::XML::XMLString & attribute_name);
 #endif
 
     void hideRecursive(Poco::XML::Node * config_root);
@@ -188,6 +184,18 @@ private:
     /// If config root node name is not 'clickhouse' and merging config's root node names doesn't match, bypasses merging and returns false.
     /// For compatibility root node 'yandex' considered equal to 'clickhouse'.
     bool merge(XMLDocumentPtr config, XMLDocumentPtr with);
+
+    static void processIncludes(
+        XMLDocumentPtr & config,
+        const Substitutions & substitutions,
+        const std::string & include_from_path,
+        bool throw_on_bad_incl,
+        Poco::XML::DOMParser & dom_parser,
+        const LoggerPtr & log,
+        std::unordered_set<std::string> * contributing_zk_paths,
+        std::vector<std::string> * contributing_files,
+        zkutil::ZooKeeperNodeCache * zk_node_cache,
+        const Coordination::EventPtr & zk_changed_event);
 
     static void doIncludesRecursive(
             XMLDocumentPtr config,

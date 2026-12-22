@@ -67,8 +67,12 @@ ASTPtr timeSeriesDurationToAST(Decimal64 duration, const DataTypePtr & timestamp
     if (isDateTime64(timestamp_data_type) || isDecimal(timestamp_data_type))
     {
         auto scale = getDecimalScale(*timestamp_data_type);
+        /// Wrap with `toDecimal128` because parsing a string as `Decimal64` is limited to 18 digits,
+        /// which rejects durations of 10^9 seconds or more for `DateTime64(9)` even though they fit into `Int64`.
         String str = toString(duration, scale);
-        return timeSeriesDurationASTCast(make_intrusive<ASTLiteral>(std::move(str)), timestamp_data_type);
+        return timeSeriesDurationASTCast(
+            makeASTFunction("toDecimal128", make_intrusive<ASTLiteral>(std::move(str)), make_intrusive<ASTLiteral>(scale)),
+            timestamp_data_type);
     }
     else
     {
@@ -77,9 +81,15 @@ ASTPtr timeSeriesDurationToAST(Decimal64 duration, const DataTypePtr & timestamp
 }
 
 
-ASTPtr timeSeriesScalarToAST(Float64 value, const DataTypePtr & scalar_data_type)
+ASTPtr timeSeriesScalarToAST(Float64 value)
 {
-    return timeSeriesScalarASTCast(make_intrusive<ASTLiteral>(value), scalar_data_type);
+    return make_intrusive<ASTLiteral>(value);
+}
+
+
+ASTPtr timeSeriesNoTagsGroupToAST()
+{
+    return makeASTFunction("CAST", make_intrusive<ASTLiteral>(0u), make_intrusive<ASTLiteral>("UInt64"));
 }
 
 
@@ -148,22 +158,9 @@ ASTPtr timeSeriesDurationASTCast(ASTPtr && ast, const DataTypePtr & timestamp_da
 }
 
 
-ASTPtr timeSeriesScalarASTCast(ASTPtr && ast, const DataTypePtr & scalar_data_type)
+ASTPtr timeSeriesScalarASTCast(ASTPtr && ast)
 {
-    WhichDataType which_data_type{scalar_data_type};
-    if (which_data_type.isFloat64())
-    {
-        return makeASTFunction("toFloat64", std::move(ast));
-    }
-    else if (which_data_type.isFloat32())
-    {
-        return makeASTFunction("toFloat32", std::move(ast));
-    }
-    else
-    {
-        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Can't cast {} to the scalar type {}",
-                        ast->formatForLogging(), scalar_data_type->getName());
-    }
+    return makeASTFunction("toFloat64", std::move(ast));
 }
 
 }

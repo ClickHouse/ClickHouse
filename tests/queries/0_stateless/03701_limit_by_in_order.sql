@@ -1,5 +1,4 @@
 -- In order version of LIMIT BY works only if analyzer enabled
-SET enable_analyzer = 1;
 SET explain_query_plan_default = 'legacy';
 SET query_plan_push_limit_by_into_sort = 1;
 
@@ -11,8 +10,8 @@ INSERT INTO 03701_unsorted SELECT intDiv(number, 2), number, '2025-05-05' FROM n
 INSERT INTO 03701_unsorted SELECT intDiv(number, 3) + 10, number, '2025-05-06' FROM numbers(9);
 INSERT INTO 03701_unsorted SELECT number + 50, number, '2025-05-07' FROM numbers(500);
 
--- DISTINCT for explain outputs are required due to parallel replicas tests, as there
--- are created multiple LimitByTransforms (pushed down to replicas and the global one)
+-- `DISTINCT` removes repeated processor names from the explain output because parallel replicas can create
+-- several `LIMIT BY` transforms, both on the replicas and in the global pipeline.
 
 SELECT DISTINCT 'Unsorted ORDER BY key LIMIT BY key: ' || replaceRegexpOne(trim(BOTH ' ' FROM explain), ' × \\d+$', '')
 FROM (EXPLAIN PIPELINE SELECT key FROM 03701_unsorted ORDER BY key LIMIT 1 BY key LIMIT 10)
@@ -96,7 +95,7 @@ OPTIMIZE TABLE 03701_sorted FINAL;
 -- For now, we intentionally do not use in order LIMIT BY for parallel replicas.
 SELECT DISTINCT 'Sorted w/o ORDER BY: ' || replaceRegexpOne(trim(BOTH ' ' FROM explain), ' × \\d+$', '')
 FROM (EXPLAIN PIPELINE SELECT key FROM 03701_sorted LIMIT 1 BY key LIMIT 10 SETTINGS enable_parallel_replicas = 0)
-WHERE explain LIKE '%LimitBy%Transform';
+WHERE explain LIKE '%LimitBySortedStreamTransform%';
 
 SELECT '';
 
