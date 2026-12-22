@@ -6,6 +6,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
+#include <base/unaligned.h>
 
 #if USE_DATASKETCHES
 #include <Columns/ColumnDecimal.h>
@@ -78,6 +79,17 @@ PuffinColumnHllSketch::Serialized serializeSketch(const datasketches::hll_sketch
 
 datasketches::hll_sketch deserializeHllSketch(std::string_view bytes)
 {
+    if (bytes.size() >= datasketches::hll_constants::HLL_BYTE_ARR_START)
+    {
+        const auto mode = static_cast<uint8_t>(bytes[datasketches::hll_constants::MODE_BYTE]);
+        const auto aux_count = unalignedLoad<UInt32>(bytes.data() + datasketches::hll_constants::AUX_COUNT_INT);
+        if ((mode & 0x3) == datasketches::HLL && ((mode >> 2) & 0x3) != datasketches::HLL_4 && aux_count != 0)
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "Cannot deserialize HLL sketch: only an array of 4-bit registers can have auxiliary entries, but this one has {}",
+                aux_count);
+    }
+
     try
     {
         return datasketches::hll_sketch::deserialize(bytes.data(), bytes.size());
