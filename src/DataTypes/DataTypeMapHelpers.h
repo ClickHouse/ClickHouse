@@ -68,7 +68,7 @@ struct MapKeySubcolumnSplit
     DataTypePtr owner_type;
 
     /// Full column name of the enclosing `Map` owner (e.g. `"t.m"` for `t.m.key_a`, or `"m"` for `m.key_a`).
-    String getOwnerColumnName(const String & name_in_storage) const;
+    [[nodiscard]] String getOwnerColumnName(const String & name_in_storage) const;
 };
 
 /// If `subcolumn_name` resolves to a dynamic `Map` key-value subcolumn (`key_<k>`) of
