@@ -3,7 +3,8 @@
 # A read of Parquet files with `file()` or `url()` reports the rows of the row groups left after pruning as the total number
 # of rows to read, so that the progress of the query is known. With several files, the total is reported once every file is
 # opened, so that it is never higher than the rows of the files: a total can't be lowered, and `max_rows_to_read` checks it.
-# Whatever the order the files are opened in, the total ends equal to the rows read.
+# Whatever the order the files are opened in, the total ends equal to the rows read. A single file split between several
+# streams knows the rows of all its parts, so without a filter it reports the total before reading.
 # https://github.com/ClickHouse/ClickHouse/issues/132584
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -55,22 +56,36 @@ function rows()
         | grep -i '^X-ClickHouse-Summary' | grep -oE '"(read_rows|total_rows_to_read)":"[0-9]+"' | paste -sd ' '
 }
 
-# Prints 1 if a progress header sent during a read of 6 files of 10000 rows, in one stream, had a total while at most
-# 50000 rows were read, that is, before the last file was opened.
-function total_before_last_file()
+# Prints 1 if a progress header sent during the query had a total while at most `$2` rows were read.
+function has_early_total()
 {
     ${CLICKHOUSE_CURL} -sS -D - -o /dev/null \
         "${CLICKHOUSE_URL}&wait_end_of_query=1&send_progress_in_http_headers=1&http_headers_progress_interval_ms=0" \
-        -d "$1 SETTINGS use_query_condition_cache = 0, use_query_cache = 0, max_threads = 1" \
+        -d "$1 SETTINGS use_query_condition_cache = 0, use_query_cache = 0 $3" \
         | grep -i '^X-ClickHouse-Progress' | grep '"total_rows_to_read"' \
-        | sed -E 's/.*"read_rows":"([0-9]+)".*/\1/' | awk '$1 <= 50000 { found = 1 } END { print found + 0 }'
+        | sed -E 's/.*"read_rows":"([0-9]+)".*/\1/' | awk -v max_rows="$2" '$1 <= max_rows { found = 1 } END { print found + 0 }'
 }
 
 PATH_IN_USER_FILES="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
-# With more than one thread, a single file is read by several streams, a few row groups each.
 echo "one file"
 rows "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/same/f_1.parquet')"
+# With more than one thread, a file of several row groups is split between the streams, a few row groups each. The first
+# stream reports the total, and may start late, so try a few times. Waiting for the last of the 8 parts (of 10 row groups
+# of 1000 rows) to be opened would mean that more than 5000 rows are read first.
+echo "one file read by two streams: the total is known early"
+for _ in {1..10}; do
+    early_total=$(has_early_total "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/groups/g.parquet')" 5000 ", max_threads = 2")
+    [[ "$early_total" == 1 ]] && break
+done
+echo "$early_total"
+echo "one file read by two streams: a LIMIT bounds the total"
+for _ in {1..10}; do
+    total=$(rows "SELECT x FROM file('${PATH_IN_USER_FILES}/groups/g.parquet') LIMIT 5000" ", max_threads = 2, max_block_size = 1000" \
+        | grep -oE '"total_rows_to_read":"[1-9][0-9]*"')
+    [[ -n "$total" ]] && break
+done
+echo "$total"
 echo "row groups pruned by statistics"
 rows "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/groups/g.parquet') WHERE x < 3000" ", max_threads = 1"
 rows "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/groups/g.parquet') WHERE x < 3000" ", max_threads = 4"
@@ -79,7 +94,7 @@ rows "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/same/*.parquet')"
 rows "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/same/*.parquet')" ", max_threads = 1"
 rows "SELECT count() FROM file('${PATH_IN_USER_FILES}/same/*.parquet')"
 echo "several files: no total before the last file"
-total_before_last_file "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/same/*.parquet')"
+has_early_total "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/same/*.parquet')" 50000 ", max_threads = 1"
 # `numbers` checks `max_rows_to_read` against the total of the whole query, which must not be higher than the rows read.
 echo "files that differ in rows per byte, joined to a source that checks max_rows_to_read"
 rows "SELECT count() FROM numbers(1) AS n CROSS JOIN file('${PATH_IN_USER_FILES}/dense_first/r_{1,2,3,4,5}.parquet', Parquet, 'x UInt64') AS f" \

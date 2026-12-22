@@ -1,5 +1,9 @@
 one file
 "read_rows":"10000" "total_rows_to_read":"10000"
+one file read by two streams: the total is known early
+1
+one file read by two streams: a LIMIT bounds the total
+"total_rows_to_read":"5000"
 row groups pruned by statistics
 "read_rows":"3000" "total_rows_to_read":"3000"
 "read_rows":"3000" "total_rows_to_read":"3000"
