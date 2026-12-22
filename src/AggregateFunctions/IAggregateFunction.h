@@ -1212,10 +1212,7 @@ private:
                 size_t row = row_begin + j * range_size + offset;
                 size_t idx = j * 256 + key[row];
                 if (unlikely(!has_data[idx]))
-                {
-                    new (&places[idx]) Data;
                     has_data[idx] = true;
-                }
                 func.add(reinterpret_cast<char *>(&places[idx]), columns, row, nullptr);
             }
         }
