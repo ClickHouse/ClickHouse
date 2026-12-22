@@ -4,6 +4,7 @@
 #include <future>
 #include <mutex>
 #include <optional>
+#include <unordered_set>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/re2.h>
@@ -17,11 +18,14 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Formats/FormatFilterInfo.h>
+#include <Interpreters/FileCache/FileCacheKey.h>
 
 namespace DB
 {
 
 class SchemaCache;
+
+FileCacheKey getObjectStorageFileCacheKey(const IObjectStorage & object_storage, const String & path, const String & content_token);
 
 struct LazyObjectStorageFileRegistry;
 using LazyObjectStorageFileRegistryPtr = std::shared_ptr<LazyObjectStorageFileRegistry>;
@@ -95,6 +99,25 @@ private:
     std::atomic<size_t> index = 0;
 };
 
+/// The state shared by the sources that read the buckets of one object, see `DeferredObjectSplit`.
+struct SplitObjectReadState
+{
+    explicit SplitObjectReadState(size_t num_buckets_) : num_buckets(num_buckets_) {}
+
+    const size_t num_buckets;
+
+    /// The buckets that the sources are done with: read to the end, or skipped without reading.
+    /// The object counts as finished with the last of them, see `StorageObjectStorageSource::addFinishedObjectBytes`.
+    std::atomic<size_t> buckets_finished{0};
+
+    std::mutex mutex;
+    /// The query condition cache entry describes the whole object, so it is written only after all buckets are read.
+    bool can_write_query_condition_cache TSA_GUARDED_BY(mutex) = true;
+    size_t total_row_groups TSA_GUARDED_BY(mutex) = 0;
+    std::unordered_set<size_t> matched_row_groups TSA_GUARDED_BY(mutex);
+    size_t buckets_read TSA_GUARDED_BY(mutex) = 0;
+};
+
 class StorageObjectStorageSource final : public ISource
 {
     friend class ObjectStorageQueueSource;
@@ -141,6 +164,13 @@ public:
 
     void onFinish() override;
 
+    /// The source of the lazy branch of lazy materialization reads the rows already selected by the main branch,
+    /// and a partial result still needs them, so such a source must not stop on `CancelReason::PartialResult`.
+    void keepReadingOnPartialResult() { keep_reading_on_partial_result = true; }
+
+    void cancel(CancelReason reason) noexcept override;
+    using ISource::cancel;
+
     static std::shared_ptr<IObjectIterator> createFileIterator(
         StorageObjectStorageConfigurationPtr configuration,
         const StorageObjectStorageQuerySettings & query_settings,
@@ -179,6 +209,13 @@ public:
     static std::optional<String> makeQueryConditionCacheKey(const ObjectInfo & object_info, bool is_data_lake);
     static std::optional<String> makeQueryConditionCacheKey(const String & identifier, const ObjectInfo & object_info, bool is_data_lake);
 
+    static UUID getQueryConditionCacheTableId(
+        const StorageID & storage_id,
+        const StorageObjectStorageConfiguration & configuration,
+        const StorageSnapshotPtr & storage_snapshot,
+        const FormatFilterInfo & format_filter_info,
+        const std::optional<FormatSettings> & format_settings);
+
 protected:
     StorageID storage_id;
     const String name;
@@ -190,6 +227,7 @@ protected:
     const UInt64 max_block_size;
     const bool need_only_count;
     const bool count_in_one_chunk;
+    bool keep_reading_on_partial_result = false;
     FormatParserSharedResourcesPtr parser_shared_resources;
     FormatFilterInfoPtr format_filter_info;
     /// The `table_id` of the query condition cache entries (see `QueryConditionCache::getTableIdForFileEntries`).
@@ -331,6 +369,10 @@ protected:
 
     std::future<ReaderHolder> createReaderAsync();
 
+    /// Adds the matching row groups of a split object's bucket; the source finishing the last bucket writes the cache entry.
+    void finishReadingSplitObjectBucket(
+        const ObjectInfo & object_info, const IInputFormat & input_format, const std::optional<String> & query_condition_cache_key);
+
     /// While the sources read their files, the readers of the next files are created ahead: such a reader
     /// takes its file from the iterator, opens it and starts to read it. It does not belong to the source
     /// that created it: the sources of one iterator share these readers, and the source that needs a reader
@@ -389,7 +431,8 @@ private:
         const std::string & path_to_archive,
         const std::string & path_in_archive,
         std::optional<size_t> read_source_index,
-        std::optional<size_t> archive_entry_index);
+        std::optional<size_t> archive_entry_index,
+        std::optional<size_t> listed_archive_size);
 
     ClusterFunctionReadTaskCallback callback;
     ObjectInfos buffer;
