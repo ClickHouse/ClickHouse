@@ -38,6 +38,7 @@
 #include <Parsers/parseQuery.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StreamingSQLSecurity.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/FailPoint.h>
@@ -1483,7 +1484,7 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
             database = DatabaseCatalog::instance().getDatabase(table_name.database);
 
         /// We must be able to find the database now (either because it has been just created or because it existed before this RESTORE).
-        StoragePtr storage = database->getTable(resolved_id.table_name, context);
+        StoragePtr storage = resolveStorageProxyLoading(database->getTable(resolved_id.table_name, context));
 
         /// We will keep the table lock until this RESTORE finishes.
         auto table_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
