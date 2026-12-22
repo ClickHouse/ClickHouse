@@ -1,5 +1,6 @@
 #pragma once
 
+#include <span>
 #include <functional>
 #include <iosfwd>
 #include <string_view>

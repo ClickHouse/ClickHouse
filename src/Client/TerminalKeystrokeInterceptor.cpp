@@ -7,6 +7,8 @@
 #include <IO/Operators.h>
 
 #include <mutex>
+#include <ostream>
+#include <utility>
 #include <base/defines.h>
 
 #if defined(OS_WINDOWS)
@@ -73,7 +75,7 @@ std::unique_ptr<TerminalState> enterRawMode(int fd)
     return state;
 }
 
-void restoreMode(int fd, const TerminalState & state)
+void restoreMode(int fd, const TerminalState & state, bool /* flush_input */)
 {
     if (!SetConsoleMode(toConsoleHandle(fd), state.console_mode))
         throw Exception(
@@ -142,23 +144,25 @@ std::unique_ptr<TerminalState> enterRawMode(int fd)
     raw.c_lflag &= ~(ECHO | ICANON);
     raw.c_cc[VMIN] = 0;
     raw.c_cc[VTIME] = 1;
-    if (tcsetattr(fd, TCSAFLUSH, &raw))
+    if (tcsetattr(fd, TCSANOW, &raw))
         throw ErrnoException(
             ErrorCodes::SYSTEM_ERROR, "Cannot set terminal to the raw mode for the terminal referred to by file descriptor '{}'", fd);
 
     return state;
 }
 
-void restoreMode(int fd, const TerminalState & state)
+void restoreMode(int fd, const TerminalState & state, bool flush_input)
 {
-    if (tcsetattr(fd, TCSAFLUSH, &state.attributes))
+    /// `TCSAFLUSH` drops input queued while the interceptor ran, so a confirmation cannot be
+    /// answered by text typed ahead; the normal prompt keeps `TCSANOW` so split keys survive.
+    if (tcsetattr(fd, flush_input ? TCSAFLUSH : TCSANOW, &state.attributes))
         throw ErrnoException(
             ErrorCodes::SYSTEM_ERROR,
             "Cannot set terminal to the original (canonical) mode for the terminal referred to by file descriptor '{}'",
             fd);
 }
 
-bool readKeystroke(int fd, char & ch)
+[[maybe_unused]] bool readKeystroke(int fd, char & ch)
 {
     int available = 0;
     if (ioctl(fd, FIONREAD, &available) < 0)
@@ -214,7 +218,7 @@ void TerminalKeystrokeInterceptor::startIntercept()
     intercept_thread = std::make_unique<std::thread>(&TerminalKeystrokeInterceptor::run, this, callbacks);
 }
 
-void TerminalKeystrokeInterceptor::stopIntercept()
+void TerminalKeystrokeInterceptor::stopIntercept(bool flush_input)
 {
     std::unique_lock<std::mutex> lock(mutex);
     {
@@ -230,7 +234,7 @@ void TerminalKeystrokeInterceptor::stopIntercept()
 
     if (orig_terminal_state)
     {
-        restoreMode(fd, *orig_terminal_state);
+        restoreMode(fd, *orig_terminal_state, flush_input);
         orig_terminal_state.reset();
     }
 }
@@ -254,8 +258,17 @@ void TerminalKeystrokeInterceptor::run(TerminalKeystrokeInterceptor::CallbackMap
     }
 }
 
-void TerminalKeystrokeInterceptor::runImpl(const DB::TerminalKeystrokeInterceptor::CallbackMap & map) const
+std::string TerminalKeystrokeInterceptor::takeUnhandledInput()
 {
+    std::unique_lock<std::mutex> lk(stop_requested_mutex);
+    return std::exchange(unhandled_input, {});
+}
+
+void TerminalKeystrokeInterceptor::runImpl(const DB::TerminalKeystrokeInterceptor::CallbackMap & map)
+{
+#if defined(OS_WINDOWS)
+    /// The console keys that `readKeystroke` cannot spell as ASCII are dropped, so the text typed ahead could not be
+    /// replayed as it was typed: it is thrown away, as before.
     char ch = 0;
     if (readKeystroke(fd, ch))
     {
@@ -266,6 +279,31 @@ void TerminalKeystrokeInterceptor::runImpl(const DB::TerminalKeystrokeIntercepto
             fn();
         }
     }
+#else
+    int available = 0;
+    if (ioctl(fd, FIONREAD, &available) < 0)
+        throw DB::ErrnoException(DB::ErrorCodes::SYSTEM_ERROR, "ioctl({}, FIONREAD)", fd);
+
+    if (available <= 0)
+        return;
+
+    /// Read everything available at once, so a multi-byte key is not split.
+    std::string bytes(static_cast<size_t>(available), '\0');
+    ssize_t res = read(fd, bytes.data(), bytes.size());  /// NOLINT(clang-analyzer-unix.BlockInCriticalSection)
+    for (ssize_t i = 0; i < res; ++i)
+    {
+        /// A space typed after other text, or pasted along with it, is part of that text, not the hotkey.
+        bool is_text = bytes[i] == ' ' && (!unhandled_input.empty() || res > 1);
+        auto it = is_text ? map.end() : map.find(bytes[i]);
+        if (it != map.end())
+        {
+            auto fn = it->second;
+            fn();
+        }
+        else
+            unhandled_input += bytes[i];
+    }
+#endif
 }
 
 }

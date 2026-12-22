@@ -1729,6 +1729,14 @@ void LineReader::addQueryToHistory(const String & query)
     appendHistoryEntry(AIAgentDisplay::sanitizeForTerminal(query), /*is_sql=*/ true);
 }
 
+void LineReader::addTypedInput(const String & bytes)
+{
+    /// The editor's terminal keeps the state of an unfinished UTF-8 character or escape sequence
+    /// between reads and waits for the rest of it with its escape delay, so even a split sequence
+    /// is completed by the keys typed live after it.
+    line_editor.pushPendingInput(bytes);
+}
+
 void LineReader::appendHistoryEntry(const String & entry, bool is_sql)
 {
     /// Several clients can use the same history file: saving the history merges the entries of the file
