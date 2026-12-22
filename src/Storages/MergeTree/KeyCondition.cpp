@@ -766,7 +766,7 @@ static bool isLogicalOperator(const String & func_name)
 ///   - An "atom" (relational operator, constant, expression)
 ///   - A logical constant expression
 ///   - Any other function
-static ASTPtr cloneASTWithInversionPushDown(const ASTPtr node, const bool need_inversion = false)
+static ASTPtr cloneASTWithInversionPushDown(const ASTPtr & node, const bool need_inversion = false)
 {
     const ASTFunction * func = node->as<ASTFunction>();
 
@@ -6397,6 +6397,11 @@ void KeyCondition::extractBinaryComparisonAtoms(
             extractIsNullAtomForNotDistinctFrom(func.getArgumentAt(1 - const_arg_pos), info, group);
             return;
         }
+
+        /// The native `Variant` comparison (`use_variant_default_implementation_for_comparisons = 0`)
+        /// compares NULL as a value, and its result cannot be NULL.
+        if (!canContainNull(*func.getDAGNode()->result_type))
+            return;
 
         group.atoms.emplace_back(RPNElement::ALWAYS_FALSE);
         return;

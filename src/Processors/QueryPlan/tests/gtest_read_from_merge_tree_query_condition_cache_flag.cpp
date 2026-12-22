@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <Core/Defines.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Databases/DatabaseMemory.h>
 #include <IO/ReadBufferFromString.h>

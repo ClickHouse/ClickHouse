@@ -81,16 +81,16 @@ public:
     };
 
     /// From file descriptor
-    StorageFile(int table_fd_, CommonArguments args);
+    StorageFile(int table_fd_, const CommonArguments & args);
 
     /// From user's file
-    StorageFile(FileSource file_source_, CommonArguments args);
+    StorageFile(FileSource file_source_, const CommonArguments & args);
     StorageFile(FileSource file_source_, bool distributed_processing_, CommonArguments args);
 
     /// From table in database
-    StorageFile(const std::string & relative_table_dir_path, CommonArguments args);
+    StorageFile(const std::string & relative_table_dir_path, const CommonArguments & args);
 
-    explicit StorageFile(CommonArguments args);
+    explicit StorageFile(const CommonArguments & args);
 
     std::string getName() const override { return "File"; }
 
@@ -212,7 +212,7 @@ private:
         const ContextPtr & context,
         const std::optional<ArchiveInfo> & archive_info = std::nullopt);
 
-    void setStorageMetadata(CommonArguments args);
+    void setStorageMetadata(const CommonArguments & args);
 
     Strings getPathsSnapshot() const;
 
@@ -541,6 +541,11 @@ public:
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
     void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
     bool canUpdatePrewhereInfoMultipleTimes() const override { return false; }
+
+    /// Removes only the PREWHERE inputs that the steps above do not use.
+    bool canRemoveUnusedColumns() const override;
+    RemoveUnusedColumnsResult removeUnusedColumns(
+        const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
 
     /// TopN dynamic filtering: only the Parquet reader consumes `FormatFilterInfo::top_k_filter`,
     /// and only for a sort column it physically reads from the file.

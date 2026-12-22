@@ -110,6 +110,7 @@ public:
     void describeActions(FormatSettings & settings) const override;
 
     [[nodiscard]] UInt64 getLimit() const { return limit; }
+    [[nodiscard]] UInt64 getLimitWithTies() const { return limit_with_ties; }
     /// Add limit or change it to lower value.
     void updateLimit(size_t limit_);
     /// the step above needs only the first rows and the rows equal to the last of them
