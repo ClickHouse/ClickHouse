@@ -542,8 +542,7 @@ public:
 
     bool isSettingLikeParameter(const String & name) override
     {
-        /// Empty parameter appears when URL like ?&a=b or a=b&&c=d. Just skip them for user's convenience.
-        if (name.empty())
+        if (!ImplWithContext::isSettingLikeParameter(name))
             return false;
 
         /// Parameters of other Prometheus-compatible servers; `nocache` and `partial_response=false` are mapped in getSettingsFromParams.
@@ -551,9 +550,8 @@ public:
         if (ignored_param_names.contains(name) || unsupported_param_names.contains(name))
             return false;
 
-        /// Some parameters (default_format, everything used in the code above) do not belong to the
-        /// Settings class. `limit` is defined by Prometheus on these endpoints, so it must not fall through to the ClickHouse setting.
-        static const NameSet reserved_param_names{"user", "password", "query", "time", "start", "end", "step", "match[]", "limit", "limit_per_metric", "metric", "lookback_delta", "database", "table"};
+        /// `limit` is defined by Prometheus on these endpoints, so it must not fall through to the ClickHouse setting.
+        static const NameSet reserved_param_names{"query", "time", "start", "end", "step", "match[]", "limit", "limit_per_metric", "metric", "lookback_delta"};
         return !reserved_param_names.contains(name);
     }
 

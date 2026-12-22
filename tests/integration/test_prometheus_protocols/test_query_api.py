@@ -582,6 +582,27 @@ def test_generated_sql_always_runs_with_materialized_cte():
         )
 
 
+def test_reserved_request_parameters():
+    node.query("CREATE ROLE prometheus_query_role")
+    try:
+        node.query("CREATE USER prometheus_query_user")
+        node.query("GRANT SELECT ON default.* TO prometheus_query_role")
+        node.query("GRANT prometheus_query_role TO prometheus_query_user")
+        for params in (
+            {"user": "prometheus_query_user", "role": "prometheus_query_role"},
+            {"query_id": str(uuid.uuid4())},
+            {"stacktrace": "1"},
+            {"quota_key": "prometheus_query_quota"},
+        ):
+            response = get_response_to_http_api_query(
+                node.ip_address, 9093, "/api/v1/query", "vector(1)", 150, params=params,
+            )
+            assert response.status_code == 200, response.text
+    finally:
+        node.query("DROP USER IF EXISTS prometheus_query_user")
+        node.query("DROP ROLE prometheus_query_role")
+
+
 # Parameters of other Prometheus-compatible servers that are safe to ignore don't change the result.
 def test_ignored_params():
     query = 'foo{shape="square"}'
