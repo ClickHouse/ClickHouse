@@ -55,6 +55,8 @@
 0	\N	Nullable(UInt64)	1
 1	0	Nullable(UInt64)	2
 2	1	Nullable(UInt64)	\N
+[0,2]	{'a':0,'b':2}	[(0,1),(2,2)]
+[true,false,false]	[0,2]
 1	1	1	1	0	0	0	0
 1
 1	5	Nullable(UInt64)	42	Nullable(UInt64)	5	42
