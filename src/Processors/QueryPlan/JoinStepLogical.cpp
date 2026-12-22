@@ -3273,13 +3273,43 @@ static void checkReaderRecoversInputSlots(const JoinExpressionActions & expressi
     }
 }
 
-/// Bits of the flags byte written by `JoinStepLogical::serialize`. A reader that does not know a bit
-/// ignores it, so adding one keeps both directions of the wire compatible.
+/// The source assignments of the join expressions as pairs of a node id and a mask of the relations 0 and 1,
+/// in the order of the node ids.
+static VectorWithMemoryTracking<std::pair<size_t, UInt64>> getSerializedSourceAssignments(
+    const JoinExpressionActions & expression_actions, const UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> & node_to_id)
+{
+    VectorWithMemoryTracking<std::pair<size_t, UInt64>> assignments;
+    for (const auto & [node, sources] : expression_actions.getSourceAssignments())
+    {
+        auto it = node_to_id.find(node);
+        if (it == node_to_id.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot find node '{}' in node map", node->result_name);
+
+        UInt64 mask = 0;
+        for (size_t relation : sources)
+        {
+            if (relation > 1)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "Expression {} of a join has the source relations {}, expected only 0 and 1", node->result_name, toString(sources));
+            mask |= UInt64(1) << relation;
+        }
+        assignments.emplace_back(it->second, mask);
+    }
+    std::ranges::sort(assignments);
+    return assignments;
+}
+
+/// Bits of the flags byte written by `JoinStepLogical::serialize`. A reader that does not know the first bit
+/// ignores it. The second bit adds bytes to the step, so only step version 3 and above writes it.
 static constexpr UInt8 JOIN_LOGICAL_FLAG_DISJUNCTIONS_OPTIMIZATION_APPLIED = 1 << 0;
+static constexpr UInt8 JOIN_LOGICAL_FLAG_HAS_SOURCE_ASSIGNMENTS = 1 << 1;
 
 void JoinStepLogical::serialize(Serialization & ctx) const
 {
-    /// The checks of the input bindings run before the first byte.
+    auto actions_dag = expression_actions.getActionsDAG();
+    const auto node_to_id = actions_dag->getNodeToIdMap();
+
+    /// The checks of the input bindings and of the peer run before the first byte.
     expression_actions.checkInputSlots(input_headers);
     checkReaderRecoversInputSlots(expression_actions, input_headers);
     if (ctx.step_version < 2 && headersShareColumnName(*input_headers.front(), *input_headers.back()))
@@ -3288,13 +3318,22 @@ void JoinStepLogical::serialize(Serialization & ctx) const
             "Serializing a join whose two inputs share a column name requires query plan serialization version >= {}",
             DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES);
 
+    const auto source_assignments = getSerializedSourceAssignments(expression_actions, node_to_id);
+    if (ctx.step_version < 3 && !source_assignments.empty())
+        throw Exception(
+            ErrorCodes::SUPPORT_IS_DISABLED,
+            "Serializing a join with a source relation assigned to an expression that reads no input "
+            "requires query plan serialization version >= {}",
+            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_SOURCE_ASSIGNMENTS);
+
     UInt8 flags = 0;
     if (disjunctions_optimization_applied)
         flags |= JOIN_LOGICAL_FLAG_DISJUNCTIONS_OPTIMIZATION_APPLIED;
+    if (!source_assignments.empty())
+        flags |= JOIN_LOGICAL_FLAG_HAS_SOURCE_ASSIGNMENTS;
     writeIntBinary(flags, ctx.out);
 
     writeVarUInt(1, ctx.out);
-    auto actions_dag = expression_actions.getActionsDAG();
     actions_dag->serialize(ctx.out, ctx.actions_dag_version, ctx.registry);
 
     /// Inputs of both sides can share a name (`__join_result_dummy`), so the side cannot be inferred from it.
@@ -3304,8 +3343,19 @@ void JoinStepLogical::serialize(Serialization & ctx) const
             writeIntBinary(UInt8(expression_actions.getInputSlot(input).relation), ctx.out);
     }
 
+    /// A node that reads no input has the relations that the planner or a folded input gave it. The DAG does not have them.
+    if (!source_assignments.empty())
+    {
+        writeVarUInt(source_assignments.size(), ctx.out);
+        for (const auto & [node_id, relations] : source_assignments)
+        {
+            writeVarUInt(node_id, ctx.out);
+            writeVarUInt(relations, ctx.out);
+        }
+    }
+
     join_operator.serialize(ctx.out, actions_dag.get(), ctx.step_version);
-    serializeNodeList(ctx.out, actions_dag->getNodeToIdMap(), actions_after_join);
+    serializeNodeList(ctx.out, node_to_id, actions_after_join);
 
     /// A step that crosses the wire tells the receiver which decisions were already taken on it, so
     /// that the receiver does not take them again. Both bits stand for a decision that reads a row
@@ -3358,6 +3408,48 @@ static ActionsDAG::NodeRawConstPtrs deserializeNodeList(ReadBuffer & in, const A
         nodes[i] = id_to_node[node_id];
     }
     return nodes;
+}
+
+static JoinExpressionActions::NodeToSourceMapping deserializeSourceAssignments(ReadBuffer & in, const ActionsDAG::NodeRawConstPtrs & id_to_node)
+{
+    size_t num_assignments = 0;
+    readVarUInt(num_assignments, in);
+    if (num_assignments > id_to_node.size())
+        throw Exception(ErrorCodes::INCORRECT_DATA, "A join has {} source assignments for {} nodes", num_assignments, id_to_node.size());
+
+    /// `id_to_node` has every node after its children.
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> nodes_that_read_input;
+    for (const auto * node : id_to_node)
+    {
+        if (node->type == ActionsDAG::ActionType::INPUT
+            || std::ranges::any_of(node->children, [&](const auto * child) { return nodes_that_read_input.contains(child); }))
+            nodes_that_read_input.insert(node);
+    }
+
+    JoinExpressionActions::NodeToSourceMapping assignments;
+    size_t min_node_id = 0;
+    for (size_t i = 0; i < num_assignments; ++i)
+    {
+        size_t node_id = 0;
+        readVarUInt(node_id, in);
+        if (node_id < min_node_id || node_id >= id_to_node.size())
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "Node id {} of a source assignment of a join must be at least {} and less than {}", node_id, min_node_id, id_to_node.size());
+        min_node_id = node_id + 1;
+
+        UInt64 relations = 0;
+        readVarUInt(relations, in);
+        if (relations > 3)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid mask {} of the source relations of a join expression", relations);
+
+        const auto * node = id_to_node[node_id];
+        if (nodes_that_read_input.contains(node))
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "A join has a source assignment for expression {}, which reads an input", node->result_name);
+
+        assignments.emplace(node, BitSet(2, relations));
+    }
+    return assignments;
 }
 
 QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
@@ -3423,6 +3515,9 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
                 DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES);
         expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag));
     }
+
+    if (ctx.step_version >= 3 && (flags & JOIN_LOGICAL_FLAG_HAS_SOURCE_ASSIGNMENTS))
+        expression_actions.addSourceAssignments(deserializeSourceAssignments(ctx.in, id_to_node));
 
     /// The DAG and the headers arrive separately, so nothing else compares the types of an input and of its column.
     for (const auto & [input, slot] : expression_actions.getInputSlots())
@@ -3555,10 +3650,12 @@ void registerJoinStep(QueryPlanStepRegistry & registry);
 void registerJoinStep(QueryPlanStepRegistry & registry)
 {
     /// Version 1 adds the set operation of the join. Version 2 adds the side of every input of the join.
+    /// Version 3 adds the source relations assigned to expressions that read no input.
     const QueryPlanStepRegistry::StepVersions versions{
         {0, 0},
         {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATION_AS_JOIN},
-        {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES}};
+        {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES},
+        {3, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_SOURCE_ASSIGNMENTS}};
     registry.registerStep("Join", JoinStepLogical::deserialize, versions);
 }
 

@@ -36,6 +36,7 @@ namespace
 
 constexpr UInt64 current_version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
 constexpr UInt64 version_without_sides = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES - 1;
+constexpr UInt64 step_version_without_assignments = 2;
 
 SharedHeader makeHeader(const String & name)
 {
@@ -44,7 +45,8 @@ SharedHeader makeHeader(const String & name)
 }
 
 /// Input 0 of the DAG is the right side, as after `JoinStepLogical::swapInputs`.
-std::unique_ptr<JoinStepLogical> makeStep(const String & left_name, const String & right_name)
+/// With `assign_constant_to_right`, the join expression is an alias of a constant that is assigned to the right side.
+std::unique_ptr<JoinStepLogical> makeStep(const String & left_name, const String & right_name, bool assign_constant_to_right = false)
 {
     auto left_header = makeHeader(left_name);
     auto right_header = makeHeader(right_name);
@@ -54,9 +56,19 @@ std::unique_ptr<JoinStepLogical> makeStep(const String & left_name, const String
     dag.getOutputs().push_back(&dag.addInput(left_name, type));
     JoinExpressionActions actions(*left_header, *right_header, std::move(dag), {JoinTableSide::Right, JoinTableSide::Left});
 
+    JoinOperator join_operator;
+    if (assign_constant_to_right)
+    {
+        auto & actions_dag = *actions.getActionsDAG();
+        auto constant_type = make_intrusive<DataTypeUInt8>();
+        const auto & constant = actions_dag.addColumn(constant_type->createColumnConst(1, 1), constant_type, "constant");
+        join_operator.expression.emplace_back(&actions_dag.addAlias(constant, "constant_alias"), actions);
+        join_operator.expression.back().setSourceRelations(BitSet().set(1));
+    }
+
     QueryPlanSerializationSettings plan_settings;
     return std::make_unique<JoinStepLogical>(
-        left_header, right_header, JoinOperator{}, std::move(actions), ActionsDAG::NodeRawConstPtrs{},
+        left_header, right_header, std::move(join_operator), std::move(actions), ActionsDAG::NodeRawConstPtrs{},
         JoinSettings(plan_settings, current_version), SortingStep::Settings(plan_settings));
 }
 
@@ -67,12 +79,12 @@ protected:
 
     void SetUp() override { registerJoinStep(registry); }
 
-    [[nodiscard]] String serializeStep(const IQueryPlanStep & step, UInt64 plan_version) const
+    [[nodiscard]] String serializeStep(const IQueryPlanStep & step, UInt64 plan_version, std::optional<UInt64> step_version = {}) const
     {
         WriteBufferFromOwnString out;
         SerializedSetsRegistry sets;
         IQueryPlanStep::Serialization ctx(
-            out, sets, QueryPlanSerializationVersion(plan_version), registry.versionToWrite("Join", plan_version));
+            out, sets, QueryPlanSerializationVersion(plan_version), step_version.value_or(registry.versionToWrite("Join", plan_version)));
         step.serialize(ctx);
         return out.str();
     }
@@ -144,6 +156,36 @@ TEST_F(JoinStepLogicalInputSides, SharedNameIsRefusedBelowVersion)
     {
         EXPECT_EQ(e.code(), ErrorCodes::SUPPORT_IS_DISABLED);
     }
+}
+
+TEST_F(JoinStepLogicalInputSides, SourceAssignmentSurvivesRoundTrip)
+{
+    const auto step = makeStep("l", "r", /*assign_constant_to_right=*/ true);
+    const auto bytes = serializeStep(*step, current_version);
+    const auto restored = deserializeStep(bytes, step->getInputHeaders(), *step, current_version);
+
+    /// Only the constant has an assignment on the wire. The alias gets the relation from it.
+    const auto & expression = restored->getJoinOperator().expression;
+    ASSERT_EQ(expression.size(), 1);
+    EXPECT_EQ(expression.front().getColumnName(), "constant_alias");
+    EXPECT_TRUE(expression.front().fromRight());
+    EXPECT_EQ(serializeStep(*restored, current_version), bytes);
+
+    try
+    {
+        (void)serializeStep(*step, current_version, step_version_without_assignments);
+        FAIL() << "a join with a source assignment was serialized for an older peer";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::SUPPORT_IS_DISABLED);
+    }
+}
+
+TEST_F(JoinStepLogicalInputSides, JoinWithoutSourceAssignmentsKeepsItsBytes)
+{
+    const auto step = makeStep("l", "r");
+    EXPECT_EQ(serializeStep(*step, current_version), serializeStep(*step, current_version, step_version_without_assignments));
 }
 
 TEST_F(JoinStepLogicalInputSides, SideThatContradictsTheHeaderIsRefused)

@@ -260,6 +260,10 @@ public:
     /// Adds assignments that another `JoinExpressionActions` checked, for nodes that moved here with their subgraphs.
     void addSourceAssignments(NodeToSourceMapping assignments);
 
+    /// The assignments of `JoinActionRef::setSourceRelations` that the children of the node do not give.
+    /// A `JoinExpressionActions` with the same DAG and slots that adds them has the same relations for every node.
+    [[nodiscard]] NodeToSourceMapping getSourceAssignments() const;
+
     template <std::ranges::range Range>
     requires std::convertible_to<std::ranges::range_value_t<Range>, JoinActionRef>
     static ActionsDAG getSubDAG(Range && range)
