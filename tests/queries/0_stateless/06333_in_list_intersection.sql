@@ -51,6 +51,10 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE (x = 1 OR x = 2) AND y = 3) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2) AND x IN (SELECT 1)) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE rand() % 9 IN (1, 2) AND rand() % 9 IN (3, 4)) WHERE explain LIKE 'WHERE%';
+SELECT '-- kept: a String is compared with a FixedString after padding, which is not the order of the values of the list';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE s IN ('1', '2') AND s <= toFixedString('1', 2)) WHERE explain LIKE 'WHERE%';
+SELECT count() FROM t_in_lists WHERE s IN ('1', '2') AND s <= toFixedString('1', 2);
+SELECT count() FROM t_in_lists WHERE s IN ('1', '2') AND s IN (toFixedString('1', 2), '2');
 SELECT '-- kept without the setting';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2) AND x IN (3, 4) SETTINGS optimize_redundant_comparisons = 0) WHERE explain LIKE 'WHERE%';
 

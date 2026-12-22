@@ -987,6 +987,15 @@ static ValueComparisonResult compareComparisonFilters(const ComparisonFilterInfo
     return invertComparisonResult(compareComparisonFilters(right, left));
 }
 
+/// A `String` is compared with a `FixedString` after padding with zero bytes, so a constant of the one type is not
+/// a value of the other one for a comparison (issue #116850).
+static bool isPaddedStringComparison(const DataTypePtr & expression_type, const DataTypePtr & constant_type)
+{
+    const auto lhs = removeLowCardinality(expression_type);
+    const auto rhs = removeLowCardinality(constant_type);
+    return isStringOrFixedString(lhs) && isStringOrFixedString(rhs) && isFixedString(lhs) != isFixedString(rhs);
+}
+
 /// An operand `expr IN (constants)` or `expr NOT IN (constants)` of an AND chain, with the constants in the type of `expr`.
 struct InListOperand
 {
@@ -1022,7 +1031,7 @@ static std::optional<InListOperand> tryGetInListOfEqualsChain(const FunctionNode
         else if (!result.expression->isEqualLocal(*expression))
             return {};
 
-        auto converted = constant->getValue().isNull()
+        auto converted = constant->getValue().isNull() || isPaddedStringComparison(expression->getResultType(), constant->getResultType())
             ? std::nullopt
             : tryConvertToColumnType(constant, removeLowCardinality(expression->getResultType()), context);
         if (!converted)
@@ -1084,7 +1093,7 @@ static std::optional<InListOperand> tryGetInListOperand(const QueryTreeNodePtr &
     result.values.reserve(elements.size());
     for (const auto & [value, type] : elements)
     {
-        if (value->isNull())
+        if (value->isNull() || isPaddedStringComparison(expression_type, type))
             return {};
         auto converted = tryConvertFieldToTypeExact(*value, *expression_type, type.get());
         if (converted.isNull())
@@ -2552,6 +2561,19 @@ private:
 
             /// Without a list of the values that the expression can have there is nothing to intersect.
             if (first_positive == entries.end() || (entries.size() == 1 && !has_comparisons))
+            {
+                keep_as_they_are();
+                continue;
+            }
+
+            /// The values of the lists are not compared with a constant that is compared after padding.
+            const auto is_padded = [&](const ComparisonFilterInfo & filter)
+            {
+                return isPaddedStringComparison(expression.node->getResultType(), filter.constant_node->getResultType());
+            };
+            if (has_comparisons
+                && (std::ranges::any_of(filters->second.range_filters, is_padded)
+                    || std::ranges::any_of(filters->second.not_equals_filters, [&](const auto & filter) { return is_padded(filter.second); })))
             {
                 keep_as_they_are();
                 continue;

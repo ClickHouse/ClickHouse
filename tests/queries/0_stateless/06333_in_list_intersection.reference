@@ -31,6 +31,10 @@ WHERE (__table1.x NOT IN (1, 2)) AND (__table1.x NOT IN (3, 4))
 WHERE ((__table1.x = 1) OR (__table1.x = 2)) AND (__table1.y = 3)
 WHERE (__table1.x IN (1, 2)) AND (__table1.x IN (
 WHERE ((rand() % 9) IN (1, 2)) AND ((rand() % 9) IN (3, 4))
+-- kept: a String is compared with a FixedString after padding, which is not the order of the values of the list
+WHERE (__table1.s IN (\'1\', \'2\')) AND (__table1.s <= _CAST(\'1\\0\', \'FixedString(2)\'))
+100
+100
 -- kept without the setting
 WHERE (__table1.x IN (1, 2)) AND (__table1.x IN (3, 4))
 -- the values are the same with and without the optimization
