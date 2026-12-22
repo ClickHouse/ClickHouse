@@ -8,6 +8,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # (`RowSkipper`) and fall back to their per-row search at escapes and '\r'. The data and the row numbers must not depend on it,
 # wherever these characters fall relative to the 64-byte blocks and the segment ends.
 
+# With `min_chunk_bytes_for_parallel_parsing` of a few bytes, parallel parsing passes thousands of tiny segments between
+# threads, and the sleeps of the thread fuzzer at every lock and unlock of a mutex make a single query take minutes.
+# The segmentation engines under test run in one thread, so the thread fuzzer adds no coverage here.
+unset "${!THREAD_FUZZER_@}"
+
 PREFIX="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
 # Strings of varying length with the special characters of the formats at varying positions.
