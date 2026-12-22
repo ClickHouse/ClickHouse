@@ -35,6 +35,15 @@ SELECT arrayMap(((a1, a2, a3, a4, a5, a6, a7, a8, a9, a10) -> a1.x.x.x.x.x.x.x.x
 SELECT arrayMap((a1 -> a1.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x) | (x -> 1), [1]);
 SELECT arrayMap((a1 -> a1.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x) | (x -> 1), [1]); -- { serverError BAD_ARGUMENTS }
 
+SELECT 'the names in identifiers and lambda arguments';
+SELECT arrayMap((a -> outer.x.x.x.x.x) | (x -> tuple(x, x)) | (x -> tuple(x, x)) | (x -> tuple(x, x)) | (x -> 1), [1]);
+SELECT arrayMap((a -> outer.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x.x) | (x -> tuple(x, x)) | (x -> tuple(x, x)) | (x -> tuple(x, x)) | (x -> 1), [1]); -- { serverError BAD_ARGUMENTS }
+SELECT arrayMap((a -> ((b1, b2, b3, b4, b5) -> 1)) | (x -> tuple(x, x)) | (x -> tuple(x, x)) | (x -> tuple(x, x)) | (x -> 1), [1]);
+SELECT arrayMap((a -> ((b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23, b24, b25, b26, b27, b28, b29, b30, b31, b32, b33, b34, b35, b36, b37, b38, b39, b40) -> 1)) | (x -> tuple(x, x)) | (x -> tuple(x, x)) | (x -> tuple(x, x)) | (x -> 1), [1]); -- { serverError BAD_ARGUMENTS }
+
+SELECT 'the memory of the copies';
+SELECT arrayMap((_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (x -> 1), [1]) SETTINGS max_expanded_ast_elements = 1000000000, max_memory_usage = 100000000; -- { serverError MEMORY_LIMIT_EXCEEDED }
+
 SELECT 'a default expression';
 CREATE TABLE t_composition_default (c Array(UInt64) DEFAULT arrayMap((_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (_1 + _1) | (x -> 1), [1])) ENGINE = Memory; -- { serverError BAD_ARGUMENTS }
 DROP TABLE IF EXISTS t_composition_default;

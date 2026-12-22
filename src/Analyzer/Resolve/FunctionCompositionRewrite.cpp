@@ -11,6 +11,7 @@
 
 #include <Parsers/ASTFunction.h>
 
+#include <Common/CurrentMemoryTracker.h>
 #include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
@@ -50,6 +51,16 @@ String placeholderName(size_t placeholder_number)
     return "_" + std::to_string(placeholder_number);
 }
 
+/// A copy of an identifier or of the arguments of a lambda copies all their names, so every name counts as a node.
+size_t countNodeWithNames(const IQueryTreeNode & node)
+{
+    if (const auto * identifier_node = node.as<IdentifierNode>())
+        return std::max<size_t>(1, identifier_node->getIdentifier().getPartsSize());
+    if (const auto * arguments_node = node.as<LambdaArgumentsNode>())
+        return std::max<size_t>(1, arguments_node->getNames().size());
+    return 1;
+}
+
 /// The number of nodes reachable through `getChildren`, counted up to `max_tree_size + 1`.
 size_t countTreeNodes(const QueryTreeNodePtr & node, size_t max_tree_size)
 {
@@ -59,7 +70,7 @@ size_t countTreeNodes(const QueryTreeNodePtr & node, size_t max_tree_size)
     {
         const auto * node_to_count = nodes_to_count.back();
         nodes_to_count.pop_back();
-        ++tree_size;
+        tree_size += countNodeWithNames(*node_to_count);
 
         for (const auto & child : node_to_count->getChildren())
             if (child)
@@ -79,6 +90,9 @@ void chargeTreeNodes(size_t tree_size, size_t times, size_t max_tree_size, size_
             max_tree_size);
 
     charged_nodes += tree_size * times;
+
+    /// The copies are small allocations, which the memory tracker counts but does not refuse.
+    CurrentMemoryTracker::check();
 }
 
 /// The nodes of one level of a tupleElement chain: the function, its two argument lists and the constant.
