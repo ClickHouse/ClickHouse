@@ -2,6 +2,7 @@
 
 #include <limits>
 #include <optional>
+#include <set>
 
 #include <Core/Block.h>
 #include <Core/SortDescription.h>
@@ -107,8 +108,8 @@ public:
     bool canPreserveLeftBlockOrder() const override;
     void keepLeftPipelineInOrder() override;
     const TableJoin & getTableJoin() const override { return *table_join; }
+    VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override;
     bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) override;
-    void checkTypesOfKeys(const Block & block) const override;
     JoinResultPtr joinBlock(Block block) override;
     void joinBlock(Block & block, std::optional<MergeJoin::NotProcessed> & not_processed);
 
@@ -243,6 +244,8 @@ private:
     LoggerPtr log;
 
     void changeLeftColumns(Block & block, MutableColumns && columns) const;
+    void checkTypesOfKeys(const Block & block) const;
+    std::set<size_t> getNonOutputLeftPositions(const Block & block) const;
     void removeNonOutputLeftColumns(Block & block) const;
     void addRightColumns(Block & block, MutableColumns && columns);
 

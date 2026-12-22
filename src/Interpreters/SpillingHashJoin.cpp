@@ -425,7 +425,6 @@ void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill
             any_take_last_row,
             max_bytes_before_external_join,
             getMaxBuildThreads());
-        grace_join->initialize(*left_sample_block);
         grace_join->prepareJoinBloomFilter(hash_join->takeJoinBloomFilterCandidates());
         return grace_join;
     };
@@ -624,21 +623,9 @@ void SpillingHashJoin::setEnableLazyColumnsIndexing(bool value)
     hash_join->setEnableLazyColumnsIndexing(value);
 }
 
-void SpillingHashJoin::checkTypesOfKeys(const Block & block) const
-{
-    hash_join->checkTypesOfKeys(block);
-}
-
-void SpillingHashJoin::initialize(const Block & sample_block)
-{
-    left_sample_block = std::make_shared<const Block>(sample_block.cloneEmpty());
-    hash_join->initialize(sample_block);
-}
-
 JoinResultPtr SpillingHashJoin::joinBlock(Block block)
 {
-    /// During header computation (transformHeader), `joinBlock` is called with an empty block
-    /// before any data is added. Delegate to the appropriate join in COLLECTING state.
+    /// Nothing is spilled in the COLLECTING state, so `hash_join` has all the data.
     if (state.load(std::memory_order_acquire) == State::COLLECTING)
         return hash_join->joinBlock(std::move(block));
 
@@ -648,9 +635,9 @@ JoinResultPtr SpillingHashJoin::joinBlock(Block block)
 }
 
 /// The join that takes over returns the columns of `hash_join`, which made the header of the plan.
-VectorWithMemoryTracking<JoinColumnSource> SpillingHashJoin::getResultSources(const Block & result_header) const
+VectorWithMemoryTracking<JoinColumnSource> SpillingHashJoin::getResultSources() const
 {
-    return hash_join->getResultSources(result_header);
+    return hash_join->getResultSources();
 }
 
 void SpillingHashJoin::setTotals(const Block & block)

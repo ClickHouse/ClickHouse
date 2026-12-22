@@ -32,17 +32,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-Block JoiningTransform::transformHeader(Block header, const JoinPtr & join)
-{
-    LOG_TEST(getLogger("JoiningTransform"), "Before join block: '{}'", header.dumpStructure());
-    join->checkTypesOfKeys(header);
-    join->initialize(header);
-    header = join->joinBlock(std::move(header))->next().block;
-    materializeBlockInplace(header);
-    LOG_TEST(getLogger("JoiningTransform"), "After join block: '{}'", header.dumpStructure());
-    return header;
-}
-
 bool JoiningTransform::readsProbeRowFirst(const IJoin & join)
 {
     return join.getTableJoin().setOperation() != JoinSetOperation::None && !isRight(join.getTableJoin().kind());
@@ -71,7 +60,7 @@ JoiningTransform::JoiningTransform(
         set_spillables.add(actions->getActionsDAG());
 
     if (on_totals)
-        totals_sources = join->getResultSources(outputs.front().getHeader());
+        totals_sources = join->getResultSources();
 
     if (!join->isFilled())
         build_finished_input = &inputs.emplace_back(Block(), this); // Wait for FillingRightJoinSideTransform

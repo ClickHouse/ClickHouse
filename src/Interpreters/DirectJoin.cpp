@@ -78,6 +78,15 @@ DirectKeyValueJoin::DirectKeyValueJoin(
     left_key_position = join_spec->clauses.front().keys.front().left;
     right_key_position = join_spec->clauses.front().keys.front().right;
 
+    const auto & left_key = join_spec->left_header->safeGetByPosition(left_key_position);
+    const auto & right_key = right_sample_block.safeGetByPosition(right_key_position);
+    const auto left_type = JoinCommon::getComparisonTypeOfKey(left_key.type);
+    const auto right_type = JoinCommon::getComparisonTypeOfKey(right_key.type);
+    if (!left_type->equals(*right_type))
+        throw Exception(ErrorCodes::TYPE_MISMATCH,
+            "Type mismatch of columns to JOIN by: {} :: {} at left, {} :: {} at right",
+            left_key.name, left_type->getName(), right_key.name, right_type->getName());
+
     bool allowed_inner = isInner(table_join->kind()) && (table_join->strictness() == JoinStrictness::All ||
                                                          table_join->strictness() == JoinStrictness::Any ||
                                                          table_join->strictness() != JoinStrictness::RightAny);
@@ -103,18 +112,6 @@ DirectKeyValueJoin::DirectKeyValueJoin(
 bool DirectKeyValueJoin::addBlockToJoin(const Block &, size_t, JoinBuildContext)
 {
     throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "Unreachable code reached");
-}
-
-void DirectKeyValueJoin::checkTypesOfKeys(const Block & block) const
-{
-    const auto & left = block.safeGetByPosition(left_key_position);
-    const auto & right = right_sample_block.safeGetByPosition(right_key_position);
-    const auto left_type = JoinCommon::getComparisonTypeOfKey(left.type);
-    const auto right_type = JoinCommon::getComparisonTypeOfKey(right.type);
-    if (!left_type->equals(*right_type))
-        throw Exception(ErrorCodes::TYPE_MISMATCH,
-            "Type mismatch of columns to JOIN by: {} :: {} at left, {} :: {} at right",
-            left.name, left_type->getName(), right.name, right_type->getName());
 }
 
 static void selectFirstMatchForEachKey(IColumn::OffsetsView offsets, MutableColumns & columns, NullMap & null_map)

@@ -209,24 +209,16 @@ public:
     /// @returns false if the caller should stop adding blocks, for example because a limit was exceeded.
     virtual bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) = 0;
 
-    /* Some initialization may be required before joinBlock() call.
-     * It's better to done in in constructor, but left block exact structure is not known at that moment.
-     * TODO: pass correct left block sample to the constructor.
-     */
-    virtual void initialize(const Block & /* left_sample_block */) {}
-
-    virtual void checkTypesOfKeys(const Block & block) const = 0;
-
     /// Join the block with data from left hand of JOIN to the right hand data (that was previously built by calls to addBlockToJoin).
     /// Could be called from different threads in parallel.
     virtual JoinResultPtr joinBlock(Block block) = 0;
 
-    /// For each column of `result_header`, the column of the left header or of the right header that it holds.
-    /// `result_header` is what `joinBlock` returns for the left header of the join specification.
-    [[nodiscard]] virtual VectorWithMemoryTracking<JoinColumnSource> getResultSources(const Block & result_header) const;
+    /// For each column that `joinBlock` returns, the column of the left header or of the right header that it holds.
+    [[nodiscard]] virtual VectorWithMemoryTracking<JoinColumnSource> getResultSources() const = 0;
 
-    /// The sources of a result that has every column of the left header and then every column of the right header.
-    static VectorWithMemoryTracking<JoinColumnSource> getConcatenatedResultSources(const Block & result_header, size_t right_columns);
+    /// The header of the blocks that `joinBlock` returns: the columns of `getResultSources` in the two headers of
+    /// the join specification.
+    [[nodiscard]] Block getResultHeader() const;
 
     /** Set/Get totals for right table
       * Keep "totals" (separate part of dataset, see WITH TOTALS) to use later.
@@ -245,7 +237,7 @@ public:
 
     /// StorageJoin/Dictionary is already filled. No need to call addBlockToJoin.
     /// Different query plan is used for such joins.
-    [[nodiscard]] virtual bool isFilled() const { return pipelineType() == JoinPipelineType::FilledRight; }
+    [[nodiscard]] bool isFilled() const { return pipelineType() == JoinPipelineType::FilledRight; }
     [[nodiscard]] virtual JoinPipelineType pipelineType() const { return JoinPipelineType::FillRightFirst; }
 
     // That can run FillingRightJoinSideTransform parallelly
@@ -337,6 +329,10 @@ public:
 
     /// Enables lazy columns indexing optimization on hash join variants
     virtual void setEnableLazyColumnsIndexing(bool /*value*/) { }
+
+protected:
+    /// The sources of a result that has every column of the left header and then every column of the right header.
+    [[nodiscard]] VectorWithMemoryTracking<JoinColumnSource> getConcatenatedResultSources() const;
 
 private:
     Block totals;

@@ -1285,8 +1285,7 @@ void gatherJoinOutputColumns(
 {
     chassert(columns.size() == gather.size());
 
-    /// Header derivation (`JoiningTransform::transformHeader`) runs the join over an empty block, and
-    /// reaches here with nothing recorded and nothing to append.
+    /// A join of an empty block reaches here with nothing recorded and nothing to append.
     if (selection.begin == selection.end)
         return;
 

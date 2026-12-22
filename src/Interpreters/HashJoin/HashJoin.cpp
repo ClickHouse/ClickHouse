@@ -618,6 +618,9 @@ HashJoin::HashJoin(
     if (mixed_condition.has_value() != (table_join->getMixedJoinExpression() != nullptr))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The mixed condition of a hash join is not bound in its join specification");
 
+    if (join_spec)
+        checkTypesOfClauseColumns(*join_spec->left_header, /*check_conditions=*/ false);
+
     /// The thread passes allocations to the query only past `max_untracked_memory`, so the small allocations of the
     /// tables may not be charged yet. Flush them so the query's limit applies now.
     CurrentThread::flushUntrackedMemory();
@@ -972,10 +975,9 @@ bool HashJoin::canRemoveColumnsFromLeftBlock() const
 }
 
 /// The left columns, the added columns, the right key of an `ASOF` join, and the other required right keys.
-VectorWithMemoryTracking<JoinColumnSource> HashJoin::getResultSources(const Block & result_header) const
+VectorWithMemoryTracking<JoinColumnSource> HashJoin::getResultSources() const
 {
     VectorWithMemoryTracking<JoinColumnSource> sources;
-    sources.reserve(result_header.columns());
 
     const bool removes_left_columns = canRemoveColumnsFromLeftBlock();
     for (size_t position = 0; position < is_left_column_of_result.size(); ++position)
@@ -992,11 +994,6 @@ VectorWithMemoryTracking<JoinColumnSource> HashJoin::getResultSources(const Bloc
     for (size_t position : required_right_keys_positions)
         if (position != asof_key)
             sources.push_back({JoinTableSide::Right, position});
-
-    if (sources.size() != result_header.columns())
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "The result [{}] of a hash join has {} columns, expected {}",
-            result_header.dumpNames(), result_header.columns(), sources.size());
 
     return sources;
 }
@@ -1747,11 +1744,6 @@ ColumnWithTypeAndName HashJoin::joinGet(const Block & block, const Block & block
         /* is_join_get = */ true)->next();
     chassert(res.is_last);
     return res.block.getByPosition(res.block.columns() - 1);
-}
-
-void HashJoin::checkTypesOfKeys(const Block & block) const
-{
-    checkTypesOfClauseColumns(block, /*check_conditions=*/ false);
 }
 
 void HashJoin::checkTypesOfClauseColumns(const Block & left_block, bool check_conditions) const

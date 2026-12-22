@@ -129,7 +129,7 @@ private:
 
     /// The positions in the header of the algorithm of the columns that the step returns. Empty when they are all
     /// its columns in their order.
-    [[nodiscard]] VectorWithMemoryTracking<size_t> getOutputPermutation(const Block & algorithm_header) const;
+    [[nodiscard]] VectorWithMemoryTracking<size_t> getOutputPermutation() const;
 
     /// Header that expected to be returned from IJoin
     SharedHeader join_algorithm_header;

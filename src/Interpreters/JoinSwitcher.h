@@ -34,19 +34,14 @@ public:
     /// @returns false, if join-on-disk disk limit exceeded
     bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) override;
 
-    void checkTypesOfKeys(const Block & block) const override
-    {
-        join->checkTypesOfKeys(block);
-    }
-
     JoinResultPtr joinBlock(Block block) override
     {
         return join->joinBlock(block);
     }
 
-    VectorWithMemoryTracking<JoinColumnSource> getResultSources(const Block & result_header) const override
+    VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override
     {
-        return join->getResultSources(result_header);
+        return join->getResultSources();
     }
 
     const Block & getTotals() const override

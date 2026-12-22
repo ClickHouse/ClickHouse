@@ -26,6 +26,9 @@ public:
         if (!isPaste(table_join->kind()))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "PasteJoin expects PASTE JOIN, got {}", toString(table_join->kind()));
 
+        if (!isSupported(table_join))
+            throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "PasteJoin doesn't support specified query");
+
         LOG_TRACE(getLogger("PasteJoin"), "Will use paste join");
     }
 
@@ -33,9 +36,9 @@ public:
 
     [[nodiscard]] std::string getAlgorithm() const override { return "PASTE"; }
     [[nodiscard]] const TableJoin & getTableJoin() const override { return *table_join; }
-    [[nodiscard]] VectorWithMemoryTracking<JoinColumnSource> getResultSources(const Block & result_header) const override
+    [[nodiscard]] VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override
     {
-        return getConcatenatedResultSources(result_header, right_sample_header->columns());
+        return getConcatenatedResultSources();
     }
 
     /// The left and right blocks are concatenated side by side by row position.
@@ -55,12 +58,6 @@ public:
         bool if_has_keys = table_join->getClauses().empty();
 
         return support_storage && check_strictness && if_has_keys;
-    }
-
-    void checkTypesOfKeys(const Block & /*left_block*/) const override
-    {
-        if (!isSupported(table_join))
-            throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "PasteJoin doesn't support specified query");
     }
 
     /// Used just to get result header

@@ -1976,7 +1976,7 @@ static void constructPhysicalStep(
     node.step->setStepDescription("Filled JOIN");
 
     const auto & join_header = *node.step->getOutputHeader();
-    const auto sources = join_ptr->getResultSources(join_header);
+    const auto sources = join_ptr->getResultSources();
     const auto get_join_position = [&](const JoinColumnSource & source) -> size_t
     {
         const auto it = std::ranges::find(sources, source);

@@ -375,6 +375,11 @@ GraceHashJoin::GraceHashJoin(
     if (!join_spec || join_spec->clauses.size() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "GraceHashJoin needs a join specification with one clause");
 
+    if (left_sample_block->columns() != join_spec->left_header->columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The left header [{}] of GraceHashJoin does not have the columns of the join specification [{}]",
+            left_sample_block->dumpNames(), join_spec->left_header->dumpNames());
+
     const auto & clause = join_spec->clauses.front();
     for (const auto & key : clause.keys)
     {
@@ -400,6 +405,8 @@ GraceHashJoin::GraceHashJoin(
             "max_bytes_before_external_join, or set max_bytes_ratio_before_external_join on a server that has memory limits "
             "configured (the ratio is ignored without them). Leaving join_algorithm at its default lets ClickHouse "
             "pick an algorithm that fits the settings you have");
+
+    initBuckets();
 }
 
 void GraceHashJoin::initBuckets()
@@ -559,21 +566,6 @@ void GraceHashJoin::addBuckets(const size_t bucket_count)
         buckets.emplace_back(std::move(bucket));
 }
 
-void GraceHashJoin::checkTypesOfKeys(const Block & block) const
-{
-    chassert(hash_join);
-    hash_join->checkTypesOfKeys(block);
-}
-
-void GraceHashJoin::initialize(const Block & sample_block)
-{
-    left_sample_block = std::make_shared<const Block>(sample_block.cloneEmpty());
-    output_sample_block = left_sample_block->cloneEmpty();
-    auto res = hash_join->joinBlock(output_sample_block)->next();
-    output_sample_block = std::move(res.block);
-    initBuckets();
-}
-
 JoinResultPtr GraceHashJoin::joinBlock(Block block)
 {
     /// Check if hash join post build optimizations could be performed.
@@ -602,10 +594,10 @@ JoinResultPtr GraceHashJoin::joinBlock(Block block)
 }
 
 /// Each bucket is joined by a `HashJoin` of one structure.
-VectorWithMemoryTracking<JoinColumnSource> GraceHashJoin::getResultSources(const Block & result_header) const
+VectorWithMemoryTracking<JoinColumnSource> GraceHashJoin::getResultSources() const
 {
     std::lock_guard lock(hash_join_mutex);
-    return hash_join->getResultSources(result_header);
+    return hash_join->getResultSources();
 }
 
 void GraceHashJoin::setTotals(const Block & block)

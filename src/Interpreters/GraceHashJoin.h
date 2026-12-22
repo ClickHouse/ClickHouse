@@ -99,13 +99,10 @@ public:
 
     std::string getAlgorithm() const override { return toString(JoinAlgorithm::GRACE_HASH); }
     const TableJoin & getTableJoin() const override { return *table_join; }
-    VectorWithMemoryTracking<JoinColumnSource> getResultSources(const Block & result_header) const override;
+    VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override;
     bool anyTakeLastRow() const override { return any_take_last_row; }
 
-    void initialize(const Block & sample_block) override;
-
     bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) override;
-    void checkTypesOfKeys(const Block & block) const override;
     JoinResultPtr joinBlock(Block block) override;
 
     void setTotals(const Block & block) override;
@@ -206,7 +203,6 @@ private:
     std::shared_ptr<TableJoin> table_join;
     SharedHeader left_sample_block;
     SharedHeader right_sample_block;
-    Block output_sample_block;
     bool any_take_last_row;
     const size_t initial_num_buckets;
     const size_t max_num_buckets;

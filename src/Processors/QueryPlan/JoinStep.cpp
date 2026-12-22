@@ -240,7 +240,7 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
         return processor;
     };
 
-    auto column_permutation = getOutputPermutation(joined_pipeline->getHeader());
+    auto column_permutation = getOutputPermutation();
     if (!column_permutation.empty())
     {
         joined_pipeline->addSimpleTransform([&](const SharedHeader & header)
@@ -673,9 +673,9 @@ void JoinStep::updateOutputHeader()
     if (join_algorithm_header && !join_algorithm_header->empty())
         return;
 
-    join_algorithm_header = std::make_shared<const Block>(JoiningTransform::transformHeader(*input_headers[0], join));
+    join_algorithm_header = std::make_shared<const Block>(join->getResultHeader());
 
-    auto column_permutation = getOutputPermutation(*join_algorithm_header);
+    auto column_permutation = getOutputPermutation();
     if (!column_permutation.empty())
         output_header = std::make_shared<const Block>(ColumnPermuteTransform::permute(*join_algorithm_header, column_permutation));
     else
@@ -686,9 +686,9 @@ void JoinStep::updateOutputHeader()
 #endif
 }
 
-VectorWithMemoryTracking<size_t> JoinStep::getOutputPermutation(const Block & algorithm_header) const
+VectorWithMemoryTracking<size_t> JoinStep::getOutputPermutation() const
 {
-    return getPermutationForOutputs(join->getResultSources(algorithm_header), *join_spec);
+    return getPermutationForOutputs(join->getResultSources(), *join_spec);
 }
 
 static ITransformingStep::Traits getStorageJoinTraits()
@@ -709,7 +709,7 @@ static ITransformingStep::Traits getStorageJoinTraits()
 FilledJoinStep::FilledJoinStep(const SharedHeader & input_header_, JoinPtr join_, size_t max_block_size_, JoinSpecPtr join_spec_)
     : ITransformingStep(
         input_header_,
-        std::make_shared<const Block>(JoiningTransform::transformHeader(*input_header_, join_)),
+        std::make_shared<const Block>(join_->getResultHeader()),
         getStorageJoinTraits())
     , join(std::move(join_))
     , join_spec(std::move(join_spec_))
@@ -773,7 +773,7 @@ void FilledJoinStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
 
 void FilledJoinStep::updateOutputHeader()
 {
-    output_header = std::make_shared<const Block>(JoiningTransform::transformHeader(*input_headers.front(), join));
+    output_header = std::make_shared<const Block>(join->getResultHeader());
     checkOutputHeader();
 }
 

@@ -12,6 +12,7 @@
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
 #include <Interpreters/IJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
@@ -737,6 +738,29 @@ MergeJoin::MergeJoin(std::shared_ptr<TableJoin> table_join_, SharedHeader right_
         LOG_WARNING(log, "`partial_merge_join_left_table_buffer_bytes` is disabled in current version of ClickHouse");
         UNUSED(left_blocks_buffer);
     }
+
+    if (const auto & join_spec = table_join->getJoinSpec())
+        checkTypesOfKeys(*join_spec->left_header);
+}
+
+/// The left columns that stay, and then `right_columns_to_add`, see `addRightColumns`. This join finds its columns
+/// by name: the names of the two headers of the join specification are unique together.
+VectorWithMemoryTracking<JoinColumnSource> MergeJoin::getResultSources() const
+{
+    const auto & join_spec = table_join->getJoinSpec();
+    if (!join_spec)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeJoin has no join specification");
+
+    const auto & left_header = *join_spec->left_header;
+    const auto removed = prune_left_columns ? getNonOutputLeftPositions(left_header) : std::set<size_t>{};
+
+    VectorWithMemoryTracking<JoinColumnSource> sources;
+    for (size_t position = 0; position < left_header.columns(); ++position)
+        if (!removed.contains(position))
+            sources.push_back({JoinTableSide::Left, position});
+    for (const auto & column : right_columns_to_add)
+        sources.push_back({JoinTableSide::Right, join_spec->right_header->getPositionByName(column.name)});
+    return sources;
 }
 
 void MergeJoin::setTotals(const Block & totals_block)
@@ -1737,14 +1761,14 @@ void MergeJoin::changeLeftColumns(Block & block, MutableColumns && columns) cons
     block.setColumns(std::move(columns));
 }
 
-/// Erase the left columns the join does not output. `HashJoin` prunes them since the plan
-/// computes one join output header for a spill-capable hash join and its MergeJoin fallback
-/// (`JoiningTransform::transformHeader` consults the hash join), so this join must emit exactly
+/// The left columns the join does not output. `HashJoin` prunes them since the plan
+/// has one join output header for a spill-capable hash join and its MergeJoin fallback
+/// (the header of the hash join), so this join must emit exactly
 /// the same set - and the standalone `partial_merge` then also stops materializing columns a
 /// `ColumnPermuteTransform` would drop right after. Mirrors `HashJoinResult`: keep the output
 /// left columns by name AND multiplicity; the auxiliary condition column survives too, its
 /// dedicated `erase` in the probe tails runs after this.
-void MergeJoin::removeNonOutputLeftColumns(Block & block) const
+std::set<size_t> MergeJoin::getNonOutputLeftPositions(const Block & block) const
 {
     std::unordered_map<std::string_view, size_t> left_output_remaining;
     for (const auto & out_column : table_join->getOutputColumns(JoinTableSide::Left))
@@ -1766,7 +1790,12 @@ void MergeJoin::removeNonOutputLeftColumns(Block & block) const
         else
             positions_to_erase.insert(i);
     }
-    block.erase(positions_to_erase);
+    return positions_to_erase;
+}
+
+void MergeJoin::removeNonOutputLeftColumns(Block & block) const
+{
+    block.erase(getNonOutputLeftPositions(block));
 }
 
 void MergeJoin::addRightColumns(Block & block, MutableColumns && right_columns)

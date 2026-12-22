@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Interpreters/IJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/TableJoin.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -29,6 +30,7 @@ public:
         , null_direction(null_direction_)
         , is_parallel(is_parallel_)
     {
+        checkTypesOfKeys();
         LOG_TRACE(getLogger("FullSortingMergeJoin"), "Will use full sorting merge join");
     }
 
@@ -37,6 +39,12 @@ public:
     [[nodiscard]] std::string getAlgorithm() const override { return toString(JoinAlgorithm::FULL_SORTING_MERGE); }
 
     [[nodiscard]] const TableJoin & getTableJoin() const override { return *table_join; }
+
+    /// The merging transform returns the columns of the left input and then the columns of the right input.
+    [[nodiscard]] VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override
+    {
+        return getConcatenatedResultSources();
+    }
 
     [[nodiscard]] bool isCloneSupported() const override
     {
@@ -103,15 +111,20 @@ public:
         return support_conditions && support_storage;
     }
 
-    void checkTypesOfKeys(const Block & left_block) const override
+private:
+    void checkTypesOfKeys() const
     {
         if (!isSupported(table_join))
             throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "FullSortingMergeJoin doesn't support specified query");
 
+        const auto & join_spec = table_join->getJoinSpec();
+        if (!join_spec)
+            throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "FullSortingMergeJoin has no join specification");
+
         const auto & onexpr = table_join->getOnlyClause();
         for (size_t i = 0; i < onexpr.key_names_left.size(); ++i)
         {
-            DataTypePtr left_type = left_block.getByName(onexpr.key_names_left[i]).type;
+            DataTypePtr left_type = join_spec->left_header->getByName(onexpr.key_names_left[i]).type;
             DataTypePtr right_type = right_sample_block->getByName(onexpr.key_names_right[i]).type;
 
             /// `FullMergeJoinCursor` strips `LowCardinality` and moves a `Nullable` into a separate null map, so keys differing
@@ -130,6 +143,7 @@ public:
         }
     }
 
+public:
     /// Used just to get result header
     JoinResultPtr joinBlock(Block block) override
     {

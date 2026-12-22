@@ -37,15 +37,22 @@ JoinResultPtr IJoinResult::createFromBlock(Block block)
     return std::make_unique<JoinResultFromBlock>(std::move(block));
 }
 
-VectorWithMemoryTracking<JoinColumnSource> IJoin::getConcatenatedResultSources(const Block & result_header, size_t right_columns)
+static const JoinSpec & getJoinSpecOf(const IJoin & join)
 {
-    if (result_header.columns() < right_columns)
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "The result [{}] of a join does not have the {} columns of the right header", result_header.dumpNames(), right_columns);
+    const auto & spec = join.getTableJoin().getJoinSpec();
+    if (!spec)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "{} has no join specification", join.getName());
+    return *spec;
+}
 
-    const size_t left_columns = result_header.columns() - right_columns;
+VectorWithMemoryTracking<JoinColumnSource> IJoin::getConcatenatedResultSources() const
+{
+    const auto & spec = getJoinSpecOf(*this);
+    const size_t left_columns = spec.left_header->columns();
+    const size_t right_columns = spec.right_header->columns();
+
     VectorWithMemoryTracking<JoinColumnSource> sources;
-    sources.reserve(result_header.columns());
+    sources.reserve(left_columns + right_columns);
     for (size_t position = 0; position < left_columns; ++position)
         sources.push_back({JoinTableSide::Left, position});
     for (size_t position = 0; position < right_columns; ++position)
@@ -53,23 +60,19 @@ VectorWithMemoryTracking<JoinColumnSource> IJoin::getConcatenatedResultSources(c
     return sources;
 }
 
-/// The names of the two input headers are unique together, so a name finds the column of a result that keeps them.
-VectorWithMemoryTracking<JoinColumnSource> IJoin::getResultSources(const Block & result_header) const
+Block IJoin::getResultHeader() const
 {
-    const auto & spec = getTableJoin().getJoinSpec();
-    if (!spec)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "{} has no join specification", getName());
+    const auto & spec = getJoinSpecOf(*this);
 
-    VectorWithMemoryTracking<JoinColumnSource> sources;
-    sources.reserve(result_header.columns());
-    for (const auto & column : result_header)
+    ColumnsWithTypeAndName columns;
+    for (const auto & source : getResultSources())
     {
-        if (const auto position = spec->left_header->findPositionByName(column.name))
-            sources.push_back({JoinTableSide::Left, *position});
-        else
-            sources.push_back({JoinTableSide::Right, spec->right_header->getPositionByName(column.name)});
+        const auto & header = source.side == JoinTableSide::Left ? *spec.left_header : *spec.right_header;
+        const auto & column = header.getByPosition(source.position);
+        /// A join returns full columns, and a header of the specification can have a constant or no column.
+        columns.emplace_back(column.type->createColumn(), column.type, column.name);
     }
-    return sources;
+    return Block(std::move(columns));
 }
 
 }

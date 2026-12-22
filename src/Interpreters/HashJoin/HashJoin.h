@@ -254,7 +254,7 @@ public:
 
     const TableJoin & getTableJoin() const override { return *table_join; }
 
-    VectorWithMemoryTracking<JoinColumnSource> getResultSources(const Block & result_header) const override;
+    VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override;
 
     bool isCloneSupported() const override
     {
@@ -297,8 +297,6 @@ public:
     /// The same for a block with the layout of `savedBlockSample`, as `prepareRightBlock` and `releaseJoinedBlocks` return it.
     bool addSavedBlockToJoin(const Block & saved_block, JoinBuildContext context);
 
-    void checkTypesOfKeys(const Block & block) const override;
-
     using IJoin::joinBlock;
 
     /** Join data from the map (that was previously built by calls to addBlockToJoin) to the block with data from "left" table.
@@ -311,8 +309,6 @@ public:
 
     /// Used by joinGet function that turns StorageJoin into a dictionary.
     ColumnWithTypeAndName joinGet(const Block & block, const Block & block_with_columns_to_add) const;
-
-    bool isFilled() const override { return from_storage_join; }
 
     /// A concurrent fill needs several slots. The planner fills a join with one slot, in either layout, from one
     /// stream, so its output row order stays reproducible.

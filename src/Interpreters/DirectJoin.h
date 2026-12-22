@@ -31,16 +31,12 @@ public:
 
     std::string getAlgorithm() const override { return toString(JoinAlgorithm::DIRECT); }
     const TableJoin & getTableJoin() const override { return *table_join; }
-    VectorWithMemoryTracking<JoinColumnSource> getResultSources(const Block & result_header) const override
-    {
-        return getConcatenatedResultSources(result_header, right_sample_block.columns());
-    }
+    VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override { return getConcatenatedResultSources(); }
 
     /// Each left row's key is looked up once and the row is emitted in input order.
     bool preservesLeftBlockOrder() const override { return true; }
 
     bool addBlockToJoin(const Block &, size_t, JoinBuildContext) override;
-    void checkTypesOfKeys(const Block &) const override;
 
     /// Join the block with data from left hand of JOIN to the right hand data (that was previously built by calls to addBlockToJoin).
     /// Could be called from different threads in parallel.
@@ -54,7 +50,7 @@ public:
 
     bool alwaysReturnsEmptySet() const override { return false; }
 
-    bool isFilled() const override { return true; }
+    JoinPipelineType pipelineType() const override { return JoinPipelineType::FilledRight; }
 
     IBlocksStreamPtr getNonJoinedBlocks(const Block &, const Block &, UInt64) const override { return nullptr; }
 
