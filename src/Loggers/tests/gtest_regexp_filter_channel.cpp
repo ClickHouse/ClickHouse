@@ -5,6 +5,7 @@
 #include <string>
 #include <thread>
 
+#include <Poco/AutoPtr.h>
 #include <Poco/Message.h>
 #include <Poco/RegularExpression.h>
 #include <Poco/Util/MapConfiguration.h>
@@ -148,20 +149,20 @@ TEST(RegexpFilterChannel, RejectMoreThan20CapturingGroups)
     };
 
     /// Poco's `RegularExpression::Match` fits 20 capturing groups (63-int ovector); 20 must still work.
-    Poco::Util::MapConfiguration config_ok;
-    config_ok.setString("logger.log_line_regexp", make_pattern(20));
-    EXPECT_NE(Loggers::buildFilterRules(config_ok), nullptr);
+    Poco::AutoPtr<Poco::Util::MapConfiguration> config_ok(new Poco::Util::MapConfiguration);
+    config_ok->setString("logger.log_line_regexp", make_pattern(20));
+    EXPECT_NE(Loggers::buildFilterRules(*config_ok), nullptr);
 
     /// 21 capturing groups would fail at match time and silently disable the filter, so reject at load time.
-    Poco::Util::MapConfiguration config_too_many;
-    config_too_many.setString("logger.log_line_regexp", make_pattern(21));
-    EXPECT_THROW(Loggers::buildFilterRules(config_too_many), DB::Exception);
+    Poco::AutoPtr<Poco::Util::MapConfiguration> config_too_many(new Poco::Util::MapConfiguration);
+    config_too_many->setString("logger.log_line_regexp", make_pattern(21));
+    EXPECT_THROW(Loggers::buildFilterRules(*config_too_many), DB::Exception);
 
     /// Single-quoted named groups `(?'name'...)` are capturing too.
     std::string single_quoted;
     for (size_t i = 0; i < 21; ++i)
         single_quoted += "(?'g" + std::to_string(i) + "'a)";
-    Poco::Util::MapConfiguration config_single_quoted;
-    config_single_quoted.setString("logger.log_line_regexp", single_quoted);
-    EXPECT_THROW(Loggers::buildFilterRules(config_single_quoted), DB::Exception);
+    Poco::AutoPtr<Poco::Util::MapConfiguration> config_single_quoted(new Poco::Util::MapConfiguration);
+    config_single_quoted->setString("logger.log_line_regexp", single_quoted);
+    EXPECT_THROW(Loggers::buildFilterRules(*config_single_quoted), DB::Exception);
 }
