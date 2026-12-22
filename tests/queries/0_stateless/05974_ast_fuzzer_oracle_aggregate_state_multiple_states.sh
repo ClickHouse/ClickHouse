@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, long
+# Tags: no-fasttest, long, no-replicated-database
 # no-fasttest: ast_fuzzer_runs / ast_fuzzer_oracle are EXPERIMENTAL-tier settings and
 #              are not allowed when `allow_feature_tier=0` (the Fast test default).
 # long: every fuzzed query is checked by the oracles.
+# no-replicated-database: the fixture oracles do not create scratch tables in a Replicated database, so this
+#                         oracle never runs there.
 #
 # The aggregate-state-column oracle writes -State rows into an AggregatingMergeTree and compares the -Merge read
 # with the plain aggregate. Its inserts must overlap on keys, so that the read combines several independent states
