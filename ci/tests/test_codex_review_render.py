@@ -1,8 +1,8 @@
 """
 Tests for the layout of the AI review comment (`_render_review` of `ci/jobs/codex_review_job.py`): the verdict badge
 and finding counts first, severity badges in the findings table, the actions required before merge, secondary sections
-collapsed, the hidden severity tag of inline comments that the review-threads gate reads, and the CI failure
-table of the same comment (`GH.ResultSummaryForGH.to_markdown`).
+collapsed, code blocks kept literal, the hidden severity tag of inline comments that the review-threads gate reads,
+and the CI failure table of the same comment (`GH.ResultSummaryForGH.to_markdown`).
 """
 
 import os
@@ -95,6 +95,8 @@ def test_findings_without_table_are_not_reported_as_none():
 
 def test_inline_severity_line_keeps_gate():
     assert NON_BLOCKING_THREAD_PATTERN.match(job._severity_line("Major") + " · Performance")
+    assert not NON_BLOCKING_THREAD_PATTERN.match("<!-- [Major]\n[Blocker] Wrong result")
+    assert not NON_BLOCKING_THREAD_PATTERN.match("<!-- [Major] was the old severity -->\n[Blocker] Wrong result")
     assert not NON_BLOCKING_THREAD_PATTERN.match(job._severity_line("Blocker") + " · Wrong result")
     assert NON_BLOCKING_THREAD_PATTERN.match("[Major] old format")
     assert not NON_BLOCKING_THREAD_PATTERN.match("[Blocker] old format")
@@ -116,4 +118,32 @@ def test_ci_summary_table():
     assert "|Job|Test|Details|" in text and "|Build ClickHouse|[cidb](x)|" in text
     assert "|[+3 more](" in text
     assert "|[Fast test](" in text and "|`ERROR`||" in text
-    assert "<details><summary>Dropped · 1</summary>\n\n[Build (amd_debug)](" in text and "DROPPED" not in text
+    assert "<details><summary>Dropped · 1</summary>\n\nBuild (amd_debug)\n" in text and "DROPPED" not in text
+
+
+def test_ci_summary_counts_and_job_notes():
+    from ci.praktika.gh import GH
+    from ci.praktika.result import Result
+
+    summary = GH.ResultSummaryForGH
+    failed = [summary(name=f"Job {i}", status="FAIL") for i in range(11)]
+    errored = summary(name="Integration tests", status="ERROR", comment="ISSUE EXISTS", failed_results=[summary(name="test_x", status="FAIL")])
+    skipped = summary(name="Targeted tests", status="SKIPPED", comment="CIDB timeout")
+    dropped = [summary(name=f"Dropped {i}", status="DROPPED") for i in range(12)]
+    text = summary(name="PR", status=Result.Status.FAIL, failed_results=[errored, *failed, skipped, *dropped]).to_markdown(1, "abc", "PR", "")
+    assert " · 12 failed · 12 dropped\n" in text
+    assert "|[Integration tests](" in text and ") `ERROR`|test_x|ISSUE EXISTS|" in text
+    assert "|+3 more jobs|||" in text
+    skip_only = summary(name="PR", status=Result.Status.OK, failed_results=[skipped]).to_markdown(1, "abc", "PR", "")
+    assert "failed" not in skip_only and "CIDB timeout" in skip_only
+    quoted = "test.py::test_alter[ALTER TABLE t ON CLUSTER 'cluster' MODIFY SETTING x = 1, more words here]"
+    text = summary(name="PR", status=Result.Status.FAIL, failed_results=[summary(name="I", status="FAIL", failed_results=[summary(name=quoted, status="FAIL")])]).to_markdown(1, "abc", "PR", "")
+    assert "&#x27;cluster&#x27;" in text and "&\\#" not in text
+
+
+def test_fenced_lines_are_literal():
+    repro = "```bash\n# Expected: 2\n---\nSELECT 1\n```"
+    fenced = f"##### Summary\n\nText.\n\n##### Pre-existing issues\n\n- Repro:\n\n{repro}\n\n##### Final Verdict\n\nStatus: ❌ Block\n\n```\nStatus: ✅ Approve\n```\n"
+    assert job._review_verdicts(fenced) == [job.VERDICT_BLOCK]
+    text = job._render_review(fenced, INFO)
+    assert repro in text and "Expected: 2</b>" not in text

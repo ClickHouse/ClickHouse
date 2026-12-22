@@ -2115,7 +2115,6 @@ class GH:
         @classmethod
         def from_result(cls, result: Result, sha=""):
             MAX_TEST_CASES_PER_JOB = 10
-            MAX_JOBS_PER_SUMMARY = 10
 
             def flatten_results(results):
                 for r in results:
@@ -2211,10 +2210,6 @@ class GH:
                         :MAX_TEST_CASES_PER_JOB
                     ]
                 summary.failed_results.append(failed_result)
-            if len(summary.failed_results) > MAX_JOBS_PER_SUMMARY:
-                remaining = len(summary.failed_results) - MAX_JOBS_PER_SUMMARY
-                summary.failed_results = summary.failed_results[:MAX_JOBS_PER_SUMMARY]
-                print(f"NOTE: {remaining} more jobs not shown in PR comment")
             def _shared_job_label(names):
                 if len(names) == 1:
                     return names[0]
@@ -2269,9 +2264,11 @@ class GH:
             else:
                 badge = status_badge("ci-running", "CI running")
 
-            failed = [r for r in self.failed_results if r.status != Result.Status.DROPPED]
+            # Jobs in the table: failed ones, and skipped ones that explain why.
+            shown = [r for r in self.failed_results if r.status != Result.Status.DROPPED]
             dropped = [r for r in self.failed_results if r.status == Result.Status.DROPPED]
-            counts = [f"{n} {what}" for n, what in ((len(failed), "failed"), (len(dropped), "dropped")) if n]
+            n_failed = sum(r.status in (Result.Status.FAIL, Result.Status.ERROR) for r in shown)
+            counts = [f"{n} {what}" for n, what in ((n_failed, "failed"), (len(dropped), "dropped")) if n]
             body = " · ".join([badge, *counts]) + "\n\n"
             # Render each extra_links group as a plain bullet under the badge
             # line. Keeping the (un-bolded) job-name prefix tells the reader
@@ -2291,27 +2288,22 @@ class GH:
                     return escape_pipes(name)
                 tail = (SUMMARY_TEST_NAME_LENGTH - 1) // 2
                 short = f"{name[:SUMMARY_TEST_NAME_LENGTH - 1 - tail]}…{name[-tail:]}"
-                return escape_pipes(f'<span title="{html.escape(name)}">{html.escape(short)}</span>')
+                # Only `|` is escaped: a backslash before `#` would show inside the HTML.
+                return f'<span title="{html.escape(name)}">{html.escape(short)}</span>'.replace("|", "\\|")
 
             def job_url(job):
                 return Info.get_specific_report_url_static(pr_number, branch, sha, job.name, workflow_name)
 
-            if failed:
+            if shown:
                 # Blank line so the table isn't parsed as continuation
                 # of the badge paragraph or the preceding bullet list.
                 body += "\n"
-                if len(failed) > 15:
-                    # Unindented + terminated with a blank line, otherwise the
-                    # 4-space indent turns this into an indented code block that
-                    # swallows the table that follows.
-                    body += f"*15 failures out of {len(failed)} shown*:\n\n"
-                    failed = failed[:15]
                 # A job is shown in the row of its first failed test; a status
                 # other than FAIL is named next to the test. Past the first
                 # failed tests of a job, one row counts the others.
                 body += "|Job|Test|Details|\n"
                 body += "|:--|:--|:--|\n"
-                for job in failed:
+                for job in shown[:SUMMARY_JOBS]:
                     rows = [
                         (short_name(r.name), r.status, escape_pipes(r.info or ""), escape_pipes(r.comment or ""))
                         for r in job.failed_results[:SUMMARY_TESTS_PER_JOB]
@@ -2323,25 +2315,38 @@ class GH:
                         if status and status != Result.Status.FAIL:
                             test = f"{test} `{status}`".strip()
                         details = " ".join(x for x in (info, comment) if x)
-                        job_cell = f"[{job.name}]({job_url(job)})" if i == 0 else ""
+                        job_cell = ""
+                        if i == 0:
+                            job_cell = f"[{job.name}]({job_url(job)})"
+                            # The job's own status and notes, such as a known issue, when its tests fill the row.
+                            if job.failed_results:
+                                if job.status != Result.Status.FAIL:
+                                    job_cell += f" `{job.status}`"
+                                details = " ".join(x for x in (job.info or "", job.comment or "", details) if x)
                         body += f"|{job_cell}|{test}|{details}|\n"
+                if len(shown) > SUMMARY_JOBS:
+                    body += f"|+{len(shown) - SUMMARY_JOBS} more jobs|||\n"
             if dropped:
-                links = ", ".join(f"[{job.name}]({job_url(job)})" for job in dropped)
-                body += f"\n<details><summary>Dropped · {len(dropped)}</summary>\n\n{links}\n\n</details>\n"
+                # Names only: a dropped job has no report, and a link each would bloat the comment.
+                names = ", ".join(job.name for job in dropped)
+                body += f"\n<details><summary>Dropped · {len(dropped)}</summary>\n\n{names}\n\n</details>\n"
             return body
 
 
-# Failed tests a job shows in the PR comment summary, and the length of their shown names; the job report lists them all.
+# Jobs and failed tests per job that the PR comment summary shows, and the length of a shown test name;
+# the workflow and job reports list them all.
+SUMMARY_JOBS = 10
 SUMMARY_TESTS_PER_JOB = 3
 SUMMARY_TEST_NAME_LENGTH = 50
 
 
 def status_badge(name, alt):
     """The `name` status badge of `Settings.GH_STATUS_BADGE_URL` for a PR comment, switching to its dark
-    variant with the GitHub theme, or `alt` in bold when the setting is empty."""
+    variant with the GitHub theme, or `alt` in bold when the setting is empty. HTML either way, as it can
+    follow an HTML comment on the same line, where Markdown is not parsed."""
     base = Settings.GH_STATUS_BADGE_URL
     if not base:
-        return f"**{alt}**"
+        return f"<b>{alt}</b>"
     return (
         f'<picture><source media="(prefers-color-scheme: dark)" srcset="{base}/{name}-dark.svg">'
         f'<img src="{base}/{name}.svg" alt="{alt}" height="20" align="absmiddle"></picture>'

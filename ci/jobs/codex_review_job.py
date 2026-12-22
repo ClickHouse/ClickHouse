@@ -352,12 +352,13 @@ def _render_review(text, info):
     verdicts = _review_verdicts(text)
     sections = {}
     title = "Summary"
-    for line in text.splitlines():
-        heading = re.match(r"^#{1,6}\s+(.+?)\s*$", line)
+    lines = text.splitlines()
+    for line, outside in zip(lines, _unfenced(lines)):
+        heading = outside and re.match(r"^#{1,6}\s+(.+?)\s*$", line)
         if heading:
             title = heading.group(1).strip("*: ")
             continue
-        if line.strip() == "---":
+        if outside and line.strip() == "---":
             continue
         sections.setdefault(title, []).append(line)
     sections = {t: "\n".join(lines).strip() for t, lines in sections.items()}
@@ -427,11 +428,31 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
 """
 
 
+def _unfenced(lines):
+    """For each of `lines`, whether it is Markdown outside a fenced code block, whose lines are literal text."""
+    flags, fence = [], None
+    for line in lines:
+        mark = re.match(r"^\s*(`{3,}|~{3,})", line)
+        if fence is None and mark:
+            fence = mark.group(1)
+            flags.append(False)
+        elif fence is not None:
+            if mark and mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence) and not line.strip()[len(mark.group(1)):].strip():
+                fence = None
+            flags.append(False)
+        else:
+            flags.append(True)
+    return flags
+
+
 def _review_verdicts(text):
     """The verdicts that the last `Final Verdict` section of the summary `text` states, see the REQUESTED OUTPUT
     FORMAT in .claude/skills/review/SKILL.md. The section starts at the last line that is only a `Final Verdict`
     heading. Its first `Status:` line is read if it has a verdict, otherwise the whole section, so a summary that
-    drops the prefix or adds bold still counts. A valid summary states exactly one."""
+    drops the prefix or adds bold still counts. A valid summary states exactly one. Code blocks, such as an
+    example of the format, are ignored."""
+    lines = text.splitlines()
+    text = "\n".join(line if outside else "" for line, outside in zip(lines, _unfenced(lines)))
     # A rationale can mention "Final Verdict" or quote a `Status:` line, so match whole lines only.
     headings = list(re.finditer(r"^\W*Final Verdict\W*$", text, re.MULTILINE))
     if not headings:
