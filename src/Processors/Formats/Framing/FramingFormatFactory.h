@@ -5,6 +5,8 @@
 namespace DB
 {
 
+enum class FramingOutputFormat : uint8_t;
+
 struct FramingFormatParameters
 {
     /// Whether the response is sent over the HTTP protocol. Framing formats that integrate
@@ -18,15 +20,11 @@ struct FramingFormatParameters
     bool binary_payload = false;
 };
 
-/// Throws `UNKNOWN_FORMAT` for a name that is not a framing format.
-void checkFramingFormatName(const String & name);
-
-/// Creates a framing format by name (the value of the `framing_output_format` setting).
+/// Creates a framing format (the value of the `framing_output_format` setting).
 /// Returns nullptr for the `None` framing format: everything applicable is transparently routed
 /// to the output format, so everything works as it is by default.
-/// Throws for unknown framing format names.
 FramingFormatPtr createFramingFormat(
-    const String & name,
+    FramingOutputFormat format,
     WriteBuffer & out,
     const FormatSettings & format_settings,
     const FramingFormatParameters & parameters);

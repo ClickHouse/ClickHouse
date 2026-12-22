@@ -19048,7 +19048,7 @@ async function detectFramingSetting(query)
                         const continues = next && next.type === TT.Comma;
                         if (!continues && next && next.type !== TT.Semicolon) break;
                         if (name === 'framing_output_format') {
-                            /// `framing_output_format` is a `String` setting, so the server rejects
+                            /// `framing_output_format` is not a `Bool` setting, so the server rejects
                             /// the shorthand form (only `Bool` settings can omit the value). Still
                             /// count it as a query-level framing choice: the page then adds no
                             /// framing of its own and the server's own error about the query is what

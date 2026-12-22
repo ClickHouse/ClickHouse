@@ -3,9 +3,10 @@ UNKNOWN_FORMAT
 UNKNOWN_FORMAT
 UNKNOWN_FORMAT
 UNKNOWN_FORMAT
-A known framing format in any case, and a query that is not framed, still run:
-4
+UNKNOWN_FORMAT
+UNKNOWN_FORMAT
+A known framing format still runs:
 [3]
 0
-1
+0
 x
