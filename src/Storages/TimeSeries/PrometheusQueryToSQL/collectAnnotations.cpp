@@ -162,7 +162,7 @@ namespace
         std::vector<SQLQueryPiece> arguments;
         arguments.push_back(convert_node(argument, context));
         auto grid = applyFunctionOverRange(function_node, function_name, std::move(arguments), context, /* drop_metric_name = */ false);
-        if ((grid.store_method != StoreMethod::VECTOR_GRID) || (by_metric_name && grid.metric_name_dropped))
+        if ((grid.store_method != StoreMethod::VECTOR_GRID) || (by_metric_name && grid.metric_name_count == MetricNameCount::ZERO))
             return nullptr;
 
         SelectQueryBuilder builder;
@@ -211,7 +211,7 @@ namespace
     void addPossibleNonCounterInfo(
         const FunctionNode * function_node, const SQLQueryPiece & argument, ConverterContext & context, ConvertNodeFunction convert_node)
     {
-        if (argument.metric_name_dropped)
+        if (argument.metric_name_count == MetricNameCount::ZERO)
             return;
 
         const Node * argument_node = function_node->getArguments().at(0);
@@ -251,7 +251,7 @@ namespace
 void collectAnnotations(
     const Node * node, const std::vector<SQLQueryPiece> & arguments, ConverterContext & context, ConvertNodeFunction convert_node)
 {
-    if (!context.annotations || context.node_range_getter.get(node).empty())
+    if (!context.annotations || context.node_range_getter.getEvaluationRange(node).empty())
         return;
 
     if (node->node_type == NodeType::AggregationOperator)
