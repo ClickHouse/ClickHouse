@@ -1766,6 +1766,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
 
     /// Here we take addresses from destination cluster and assume source table exists on these nodes
     size_t replica_index = 0;
+    UInt64 min_worker_protocol_version = std::numeric_limits<UInt64>::max();
     for (const auto & replicas : cluster->getShardsInfo())
     {
         /// Skip unavailable hosts if necessary
@@ -1775,6 +1776,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
         /// There will be only one replica, because we consider each replica as a shard
         for (const auto & try_result : try_results)
         {
+            min_worker_protocol_version = std::min(min_worker_protocol_version, try_result->getWorkerClusterFunctionProtocolVersion());
             IConnections::ReplicaInfo replica_info{ .number_of_current_replica = replica_index++ };
 
             auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
@@ -1802,6 +1804,9 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
             pipeline.addCompletedPipeline(std::move(remote_pipeline));
         }
     }
+
+    if (extension.min_worker_cluster_function_protocol_version && replica_index > 0)
+        extension.min_worker_cluster_function_protocol_version->store(min_worker_protocol_version);
 
     return pipeline;
 }

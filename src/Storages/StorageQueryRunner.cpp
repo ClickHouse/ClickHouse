@@ -64,7 +64,6 @@ namespace Setting
     extern const SettingsUInt64 distributed_connections_pool_size;
     extern const SettingsURI format_avro_schema_registry_url;
     extern const SettingsLoadBalancing load_balancing;
-    extern const SettingsString log_comment;
     extern const SettingsBool log_queries;
     extern const SettingsMilliseconds log_queries_min_query_duration_ms;
     extern const SettingsLogQueriesType log_queries_min_type;
@@ -682,7 +681,7 @@ private:
             element.query_duration_ms = duration_ms;
             element.query = query_for_logging;
             element.current_database = job.database;
-            element.log_comment = settings[Setting::log_comment];
+            element.log_comment = logCommentForLogging(settings);
             element.client_info = job_context->getClientInfo();
             element.is_internal = true;
 
