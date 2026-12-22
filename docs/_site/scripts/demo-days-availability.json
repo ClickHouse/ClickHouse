@@ -39,6 +39,12 @@
     "2026-12-04": [
       "building-observability-apps-through-mcp",
       "api-key-authentication-for-the-mcp-server-in-clickhouse-cloud"
+    ],
+    "2026-12-10": [
+      "observability-apps-improvements-ahead-of-beta",
+      "api-key-access-for-clickhouse-observability",
+      "usage-dashboard-with-ingestion-limits-and-alerts",
+      "pagerduty-eu-endpoint"
     ]
   },
   "openSourceOnly": {
