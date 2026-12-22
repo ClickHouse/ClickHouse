@@ -1,0 +1,20 @@
+6
+6
+6
+created
+t_readonly	['streaming:BackgroundJobsAssignee:Streaming']
+reader	['streaming:BackgroundJobsAssignee:Streaming']
+reader_refresh	['schedule:MergeTreeData::refreshDataParts','streaming:BackgroundJobsAssignee:Streaming']
+reader_cached	['streaming:BackgroundJobsAssignee:Streaming']
+tasks named after the read-only disks	[]
+1
+6
+6
+6
+attached
+t_attached	['streaming:BackgroundJobsAssignee:Streaming']
+t_readonly	['streaming:BackgroundJobsAssignee:Streaming']
+reader	['streaming:BackgroundJobsAssignee:Streaming']
+reader_refresh	['schedule:MergeTreeData::refreshDataParts','streaming:BackgroundJobsAssignee:Streaming']
+reader_cached	['streaming:BackgroundJobsAssignee:Streaming']
+tasks named after the read-only disks	[]
