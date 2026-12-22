@@ -35,6 +35,19 @@ WHERE ((rand() % 9) IN (1, 2)) AND ((rand() % 9) IN (3, 4))
 WHERE (__table1.s IN (\'1\', \'2\')) AND (__table1.s <= _CAST(\'1\\0\', \'FixedString(2)\'))
 100
 100
+-- kept: an element that the function converts to another value than a plain conversion to the type of the expression:
+-- a Bool in a list for a String is the string true and not 1, a value inside a Dynamic has a type of its own
+WHERE (__table1.s IN (true, \'z\')) AND (__table1.s IN (\'true\', \'1\'))
+true
+true
+2020-01-01 00:00:00
+-- a Bool in a list for an integer is 0 or 1
+WHERE __table1.x IN (1, 2)
+-- repeated values, and long lists: the values are not compared each with each
+WHERE __table1.x IN (2, 3)
+5
+50000
+49988
 -- kept without the setting
 WHERE (__table1.x IN (1, 2)) AND (__table1.x IN (3, 4))
 -- the values are the same with and without the optimization

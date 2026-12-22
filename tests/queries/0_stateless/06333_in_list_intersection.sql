@@ -55,6 +55,19 @@ SELECT '-- kept: a String is compared with a FixedString after padding, which is
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE s IN ('1', '2') AND s <= toFixedString('1', 2)) WHERE explain LIKE 'WHERE%';
 SELECT count() FROM t_in_lists WHERE s IN ('1', '2') AND s <= toFixedString('1', 2);
 SELECT count() FROM t_in_lists WHERE s IN ('1', '2') AND s IN (toFixedString('1', 2), '2');
+SELECT '-- kept: an element that the function converts to another value than a plain conversion to the type of the expression:';
+SELECT '-- a Bool in a list for a String is the string true and not 1, a value inside a Dynamic has a type of its own';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM values('s String', ('true'), ('1')) WHERE s IN (true, 'z') AND s IN ('true', '1')) WHERE explain LIKE 'WHERE%';
+SELECT s FROM values('s String', ('true'), ('1')) WHERE s IN (true, 'z') AND s IN ('true', '1');
+SELECT s FROM values('s String', ('true'), ('1')) WHERE s IN [true, false] AND s IN ('true', '1');
+SELECT d FROM values('d DateTime(\'UTC\')', ('2020-01-01 00:00:00'), ('1970-01-01 05:04:22')) WHERE d IN (toDate('2020-01-01')::Dynamic, toDateTime('2000-01-01 00:00:00', 'UTC')::Dynamic) AND d IN ('2020-01-01 00:00:00', '1970-01-01 05:04:22');
+SELECT '-- a Bool in a list for an integer is 0 or 1';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (true, 2, 3) AND x IN (1, 2)) WHERE explain LIKE 'WHERE%';
+SELECT '-- repeated values, and long lists: the values are not compared each with each';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2, 3, 2, 1) AND x IN (3, 2, 4, 2)) WHERE explain LIKE 'WHERE%';
+SELECT count() FROM numbers(10) WHERE number IN range(100000) AND number % 2 = 0;
+SELECT count() FROM numbers(200000) WHERE number IN range(100000) AND number IN range(50000, 150000);
+SELECT count() FROM numbers(200000) WHERE number IN range(100000) AND number NOT IN range(50000, 150000) AND number > 10 AND number != 20;
 SELECT '-- kept without the setting';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2) AND x IN (3, 4) SETTINGS optimize_redundant_comparisons = 0) WHERE explain LIKE 'WHERE%';
 
