@@ -386,8 +386,8 @@ if __name__ == "__main__":
         store_settings_declaration_changes(info, changed_files)
 
     # For the server-settings reloadability style check (check_style.py): record the settings this
-    # change adds. Run on every PR/merge-queue (not gated on the live changed-file list, which is
-    # keyed on the PR rather than this run's revision); the diff is pinned to `info.sha`.
+    # change adds. Run on every PR/merge-queue, not gated on the live changed-file list, which is
+    # keyed on the PR rather than this run's revision.
     if info.pr_number or info.is_merge_queue_event:
         store_server_settings_added_names(info)
 
