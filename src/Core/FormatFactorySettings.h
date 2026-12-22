@@ -461,6 +461,10 @@ The maximum number of messages (rows) in one block produced by the `MCAP` input 
 When reading `MCAP` files, use the `WHERE` condition to read less: skip the chunks whose time range and channels cannot have matching messages, by the index of chunks in the summary section of the file, and skip the messages of the channels that cannot match. ClickHouse applies the full condition to the rows that are read.
 )", 0, \
         {"27.1", true, true, "New setting: skip the chunks and the messages of an `MCAP` file that cannot match the `WHERE` condition."}) \
+    DECLARE(Bool, input_format_mcap_use_message_index, true, R"(
+When a query needs only the `log_time` column and the columns of a channel from `MCAP` files, read the message indexes of a file instead of its chunks, if the file has them for all its messages and they take fewer bytes than the chunks. The chunks are then not read and not decompressed, and the rows are the same.
+)", 0, \
+        {"27.1", true, true, "New setting: read the message indexes of an `MCAP` file instead of its chunks when a query needs only the time and the channel of the messages."}) \
     DECLARE(Bool, input_format_capn_proto_skip_fields_with_unsupported_types_in_schema_inference, false, R"(
 Skip columns with unsupported types while schema inference for format CapnProto
 )", 0) \

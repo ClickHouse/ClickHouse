@@ -56,11 +56,13 @@ private:
     size_t approx_bytes_read_for_chunk = 0;
 
     void open();
+    void initKeyCondition();
     /// The values of the channel are points, and the other columns are not limited.
     Hyperrectangle getRanges(const MCAPChannel & channel, const MCAPSchema & schema) const;
     bool canHaveRows(const Hyperrectangle & ranges) const;
-    /// The chunks that cannot have rows for the query and the Message Index records after every chunk. Empty if no chunk is skipped.
-    MCAPRanges getSkippedRanges(const MCAPSummary & summary) const;
+    /// Finds by the index of chunks what `reader` skips and which message indexes it reads instead of chunks.
+    /// Returns false if the whole file is read.
+    bool planRanges(const MCAPSummary & summary, bool can_use_message_index, MCAPRanges & skipped, MCAPRanges & message_indexes) const;
 };
 
 class MCAPSchemaReader final : public ISchemaReader

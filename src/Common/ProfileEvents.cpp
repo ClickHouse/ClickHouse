@@ -2022,6 +2022,7 @@ The server successfully detected this situation and will download merged part fr
     M(TextFormatRowsSkippedInBatches, "Number of rows of the text formats (`CSV`, `TabSeparated`) whose ends were found many at a time, without parsing the rows: to count the rows of a file, or to split `CSV` data into segments for parallel parsing.", ValueType::Number) \
     \
     M(MCAPReadChunks, "The number of chunks read from MCAP files", ValueType::Number) \
+    M(MCAPReadMessageIndexes, "The number of chunks of MCAP files whose messages were taken from the message index of the chunk, without the chunk itself", ValueType::Number) \
     M(MCAPPrunedChunks, "The number of chunks of MCAP files that were skipped by the index of chunks, because their time range and channels cannot match the condition of the query", ValueType::Number) \
     M(ParquetReadRowGroups, "The total number of row groups read from parquet data", ValueType::Number) \
     M(ParquetPrunedRowGroups, "The total number of row groups pruned from parquet data before reading them (by min/max statistics and row group selection). Row groups pruned later by bloom filters and dictionaries are counted in `ParquetBloomFilterPrunedRowGroups` and `ParquetDictionaryFilterPrunedRowGroups`.", ValueType::Number) \

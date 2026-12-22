@@ -9,12 +9,14 @@
 #include <lz4frame.h>
 #include <zstd.h>
 
+#include <algorithm>
 #include <limits>
 #include <utility>
 
 namespace ProfileEvents
 {
     extern const Event MCAPReadChunks;
+    extern const Event MCAPReadMessageIndexes;
 }
 
 namespace DB
@@ -152,7 +154,8 @@ void MCAPFileReader::addChannel(MCAPChannel channel)
     setIndex(channel_index_by_id, channels.back().id, channels.size() - 1);
 }
 
-void MCAPFileReader::skipRanges(SeekableReadBuffer & seekable_in_, const MCAPSummary & summary, MCAPRanges ranges)
+void MCAPFileReader::skipRanges(
+    SeekableReadBuffer & seekable_in_, const MCAPSummary & summary, MCAPRanges ranges, MCAPRanges message_indexes)
 {
     for (const auto & schema : summary.schemas)
         addSchema(schema);
@@ -161,7 +164,73 @@ void MCAPFileReader::skipRanges(SeekableReadBuffer & seekable_in_, const MCAPSum
 
     seekable_in = &seekable_in_;
     skipped_ranges = std::move(ranges);
+    message_index_ranges = std::move(message_indexes);
     data_end = summary.data_end;
+}
+
+void MCAPFileReader::readMessageIndexes(UInt64 end)
+{
+    ProfileEvents::increment(ProfileEvents::MCAPReadMessageIndexes);
+
+    message_index_entries.clear();
+    next_message_index_entry = 0;
+    /// The entries of a record are usually in the order of the messages, so the records are sorted runs.
+    VectorWithMemoryTracking<size_t> runs{0};
+    bool runs_are_sorted = true;
+
+    auto position = static_cast<UInt64>(seekable_in->getPosition());
+    while (position < end)
+    {
+        const MCAPRecordHeader header = readMCAPRecordHeader(in);
+        if (header.size > end - position)
+            break;
+
+        if (header.opcode == MCAPOpcode::MessageIndex)
+        {
+            MCAPRecordFields fields(readMCAPRecord(in, header.size, record_buffer), "Message Index");
+            const auto channel_id = fields.read<UInt16>();
+            const UInt32 channel_index = findIndex(channel_index_by_id, channel_id);
+            MCAPRecordFields entries(fields.readPrefixed(), "Message Index");
+            if (channel_index == unknown_id && !entries.empty())
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "MCAP message index refers to the channel {}, which the summary section does not have", channel_id);
+
+            while (!entries.empty())
+            {
+                const auto log_time = entries.read<UInt64>();
+                message_index_entries.push_back({entries.read<UInt64>(), log_time, channel_index});
+            }
+
+            if (message_index_entries.size() != runs.back())
+            {
+                runs_are_sorted = runs_are_sorted
+                    && std::ranges::is_sorted(message_index_entries.begin() + runs.back(), message_index_entries.end(), {}, &MessageIndexEntry::offset);
+                runs.push_back(message_index_entries.size());
+            }
+        }
+        else
+            skipMCAPRecord(in, header.size);
+
+        position = static_cast<UInt64>(seekable_in->getPosition());
+    }
+
+    if (position != end)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Damaged MCAP file: its index of chunks does not match its records");
+
+    /// The order of the messages in the chunk.
+    if (!runs_are_sorted)
+    {
+        std::ranges::sort(message_index_entries, {}, &MessageIndexEntry::offset);
+        return;
+    }
+
+    for (size_t width = 1; width + 1 < runs.size(); width *= 2)
+        for (size_t i = 0; i + width < runs.size() - 1; i += 2 * width)
+            std::ranges::inplace_merge(
+                message_index_entries.begin() + runs[i],
+                message_index_entries.begin() + runs[i + width],
+                message_index_entries.begin() + runs[std::min(i + 2 * width, runs.size() - 1)],
+                {}, &MessageIndexEntry::offset);
 }
 
 void MCAPFileReader::readMessage(std::string_view record, MCAPMessage & message) const
@@ -233,6 +302,15 @@ bool MCAPFileReader::next(MCAPMessage & message)
         MCAPRecordHeader header;
         std::string_view record;
 
+        if (next_message_index_entry < message_index_entries.size())
+        {
+            const auto & entry = message_index_entries[next_message_index_entry++];
+            message = {};
+            message.channel_index = entry.channel_index;
+            message.log_time = entry.log_time;
+            return true;
+        }
+
         if (!chunk_records.empty())
         {
             MCAPRecordFields records(chunk_records, "Chunk");
@@ -269,6 +347,16 @@ bool MCAPFileReader::next(MCAPMessage & message)
                         throw Exception(ErrorCodes::INCORRECT_DATA, "Damaged MCAP file: its index of chunks does not match its records");
                     seekable_in->seek(skipped_ranges[next_skipped_range].second, SEEK_SET);
                     ++next_skipped_range;
+                    continue;
+                }
+
+                if (next_message_index_range < message_index_ranges.size()
+                    && position >= message_index_ranges[next_message_index_range].first)
+                {
+                    if (position != message_index_ranges[next_message_index_range].first)
+                        throw Exception(ErrorCodes::INCORRECT_DATA, "Damaged MCAP file: its index of chunks does not match its records");
+                    readMessageIndexes(message_index_ranges[next_message_index_range].second);
+                    ++next_message_index_range;
                     continue;
                 }
             }

@@ -1,0 +1,46 @@
+=== a file of 7 chunks ===
+--- topic, log_time WHERE 1 ---
+[('/imu',0),('/pose',1),('/log',2),('/imu',3),('/pose',4),('/log',5),('/imu',6),('/pose',7),('/log',8),('/imu',9),('/pose',10),('/log',11),('/imu',12),('/pose',13),('/log',14),('/imu',15),('/pose',16),('/log',17),('/imu',18),('/pose',19),('/log',20),('/imu',21),('/pose',22),('/log',23),('/imu',24),('/pose',25),('/log',26),('/imu',27),('/pose',28),('/log',29)]
+chunks read	0	from the message index	7	pruned	0
+[('/imu',0),('/pose',1),('/log',2),('/imu',3),('/pose',4),('/log',5),('/imu',6),('/pose',7),('/log',8),('/imu',9),('/pose',10),('/log',11),('/imu',12),('/pose',13),('/log',14),('/imu',15),('/pose',16),('/log',17),('/imu',18),('/pose',19),('/log',20),('/imu',21),('/pose',22),('/log',23),('/imu',24),('/pose',25),('/log',26),('/imu',27),('/pose',28),('/log',29)]
+chunks read	7	from the message index	0	pruned	0
+--- log_time, channel_id, schema_name, message_encoding WHERE log_time >= '2026-01-01 00:00:00.012' AND log_time < '2026-01-01 00:00:00.018' ---
+[(12,1,'Imu','json'),(13,2,'geometry_msgs/msg/Point','cdr'),(14,3,'','json'),(15,1,'Imu','json'),(16,2,'geometry_msgs/msg/Point','cdr'),(17,3,'','json')]
+chunks read	0	from the message index	2	pruned	5
+[(12,1,'Imu','json'),(13,2,'geometry_msgs/msg/Point','cdr'),(14,3,'','json'),(15,1,'Imu','json'),(16,2,'geometry_msgs/msg/Point','cdr'),(17,3,'','json')]
+chunks read	2	from the message index	0	pruned	5
+--- topic, log_time WHERE topic = '/log' AND log_time > '2026-01-01 00:00:00.020' ---
+[('/log',23),('/log',26),('/log',29)]
+chunks read	0	from the message index	2	pruned	5
+[('/log',23),('/log',26),('/log',29)]
+chunks read	2	from the message index	0	pruned	5
+=== the message index does not have these columns ===
+--- topic, log_time, sequence WHERE log_time < '2026-01-01 00:00:00.003' ---
+[('/imu',0,0),('/pose',1,0),('/log',2,0)]
+chunks read	2	from the message index	0	pruned	5
+[('/imu',0,0),('/pose',1,0),('/log',2,0)]
+chunks read	2	from the message index	0	pruned	5
+--- topic, log_time, publish_time WHERE log_time < '2026-01-01 00:00:00.003' ---
+[('/imu',0,'2025-12-31 23:59:59.999999000'),('/pose',1,'2026-01-01 00:00:00.001000000'),('/log',2,'2026-01-01 00:00:00.002000000')]
+chunks read	2	from the message index	0	pruned	5
+[('/imu',0,'2025-12-31 23:59:59.999999000'),('/pose',1,'2026-01-01 00:00:00.001000000'),('/log',2,'2026-01-01 00:00:00.002000000')]
+chunks read	2	from the message index	0	pruned	5
+=== files of other writers, the second one has padding in the message index ===
+--- topic, log_time WHERE log_time < '2026-01-01 00:00:00.006' ---
+[('/imu',0),('/pose',1),('/log',2),('/imu',3),('/pose',4),('/log',5)]
+chunks read	0	from the message index	2	pruned	4
+[('/imu',0),('/pose',1),('/log',2),('/imu',3),('/pose',4),('/log',5)]
+chunks read	2	from the message index	0	pruned	4
+[('example',0),('example',2),('example',1),('example',3),('example',3),('example',5),('example',4),('example',7),('example',8),('example',9)]
+chunks read	1	from the message index	0
+=== no index of chunks, no chunks ===
+--- topic, log_time WHERE log_time < '2026-01-01 00:00:00.003' ---
+[('/imu',0),('/pose',1),('/log',2)]
+chunks read	7	from the message index	0	pruned	0
+[('/imu',0),('/pose',1),('/log',2)]
+chunks read	7	from the message index	0	pruned	0
+--- topic, log_time WHERE log_time < '2026-01-01 00:00:00.003' ---
+[('/imu',0),('/pose',1),('/log',2)]
+chunks read	0	from the message index	0	pruned	0
+[('/imu',0),('/pose',1),('/log',2)]
+chunks read	0	from the message index	0	pruned	0

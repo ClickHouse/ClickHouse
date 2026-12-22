@@ -190,6 +190,10 @@ bool isCopiedToEveryRow(const DataTypePtr & type)
 
 constexpr UInt32 not_in_block = std::numeric_limits<UInt32>::max();
 
+/// A Message Index record has the id of a channel and the size of its entries. An entry has a time and an offset.
+constexpr UInt64 message_index_record_size = mcap_record_header_size + sizeof(UInt16) + sizeof(UInt32);
+constexpr UInt64 message_index_entry_size = 2 * sizeof(UInt64);
+
 }
 
 MCAPBlockInputFormat::MCAPBlockInputFormat(
@@ -226,24 +230,28 @@ bool MCAPBlockInputFormat::canHaveRows(const Hyperrectangle & ranges) const
     return key_condition->checkInHyperrectangle(ranges, key_types).can_be_true;
 }
 
-MCAPRanges MCAPBlockInputFormat::getSkippedRanges(const MCAPSummary & summary) const
+bool MCAPBlockInputFormat::planRanges(
+    const MCAPSummary & summary, bool can_use_message_index, MCAPRanges & skipped, MCAPRanges & message_indexes) const
 {
-    UnorderedMapWithMemoryTracking<UInt16, const MCAPSchema *> schemas;
-    for (const auto & schema : summary.schemas)
-        schemas.emplace(schema.id, &schema);
-
     /// The ranges of the channels that can have rows at some time. The other channels of the summary have a null.
     UnorderedMapWithMemoryTracking<UInt16, std::optional<Hyperrectangle>> channels;
-    static const MCAPSchema no_schema;
-    for (const auto & channel : summary.channels)
+    if (key_condition)
     {
-        const auto schema = schemas.find(channel.schema_id);
-        if (channel.schema_id != 0 && schema == schemas.end())
-            return {};
+        UnorderedMapWithMemoryTracking<UInt16, const MCAPSchema *> schemas;
+        for (const auto & schema : summary.schemas)
+            schemas.emplace(schema.id, &schema);
 
-        Hyperrectangle ranges = getRanges(channel, channel.schema_id ? *schema->second : no_schema);
-        const bool can_have_rows = canHaveRows(ranges);
-        channels.emplace(channel.id, can_have_rows ? std::optional(std::move(ranges)) : std::nullopt);
+        static const MCAPSchema no_schema;
+        for (const auto & channel : summary.channels)
+        {
+            const auto schema = schemas.find(channel.schema_id);
+            if (channel.schema_id != 0 && schema == schemas.end())
+                return false;
+
+            Hyperrectangle ranges = getRanges(channel, channel.schema_id ? *schema->second : no_schema);
+            const bool can_have_rows = canHaveRows(ranges);
+            channels.emplace(channel.id, can_have_rows ? std::optional(std::move(ranges)) : std::nullopt);
+        }
     }
 
     VectorWithMemoryTracking<const MCAPChunkIndex *> chunks;
@@ -251,78 +259,121 @@ MCAPRanges MCAPBlockInputFormat::getSkippedRanges(const MCAPSummary & summary) c
         chunks.push_back(&chunk);
     std::ranges::sort(chunks, {}, &MCAPChunkIndex::offset);
 
-    const auto time_column = key_columns[COL_LOG_TIME];
+    const auto time_column = key_condition ? key_columns[COL_LOG_TIME] : std::nullopt;
     Hyperrectangle any_channel(key_types.size(), Range::createWholeUniverse());
 
-    MCAPRanges ranges;
+    VectorWithMemoryTracking<UInt8> can_have_rows(chunks.size(), 1);
     size_t pruned = 0;
+    bool use_message_index = can_use_message_index;
+    UInt64 num_index_entries = 0;
+    UInt64 index_bytes = 0;
+    UInt64 chunk_bytes = 0;
+
     UInt64 position = mcap_magic.size();
-    for (const auto * chunk : chunks)
+    for (size_t i = 0; i < chunks.size(); ++i)
     {
+        const auto * chunk = chunks[i];
         if (chunk->offset < position || chunk->offset > summary.data_end || chunk->length > summary.data_end - chunk->offset
             || chunk->message_index_length > summary.data_end - chunk->offset - chunk->length)
             throw Exception(ErrorCodes::INCORRECT_DATA,
                 "Damaged MCAP file: its index of chunks has a chunk of {} bytes at {} with {} bytes of message indexes, "
-                "which is not between {} and {}. The setting `input_format_mcap_filter_push_down` disables the use of the index",
+                "which is not between {} and {}. The settings `input_format_mcap_filter_push_down` and "
+                "`input_format_mcap_use_message_index` disable the use of the index",
                 chunk->length, chunk->offset, chunk->message_index_length, position, summary.data_end);
+        position = chunk->offset + chunk->length + chunk->message_index_length;
 
-        const Range time(
-            FieldRef(DecimalField<DateTime64>(mcapTimeToDateTime64(chunk->message_start_time), 9)), true,
-            FieldRef(DecimalField<DateTime64>(mcapTimeToDateTime64(chunk->message_end_time), 9)), true);
-
-        bool can_have_rows = false;
-        if (chunk->channel_ids.empty())
+        if (key_condition)
         {
-            /// The writer did not say which channels the chunk has.
-            if (time_column)
-                any_channel[*time_column] = time;
-            can_have_rows = canHaveRows(any_channel);
-        }
-        for (const UInt16 channel_id : chunk->channel_ids)
-        {
-            const auto channel = channels.find(channel_id);
-            if (channel == channels.end())
+            const Range time(
+                FieldRef(DecimalField<DateTime64>(mcapTimeToDateTime64(chunk->message_start_time), 9)), true,
+                FieldRef(DecimalField<DateTime64>(mcapTimeToDateTime64(chunk->message_end_time), 9)), true);
+
+            can_have_rows[i] = false;
+            if (chunk->channel_ids.empty())
             {
-                can_have_rows = true;
-                break;
+                /// The writer did not say which channels the chunk has.
+                if (time_column)
+                    any_channel[*time_column] = time;
+                can_have_rows[i] = canHaveRows(any_channel);
             }
-            if (!channel->second)
-                continue;
-
-            if (time_column)
-                (*channel->second)[*time_column] = time;
-            if (canHaveRows(*channel->second))
+            for (const UInt16 channel_id : chunk->channel_ids)
             {
-                can_have_rows = true;
-                break;
+                const auto channel = channels.find(channel_id);
+                if (channel == channels.end())
+                {
+                    can_have_rows[i] = true;
+                    break;
+                }
+                if (!channel->second)
+                    continue;
+
+                if (time_column)
+                    (*channel->second)[*time_column] = time;
+                if (canHaveRows(*channel->second))
+                {
+                    can_have_rows[i] = true;
+                    break;
+                }
             }
+            pruned += !can_have_rows[i];
         }
 
-        const UInt64 chunk_end = chunk->offset + chunk->length;
-        const UInt64 begin = can_have_rows ? chunk_end : chunk->offset;
-        position = chunk_end + chunk->message_index_length;
-        pruned += !can_have_rows;
-
-        if (begin == position)
-            continue;
-        if (!ranges.empty() && ranges.back().second == begin)
-            ranges.back().second = position;
+        /// The number of entries is known only if there is a record for each listed channel and nothing else.
+        const UInt64 records_size = message_index_record_size * chunk->channel_ids.size();
+        if (chunk->channel_ids.empty() || chunk->message_index_length < records_size
+            || (chunk->message_index_length - records_size) % message_index_entry_size != 0)
+            use_message_index = false;
         else
-            ranges.emplace_back(begin, position);
+            num_index_entries += (chunk->message_index_length - records_size) / message_index_entry_size;
+
+        if (can_have_rows[i])
+        {
+            index_bytes += chunk->message_index_length;
+            chunk_bytes += chunk->length;
+        }
     }
 
-    if (pruned == 0)
-        return {};
+    /// The message indexes are read only if they have all the messages of the file and are smaller than the chunks.
+    use_message_index = use_message_index && num_index_entries == summary.statistics->message_count && index_bytes < chunk_bytes;
+    if (pruned == 0 && !use_message_index)
+        return false;
+
+    auto skip = [&](UInt64 begin, UInt64 end)
+    {
+        if (begin == end)
+            return;
+        if (!skipped.empty() && skipped.back().second == begin)
+            skipped.back().second = end;
+        else
+            skipped.emplace_back(begin, end);
+    };
+
+    for (size_t i = 0; i < chunks.size(); ++i)
+    {
+        const UInt64 chunk_end = chunks[i]->offset + chunks[i]->length;
+        const UInt64 index_end = chunk_end + chunks[i]->message_index_length;
+        if (!can_have_rows[i])
+        {
+            skip(chunks[i]->offset, index_end);
+        }
+        else if (use_message_index)
+        {
+            skip(chunks[i]->offset, chunk_end);
+            message_indexes.emplace_back(chunk_end, index_end);
+        }
+        else
+        {
+            skip(chunk_end, index_end);
+        }
+    }
 
     ProfileEvents::increment(ProfileEvents::MCAPPrunedChunks, pruned);
-    return ranges;
+    return true;
 }
 
-void MCAPBlockInputFormat::open()
+void MCAPBlockInputFormat::initKeyCondition()
 {
-    reader.emplace(*in, format_settings.mcap.verify_checksums);
-
-    if (!format_settings.mcap.filter_push_down || !format_filter_info || need_only_count)
+    if (!format_settings.mcap.filter_push_down || !format_filter_info)
         return;
 
     const auto & header = getPort().getHeader();
@@ -352,6 +403,21 @@ void MCAPBlockInputFormat::open()
     if (std::ranges::none_of(key_columns, [](const auto & key_column) { return key_column.has_value(); }))
         return;
     key_condition = condition;
+}
+
+void MCAPBlockInputFormat::open()
+{
+    reader.emplace(*in, format_settings.mcap.verify_checksums);
+    if (need_only_count)
+        return;
+
+    initKeyCondition();
+
+    /// A message index has only the time and the channel of a message.
+    const bool can_use_message_index = format_settings.mcap.use_message_index && !column_indexes.empty()
+        && std::ranges::all_of(column_indexes, [](size_t column) { return column == COL_LOG_TIME || getSource(column) != Source::Message; });
+    if (!key_condition && !can_use_message_index)
+        return;
 
     size_t file_size = 0;
     auto * seekable = tryGetSeekableMCAPInput(*in, format_settings, file_size);
@@ -367,11 +433,12 @@ void MCAPBlockInputFormat::open()
         || statistics->schema_count != summary.schemas.size())
         return;
 
-    MCAPRanges ranges = getSkippedRanges(summary);
-    if (ranges.empty())
+    MCAPRanges skipped;
+    MCAPRanges message_indexes;
+    if (!planRanges(summary, can_use_message_index, skipped, message_indexes))
         return;
 
-    reader->skipRanges(*seekable, summary, std::move(ranges));
+    reader->skipRanges(*seekable, summary, std::move(skipped), std::move(message_indexes));
     seekable_in = seekable;
 }
 
@@ -683,6 +750,21 @@ Some writers list every channel of the file in the index of every chunk. Then
 a condition on a channel does not skip chunks, and only a condition on
 `log_time` does.
 
+## Reading without the messages {#reading-without-the-messages}
+
+A writer can put a *message index* after every chunk. It has the time and the
+channel of every message of the chunk. If a query needs only the `log_time`
+column and the columns of a channel, the format reads the message indexes
+instead of the chunks. The chunks are then not read and not decompressed, and
+the rows and their order are the same. For a file with large messages, such as
+images, it is a small part of the file.
+
+The format does it if the input supports seek, the summary section is complete
+as for the filter pushdown, the message indexes have all the messages of the
+file, and the message indexes take fewer bytes than the chunks. The checksum of
+a chunk is not verified then, because the chunk is not read. The profile event
+`MCAPReadMessageIndexes` counts the chunks that were read in this way.
+
 ## Example usage {#example-usage}
 
 Count the messages of each topic:
@@ -755,6 +837,7 @@ FROM file('recordings/*.mcap', MCAP);
 | `input_format_mcap_prefer_block_bytes` | A block is finished once the bytes of its rows reach this amount, even if it has fewer than `input_format_mcap_max_block_size` rows. It limits the memory of a block for files with large messages, such as images. The count has the bytes of the `data` column and of the channel and schema columns whose type is not `LowCardinality`, because such a column stores the value of the channel in every row. `0` disables the limit. | `16744704` |
 | `input_format_mcap_verify_checksums` | Verify the checksums of the chunks. A chunk whose checksum does not match is an error. | `1` |
 | `input_format_mcap_filter_push_down` | Use the `WHERE` condition to skip chunks and messages, see [Filter pushdown](#filter-pushdown). | `1` |
+| `input_format_mcap_use_message_index` | Read the message indexes instead of the chunks when a query needs only the time and the channel of the messages, see [Reading without the messages](#reading-without-the-messages). | `1` |
 )DOCS_MD"});
 }
 

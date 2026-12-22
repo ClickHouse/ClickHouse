@@ -427,6 +427,7 @@ struct FormatSettings : FormatSettingsEnums
         size_t prefer_block_bytes = DEFAULT_BLOCK_SIZE * 256;
         bool verify_checksums = true;
         bool filter_push_down = true;
+        bool use_message_index = true;
     } mcap{};
 
     struct PCAP

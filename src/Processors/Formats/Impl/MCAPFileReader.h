@@ -34,7 +34,9 @@ public:
 
     /// Makes `next` jump over the ranges of the file, which are sorted and start at records, and stop at the end of the data section.
     /// The schemas and the channels are taken from `summary`, because a range can hold their definitions.
-    void skipRanges(SeekableReadBuffer & seekable_in_, const MCAPSummary & summary, MCAPRanges ranges);
+    /// A range of `message_indexes` has the Message Index records of a skipped chunk. `next` returns a message
+    /// with only `channel_index` and `log_time` for each of their entries, in the order of the messages in the chunk.
+    void skipRanges(SeekableReadBuffer & seekable_in_, const MCAPSummary & summary, MCAPRanges ranges, MCAPRanges message_indexes);
 
     /// Returns false at the end of the file.
     bool next(MCAPMessage & message);
@@ -69,7 +71,20 @@ private:
     SeekableReadBuffer * seekable_in = nullptr;
     MCAPRanges skipped_ranges;
     size_t next_skipped_range = 0;
+    MCAPRanges message_index_ranges;
+    size_t next_message_index_range = 0;
     UInt64 data_end = 0;
+
+    struct MessageIndexEntry
+    {
+        UInt64 offset = 0;
+        UInt64 log_time = 0;
+        size_t channel_index = 0;
+    };
+
+    /// The entries of the current chunk that `next` did not return yet.
+    VectorWithMemoryTracking<MessageIndexEntry> message_index_entries;
+    size_t next_message_index_entry = 0;
 
     /// The rest of the current chunk. It can point into the working buffer of `in`, so `in` is not read until it is empty.
     std::string_view chunk_records;
@@ -82,6 +97,7 @@ private:
     void addSchema(MCAPSchema schema);
     void addChannel(MCAPChannel channel);
     void readMessage(std::string_view record, MCAPMessage & message) const;
+    void readMessageIndexes(UInt64 end);
     void openChunk(std::string_view record);
 };
 

@@ -14,7 +14,7 @@ function check()
     local condition=$2
     echo "--- $condition ---"
     for push_down in 1 0; do
-        $CLICKHOUSE_LOCAL --session_timezone UTC --input_format_mcap_filter_push_down "$push_down" -q "
+        $CLICKHOUSE_LOCAL --session_timezone UTC --input_format_mcap_filter_push_down "$push_down" --input_format_mcap_use_message_index 0 -q "
             SELECT groupArray((topic, toUnixTimestamp64Milli(log_time) - 1767225600000)) FROM (SELECT topic, log_time FROM $source WHERE $condition ORDER BY log_time) FORMAT TSV;
             SELECT 'chunks read', sumIf(value, event = 'MCAPReadChunks'), 'pruned', sumIf(value, event = 'MCAPPrunedChunks') FROM system.events FORMAT TSV"
     done
@@ -40,6 +40,6 @@ check "file('$DATA_DIR/no_summary.mcap', MCAP)" "topic = '/imu' AND log_time < '
 check "file('$DATA_DIR/unchunked.mcap', MCAP)" "topic = '/imu' AND log_time < '2026-01-01 00:00:00.004'"
 
 echo "=== an input without seek ==="
-cat "$DATA_DIR/zstd.mcap" | $CLICKHOUSE_LOCAL --session_timezone UTC --input-format MCAP --structure 'topic String, sequence UInt32, log_time DateTime64(9)' -q "
+cat "$DATA_DIR/zstd.mcap" | $CLICKHOUSE_LOCAL --session_timezone UTC --input_format_mcap_use_message_index 0 --input-format MCAP --structure 'topic String, sequence UInt32, log_time DateTime64(9)' -q "
     SELECT topic, sequence FROM table WHERE topic = '/pose' AND log_time < '2026-01-01 00:00:00.006' ORDER BY log_time FORMAT TSV;
     SELECT 'chunks read', sumIf(value, event = 'MCAPReadChunks'), 'pruned', sumIf(value, event = 'MCAPPrunedChunks') FROM system.events FORMAT TSV"
