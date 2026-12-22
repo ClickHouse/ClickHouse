@@ -7,6 +7,7 @@ Usage: pip install mcap zstandard lz4 && ./generate.py <output directory>
 import json
 import struct
 import sys
+import zlib
 from pathlib import Path
 
 from mcap.writer import CompressionType, IndexType, Writer
@@ -19,7 +20,7 @@ IMU_SCHEMA = json.dumps({"type": "object", "properties": {"x": {"type": "number"
 POINT_SCHEMA = b"float64 x\nfloat64 y\nfloat64 z\n"
 
 
-def write(name, messages=30, large_messages=0, attachments=False, **options):
+def write(name, messages=30, large_messages=0, attachments=False, unused_channel=False, **options):
     with open(out / name, "wb") as f:
         writer = Writer(f, **options)
         writer.start(profile="", library="clickhouse-test")
@@ -29,6 +30,8 @@ def write(name, messages=30, large_messages=0, attachments=False, **options):
         pose = writer.register_channel("/pose", "cdr", point_schema, {"offered_qos_profiles": "- history: 1\n  depth: 10\n"})
         # A channel without a schema.
         log = writer.register_channel("/log", "json", 0, {"level": "info", "source": "test"})
+        if unused_channel:
+            writer.register_channel("/unused", "cdr", writer.register_schema("std_msgs/msg/Empty", "ros2msg", b""))
         if attachments:
             writer.add_metadata("robot", {"name": "r2", "site": "lab"})
             writer.add_attachment(START, START, "calibration.txt", "text/plain", b"fx=1.0\n")
@@ -69,6 +72,18 @@ write("attachments.mcap", chunk_size=256, compression=CompressionType.ZSTD, atta
 
 write("empty.mcap", messages=0)
 write("large_messages.mcap", messages=0, large_messages=20, chunk_size=1 << 20, compression=CompressionType.ZSTD)
+
+# The writer of rosbag2 counts in the statistics only the schemas and the channels that have messages.
+write("unused_channel.mcap", chunk_size=256, compression=CompressionType.ZSTD, unused_channel=True)
+data = bytearray((out / "unused_channel.mcap").read_bytes())
+summary_start = struct.unpack_from("<Q", data, len(data) - 28)[0]
+record = summary_start
+while data[record] != 0x0B:
+    record += 9 + struct.unpack_from("<Q", data, record + 1)[0]
+assert struct.unpack_from("<HI", data, record + 17) == (3, 4)
+struct.pack_into("<HI", data, record + 17, 2, 3)
+struct.pack_into("<I", data, len(data) - 12, zlib.crc32(data[summary_start : len(data) - 12]))
+(out / "unused_channel.mcap").write_bytes(data)
 
 # One byte of a message is changed, so the checksum of its chunk does not match.
 data = (out / "uncompressed.mcap").read_bytes()

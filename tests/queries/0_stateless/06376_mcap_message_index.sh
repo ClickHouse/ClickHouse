@@ -32,6 +32,9 @@ echo "=== the message index does not have these columns ==="
 check "$SOURCE" "topic, log_time, sequence" "log_time < '2026-01-01 00:00:00.003'"
 check "$SOURCE" "topic, log_time, publish_time" "log_time < '2026-01-01 00:00:00.003'"
 
+echo "=== a file whose statistics count only the channels that have messages ==="
+check "file('$DATA_DIR/unused_channel.mcap', MCAP)" "topic, log_time" "log_time < '2026-01-01 00:00:00.003'"
+
 echo "=== files of other writers, the second one has padding in the message index ==="
 check "file('$DATA_DIR/cli_zstd.mcap', MCAP)" "topic, log_time" "log_time < '2026-01-01 00:00:00.006'"
 $CLICKHOUSE_LOCAL --max_threads 1 -q "

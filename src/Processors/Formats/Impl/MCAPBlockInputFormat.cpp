@@ -15,6 +15,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Common/ProfileEvents.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Formats/castColumnToRequestedType.h>
@@ -230,6 +231,35 @@ bool MCAPBlockInputFormat::canHaveRows(const Hyperrectangle & ranges) const
     return key_condition->checkInHyperrectangle(ranges, key_types).can_be_true;
 }
 
+/// The statistics of some writers count only the channels and schemas that have messages, so the summary section can have more of them.
+static bool hasAllChunksAndChannels(const MCAPSummary & summary)
+{
+    const auto & statistics = summary.statistics;
+    if (!statistics || statistics->chunk_count != summary.chunks.size() || statistics->channel_count > summary.channels.size()
+        || statistics->schema_count > summary.schemas.size())
+        return false;
+
+    UnorderedSetWithMemoryTracking<UInt16> schema_ids;
+    for (const auto & schema : summary.schemas)
+        schema_ids.insert(schema.id);
+
+    UnorderedSetWithMemoryTracking<UInt16> channel_ids;
+    for (const auto & channel : summary.channels)
+        if (channel.schema_id == 0 || schema_ids.contains(channel.schema_id))
+            channel_ids.insert(channel.id);
+
+    for (const auto & [channel_id, num_messages] : statistics->channel_message_counts)
+        if (num_messages != 0 && !channel_ids.contains(channel_id))
+            return false;
+
+    for (const auto & chunk : summary.chunks)
+        for (const UInt16 channel_id : chunk.channel_ids)
+            if (!channel_ids.contains(channel_id))
+                return false;
+
+    return true;
+}
+
 bool MCAPBlockInputFormat::planRanges(
     const MCAPSummary & summary, bool can_use_message_index, MCAPRanges & skipped, MCAPRanges & message_indexes) const
 {
@@ -244,9 +274,10 @@ bool MCAPBlockInputFormat::planRanges(
         static const MCAPSchema no_schema;
         for (const auto & channel : summary.channels)
         {
+            /// Such a channel has no messages, see `hasAllChunksAndChannels`.
             const auto schema = schemas.find(channel.schema_id);
             if (channel.schema_id != 0 && schema == schemas.end())
-                return false;
+                continue;
 
             Hyperrectangle ranges = getRanges(channel, channel.schema_id ? *schema->second : no_schema);
             const bool can_have_rows = canHaveRows(ranges);
@@ -438,10 +469,7 @@ void MCAPBlockInputFormat::open()
     const MCAPSummary summary = readMCAPSummary(*seekable, file_size);
     seekable->seek(0, SEEK_SET);
 
-    /// The index of chunks is used only if the summary section has all the chunks, channels and schemas of the file.
-    const auto & statistics = summary.statistics;
-    if (!statistics || statistics->chunk_count != summary.chunks.size() || statistics->channel_count != summary.channels.size()
-        || statistics->schema_count != summary.schemas.size())
+    if (!hasAllChunksAndChannels(summary))
         return;
 
     MCAPRanges skipped;
@@ -753,8 +781,8 @@ The format uses the `WHERE` condition of the query to read less.
   of a channel (`topic`, `channel_id`, `message_encoding`, `schema_name`,
   `schema_encoding`, `schema_data`, `schema_id`) rejects all its channels. For
   this the input must support seek, and the summary section must have
-  statistics and all the chunks, channels and schemas of the file. Otherwise
-  the whole file is read.
+  statistics, the index of every chunk, and the channels and schemas of all the
+  messages. Otherwise the whole file is read.
 - It does not return the messages of the channels that the condition rejects.
   This works for every input.
 

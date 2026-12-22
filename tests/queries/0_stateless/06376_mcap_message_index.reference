@@ -25,6 +25,12 @@ chunks read	2	from the message index	0	pruned	5
 chunks read	2	from the message index	0	pruned	5
 [('/imu',0,'2025-12-31 23:59:59.999999000'),('/pose',1,'2026-01-01 00:00:00.001000000'),('/log',2,'2026-01-01 00:00:00.002000000')]
 chunks read	2	from the message index	0	pruned	5
+=== a file whose statistics count only the channels that have messages ===
+--- topic, log_time WHERE log_time < '2026-01-01 00:00:00.003' ---
+[('/imu',0),('/pose',1),('/log',2)]
+chunks read	0	from the message index	2	pruned	5
+[('/imu',0),('/pose',1),('/log',2)]
+chunks read	2	from the message index	0	pruned	5
 === files of other writers, the second one has padding in the message index ===
 --- topic, log_time WHERE log_time < '2026-01-01 00:00:00.006' ---
 [('/imu',0),('/pose',1),('/log',2),('/imu',3),('/pose',4),('/log',5)]

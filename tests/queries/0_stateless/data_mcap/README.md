@@ -16,6 +16,10 @@ because the tests do not have that library.
 - `cli_zstd.mcap`, `cli_lz4.mcap` — `attachments.mcap` written again by the
   reference command line tool, which is another writer:
   `mcap filter attachments.mcap --compression=zstd --chunk-size 300 -o cli_zstd.mcap`.
+- `unused_channel.mcap` — the messages of `zstd.mcap` and one more channel and
+  schema without messages. The statistics count only the schemas and channels
+  that have messages, as the writer of rosbag2 does, so the summary section has
+  more of them than the statistics say.
 - `empty.mcap` — the channels and no messages.
 - `large_messages.mcap` — 20 messages of 64 KiB each.
 - `bad_crc.mcap` — `uncompressed.mcap` with one byte of a message changed, so

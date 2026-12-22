@@ -32,6 +32,9 @@ check "$SOURCE" "sequence = 5"
 echo "=== a file of another writer ==="
 check "file('$DATA_DIR/cli_zstd.mcap', MCAP)" "message_encoding = 'cdr' AND log_time BETWEEN '2026-01-01 00:00:00.010' AND '2026-01-01 00:00:00.016'"
 
+echo "=== a file whose statistics count only the channels that have messages ==="
+check "file('$DATA_DIR/unused_channel.mcap', MCAP)" "log_time >= '2026-01-01 00:00:00.012' AND log_time < '2026-01-01 00:00:00.018'"
+
 echo "=== other types of the columns: the condition on the time is not used ==="
 check "file('$DATA_DIR/zstd.mcap', MCAP, 'topic String, log_time DateTime64(3, \'UTC\')')" "topic = '/pose' AND log_time < '2026-01-01 00:00:00.006'"
 
