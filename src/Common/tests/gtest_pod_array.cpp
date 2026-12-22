@@ -924,6 +924,19 @@ TEST(Common, PODArrayGuardsWithZeroingAllocator)
         for (size_t i = 1; i < size; ++i)
             ASSERT_EQ(arr[i], 0) << "element " << i << " of " << size;
     }
+
+    /// A swap of two inline arrays exchanges their capacities without a reallocation.
+    using InlineArray = PODArray<UInt64, 512, AllocatorWithStackMemory<Allocator<true>, 512, alignof(UInt64)>, PADDING_FOR_SIMD - 1, PADDING_FOR_SIMD>;
+    InlineArray small;
+    InlineArray large;
+    small.reserve_exact(1);
+    large.reserve_exact(16);
+    small.swap(large);
+    ASSERT_EQ(small.capacity(), 16);
+
+    small.resize(16);
+    for (size_t i = 0; i < 16; ++i)
+        ASSERT_EQ(small[i], 0) << "element " << i;
 }
 
 TEST(Common, PODArrayWithStackMemoryShrinkFromHeap)

@@ -175,7 +175,7 @@ protected:
             memcpy(rightGuardPosition(), &PODArrayDetails::right_guard, sizeof(PODArrayDetails::right_guard));
     }
 
-    /// Before the storage grows: the guard would stay among the new elements, which a zeroing allocator promises to be zero.
+    /// Before the capacity grows: the guard would stay among the new elements, which a zeroing allocator promises to be zero.
     void clearRightGuard() const
     {
         if constexpr (right_guard_size > 0)
@@ -840,11 +840,14 @@ public:
 
         if (this->isAllocatedFromStack() && rhs.isAllocatedFromStack())
         {
-            /// The elements are copied past the size of the smaller array, and the right guards are written anew.
+            /// The elements are copied past the size of the smaller array, and the right guards are written anew:
+            /// the capacities are swapped, so the old guard of the smaller array would stay among its elements.
             this->unpoisonStorage();
             rhs.unpoisonStorage();
             this->checkGuards();
             rhs.checkGuards();
+            this->clearRightGuard();
+            rhs.clearRightGuard();
 
             size_t min_size = std::min(this->size(), rhs.size());
             size_t max_size = std::max(this->size(), rhs.size());
