@@ -51,27 +51,27 @@ public:
 
     static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionKQLToTimespan>(std::move(context_)); }
 
-    [[nodiscard]] String getName() const override { return name; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
-    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
+    String getName() const override { return name; }
+    size_t getNumberOfArguments() const override { return 1; }
+    bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForNulls() const override { return false; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
 
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         const DataTypePtr & type = arguments[0];
         const DataTypePtr nested = removeNullable(type);
         if (isNothing(nested))
-            return makeNullable(make_intrusive<DataTypeInterval>(IntervalKind::Kind::Nanosecond));
+            return makeNullable(std::make_shared<DataTypeInterval>(IntervalKind::Kind::Nanosecond));
         if (isInterval(nested))
             return type;
         if (isNumber(nested))
         {
-            const DataTypePtr result = make_intrusive<DataTypeInterval>(IntervalKind::Kind::Nanosecond);
+            const DataTypePtr result = std::make_shared<DataTypeInterval>(IntervalKind::Kind::Nanosecond);
             return type->isNullable() ? makeNullable(result) : result;
         }
         if (isStringOrFixedString(nested))
-            return makeNullable(make_intrusive<DataTypeInterval>(IntervalKind::Kind::Nanosecond));
+            return makeNullable(std::make_shared<DataTypeInterval>(IntervalKind::Kind::Nanosecond));
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
             "Function {} converts a timespan, a number of days or a string, but the argument has type {}",
@@ -79,7 +79,7 @@ public:
             type->getName());
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const ColumnWithTypeAndName & argument = arguments[0];
 
@@ -93,11 +93,10 @@ public:
         {
             ColumnPtr full = argument.column->convertToFullColumnIfConst();
             const IColumn * source = full.get();
-            std::optional<NullMapView> source_nulls;
-            const bool source_is_nullable = source->isNullable();
+            const NullMap * source_nulls = nullptr;
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(source))
             {
-                source_nulls = nullable->tryGetNullMapData();
+                source_nulls = &nullable->getNullMapData();
                 source = &nullable->getNestedColumn();
             }
 
@@ -133,17 +132,17 @@ public:
                 null_map->getData()[i] = 0;
             }
 
-            if (source_is_nullable)
+            if (source_nulls)
                 return ColumnNullable::create(std::move(values), std::move(null_map));
             return values;
         }
 
         ColumnPtr full = argument.column->convertToFullColumnIfConst();
         const IColumn * source = full.get();
-        std::optional<NullMapView> source_nulls;
+        const NullMap * source_nulls = nullptr;
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(source))
         {
-            source_nulls = nullable->tryGetNullMapData();
+            source_nulls = &nullable->getNullMapData();
             source = &nullable->getNestedColumn();
         }
 

@@ -23,11 +23,10 @@ ${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${QUOTA} FOR INTERVAL 5 SECOND MAX queries
 ${CLICKHOUSE_CLIENT} --user ${USER} -q "SELECT 1 FROM numbers(1) FORMAT Null"
 
 # Wait for the interval to end without querying the quota, because a query of `system.quotas_usage`
-# after the end would start the new interval by itself. The time is taken from the server (by the default user, which is not
-# limited by the quota), because the quota intervals follow the clock of the server, which may differ from the clock of the shell.
+# after the end would start the new interval by itself.
 function wait_until()
 {
-    while [ "$(${CLICKHOUSE_CLIENT} -q "SELECT toUnixTimestamp(now())")" -lt "$1" ]; do
+    while [ "$(date +%s)" -lt "$1" ]; do
         sleep 0.1
     done
 }
@@ -44,17 +43,16 @@ for _ in {1..10}; do
     # The first three queries are accounted in the first interval (3 of 4 queries used). The sleeps read `system.one`,
     # and queries reading only tables of the `system` database (including `system.quota_usage`) are not accounted by quotas, so they cross
     # the end of the interval without starting the new one. The last two queries are the first two of the new interval.
-    # The sleeps last until just after the end of the interval rather than a fixed time, so that slow queries before them do not
-    # push the last queries out of the new interval (two of them, as one `sleep` is limited to 3 seconds).
     # The usage is read in the same session, because a new client may start too late on a slow machine.
-    # Errors are ignored: an attempt that fails does not report both checkpoints, so it is repeated.
+    # A slow attempt may also exceed the quota by accounting all its queries in one interval, so the errors are
+    # ignored, and such an attempt is repeated as it does not report both checkpoints.
     RESULT=$(${CLICKHOUSE_CLIENT} --user ${USER} 2>/dev/null -q "
         SELECT 1 FROM numbers(1) FORMAT Null;
         SELECT 1 FROM numbers(1) FORMAT Null;
         SELECT 1 FROM numbers(1) FORMAT Null;
         SELECT toUnixTimestamp(end_time) FROM system.quota_usage WHERE quota_name = '${QUOTA}';
-        SELECT sleep(least(3, greatest(0, $((END + 5)) + 0.1 - toUnixTimestamp64Milli(now64(3)) / 1000))) FORMAT Null;
-        SELECT sleep(least(3, greatest(0, $((END + 5)) + 0.1 - toUnixTimestamp64Milli(now64(3)) / 1000))) FORMAT Null;
+        SELECT sleep(3) FORMAT Null;
+        SELECT sleep(2.5) FORMAT Null;
         SELECT 1 FROM numbers(1) FORMAT Null;
         SELECT 1 FROM numbers(1) FORMAT Null;
         SELECT toUnixTimestamp(end_time), queries FROM system.quota_usage WHERE quota_name = '${QUOTA}' FORMAT TSV;

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Common/ListWithMemoryTracking.h>
+#include <list>
 #include <memory>
 
 namespace DB
@@ -8,11 +8,11 @@ namespace DB
 
 class InputPort;
 class OutputPort;
-using InputPorts = ListWithMemoryTracking<InputPort>;
-using OutputPorts = ListWithMemoryTracking<OutputPort>;
+using InputPorts = std::list<InputPort>;
+using OutputPorts = std::list<OutputPort>;
 
 class IProcessor;
 using ProcessorPtr = std::shared_ptr<IProcessor>;
-using Processors = ListWithMemoryTracking<ProcessorPtr>;
+using Processors = std::list<ProcessorPtr>;
 
 }

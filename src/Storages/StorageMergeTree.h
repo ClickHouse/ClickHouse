@@ -29,7 +29,6 @@
 namespace DB
 {
 
-class MergeTreeLeaderElection;
 class PreparedSetsCache;
 using PreparedSetsCachePtr = std::shared_ptr<PreparedSetsCache>;
 
@@ -68,9 +67,6 @@ public:
 
     bool supportsTransactions() const override { return support_transaction; }
 
-    /// A table with `leader_election` keeps using the policy it started with, see `LeaderElectionState::storage_policy`.
-    StoragePolicyPtr getStoragePolicy() const override;
-
     void read(
         QueryPlan & query_plan,
         const Names & column_names,
@@ -88,8 +84,6 @@ public:
     MutationCounters getMutationCounters() const override;
 
     SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & /*metadata_snapshot*/, ContextPtr context, bool async_insert) override;
-
-    void checkInsertIsAllowed(ContextPtr context) const override;
 
     /** Perform the next step in combining the parts.
       */
@@ -117,39 +111,7 @@ public:
     void drop() override;
     void truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr, TableExclusiveLockHolder &) override;
 
-    /// Under `leader_election`, table data lives on shared object storage that is
-    /// not owned exclusively by this node. After this storage's own `drop()` skips
-    /// cleanup, `DatabaseCatalog::dropTableFinally` must also skip its per-disk
-    /// recursive removal — otherwise the second node to drop the table retries
-    /// forever against keys the first node already deleted.
-    bool dropSkipsDataDirectoryCleanup() const override;
-
-    /// `MergeTreeData::rename` moves the data directory on every disk in the storage policy.
-    /// Under `leader_election`, the data directory is shared between nodes and the lease
-    /// path is captured at startup — neither the followers' lease path nor their in-memory
-    /// `relative_data_path` would be updated, so we refuse the rename rather than diverge.
-    void rename(const String & new_table_path, const StorageID & new_table_id) override;
-
-    /// The rejection lives here, not only in `rename`, because the default `Atomic` database
-    /// reaches a rename through `checkTableCanBeRenamed` + `renameInMemory` and never calls
-    /// `StorageMergeTree::rename` (only the on-disk/`Ordinary` path does). Overriding this hook
-    /// makes the `leader_election` rejection cover both paths.
-    void checkTableCanBeRenamed(const StorageID & new_name) const override;
-
-    /// `RENAME DATABASE` carries this table along via `renameInMemory` without ever calling
-    /// `checkTableCanBeRenamed` (and the generic check cannot be reused there — see
-    /// `IStorage::checkTableCanBeRenamedByDatabaseRename`). Reject the database-level rename too,
-    /// for the same reason as a table rename: the shared lease path is captured at startup and
-    /// there is no protocol to broadcast a new path to followers.
-    void checkTableCanBeRenamedByDatabaseRename(const String & new_database_name) const override;
-
     void alter(const AlterCommands & commands, ContextPtr context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard) override;
-
-    /// Reject metadata-mutating ALTERs under `leader_election` before the generic
-    /// `MergeTreeData` checks (which can fail with confusing errors like
-    /// "cannot modify primary key type" on a follower that has no business
-    /// running the ALTER in the first place).
-    void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
 
     ActionLock getActionLock(StorageActionBlockType action_type) override;
 
@@ -165,15 +127,6 @@ public:
 
     MergeTreeDeduplicationLog * getDeduplicationLog() { return deduplication_log.get(); }
 
-    void dropDeduplicationOfRolledBackPart(const IMergeTreeDataPart & part) override;
-
-    void deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr context) override;
-
-    /// Called when the deferred fsync of an inserted part failed, see `DeferredPartsSync`. Its data may not be durable,
-    /// so the part is moved to `detached` with the prefix `fsync-failed`, and it is removed from the deduplication log,
-    /// so that a retry of the insert writes the data again, even after a restart of the server.
-    void detachPartAfterFailedFsync(const DataPartPtr & part);
-
 private:
 
     /// Mutex and condvar for synchronous mutations wait
@@ -182,13 +135,12 @@ private:
 
     MergeTreeDataWriter writer;
     MergeTreeDataMergerMutator merger_mutator;
-
-    /// For block numbers. It is declared here to take the place of the padding before `cleanup_thread`.
-    SimpleIncrement increment;
-
     MergeTreeCleanupThread cleanup_thread;
 
     std::unique_ptr<MergeTreeDeduplicationLog> deduplication_log;
+
+    /// For block numbers.
+    SimpleIncrement increment;
 
     /// For clearOldBrokenDetachedParts
     AtomicStopwatch time_after_previous_cleanup_broken_detached_parts;
@@ -201,8 +153,6 @@ private:
     /// Parts that currently participate in merge or mutation.
     /// This set have to be used with `currently_processing_in_background_mutex`.
     DataParts currently_merging_mutating_parts;
-    /// Incremented under `currently_processing_in_background_mutex` each time parts stop being merged or mutated.
-    UInt64 finished_background_operations = 0;
 
     /// currently mutating parts with future version
     std::map<DataPartPtr, Int64> currently_mutating_part_future_versions;
@@ -211,27 +161,6 @@ private:
     std::map<std::string, std::string> current_parts_postpone_reasons;
 
     std::map<UInt64, MergeTreeMutationEntry> current_mutations_by_version;
-
-    /// A query that waits for a mutation has to tell a finished mutation from a killed one when the entry
-    /// is missing from `current_mutations_by_version`: `clearOldMutations` can remove the entry of a finished
-    /// mutation before the query takes a look at it (if `finished_mutations_to_keep` is zero, the next run
-    /// of the cleanup thread removes it). The two fields below keep what is needed for that.
-    /// They have to be used with `currently_processing_in_background_mutex`.
-    ///
-    /// The greatest version among the finished mutations whose entries were removed by `clearOldMutations`.
-    /// It removes only a prefix of the map consisting of finished mutations, so every mutation that is not
-    /// greater than this version was either finished or removed before that for another reason.
-    UInt64 max_cleared_finished_mutation_version = 0;
-    /// Versions of the mutations whose entries were removed before the mutations were finished: killed
-    /// by `KILL MUTATION` or rolled back. Only the latest ones are kept, see `rememberUnfinishedRemovedMutation`.
-    std::set<UInt64> unfinished_removed_mutation_versions;
-    static constexpr size_t max_remembered_unfinished_removed_mutations = 1000;
-
-    /// Remembers that the entry of the mutation is removed before the mutation is finished.
-    /// The queries waiting for such a mutation are woken up when it happens, so the versions are needed
-    /// for a short time only, and the oldest ones are forgotten to keep the set small.
-    /// Requires `currently_processing_in_background_mutex`.
-    void rememberUnfinishedRemovedMutation(UInt64 version);
 
     /// Unfinished mutations that are required for AlterConversions.
     MutationCounters mutation_counters;
@@ -243,10 +172,6 @@ private:
     void removeCommittingBlock(CommittingBlock block);
     std::unique_ptr<PlainCommittingBlockHolder> allocateBlockNumber(CommittingBlock::Op op);
     void waitForCommittingInsertsAndMutations(Int64 max_block_number, size_t timeout_ms) const;
-
-    /// Throws if a mutation with a lower version than the lightweight update with `block_number` clears
-    /// `_block_number` / `_block_offset` (see `isClearOfBlockColumns`) and is not finished.
-    void assertNoUnfinishedClearOfBlockColumns(Int64 block_number, const StorageMetadataPtr & metadata_snapshot) const;
     CommittingBlocksSet getCommittingBlocks() const;
 
     std::atomic<bool> shutdown_called {false};
@@ -260,54 +185,7 @@ private:
     std::map<Int64, PreparedSetsCachePtr::weak_type> mutation_prepared_sets_cache;
     PlainLightweightUpdatesSync lightweight_updates_sync;
 
-    /// The two pointers below are declared before the one-byte members that follow (`support_transaction` and the
-    /// flags after it), so that those share one word.
-    std::shared_ptr<MergeTreeLeaderElection> leader_election_ptr;
-
-    /// The state that only a table with `leader_election` has. The constructor of such a table allocates it, before
-    /// `leader_election_ptr`, so a table without `leader_election` pays one pointer for it: there is a
-    /// `StorageMergeTree` for every `MergeTree` table of the server.
-    struct LeaderElectionState
-    {
-        /// The storage policy of the table: `getStoragePolicy` returns it instead of looking up the current one in
-        /// the context. Set once in the constructor of the table, before anything runs concurrently, and never
-        /// changed afterwards: such a table requires every disk of its policy to be shared, and that is validated
-        /// only for the policy it starts with. A configuration reload may add volumes and disks to a policy
-        /// (`StoragePolicy::checkCompatibleWith`), e.g. a local one, and parts reserved or moved there would be
-        /// invisible to the next leader. A changed policy takes effect, and is validated, when the table is
-        /// attached again.
-        StoragePolicyPtr storage_policy;
-
-        /// Held while this instance is NOT the leader. The cancellation causes
-        /// `MergeTreeDataMergerMutator::merges_blocker` to report active — any in-flight
-        /// merge task aborts at the next check, and no new tasks can be scheduled.
-        /// Released when leadership is acquired.
-        ActionLock follower_merges_cancellation;
-    };
-    std::unique_ptr<LeaderElectionState> leader_election_state;
-
     const bool support_transaction;
-
-    void assertCanCommitTransaction() const override;
-
-    bool hasLeaderElection() const override;
-
-    /// Under `leader_election`, only the lease-holding leader may mutate shared object storage
-    /// (repair/detach/remove
-    /// parts, persist removal TIDs). During construction and while a follower the lease is not
-    /// held, so these maintenance writes are deferred and re-run by the leadership-acquisition
-    /// callback as the single writer. Keyed on the persisted setting rather than
-    /// `leader_election_ptr` so the very first load is
-    /// read-only on a follower.
-    bool mayMutateSharedStorage() const override;
-
-    /// Under `leader_election`, temporary part directories are created under the shared
-    /// `relative_data_path` by every participating server process, while their names are derived
-    /// from process-local counters or deterministic part names (`tmp_insert_*`, `tmp_merge_*`).
-    /// Scope them with a stable per-node token so in-flight temporary work of two
-    /// processes cannot collide during failover. Empty (no postfix) when `leader_election` is
-    /// disabled.
-    std::string getPostfixForTempPartName() const override;
 
     void loadMutations();
     /// Reads a `mutation_*.txt` entry, reporting an entry that the owner of a shared directory removed meanwhile.
@@ -320,12 +198,8 @@ private:
     /// equals zero creates object with deduplication window equals zero.
     void loadDeduplicationLog();
 
-    /// Remove the block ids of parts whose data is discarded from the deduplication log.
-    void dropDeduplicationLogParts(const DataPartsVector & parts);
-
     /** Determines what parts should be merged and merges it.
       * If aggressive - when selects parts don't takes into account their ratio size and novelty (used for OPTIMIZE query).
-      * The merge runs on this thread for the query of `query_thread_group`, which gets the counters of the merge.
       * Returns true if merge is finished successfully.
       */
     bool merge(
@@ -335,12 +209,11 @@ private:
             const Names & deduplicate_by_columns,
             bool cleanup,
             const MergeTreeTransactionPtr & txn,
-            const ThreadGroupPtr & query_thread_group,
             PreformattedMessage & out_disable_reason,
             bool optimize_skip_merged_partitions = false);
 
     /// Returns the parts that the new empty parts covered, i.e. the parts this call removed.
-    DataPartsVector renameAndCommitEmptyParts(MutableDataPartsVector & new_parts, Transaction & transaction, bool remove_covered_parts_immediately);
+    DataPartsVector renameAndCommitEmptyParts(MutableDataPartsVector & new_parts, Transaction & transaction);
 
     /// Must be called from a `catch` block after renaming the empty parts of `transaction` failed or committing them failed.
     /// Without a `MergeTreeTransaction`, removes the rolled back empty parts from disk right away. Rethrows the current exception.
@@ -351,17 +224,16 @@ private:
     /// statement would add another `_tryN` directory next to it.
     void clonePartsToDetached(const DataPartsVector & parts, ContextPtr query_context);
 
-    /// A fast path for `clonePartsToDetached`, like `checkPartsCanBeRemovedNonTransactionally` is for the
-    /// removal: since the clone runs after the removal is committed, a clone that cannot pick a free name
-    /// in `detached/` would leave the parts neither in the table nor in `detached/`. Find that out first.
-    static void checkPartsCanBeClonedToDetached(const DataPartsVector & parts);
-
     /// Make part state outdated and queue it to remove without timeout
     /// If force, then stop merges and block them until part state became outdated. Throw exception if part doesn't exists
     /// If not force, then take merges selector and check that part is not participating in background operations.
     MergeTreeDataPartPtr outdatePart(MergeTreeTransaction * txn, const String & part_name, bool force, bool clear_without_timeout = true);
     ActionLock stopMergesAndWait();
     ActionLock stopMergesAndWaitForPartition(String partition_id);
+
+    /// Allocate block number for new mutation, write mutation to disk
+    /// and into in-memory structures. Wake up merge-mutation task.
+    Int64 startMutation(const MutationCommands & commands, ContextPtr query_context);
 
     /// Result of `prepareMutationEntry`. Holds the block-number reservation
     /// that must outlive the call to `addPreparedMutationEntry`.
@@ -384,10 +256,6 @@ private:
     /// increment `mutation_counters`. Caller must hold
     /// `currently_processing_in_background_mutex`.
     void addPreparedMutationEntry(PreparedMutationEntry prepared);
-
-    /// Register a mutation prepared by `prepareMutationEntry` in the in-memory structures
-    /// and wake up the merge-mutation task. Returns the mutation version.
-    Int64 startMutation(PreparedMutationEntry prepared, ContextPtr query_context);
     /// Wait until mutation with version will finish mutation for all parts
     void waitForMutation(Int64 version, bool wait_for_another_mutation);
     void waitForMutation(const String & mutation_id, bool wait_for_another_mutation) override;
@@ -457,7 +325,7 @@ private:
     size_t clearOldPartsFromFilesystem(bool force = false, bool with_pause_fail_point = false);
 
     // Partition helpers
-    void dropPartsNoWaitNoThrow(const Strings & part_names) override;
+    void dropPartNoWaitNoThrow(const String & part_name) override;
     void dropPart(const String & part_name, bool detach, ContextPtr context) override;
     void dropPartition(const ASTPtr & partition, bool detach, ContextPtr context) override;
     void dropPartsImpl(DataPartsVector && parts_to_remove, bool detach, ContextPtr context);
@@ -471,17 +339,12 @@ private:
     /// in mutation entries.
     void updateMutationEntriesErrors(FutureMergedMutatedPartPtr result_part, bool is_successful, const String & exception_message, const String & error_code_name);
 
-    /// Add the rows affected by the commands of mutations in a mutated part to the mutation entries.
-    /// Must be called after the part is committed.
-    void addAffectedRowsToMutationEntries(const AffectedRowsByMutationCommandsMap & affected_rows);
-
     /// Return empty optional if mutation was killed. Otherwise return partially
     /// filled mutation status with information about error (latest_fail*) and
     /// is_done. mutation_ids filled with mutations with the same errors,
     /// because we can execute several mutations at once. Order is important for
     /// better readability of exception message. If mutation was killed doesn't
-    /// return any ids. A finished mutation whose entry was already removed by
-    /// `clearOldMutations` is reported as done.
+    /// return any ids.
     std::optional<MergeTreeMutationStatus> getIncompleteMutationsStatus(Int64 mutation_version, std::set<String> * mutation_ids = nullptr,
                                                                         bool from_another_mutation = false) const;
 
@@ -582,14 +445,6 @@ private:
     /// allowed: conservative, and never a write to a read-only table.
     std::atomic<bool> readonly_commit_in_flight {false};
 
-    /// Whether destructive background cleanup (`clearOldParts*`, `clearOldMutations`, ...)
-    /// is currently allowed. When `leader_election` is off this is always true. When on,
-    /// the cleanup thread is started/stopped by the leadership callbacks, but a stalled
-    /// heartbeat can delay the loss callback past the freshness threshold while another
-    /// node legitimately takes over. `isLeader()` includes that freshness check, so the
-    /// cleanup iteration re-checks it to fail closed even when the stop callback is delayed.
-    bool canRunDestructiveCleanup() const override;
-
     friend class MergeTreeSink;
     friend class MergeTreeSinkPatch;
     friend class MergeTreeData;
@@ -635,9 +490,9 @@ private:
         MutationsSnapshot() = default;
         MutationsSnapshot(Params params_, MutationCounters counters_, MutationsByVersion mutations_snapshot, DataPartsVector patches_);
 
-        [[nodiscard]] MutationCommands getOnFlyMutationCommandsForPart(const MergeTreeData::DataPartPtr & part) const override;
-        [[nodiscard]] std::shared_ptr<MergeTreeData::IMutationsSnapshot> cloneEmpty() const override { return std::make_shared<MutationsSnapshot>(); }
-        [[nodiscard]] NameSet getColumnsChangedOnFly() const override;
+        MutationCommands getOnFlyMutationCommandsForPart(const MergeTreeData::DataPartPtr & part) const override;
+        std::shared_ptr<MergeTreeData::IMutationsSnapshot> cloneEmpty() const override { return std::make_shared<MutationsSnapshot>(); }
+        NameSet getColumnsChangedOnFly() const override;
     };
 
     class PartMutationBackoffPolicy
@@ -657,7 +512,7 @@ private:
             {}
 
 
-            [[nodiscard]] size_t getNextMinExecutionTimeUsResolution() const
+            size_t getNextMinExecutionTimeUsResolution() const
             {
                 if (max_postpone_time_ms == 0)
                     return static_cast<size_t>(Poco::Timestamp().epochMicroseconds());
@@ -673,7 +528,7 @@ private:
                 latest_fail_time_us = static_cast<size_t>(Poco::Timestamp().epochMicroseconds());
             }
 
-            [[nodiscard]] bool partCanBeMutated() const
+            bool partCanBeMutated() const
             {
                 if (max_postpone_time_ms == 0)
                     return true;

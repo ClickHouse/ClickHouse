@@ -14,9 +14,7 @@
 #include <Interpreters/TransactionsInfoLog.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
-#include <Storages/MergeTree/retryTransientStoreError.h>
 #include <Common/Exception.h>
-#include <Common/FailPoint.h>
 #include <Common/TransactionID.h>
 #include <Common/logger_useful.h>
 #include <base/scope_guard.h>
@@ -29,17 +27,6 @@ namespace ErrorCodes
 extern const int LOGICAL_ERROR;
 extern const int CANNOT_OPEN_FILE;
 extern const int NOT_IMPLEMENTED;
-extern const int CANNOT_WRITE_TO_OSTREAM;
-}
-
-namespace FailPoints
-{
-    extern const char transaction_metadata_store_fail[];
-}
-
-namespace FailPoints
-{
-extern const char version_metadata_store_pause_before_rename[];
 }
 
 namespace MergeTreeSetting
@@ -92,11 +79,7 @@ VersionInfo VersionMetadataOnDisk::loadMetadata()
         std::lock_guard lock_persisted_metadata{persisted_info_mutex};
         loading_info = readMetadataUnlocked();
         has_tmp_metadata_file = data_part_storage.existsFile(TMP_TXN_VERSION_METADATA_FILE_NAME);
-        /// Under `leader_election` a part does not change its files while it is loaded, on the leader
-        /// either (see `IMergeTreeDataPart::loadChecksums`): the removal goes by the name of the directory,
-        /// which another leader may have reused for other data. The in-memory rollback handling below is
-        /// unaffected, and a leftover `txn_version.txt.tmp` stays in place.
-        if (has_tmp_metadata_file && !merge_tree_data_part->storage.hasLeaderElection())
+        if (has_tmp_metadata_file)
             removeTmpMetadataFile();
     }
 
@@ -261,15 +244,6 @@ std::expected<Int32, StaleVersion> VersionMetadataOnDisk::storeInfoUnlocked(Vers
         return VersionInfo::UNSTORED_VERSION;
     }
 
-    /// Same rationale, but dynamic: under `leader_election` only the lease-holding leader may
-    /// persist version metadata to shared storage; a follower (or a node loading parts before it
-    /// has acquired the lease) keeps the resolved info in memory only and leaves the on-disk
-    /// repair to the leader. Today this is also implied by `can_write_metadata` — the disks that
-    /// `leader_election` accepts do not support writing with append, so the storage does not
-    /// support transactions — but the write must stay fail-closed on its own.
-    if (!involved_in_transaction && !merge_tree_data_part->storage.mayMutateSharedStorage())
-        return VersionInfo::UNSTORED_VERSION;
-
     if (!involved_in_transaction && is_persist_deferrable)
     {
         LOG_TEST(log, "Object {}, pending store metadata", getObjectName());
@@ -410,59 +384,30 @@ void VersionMetadataOnDisk::storeInfoToDataPartStorage(
     static constexpr auto filename = TXN_VERSION_METADATA_FILE_NAME;
     static constexpr auto tmp_filename = TMP_TXN_VERSION_METADATA_FILE_NAME;
 
-    /// A transient storage error is retried here, in the one place that writes the file, when
-    /// the caller is a `noexcept` transaction callback that could only terminate otherwise.
-    /// A failed attempt removes its temporary file below; when that removal fails too, the file
-    /// is this call's own leftover, not the stale one `createFile` guards against, and the next
-    /// attempt removes it first.
-    bool own_tmp_left = false;
-    retryTransientStoreError(
-        mt_data.log.load(),
-        fmt::format("part {} of {}", data_part_storage.getPartDirectory(), mt_data.getStorageID().getNameForLogs()),
-        [&]
-    {
-    /// Fault injection for tests: a transient failure before any I/O, so the old file stays intact.
-    fiu_do_on(FailPoints::transaction_metadata_store_fail,
-    {
-        throw Exception(ErrorCodes::CANNOT_WRITE_TO_OSTREAM, "Injected transient failure while storing version metadata");
-    });
-
     try
     {
         {
-            if (own_tmp_left)
-            {
-                data_part_storage.removeFileIfExists(tmp_filename);
-                own_tmp_left = false;
-            }
             /// TODO IDisk interface does not allow to open file with O_EXCL flag (for DiskLocal),
             /// so we create empty file at first (expecting that createFile throws if file already exists)
             /// and then overwrite it.
             data_part_storage.createFile(tmp_filename);
-            own_tmp_left = true;
-            auto write_settings = getWriteSettings();
+            auto write_settings = mt_data.getContext()->getWriteSettings();
             auto buf = data_part_storage.writeFile(tmp_filename, 256, write_settings);
             new_info.writeToBuffer(*buf, /*one_line=*/false);
             buf->finalize();
             buf->sync();
         }
 
-        /// The sync is explicit: the guard's destructor only logs a failure, and the retry
-        /// above must see it.
         SyncGuardPtr sync_guard;
         if ((*mt_data.getSettings())[MergeTreeSetting::fsync_part_directory])
             sync_guard = data_part_storage.getDirectorySyncGuard();
-        FailPointInjection::pauseFailPoint(FailPoints::version_metadata_store_pause_before_rename);
         data_part_storage.replaceFile(tmp_filename, filename);
-        if (sync_guard)
-            sync_guard->sync();
     }
     catch (...)
     {
         try
         {
             data_part_storage.removeFileIfExists(tmp_filename);
-            own_tmp_left = false;
         }
         catch (...)
         {
@@ -470,6 +415,5 @@ void VersionMetadataOnDisk::storeInfoToDataPartStorage(
         }
         throw;
     }
-    });
 }
 }
