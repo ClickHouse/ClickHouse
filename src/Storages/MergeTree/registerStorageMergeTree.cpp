@@ -2790,7 +2790,7 @@ SETTINGS
     leader_election_session_timeout = 30;
 ```
 
-On every other instance, `ATTACH` the table with the same `UUID` (and the same `storage_policy`) so they share the bucket prefix and lease file:
+On every other instance, attach the table with the same `UUID` (and the same `storage_policy`) so they share the bucket prefix and lease file. A query cannot attach a table with its full definition, and `CREATE TABLE` fails when the prefix already has parts. So write the definition into the metadata file of the table and restart the server, which attaches the table at startup. The file is `t.sql` in the `metadata_path` of the database (see `system.databases`), relative to the data `path` of the server. Create the directory if it does not exist:
 
 ```sql
 ATTACH TABLE t UUID '00000000-0000-0000-0000-000000000001'
