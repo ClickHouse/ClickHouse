@@ -49,7 +49,6 @@
 #include <Common/setThreadName.h>
 
 #include <boost/algorithm/string/join.hpp>
-#include <boost/range/adaptor/map.hpp>
 #include <Poco/String.h>
 
 #include <ranges>
@@ -69,7 +68,6 @@ namespace Setting
     extern const SettingsUInt64 backup_restore_keeper_retry_initial_backoff_ms;
     extern const SettingsUInt64 backup_restore_keeper_retry_max_backoff_ms;
     extern const SettingsUInt64 backup_restore_keeper_max_retries;
-    extern const SettingsUInt64 distributed_ddl_entry_format_version;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool restore_replicated_merge_tree_to_shared_merge_tree;
     extern const SettingsBool restore_replace_external_engines_to_null;
@@ -226,7 +224,7 @@ void RestorerFromBackup::run(Mode mode_)
     if (mode == Mode::CHECK_ACCESS_ONLY)
     {
         std::lock_guard lock{mutex};
-        for (const auto & table_name : table_infos | boost::adaptors::map_keys)
+        for (const auto & table_name : table_infos | std::views::keys)
             if (table_name.database == DatabaseCatalog::TEMPORARY_DATABASE)
                 throw Exception(
                     ErrorCodes::INCORRECT_QUERY, "Temporary table {} cannot be restored ON CLUSTER", backQuoteIfNeed(table_name.table));
@@ -649,8 +647,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 required_access.append_range(StorageFactory::instance().getCreateAccess(create));
                 /// The hosts of `ON CLUSTER` run without the user unless the entry carries it, as `executeDDLQueryOnCluster` decides.
                 const bool hosts_run_without_user = mode == Mode::CHECK_ACCESS_ONLY
-                    && !(context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles]
-                         && context->getSettingsRef()[Setting::distributed_ddl_entry_format_version] >= DDLLogEntry::INITIATOR_USER_VERSION);
+                    && !context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles];
                 /// A table of a streaming engine parses the data it consumes with the rights of its definer, see
                 /// `StreamingSQLSecurity`. `Null` does not support `SQL SECURITY`, so such an engine replaced by it drops the clause.
                 if (!(engine_replaced_to_null && StreamingSQLSecurity::parsesBackgroundDataAsDefiner(create)))
@@ -898,7 +895,7 @@ void RestorerFromBackup::createAndCheckDatabases()
     {
         std::lock_guard lock{mutex};
         database_names.reserve(database_infos.size());
-        std::ranges::copy(database_infos | boost::adaptors::map_keys, std::back_inserter(database_names));
+        std::ranges::copy(database_infos | std::views::keys, std::back_inserter(database_names));
     }
 
     /// An `Overlay` database checks on creation that its sources exist, and they cannot be other `Overlay` databases,
@@ -1517,6 +1514,9 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
                     existing_table_def->formatForErrorMessage(),
                     table_def_from_backup->formatForErrorMessage());
             }
+
+            std::lock_guard lock{mutex};
+            tables_with_same_definition.insert(storage.get());
         }
     }
     catch (Exception & e)
@@ -1526,13 +1526,19 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
     }
 }
 
+bool RestorerFromBackup::isTableDefinitionSameAsInBackup(const IStorage & storage) const
+{
+    std::lock_guard lock{mutex};
+    return tables_with_same_definition.contains(&storage);
+}
+
 void RestorerFromBackup::insertDataToTables()
 {
     std::vector<QualifiedTableName> table_names;
     {
         std::lock_guard lock{mutex};
         table_names.reserve(table_infos.size());
-        std::ranges::copy(table_infos | boost::adaptors::map_keys, std::back_inserter(table_names));
+        std::ranges::copy(table_infos | std::views::keys, std::back_inserter(table_names));
     }
 
     for (const auto & table_name : table_names)
