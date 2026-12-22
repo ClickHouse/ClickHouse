@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel
+# Tags: zookeeper, no-parallel, no-flaky-check
 # Tag no-parallel: every copy keeps ~17 MB queued for a blocked connection, and concurrent copies exceed Keeper's server-wide response budget (`max_response_queue_bytes_size`) and stall each other
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
