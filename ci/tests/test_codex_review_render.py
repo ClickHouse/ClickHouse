@@ -210,7 +210,7 @@ def test_approval_needs_the_only_verdict_to_be_approve(tmp_path):
     assert not approves(f"##### Summary\n\nA.\n\n```\n{approve}```\n")
     quoted = f"##### Final Verdict\n\nStatus: ❌ Block\n\n1. Fix it:\n\n   > {approve.replace(chr(10), chr(10) + '   > ')}"
     assert not approves(quoted) and job._review_verdicts(quoted) == [job.VERDICT_BLOCK]
-    text = job._render_review(f"##### Final Verdict\n\nStatus: ✅ Approve\n\nThe earlier Status: ❌ Block is fixed.\n", INFO)
+    text = job._render_review("##### Final Verdict\n\nStatus: ✅ Approve\n\nThe earlier Status: ❌ Block is fixed.\n", INFO)
     assert 'alt="Approved"' not in text
     sections = "##### Summary\n\nA.\n\n---\n\n```yaml\na: 1\n---\nb: 2\n```\n\n---\n\n" + approve
     assert "a: 1\n---\nb: 2" in job._render_review(sections, INFO) and "\n---\n\n" not in job._render_review(sections, INFO)
