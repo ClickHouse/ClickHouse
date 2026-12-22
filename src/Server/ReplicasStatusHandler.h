@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Server/HTTP/HTTPRequestHandler.h>
+#include <Server/HTTPResponseHeaderWriter.h>
 #include <Poco/Util/LayeredConfiguration.h>
 
 namespace DB
@@ -14,7 +15,7 @@ class ReplicasStatusHandler : public HTTPRequestHandler, WithContext
 {
 public:
     explicit ReplicasStatusHandler(IServer & server_);
-    explicit ReplicasStatusHandler(IServer & server_, const std::unordered_map<String, String> & http_response_headers_override_)
+    explicit ReplicasStatusHandler(IServer & server_, const HTTPResponseHeaders & http_response_headers_override_)
         : ReplicasStatusHandler(server_)
     {
         http_response_headers_override = http_response_headers_override_;
@@ -24,7 +25,7 @@ public:
 
 private:
     /// Overrides for response headers.
-    std::unordered_map<String, String> http_response_headers_override;
+    HTTPResponseHeaders http_response_headers_override;
 };
 
 

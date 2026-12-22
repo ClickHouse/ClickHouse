@@ -15,7 +15,7 @@ constexpr unsigned char resource_index_html[] =
 namespace DB
 {
 
-IndexRequestHandler::IndexRequestHandler(IServer & server_, const std::unordered_map<String, String> & http_response_headers_override_)
+IndexRequestHandler::IndexRequestHandler(IServer & server_, const HTTPResponseHeaders & http_response_headers_override_)
     : server(server_), http_response_headers_override(http_response_headers_override_)
 {
 }
