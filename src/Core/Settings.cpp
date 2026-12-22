@@ -10035,6 +10035,14 @@ Only has an effect in ClickHouse Cloud. Wait time in milliseconds to receive any
 Cloud default value: `20000`.
 )", 0, \
         {"24.10", 10000, 10000, "A setting for ClickHouse Cloud"}) \
+    DECLARE(NonZeroUInt64, distributed_cache_clear_cache_timeout_sec, 600, R"(
+Only has an effect in ClickHouse Cloud. Maximum time in seconds which `SYSTEM CLEAR DISTRIBUTED CACHE` waits for a distributed cache server to drop its cache. The drop takes time proportional to the size of the cache, so this wait is not limited by `distributed_cache_receive_timeout_milliseconds`. A server which stops reporting the progress of the drop ends the wait earlier, see `distributed_cache_clear_cache_progress_interval_ms`. Minimum: 1.
+)", 0, \
+        {"27.1", 600, 600, "New setting"}) \
+    DECLARE(NonZeroUInt64, distributed_cache_clear_cache_progress_interval_ms, 1000, R"(
+Only has an effect in ClickHouse Cloud. Interval in milliseconds at which a distributed cache server reports the progress of the drop to `SYSTEM CLEAR DISTRIBUTED CACHE`. The statement fails when a server reports nothing for this interval plus `distributed_cache_receive_timeout_milliseconds`, which is the time allowed for the network. A server stops the drop when it cannot report the progress, which is how a cancelled or timed out statement stops the drop. Minimum: 1.
+)", 0, \
+        {"27.1", 1000, 1000, "New setting"}) \
     DECLARE(UInt64, distributed_cache_wait_connection_from_pool_milliseconds, 100, R"(
 Only has an effect in ClickHouse Cloud. Wait time in milliseconds to receive connection from connection pool if distributed_cache_pool_behaviour_on_limit is wait
 )", 0, \

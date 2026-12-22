@@ -132,6 +132,7 @@ namespace DB
     PAUSEABLE(distributed_cache_temp_pause_before_read) \
     PAUSEABLE(distributed_cache_temp_pause_before_renewal_batch) \
     PAUSEABLE(distributed_cache_pause_after_request_header) \
+    PAUSEABLE(distributed_cache_server_pause_drop_cache) \
     REGULAR(distributed_cache_temp_renewal_due_soon) \
     ONCE(distributed_cache_fail_continue_read_request) \
     ONCE(distributed_cache_fail_choose_server) \
