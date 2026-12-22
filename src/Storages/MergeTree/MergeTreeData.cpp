@@ -9741,13 +9741,14 @@ void MergeTreeData::preparePartForCommit(MutableDataPartPtr & part, Transaction 
         if (out_transaction.publish_fence_epoch)
             out_transaction.published_parts_pending_commit.emplace_back(part, part->getDataPartStorage().getPartDirectory());
 
+        const UInt64 abandoned_storage_rollbacks_before = out_transaction.publish_fence_epoch ? getAbandonedStorageRollbacks() : 0;
         try
         {
             part->renameTo(part->name, true);
         }
         catch (...)
         {
-            out_transaction.onPublishingRenameFailed();
+            out_transaction.onPublishingRenameFailed(abandoned_storage_rollbacks_before);
             throw;
         }
     }
@@ -15241,13 +15242,14 @@ void MergeTreeData::Transaction::renameParts()
         }
 
         LOG_TEST(data.log, "Renaming part to {}", part_need_rename->name);
+        const UInt64 abandoned_storage_rollbacks_before = publish_fence_epoch ? data.getAbandonedStorageRollbacks() : 0;
         try
         {
             part_need_rename->renameTo(part_need_rename->name, true);
         }
         catch (...)
         {
-            onPublishingRenameFailed();
+            onPublishingRenameFailed(abandoned_storage_rollbacks_before);
             throw;
         }
     }
@@ -15265,9 +15267,9 @@ void MergeTreeData::Transaction::renameParts()
 /// write next to parts that it does not know: a merge of the parts that such a part replaces would then give a part
 /// that intersects it. So the leadership of the epoch of the publish ends here, and the takeover that follows, by
 /// this node or by another one, reads the parts from the storage as after any other change of the leader.
-void MergeTreeData::Transaction::onPublishingRenameFailed() noexcept
+void MergeTreeData::Transaction::onPublishingRenameFailed(UInt64 abandoned_storage_rollbacks_before) noexcept
 {
-    if (publish_fence_epoch)
+    if (publish_fence_epoch && data.getAbandonedStorageRollbacks() != abandoned_storage_rollbacks_before)
         publish_outcome_unknown = true;
 }
 
@@ -15371,9 +15373,9 @@ void MergeTreeData::Transaction::undoPublishedRenames()
     if (publish_fence_epoch && publish_replaces_parts)
     {
         /// Unless nothing was published: an entry is journaled before its publishing rename, which can fail
-        /// without moving the part. It can also fail after the storage has moved the part, and the part object
-        /// does not tell these apart: then `publish_outcome_unknown` is set, and the leadership ends when the
-        /// parts of the transaction are out of the working set.
+        /// without moving the part. It can also fail after the storage has moved the part, when the disk could
+        /// not take the rename back, and the part object does not tell these apart: then `publish_outcome_unknown`
+        /// is set, and the leadership ends when the parts of the transaction are out of the working set.
         if (std::ranges::all_of(published_parts_pending_commit, is_at_recorded_source))
             published_parts_pending_commit.clear();
         else
