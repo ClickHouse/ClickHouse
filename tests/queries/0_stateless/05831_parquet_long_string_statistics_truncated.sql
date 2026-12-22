@@ -9,6 +9,8 @@ set max_threads = 1, max_insert_threads = 1, max_block_size = 1000000;
 set output_format_parquet_row_group_size = 1000, output_format_parquet_data_page_row_limit = 100, output_format_parquet_batch_size = 100;
 set output_format_parquet_write_page_index = 1;
 set input_format_parquet_filter_push_down = 1, input_format_parquet_page_filter_push_down = 1, input_format_parquet_use_offset_index = 1;
+-- A column served from the columns cache reads no pages, see the `ParquetReadPages` check below.
+set use_columns_cache = 0;
 
 -- Row 1500 is the maximum of its page and row group, row 2000 the minimum of its page and row group.
 insert into function file(currentDatabase() || '_a.parquet', Parquet)
