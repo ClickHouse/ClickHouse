@@ -335,7 +335,7 @@ public:
     }
 
 private:
-    bool hasCompressedOut() const { return state.maybe_compressed_out && state.maybe_compressed_out != out; }
+    [[nodiscard]] bool hasCompressedOut() const { return state.maybe_compressed_out && state.maybe_compressed_out != out; }
 
     void rollback() noexcept
     {
