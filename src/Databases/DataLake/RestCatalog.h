@@ -22,6 +22,8 @@ class ReadBuffer;
 namespace DataLake
 {
 
+class OneLakeStorageTokenCache;
+
 /// Parses "Name: value" into a header entry.
 DB::HTTPHeaderEntry parseAuthHeader(std::string_view auth_header);
 
@@ -141,6 +143,7 @@ public:
         std::string tenant_id;
         DB::SecretString bearer_token;
         DB::SecretString refresh_token;
+        std::shared_ptr<OneLakeStorageTokenCache> storage_token_cache;
         Config config;
     };
     using CatalogStateVersion = MultiVersion<CatalogState>::Version;

@@ -18,6 +18,7 @@
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Databases/DataLake/HTTPBasedCatalogUtils.h>
 #include <Databases/DataLake/StorageCredentials.h>
+#include <Databases/DataLake/OneLakeStorageTokenCache.h>
 #include <base/find_symbols.h>
 #include <Core/Settings.h>
 #include <Common/escapeForFileName.h>
@@ -266,6 +267,13 @@ std::unordered_set<std::string> getAllowedBigLakeMetadataServiceHosts(
     return allowed;
 }
 
+void setStorageTokenCache([[maybe_unused]] RestCatalog::CatalogState & catalog_state)
+{
+#if USE_AZURE_BLOB_STORAGE
+    catalog_state.storage_token_cache
+        = createOneLakeStorageTokenCache(catalog_state.tenant_id, catalog_state.client_id, catalog_state.client_secret);
+#endif
+}
 
 }
 
@@ -523,6 +531,7 @@ OneLakeCatalog::OneLakeCatalog(
         {
             initial_state.client_id = onelake_client_id;
             initial_state.client_secret = onelake_client_secret;
+            setStorageTokenCache(initial_state);
             update_token_if_expired = true;
             break;
         }
@@ -774,6 +783,9 @@ void OneLakeCatalog::applySettingsChangesToState(
         else
             throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Unexpected setting `{}` after validation", change.name);
     }
+
+    if (auth_mode == AuthMode::ClientCredentials)
+        setStorageTokenCache(new_state);
 
     if (auth_mode == AuthMode::BearerToken)
     {

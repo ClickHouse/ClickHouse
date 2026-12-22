@@ -1643,6 +1643,41 @@ TEST(RestCatalog, OneLakeClientCredentialsTokenTransparentRenewal)
     EXPECT_GT(server.tokenRequests(), requests_after_construction);
 }
 
+#if USE_AZURE_BLOB_STORAGE
+TEST(RestCatalog, OneLakeSettingsChangeReplacesStorageTokenCache)
+{
+    RestCatalogTestServer server(CatalogShape::Empty);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+
+    OneLakeCatalog catalog(
+        "warehouse",
+        server.getUrl(),
+        /* onelake_tenant_id */"tenant-1",
+        /* onelake_client_id */"client-1",
+        /* onelake_client_secret */"secret-1",
+        /* bearer_token */"",
+        /* refresh_token */"",
+        /* auth_scope */"https://storage.azure.com/.default",
+        /* oauth_server_uri */server.getUrl() + "/token",
+        /* oauth_server_use_request_body */true,
+        /* flat_namespaces */false,
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
+
+    const auto storage_token_cache = catalog.getStateSnapshot()->storage_token_cache;
+    ASSERT_TRUE(storage_token_cache);
+
+    DB::SettingsChanges changes;
+    changes.emplace_back("onelake_tenant_id", "tenant-2");
+    catalog.applySettingsChanges(changes);
+
+    const auto storage_token_cache_of_new_tenant = catalog.getStateSnapshot()->storage_token_cache;
+    ASSERT_TRUE(storage_token_cache_of_new_tenant);
+    EXPECT_NE(storage_token_cache_of_new_tenant.get(), storage_token_cache.get());
+}
+#endif
+
 TEST(RestCatalog, OneLakeRefreshTokenExpiredThrowsWithAlterHint)
 {
     RestCatalogTestServer server(CatalogShape::Empty);

@@ -22,7 +22,6 @@
 #include <Interpreters/Context.h>
 #include <azure/identity/managed_identity_credential.hpp>
 #include <azure/identity/workload_identity_credential.hpp>
-#include <azure/identity/client_secret_credential.hpp>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Common/RemoteHostFilter.h>
@@ -57,6 +56,7 @@ namespace ServerSetting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int LOGICAL_ERROR;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
@@ -1144,8 +1144,8 @@ void StorageAzureConfiguration::fromAST(ASTs & engine_args, ContextPtr context, 
         parsed_arguments.initializeForOneLake(engine_args, context, onelake_use_blob_endpoint);
         if (onelake_access_token_provider)
         {
-            /// Refresh-token mode (`onelake_refresh_token`): the catalog client renews access
-            /// tokens with the refresh token, and every storage request asks it for a valid one.
+            /// Refresh-token mode (`onelake_refresh_token`) and client-credentials mode: every storage request
+            /// asks the catalog for a valid access token.
             parsed_arguments.connection_params.auth_method = std::make_shared<AzureBlobStorage::TokenProviderCredential>(
                 onelake_access_token_provider
             );
@@ -1162,12 +1162,11 @@ void StorageAzureConfiguration::fromAST(ASTs & engine_args, ContextPtr context, 
         }
         else
         {
-            parsed_arguments.connection_params.auth_method = std::make_shared<Azure::Identity::ClientSecretCredential>(
-                onelake_tenant_id,
-                onelake_client_id,
-                std::string(onelake_client_secret)
-            );
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The configuration of a OneLake table has no credentials");
         }
+        if (onelake_refused_token_handler)
+            parsed_arguments.connection_params.client_options.PerRetryPolicies.push_back(
+                std::make_unique<AzureBlobStorage::RefusedTokenPolicy>(onelake_refused_token_handler));
     }
     else
     {
