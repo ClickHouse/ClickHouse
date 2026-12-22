@@ -264,13 +264,14 @@ $ ./clickhouse local --structure "table_structure" --input-format "format_of_inc
 
 ### ملفات التهيئة {#configuration-files}
 
-لا يستخدم `clickhouse-local` تهيئة خادم ClickHouse المثبَّت على المضيف نفسه، بل يبحث عن ملف التهيئة الرئيسي الخاص به ويستخدم أول ملف موجود من الملفات التالية:
+عند تمرير `--config-file`، يستخدم `clickhouse-local` ذلك المسار، ويُنهي التنفيذ مع error إذا لم يكن الملف موجودًا.
 
-1. المسار المُمرَّر عبر `--config-file`؛
-2. `./config.xml` أو `./config.yaml` أو `./config.yml`؛
-3. `./clickhouse-local.xml` أو `./clickhouse-local.yaml` أو `./clickhouse-local.yml`؛
-4. `~/.clickhouse-local/config.xml` أو `~/.clickhouse-local/config.yaml` أو `~/.clickhouse-local/config.yml`؛
-5. `/etc/clickhouse-local/config.xml` أو `/etc/clickhouse-local/config.yaml` أو `/etc/clickhouse-local/config.yml`.
+أما عند عدم تحديد `--config-file`، فيستخدم `clickhouse-local` أول ملف تهيئة يعثر عليه وفق الترتيب التالي:
+
+1. `./config.xml` أو `./config.yaml` أو `./config.yml`
+2. `./clickhouse-local.xml` أو `./clickhouse-local.yaml` أو `./clickhouse-local.yml`
+3. `~/.clickhouse-local/config.xml` أو `~/.clickhouse-local/config.yaml` أو `~/.clickhouse-local/config.yml`
+4. `/etc/clickhouse-local/config.xml` أو `/etc/clickhouse-local/config.yaml` أو `/etc/clickhouse-local/config.yml`
 
 وكما هو الحال مع `clickhouse-server`، تُدمج ملفات `.xml` و`.yaml` و`.yml` و`.conf` الموجودة في أدلة الدمج المجاورة لملف التهيئة الرئيسي داخل هذا الملف: `config.d` و`conf.d` بالنسبة إلى `config.xml`، و`clickhouse-local.d` و`conf.d` بالنسبة إلى `clickhouse-local.yaml`، وهكذا.
 

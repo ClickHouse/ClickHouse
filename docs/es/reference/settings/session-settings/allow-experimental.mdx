@@ -54,13 +54,15 @@ Habilita las funciones experimentales de procesamiento del lenguaje natural.
 
 ## allow_experimental_parallel_reading_from_replicas {#allow_experimental_parallel_reading_from_replicas}
 
-**Alias**: `enable_parallel_replicas`
+**alias**: `enable_parallel_replicas`
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.10"},{"label": "0"},{"label": "Las réplicas paralelas con tareas de lectura pasaron a ser una funcionalidad de nivel Beta. Esta configuración también se conoce por su alias `enable_parallel_replicas`."}]}]} />
 
 Usa hasta `max_parallel_replicas` réplicas de cada segmento para ejecutar consultas SELECT. La lectura se paraleliza y se coordina dinámicamente. 0 - deshabilitado, 1 - habilitado; en caso de fallo, se deshabilita silenciosamente; 2 - habilitado; en caso de fallo, lanza una excepción
+
+Con [parallel&#95;replicas&#95;plan&#95;based](/es/reference/settings/session-settings/parallel-replicas#parallel_replicas_plan_based), las réplicas solo aceptan los fragmentos del plan del initiator si el cluster definido en [cluster&#95;for&#95;parallel&#95;replicas](/es/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) tiene un `secret` idéntico en todos sus servidores, o si las réplicas tienen habilitado el ajuste del servidor `process_query_plan_packet`. De lo contrario, las consultas que utilicen réplicas paralelas fallan. En el caso de una tabla `Distributed` o de las funciones de tabla `cluster` y `remote` sobre un cluster con nombre, las réplicas son las de ese cluster, y es ese cluster el que necesita el `secret`.
 
 ## allow_experimental_shuffle_query {#allow_experimental_shuffle_query}
 

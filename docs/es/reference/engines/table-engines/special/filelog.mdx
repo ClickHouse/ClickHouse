@@ -50,6 +50,7 @@ Parámetros opcionales:
 * `poll_directory_watch_events_backoff_max` - Valor de espera máximo de la tarea de streaming de la table. En macOS, también es el valor de espera máximo del hilo que supervisa el directorio. Predeterminado: `32000`.
 * `poll_directory_watch_events_backoff_factor` - Velocidad del backoff; de forma predeterminada, es exponencial. Predeterminado: `2`.
 * `handle_error_mode` — Cómo gestionar los errores del motor FileLog. Valores posibles: default (un `SELECT` directo lanza una excepción si no se puede analizar un registro; cuando la table envía datos en streaming a vistas materializadas, ese registro se omite y el error se escribe en el log del servidor), stream (el mensaje de excepción y el registro sin procesar se guardarán en las columnas virtuales `_error` y `_raw_record`).
+* Los ajustes de formato, por ejemplo `format_csv_delimiter`, también se pueden establecer en la cláusula `SETTINGS`.
 
 ## Descripción {#description}
 

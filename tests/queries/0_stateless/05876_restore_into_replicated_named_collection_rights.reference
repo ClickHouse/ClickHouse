@@ -1,0 +1,23 @@
+--- Without SHOW NAMED COLLECTIONS SECRETS
+Dictionary with an override: denied, not restored
+1
+0
+Table with an override: denied, not restored
+1
+0
+Dictionary that only names the collection: restored
+0
+1
+Replicated database created from the backup, with a dictionary with an override: denied, not restored
+1
+0
+--- With SHOW NAMED COLLECTIONS SECRETS
+Dictionary with an override: restored
+0
+1
+Table with an override: restored
+0
+1
+Replicated database created from the backup, with a dictionary with an override: restored
+0
+1
