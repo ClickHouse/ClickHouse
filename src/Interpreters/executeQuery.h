@@ -3,6 +3,7 @@
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Core/QueryProcessingStage.h>
 #include <Core/ResultColumnOrigin.h>
+#include <Core/UUID.h>
 #include <Formats/FormatSettings.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/QueryFlags.h>
@@ -205,4 +206,8 @@ void logExceptionBeforeStart(
 
 /// Returns the global AST fuzzer instance with a lock held.
 std::pair<std::shared_ptr<QueryFuzzer>, std::unique_lock<std::mutex>> getGlobalASTFuzzer();
+
+/// The AST fuzzer drops each database it creates with everything under its name. Throws if `uuid` is the one the fuzzer gave a
+/// database its running statement creates, and a database of this name is detached or left files behind. Call under the DDL guard.
+void checkNameOfFuzzedDatabaseCopy(const String & database_name, const UUID & uuid, const ContextPtr & context);
 }
