@@ -6,7 +6,8 @@
 -- The values that a query hides in its messages are hidden also in the messages of the tasks of its distributed plan,
 -- which run as queries of their own: on a worker, and in-process with `distributed_plan_execute_locally = 1`.
 -- Every part of the values below that the masking of URLs does not hide contains the number of this test after a `K`,
--- which the text of the queries of this test never does.
+-- which the text of the queries of this test never does. The checks match it with the regular expression `K0[6]373`:
+-- the server log prints their conditions with the constants computed, and a concurrent run of this test counts that log.
 
 -- The stress profile sets `ast_fuzzer_runs = 5`; a fuzzed re-run inherits `log_comment` and would win the lookup below.
 SET ast_fuzzer_runs = 0;
@@ -74,7 +75,7 @@ SELECT
     extract(any(i.initiator_exception), '(echo .*?): while executing'),
     arraySort(groupUniqArrayIf(extract(t.exception, '(echo .*?): while executing'), t.exception_code = 395)),
     countIf(t.exception_code = 395) > 0,
-    (any(i.initiator_exception) LIKE concat('%K0', '6373%')) + countIf(t.exception LIKE concat('%K0', '6373%'))
+    match(any(i.initiator_exception), 'K0[6]373') + countIf(match(t.exception, 'K0[6]373'))
 FROM initiators AS i
 LEFT JOIN tasks AS t ON t.initial_query_id = i.initiator
 GROUP BY i.name
@@ -109,7 +110,7 @@ SETTINGS enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, mak
 SELECT 'text_log lines with a value', count()
 FROM system.text_log
 WHERE event_date >= yesterday() AND event_time >= (SELECT ts FROM start_ts)
-    AND arrayExists(v -> v LIKE concat('%K0', '6373%'), [message, value1, value2, value3, value4, value5, value6, value7, value8, value9, value10])
+    AND arrayExists(v -> match(v, 'K0[6]373'), [message, value1, value2, value3, value4, value5, value6, value7, value8, value9, value10])
 SETTINGS enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, make_distributed_plan = 0;
 
 DROP TABLE t_secrets;
