@@ -1000,3 +1000,72 @@ TEST(DistributedTaskSerialization, TaskBatchOfVersion5HasNoPayloads)
     batch.serialization_version = DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION;
     EXPECT_EQ(serializeBatch(batch).size(), bytes.size() + batch.stages.size());
 }
+
+/// The bytes of versions 5 and 6 are fixed: a worker reads them from the coordinator of a released version. Do not update
+/// them for a change of the format, which takes a new version.
+TEST(DistributedTaskSerialization, GoldenBytesOfTaskBatch)
+{
+    using namespace std::literals;
+
+    DistributedQueryTaskBatch batch;
+    batch.serialization_version = DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_WORKER_PAYLOADS;
+    batch.initial_query_id = "q1";
+    batch.exchanges["exchange_0"] = ExchangeDescription{
+        .name = "exchange_0", .kind = ExchangeDescription::Kind::Streaming, .source_bucket_count = 3, .destination_bucket_count = 4};
+    batch.settings_changes.emplace_back("max_threads", Field(UInt64(4)));
+    batch.settings_changes.emplace_back("compatibility", Field(String("26.12")));
+
+    DistributedQueryTaskBatch::Task batch_task;
+    batch_task.task.task_id = "stage_1_0";
+    batch_task.task.parameters.parameters["bucket"] = Field(UInt64(1));
+    batch_task.task.input_exchange_streams = {ExchangeStreamId("exchange_0", "0", "1")};
+    batch_task.task.output_exchange_streams = {ExchangeStreamId("exchange_1", "2", "3")};
+    batch_task.task.runtime_filter_descriptors = {makeDescriptor("key_a", make_intrusive<DataTypeUInt64>(), ExchangeStreamId("ex", "0", "1"))};
+    batch_task.exchange_stream_sources.stream_hosts["exchange_0_0_1"] = StreamSourceAddress{.host = "host-a", .port = 9001};
+
+    auto payloads = std::make_shared<WorkerPayloads>();
+    payloads->push_back({"parts", {std::make_shared<const String>("blob"), std::make_shared<const String>("")}});
+    batch.stages.push_back({"stage_1", std::make_shared<const String>("plan of stage_1"), {std::move(batch_task)}, payloads});
+    batch.stages.push_back({"main", std::make_shared<const String>("plan of main"), {}, nullptr});
+
+    const String first_stage{
+        "\x02" "q1"
+        "\x01" "\x0A" "exchange_0" "\x02" "\x03" "\x04"  /// exchanges: name, kind, source and destination buckets
+        "\x02"                                          /// number of settings
+        "\x0B" "max_threads" "\x01" "\x04"
+        "\x0D" "compatibility" "\x10" "\x05" "26.12"
+        "\x02"                                          /// number of stages
+        "\x07" "stage_1"
+        "\x0F" "plan of stage_1"
+        "\x01"                                          /// number of tasks
+        "\x09" "stage_1_0"
+        "\x01" "\x06" "bucket" "\x01" "\x01"            /// parameters
+        "\x01" "\x0A" "exchange_0" "\x01" "0" "\x01" "1" /// input streams
+        "\x01" "\x0A" "exchange_1" "\x01" "2" "\x01" "3" /// output streams
+        "\x01" "\x0E" "exchange_0_0_1" "\x06" "host-a" "\xA9\x46" /// addresses of the streams
+        "\x01"                                          /// number of runtime filters
+        "\x05" "key_a" "\x0C" "filter_key_a" "\x04"
+        "\x64" "\x80\x20" "\x80\x10" "\x04"            /// limits of the exact set, bytes and hashes of the Bloom filter
+        "\x9A\x99\x99\x99\x99\x99\xE1\x3F" "\x07" "\x9A\x99\x99\x99\x99\x99\xD9\x3F"
+        "\x02" "ex" "\x01" "0" "\x01" "1"sv};
+    const String first_stage_payloads{"\x01" "\x05" "parts" "\x02" "\x04" "blob" "\x00"sv};
+    const String second_stage{"\x04" "main" "\x0C" "plan of main" "\x00"sv};
+    const String no_payloads{"\x00"sv};
+
+    auto expect_golden_bytes = [](const DistributedQueryTaskBatch & written, const String & bytes)
+    {
+        EXPECT_EQ(serializeBatch(written), bytes);
+
+        ReadBufferFromString in(bytes);
+        DistributedQueryTaskBatch restored;
+        deserializeTaskBatch(restored, in);
+        EXPECT_TRUE(in.eof());
+        EXPECT_EQ(serializeBatch(restored), bytes);
+    };
+
+    expect_golden_bytes(batch, "\x06" + first_stage + first_stage_payloads + second_stage + no_payloads);
+
+    batch.serialization_version = DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_TASK_BATCHES;
+    batch.stages[0].worker_payloads = nullptr;
+    expect_golden_bytes(batch, "\x05" + first_stage + second_stage);
+}
