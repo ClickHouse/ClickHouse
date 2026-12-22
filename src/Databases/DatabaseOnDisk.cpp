@@ -342,19 +342,24 @@ void DatabaseOnDisk::createTable(
             /*fsync_metadata=*/settings[Setting::fsync_metadata]);
     }
 
+    /// Replicated tables only, so that a system log table created in the background cannot consume these faults.
+    const bool inject_faults = table->supportsReplication();
+
     /// Emulates a failure of the metadata write, before the table is published to the database.
-    fiu_do_on(FailPoints::database_on_disk_fail_before_commit_create_table,
-    {
-        throw Exception(ErrorCodes::CANNOT_OPEN_FILE, "Fault injected (before committing table creation)");
-    });
+    if (inject_faults)
+        fiu_do_on(FailPoints::database_on_disk_fail_before_commit_create_table,
+        {
+            throw Exception(ErrorCodes::CANNOT_OPEN_FILE, "Fault injected (before committing table creation)");
+        });
 
     commitCreateTable(create, table, table_metadata_tmp_path, table_metadata_path, statement, local_context);
 
     /// Emulates a failure of removeDetachedPermanentlyFlag, after the table is published.
-    fiu_do_on(FailPoints::database_on_disk_fail_after_commit_create_table,
-    {
-        throw Exception(ErrorCodes::CANNOT_OPEN_FILE, "Fault injected (after committing table creation)");
-    });
+    if (inject_faults)
+        fiu_do_on(FailPoints::database_on_disk_fail_after_commit_create_table,
+        {
+            throw Exception(ErrorCodes::CANNOT_OPEN_FILE, "Fault injected (after committing table creation)");
+        });
 
     removeDetachedPermanentlyFlag(local_context, table_name, table_metadata_path, false);
 }
