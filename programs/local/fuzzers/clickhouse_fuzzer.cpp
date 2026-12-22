@@ -1,3 +1,4 @@
+#include <base/clickhouseGetEnv.h>
 #include <base/phdr_cache.h>
 #include <base/scope_guard.h>
 #include <base/defines.h>
@@ -88,12 +89,12 @@ static int clickhouseMain(int argc_, char ** argv_)
     updatePHDRCache();
 
 #if !defined(USE_MUSL)
-    checkHarmfulEnvironmentVariables(argv_);
+    checkHarmfulEnvironment(argv_);
 #endif
 
     /// This is used for testing. For example,
     /// clickhouse-local should be able to run a simple query without throw/catch.
-    if (getenv("CLICKHOUSE_TERMINATE_ON_ANY_EXCEPTION")) // NOLINT(concurrency-mt-unsafe)
+    if (clickhouseGetEnv("CLICKHOUSE_TERMINATE_ON_ANY_EXCEPTION"))
         DB::terminate_on_any_exception = true;
 
     /// Reset new handler to default (that throws std::bad_alloc)
@@ -129,6 +130,21 @@ enum class FuzzerState
 };
 std::atomic<FuzzerState> state{FuzzerState::NONE};
 String query;
+
+/// A fuzzer built from this file together with another source can override these: the queries an input
+/// runs, made while the runner waits, and the queries run once before the first input.
+String makeFuzzerQuery(const uint8_t * data, size_t size);
+String makeFuzzerSetupQuery();
+
+__attribute__((weak)) String makeFuzzerQuery(const uint8_t * data, size_t size)
+{
+    return {reinterpret_cast<const char *>(data), size};
+}
+
+__attribute__((weak)) String makeFuzzerSetupQuery()
+{
+    return {};
+}
 
 std::optional<std::thread> runner;
 pthread_t runner_thread_id{};
@@ -391,7 +407,7 @@ int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         /// this handler runs, so none of them can nest and clobber that state.
         sigemptyset(&usr1.sa_mask);
         sigaddset(&usr1.sa_mask, SIGUSR2);
-        sigaddset(&usr1.sa_mask, DB::STACK_TRACE_SERVICE_SIGNAL);
+        sigaddset(&usr1.sa_mask, STACK_TRACE_SERVICE_SIGNAL);
         sigaddset(&usr1.sa_mask, SIGTSTP);
         sigaction(SIGUSR1, &usr1, &original_sigusr1_action);
 #pragma clang diagnostic pop
@@ -401,7 +417,7 @@ int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
     {
         std::unique_lock lock(mutex);
         cv.wait(lock, []{ return state == FuzzerState::WAITING_FOR_INPUT; });
-        query = {reinterpret_cast<const char *>(data), size};
+        query = makeFuzzerQuery(data, size);
         state = FuzzerState::DATA_READY;
         cv.notify_one();
 
@@ -431,6 +447,17 @@ void DB::ClientBase::runLibFuzzer()
         sigemptyset(&set);
         sigaddset(&set, SIGALRM);
         (void)pthread_sigmask(SIG_BLOCK, &set, nullptr);
+    }
+
+    /// Every input relies on the setup, so a failed one stops the fuzzer.
+    if (String setup = makeFuzzerSetupQuery(); !setup.empty())
+    {
+        processQueryText(setup);
+        if (have_error)
+        {
+            signalSafeWrite("[fuzzer] The setup queries failed\n");
+            abort();
+        }
     }
 
     {

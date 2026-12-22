@@ -22,6 +22,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <base/sleep.h>
+#include <Poco/Util/XMLConfiguration.h>
 
 namespace fs = std::filesystem;
 
@@ -163,7 +164,8 @@ private:
 
         auto disk = active_disks[path] = std::make_shared<Disk>("test-metadata", local_disk_metadata_dir);
         auto key_generator = DB::createObjectStorageKeyGeneratorByTemplate("[a-z]{32}");
-        auto metadata = active_metadatas[path] = std::make_shared<DB::MetadataStorageFromDisk>(disk, path, key_generator, /*persist_removal_queue_=*/true, /*removal_log_compaction_threshold_=*/1000);
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration());
+        auto metadata = active_metadatas[path] = std::make_shared<DB::MetadataStorageFromDisk>(disk, path, key_generator, *config, /*config_prefix=*/"");
 
         return metadata;
     }
@@ -334,6 +336,42 @@ TEST_F(MetadataLocalDiskTest, TestValidAddBlob)
     EXPECT_EQ(blobs_fff[5].bytes_size, 800);
 }
 
+TEST_F(MetadataLocalDiskTest, TestAddEmptyBlob)
+{
+    auto metadata = getMetadataStorage("/TestAddEmptyBlob");
+
+    /// An empty append to a missing file creates the file without recording the object.
+    {
+        auto transaction = metadata->createTransaction();
+        transaction->addBlobToMetadata("f.txt", DB::StoredObject(DB::ObjectStorageKey::createAsRelative("/TestAddEmptyBlob", "empty1").serialize(), "f.txt", 0));
+        transaction->commit(DB::NoCommitOptions{});
+    }
+
+    EXPECT_TRUE(metadata->existsFile("f.txt"));
+    EXPECT_TRUE(metadata->getStorageObjects("f.txt").empty());
+    EXPECT_EQ(metadata->getFileSize("f.txt"), 0);
+
+    {
+        auto transaction = metadata->createTransaction();
+        transaction->addBlobToMetadata("f.txt", DB::StoredObject(DB::ObjectStorageKey::createAsRelative("/TestAddEmptyBlob", "data").serialize(), "f.txt", 42));
+        transaction->commit(DB::NoCommitOptions{});
+    }
+
+    /// An empty append to an existing file leaves its objects unchanged.
+    {
+        auto transaction = metadata->createTransaction();
+        transaction->addBlobToMetadata("f.txt", DB::StoredObject(DB::ObjectStorageKey::createAsRelative("/TestAddEmptyBlob", "empty2").serialize(), "f.txt", 0));
+        transaction->commit(DB::NoCommitOptions{});
+    }
+
+    auto blobs = metadata->getStorageObjects("f.txt");
+    ASSERT_EQ(blobs.size(), 1);
+    EXPECT_EQ(blobs[0].remote_path, "/TestAddEmptyBlob/data");
+    EXPECT_EQ(blobs[0].bytes_size, 42);
+    EXPECT_EQ(metadata->getFileSize("f.txt"), 42);
+    verifyBlobsToRemove(metadata, {"/TestAddEmptyBlob/empty1", "/TestAddEmptyBlob/empty2"});
+}
+
 TEST_F(MetadataLocalDiskTest, TestValidCreateMetadataAddBlob)
 {
     auto metadata = getMetadataStorage("/TestValidCreateMetadataAddBlob");
@@ -452,6 +490,59 @@ TEST_F(MetadataLocalDiskTest, TestValidSingleOperationsRemove)
     transaction->commit(DB::NoCommitOptions{});
 
     EXPECT_FALSE(metadata->existsFile("g.txt"));
+}
+
+TEST_F(MetadataLocalDiskTest, TestBlobsToRemoveRestoredAfterRestart)
+{
+    const std::string path = "/TestBlobsToRemoveRestoredAfterRestart";
+    auto metadata = getMetadataStorage(path);
+    metadata->startup();
+    {
+        auto transaction = metadata->createTransaction();
+        transaction->createMetadataFile("f.txt", {DB::StoredObject("blob", "f.txt", 100)});
+        transaction->commit(DB::NoCommitOptions{});
+    }
+    {
+        auto transaction = metadata->createTransaction();
+        transaction->unlinkFile("f.txt", /*if_exists=*/false, /*should_remove_objects=*/true);
+        transaction->commit(DB::NoCommitOptions{});
+    }
+
+    auto disk = getMetadataDisk(path);
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration());
+    auto restarted = std::make_shared<DB::MetadataStorageFromDisk>(
+        disk, path, DB::createObjectStorageKeyGeneratorByTemplate("[a-z]{32}"), *config, /*config_prefix=*/"");
+    restarted->startup();
+
+    verifyBlobsToRemove(restarted, {"blob"});
+}
+
+TEST_F(MetadataLocalDiskTest, TestSystemMetadataDirectoryIsNotListed)
+{
+    auto metadata = getMetadataStorage("/TestSystemMetadataDirectoryIsNotListed");
+    metadata->startup();
+    {
+        auto transaction = metadata->createTransaction();
+        transaction->createMetadataFile("f.txt", {DB::StoredObject("blob", "f.txt", 100)});
+        transaction->createDirectory("dir");
+        transaction->commit(DB::NoCommitOptions{});
+    }
+    {
+        auto transaction = metadata->createTransaction();
+        transaction->unlinkFile("f.txt", /*if_exists=*/false, /*should_remove_objects=*/true);
+        transaction->commit(DB::NoCommitOptions{});
+    }
+    EXPECT_TRUE(metadata->existsFile(".metadata/blobs_to_remove.log"));
+
+    for (const std::string root : {"", ".", "./"})
+    {
+        EXPECT_EQ(metadata->listDirectory(root), std::vector<std::string>{"dir"}) << root;
+
+        std::vector<std::string> names;
+        for (auto it = metadata->iterateDirectory(root); it->isValid(); it->next())
+            names.push_back(it->name());
+        EXPECT_EQ(names, std::vector<std::string>{"dir"}) << root;
+    }
 }
 
 TEST_F(MetadataLocalDiskTest, TestValidUnlinkMetadata)
@@ -1438,13 +1529,13 @@ TEST_F(MetadataLocalDiskTest, TestNonExistingObjects)
     auto metadata = getMetadataStorage("/TestNonExistingObjects");
     EXPECT_FALSE(metadata->existsFile("non-existing"));
     EXPECT_FALSE(metadata->existsDirectory("non-existing"));
-    EXPECT_THROW(metadata->listDirectory("non-existing"), std::exception);
-    EXPECT_THROW(metadata->readInlineDataToString("non-existing"), std::exception);
-    EXPECT_THROW(metadata->getFileSize("non-existing"), std::exception);
-    EXPECT_THROW(metadata->getLastModified("non-existing"), std::exception);
-    EXPECT_THROW(metadata->getLastChanged("non-existing"), std::exception);
-    EXPECT_THROW(metadata->getStorageObjects("non-existing"), std::exception);
-    EXPECT_THROW(metadata->getHardlinkCount("non-existing"), std::exception);
+    EXPECT_THROW((void)metadata->listDirectory("non-existing"), std::exception);
+    EXPECT_THROW((void)metadata->readInlineDataToString("non-existing"), std::exception);
+    EXPECT_THROW((void)metadata->getFileSize("non-existing"), std::exception);
+    EXPECT_THROW((void)metadata->getLastModified("non-existing"), std::exception);
+    EXPECT_THROW((void)metadata->getLastChanged("non-existing"), std::exception);
+    EXPECT_THROW((void)metadata->getStorageObjects("non-existing"), std::exception);
+    EXPECT_THROW((void)metadata->getHardlinkCount("non-existing"), std::exception);
 }
 
 TEST_F(MetadataLocalDiskTest, TestNonExistingObjectsInTransaction)
@@ -1778,10 +1869,6 @@ TEST_F(MetadataLocalDiskTest, TestRollbackUndoesOnlyWhatAFailedOperationDid)
             .check = [&](const Metadata & metadata) { EXPECT_TRUE(metadata->existsDirectory("wd")); },
         },
         {
-            .name = "change the mode of a missing file",
-            .operation = [](Transaction & tx) { tx.chmod("missing", 0644); },
-        },
-        {
             .name = "move a file",
             .setup = [&](const Metadata & metadata) { create_files(metadata, {"mf"}); },
             .operation = [](Transaction & tx) { tx.moveFile("mf", "mf2"); },
@@ -1815,18 +1902,6 @@ TEST_F(MetadataLocalDiskTest, TestRollbackUndoesOnlyWhatAFailedOperationDid)
             },
             .operation = [](Transaction & tx) { tx.setLastModified("t", Poco::Timestamp::fromEpochTime(2000000000)); },
             .check = [&](const Metadata & metadata) { EXPECT_EQ(metadata->getLastModified("t").epochTime(), old_time.epochTime()); },
-        },
-        {
-            .name = "change the mode of a file",
-            .setup = [&](const Metadata & metadata)
-            {
-                create_files(metadata, {"m"});
-                auto tx = metadata->createTransaction();
-                tx->chmod("m", 0640);
-                tx->commit(DB::NoCommitOptions{});
-            },
-            .operation = [](Transaction & tx) { tx.chmod("m", 0600); },
-            .check = [&](const Metadata & metadata) { EXPECT_EQ(metadata->stat("m").st_mode & 0777, 0640u); },
         },
         {
             .name = "create a hard link",

@@ -46,6 +46,7 @@ def generate_cluster_def(port):
                 <min_upload_part_size>100000</min_upload_part_size>
                 <max_single_download_retries>10</max_single_download_retries>
                 <max_single_read_retries>10</max_single_read_retries>
+                <persistent_removal_log>true</persistent_removal_log>
             </blob_storage_disk>
             <hdd>
                 <type>local</type>
@@ -161,7 +162,9 @@ def test_read_after_cache_is_wiped(cluster):
 
 def test_simple_insert_select(cluster):
     node = cluster.instances[NODE_NAME]
-    create_table(node, TABLE_NAME)
+    # The test counts the blobs of the separate files of a part. On object storage a small part
+    # would otherwise be written in packed storage, as a single blob.
+    create_table(node, TABLE_NAME, min_bytes_for_full_part_storage=0)
 
     values = "('2021-11-13',3,'hello')"
     azure_query(node, f"INSERT INTO {TABLE_NAME} VALUES {values}")
@@ -719,6 +722,17 @@ def test_endpoint_host_filter_on_restart(cluster):
             f"CREATE TABLE test_host_filter_new (a Int32) ENGINE = MergeTree() ORDER BY tuple() SETTINGS disk = {azure_disk('cont5')}"
         )
         assert "UNACCEPTABLE_URL" in error, error
+
+        # An identical definition reuses the disk loaded from metadata with only a warning, so it is checked.
+        error = node.query_and_get_error(
+            f"CREATE TABLE test_host_filter_reuse (a Int32) ENGINE = MergeTree() ORDER BY tuple() SETTINGS disk = {azure_disk('cont4')}"
+        )
+        assert "UNACCEPTABLE_URL" in error, error
+
+        # A short ATTACH reuses the disk of its stored definition, so it is not checked.
+        node.query("DETACH TABLE test_host_filter")
+        node.query("ATTACH TABLE test_host_filter")
+        assert 10 == int(node.query("SELECT count() FROM test_host_filter"))
     finally:
         node.exec_in_container(["rm", "-f", allow_hosts_config])
         node.restart_clickhouse()
@@ -854,6 +868,9 @@ def get_azure_client(container_name, port):
     return blob_service_client.get_container_client(container_name)
 
 
+BROKEN_PART_ERROR = "is broken and needs manual correction"
+
+
 def test_azure_broken_parts(cluster):
     node = cluster.instances[NODE_NAME]
     account_name = "devstoreaccount1"
@@ -901,6 +918,10 @@ def test_azure_broken_parts(cluster):
     client = get_azure_client(container_name, port)
     client.delete_blob(remote_path)
 
+    try_0_before = int(node.count_in_log("at try 0 with retryable error"))
+    try_1_before = int(node.count_in_log("at try 1 with retryable error"))
+    broken_before = int(node.count_in_log(BROKEN_PART_ERROR))
+
     azure_query(node, "DETACH TABLE t_azure_broken_parts")
     azure_query(node, "ATTACH TABLE t_azure_broken_parts")
 
@@ -913,3 +934,10 @@ def test_azure_broken_parts(cluster):
     ).strip()
 
     assert int(result) == 1
+
+    # A deleted blob answers 404, so both attempts before the part is given up on are
+    # absorbed and logged; these deltas fail if the Azure not-found arm stops matching.
+    # The part is reported through the detach path only, not as needing correction.
+    assert int(node.count_in_log("at try 0 with retryable error")) > try_0_before
+    assert int(node.count_in_log("at try 1 with retryable error")) > try_1_before
+    assert int(node.count_in_log(BROKEN_PART_ERROR)) == broken_before

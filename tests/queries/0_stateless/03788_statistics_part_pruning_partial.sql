@@ -1,6 +1,7 @@
 -- Tags: no-fasttest
 -- This test validates Statistics-based part pruning functionality when some parts have basic statistics
 -- and other parts don't (parts inserted before statistics were added).
+SET min_marks_per_part_to_load_statistics = 0;
 SET explain_query_plan_default = 'legacy';
 
 DROP TABLE IF EXISTS test_stats_pruning_partial;
@@ -11,7 +12,7 @@ CREATE TABLE test_stats_pruning_partial (
 ) ENGINE = MergeTree()
 PARTITION BY toInt32(id / 100)
 ORDER BY id
-SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi', auto_statistics_types = '';
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi', auto_statistics_types = '', add_minmax_index_for_numeric_columns = 0;
 
 SET use_statistics_for_part_pruning = 1;
 SET allow_experimental_statistics = 1;
