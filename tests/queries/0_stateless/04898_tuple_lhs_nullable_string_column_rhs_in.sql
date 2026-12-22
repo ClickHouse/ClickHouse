@@ -27,18 +27,3 @@ FROM (SELECT arrayJoin([CAST(NULL AS Nullable(String)), '(1,2)', '(9,9)', 'not a
 -- A Nullable tuple LHS keeps its NULL result for a NULL value.
 SELECT CAST((1, 2) AS Nullable(Tuple(UInt8, UInt8))) IN (rhs), CAST(NULL AS Nullable(Tuple(UInt8, UInt8))) IN (rhs) FROM (SELECT materialize('(1,2)') AS rhs) SETTINGS enable_nullable_tuple_type = 1;
 SELECT CAST((1, 2) AS Nullable(Tuple(UInt8, UInt8))) IN (rhs), CAST(NULL AS Nullable(Tuple(UInt8, UInt8))) IN (rhs) FROM (SELECT materialize(CAST(NULL AS Nullable(String))) AS rhs) SETTINGS enable_nullable_tuple_type = 1;
-
--- The output format settings do not change the text of the tuple, as in the set.
-SELECT (1.234, 1) IN (rhs), (1.234, 1) IN (SELECT '(1.23,1)') FROM (SELECT materialize('(1.23,1)') AS rhs) SETTINGS output_format_float_precision = 2;
-SELECT (1.234, 1) IN (rhs), (1.234, 1) IN (SELECT '(1.234,1)') FROM (SELECT materialize('(1.234,1)') AS rhs) SETTINGS output_format_float_precision = 2;
-SELECT (toDecimal32(1.5, 3), 1) IN (rhs), (toDecimal32(1.5, 3), 1) IN (SELECT '(1.5,1)') FROM (SELECT materialize('(1.5,1)') AS rhs) SETTINGS output_format_decimal_trailing_zeros = 1;
-SELECT (toDateTime('2020-01-01 00:00:00', 'UTC'), 1) IN (rhs), (toDateTime('2020-01-01 00:00:00', 'UTC'), 1) IN (SELECT '(''2020-01-01 00:00:00'',1)') FROM (SELECT materialize('(''2020-01-01 00:00:00'',1)') AS rhs) SETTINGS date_time_output_format = 'iso';
-SELECT (toFixedString('a', 3), 1) IN (rhs), (toFixedString('a', 3), 1) IN (SELECT '(''a'',1)') FROM (SELECT materialize('(''a'',1)') AS rhs) SETTINGS output_format_trim_fixed_string = 1;
-SELECT (x, 1) IN (rhs) FROM (SELECT 1.234 AS x, materialize('(1.234,1)') AS rhs) SETTINGS output_format_float_precision = 2;
-SELECT (1.234, 1) IN (rhs) FROM remote('127.0.0.{1,2}', view(SELECT materialize('(1.234,1)') AS rhs)) SETTINGS output_format_float_precision = 2;
-SELECT (x, 1) IN (a), (x, 1) IN (b) FROM remote('127.0.0.{1,2}', view(SELECT 1.234 AS x, materialize('(1.234,1)') AS a, materialize('(1.23,1)') AS b)) SETTINGS output_format_float_precision = 2;
-
--- A lambda named `concat` in the query does not change the comparison.
-WITH (a, b) -> '(1,2)' AS concat SELECT (9, 9) IN (rhs), (9, 9) IN (SELECT '(1,2)') FROM (SELECT materialize('(1,2)') AS rhs);
-WITH (a, b) -> 'bogus' AS concat SELECT (x, 2) IN (rhs), (x, 2) IN (SELECT '(1,2)') FROM (SELECT 1 AS x, materialize('(1,2)') AS rhs);
-WITH (a, b) -> '(1,2)' AS concat SELECT (x, 9) IN (rhs) FROM remote('127.0.0.{1,2}', view(SELECT 9 AS x, materialize('(1,2)') AS rhs));

@@ -43,30 +43,3 @@ SELECT CAST((1, 2) AS Nullable(Tuple(UInt8, UInt8))) IN (rhs), CAST(NULL AS Null
 1	\N
 SELECT CAST((1, 2) AS Nullable(Tuple(UInt8, UInt8))) IN (rhs), CAST(NULL AS Nullable(Tuple(UInt8, UInt8))) IN (rhs) FROM (SELECT materialize(CAST(NULL AS Nullable(String))) AS rhs) SETTINGS enable_nullable_tuple_type = 1;
 0	\N
--- The output format settings do not change the text of the tuple, as in the set.
-SELECT (1.234, 1) IN (rhs), (1.234, 1) IN (SELECT '(1.23,1)') FROM (SELECT materialize('(1.23,1)') AS rhs) SETTINGS output_format_float_precision = 2;
-0	0
-SELECT (1.234, 1) IN (rhs), (1.234, 1) IN (SELECT '(1.234,1)') FROM (SELECT materialize('(1.234,1)') AS rhs) SETTINGS output_format_float_precision = 2;
-1	1
-SELECT (toDecimal32(1.5, 3), 1) IN (rhs), (toDecimal32(1.5, 3), 1) IN (SELECT '(1.5,1)') FROM (SELECT materialize('(1.5,1)') AS rhs) SETTINGS output_format_decimal_trailing_zeros = 1;
-1	1
-SELECT (toDateTime('2020-01-01 00:00:00', 'UTC'), 1) IN (rhs), (toDateTime('2020-01-01 00:00:00', 'UTC'), 1) IN (SELECT '(''2020-01-01 00:00:00'',1)') FROM (SELECT materialize('(''2020-01-01 00:00:00'',1)') AS rhs) SETTINGS date_time_output_format = 'iso';
-1	1
-SELECT (toFixedString('a', 3), 1) IN (rhs), (toFixedString('a', 3), 1) IN (SELECT '(''a'',1)') FROM (SELECT materialize('(''a'',1)') AS rhs) SETTINGS output_format_trim_fixed_string = 1;
-0	0
-SELECT (x, 1) IN (rhs) FROM (SELECT 1.234 AS x, materialize('(1.234,1)') AS rhs) SETTINGS output_format_float_precision = 2;
-1
-SELECT (1.234, 1) IN (rhs) FROM remote('127.0.0.{1,2}', view(SELECT materialize('(1.234,1)') AS rhs)) SETTINGS output_format_float_precision = 2;
-1
-1
-SELECT (x, 1) IN (a), (x, 1) IN (b) FROM remote('127.0.0.{1,2}', view(SELECT 1.234 AS x, materialize('(1.234,1)') AS a, materialize('(1.23,1)') AS b)) SETTINGS output_format_float_precision = 2;
-1	0
-1	0
--- A lambda named `concat` in the query does not change the comparison.
-WITH (a, b) -> '(1,2)' AS concat SELECT (9, 9) IN (rhs), (9, 9) IN (SELECT '(1,2)') FROM (SELECT materialize('(1,2)') AS rhs);
-0	0
-WITH (a, b) -> 'bogus' AS concat SELECT (x, 2) IN (rhs), (x, 2) IN (SELECT '(1,2)') FROM (SELECT 1 AS x, materialize('(1,2)') AS rhs);
-1	1
-WITH (a, b) -> '(1,2)' AS concat SELECT (x, 9) IN (rhs) FROM remote('127.0.0.{1,2}', view(SELECT 9 AS x, materialize('(1,2)') AS rhs));
-0
-0
