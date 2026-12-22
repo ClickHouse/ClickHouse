@@ -1578,7 +1578,7 @@ void StorageTimeSeriesSelector::readImpl(
 
     /// For 'tags' the tags are made and registered by the final SELECT, after the rows of a time series are reduced to one
     /// (see convertToReturnColumns).
-    auto select_query = makeSelectQueryFromTagsTable(
+    auto select_query_from_tags_table = makeSelectQueryFromTagsTable(
         tags_table_id, matchers, time_range_to_filter_ids, column_name_by_tag_name, tags_bucket_step_seconds, end_inclusive_buckets,
         time_ranges_table_id, metric_id_ranges, config.table_timestamp_type,
         /* store_tags_in_context = */ !return_tags && config.store_tags_in_context, return_tags);
@@ -1587,7 +1587,7 @@ void StorageTimeSeriesSelector::readImpl(
     /// calculated in these streams, and `timeSeriesStoreTags` too when the samples are read with `store_tags_in_context`.
     if (!context->getSettingsRef().isChanged("merge_tree_min_read_task_size"))
     {
-        auto & tags_select = getWrappedSelectQuery(*select_query);
+        auto & tags_select = getWrappedSelectQuery(*select_query_from_tags_table);
         if (tags_select.tables()->children.size() == 1)
         {
             auto settings = make_intrusive<ASTSetQuery>();
@@ -1596,6 +1596,8 @@ void StorageTimeSeriesSelector::readImpl(
             tags_select.setExpression(ASTSelectQuery::Expression::SETTINGS, std::move(settings));
         }
     }
+
+    ASTPtr select_query = std::move(select_query_from_tags_table);
 
     if (!return_tags)
     {

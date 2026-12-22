@@ -2471,7 +2471,7 @@ void setParsedAlias(ASTWithAlias & node, const ASTPtr & alias)
     tryGetIdentifierNameInto(alias, node.alias);
     node.parametrised_alias.reset();
     if (!alias->children.empty())
-        node.parametrised_alias = boost::dynamic_pointer_cast<ASTQueryParameter>(alias->children.front());
+        node.parametrised_alias = boost::dynamic_pointer_cast<const ASTQueryParameter>(alias->children.front());
 }
 
 bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
