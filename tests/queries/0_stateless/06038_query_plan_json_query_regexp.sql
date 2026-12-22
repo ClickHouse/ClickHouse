@@ -72,12 +72,10 @@ SELECT k, count() FROM t GROUP BY k FORMAT Null;
 SET log_comment = '06038_settings_clause', log_query_plans_probability = 1, log_query_plans_query_regexp = '';
 SELECT v FROM t ORDER BY v LIMIT 3 SETTINGS log_query_plans_query_regexp = 'GROUP BY' FORMAT Null;
 
--- An expression that is not valid fails the query, but only where it is matched: without
--- `log_query_plans`, nothing is.
+-- An invalid expression does not fail the query: it runs, and its plan is not captured. The server
+-- logs a warning, which is not sent to the client here.
+SET send_logs_level = 'fatal';
 SET log_comment = '06038_invalid', log_query_plans_query_regexp = '(';
-SELECT count() FROM t FORMAT Null; -- { serverError CANNOT_COMPILE_REGEXP }
-
-SET log_comment = '06038_invalid_unused', log_query_plans = 0;
 SELECT count() FROM t FORMAT Null;
 
 SET log_comment = '', log_query_plans_query_regexp = '';
