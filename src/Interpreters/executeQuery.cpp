@@ -4376,8 +4376,8 @@ static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCr
     return copies;
 }
 
-/// Drops the database or table the fuzzer created with this UUID, or the copy without a UUID under its recorded name,
-/// if it still exists, under its current name.
+/// Drops the database or table the fuzzer created with this UUID under its current name, or the copy without a UUID under its
+/// recorded name, if it still exists.
 static void dropFuzzedCopy(const FuzzedCopy & copy, const ContextPtr & context)
 {
     try
@@ -4395,8 +4395,9 @@ static void dropFuzzedCopy(const FuzzedCopy & copy, const ContextPtr & context)
             auto [database, table] = DatabaseCatalog::instance().tryGetByUUID(copy.uuid);
             if (!database && !copy.table_name.empty())
             {
+                /// Under the DDL guard of the name, so the definition read by name is the one of this instance.
+                const auto guard = DatabaseCatalog::instance().getDDLGuard(copy.database_name, copy.table_name, nullptr);
                 database = DatabaseCatalog::instance().tryGetDatabase(copy.database_name);
-                /// The instance is read before the definition, so a marked definition is the one of this instance.
                 table = database ? database->tryGetTable(copy.table_name, context) : nullptr;
                 const auto definition = table ? database->tryGetCreateTableQuery(copy.table_name, context) : nullptr;
                 const auto * create = definition ? definition->as<ASTCreateQuery>() : nullptr;
@@ -4425,7 +4426,7 @@ static void dropFuzzedCopy(const FuzzedCopy & copy, const ContextPtr & context)
                 return;
             if (table)
             {
-                const auto table_id = table->getStorageID();
+                const auto table_id = expected_table ? StorageID(copy.database_name, copy.table_name) : table->getStorageID();
                 drop->setDatabase(table_id.database_name);
                 drop->setTable(table_id.table_name);
                 drop->is_dictionary = table->isDictionary();

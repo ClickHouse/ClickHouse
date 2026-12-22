@@ -208,7 +208,8 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
     auto [database, table] = query.if_exists ? DatabaseCatalog::instance().tryGetDatabaseAndTable(table_id, context_)
                                              : DatabaseCatalog::instance().getDatabaseAndTable(table_id, context_);
 
-    if (expected_table && table != expected_table)
+    /// Not kept for the drop: a `SYNC` drop waits until nothing else uses the table.
+    if (expected_table && std::exchange(expected_table, nullptr) != table)
         return {};
 
     if (database && table)
