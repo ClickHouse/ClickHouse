@@ -39,6 +39,7 @@ public:
 private:
     void write(const Columns & columns, size_t row_num) override;
     void writeField(const IColumn &, const ISerialization &, size_t) override {}
+    void resetFormatterImpl() override { first_row = true; }
 
     std::unique_ptr<ProtobufWriter> writer;
     ProtobufSchemas::DescriptorHolder descriptor_holder;
