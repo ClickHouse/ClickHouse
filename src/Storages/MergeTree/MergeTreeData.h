@@ -444,6 +444,11 @@ public:
         /// described at `undoPublishedRenames`.
         void setPublishFenceEpoch(UInt64 admission_epoch) { publish_fence_epoch = admission_epoch; }
 
+        /// Under `leader_election`: the parts that this transaction publishes are made of the parts that they
+        /// replace, by a merge or a mutation. The publish of such a part is never taken back, also when the part
+        /// is empty: see `undoPublishedRenames`.
+        void setPublishesResultOfReplacedParts() { publishes_result_of_replaced_parts = true; }
+
         /// Run the commit-time leadership checks (the armed publish fence, or the plain
         /// `assertCanCommitTransaction` otherwise) ahead of `commit`, and remember that they
         /// passed so that `commit` does not repeat them. Needed by two-table operations
@@ -579,8 +584,11 @@ public:
         /// It is a flag and not a second list, so that recording the decision cannot fail.
         bool published_renames_abandoned = false;
 
-        /// Set under `leader_election` when a part with data that replaces other parts (the result of a
-        /// merge or of a mutation) is added: its publish is never taken back, see `undoPublishedRenames`.
+        /// See `setPublishesResultOfReplacedParts`.
+        bool publishes_result_of_replaced_parts = false;
+
+        /// Set under `leader_election` when a part that replaces other parts is added and it has data or is
+        /// the result of a merge or of a mutation: its publish is never taken back, see `undoPublishedRenames`.
         bool publish_replaces_parts = false;
 
         /// Set by `undoPublishedRenames` when a rename back returned after this node had lost the lease of
@@ -1091,7 +1099,8 @@ public:
     virtual void stepDownFromLeadershipEpoch(UInt64 /*epoch*/) const noexcept {}
 
     /// Under `leader_election`. A publication of a part holds it shared from the check of the leadership epoch
-    /// until the temporary directory has the name of the part (`Transaction::renameParts`). A node that has
+    /// until the temporary directory has the name of the part (`Transaction::renameParts`, and
+    /// `preparePartForCommit` for a part that is renamed outside the transaction). A node that has
     /// acquired the lease holds it exclusively from before it lists the parts of the shared storage until it has
     /// renamed the temporary directories of the earlier leaders (see `renameTemporaryDirectoriesOfEarlierLeaders`).
     ///
