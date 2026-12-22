@@ -74,7 +74,7 @@ rows, err := conn.Query(ctx, "SELECT ...")
 
 | Option | Type | Default | DSN param | Description | Best practice | When misconfigured |
 |--------|------|---------|-----------|-------------|---------------|-------------------|
-| `Protocol` | `Protocol` (int) | `Native` | Scheme: `clickhouse://`=Native, `http://`=HTTP | Communication protocol: `Native` (0) for TCP, `HTTP` (1) for HTTP | Use Native for ~30% better performance. Use HTTP for proxy support, firewall traversal (port 80/443), or HTTP-only compression (`gzip`/`br`). See [TCP vs HTTP](/integrations/language-clients/go/configuration#tcp-vs-http). | HTTP scheme with Native port (9000): connection refused. Native blocked by firewall: timeouts. |
+| `Protocol` | `Protocol` (int) | `Native` | Scheme: `clickhouse://`=Native, `http://`=HTTP, `https://` with `secure=true`=HTTP with TLS | Communication protocol: `Native` (0) for TCP, `HTTP` (1) for HTTP | Use Native for ~30% better performance. Use HTTP for proxy support, firewall traversal (port 80/443), or HTTP-only compression (`gzip`/`br`). See [TCP vs HTTP](/integrations/language-clients/go/configuration#tcp-vs-http). | HTTP scheme with Native port (9000): connection refused. Native blocked by firewall: timeouts. |
 | `Addr` | `[]string` | `["localhost:9000"]` (Native) `["localhost:8123"]` (HTTP) | Comma-separated hosts in URL | List of `"host:port"` addresses for connection and failover | Specify multiple addresses in production for HA. Correct ports: 9000 (Native), 8123 (HTTP), 9440 (Native+TLS), 8443 (HTTP+TLS). | Single address: no failover. Wrong port: `"connection refused"`. Empty/nil: defaults to localhost, fails in distributed deployments. |
 | `ConnOpenStrategy` | `ConnOpenStrategy` (uint8) | `ConnOpenInOrder` (0) | `connection_open_strategy` (`in_order`, `round_robin`, `random`) | Strategy for selecting a server from `Addr`. `InOrder` (0)=failover, `RoundRobin` (1)=load balance, `Random` (2)=random. | `InOrder` for active-standby. `RoundRobin` for active-active/K8s. `Random` to avoid thundering herd. | `InOrder` with active-active: first server gets all load, others idle. All strategies try all servers on failure -- only affects which is tried *first*. |
 
@@ -181,7 +181,7 @@ These methods are **not** available on the connection returned by `clickhouse.Op
 |--------|------|---------|-----------|-------------|---------------|-------------------|
 | `TLS` | `*tls.Config` | `nil` (plain text) | `secure=true`, `skip_verify=true` | TLS/SSL config. Non-nil enables TLS. Ports: Native 9000/9440, HTTP 8123/8443. | Always enable in production and ClickHouse Cloud (required). `InsecureSkipVerify: false` in production. Add custom CAs via `RootCAs`. | Wrong port: `"connection reset by peer"`. `skip_verify=true` in prod: MITM vulnerable. Expired cert: `"x509: certificate has expired"`. Wrong host: `"x509: certificate is valid for X, not Y"`. Untrusted CA: `"x509: certificate signed by unknown authority"`. HTTP DSN with `secure=true`: use `https://` scheme instead. |
 
-See [TLS](/integrations/language-clients/go/configuration#using-tls) for code examples.
+See [TLS](/integrations/language-clients/go/configuration#using-tls) for code examples. With TLS on, the client offers the hybrid post-quantum key exchange `X25519MLKEM768`: see [Post-quantum TLS](/integrations/language-clients/go/configuration#post-quantum-tls).
 
 ---
 
@@ -246,13 +246,21 @@ TransportFunc: func(t *http.Transport) (http.RoundTripper, error) {
 }
 ```
 
+<Note>
+**HTTP redirects are rejected**
+
+The client does not follow HTTP redirects in the ClickHouse API or in `database/sql`. Followable redirect responses (`301`, `302`, `303`, `307`, and `308` with a `Location` header) fail with `clickhouse.ErrHTTPRedirectNotAllowed`.
+
+Configure the final endpoint directly. In a DSN, the URL path selects the database, so use `http_path` for the HTTP path and add `secure=true` for `https://`. In `Options`, set `Addr`, `TLS`, and `HttpUrlPath`.
+</Note>
+
 ---
 
 ### Advanced connection {#advanced-connection}
 
 | Option | Type | Default | DSN param | Description | Best practice | When misconfigured |
 |--------|------|---------|-----------|-------------|---------------|-------------------|
-| `DialContext` | `func(ctx, addr) (net.Conn, error)` | `nil` (standard dialer) | — | Custom dial function for TCP connections. Works with both Native and HTTP. | Leave `nil` for 99% of cases. Use for Unix sockets, SOCKS proxy, custom DNS. | Not respecting context: hangs, resource leaks. With `TLS` set: custom dialer must handle TLS itself. Invalid `net.Conn`: crashes. |
+| `DialContext` | `func(ctx, addr) (net.Conn, error)` | `nil` (standard dialer) | — | Custom dial function for TCP connections. Works with both Native and HTTP. | Leave `nil` for 99% of cases. Use for Unix sockets, SOCKS proxy, custom DNS. | Not respecting context: hangs, resource leaks. With `TLS` set on Native: the dialer must open the TLS connection. On HTTP, return a plain connection: the client adds TLS. Invalid `net.Conn`: crashes. |
 | `DialStrategy` | `func(ctx, connID, options, dial) (DialResult, error)` | `DefaultDialStrategy` | — | Custom server selection and connection strategy. Overrides `ConnOpenStrategy`. | Use default for 99.9% of cases. Custom only for geo-aware routing, weighted selection, health checks. | Not trying all servers: fails with healthy servers available. Expensive ops inside: blocks pool acquisition on every connect. |
 
 ---
@@ -409,8 +417,8 @@ batch, err := conn.PrepareBatch(ctx, "INSERT INTO table",
 | `compress` | `Compression.Method` | `?compress=lz4` |
 | `compress_level` | `Compression.Level` | `?compress_level=6` |
 | `max_compression_buffer` | `MaxCompressionBuffer` | `?max_compression_buffer=20971520` |
-| `secure` | `TLS` | `?secure=true` |
-| `skip_verify` | `TLS.InsecureSkipVerify` | `?skip_verify=true` |
+| `secure` | `TLS` | `?secure=true` (default `false`: plain text) |
+| `skip_verify` | `TLS.InsecureSkipVerify` | `?secure=true&skip_verify=true` (local tests only) |
 | `debug` | `Debug` | `?debug=true` |
 | `client_info_product` | `ClientInfo.Products` | `?client_info_product=myapp/1.0` |
 | `http_proxy` | `HTTPProxyURL` | `?http_proxy=http%3A%2F%2Fproxy%3A8080` |
