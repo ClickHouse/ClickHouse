@@ -705,6 +705,8 @@ Columns MergeTreeReaderParquet::decodeRows(size_t row_group, size_t start_row, s
     subgroup.start_row_idx = start_row;
     subgroup.filter.rows_total = num_rows;
     subgroup.filter.rows_pass = num_rows;
+    /// There is no PREWHERE in the reader of a part: the planned steps are empty, so no column is decoded as `ColumnReplicated`.
+    subgroup.file_steps = &reader.planned_file_steps;
     subgroup.columns.resize(reader.primitive_columns.size());
     subgroup.output = VectorWithMemoryTracking<Parquet::Reader::OutputColumnState>(reader.extended_sample_block.columns());
     for (size_t idx = 0; idx < subgroup.output.size(); ++idx)
