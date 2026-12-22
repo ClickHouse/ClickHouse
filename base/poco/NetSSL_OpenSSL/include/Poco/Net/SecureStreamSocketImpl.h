@@ -263,10 +263,7 @@ namespace Net
         /// Has no effect once the SSL handshake has been initiated (i.e. once
         /// any I/O has happened). If never called, `BIO_s_socket()` is used.
 
-        void setMutex(std::unique_ptr<SecureSocketImpl::RecursiveMutex> mutex);
-        /// Replace the lock guarding SSL operations on the underlying impl.
-
-        std::unique_lock<SecureSocketImpl::RecursiveMutex> lockSSL() const;
+        std::unique_lock<std::recursive_mutex> lockSSL() const;
         /// Acquires the lock guarding SSL operations on the underlying impl (see `SecureSocketImpl::lockSSL`).
 
 
@@ -338,7 +335,7 @@ namespace Net
     }
 
 
-    inline std::unique_lock<SecureSocketImpl::RecursiveMutex> SecureStreamSocketImpl::lockSSL() const
+    inline std::unique_lock<std::recursive_mutex> SecureStreamSocketImpl::lockSSL() const
     {
         return _impl.lockSSL();
     }
