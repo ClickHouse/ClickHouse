@@ -453,8 +453,16 @@ promotion will show a failed status. When that happens, `errorMessage` and `erro
 
 ## Use this guide with an agent {#give-this-flow-to-an-agent}
 
-You can hand this guide straight to an AI agent and have it run the steps for you.
-Every docs page has a Markdown version at the same URL with `.md` on the end, which is easier for agents to read:
+We provide an official [`clickhouse-schema-advisor`](https://github.com/ClickHouse/agent-skills/tree/main/skills/clickhouse-schema-advisor) agent skill in the [ClickHouse Agent Skills](https://github.com/ClickHouse/agent-skills) repository.
+The skill guides AI coding agents through this Cloud API workflow — checking prerequisites, polling long-running operations within rate limits, and requiring your explicit confirmation before calling `apply`, `cleanup`, or `dismiss`.
+
+Install the official ClickHouse agent skills:
+
+```shell
+npx skills add clickhouse/agent-skills
+```
+
+If you prefer to hand this guide directly to an agent without installing the skill, every docs page has a Markdown version at the same URL with `.md` on the end:
 
 ```shell
 curl -fsSL https://clickhouse.com/docs/products/cloud/features/ai-ml/schema-advisor-api.md
@@ -463,6 +471,7 @@ curl -fsSL https://clickhouse.com/docs/products/cloud/features/ai-ml/schema-advi
 ## Related pages {#related-pages}
 
 - [Schema Advisor](/products/cloud/features/ai-ml/schema-advisor)
+- [ClickHouse Agent Skills (`clickhouse-schema-advisor`)](https://github.com/ClickHouse/agent-skills/tree/main/skills/clickhouse-schema-advisor)
 - [ClickHouse Cloud API](/cloud/manage/api/api-overview)
 - [Managing API keys](/cloud/manage/openapi)
 - [Schema Advisor API reference](/products/cloud/api-reference/schema-advisor/schema-advisor-list-plans)
