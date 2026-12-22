@@ -121,10 +121,15 @@ bool isIndexableSpatialPredicate(const ActionsDAG::Node & node)
     if (!left || !right || right->array_depth == 0)
         return false;
 
-    if (node.function_base->getName() == "pointInPolygon")
+    /// A user-defined function can declare itself a spatial predicate, but the type of its arguments does not tell how it reads
+    /// them, so only the functions whose arguments are known are supported.
+    const auto name = node.function_base->getName();
+    if (name == "pointInPolygon")
         return left->array_depth == 0;
+    if (name != "polygonsIntersectCartesian" && name != "polygonsWithinCartesian")
+        return false;
 
-    /// The other predicates read only `Float64` coordinates and are defined only for areal geometries.
+    /// These read only `Float64` coordinates and are defined only for areal geometries.
     return left->array_depth != 0 && left->has_float64_coordinates && right->has_float64_coordinates;
 }
 
