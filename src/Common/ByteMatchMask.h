@@ -17,14 +17,14 @@ inline UInt64 byteMatchMask64(const char * data, char byte)
 #if defined(__aarch64__) && defined(__ARM_NEON)
     /// As in `bytes64MaskToBits64Mask`: NEON has no instruction that extracts a bit per lane, so each lane keeps its own bit
     /// of the result and a pairwise-add tree folds the four groups into one register.
-    const SimdUInt8x16 bitmask = {0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80};
-    const SimdUInt8x16 needle = SimdUInt8x16{} + static_cast<uint8_t>(byte);
-    const SimdUInt8x16 t0 = simdEqual(simdLoad16(data), needle) & bitmask;
-    const SimdUInt8x16 t1 = simdEqual(simdLoad16(data + 16), needle) & bitmask;
-    const SimdUInt8x16 t2 = simdEqual(simdLoad16(data + 32), needle) & bitmask;
-    const SimdUInt8x16 t3 = simdEqual(simdLoad16(data + 48), needle) & bitmask;
-    SimdUInt8x16 sum0 = simdPairwiseAdd(t0, t1);
-    SimdUInt8x16 sum1 = simdPairwiseAdd(t2, t3);
+    const UInt8x16 bitmask = {0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80};
+    const UInt8x16 needle = UInt8x16{} + static_cast<uint8_t>(byte);
+    const UInt8x16 t0 = simdEqual(simdLoad16(data), needle) & bitmask;
+    const UInt8x16 t1 = simdEqual(simdLoad16(data + 16), needle) & bitmask;
+    const UInt8x16 t2 = simdEqual(simdLoad16(data + 32), needle) & bitmask;
+    const UInt8x16 t3 = simdEqual(simdLoad16(data + 48), needle) & bitmask;
+    UInt8x16 sum0 = simdPairwiseAdd(t0, t1);
+    UInt8x16 sum1 = simdPairwiseAdd(t2, t3);
     sum0 = simdPairwiseAdd(sum0, sum1);
     sum0 = simdPairwiseAdd(sum0, sum0);
     return simdLow64(sum0);
