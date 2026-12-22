@@ -119,7 +119,9 @@ BlockIO InterpreterUpdateQuery::execute()
     StoragePtr table_for_access;
     auto resolved_table_id = getContext()->tryResolveStorageID(update_query, Context::ResolveOrdinary);
 
-    auto get_required_access = [&](InterpreterAlterQuery::RowExistsColumnKind row_exists_column_kind)
+    /// `metadata` is the metadata of the updated table, or of the stand-in of a lazily loaded table that is not loaded yet,
+    /// which knows the columns of the table. Null when the table is not on this host.
+    auto get_required_access = [&](InterpreterAlterQuery::RowExistsColumnKind row_exists_column_kind, const StorageMetadataHandle & metadata)
     {
         bool deletes_via_row_exists = false;
         bool updates_columns = false;
@@ -138,7 +140,23 @@ BlockIO InterpreterUpdateQuery::execute()
             required_access.emplace_back(AccessType::ALTER_DELETE, update_query.getDatabase(), update_query.getTable());
         if (updates_columns)
             required_access.emplace_back(AccessType::ALTER_UPDATE, update_query.getDatabase(), update_query.getTable());
+
+        /// Don't let `UPDATE t SET public = secret` copy a column the user can't read into one they can.
+        /// The hosts of `ON CLUSTER` may have other columns than this host, so its table is not consulted then.
+        const Names columns_read = getColumnsReadByExpressionsOverTable(
+            InterpreterAlterQuery::getExpressionsEvaluatedByUpdate(
+                update_query.assignments->children, update_query.predicate, row_exists_column_kind),
+            StorageID(update_query.getDatabase(), update_query.getTable()),
+            update_query.cluster.empty() ? metadata : StorageMetadataHandle{},
+            getContext());
+        if (!columns_read.empty())
+            required_access.emplace_back(AccessType::SELECT, update_query.getDatabase(), update_query.getTable(), columns_read);
         return required_access;
+    };
+
+    auto get_metadata = [&](const StoragePtr & storage)
+    {
+        return storage ? storage->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false) : StorageMetadataHandle{};
     };
 
     /// The checks that do not need the storage, done before a table that a database with `lazy_load_tables` has
@@ -158,7 +176,8 @@ BlockIO InterpreterUpdateQuery::execute()
             getContext()->checkAccess(get_required_access(
                 has_physical_row_exists
                     ? InterpreterAlterQuery::RowExistsColumnKind::Regular
-                    : InterpreterAlterQuery::RowExistsColumnKind::LightweightDeleteMarker));
+                    : InterpreterAlterQuery::RowExistsColumnKind::LightweightDeleteMarker,
+                stand_in_metadata));
         }
         /// An `Alias` answers the engine facts and the metadata from its target, which loads a lazily loaded
         /// target, and checks `ALTER` on the target only after that, in `StorageAlias::updateLightweight`.
@@ -178,19 +197,8 @@ BlockIO InterpreterUpdateQuery::execute()
         /// loaded table does not report.
         table_for_access = resolveStorageProxyLoading(table_for_access);
     }
-    auto required_access = get_required_access(InterpreterAlterQuery::getRowExistsColumnKind(table_for_access, getContext()));
-
-    /// Don't let `UPDATE t SET public = secret` copy a column the user can't read into one they can.
-    /// The hosts of `ON CLUSTER` may have other columns than this host, so its table is not consulted then.
-    const Names columns_read = getColumnsReadByExpressionsOverTable(
-        InterpreterAlterQuery::getExpressionsEvaluatedByUpdate(update_query.assignments->children, update_query.predicate, row_exists_column_kind),
-        StorageID(update_query.getDatabase(), update_query.getTable()),
-        table_for_access && update_query.cluster.empty()
-            ? table_for_access->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false)
-            : StorageMetadataHandle{},
-        getContext());
-    if (!columns_read.empty())
-        required_access.emplace_back(AccessType::SELECT, update_query.getDatabase(), update_query.getTable(), columns_read);
+    auto required_access = get_required_access(
+        InterpreterAlterQuery::getRowExistsColumnKind(table_for_access, getContext()), get_metadata(table_for_access));
 
     if (!update_query.cluster.empty())
     {
@@ -232,7 +240,8 @@ BlockIO InterpreterUpdateQuery::execute()
     /// not loaded yet, so it gets the same checks before the predicates below load it.
     check_access_before_loading(table, table_id);
     if (const auto resolved_table = resolveStorageProxyLoading(table); resolved_table != table_for_access)
-        getContext()->checkAccess(get_required_access(InterpreterAlterQuery::getRowExistsColumnKind(resolved_table, getContext())));
+        getContext()->checkAccess(get_required_access(
+            InterpreterAlterQuery::getRowExistsColumnKind(resolved_table, getContext()), get_metadata(resolved_table)));
     if (table->isStaticStorage())
         throw Exception(ErrorCodes::TABLE_IS_PERMANENTLY_READ_ONLY, "Table is read-only");
 
