@@ -1551,9 +1551,11 @@ void FuzzConfig::validateClickHouseHealth()
         /// A replicated CLEANUP merge assigned while `allow_experimental_replacing_merge_with_cleanup` was on
         /// fails on every retry once the setting is turned off, which BuzzHouse does with `ALTER ... MODIFY SETTING`
         + R"(AND NOT (startsWith("last_exception", 'Code: 344.') AND "last_exception" LIKE '%merges with CLEANUP are not allowed%'))"
-        /// A Keeper interruption fails the tasks until the session is back, and a replica that never reconnects fails check 6
+        /// A Keeper interruption fails the tasks until the session is back, and a replica that never reconnects fails check 6.
+        /// `fault_probability_before_part_commit` and `fault_probability_after_part_commit` inject one into each part commit
         + R"( AND NOT (startsWith("last_exception", 'Code: 999.') AND )"
-          R"(match("last_exception", 'Coordination error: (Connection loss|Session expired|Operation timeout)')))"
+          R"(match("last_exception", 'Coordination error: (Connection loss|Session expired|Operation timeout)|)"
+          R"(Fault injected [(](before|after) part commit[)]')))"
         + R"( AND NOT ("type" = 'MERGE_PARTS' AND startsWith("last_exception", 'Code: 234.') AND )" + always_fetch_merged_part_table + ")"
         /// Temporary data only in a filesystem cache fails the tasks while the cache has no space for the temporary file
         + R"( AND NOT (startsWith("last_exception", 'Code: 243.') AND )"
