@@ -220,16 +220,6 @@ std::optional<AccessTypeObjects::Source> sourceForScheme(const std::string & nor
 }
 
 #if USE_AWS_S3
-S3::URI parseMetadataS3URI(const std::string & path, const SchemeAuthorityKey & decomposed)
-{
-    const auto normalized_path = decomposed.scheme == "s3a" || decomposed.scheme == "s3n"
-        ? "s3://" + decomposed.authority + "/" + decomposed.key : path;
-    /// Metadata keys are already encoded; percent-decoding would change keys such as `col=12%3A00%3A00`.
-    return S3::URI(normalized_path, /*allow_archive_path_syntax*/ false,
-                   /*keep_presigned_query_parameters*/ true, /*uri_style*/ S3UriStyle::AUTO,
-                   /*validate_bucket_name*/ true, /*enable_url_encoding*/ false);
-}
-
 /// `s3a` and `s3n` inherit the endpoint; `gs`, `gcs` and `oss` select a provider.
 std::string s3ProviderFamily(const std::string & scheme)
 {
@@ -241,6 +231,20 @@ std::string s3ProviderFamily(const std::string & scheme)
     if (scheme_lowercase == "oss")
         return "oss";
     return "";
+}
+
+S3::URI parseMetadataS3URI(const std::string & path, const SchemeAuthorityKey & decomposed)
+{
+    const auto normalized_path = decomposed.scheme == "s3a" || decomposed.scheme == "s3n"
+        ? "s3://" + decomposed.authority + "/" + decomposed.key : path;
+    const bool is_gcs = s3ProviderFamily(decomposed.scheme) == "gcs";
+    /// Metadata keys are already encoded; percent-decoding would change keys such as `col=12%3A00%3A00`.
+    S3::URI uri(normalized_path, /*allow_archive_path_syntax*/ false,
+                /*keep_presigned_query_parameters*/ true, /*uri_style*/ S3UriStyle::AUTO,
+                /*validate_bucket_name*/ !is_gcs, /*enable_url_encoding*/ false);
+    if (is_gcs)
+        S3::URI::validateGCSBucket(uri.bucket, uri.uri);
+    return uri;
 }
 
 std::string s3BaseProviderFamily(const std::string & base_scheme, const std::string & base_endpoint)
@@ -798,6 +802,8 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
             base_storage_endpoint = base_storage->getDescription();
 
         const std::string target_provider_family = s3ProviderFamily(target_decomposed.scheme);
+        /// `parseMetadataS3URI` already checked the bucket by the rules of its provider.
+        const bool validate_s3_bucket_name = target_provider_family != "gcs";
 
         /// The declared `location` may name another provider than the base client, e.g. for a copied table.
         const bool provider_families_compatible = s3ProviderFamiliesCompatible(
@@ -906,7 +912,8 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
         if (access_check != nullptr)
             return std::nullopt;
         if (!for_storage_identity)
-            S3::URI(endpoint_to_use, /*allow_archive_path_syntax*/ false, /*keep_presigned_query_parameters*/ true, endpoint_uri_style)
+            S3::URI(endpoint_to_use, /*allow_archive_path_syntax*/ false, /*keep_presigned_query_parameters*/ true, endpoint_uri_style,
+                    validate_s3_bucket_name)
                 .checkRemoteHostFilter(context->getGlobalContext()->getRemoteHostFilter());
 
         /// Include session restrictions in the cache identity to prevent reuse of a privileged client.
@@ -1011,13 +1018,13 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
 
                 S3::URI storage_uri(
                     endpoint_to_use, /*allow_archive_path_syntax*/ false, /*keep_presigned_query_parameters*/ true,
-                    s3_settings.auth_settings[S3AuthSetting::uri_style]);
+                    s3_settings.auth_settings[S3AuthSetting::uri_style], validate_s3_bucket_name);
 
                 if (!storage_uri.key.empty() && !storage_uri.key.ends_with('/'))
                     storage_uri.key.push_back('/');
 
                 /// `for_disk_s3 = false` enforces session restrictions on server credentials.
-                auto client = getClient(endpoint_to_use, s3_settings, context, /*for_disk_s3*/ false, storage_name);
+                auto client = getClient(storage_uri, s3_settings, context, /*for_disk_s3*/ false, storage_name);
 
                 return std::make_shared<S3ObjectStorage>(
                     std::move(client),
