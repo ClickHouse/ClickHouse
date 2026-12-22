@@ -149,6 +149,9 @@ void SchemaConverter::prepareForReading()
     checkHasColumns();
     assignFieldIdsFromNameMapping();
 
+    for (const auto & column : *sample_block)
+        max_requested_name_size = std::max(max_requested_name_size, column.name.size());
+
     /// With a data lake column mapper, names that differ only by case are different fields.
     if (options.format.parquet.case_insensitive_column_matching && !column_mapper)
     {
@@ -293,6 +296,12 @@ std::string_view SchemaConverter::useColumnMapperIfNeeded(
         return mapped.substr(current_path.size() + 1);
 
     return it->second;
+}
+
+bool SchemaConverter::canLendPath(const TraversalNode & node) const
+{
+    /// `ColumnMapper` can replace a path with a shorter one (`setListElementColumnMapperPath`).
+    return sample_block && !column_mapper && !node.requested && node.name.size() >= max_requested_name_size;
 }
 
 void SchemaConverter::setListElementColumnMapperPath(TraversalNode & subnode) const
@@ -459,7 +468,7 @@ void SchemaConverter::addFieldIdOfLevel(const parq::SchemaElement & element, std
 /// specification allows a reader to return a null reference for such rows, and returning the
 /// stored fields is not less informative than that (a reference with all fields null is the null
 /// reference), while avoiding a pass over the values.
-static void validateFileLogicalTypeGroup(const parq::FileMetaData & file_metadata, size_t group_schema_idx, const String & name_for_logging)
+static void validateFileLogicalTypeGroup(const parq::FileMetaData & file_metadata, size_t group_schema_idx, const std::function<String()> & get_name_for_logging)
 {
     const parq::SchemaElement & group = file_metadata.schema.at(group_schema_idx);
     const size_t first_child_idx = group_schema_idx + 1;
@@ -473,16 +482,16 @@ static void validateFileLogicalTypeGroup(const parq::FileMetaData & file_metadat
         if (!kind.has_value())
             throw Exception(ErrorCodes::INCORRECT_DATA,
                 "Parquet column {} has `FILE` logical type, but contains unrecognized field `{}`. Valid fields are: {}",
-                name_for_logging, field.name, file_logical_type_field_names);
+                get_name_for_logging(), field.name, file_logical_type_field_names);
         if (!seen_names.insert(field.name).second)
             throw Exception(ErrorCodes::INCORRECT_DATA,
-                "Parquet column {} has `FILE` logical type, but contains field `{}` more than once", name_for_logging, field.name);
+                "Parquet column {} has `FILE` logical type, but contains field `{}` more than once", get_name_for_logging(), field.name);
         if (!isPrimitiveNode(field))
             throw Exception(ErrorCodes::INCORRECT_DATA,
-                "Parquet column {} has `FILE` logical type, but its field `{}` is a group", name_for_logging, field.name);
+                "Parquet column {} has `FILE` logical type, but its field `{}` is a group", get_name_for_logging(), field.name);
         if (field.repetition_type != parq::FieldRepetitionType::OPTIONAL)
             throw Exception(ErrorCodes::INCORRECT_DATA,
-                "Parquet column {} has `FILE` logical type, but its field `{}` is not OPTIONAL", name_for_logging, field.name);
+                "Parquet column {} has `FILE` logical type, but its field `{}` is not OPTIONAL", get_name_for_logging(), field.name);
 
         const parq::LogicalType & logical = field.logicalType;
         const bool has_annotation = field.__isset.logicalType || field.__isset.converted_type;
@@ -512,13 +521,14 @@ static void validateFileLogicalTypeGroup(const parq::FileMetaData & file_metadat
         if (!field.__isset.type || !valid_type)
             throw Exception(ErrorCodes::INCORRECT_DATA,
                 "Parquet column {} has `FILE` logical type, but its field `{}` has unexpected type (expected {}): {}",
-                name_for_logging, field.name, expected_type, thriftToString(field));
+                get_name_for_logging(), field.name, expected_type, thriftToString(field));
     }
 }
 
 void SchemaConverter::processSubtree(TraversalNode & node)
 {
-    if (!requested_case_variants)
+    /// A non-empty path of this size gets longer than every requested name, so it matches no column.
+    if (!requested_case_variants || (!node.name.empty() && node.name.size() >= max_requested_name_size))
     {
         processSubtreeImpl(node);
         return;
@@ -577,7 +587,7 @@ void SchemaConverter::processSubtreeImpl(TraversalNode & node)
         /// Neither must anything under it, whatever field id it has: a reader gets to a field through the fields it
         /// is in, so a subcolumn requested alone is the one that reading the whole column gives.
         /// Neither is a field in the place of an absent map key, map value or list element, even if its field id is of the table.
-        if (sample_block && !node.not_in_datalake_schema && !node.inside_absent_field)
+        if (sample_block && !node.not_in_datalake_schema && !node.inside_absent_field && node.name.size() <= max_requested_name_size)
         {
             /// Doing this lookup on each schema element to support reading individual tuple elements.
             /// E.g.:
@@ -704,7 +714,7 @@ void SchemaConverter::processSubtreeImpl(TraversalNode & node)
         if (isPrimitiveNode(*node.element))
             throw Exception(ErrorCodes::INCORRECT_DATA,
                 "Parquet column {} has `FILE` logical type, but it is a primitive column rather than a group", node.getNameForLogging());
-        validateFileLogicalTypeGroup(file_metadata, schema_idx - 1, node.getNameForLogging());
+        validateFileLogicalTypeGroup(file_metadata, schema_idx - 1, [&] { return node.getNameForLogging(); });
     }
 
     if (!processSubtreePrimitive(node) &&
@@ -983,7 +993,7 @@ bool SchemaConverter::processSubtreeMap(TraversalNode & node)
     }
     /// (MapTupleAsPlainTuple is needed to skip a level in the column name: it changes
     /// `my_map.key_value.key` to `my_map.key`.
-    TraversalNode subnode = node.prepareToRecurse(no_map ? SchemaContext::MapTupleAsPlainTuple : SchemaContext::MapTuple, array_type_hint);
+    TraversalNode subnode = node.prepareToRecurse(no_map ? SchemaContext::MapTupleAsPlainTuple : SchemaContext::MapTuple, array_type_hint, canLendPath(node));
     if (!no_map)
         subnode.map_element_to_skip = node.map_element_to_skip;
     const size_t schema_idx_before_map = schema_idx;
@@ -994,6 +1004,7 @@ bool SchemaConverter::processSubtreeMap(TraversalNode & node)
     const size_t tuples_in_arrays_before_map = tuples_in_arrays.size();
     const size_t absent_list_elements_before_map = absent_list_elements.size();
     processSubtree(subnode);
+    node.takeBackPath(subnode);
 
     /// The offsets of a map come from a leaf of the side that is read. If that side has no leaf in the file, read the whole map.
     if (!no_map && node.map_element_to_skip.has_value() && subnode.output_idx.has_value()
@@ -1006,8 +1017,9 @@ bool SchemaConverter::processSubtreeMap(TraversalNode & node)
         leaves_in_arrays.resize(leaves_in_arrays_before_map);
         tuples_in_arrays.resize(tuples_in_arrays_before_map);
         absent_list_elements.resize(absent_list_elements_before_map);
-        subnode = node.prepareToRecurse(SchemaContext::MapTuple, array_type_hint);
+        subnode = node.prepareToRecurse(SchemaContext::MapTuple, array_type_hint, canLendPath(node));
         processSubtree(subnode);
+        node.takeBackPath(subnode);
     }
 
     if (!node.requested || !subnode.output_idx.has_value())
@@ -1080,10 +1092,11 @@ bool SchemaConverter::processSubtreeArrayOuter(TraversalNode & node)
         return true;
     }
 
-    TraversalNode subnode = node.prepareToRecurse(has_inner_group ? SchemaContext::ListTuple : SchemaContext::ListElement, node.type_hint);
+    TraversalNode subnode = node.prepareToRecurse(has_inner_group ? SchemaContext::ListTuple : SchemaContext::ListElement, node.type_hint, canLendPath(node));
     if (!has_inner_group)
         setListElementColumnMapperPath(subnode);
     processSubtree(subnode);
+    node.takeBackPath(subnode);
 
     if (!node.requested || !subnode.output_idx.has_value())
         return true;
@@ -1118,7 +1131,7 @@ void SchemaConverter::processSubtreeOfAbsentListElement(TraversalNode & node, co
 
     /// The field in the place of the element is not read, but the sizes of the lists are in its leaves.
     const size_t leaves_start = leaves_in_arrays.size();
-    TraversalNode skipped = node.prepareToRecurse(has_inner_group ? SchemaContext::ListTuple : SchemaContext::ListElement, nullptr);
+    TraversalNode skipped = node.prepareToRecurse(has_inner_group ? SchemaContext::ListTuple : SchemaContext::ListElement, nullptr, false);
     skipped.requested = false;
     skipped.not_in_datalake_schema = true;
     skipped.inside_absent_field = true;
@@ -1172,10 +1185,12 @@ bool SchemaConverter::processSubtreeArrayInner(TraversalNode & node)
     chassert(node.element->repetition_type == parq::FieldRepetitionType::REPEATED &&
              node.element->num_children == 1); // caller checked this
     /// (type_hint is already unwrapped to be element type, because of REPEATED)
-    TraversalNode subnode = node.prepareToRecurse(SchemaContext::ListElement, node.type_hint);
+    TraversalNode subnode = node.prepareToRecurse(SchemaContext::ListElement, node.type_hint, canLendPath(node));
+    chassert(!column_mapper || !subnode.lent_path);
     setListElementColumnMapperPath(subnode);
 
     processSubtree(subnode);
+    node.takeBackPath(subnode);
 
     if (!node.requested || !subnode.output_idx.has_value())
         return true;
@@ -1390,9 +1405,10 @@ bool SchemaConverter::processSubtreeDynamic(TraversalNode & node)
     std::array<std::optional<size_t>, NumRoles> output_idx_of_role;
     for (size_t i = 0; i < num_children; ++i)
     {
-        TraversalNode subnode = node.prepareToRecurse(SchemaContext::None, nullptr);
+        TraversalNode subnode = node.prepareToRecurse(SchemaContext::None, nullptr, canLendPath(node));
         subnode.requested = node.requested && !unsupported.has_value();
         processSubtree(subnode);
+        node.takeBackPath(subnode);
         output_idx_of_role[role_of_child[i]] = subnode.output_idx;
     }
 
@@ -1435,8 +1451,9 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
     ///     ...
 
     /// Not a Map's key_value tuple: `map.keys` and `map.values` are the names of the subcolumns of a Map.
+    /// Only a name at least 2 shorter than a requested name can be its path prefix in `addMissingElementOfTupleInArray`.
     const bool is_tuple_in_array = sample_block && !node.requested && !node.not_in_datalake_schema && levels.back().rep > 0
-        && node.schema_context != SchemaContext::MapTuple;
+        && node.schema_context != SchemaContext::MapTuple && node.name.size() + 1 < max_requested_name_size;
     const size_t tuple_schema_idx = schema_idx - 1;
     const size_t leaves_start = leaves_in_arrays.size();
 
@@ -1650,7 +1667,7 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
         if (tuple_type_hint && idx_in_output_tuple.has_value() && element_requested)
             element_type_hint = tuple_type_hint->getElement(idx_in_output_tuple.value());
 
-        TraversalNode subnode = node.prepareToRecurse(SchemaContext::None, element_type_hint);
+        TraversalNode subnode = node.prepareToRecurse(SchemaContext::None, element_type_hint, canLendPath(node));
         subnode.requested = element_requested;
         subnode.inside_skipped_map_element |= skip_map_element;
         /// Nothing of the table is in the field that the file has in the place of the key or the value, even if the map is not requested.
@@ -1663,6 +1680,7 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
             subnode.schema_context = SchemaContext::MapKey;
 
         processSubtree(subnode);
+        node.takeBackPath(subnode);
         auto element_idx = subnode.output_idx;
 
         if (element_requested)
