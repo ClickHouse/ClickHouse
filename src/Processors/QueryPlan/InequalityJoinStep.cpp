@@ -71,7 +71,8 @@ InequalityJoinStep::InequalityJoinStep(
     const SizeLimits & size_limits_,
     size_t max_block_size_,
     size_t max_block_bytes_)
-    : conditions(conditions_)
+    : bound_headers({left_header_, right_header_})
+    , conditions(conditions_)
     , residual(std::move(residual_))
     , query_kind(kind_)
     , query_strictness(strictness_)
@@ -156,6 +157,10 @@ QueryPipelineBuilderPtr InequalityJoinStep::updatePipeline(QueryPipelineBuilders
 
 void InequalityJoinStep::updateOutputHeader()
 {
+    /// A key is a position only, so a rewrite of an input must keep the layout that the keys were bound to.
+    checkHeaderLayout(*input_headers[0], *bound_headers[0], "the left input of InequalityJoinStep");
+    checkHeaderLayout(*input_headers[1], *bound_headers[1], "the right input of InequalityJoinStep");
+
     for (const auto & condition : conditions)
         if (condition.left_key_position >= input_headers[0]->columns() || condition.right_key_position >= input_headers[1]->columns())
             throw Exception(ErrorCodes::LOGICAL_ERROR,

@@ -45,6 +45,8 @@ private:
 
     [[nodiscard]] String formatConditions() const;
 
+    /// The headers that the positions of the keys and of the residual were bound to, in the query orientation.
+    SharedHeaders bound_headers;
     /// Conditions in the query orientation (`left` refers to the query's left table).
     InequalityJoinConditions conditions;
     /// The residual ON condition, if any. Its inputs read the columns of the input headers in the query orientation.
