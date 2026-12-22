@@ -15,9 +15,9 @@ class NonZeroCounters
 public:
     explicit NonZeroCounters(const Counters::Snapshot & snapshot);
 
-    auto begin() const { return counters.begin(); }
-    auto end() const { return counters.end(); }
-    size_t size() const { return counters.size(); }
+    [[nodiscard]] auto begin() const { return counters.begin(); }
+    [[nodiscard]] auto end() const { return counters.end(); }
+    [[nodiscard]] size_t size() const { return counters.size(); }
 
 private:
     std::vector<std::pair<Event, Count>> counters;
