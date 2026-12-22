@@ -19,11 +19,8 @@ RUN addgroup --gid 1001 clickhouse2 && adduser --uid 1001 --gid 1001 --disabled-
 # expect, bzip2 - requried by FT
 # bsdmainutils - provides hexdump for FT
 # git - required in one of FT TC
-# gnuplot - for perf tests
-# imagemagick - for perf tests
 # parallel - for perf tests
 
-# golang version 1.13 on Ubuntu 20 is enough for tests
 # Install additional packages not included in test-base
 RUN apt-get update -y \
     && apt-get install --yes --no-install-recommends \
@@ -31,7 +28,6 @@ RUN apt-get update -y \
         lz4 \
         expect \
         bzip2 \
-        golang \
         lsof \
         mysql-client=8.0* \
         ncdu \
@@ -40,20 +36,15 @@ RUN apt-get update -y \
         odbcinst \
         openssl \
         postgresql-client \
-        qemu-user-static \
         sqlite3 \
         tree \
         unixodbc \
-        rustc \
-        cargo \
         file \
         jq \
         zip \
         unzip \
         p7zip-full \
         xz-utils \
-        gnuplot \
-        imagemagick \
         parallel \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /var/cache/debconf /tmp/*

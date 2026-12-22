@@ -1,0 +1,10 @@
+runs of rows of one group
+16074	0	120000
+runs with equal and descending timestamps
+300	0	11100
+-If in runs
+100	0	20000
+runs split across blocks
+20	0	30000
+null places
+1	0
