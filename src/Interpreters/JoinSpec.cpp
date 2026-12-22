@@ -2,9 +2,9 @@
 
 #include <Common/Exception.h>
 #include <Core/Block.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
+#include <Interpreters/JoinUtils.h>
 
 namespace DB
 {
@@ -65,10 +65,7 @@ void JoinSpec::validate() const
             const auto & left = getColumn(*left_header, key.left, JoinTableSide::Left, "key");
             const auto & right = getColumn(*right_header, key.right, JoinTableSide::Right, "key");
 
-            /// The same rule as `JoinCommon::checkTypesOfKeys`: an algorithm compares keys that differ in these wrappers.
-            const auto left_type = removeNullable(recursiveRemoveLowCardinality(left.type));
-            const auto right_type = removeNullable(recursiveRemoveLowCardinality(right.type));
-            if (!left_type->equals(*right_type))
+            if (!JoinCommon::getComparisonTypeOfKey(left.type)->equals(*JoinCommon::getComparisonTypeOfKey(right.type)))
                 throw Exception(ErrorCodes::LOGICAL_ERROR,
                     "The join keys {} of type {} and {} of type {} have no common comparison type",
                     left.name, left.type->getName(), right.name, right.type->getName());

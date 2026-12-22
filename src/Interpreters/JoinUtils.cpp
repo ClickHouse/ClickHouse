@@ -632,6 +632,11 @@ ColumnRawPtrs extractKeysForJoin(const Block & block_keys, const Names & key_nam
     return key_columns;
 }
 
+DataTypePtr getComparisonTypeOfKey(const DataTypePtr & type)
+{
+    return removeNullable(recursiveRemoveLowCardinality(type));
+}
+
 void checkTypesOfKeys(const Block & block_left, const Names & key_names_left,
                       const Block & block_right, const Names & key_names_right)
 {
@@ -639,8 +644,8 @@ void checkTypesOfKeys(const Block & block_left, const Names & key_names_left,
 
     for (size_t i = 0; i < keys_size; ++i)
     {
-        DataTypePtr left_type = removeNullable(recursiveRemoveLowCardinality(block_left.getByName(key_names_left[i]).type));
-        DataTypePtr right_type = removeNullable(recursiveRemoveLowCardinality(block_right.getByName(key_names_right[i]).type));
+        DataTypePtr left_type = getComparisonTypeOfKey(block_left.getByName(key_names_left[i]).type);
+        DataTypePtr right_type = getComparisonTypeOfKey(block_right.getByName(key_names_right[i]).type);
 
         if (!left_type->equals(*right_type))
         {

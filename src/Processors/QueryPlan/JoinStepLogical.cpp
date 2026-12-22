@@ -2322,15 +2322,27 @@ static VectorWithMemoryTracking<JoinClauseSpec> bindJoinClauses(
     return clauses;
 }
 
+/// A join returns one column when nothing reads its result, so that a block has its number of rows.
+static std::optional<JoinColumnSource> getColumnForRowCount(const Block & left_header, const Block & right_header)
+{
+    if (left_header.columns())
+        return JoinColumnSource{JoinTableSide::Left, 0};
+    if (right_header.columns())
+        return JoinColumnSource{JoinTableSide::Right, 0};
+    return {};
+}
+
 /// The columns that the post-join actions read, in the order in which the join returns them: the columns of the left
 /// input in its order, then the columns of the right input. `post_join_inputs` has the node that each input reads.
 static VectorWithMemoryTracking<JoinColumnSource> getJoinOutputs(
     const ActionsDAG & post_join_actions,
     const UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *> & post_join_inputs,
     const PreJoinColumns & pre_join_columns,
-    size_t left_columns,
-    size_t right_columns)
+    const Block & left_header,
+    const Block & right_header)
 {
+    const size_t left_columns = left_header.columns();
+    const size_t right_columns = right_header.columns();
     VectorWithMemoryTracking<UInt8> is_left_column_read(left_columns);
     VectorWithMemoryTracking<UInt8> is_right_column_read(right_columns);
     for (const auto * input : post_join_actions.getInputs())
@@ -2352,11 +2364,9 @@ static VectorWithMemoryTracking<JoinColumnSource> getJoinOutputs(
         if (is_right_column_read[position])
             outputs.push_back({JoinTableSide::Right, position});
 
-    /// A join returns one column when nothing reads its result, so that a block has its number of rows.
-    if (outputs.empty() && left_columns)
-        outputs.push_back({JoinTableSide::Left, 0});
-    else if (outputs.empty() && right_columns)
-        outputs.push_back({JoinTableSide::Right, 0});
+    if (outputs.empty())
+        if (auto source = getColumnForRowCount(left_header, right_header))
+            outputs.push_back(*source);
     return outputs;
 }
 
@@ -2977,8 +2987,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
             spec->mixed = bindJoinPredicate(mixed_join_expression, mixed_join_expression_inputs, pre_join_columns);
             keepColumnsThatNamesFind(*spec->mixed, *left_sample_block, *right_sample_block, getColumnThatHashJoinFinds);
         }
-        spec->outputs = getJoinOutputs(
-            residual_dag, residual_dag_inputs, pre_join_columns, left_sample_block->columns(), right_sample_block->columns());
+        spec->outputs = getJoinOutputs(residual_dag, residual_dag_inputs, pre_join_columns, *left_sample_block, *right_sample_block);
         spec->result_header = getJoinResultHeader(spec->outputs, *left_sample_block, *right_sample_block);
         spec->validate();
 
@@ -2997,10 +3006,11 @@ static QueryPlanNode buildPhysicalJoinImpl(
             /// have the correct row count. When all post-join outputs are constants
             /// (e.g. `__join_result_dummy`), residual_dag has no required inputs,
             /// and the join would produce blocks with 0 columns
-            if (!left_dag.getOutputs().empty())
-                used_columns.push_back(left_dag.getOutputs().front()->result_name);
-            else if (!right_dag.getOutputs().empty())
-                used_columns.push_back(right_dag.getOutputs().front()->result_name);
+            if (auto source = getColumnForRowCount(*left_sample_block, *right_sample_block))
+            {
+                const auto & header = source->side == JoinTableSide::Left ? *left_sample_block : *right_sample_block;
+                used_columns.push_back(getSlotLabel(header, source->position));
+            }
         }
         table_join->setUsedColumns(used_columns);
     }
