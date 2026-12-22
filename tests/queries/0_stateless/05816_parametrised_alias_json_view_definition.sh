@@ -53,7 +53,7 @@ echo '-- on an element of the select list'
 json_with_alias 'CREATE VIEW v_json_alias_select AS SELECT 7' '"value":7}' | create_from_json
 
 $CLICKHOUSE_CLIENT -q "
-    SELECT name, parameterized_view_parameters, position(create_table_query, 'AS {a:Identifier}') > 0
+    SELECT name, parameterized_view_parameters, countSubstrings(create_table_query, 'AS {a:Identifier}')
     FROM system.tables WHERE database = currentDatabase() AND name LIKE 'v_json_alias_%' ORDER BY name;"
 
 for view in argument join columns rewritten twice select; do

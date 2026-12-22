@@ -17,7 +17,7 @@ v_json_alias_columns	[('a','Identifier')]	1
 v_json_alias_join	[('a','Identifier')]	1
 v_json_alias_rewritten	[('a','Identifier')]	1
 v_json_alias_select	[('a','Identifier')]	1
-v_json_alias_twice	[('a','Identifier')]	1
+v_json_alias_twice	[('a','Identifier')]	2
 s	val
 3	2
 c
