@@ -67,11 +67,11 @@ RowPolicyFilterPtr getEffectiveRowPolicyFilter(const IStorage & storage, const S
     return filter;
 }
 
-bool isReadRestrictedByRowPolicies(const IStorage & storage, const ContextPtr & context)
+bool isReadRestrictedByRowPolicies(const IStorage & storage, const StorageID & storage_id, const ContextPtr & context)
 {
     try
     {
-        return getEffectiveRowPolicyFilter(storage, context) != nullptr;
+        return getEffectiveRowPolicyFilter(storage, storage_id, context) != nullptr;
     }
     catch (const Exception & e)
     {
