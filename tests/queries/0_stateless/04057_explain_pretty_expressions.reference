@@ -25,7 +25,7 @@ Filter ((WHERE + Change column names to column identifiers))
 Output: a, b, c, d, dt
 
 Filter ((WHERE + Change column names to column identifiers))
-│  Filter column: (a > 1 OR a < 10) AND NOT b = \'x\'
+│  Filter column: (a > 1 OR a < 10) AND b != \'x\'
 └──ReadFromMergeTree (default.t1)
       Read type: Default
       Parts: 1 | Granules: 1

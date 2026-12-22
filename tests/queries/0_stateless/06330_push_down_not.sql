@@ -18,6 +18,9 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_push_down_not WHERE NOT (n IS NULL)) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_push_down_not WHERE NOT (n >= 5)) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_push_down_not WHERE NOT empty(s)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_push_down_not WHERE NOT (x IN (SELECT number FROM numbers(3)))) WHERE explain LIKE 'WHERE%';
+SELECT count() FROM t_push_down_not WHERE NOT (x IN (SELECT number FROM numbers(3)));
+SELECT x IN (SELECT number FROM numbers(3)) AS c, NOT c AS d, count() FROM t_push_down_not GROUP BY c, d ORDER BY c;
 SELECT '-- De Morgan''s laws';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_push_down_not WHERE NOT (x = 1 AND y IN (2, 3))) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_push_down_not WHERE NOT (x = 1 OR (y > 2 AND s LIKE '%1%'))) WHERE explain LIKE 'WHERE%';

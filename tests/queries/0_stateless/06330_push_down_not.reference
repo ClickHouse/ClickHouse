@@ -7,6 +7,10 @@ WHERE __table1.s LIKE \'%1%\'
 WHERE __table1.n IS NOT NULL
 WHERE __table1.n < 5
 WHERE notEmpty(__table1.s)
+WHERE __table1.x NOT IN (
+700
+0	1	700
+1	0	300
 -- De Morgan\'s laws
 WHERE (__table1.x != 1) OR (__table1.y NOT IN (2, 3))
 WHERE (__table1.x != 1) AND ((__table1.y <= 2) OR (__table1.s NOT LIKE \'%1%\'))

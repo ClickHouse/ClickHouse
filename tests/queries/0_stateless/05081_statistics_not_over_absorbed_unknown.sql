@@ -7,6 +7,9 @@
 -- whatever the default factors are, and every estimate is required to be non-null so that a failed
 -- extraction cannot satisfy the comparisons vacuously.
 
+-- The estimate of a negation is what is tested, so `NOT` is not rewritten to the opposite comparison.
+SET optimize_push_down_not = 0;
+
 DROP TABLE IF EXISTS t_not_absorbed;
 DROP TABLE IF EXISTS t_not_absorbed_dim;
 DROP TABLE IF EXISTS t_not_absorbed_estimates;

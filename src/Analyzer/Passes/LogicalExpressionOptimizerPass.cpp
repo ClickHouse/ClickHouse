@@ -2372,9 +2372,12 @@ private:
                 return nullptr;
 
             const bool is_order_comparison = toComparisonFunction(function_name) && function_name != "equals" && function_name != "notEquals";
-            for (const auto & argument : arguments)
+            /// The set of the `in` functions is a constant, a table or a subquery, which has no type of its own.
+            const size_t arguments_with_type = function_name == "in" || function_name.ends_with("In") ? 1 : arguments.size();
+            for (size_t i = 0; i < arguments_with_type; ++i)
             {
                 /// A `Variant` or `Dynamic` value is compared within its own alternative, which the two functions need not do alike.
+                const auto & argument = arguments[i];
                 const auto & type = argument->getResultType();
                 if (type->hasDynamicStructure() || anyInTypeTree(*type, [](const IDataType & nested) { return isVariant(nested); }))
                     return nullptr;
