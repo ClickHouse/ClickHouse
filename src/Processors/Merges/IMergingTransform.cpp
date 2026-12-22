@@ -260,9 +260,8 @@ IProcessor::Status IMergingTransformBase::prepareImpl(const UpdatedInputPorts * 
                 if (input.hasData())
                     std::ignore = input.pull();
 
-                /// `isFinished()` is masked by a buffered chunk, so an input can report
-                /// not-finished here and be finished right after the pull. A finished producer
-                /// emits no further event, so waiting on such an input would never wake up.
+                /// A buffered chunk masks `isFinished()`, so the input may become finished by the pull above.
+                /// A finished producer emits no further event, so waiting on this input would never wake up.
                 if (!input.isFinished())
                     return Status::NeedData;
             }
