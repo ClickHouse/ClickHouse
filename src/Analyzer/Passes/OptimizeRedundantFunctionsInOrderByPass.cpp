@@ -13,6 +13,8 @@
 #include <Core/Settings.h>
 #include <Core/SortDescription.h>
 
+#include <ranges>
+
 namespace DB
 {
 namespace Setting
@@ -28,20 +30,25 @@ public:
     using Base = InDepthQueryTreeVisitorWithContext<OptimizeRedundantFunctionsInOrderByVisitor>;
     using Base::Base;
 
+    static bool needChildVisit(QueryTreeNodePtr & node, QueryTreeNodePtr & /*parent*/)
+    {
+        if (node->as<FunctionNode>())
+            return false;
+        return true;
+    }
+
     void enterImpl(QueryTreeNodePtr &node)
     {
         auto *query_node = node->as<QueryNode>();
         if (!query_node || !query_node->hasOrderBy())
             return;
 
-        const auto group_by_keys = getGroupByKeys(*query_node);
-
         QueryTreeNodes result_nodes;
-
-        for (auto &sort_node: query_node->getOrderBy().getNodes())
+        std::ranges::for_each(query_node->getOrderBy().getNodes(),
+            [group_by_keys = getGroupByKeys(*query_node), &result_nodes]<typename Node>(this const auto& self, Node sort_node) -> void
         {
-            auto &sort_node_typed = sort_node->as<SortNode &>();
-            auto *function_expression = sort_node_typed.getExpression()->as<FunctionNode>();
+            auto & sort_node_typed = sort_node->template as<SortNode &>();
+            auto *function_expression = sort_node_typed.getExpression()->template as<FunctionNode>();
             /// Splitting a key would read its arguments, which do not exist after aggregation.
             /// A tuple key applies its collator only to the elements that support collation, a split key would apply it to each.
             if (sort_node_typed.withFill() || !function_expression || function_expression->getFunctionName() != "tuple"
@@ -49,19 +56,14 @@ public:
                 || (sort_node_typed.getCollator()
                     && !std::ranges::all_of(function_expression->getArguments().getNodes(), [](const QueryTreeNodePtr & argument)
                         { return argument->getResultType()->createColumn()->isCollationSupported(); })))
-            {
-                result_nodes.push_back(sort_node);
-                continue;
-            }
-
-            for (auto &argument_node: function_expression->getArguments().getNodes())
-            {
-                result_nodes.emplace_back(std::make_shared<SortNode>(argument_node,
-                                                                     sort_node_typed.getSortDirection(),
-                                                                     sort_node_typed.getNullsSortDirection(),
-                                                                     sort_node_typed.getCollator()));
-            }
-        }
+                result_nodes.push_back(std::move(sort_node));
+            else
+                for (auto & argument_node: function_expression->getArguments().getNodes())
+                    self(std::make_shared<SortNode>(argument_node,
+                                                    sort_node_typed.getSortDirection(),
+                                                    sort_node_typed.getNullsSortDirection(),
+                                                    sort_node_typed.getCollator()));
+        });
         query_node->getOrderBy().getNodes() = result_nodes;
         if (getSettings()[Setting::optimize_redundant_functions_in_order_by])
             optimize_redundant_functions(query_node);
