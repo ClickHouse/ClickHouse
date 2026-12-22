@@ -24,8 +24,6 @@
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Stringifier.h>
 
-#include <sstream>
-
 namespace DB::Setting
 {
     extern const SettingsBool delta_lake_write_table_statistics_ndv;
@@ -103,10 +101,7 @@ String serializeTableStatistics(const TableStatisticsNdv & statistics)
     object->set("statisticsFile", statistics.statistics_file);
     object->set("columns", columns);
 
-    std::ostringstream out; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    out.exceptions(std::ios::failbit);
-    Poco::JSON::Stringifier::stringify(object, out);
-    return out.str();
+    return Poco::JSON::Stringifier::stringify(object);
 }
 
 std::optional<TableStatisticsNdv> readTableStatistics(const TableSnapshot & snapshot, const LoggerPtr & log)
@@ -131,8 +126,8 @@ class ColumnSketches
 public:
     explicit ColumnSketches(const DB::Block & header)
         : runner(
-              (DB::getParquetEncoderThreadPool().initializeWithDefaultSettingsIfNotInitialized(), DB::getParquetEncoderThreadPool().get()),
-              DB::ThreadName::PARQUET_ENCODER)
+              (DB::getFormatEncodingThreadPool().initializeWithDefaultSettingsIfNotInitialized(), DB::getFormatEncodingThreadPool().get()),
+              DB::ThreadName::FORMAT_ENCODER)
     {
         for (size_t position = 0; position < header.columns(); ++position)
         {
