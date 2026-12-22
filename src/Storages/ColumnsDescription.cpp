@@ -27,7 +27,7 @@
 #include <Access/AccessRights.h>
 #include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/FunctionNameNormalizer.h>
@@ -1185,6 +1185,18 @@ ColumnsDescription::ColumnTTLs ColumnsDescription::getColumnTTLs() const
         if (column.ttl)
             ret.emplace(column.name, column.ttl);
     return ret;
+}
+
+ColumnsDescription ColumnsDescription::cloneNamesTypesAndDefaults() const
+{
+    ColumnsDescription res;
+    for (const auto & column : columns)
+    {
+        ColumnDescription copy(column.name, DataTypeFactory::instance().get(column.type->getName()));
+        copy.default_desc = column.default_desc;
+        res.add(std::move(copy));
+    }
+    return res;
 }
 
 void ColumnsDescription::clearColumnTTLs()
