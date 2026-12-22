@@ -13,6 +13,7 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLWorker.h>
+#include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ZooKeeperLog.h>
@@ -27,7 +28,11 @@
 #include <Parsers/ASTQueryWithTableAndOutput.h>
 #include <Parsers/ASTUpdateQuery.h>
 #include <Parsers/ParserQuery.h>
+#include <Storages/AlterCommands.h>
 #include <Storages/IStorage.h>
+#include <Storages/PartitionCommands.h>
+#include <Storages/StorageMaterializedView.h>
+#include <Storages/StorageProxy.h>
 
 #include <Poco/Timestamp.h>
 #include <Common/OpenTelemetryTraceContext.h>
@@ -613,6 +618,14 @@ bool DDLWorker::tryExecuteQuery(DDLTaskBase & task, const ZooKeeperPtr & zookeep
         if (query_context->getClientInfo().initial_user.empty())
             query_context->setSetting("enable_parallel_replicas", Field{0});
 
+        /// The initiator refuses such a partition value when the entry does not carry the initiating user, but each host
+        /// decides by its own `distributed_ddl_use_initial_user_and_roles` whether to use it. The replicas of a `Replicated`
+        /// database execute only the entries that succeeded on the replica they were submitted to.
+        if (task.query && !query_context->getUserID() && !query_context->getClientInfo().is_replicated_database_internal)
+        {
+            rejectPartitionValuesWithoutInitiatorUser(*task.query);
+        }
+
         chassert(!query_context->getCurrentTransaction());
         if (query_context->getSettingsRef()[Setting::implicit_transaction])
         {
@@ -915,6 +928,20 @@ bool DDLWorker::taskShouldBeExecutedOnLeader(const ASTPtr & ast_ddl, const Stora
             alter->isCommentAlter() ||
             alter->isSettingsOrCommentAlter())
             return false;
+
+        /// A materialized view hands the mutations of an `ALTER` to its inner table, so for an `ALTER` made of mutations
+        /// only, the inner table's replication decides where it runs.
+        auto is_mutation = [](const ASTPtr & child)
+        {
+            const auto * command = child->as<ASTAlterCommand>();
+            return command->type != ASTAlterCommand::EXECUTE_COMMAND && !AlterCommand::parse(command) && !PartitionCommand::parse(command);
+        };
+        if (auto view = castStorage<StorageMaterializedView>(storage, DeferredTable::Load); view && view->hasInnerTable()
+            && alter->command_list && std::ranges::all_of(alter->command_list->children, is_mutation))
+        {
+            auto target = view->tryGetTargetTable();
+            return target && target->supportsReplication();
+        }
     }
 
     return storage->supportsReplication();
@@ -1591,12 +1618,21 @@ void DDLWorker::markReplicasActive(bool reinitialized)
         ops.emplace_back(zkutil::makeSetRequest(zkutil::joinZooKeeperPath(replicas_dir, host_id), "", -1));
         auto code = zookeeper->tryMulti(ops, res);
 
+        /// Another server's `cleanupStaleReplicas` can remove the empty replica dir after `createReplicaDirs`.
+        while (code == Coordination::Error::ZNONODE)
+        {
+            LOG_INFO(log, "Replica dir for host id {} was removed while marking it active, creating it again", host_id);
+            createReplicaDirs(zookeeper, {host_id});
+            code = zookeeper->tryMulti(ops, res);
+        }
+
         /// We have this tryMulti for a very weird edge case when it's related to localhost.
         /// Each replica may have a localhost as hostid and if we configured multiple replicas to add their
         /// localhosts to some clusters multiple of them may think that they must mark it as active.
         if (code != Coordination::Error::ZOK)
         {
             LOG_WARNING(log, "Cannot mark a replica active: active_path={}, active_id={}, code={}", active_path, active_id, Coordination::errorMessage(code));
+            continue;
         }
         else
         {

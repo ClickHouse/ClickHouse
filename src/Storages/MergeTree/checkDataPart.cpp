@@ -211,6 +211,37 @@ bool isQueryCancellation(std::exception_ptr exception_ptr)
     }
 }
 
+bool isObjectStorageNotFoundException(std::exception_ptr exception_ptr)
+{
+    try
+    {
+        rethrow_exception(exception_ptr);
+    }
+#if USE_AWS_S3
+    catch (const S3Exception & s3_exception)
+    {
+        /// Only the codes `unretryable_errors` (S3Common.cpp) actually classifies as
+        /// non-retryable: `RESOURCE_NOT_FOUND` is retryable there and already gets the
+        /// budget, and `NO_SUCH_BUCKET` is a whole-storage condition, not a per-object one.
+        return s3_exception.getS3ErrorCode() == Aws::S3::S3Errors::NO_SUCH_KEY;
+    }
+#endif
+#if USE_AZURE_BLOB_STORAGE
+    catch (const Azure::Core::RequestFailedException & e)
+    {
+        /// Azure answers 404 for a missing container too, which is a whole-storage condition
+        /// rather than a per-object one, so exclude it just like S3's `NO_SUCH_BUCKET`.
+        return e.StatusCode == Azure::Core::Http::HttpStatusCode::NotFound && e.ErrorCode != "ContainerNotFound";
+    }
+#endif
+    catch (...)
+    {
+        /// Ok to answer "not a not-found" here: this only classifies, the caller keeps the
+        /// exception and decides what to do with it.
+        return false;
+    }
+}
+
 static IMergeTreeDataPart::Checksums checkDataPart(
     MergeTreeData::DataPartPtr data_part,
     const IDataPartStorage & data_part_storage,
@@ -418,8 +449,16 @@ static IMergeTreeDataPart::Checksums checkDataPart(
     if (require_checksums || data_part_storage.existsFile("checksums.txt"))
     {
         auto buf = read_file(data_part_storage, "checksums.txt");
-        checksums_txt.read(*buf);
-        assertEOF(*buf);
+
+        /// An existing but empty `checksums.txt` (left by an interrupted repair) lists nothing, the same
+        /// as an absent one, unless the caller requires the checksums. `IMergeTreeDataPart::loadChecksums`
+        /// relies on it to recalculate the checksums of such a part without removing the file first:
+        /// under `leader_election` a part that is being loaded leaves the file in place.
+        if (require_checksums || !buf->eof())
+        {
+            checksums_txt.read(*buf);
+            assertEOF(*buf);
+        }
     }
 
     NameSet projections_on_disk;

@@ -61,7 +61,7 @@ public:
     [[nodiscard]] UInt16 portNumber() const override { return grpc_server->portNumber(); }
     [[nodiscard]] size_t currentConnections() const override { return grpc_server->currentConnections(); }
     [[nodiscard]] size_t currentThreads() const override { return grpc_server->currentThreads(); }
-    [[nodiscard]] size_t refusedConnections() const override { return 0; }
+    [[nodiscard]] size_t refusedConnections() const override { return grpc_server->refusedConnections(); }
 
 private:
     std::unique_ptr<IGRPCServer> grpc_server;
