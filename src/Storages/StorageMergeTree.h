@@ -297,6 +297,7 @@ private:
     String getLeadershipEpochName(UInt64 epoch) const override;
 
     void stepDownFromLeadershipEpoch(UInt64 epoch) const noexcept override;
+    UInt64 getAbandonedStorageRollbacks() const override;
 
     bool hasLeaderElection() const override;
 
