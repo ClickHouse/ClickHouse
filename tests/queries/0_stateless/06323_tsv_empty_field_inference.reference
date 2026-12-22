@@ -10,3 +10,7 @@ Nullable(Date)	2020-01-01
 Nullable(Date)	NULL
 Nullable(Date)	2020-01-01
 Nullable(Date)	NULL
+	foo
+42	bar
+	foo
+42	bar
