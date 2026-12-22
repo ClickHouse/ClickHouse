@@ -55,10 +55,14 @@ public:
     /// from the signature above and would skip the geometry-domain check.
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        DataTypes argument_types(arguments.size());
-        for (size_t i = 0; i < arguments.size(); ++i)
-            argument_types[i] = arguments[i].type;
-        return getReturnTypeImpl(argument_types);
+        /// `svg` is variadic, so `checkNumberOfArguments` lets any arity through and the base
+        /// implementation is the only thing that checks the call against the signature. Run it first,
+        /// so that `svg()` reports `NUMBER_OF_ARGUMENTS_DOESNT_MATCH` instead of reaching the
+        /// first argument's type of an empty vector.
+        auto return_type = IFunction::getReturnTypeImpl(arguments);
+
+        checkGeometryArgumentIsGeometry(arguments[0].type);
+        return return_type;
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override

@@ -57,6 +57,14 @@ EXPLAIN SELECT wkb(CAST([(0., 0.), (1., 1.), (0., 1.)] AS Ring)) FROM test_geome
 EXPLAIN SELECT wkb(CAST([[(0., 0.), (1., 0.), (1., 1.)]] AS Array(Array(Tuple(Float64, Float64))))) FROM test_geometry_argument_domain; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 EXPLAIN SELECT wkb(CAST([(0., 0.), (1., 1.)] AS Array(Tuple(Float64, Float64)))) FROM test_geometry_argument_domain; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
+-- `svg` is the one geometry function that is variadic, so `checkNumberOfArguments` lets any arity
+-- through and its signature is the only thing that enforces it. An override that reads the first
+-- argument's type has to let the signature run first, or `svg()` reads past an empty vector.
+EXPLAIN SELECT svg() FROM test_geometry_argument_domain; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+EXPLAIN SELECT svg(poly, 'a', 'b') FROM test_geometry_argument_domain; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+EXPLAIN SELECT svg(n) FROM test_geometry_argument_domain; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT length(svg(poly)) > 0 FROM test_geometry_argument_domain;
+
 -- A `Variant` argument keeps the uniform `Variant` semantics: an alternative the function refuses
 -- is skipped, rather than turning the query into an analysis error. That works only while every
 -- rejection is signalled with `ILLEGAL_TYPE_OF_ARGUMENT`, the code `FunctionBaseVariantAdaptor`
