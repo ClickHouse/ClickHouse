@@ -77,6 +77,7 @@ class MergeTreeTransaction;
 class UniqueKeyTxnManager;
 struct ZeroCopyLock;
 struct ZooKeeperRetriesInfo;
+struct RestoredPartFileHashes;
 
 class IBackupEntry;
 using BackupEntries = std::vector<std::pair<String, std::shared_ptr<const IBackupEntry>>>;
@@ -2429,8 +2430,13 @@ protected:
 
     /// Restores the parts of this table from backup.
     void restorePartsFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions);
-    void restorePartFromBackup(std::shared_ptr<RestoredPartsHolder> restored_parts_holder, const MergeTreePartInfo & part_info, const String & part_path_in_backup, bool detach_if_broken) const;
-    MutableDataPartPtr loadPartRestoredFromBackup(const String & part_name, const DiskPtr & disk, const String & temp_part_dir, bool detach_if_broken) const;
+    void restorePartFromBackup(
+        std::shared_ptr<RestoredPartsHolder> restored_parts_holder, const MergeTreePartInfo & part_info, const String & part_path_in_backup,
+        bool detach_if_broken, bool check_parts, bool check_parts_by_reading_back) const;
+    /// `file_hashes` (if set) are compared with the part's `checksums.txt` before the part is loaded.
+    MutableDataPartPtr loadPartRestoredFromBackup(
+        const String & part_name, const DiskPtr & disk, const String & temp_part_dir, bool detach_if_broken,
+        const RestoredPartFileHashes * file_hashes) const;
 
     /// Attaches restored parts to the storage.
     virtual void attachRestoredParts(MutableDataPartsVector && parts, const ContextPtr & query_context, const std::optional<ZooKeeperRetriesInfo> & zookeeper_retries_info) = 0;

@@ -3,6 +3,7 @@
 #include "config.h"
 
 #include <ctime>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -22,6 +23,10 @@ class IDisk;
 using DiskPtr = std::shared_ptr<IDisk>;
 class SeekableReadBuffer;
 class ReadBufferFromFileBase;
+class WriteBuffer;
+
+/// Returns the buffer to write the bytes of a copied file into; it passes them on to `destination`.
+using CopyFileToDiskWrapper = std::function<WriteBuffer &(WriteBuffer & destination)>;
 
 /// Represents a backup, i.e. a storage of BackupEntries which can be accessed by their names.
 /// A backup can be either incremental or non-incremental. An incremental backup doesn't store
@@ -177,9 +182,15 @@ public:
     /// Copies a file from the backup to a specified destination disk. Returns the number of bytes written.
     /// When `sync` is true the destination file's contents are fsynced before this call returns, so a
     /// restored part can be made as durable as an inserted one (see MergeTreeData::restorePartFromBackup).
-    virtual size_t copyFileToDisk(const String & file_name, DiskPtr destination_disk, const String & destination_path, WriteMode write_mode, bool sync) const = 0;
+    /// `wrapper` (if set) is called only when this process writes the bytes itself, in the form in which the
+    /// destination disk's `readFile` returns them: not for a native copy, nor for a file encrypted in the backup.
+    virtual size_t copyFileToDisk(
+        const String & file_name, DiskPtr destination_disk, const String & destination_path, WriteMode write_mode, bool sync,
+        const CopyFileToDiskWrapper & wrapper) const = 0;
 
-    virtual size_t copyFileToDisk(const SizeAndChecksum & size_and_checksum, DiskPtr destination_disk, const String & destination_path, WriteMode write_mode, bool sync) const = 0;
+    virtual size_t copyFileToDisk(
+        const SizeAndChecksum & size_and_checksum, DiskPtr destination_disk, const String & destination_path, WriteMode write_mode,
+        bool sync, const CopyFileToDiskWrapper & wrapper) const = 0;
 
     /// Puts a new entry to the backup.
     virtual void writeFile(const BackupFileInfo & file_info, BackupEntryPtr entry) = 0;

@@ -1,0 +1,25 @@
+compact_sync	Compact	Full	default
+enc	Compact	Full	enc
+marker_native	Compact	Full	default
+marker_sync	Compact	Full	default
+obj_full	Wide	Full	obj
+obj_packed	Compact	Packed	obj
+packed_native	Compact	Packed	default
+wide_sync	Wide	Full	default
+untouched backups
+restored	11	55
+restored	11	55
+damaged backups
+compact, buffered	1
+wide, buffered	1
+data, buffered	1
+data, native copy read back	1
+packed, native copy read back	1
+object storage, packed	1
+object storage, packed, projection	1
+object storage, full	1
+object storage, full, projection	1
+encrypted in backup, read back	1
+decrypted in backup	1
+detached	0	['broken-from-backup']
+check_parts = 0	5	10

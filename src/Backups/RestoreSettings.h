@@ -192,6 +192,16 @@ struct RestoreSettings
     /// to the `detached` folder with names starting with `broken-from-backup'.
     bool restore_broken_parts_as_detached = false;
 
+    /// Compare the files of each restored MergeTree part with the part's `checksums.txt` before attaching it.
+    /// A mismatch fails RESTORE with `BACKUP_DAMAGED`, or restores the part as detached with `restore_broken_parts_as_detached`.
+    /// Files without an entry in `checksums.txt` (`checksums.txt`, `columns.txt`, ...) are not compared.
+    bool check_parts = true;
+
+    /// With `check_parts`, also compare the files whose bytes RESTORE does not write itself (a copy between disks of
+    /// the same kind, a server-side copy in object storage, a file kept encrypted in the backup) by reading them from
+    /// the destination disk after the copy.
+    bool check_parts_by_reading_back = false;
+
     /// Internal, should not be specified by user.
     bool internal = false;
 

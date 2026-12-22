@@ -472,10 +472,11 @@ std::unique_ptr<ReadBufferFromFileBase> BackupReaderS3::readFile(const String & 
 }
 
 void BackupReaderS3::copyFileToDisk(const String & path_in_backup, size_t file_size, bool encrypted_in_backup,
-                                    DiskPtr destination_disk, const String & destination_path, WriteMode write_mode)
+                                    DiskPtr destination_disk, const String & destination_path, WriteMode write_mode,
+                                    const CopyFileToDiskWrapper & wrapper)
 {
     copyToDiskImpl(path_in_backup, /* offset= */ 0, file_size, file_size, /* is_range= */ false, encrypted_in_backup,
-                   destination_disk, destination_path, write_mode);
+                   destination_disk, destination_path, write_mode, wrapper);
 }
 
 void BackupReaderS3::copyFileRangeToDisk(const String & path_in_backup, size_t offset, size_t size, size_t file_size,
@@ -483,12 +484,12 @@ void BackupReaderS3::copyFileRangeToDisk(const String & path_in_backup, size_t o
                                          WriteMode write_mode)
 {
     copyToDiskImpl(path_in_backup, offset, size, file_size, /* is_range= */ true, encrypted_in_backup,
-                   destination_disk, destination_path, write_mode);
+                   destination_disk, destination_path, write_mode, /* wrapper= */ {});
 }
 
 void BackupReaderS3::copyToDiskImpl(const String & path_in_backup, size_t offset, size_t size, size_t file_size, bool is_range,
                                     bool encrypted_in_backup, DiskPtr destination_disk, const String & destination_path,
-                                    WriteMode write_mode)
+                                    WriteMode write_mode, const CopyFileToDiskWrapper & wrapper)
 {
     /// Use the native copy as a more optimal way to copy a file from S3 to S3 if it's possible.
     /// We don't check for `has_throttling` here because the native copy almost doesn't use network.
@@ -542,7 +543,7 @@ void BackupReaderS3::copyToDiskImpl(const String & path_in_backup, size_t offset
     if (is_range)
         BackupReaderDefault::copyFileRangeToDisk(path_in_backup, offset, size, file_size, encrypted_in_backup, destination_disk, destination_path, write_mode);
     else
-        BackupReaderDefault::copyFileToDisk(path_in_backup, size, encrypted_in_backup, destination_disk, destination_path, write_mode);
+        BackupReaderDefault::copyFileToDisk(path_in_backup, size, encrypted_in_backup, destination_disk, destination_path, write_mode, wrapper);
 }
 
 BackupWriterS3::BackupWriterS3(

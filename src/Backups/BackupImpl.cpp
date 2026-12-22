@@ -1979,23 +1979,25 @@ String BackupImpl::getObjectKey(const String & file_name) const
 }
 
 size_t BackupImpl::copyFileToDisk(const String & file_name,
-                                  DiskPtr destination_disk, const String & destination_path, WriteMode write_mode, bool sync) const
+                                  DiskPtr destination_disk, const String & destination_path, WriteMode write_mode, bool sync,
+                                  const CopyFileToDiskWrapper & wrapper) const
 {
     String object_key = getObjectKey(file_name);
     if (!object_key.empty())
     {
         /// The optimized object-key copy exposes no buffer to fsync, so the sync case needs a buffered path.
         if (sync)
-            return copyObjectKeyEntryToDiskSynced(object_key, destination_disk, destination_path, write_mode);
+            return copyObjectKeyEntryToDiskSynced(object_key, destination_disk, destination_path, write_mode, wrapper);
 #if CLICKHOUSE_CLOUD
         return copyFileToDiskByObjectKey(object_key, destination_disk, destination_path, write_mode);
 #endif
     }
-    return copyFileToDisk(getFileSizeAndChecksum(file_name), destination_disk, destination_path, write_mode, sync);
+    return copyFileToDisk(getFileSizeAndChecksum(file_name), destination_disk, destination_path, write_mode, sync, wrapper);
 }
 
 size_t BackupImpl::copyObjectKeyEntryToDiskSynced(
-    const String & object_key, DiskPtr destination_disk, const String & destination_path, WriteMode write_mode) const
+    const String & object_key, DiskPtr destination_disk, const String & destination_path, WriteMode write_mode,
+    const CopyFileToDiskWrapper & wrapper) const
 {
     if (open_mode == OpenMode::WRITE)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The backup file should not be opened for writing. Something is wrong internally");
@@ -2029,7 +2031,10 @@ size_t BackupImpl::copyObjectKeyEntryToDiskSynced(
         write_buffer = destination_disk->writeEncryptedFile(destination_path, buf_size, write_mode, reader->getWriteSettings());
     else
         write_buffer = destination_disk->writeFile(destination_path, buf_size, write_mode, reader->getWriteSettings());
-    copyData(*read_buffer, *write_buffer, info.size);
+    WriteBuffer & out = (wrapper && !info.encrypted_by_disk) ? wrapper(*write_buffer) : *write_buffer;
+    copyData(*read_buffer, out, info.size);
+    if (&out != write_buffer.get())
+        out.finalize();
     write_buffer->finalize();
     /// fdatasync the contents so a restored part survives power loss (see copyFileToDisk above).
     write_buffer->sync();
@@ -2040,7 +2045,8 @@ size_t BackupImpl::copyObjectKeyEntryToDiskSynced(
 }
 
 size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
-                                  DiskPtr destination_disk, const String & destination_path, WriteMode write_mode, bool sync) const
+                                  DiskPtr destination_disk, const String & destination_path, WriteMode write_mode, bool sync,
+                                  const CopyFileToDiskWrapper & wrapper) const
 {
     if (open_mode == OpenMode::WRITE)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The backup file should not be opened for writing. Something is wrong internally");
@@ -2057,12 +2063,19 @@ size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
             = (write_mode == WriteMode::Rewrite) || !destination_disk->existsFile(destination_path);
         if (create_destination)
         {
-            if (sync)
+            if (sync || wrapper)
             {
-                /// createFile() leaves the empty contents unsynced; a live buffer lets us fsync it.
+                /// createFile() leaves the empty contents unsynced and gives `wrapper` no buffer; a live buffer covers both.
                 auto write_buffer = destination_disk->writeFile(destination_path, DBMS_DEFAULT_BUFFER_SIZE, write_mode, reader->getWriteSettings());
+                if (wrapper)
+                {
+                    WriteBuffer & out = wrapper(*write_buffer);
+                    if (&out != write_buffer.get())
+                        out.finalize();
+                }
                 write_buffer->finalize();
-                write_buffer->sync();
+                if (sync)
+                    write_buffer->sync();
             }
             else
             {
@@ -2109,7 +2122,7 @@ size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
     {
         /// Data comes completely from this backup. The reader copies without exposing a write
         /// buffer we could fsync, so this fast path is used only when `sync` isn't requested.
-        reader->copyFileToDisk(info.data_file_name, info.size, info.encrypted_by_disk, destination_disk, destination_path, write_mode);
+        reader->copyFileToDisk(info.data_file_name, info.size, info.encrypted_by_disk, destination_disk, destination_path, write_mode, wrapper);
         file_copied = true;
     }
     else if (info.size && (info.size == info.base_size))
@@ -2128,7 +2141,7 @@ size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
                 backup_name_for_logging, formatSizeAndChecksum(size_and_checksum));
         }
 
-        base->copyFileToDisk(std::pair{info.base_size, info.base_checksum}, destination_disk, destination_path, write_mode, sync);
+        base->copyFileToDisk(std::pair{info.base_size, info.base_checksum}, destination_disk, destination_path, write_mode, sync, wrapper);
         file_copied = true;
     }
 
@@ -2148,7 +2161,10 @@ size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
             write_buffer = destination_disk->writeEncryptedFile(destination_path, buf_size, write_mode, reader->getWriteSettings());
         else
             write_buffer = destination_disk->writeFile(destination_path, buf_size, write_mode, reader->getWriteSettings());
-        copyData(*read_buffer, *write_buffer, info.size);
+        WriteBuffer & out = (wrapper && !info.encrypted_by_disk) ? wrapper(*write_buffer) : *write_buffer;
+        copyData(*read_buffer, out, info.size);
+        if (&out != write_buffer.get())
+            out.finalize();
         write_buffer->finalize();
         /// fdatasync the contents so a restored part survives power loss, matching the durability
         /// an inserted part gets from fsync_after_insert (the caller passes `sync` accordingly).

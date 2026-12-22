@@ -28,7 +28,8 @@ public:
     [[nodiscard]] bool isRemote() const override;
 
     void copyFileToDisk(const String & path_in_backup, size_t file_size, bool encrypted_in_backup,
-                        DiskPtr destination_disk, const String & destination_path, WriteMode write_mode) override;
+                        DiskPtr destination_disk, const String & destination_path, WriteMode write_mode,
+                        const CopyFileToDiskWrapper & wrapper) override;
 
 private:
     const DiskPtr disk;

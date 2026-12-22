@@ -75,7 +75,11 @@
 #include <Disks/TemporaryFileOnDisk.h>
 #include <Disks/createVolume.h>
 #include <Disks/supportWritingWithAppend.h>
+#include <IO/HashingReadBuffer.h>
+#include <IO/HashingWriteBuffer.h>
+#include <IO/NullWriteBuffer.h>
 #include <IO/Operators.h>
+#include <IO/PackedFilesIO.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/S3Common.h>
@@ -154,6 +158,7 @@
 #include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
 #include <Storages/MergeTree/Streaming/Subscription/SubscriptionEnrichment.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
+#include <Storages/MergeTree/DataPartStorageOnDiskPacked.h>
 #include <Storages/MergeTree/DeferredPartsSync.h>
 #include <Storages/MergeTree/FutureMergedMutatedPart.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
@@ -219,6 +224,7 @@
 #include <base/isSharedPtrUnique.h>
 #include <base/scope_guard.h>
 #include <base/arithmeticOverflow.h>
+#include <base/unaligned.h>
 
 #include <algorithm>
 #include <atomic>
@@ -12413,6 +12419,293 @@ private:
     mutable std::mutex mutex;
 };
 
+/// The files of a part restored from a backup, hashed while `RESTORE` wrote them (see `MergeTreeData::restorePartFromBackup`).
+struct RestoredPartFileHashes
+{
+    struct Directory
+    {
+        /// The files with their sizes and hashes; the members of `data.packed` instead of the archive.
+        MergeTreeDataPartChecksums hashed;
+        /// The files copied without being hashed (a native copy, a file encrypted in the backup).
+        NameSet not_hashed;
+        bool packed_index_invalid = false;
+    };
+
+    /// "" is the part itself, "<p>.proj" a projection.
+    std::map<String, Directory> directories;
+    bool read_back_not_hashed = false;
+};
+
+namespace
+{
+
+/// Passes the bytes of a `data.packed` archive (see `PackedFilesWriter`) on to `out` and computes the size and the hash
+/// of each member, as `HashingWriteBuffer` computes them for the member written as a separate file.
+class PackedMembersHashingWriteBuffer final : public WriteBuffer
+{
+public:
+    explicit PackedMembersHashingWriteBuffer(WriteBuffer & out_)
+        : WriteBuffer(nullptr, 0), out(out_)
+    {
+        out.next();
+        working_buffer = out.buffer();
+        pos = working_buffer.begin();
+    }
+
+    /// Known after `finalize()`. Members whose ranges overlap each other or the index are not hashed.
+    bool isIndexValid() const { return index_complete; }
+    bool areMembersHashed() const { return members_hashed; }
+
+    MergeTreeDataPartChecksums getMembers()
+    {
+        for (; current < members.size(); ++current)
+            finishMember(members[current]);
+        return std::move(result);
+    }
+
+private:
+    struct Member
+    {
+        String name;
+        UInt64 offset = 0;
+        UInt64 end = 0;
+    };
+
+    void nextImpl() override
+    {
+        consume(working_buffer.begin(), offset());
+        out.position() = pos;
+        out.next();
+        working_buffer = out.buffer();
+    }
+
+    void consume(const char * data, size_t size)
+    {
+        if (index_complete)
+        {
+            hashMembers(data, size);
+            return;
+        }
+        if (index_invalid)
+            return;
+
+        index.append(data, size);
+        parseIndex();
+        if (index_invalid)
+            index = {};
+        if (!index_complete)
+            return;
+
+        String data_after_index = index.substr(parsed);
+        index = {};
+        position = parsed;
+        std::sort(members.begin(), members.end(), [](const auto & a, const auto & b) { return std::tie(a.offset, a.end) < std::tie(b.offset, b.end); });
+        UInt64 previous_end = parsed;
+        for (const auto & member : members)
+        {
+            if (member.offset < previous_end)
+                members_hashed = false;
+            previous_end = std::max(previous_end, member.end);
+        }
+        hashMembers(data_after_index.data(), data_after_index.size());
+    }
+
+    /// Parses the layout of `PackedFilesReader::readIndex` as far as the bytes go.
+    void parseIndex()
+    {
+        if (!num_files)
+        {
+            if (index.size() < sizeof(UInt8) + sizeof(UInt64))
+                return;
+            version = static_cast<UInt8>(index[0]);
+            num_files = unalignedLoad<UInt64>(index.data() + sizeof(UInt8));
+            parsed = sizeof(UInt8) + sizeof(UInt64);
+            index_invalid = (version > PackedFilesIO::MAX_VERSION);
+        }
+
+        const size_t num_numbers = (version >= PackedFilesIO::VERSION_WITH_UNCOMPRESSED_SIZE) ? 3 : 2;
+        while (!index_invalid && members.size() < *num_files)
+        {
+            size_t name_pos = parsed;
+            UInt64 name_size = 0;
+            if (!readVarUInt(name_pos, name_size))
+                return;
+            if (name_size > DEFAULT_MAX_STRING_SIZE)
+            {
+                index_invalid = true;
+                return;
+            }
+            if (index.size() - name_pos < name_size + num_numbers * sizeof(UInt64))
+                return;
+
+            Member member{.name = index.substr(name_pos, name_size), .offset = unalignedLoad<UInt64>(index.data() + name_pos + name_size)};
+            UInt64 size = unalignedLoad<UInt64>(index.data() + name_pos + name_size + sizeof(UInt64));
+            member.end = (size > std::numeric_limits<UInt64>::max() - member.offset) ? std::numeric_limits<UInt64>::max() : member.offset + size;
+            index_invalid = !names.insert(member.name).second;
+            members.push_back(std::move(member));
+            parsed = name_pos + name_size + num_numbers * sizeof(UInt64);
+        }
+        index_complete = !index_invalid;
+    }
+
+    /// Like `readVarUInt`, false if the bytes end first.
+    bool readVarUInt(size_t & read_pos, UInt64 & value) const
+    {
+        value = 0;
+        for (size_t i = 0; i < 10; ++i)
+        {
+            if (read_pos + i >= index.size())
+                return false;
+            UInt64 byte = static_cast<unsigned char>(index[read_pos + i]);
+            value |= (byte & 0x7F) << (7 * i);
+            if (!(byte & 0x80))
+            {
+                read_pos += i + 1;
+                return true;
+            }
+        }
+        read_pos += 10;
+        return true;
+    }
+
+    void hashMembers(const char * data, size_t size)
+    {
+        const UInt64 begin = position;
+        const UInt64 end = begin + size;
+        position = end;
+        for (; members_hashed && current < members.size(); ++current)
+        {
+            const auto & member = members[current];
+            if (member.offset >= end)
+                return;
+            const UInt64 from = std::max(begin, member.offset);
+            const UInt64 to = std::min(end, member.end);
+            if (from < to)
+            {
+                if (!member_hashing_out)
+                    member_hashing_out.emplace(member_null_out.emplace(DBMS_DEFAULT_HASHING_BLOCK_SIZE));
+                member_hashing_out->write(data + (from - begin), to - from);
+            }
+            if (member.end > end)
+                return;
+            finishMember(member);
+        }
+    }
+
+    void finishMember(const Member & member)
+    {
+        if (!members_hashed)
+            return;
+        if (!member_hashing_out)
+        {
+            result.addFile(member.name, 0, {});
+            return;
+        }
+        member_hashing_out->finalize();
+        result.addFile(member.name, member_hashing_out->count(), member_hashing_out->getHash());
+        member_null_out->finalize();
+        member_hashing_out.reset();
+        member_null_out.reset();
+    }
+
+    WriteBuffer & out;
+
+    /// The archive from its start until the index is parsed.
+    String index;
+    size_t parsed = 0;
+    UInt8 version = 0;
+    std::optional<UInt64> num_files;
+    std::unordered_set<String> names;
+    bool index_invalid = false;
+    bool index_complete = false;
+
+    std::vector<Member> members;
+    bool members_hashed = true;
+    /// The position in the archive of the next byte.
+    UInt64 position = 0;
+    size_t current = 0;
+    std::optional<NullWriteBufferWithMemory> member_null_out;
+    std::optional<HashingWriteBuffer> member_hashing_out;
+    MergeTreeDataPartChecksums result;
+};
+
+/// The files that a fetch of a part from a replica does not compare with `checksums.txt` either
+/// (see `Fetcher::downloadBaseOrProjectionPartToDisk`).
+bool isFileWithoutChecksum(const String & file_name)
+{
+    return file_name == "checksums.txt" || file_name == "columns.txt" || file_name == IMergeTreeDataPart::COLUMNS_SUBSTREAMS_FILE_NAME
+        || file_name == IMergeTreeDataPart::DEFAULT_COMPRESSION_CODEC_FILE_NAME || file_name == IMergeTreeDataPart::METADATA_VERSION_FILE_NAME
+        || file_name == IMergeTreeDataPart::INVALIDATED_SYSTEM_COLUMNS_FILE_NAME;
+}
+
+void addHashOfFile(const IDataPartStorage & storage, const String & file_name, const ReadSettings & read_settings, MergeTreeDataPartChecksums & checksums)
+{
+    auto in = storage.readFile(file_name, read_settings, std::nullopt);
+    HashingReadBuffer hashing_in(*in);
+    hashing_in.ignoreAll();
+    checksums.addFile(file_name, hashing_in.count(), hashing_in.getHash());
+}
+
+/// Compares the files of a part restored from a backup with the part's own `checksums.txt` (and those of its projections).
+void checkRestoredPartFiles(const IMergeTreeDataPart & part, const RestoredPartFileHashes & file_hashes, const ReadSettings & read_settings)
+{
+    for (const auto & [directory_name, directory] : file_hashes.directories)
+    {
+        auto storage = directory_name.empty() ? part.getDataPartStoragePtr() : part.getDataPartStorage().getProjection(directory_name);
+        if (directory.packed_index_invalid)
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Cannot parse the index of {}",
+                (fs::path(storage->getFullPath()) / DataPartStorageOnDiskPacked::DATA_FILE_NAME).string());
+        if (directory.hashed.files.empty() && !file_hashes.read_back_not_hashed)
+            continue;
+
+        /// Read like `IMergeTreeDataPart::loadChecksums`: an empty file is the same as no file.
+        MergeTreeDataPartChecksums expected;
+        auto checksums_in = storage->readFileIfExists("checksums.txt", read_settings, std::nullopt);
+        if (!checksums_in || checksums_in->eof() || !expected.read(*checksums_in) || expected.files.empty())
+            continue;
+        if (directory_name.empty())
+            std::erase_if(expected.files, [](const auto & file) { return file.first.ends_with(".proj"); });
+
+        MergeTreeDataPartChecksums computed = directory.hashed;
+        bool compare = true;
+        for (const String & file_name : directory.not_hashed)
+        {
+            const bool is_packed = (file_name == DataPartStorageOnDiskPacked::DATA_FILE_NAME);
+            if (!file_hashes.read_back_not_hashed)
+            {
+                if (is_packed)
+                    compare = false;
+                expected.files.erase(file_name);
+            }
+            else if (!is_packed)
+            {
+                addHashOfFile(*storage, file_name, read_settings, computed);
+            }
+            else
+            {
+                for (auto it = storage->iterate(); it->isValid(); it->next())
+                {
+                    const String member_name = it->name();
+                    if (!directory.hashed.has(member_name) && !directory.not_hashed.contains(member_name) && !storage->existsDirectory(member_name))
+                        addHashOfFile(*storage, member_name, read_settings, computed);
+                }
+            }
+        }
+        if (!compare)
+            continue;
+
+        std::erase_if(computed.files, [&](const auto & file) { return !expected.has(file.first) && isFileWithoutChecksum(file.first); });
+
+        /// A projection backed up with `allow_backup_broken_projections` may lack files; the loader marks it broken.
+        if (!directory_name.empty())
+            std::erase_if(expected.files, [&](const auto & file) { return !computed.has(file.first); });
+
+        expected.checkEqual(computed, /* have_uncompressed= */ false, part.name);
+    }
+}
+
+}
+
 void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
     std::optional<std::unordered_set<String>> partition_ids;
@@ -12424,6 +12717,8 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
     std::erase(part_names, "mutations");
 
     bool restore_broken_parts_as_detached = restorer.getRestoreSettings().restore_broken_parts_as_detached;
+    bool check_parts = restorer.getRestoreSettings().check_parts;
+    bool check_parts_by_reading_back = restorer.getRestoreSettings().check_parts_by_reading_back;
 
     /// FINAL treats a part with a non-zero level as already collapsed, which holds only if the part was merged
     /// with the same merge semantics. Graphite rollup rules come from the server config, not the table definition.
@@ -12458,11 +12753,15 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
              part_path_in_backup = joinBackupPath(data_path_in_backup, part_name),
              my_part_info = *part_info,
              restore_broken_parts_as_detached,
+             check_parts,
+             check_parts_by_reading_back,
              restored_parts_holder,
              current_component = Coordination::getCurrentComponent()]()
             {
                 auto component_guard = Coordination::setCurrentComponent(current_component);
-                storage->restorePartFromBackup(restored_parts_holder, my_part_info, part_path_in_backup, restore_broken_parts_as_detached);
+                storage->restorePartFromBackup(
+                    restored_parts_holder, my_part_info, part_path_in_backup, restore_broken_parts_as_detached, check_parts,
+                    check_parts_by_reading_back);
             });
 
         ++num_parts;
@@ -12471,7 +12770,9 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
     restored_parts_holder->setNumParts(num_parts);
 }
 
-void MergeTreeData::restorePartFromBackup(std::shared_ptr<RestoredPartsHolder> restored_parts_holder, const MergeTreePartInfo & part_info, const String & part_path_in_backup, bool detach_if_broken) const
+void MergeTreeData::restorePartFromBackup(
+    std::shared_ptr<RestoredPartsHolder> restored_parts_holder, const MergeTreePartInfo & part_info, const String & part_path_in_backup,
+    bool detach_if_broken, bool check_parts, bool check_parts_by_reading_back) const
 {
     String part_name = part_info.getPartNameAndCheckFormat(format_version);
     auto backup = restored_parts_holder->getBackup();
@@ -12502,6 +12803,10 @@ void MergeTreeData::restorePartFromBackup(std::shared_ptr<RestoredPartsHolder> r
     /// directory itself is fsynced later by IMergeTreeDataPart::renameTo (gated on fsync_part_directory).
     const bool fsync_files = (*getSettings())[MergeTreeSetting::fsync_after_insert] && !disk->isRemote();
 
+    std::optional<RestoredPartFileHashes> file_hashes;
+    if (check_parts)
+        file_hashes.emplace().read_back_not_hashed = check_parts_by_reading_back;
+
     /// Copy files from the backup to the directory `tmp_part_dir`.
     disk->createDirectories(pathToGenericString(temp_part_dir));
 
@@ -12528,11 +12833,43 @@ void MergeTreeData::restorePartFromBackup(std::shared_ptr<RestoredPartsHolder> r
             continue;
         }
 
-        size_t file_size = backup->copyFileToDisk(joinBackupPath(part_path_in_backup, filename), disk, pathToGenericString(temp_part_dir / pathFromString(filename)), WriteMode::Rewrite, fsync_files);
+        const String path_in_backup = joinBackupPath(part_path_in_backup, filename);
+        const String destination_path = pathToGenericString(temp_part_dir / pathFromString(filename));
+        if (!file_hashes)
+        {
+            size_t file_size = backup->copyFileToDisk(path_in_backup, disk, destination_path, WriteMode::Rewrite, fsync_files, /* wrapper= */ {});
+            reservation->update(reservation->getSize() - file_size);
+            continue;
+        }
+
+        const String directory_name = (separator_pos == String::npos) ? "" : filename.substr(0, separator_pos);
+        const String file_name = (separator_pos == String::npos) ? filename : filename.substr(separator_pos + 1);
+        const bool is_packed = (file_name == DataPartStorageOnDiskPacked::DATA_FILE_NAME);
+        std::optional<HashingWriteBuffer> hashing_out;
+        std::optional<PackedMembersHashingWriteBuffer> packed_out;
+        auto wrapper = [&](WriteBuffer & destination) -> WriteBuffer &
+        {
+            if (is_packed)
+                return packed_out.emplace(destination);
+            return hashing_out.emplace(destination);
+        };
+        size_t file_size = backup->copyFileToDisk(path_in_backup, disk, destination_path, WriteMode::Rewrite, fsync_files, wrapper);
         reservation->update(reservation->getSize() - file_size);
+
+        auto & directory = file_hashes->directories[directory_name];
+        if (hashing_out)
+            directory.hashed.addFile(file_name, hashing_out->count(), hashing_out->getHash());
+        else if (!packed_out || (packed_out->isIndexValid() && !packed_out->areMembersHashed()))
+            directory.not_hashed.insert(file_name);
+        else if (!packed_out->isIndexValid())
+            directory.packed_index_invalid = true;
+        else
+            for (const auto & [member_name, checksum] : packed_out->getMembers().files)
+                directory.hashed.addFile(member_name, checksum);
     }
 
-    if (auto part = loadPartRestoredFromBackup(part_name, disk, pathToGenericString(temp_part_dir), detach_if_broken))
+    if (auto part = loadPartRestoredFromBackup(
+            part_name, disk, pathToGenericString(temp_part_dir), detach_if_broken, file_hashes ? &*file_hashes : nullptr))
         restored_parts_holder->addPart(part);
     else
         restored_parts_holder->increaseNumBrokenParts();
@@ -12621,7 +12958,9 @@ bool classifyAndRecordRestoreError(std::exception_ptr & error, bool retryable, b
 
 }
 
-MergeTreeData::MutableDataPartPtr MergeTreeData::loadPartRestoredFromBackup(const String & part_name, const DiskPtr & disk, const String & temp_part_dir, bool detach_if_broken) const
+MergeTreeData::MutableDataPartPtr MergeTreeData::loadPartRestoredFromBackup(
+    const String & part_name, const DiskPtr & disk, const String & temp_part_dir, bool detach_if_broken,
+    const RestoredPartFileHashes * file_hashes) const
 {
     MutableDataPartPtr part;
 
@@ -12647,6 +12986,8 @@ MergeTreeData::MutableDataPartPtr MergeTreeData::loadPartRestoredFromBackup(cons
         MergeTreeDataPartBuilder builder(*this, part_name, single_disk_volume, parent_part_dir, part_dir_name, getReadSettings(), PartDirIntent::OpenExisting);
         builder.withPartFormatFromDisk();
         part = std::move(builder).build();
+        if (file_hashes)
+            checkRestoredPartFiles(*part, *file_hashes, getReadSettings());
         in_local_step = true;
         part->version->setAndStoreCreationTID(Tx::NonTransactionalTID, nullptr);
         IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(*part->getDataPartStoragePtr(), "", IMergeTreeDataPart::getSystemColumnsToInvalidate(part->info), getContext()->getWriteSettings());
