@@ -2,7 +2,7 @@
 -- Tag no-fasttest: PromQL needs ANTLR4, which is disabled in the fast-test build.
 
 -- Without a join of the time ranges table, `timeSeriesStoreTags` runs in the streams reading the tags table,
--- so the tags subquery of a selector reads with `merge_tree_min_read_task_size = 1` unless the user set the setting.
+-- so the tags subquery of a selector reads with its own `merge_tree_min_read_task_size` unless the user set the setting.
 
 SET allow_experimental_time_series_table = 1;
 SET session_timezone = 'UTC';

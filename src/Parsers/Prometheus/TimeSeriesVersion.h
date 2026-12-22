@@ -74,7 +74,8 @@ namespace DB
 ///       `Tuple(UInt64, LowCardinality(UUID))` by default. A table of any version can declare another type of the `id` column
 ///       in the inner columns of the "tags" table.
 ///  16 - The setting `samples_downsampling_periods`, which adds `TTL ... GROUP BY` rules to the inner "samples" table.
-///  17 - The default `index_granularity` of an inner "tags" table (the setting `tags_index_granularity`) is 1024 instead of 8192.
+///  17 - The default `index_granularity` of an inner "tags" table (the setting `tags_index_granularity`) is 1024 instead of 8192,
+///       and of an inner "samples" table (the setting `samples_index_granularity`) 720 instead of 256.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
@@ -157,6 +158,9 @@ namespace TimeSeriesVersion
     /// The first version whose inner "tags" table is generated with `index_granularity = 1024` by default (see the version history above).
     constexpr UInt64 MIN_WITH_SMALL_TAGS_GRANULES = 17;
 
+    /// The first version whose inner "samples" table is generated with `index_granularity = 720` by default (see the version history above).
+    constexpr UInt64 MIN_WITH_LARGER_SAMPLES_GRANULES = 17;
+
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.
     /// Bump it each time the schema of the target tables or the semantics of the stored data changes;
     /// every version in [MIN_SUPPORTED, LATEST] must stay supported, so either make the schema generation
@@ -181,6 +185,7 @@ namespace TimeSeriesVersion
     static_assert((MIN_WITH_NATIVE_HISTOGRAMS <= MIN_WITH_SAMPLES_DOWNSAMPLING) && (MIN_WITH_SAMPLES_DOWNSAMPLING <= LATEST));
     static_assert(MIN_WITH_END_INCLUSIVE_BUCKETS <= MIN_WITH_SAMPLES_DOWNSAMPLING);
     static_assert(MIN_WITH_SMALL_TAGS_GRANULES <= LATEST);
+    static_assert((MIN_WITH_BUCKETED_SAMPLES <= MIN_WITH_LARGER_SAMPLES_GRANULES) && (MIN_WITH_LARGER_SAMPLES_GRANULES <= LATEST));
 
     static_assert(MIN_SUPPORTED <= LATEST);
     static_assert((MIN_SUPPORTED <= MIN_SUPPORTED_BY_PROMQL) && (MIN_SUPPORTED_BY_PROMQL <= LATEST));

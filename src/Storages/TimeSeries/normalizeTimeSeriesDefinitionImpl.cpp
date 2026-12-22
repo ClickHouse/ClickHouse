@@ -683,9 +683,13 @@ namespace
         /// The rows of a table with buckets of samples are much bigger, so its default is smaller.
         const bool is_samples = (inner_table_kind == ViewTarget::Samples);
         const auto & setting = settings[is_samples ? TimeSeriesSetting::samples_index_granularity : TimeSeriesSetting::recent_samples_index_granularity];
-        if (setting.isChanged() || settings.hasBucketedSamples())
+        if (setting.isChanged())
             return setting.value;
-        return is_samples ? 32768 : 8192;
+        if (!settings.hasBucketedSamples())
+            return is_samples ? 32768 : 8192;
+        if (is_samples && (settings[TimeSeriesSetting::version] < TimeSeriesVersion::MIN_WITH_LARGER_SAMPLES_GRANULES))
+            return 256;
+        return setting.value;
     }
 
     ASTPtr getDefaultTagsIndex()

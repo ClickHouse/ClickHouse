@@ -1,0 +1,27 @@
+--- created ---
+ts_16	16	8192	256
+ts_16_1024	16	1024	256
+ts_16_s720	16	8192	720
+ts_copy_of_16	17	1024	720
+ts_copy_of_16_8192	17	8192	720
+ts_latest	17	1024	720
+ts_latest_4096	17	4096	720
+ts_latest_s256	17	1024	256
+--- after DETACH/ATTACH ---
+ts_16	16	8192	256
+ts_16_1024	16	1024	256
+ts_16_s720	16	8192	720
+ts_copy_of_16	17	1024	720
+ts_copy_of_16_8192	17	8192	720
+ts_latest	17	1024	720
+ts_latest_4096	17	4096	720
+ts_latest_s256	17	1024	256
+--- the inner tags and samples tables ---
+ts_16	8192	256
+ts_16_1024	1024	256
+ts_16_s720	8192	720
+ts_copy_of_16	1024	720
+ts_copy_of_16_8192	8192	720
+ts_latest	1024	720
+ts_latest_4096	4096	720
+ts_latest_s256	1024	256

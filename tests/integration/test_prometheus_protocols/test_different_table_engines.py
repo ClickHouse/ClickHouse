@@ -325,8 +325,8 @@ def test_inner_engines():
 # Checks that the `samples_index_granularity` and `tags_index_granularity` settings
 # set `index_granularity` of the samples and tags inner tables.
 def test_index_granularity():
-    # The default value of `samples_index_granularity` is 256, the default value of `samples_index_granularity_bytes` is 262144,
-    # the default value of `tags_index_granularity` is 1024 (8192 for tables of version 16 or earlier).
+    # The default value of `samples_index_granularity` is 720 (256 for tables of version 16 or earlier), the default value of
+    # `samples_index_granularity_bytes` is 262144, the default value of `tags_index_granularity` is 1024 (8192 for tables of version 16 or earlier).
     node.query("CREATE TABLE prometheus ENGINE=TimeSeries")
     check()
 
@@ -334,7 +334,7 @@ def test_index_granularity():
         "SELECT engine_full FROM system.tables WHERE database = currentDatabase() "
         "AND name = (SELECT _table FROM timeSeriesSamples(prometheus) LIMIT 1)"
     )
-    assert "index_granularity = 256" in samples_engine
+    assert "index_granularity = 720" in samples_engine
     assert "index_granularity_bytes = 262144" in samples_engine
     assert "index_granularity = 1024" in node.query(
         "SELECT engine_full FROM system.tables WHERE database = currentDatabase() "
@@ -343,10 +343,14 @@ def test_index_granularity():
 
     drop_prometheus_table()
 
-    # A table of version 16 keeps the earlier default of `tags_index_granularity`.
+    # A table of version 16 keeps the earlier defaults of `samples_index_granularity` and `tags_index_granularity`.
     node.query("CREATE TABLE prometheus ENGINE=TimeSeries SETTINGS version = 16")
     check()
 
+    assert "index_granularity = 256" in node.query(
+        "SELECT engine_full FROM system.tables WHERE database = currentDatabase() "
+        "AND name = (SELECT _table FROM timeSeriesSamples(prometheus) LIMIT 1)"
+    )
     assert "index_granularity = 8192" in node.query(
         "SELECT engine_full FROM system.tables WHERE database = currentDatabase() "
         "AND name = (SELECT _table FROM timeSeriesTags(prometheus) LIMIT 1)"
