@@ -1,4 +1,6 @@
+#include <regex>
 #include <Common/timespanFromSeconds.h>
+#include <Parsers/ASTColumnsMatcher.h>
 #include <base/pathToString.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeString.h>
@@ -6618,6 +6620,17 @@ bool usesColumnInExpression(const IAST & ast, const String & column, bool in_fun
 {
     if (const auto * identifier = ast.as<ASTIdentifier>())
         return identifier->name() == column && (in_function || !identifier->tryGetAlias().empty());
+
+    /// A COLUMNS matcher selects the column when its pattern (or list) matches the name.
+    if (const auto * regexp_matcher = ast.as<ASTColumnsRegexpMatcher>())
+        return std::regex_match(column, std::regex(regexp_matcher->getPattern()));
+    if (const auto * list_matcher = ast.as<ASTColumnsListMatcher>())
+    {
+        if (const auto * list = list_matcher->column_list->as<ASTExpressionList>())
+            return std::ranges::any_of(list->children, [&](const auto & child) {
+                return child->as<ASTLiteral>() && child->as<ASTLiteral>()->value.get<String>() == column;
+            });
+    }
 
     /// A lambda with a parameter named like the column reads that parameter, not the column.
     if (const auto * function = ast.as<ASTFunction>(); function && isASTLambdaFunction(*function)
