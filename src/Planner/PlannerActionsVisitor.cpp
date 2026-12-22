@@ -554,7 +554,14 @@ public:
         , scope_node(std::move(scope_node_))
     {
         for (const auto & node : actions_dag.getNodes())
-            node_name_to_node[node.result_name] = &node;
+        {
+            /// A header can have several columns of one name. A reference to the name reads the first of them,
+            /// as the analyzer resolves it, so an input does not replace an earlier node of its name.
+            if (node.type == ActionsDAG::ActionType::INPUT)
+                node_name_to_node.emplace(node.result_name, &node);
+            else
+                node_name_to_node[node.result_name] = &node;
+        }
     }
 
     ActionsScopeNode(const ActionsScopeNode &) = delete;
