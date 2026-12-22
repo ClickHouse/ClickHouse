@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <deque>
 #include <memory>
+#include <sys/types.h>
 #include <vector>
 #include <IO/ByteRange.h>
 #include <Common/VectorWithMemoryTracking.h>

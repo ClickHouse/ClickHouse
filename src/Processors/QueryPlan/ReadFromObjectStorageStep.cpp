@@ -17,6 +17,11 @@
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatParserSharedResources.h>
+#include <IO/CompressionMethod.h>
+#include <Processors/Formats/IInputFormat.h>
+#include <Storages/ObjectStorage/Utils.h>
+#include <Common/logger_useful.h>
+#include <mutex>
 #include <IO/ReadBufferFromString.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
@@ -28,6 +33,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/TreeRewriter.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Common/CurrentMetrics.h>
 #include <boost/algorithm/string/predicate.hpp>
 #include <Common/CurrentThread.h>
@@ -51,6 +57,14 @@ namespace CurrentMetrics
 }
 
 
+namespace ProfileEvents
+{
+    extern const Event QueryConditionCacheHits;
+    extern const Event QueryConditionCacheMisses;
+    extern const Event ObjectStorageQueryConditionCacheSkippedRowGroups;
+    extern const Event ParquetPrunedRowGroups;
+}
+
 namespace DB
 {
 
@@ -61,6 +75,8 @@ namespace Setting
     extern const SettingsBool azure_validate_etag_on_read;
     extern const SettingsBool use_query_condition_cache;
     extern const SettingsBool use_query_condition_cache_for_top_k;
+    extern const SettingsInt64 delta_lake_snapshot_start_version;
+    extern const SettingsInt64 delta_lake_snapshot_end_version;
     extern const SettingsUInt64 read_in_order_two_level_merge_threshold;
     extern const SettingsBool compile_sort_description;
     extern const SettingsUInt64 min_count_to_compile_sort_description;
@@ -73,6 +89,69 @@ namespace DataLakeStorageSetting
     extern const DataLakeStorageSettingsBool paimon_incremental_read;
 }
 
+
+/// Splits a single object into buckets for the sources, on the first `next`: building the pipeline must not read the object.
+struct DeferredObjectSplit : public IObjectIterator
+{
+    ObjectIterator iterator;
+    ObjectStoragePtr object_storage;
+    StorageObjectStorageConfigurationPtr configuration;
+    StorageSnapshotPtr storage_snapshot;
+    std::optional<FormatSettings> format_settings;
+    FormatFilterInfoPtr format_filter_info;
+    StorageID storage_id = StorageID::createEmpty();
+    ContextPtr context;
+    size_t num_sources = 0;
+    FormatParserSharedResourcesPtr parser_shared_resources;
+
+    ObjectInfoPtr next(size_t id) override
+    {
+        std::call_once(split_flag, [this] { split(); });
+        if (exception)
+        {
+            if (!exception_reported.exchange(true))
+                std::rethrow_exception(exception);
+            return nullptr;
+        }
+        if (!buckets.empty())
+        {
+            /// The splitter orders the buckets from the largest, so the smallest are taken last.
+            size_t index = next_bucket.fetch_add(1, std::memory_order_relaxed);
+            return index < buckets.size() ? buckets[index] : nullptr;
+        }
+        return fallback->next(id);
+    }
+
+    size_t estimatedKeysCount() override { return 1; }
+
+    std::optional<UInt64> getSnapshotVersion() const override { return iterator->getSnapshotVersion(); }
+
+    /// No `requestScanTotals`: this iterator is put over one that was already asked (or not).
+    [[nodiscard]] std::optional<ObjectIteratorScanTotals> takeScanTotals() override { return iterator->takeScanTotals(); }
+
+    void setEmitProfileEvents(bool value) override
+    {
+        emit_profile_events = value;
+        iterator->setEmitProfileEvents(value);
+    }
+
+    void setJoinRuntimeFilters(std::shared_ptr<const RuntimeFilterPruningPredicate> predicate) override
+    {
+        iterator->setJoinRuntimeFilters(std::move(predicate));
+    }
+
+private:
+    std::once_flag split_flag;
+    /// The buckets if the object is split, otherwise `fallback` iterates the objects to read.
+    ObjectInfos buckets;
+    ObjectIterator fallback;
+    std::exception_ptr exception;
+    std::atomic<bool> exception_reported{false};
+    std::atomic<size_t> next_bucket{0};
+
+    void split();
+    ObjectInfos splitObject(const ObjectInfoPtr & object_info);
+};
 
 ReadFromObjectStorageStep::ReadFromObjectStorageStep(
     const StorageID & storage_id_,
@@ -136,30 +215,11 @@ void ReadFromObjectStorageStep::applyFilters(ActionDAGNodes added_filter_nodes)
 
 bool ReadFromObjectStorageStep::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
 {
-    if (!boost::iequals(configuration->format, "Parquet"))
+    if (!formatSupportsTopKDynamicFilter(
+            configuration->format, sort_column.type, format_settings ? *format_settings : getFormatSettings(getContext())))
         return false;
 
-    /// With a structure of only Hive partition columns the format reads them from the file, while the
-    /// query takes their values from the path, so the reader would compare other values than the
-    /// ones the threshold is made from.
-    if (info.formatReadsHivePartitionColumns())
-        return false;
-
-    /// A column of `format_header` with the name of a column read under another name is another column.
-    if (info.columns_read_under_other_names.contains(sort_column.name))
-        return false;
-
-    /// The output header is broader than what the format reads: Hive partition columns (from the
-    /// path) and virtual columns (`_path`, `_file`, `_row_id`, ...) are added after the format has
-    /// produced its chunk, so the reader could never compare them against the threshold.
-    const auto * format_column = info.format_header.findByName(sort_column.name);
-    if (!format_column || !format_column->type->equals(*sort_column.type))
-        return false;
-
-    /// A column with a `DEFAULT` / `MATERIALIZED` / `ALIAS` expression is recomputed above the format
-    /// by `AddingDefaultsTransform` for the values the reader reported as missing, so the threshold
-    /// would come from other values than the ones the reader compares against it.
-    return !info.columns_description.hasDefault(sort_column.name);
+    return info.formatReturnsColumnUnchanged(sort_column.name, sort_column.type) && !info.defaultsDependOnTheirBlock(getContext());
 }
 
 bool ReadFromObjectStorageStep::canSkipDataByFilterOn(const ColumnWithTypeAndName & column) const
@@ -237,6 +297,7 @@ Pipe ReadFromObjectStorageStep::buildInOrderPipe(
             parser_shared_resources,
             format_filter_info,
             need_only_count,
+            /*count_in_one_chunk_=*/ false,
             /*lazy_row_index_registry_=*/ nullptr,
             top_k_query_condition_cache_key,
             shared_reader_pool));
@@ -314,6 +375,8 @@ Pipe ReadFromObjectStorageStep::buildInOrderPipe(
 void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings)
 {
     createIterator();
+    if (top_k_filter && !read_in_order)
+        iterator_wrapper->setTopKFilter(top_k_filter);
     if (read_in_order && read_in_order_files.empty())
         while (auto object_info = iterator_wrapper->next(0))
             read_in_order_files.push_back(object_info);
@@ -337,9 +400,6 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
         lazy_row_index_registry->main_read_streams = num_streams;
     }
 
-    // here create for node -> query -> level thread pool
-    auto parser_shared_resources = std::make_shared<FormatParserSharedResources>(context->getSettingsRef(), num_streams);
-
     auto format_filter_actions_dag = info.getFormatFilter(filter_actions_dag);
     auto make_format_filter_info = [&]
     {
@@ -351,6 +411,11 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
             query_info.prewhere_info);
         result->current_schema_column_mapper
             = configuration->getCurrentSchemaColumnMapperForFilters(storage_snapshot->metadata, context);
+        if (result->condition_hash && result->current_schema_column_mapper)
+        {
+            if (const auto & name_mapping = result->current_schema_column_mapper->getIcebergNameMapping())
+                result->condition_hash = queryConditionCacheHash(*result->condition_hash, name_mapping->hash);
+        }
         /// The delete transforms of a data lake need row numbers only for files with attached deletes;
         /// `StorageObjectStorageSource::createReader` asks for them per file in that case.
         result->need_row_numbers = lazy_row_index_registry != nullptr
@@ -359,6 +424,22 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
     };
     auto format_filter_info = make_format_filter_info();
     format_filter_info->top_k_filter = top_k_filter;
+
+    /// `max_num_streams` is a read-parallelism request, not a thread budget.
+    size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
+
+    std::shared_ptr<DeferredObjectSplit> deferred_object_split;
+    if (estimated_keys_count <= 1)
+    {
+        deferred_object_split = tryDeferSplitSingleObject(format_filter_info, resize_to);
+        if (deferred_object_split)
+            num_streams = deferred_object_split->num_sources;
+    }
+
+    // here create for node -> query -> level thread pool
+    auto parser_shared_resources = std::make_shared<FormatParserSharedResources>(context->getSettingsRef(), num_streams);
+    if (deferred_object_split)
+        deferred_object_split->parser_shared_resources = parser_shared_resources;
     auto top_k_query_condition_cache_key = makeTopKQueryConditionCacheKey();
     if (top_k_query_condition_cache_key)
     {
@@ -374,12 +455,19 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
     }
 
     const auto & settings = context->getSettingsRef();
-    if (join_runtime_filter_predicate && configuration->isIcebergConfiguration()
+    if (format_join_runtime_filter_predicate
         && settings[Setting::use_join_runtime_filters_for_iceberg_pruning] && settings[Setting::enable_join_runtime_filters_index_analysis])
     {
-        format_filter_info->join_runtime_filter_predicate = join_runtime_filter_predicate;
+        format_filter_info->join_runtime_filter_predicate = format_join_runtime_filter_predicate;
+        /// Outside Iceberg a runtime filter that skips nothing must not add a read to every read of a file.
+        format_filter_info->join_runtime_filter_reads_uncached_column_index = configuration->isIcebergConfiguration();
         if (top_k_query_condition_cache_key && top_k_query_condition_cache_key->format_filter_info_tracking_best_values)
-            top_k_query_condition_cache_key->format_filter_info_tracking_best_values->join_runtime_filter_predicate = join_runtime_filter_predicate;
+        {
+            auto & tracking_best_values = *top_k_query_condition_cache_key->format_filter_info_tracking_best_values;
+            tracking_best_values.join_runtime_filter_predicate = format_join_runtime_filter_predicate;
+            tracking_best_values.join_runtime_filter_reads_uncached_column_index
+                = format_filter_info->join_runtime_filter_reads_uncached_column_index;
+        }
     }
 
     auto file_iterator = iterator_wrapper;
@@ -398,8 +486,15 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
         return;
     }
 
+    const bool count_in_one_chunk = need_only_count && readsOnlyRowCount(query_info, info);
+
+    /// The sources take the files of one iterator.
+    auto readers_ahead = std::make_shared<StorageObjectStorageSource::ReadersAhead>();
+
     for (size_t i = 0; i < num_streams; ++i)
     {
+        ObjectIterator source_file_iterator = deferred_object_split ? deferred_object_split : file_iterator;
+
         auto source = std::make_shared<StorageObjectStorageSource>(
             storage_id,
             getName(),
@@ -410,12 +505,15 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
             format_settings,
             context,
             max_block_size,
-            file_iterator,
+            std::move(source_file_iterator),
             parser_shared_resources,
             format_filter_info,
             need_only_count,
+            count_in_one_chunk,
             lazy_row_index_registry,
-            top_k_query_condition_cache_key);
+            top_k_query_condition_cache_key,
+            /*shared_create_reader_pool_=*/ nullptr,
+            readers_ahead);
 
         pipes.emplace_back(std::move(source));
     }
@@ -423,18 +521,27 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
     if (pipe.empty())
         pipe = Pipe(std::make_shared<NullSource>(std::make_shared<const Block>(info.source_header)));
 
-    size_t output_ports = pipe.numOutputPorts();
     const bool parallelize_output = context->getSettingsRef()[Setting::parallelize_output_from_storages];
-    /// `max_num_streams` is a read-parallelism request, not a thread budget.
-    const size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
+    /// A read that only counts rows passes on chunks without values (see `readsOnlyRowCount`): more streams would only start threads.
+    if (count_in_one_chunk)
+        resize_to = std::min(resize_to, pipe.numOutputPorts());
     /// The format of a data lake configuration is only the format new files are written in, while
     /// the files of the snapshot that is read can have any format, and resizing after a reader
     /// that keeps the file order would scramble it again.
     const bool format_allows_parallelize = configuration->isDataLakeConfiguration()
         ? FormatFactory::instance().checkParallelizeOutputAfterReadingForAnyFormat(context)
         : FormatFactory::instance().checkParallelizeOutputAfterReading(configuration->format, context);
-    if (parallelize_output && format_allows_parallelize && output_ports > 0 && output_ports < resize_to)
+    /// The buckets of a split object can be very uneven in rows, so resize even with as many sources as threads.
+    if (parallelize_output && parallelize_output_after_reading && format_allows_parallelize && deferred_object_split
+        && pipe.numOutputPorts() > 1)
         pipe.resize(resize_to);
+    /// A table with a sorting key may be read in order, which needs each stream kept.
+    else if (parallelize_output && parallelize_output_after_reading && format_allows_parallelize)
+        resizeOutputAfterReading(
+            pipe,
+            resize_to,
+            /* keep_streams = */ need_only_count || storage_snapshot->metadata->hasSortingKey(),
+            build_settings.min_outstreams_per_resize_after_split);
 
     for (const auto & processor : pipe.getProcessors())
         processors.emplace_back(processor);
@@ -445,6 +552,205 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
 void ReadFromObjectStorageStep::addJoinRuntimeFilterIndexAnalysisOnDataRead(const RuntimeFilterIndexAnalysisDescriptor & descriptor)
 {
     join_runtime_filters_for_file_pruning.push_back(descriptor);
+}
+
+std::shared_ptr<DeferredObjectSplit> ReadFromObjectStorageStep::tryDeferSplitSingleObject(
+    const FormatFilterInfoPtr & format_filter_info, size_t num_sources)
+{
+    const auto context = getContext();
+    const auto & settings = context->getSettingsRef();
+
+    /// The conditions of `ReadFromFile::trySplitSingleFile` that are known without reading the object.
+    if (num_sources < 2 || need_only_count || format_filter_info->min_max_from_statistics || top_k_filter
+        || lazy_row_index_registry || distributed_processing
+        || !settings[Setting::parallelize_output_from_storages]
+        || configuration->isDataLakeConfiguration() || configuration->isArchive()
+        || !FormatFactory::instance().checkIfFormatHasSplitter(configuration->format)
+        || !FormatFactory::instance().checkParallelizeOutputAfterReading(configuration->format, context))
+        return nullptr;
+#if CLICKHOUSE_CLOUD
+    if (distributed_read_bucket_count)
+        return nullptr;
+#endif
+
+    /// The bucket readers reuse the footer read at the split, so they must read the generation of the object it describes,
+    /// which only a read pinned to the listed `ETag` guarantees (see `isReadPinnedToListedGeneration`).
+    /// Native GCS authorizes each read with a request of its own (see `authorizeObjectRead`), which every bucket would repeat.
+    if (!isReadPinnedToListedGeneration() || object_storage->getType() == ObjectStorageType::GCS)
+        return nullptr;
+
+    /// The buckets deliver rows in no particular order and are read by seeking.
+    const auto object_format_settings = format_settings ? *format_settings : getFormatSettings(context);
+    if (object_format_settings.parquet.preserve_order || !object_format_settings.seekable_read)
+        return nullptr;
+
+    auto split = std::make_shared<DeferredObjectSplit>();
+    split->iterator = iterator_wrapper;
+    split->object_storage = object_storage;
+    split->configuration = configuration;
+    split->storage_snapshot = storage_snapshot;
+    split->format_settings = format_settings;
+    split->format_filter_info = format_filter_info;
+    split->storage_id = storage_id;
+    split->context = context;
+    split->num_sources = num_sources;
+    return split;
+}
+
+void DeferredObjectSplit::split()
+{
+    ObjectInfoPtr object_info;
+    ObjectInfoPtr another_object_info;
+    try
+    {
+        object_info = iterator->next(0);
+        /// The number of objects could be underestimated.
+        if (object_info)
+            another_object_info = iterator->next(0);
+    }
+    catch (...)
+    {
+        exception = std::current_exception();
+        return;
+    }
+
+    if (!object_info)
+    {
+        fallback = iterator;
+        return;
+    }
+
+    if (another_object_info)
+    {
+        fallback = std::make_shared<ObjectIteratorWithPeekedObjects>(ObjectInfos{object_info, another_object_info}, iterator);
+        return;
+    }
+
+    try
+    {
+        buckets = splitObject(object_info);
+    }
+    catch (Exception & e)
+    {
+        e.addMessage("while splitting object {}", object_info->getPath());
+        exception = std::current_exception();
+        return;
+    }
+    catch (...)
+    {
+        exception = std::current_exception();
+        return;
+    }
+
+    if (buckets.empty())
+        fallback = std::make_shared<SingleObjectIterator>(object_info, iterator);
+    /// With at most one parsing thread per source, parse in the pipeline threads, as for a split local file.
+    else if (std::min(buckets.size(), num_sources) >= parser_shared_resources->max_parsing_threads)
+        parser_shared_resources->parseInReadingThreads();
+}
+
+ObjectInfos DeferredObjectSplit::splitObject(const ObjectInfoPtr & object_info)
+{
+    if (object_info->getPath().empty() || object_info->isArchive() || object_info->file_bucket_info || object_info->rows_to_read
+        || object_info->data_lake_metadata || object_info->getFileFormat().has_value())
+        return {};
+
+    /// The buckets are read by seeking, which is not possible in a compressed object.
+    if (chooseCompressionMethod(object_info->getFileName(), configuration->compression_method) != CompressionMethod::None)
+        return {};
+
+    /// Splitting costs a separate footer request, which one reader of a small object does not need.
+    static constexpr size_t min_object_size_to_split = 8 << 20;
+    if (const auto & metadata = object_info->getObjectMetadata(); metadata && metadata->size_bytes < min_object_size_to_split)
+        return {};
+
+    ReadSettings read_settings = context->getReadSettings();
+    /// Only the footer at the tail is read here.
+    read_settings.remote_fs_settings.random_access = true;
+    auto & object = object_info->relative_path_with_metadata;
+    auto read_buf = createReadBuffer(object, object_storage, context, getLogger("ReadFromObjectStorageStep"), read_settings, /*allow_page_cache=*/ true);
+    /// The size of an object that was not listed is known only now.
+    if (!object.metadata || object.metadata->size_bytes < min_object_size_to_split)
+        return {};
+
+    /// A read is pinned only to a non-empty `ETag` (see `createReadBuffer`).
+    if (object.metadata->etag.empty())
+        return {};
+
+    /// The Parquet metadata cache key that `StorageObjectStorageSource::createReader` uses, if the object has a version token.
+    std::optional<RelativePathWithMetadata> object_with_metadata;
+    if (object.metadata->getContentCacheToken().has_value())
+        object_with_metadata.emplace(object);
+
+    /// Several buckets per source, so that a source that finishes early takes more: the buckets can take very different
+    /// times to read. The readers of the next buckets are created ahead and shared by the sources (see
+    /// `StorageObjectStorageSource::createReaderAhead`), so a bucket taken ahead goes to the source that is free first.
+    static constexpr size_t buckets_per_source = 4;
+    auto object_buckets = FormatFactory::instance().getSplitter(configuration->format)->splitForParallelReading(
+        num_sources * buckets_per_source, *read_buf, format_settings ? *format_settings : getFormatSettings(context),
+        object_with_metadata, context);
+    if (object_buckets.size() < 2)
+        return {};
+
+    /// Consult the query condition cache once for the whole object and drop the row groups it rules out.
+    if (format_filter_info->condition_hash)
+    {
+        const auto query_condition_cache = Context::getGlobalContextInstance()->getQueryConditionCache();
+        const auto query_condition_cache_key = StorageObjectStorageSource::makeQueryConditionCacheKey(*configuration, *object_info, storage_id.uuid);
+        if (query_condition_cache && query_condition_cache_key)
+        {
+            const auto query_condition_cache_table_id = StorageObjectStorageSource::getQueryConditionCacheTableId(
+                storage_id, *configuration, storage_snapshot, *format_filter_info, format_settings);
+            auto matching_marks = query_condition_cache->read(
+                query_condition_cache_table_id, *query_condition_cache_key, *format_filter_info->condition_hash, /*increment_profile_events=*/ false);
+            RowGroupIndices matching_row_groups;
+            VectorWithMemoryTracking<FileBucketInfoPtr> matching_buckets;
+            if (matching_marks)
+            {
+                for (size_t i = 0; i < matching_marks->size(); ++i)
+                    if ((*matching_marks)[i])
+                        matching_row_groups.push_back(i);
+
+                for (const auto & bucket : object_buckets)
+                    if (auto matching_bucket = bucket->filterByMatchingRowGroups(matching_row_groups))
+                        matching_buckets.push_back(std::move(matching_bucket));
+
+                /// No row group of the object can match: do not split it, its only source skips it by the same entry.
+                if (matching_buckets.empty())
+                    return {};
+            }
+
+            ProfileEvents::increment(matching_marks ? ProfileEvents::QueryConditionCacheHits : ProfileEvents::QueryConditionCacheMisses);
+
+            if (matching_marks)
+            {
+                ProfileEvents::increment(
+                    ProfileEvents::ObjectStorageQueryConditionCacheSkippedRowGroups, matching_marks->size() - matching_row_groups.size());
+                /// Bucket readers count as pruned only the row groups of their own buckets. Only Parquet has a splitter.
+                ProfileEvents::increment(ProfileEvents::ParquetPrunedRowGroups, matching_marks->size() - matching_row_groups.size());
+                LOG_DEBUG(getLogger("ReadFromObjectStorageStep"), "Query condition cache has dropped {}/{} row groups for condition {} in object {}.",
+                    matching_marks->size() - matching_row_groups.size(), matching_marks->size(),
+                    format_filter_info->filter_actions_dag->dumpNames(), object_info->getPath());
+
+                object_buckets = std::move(matching_buckets);
+            }
+        }
+    }
+
+    LOG_DEBUG(getLogger("ReadFromObjectStorageStep"), "Object {} is split into {} parts read by {} sources",
+        object_info->getPath(), object_buckets.size(), num_sources);
+
+    auto split_object_read_state = std::make_shared<SplitObjectReadState>(object_buckets.size());
+    ObjectInfos objects;
+    objects.reserve(object_buckets.size());
+    for (auto & bucket : object_buckets)
+    {
+        auto bucket_object_info = object_info->clone();
+        bucket_object_info->file_bucket_info = std::move(bucket);
+        bucket_object_info->split_object_read_state = split_object_read_state;
+        objects.push_back(std::move(bucket_object_info));
+    }
+    return objects;
 }
 
 void ReadFromObjectStorageStep::createIterator()
@@ -468,14 +774,32 @@ void ReadFromObjectStorageStep::createIterator()
         /*ignore_archive_globs=*/ false, /*skip_object_metadata=*/ false, /*with_tags=*/ info.requested_virtual_columns.contains("_tags"),
         format_settings);
 
+    /// The sources of this step report the totals of the scan once the iterator knows them (see
+    /// `StorageObjectStorageSource::addScanTotalsFromIterator`). An iterator that cannot tell them ahead
+    /// of the read refuses, and the totals grow as the objects are opened.
+    iterator_wrapper->requestScanTotals();
+
     /// The build side registers a join runtime filter in the lookup of the thread's query context, which is not always this step's context.
     if (!join_runtime_filters_for_file_pruning.empty())
         if (auto query_context = CurrentThread::tryGetQueryContext())
             if (auto lookup = query_context->getRuntimeFilterLookup())
             {
                 join_runtime_filter_predicate
-                    = std::make_shared<const RuntimeFilterPruningPredicate>(join_runtime_filters_for_file_pruning, std::move(lookup), context);
+                    = std::make_shared<const RuntimeFilterPruningPredicate>(join_runtime_filters_for_file_pruning, lookup, context);
                 iterator_wrapper->setJoinRuntimeFilters(join_runtime_filter_predicate);
+
+                RuntimeFilterIndexAnalysisDescriptors format_descriptors;
+                for (const auto & descriptor : join_runtime_filters_for_file_pruning)
+                    if (const auto * key_column = descriptor.tryGetKeyColumn();
+                        key_column && info.formatReturnsColumnUnchanged(key_column->result_name, key_column->result_type))
+                        format_descriptors.push_back(descriptor);
+                if (format_descriptors.size() == join_runtime_filters_for_file_pruning.size())
+                    format_join_runtime_filter_predicate = join_runtime_filter_predicate;
+                else if (format_descriptors.empty())
+                    format_join_runtime_filter_predicate = nullptr;
+                else
+                    format_join_runtime_filter_predicate
+                        = std::make_shared<const RuntimeFilterPruningPredicate>(std::move(format_descriptors), std::move(lookup), context);
             }
 }
 
@@ -543,6 +867,11 @@ std::shared_ptr<ObjectStorageTopKQueryConditionCacheKey> ReadFromObjectStorageSt
         || info.requested_virtual_columns.contains("_table"))
         return {};
 
+    /// The change data feed of a Delta Lake table reads the data files of a range of versions, not of the
+    /// pinned snapshot, so the snapshot does not identify them.
+    if (settings[Setting::delta_lake_snapshot_start_version] != -1 || settings[Setting::delta_lake_snapshot_end_version] != -1)
+        return {};
+
     /// The rows the reader drops besides those of the TopN filter must be dropped by a condition the
     /// key covers, and so must the rows the filter drops after the format, which do not make the threshold.
     /// So the key covers the whole filter of the step and a PREWHERE collected with it, not only the part
@@ -560,22 +889,14 @@ std::shared_ptr<ObjectStorageTopKQueryConditionCacheKey> ReadFromObjectStorageSt
     /// input, not the expression (which may be `queryID()`, `now()`, or depend on other columns). So
     /// the same files and filter could let other rows through from query to query. The sort column
     /// itself never has one (see `supportsTopKDynamicFilter`).
-    auto has_default = [&](const String & name)
-    {
-        if (info.columns_description.hasDefault(name))
-            return true;
-        /// A subcolumn (`t.a`) is read from its column.
-        for (size_t pos = name.find('.'); pos != String::npos; pos = name.find('.', pos + 1))
-            if (info.columns_description.hasDefault(name.substr(0, pos)))
-                return true;
-        return false;
-    };
+    auto has_default = [&](const String & name) { return info.hasDefaultOfColumnOrParent(name); };
     auto filter_reads_column_with_default = [&](const ActionsDAG & dag)
     {
         return std::ranges::any_of(dag.getInputs(), [&](const auto * input) { return has_default(input->result_name); });
     };
     if ((filter_actions_dag && filter_reads_column_with_default(*filter_actions_dag))
-        || (query_info.prewhere_info && filter_reads_column_with_default(query_info.prewhere_info->prewhere_actions)))
+        || (query_info.prewhere_info && filter_reads_column_with_default(query_info.prewhere_info->prewhere_actions))
+        || std::ranges::any_of(top_k_filter->columns_deciding_threshold, has_default))
         return {};
 
     /// The metadata of an object (its modification time, ETag, tags) can change without a new snapshot,
@@ -670,8 +991,10 @@ bool ReadFromObjectStorageStep::isReadPinnedToListedGeneration() const
     /// `StoredObject::etag`, so a concurrent in-place overwrite after the object was listed goes
     /// unnoticed. A read is pinned to the listed generation when the backend issues it with the
     /// captured `ETag` and rejects a response whose `ETag` drifted from it, which is atomic with respect
-    /// to an overwrite: S3 with `s3_validate_etag_on_read` (see `ReadBufferFromS3`), and Azure with
-    /// `azure_validate_etag_on_read` (see `ReadBufferFromAzureBlobStorage`). The pin only takes effect
+    /// to an overwrite: S3 with `s3_validate_etag_on_read` (see `ReadBufferFromS3`), Azure with
+    /// `azure_validate_etag_on_read` (see `ReadBufferFromAzureBlobStorage`), and the native GCS
+    /// backend with `s3_validate_etag_on_read`, which sends every read request with
+    /// `IfGenerationMatch` on the captured object generation (see `ReadBufferFromGCS`). The pin only takes effect
     /// when the captured metadata actually carries a non-empty `ETag` (see `createReadBuffer`), and
     /// `GCS` accessed through the S3 API is documented to legitimately return objects without one -
     /// so a `GCS`-provider client is not considered pinned even with the setting on.
@@ -689,6 +1012,8 @@ bool ReadFromObjectStorageStep::isReadPinnedToListedGeneration() const
         return s3_client && s3_client->getProviderType() != S3::ProviderType::GCS;
     }
 #endif
+    if (object_storage->getType() == ObjectStorageType::GCS)
+        return getContext()->getSettingsRef()[Setting::s3_validate_etag_on_read];
     return object_storage->getType() == ObjectStorageType::Azure
         && getContext()->getSettingsRef()[Setting::azure_validate_etag_on_read];
 }
@@ -896,6 +1221,12 @@ bool ReadFromObjectStorageStep::sortingKeyIsComputableFromSourceHeader() const
     const auto & metadata = storage_snapshot->metadata;
     if (!metadata->hasSortingKey())
         return false;
+
+    /// A computed key element named like a column or subcolumn is taken for it: by the analysis of the key when it also
+    /// reads it, and by the merge of the files, which finds the key columns by name.
+    for (const auto & key : metadata->getSortingKey().expression_list_ast->children)
+        if (!key->as<ASTIdentifier>() && metadata->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::All, key->getColumnName()))
+            return false;
 
     /// The key expression is analyzed once against every storage column, and this header is a
     /// projection of those same columns, so the expression is computable here exactly when the

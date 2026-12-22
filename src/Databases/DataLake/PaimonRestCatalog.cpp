@@ -10,7 +10,6 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <sstream>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -24,6 +23,7 @@
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
+#include <IO/parseURI.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/ObjectStorage/DataLakes/Paimon/PaimonTableSchema.h>
@@ -36,11 +36,11 @@
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Stringifier.h>
 #include <Poco/Logger.h>
-#include <Poco/MD5Engine.h>
 #include <Poco/String.h>
 #include <Common/Base64.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/MD5.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/Logger.h>
 #include <Common/OpenSSLHelpers.h>
@@ -98,9 +98,7 @@ static Poco::JSON::Array::Ptr getListingArray(const Poco::JSON::Object::Ptr & js
 
 static String md5(const String & input)
 {
-    Poco::MD5Engine md5;
-    md5.update(input);
-    return DB::base64Encode(String(reinterpret_cast<const char *>(md5.digest().data()), md5.digestLength()));
+    return DB::base64Encode(DB::encodeMD5(input));
 }
 
 static String bytesToHex(const String & bytes)
@@ -312,7 +310,7 @@ DB::ReadWriteBufferFromHTTPPtr PaimonRestCatalog::createReadBuffer(
     const String & endpoint, const String & method, const Poco::URI::QueryParameters & params, const DB::HTTPHeaderEntries & headers) const
 {
     const auto & context = getContext();
-    Poco::URI url(base_url / endpoint);
+    Poco::URI url = DB::parseURI(base_url / endpoint);
     if (!params.empty())
         url.setQueryParameters(params);
 
@@ -553,10 +551,8 @@ bool PaimonRestCatalog::tryGetTableMetadata(const String & database_name, const 
             }
             else
             {
-                std::ostringstream ss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-                table_json_ptr->stringify(ss);
-                result.setTableIsNotReadable(
-                    fmt::format("Cannot read table {}, because no 'location' in response: {}", table_name, ss.str()));
+                result.setTableIsNotReadable(fmt::format(
+                    "Cannot read table {}, because no 'location' in response: {}", table_name, table_json_ptr->stringify()));
             }
         }
 

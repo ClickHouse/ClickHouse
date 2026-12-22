@@ -178,12 +178,28 @@ public:
     /// but they are different types in C++ and this affects function overload resolution).
     using Time = Int64;
 
-    /// The time zone names ClickHouse supports: the names of the time zone database linked into the
-    /// binary, which is what `system.time_zones` lists, and the fixed UTC offsets a time zone can
-    /// really have. `cctz` on its own resolves unboundedly many more names, and constructing a
-    /// `DateLUTImpl` for one of them costs ~4.6 MiB that is never released. Validators that want to
-    /// reject a time zone name early call this in addition to `cctz::load_time_zone`, so that they
-    /// cannot start accepting names that the lookup itself rejects. See the definition for details.
+    /// The names under which a time zone is loaded: the names of the time zone database linked into
+    /// the binary, which is what `system.time_zones` lists, and the fixed UTC offsets a time zone can
+    /// really have, spelled `Fixed/UTC±HH:MM:SS`. `cctz` on its own resolves unboundedly many more
+    /// names, and constructing a `DateLUTImpl` for one of them costs ~4.6 MiB that is never released.
+    /// See the definition for details.
+    static bool isCanonicalTimeZoneName(std::string_view time_zone_name);
+
+    /// The canonical name of the time zone that `time_zone_name` denotes, or an empty string if the
+    /// name is not supported. On top of the canonical names, which are returned as they are, a name
+    /// can be an alias of a canonical one:
+    /// - an offset from UTC in the ISO 8601 sense (positive is east of Greenwich), optionally after
+    ///   `UTC` or `GMT`: `+03:00`, `-0530`, `+3`, `UTC+3`, `GMT-05:00` - the alias of `Fixed/UTC+03:00:00`
+    ///   and so on, and of `UTC` if the offset is zero;
+    /// - a common abbreviation: `PST`, `CEST`, `MSK` - the alias of the fixed offset that the
+    ///   abbreviation stands for; `Z` and `UT` are aliases of `UTC`.
+    /// An alias never gets a `DateLUTImpl` of its own, so the aliases do not add to what the cache of
+    /// `DateLUT` can hold. See the definition for details.
+    static std::string normalizeTimeZoneName(std::string_view time_zone_name);
+
+    /// Whether `DateLUT::instance` accepts the name: a canonical name or an alias of one. Validators
+    /// that want to reject a time zone name early call this, so that they cannot start accepting
+    /// names that the lookup itself rejects.
     static bool isSupportedTimeZoneName(std::string_view time_zone_name);
 
     /// The order of fields matters for alignment and sizeof.
@@ -259,6 +275,9 @@ private:
     /// question about every value the LUT serves - a pre-1970 `DateTime64` included.
     bool offset_is_whole_number_of_hours_in_lut_range;
     bool offset_is_whole_number_of_minutes_in_lut_range;
+    /// No day that contains a non-negative time changes the offset by a fraction of an hour (unlike
+    /// `Australia/Lord_Howe`), so `toStartOfHour` can round on the grid counted from the local midnight there.
+    bool offset_change_is_whole_number_of_hours_during_epoch;
     bool offset_is_fixed;
 
     /// Epoch-scoped: `offset_is_fixed` above covers the whole lookup table and so excludes zones that merely
@@ -490,8 +509,44 @@ private:
         if (static_cast<Time>(x) >= 0 && offset_is_whole_number_of_hours_during_epoch) [[likely]]
             return roundDownToMultiple(x, divisor);
 
-        const Time date = find(x).date;
+        return roundDownFromDateAs(x, find(x).date, divisor);
+    }
+
+    /// Rounds `x` down to a multiple of `divisor` counted from `date`, the start of its local day, and
+    /// converts the result to the type of `x`, clamping a negative result of an unsigned type to zero.
+    template <typename DateOrTime, typename Divisor>
+    static DateOrTime roundDownFromDateAs(DateOrTime x, Time date, Divisor divisor)
+    {
         Time res = roundDownFromDate(date, static_cast<Time>(x), divisor);
+        if constexpr (std::is_unsigned_v<DateOrTime> || std::is_same_v<DateOrTime, DayNum>)
+        {
+            if (unlikely(res < 0))
+                return 0;
+            return static_cast<DateOrTime>(res);
+        }
+        else
+            return res;
+    }
+
+    /// Rounds `t` down to the start of its hour on the local clock, on a day when the offset changes by a
+    /// fraction of an hour. The clock after the change reads `time + amount`, so the hour starts at the last
+    /// whole hour on it, but not before the change itself: the result never decreases and is at most an
+    /// hour before `t`, also in the repeated or skipped part of the day. `t` must be inside the LUT range.
+    template <typename DateOrTime>
+    static DateOrTime roundDownToWallClockHour(DateOrTime t, const Values & values)
+    {
+        Time time = t - values.date;
+        if (time >= values.time_at_offset_change())
+        {
+            const Time amount = values.amount_of_offset_change();
+            time = std::max<Time>(roundDownToMultiple(time + amount, 3600) - amount, values.time_at_offset_change());
+        }
+        else
+        {
+            time = time / 3600 * 3600;
+        }
+
+        Time res = addSaturating(values.date, time);
         if constexpr (std::is_unsigned_v<DateOrTime> || std::is_same_v<DateOrTime, DayNum>)
         {
             if (unlikely(res < 0))
@@ -539,6 +594,24 @@ public:
         if (unlikely(rounded_towards_zero < std::numeric_limits<Int64>::min() + divisor))
             return rounded_towards_zero;
         return rounded_towards_zero - divisor;
+    }
+
+    /// Round `value` up to a multiple of `divisor` (towards positive infinity). Near the maximum of Int64 the result saturates
+    /// to the nearest representable multiple, the same as `roundDownToMultiple` does near the minimum.
+    template <typename DateOrTime, typename Divisor>
+    static DateOrTime roundUpToMultiple(DateOrTime value, Divisor divisor)
+    {
+        if (value <= 0)
+            return static_cast<DateOrTime>(value / divisor * divisor);
+
+        const Int64 v = static_cast<Int64>(value);
+        const Int64 d = static_cast<Int64>(divisor);
+        const Int64 rounded_towards_zero = v - v % d; /// A multiple of d in [0, v], never overflows.
+        if (rounded_towards_zero == v)
+            return value;
+        if (unlikely(rounded_towards_zero > std::numeric_limits<Int64>::max() - d))
+            return static_cast<DateOrTime>(rounded_towards_zero);
+        return static_cast<DateOrTime>(rounded_towards_zero + d);
     }
 
     static bool isTimeInLUTRange(Time t) { return !isOutOfLUTRange(t); }
@@ -1031,7 +1104,53 @@ public:
     template <typename DateOrTime>
     [[nodiscard]] DateOrTime toStartOfTenMinutes(DateOrTime t) const { return toStartOfMinuteInterval(t, 10); }
     template <typename DateOrTime>
-    [[nodiscard]] DateOrTime toStartOfHour(DateOrTime t) const { return roundDown(t, 3600); }
+    [[nodiscard]] DateOrTime toStartOfHour(DateOrTime t) const
+    {
+        /// Most zones never change the offset by a fraction of an hour, and there the grid counted from the
+        /// local midnight lines up with the clock. This branch is exactly `roundDown`, so that the per-row
+        /// loop of a caller stays as tight as it is for the other rounding functions.
+        if (static_cast<Time>(t) >= 0 && offset_change_is_whole_number_of_hours_during_epoch) [[likely]]
+            return roundDown(t, 3600);
+
+        /// On a day when the offset changes by a fraction of an hour (Lord Howe shifts by 30 minutes), the
+        /// grid counted from the local midnight does not line up with the clock after the change, so
+        /// `roundDown` would return a `:30` boundary.
+        if constexpr (may_be_out_of_lut_range<DateOrTime>)
+            if (unlikely(isOutOfLUTRange(t)))
+            {
+                /// The values of a day outside the lookup table have no offset change, so it is looked up with cctz.
+                return static_cast<DateOrTime>(toStartOfHourOutOfRange(static_cast<Time>(t)));
+            }
+
+        return toStartOfHourWithOffsetChange(t);
+    }
+
+private:
+    /// `toStartOfHour` inside the lookup table for the times that may be on a day with an offset change by a
+    /// fraction of an hour. It is out of line and only reads memory (`pure`), so that a caller can keep the
+    /// flags checked by `toStartOfHour` in registers and out of its per-row loop: an inlined body, or a call
+    /// that may write memory, slowed down `toStartOfHour` in zones such as `Asia/Kolkata` by a quarter.
+    template <typename DateOrTime>
+    [[nodiscard]] __attribute__((pure)) NO_INLINE DateOrTime toStartOfHourWithOffsetChange(DateOrTime t) const
+    {
+        const Values & values = find(t);
+
+        /// The amount is stored in quarters of an hour, so it is a whole number of hours when it is a multiple of 4.
+        if (values.amount_of_offset_change_value % static_cast<Int8>(3600 / Values::OffsetChangeFactor) != 0)
+            return roundDownToWallClockHour(t, values);
+
+        return roundDownFromDateAs(t, values.date, 3600);
+    }
+
+public:
+    /// The start of a window of `hours` hours that is a fixed number of seconds long. Unlike `toStartOfHourInterval`,
+    /// a one hour window stays on the grid counted from the local midnight on a day when the offset changes by a
+    /// fraction of an hour, so that adding the window length to the start still gives the end of the same window.
+    template <typename DateOrTime>
+    [[nodiscard]] DateOrTime toStartOfHourWindow(DateOrTime t, UInt64 hours) const
+    {
+        return hours == 1 ? roundDown(t, 3600) : toStartOfHourInterval(t, hours);
+    }
 
     /** Number of calendar day since the beginning of UNIX epoch (1970-01-01 is zero)
       * We use just two bytes for it. It covers the range up to 2105 and slightly more.
@@ -2069,6 +2188,7 @@ private:
     [[nodiscard]] Time toTimeOutOfRange(Time t) const;
     [[nodiscard]] Time timezoneOffsetOutOfRange(Time t) const;
     [[nodiscard]] Time timezoneOffsetAtLocalTimeOutOfRange(Time t) const;
+    [[nodiscard]] Time toStartOfHourOutOfRange(Time t) const;
     [[nodiscard]] Time addDaysOutOfRange(Time t, Int64 delta) const;
     [[nodiscard]] Time addMonthsOutOfRange(Time t, Int64 delta) const;
     [[nodiscard]] Time addYearsOutOfRange(Time t, Int64 delta) const;
@@ -2085,10 +2205,19 @@ public:
         return { .year = values.year, .month = values.month, .day = values.day_of_month };
     }
 
+    /// `check_range == false` is the caller's promise that `t` is inside
+    /// [`lut_in_range_min`, `lut_in_range_max`). It is the same property that
+    /// `may_be_out_of_lut_range` decides for the accessors taking a `DateOrTime`.
+    template <bool check_range = true>
     [[nodiscard]] DateTimeComponents toDateTimeComponents(Time t) const
     {
-        if (unlikely(isOutOfLUTRange(t)))
-            return toDateTimeComponentsOutOfRange(t);
+        if constexpr (check_range)
+        {
+            if (unlikely(isOutOfLUTRange(t)))
+                return toDateTimeComponentsOutOfRange(t);
+        }
+        else
+            chassert(!isOutOfLUTRange(t));
 
         const LUTIndex index = findIndexInRange(t);
         const Values & values = lut[index];
@@ -2123,32 +2252,16 @@ public:
         return res;
     }
 
-    [[nodiscard]] TimeComponents toTimeComponents(Time t) const
-    {
-        constexpr Time max_time = 1000 * 3600 - 1;
-
-        TimeComponents res;
-        res.is_negative = t < 0;
-
-        t = std::clamp(t, -max_time, max_time);
-        if (res.is_negative)
-            t = -t;
-
-        res.hour = t / 3600;
-        res.minute = t / 60 % 60;
-        res.second = t % 60;
-        return res;
-    }
-
     template <typename DateOrTime>
     [[nodiscard]] DateTimeComponents toDateTimeComponents(DateOrTime v) const
     {
         return toDateTimeComponents(getValues(v).date);
     }
 
+    template <bool check_range = true>
     [[nodiscard]] UInt64 toNumYYYYMMDDhhmmss(Time t) const
     {
-        DateTimeComponents components = toDateTimeComponents(t);
+        DateTimeComponents components = toDateTimeComponents<check_range>(t);
 
         return
               components.time.second

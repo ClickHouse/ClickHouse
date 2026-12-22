@@ -1,9 +1,5 @@
 #pragma once
 
-#include "config.h"
-
-#if USE_SIMDUTF
-
 #include <Core/Defines.h>
 #include <IO/BufferWithOwnMemory.h>
 #include <IO/WriteBuffer.h>
@@ -29,12 +25,10 @@ private:
 
     WriteBuffer & out;
 
-    /// simdutf has no streaming base64 API, but base64 encodes independent 3-byte groups, so we encode
+    /// `Base64::encode` is not streaming, but base64 encodes independent 3-byte groups, so we encode
     /// whole groups eagerly and carry the trailing 0-2 bytes that do not yet form a group across writes.
     uint8_t carry[2]{};
     size_t carry_size = 0;
 };
 
 }
-
-#endif
