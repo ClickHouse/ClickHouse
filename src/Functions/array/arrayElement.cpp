@@ -23,6 +23,7 @@
 #include <DataTypes/NullableUtils.h>
 #include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
@@ -2565,7 +2566,38 @@ ColumnPtr FunctionArrayElement<mode>::executeMap(
     auto & indices_data = assert_cast<ColumnVector<UInt64> &>(*indices_column).getData();
 
     bool executed = false;
-    if (!isColumnConst(*index_column))
+    const auto & key_type = type_map.getKeyType();
+    if (isVariant(key_type) || isDecimal(key_type))
+    {
+        /// The default Variant implementation dispatches a Variant index as its active alternative.
+        /// Restore its discriminator before comparing so that e.g. Bool and Int32 stay distinct.
+        const auto * variant = typeid_cast<const DataTypeVariant *>(key_type.get());
+        if (variant && variant->tryGetVariantDiscriminator(arguments[1].type->getName()))
+            index_column = castColumn(arguments[1], key_type);
+        else if (!key_type->equals(*arguments[1].type))
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal index type {} for {}", arguments[1].type->getName(), type_map.getName());
+
+        struct Matcher
+        {
+            const IColumn & keys;
+            const IColumn & indices;
+            bool constant;
+
+            bool match(size_t key, size_t row) const
+            {
+                return keys.compareAt(key, constant ? 0 : row, indices, 1) == 0;
+            }
+        };
+
+        const auto * const_index = typeid_cast<const ColumnConst *>(index_column.get());
+        Matcher matcher{keys_data, const_index ? const_index->getDataColumn() : *index_column, const_index != nullptr};
+        if (col_const_map)
+            executeMatchConstKeyToIndex(input_rows_count, keys_data.size(), indices_data, matcher);
+        else
+            executeMatchKeyToIndex(offsets, indices_data, matcher);
+        executed = true;
+    }
+    else if (!isColumnConst(*index_column))
     {
         executed = matchKeyToIndexNumber(keys_data, offsets, !!col_const_map, *index_column, indices_data)
             || matchKeyToIndexString(keys_data, offsets, !!col_const_map, *index_column, indices_data);
