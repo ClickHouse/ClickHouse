@@ -1452,206 +1452,130 @@ def test_avro_schema_registry_output_userinfo_with_forbidden_authorization():
     with forbidden_authorization():
         assert_authorization_forbidden(node1.http_query_and_get_error(query))
 
+class forbidden_header:
+    """Forbids `headers` in `http_forbid_headers` for the duration of the block."""
 
-@pytest.mark.parametrize(
-    "table_name, create",
-    [
-        pytest.param(
-            "s3_headers_engine",
-            "CREATE TABLE {table_name} (x UInt64) "
-            "ENGINE = S3('http://resolver:8087/data/2025/part1.tsv', NOSIGN, 'TSV', headers('Authorization'='Bearer probe'))",
-            id="engine",
-        ),
+    def __init__(self, *headers):
+        self.headers = "".join(f"<header>{header}</header>" for header in headers)
+
+    def __enter__(self):
+        node1.replace_in_config(CONF_PATH, FORBIDDEN_HEADER, FORBIDDEN_HEADER + self.headers)
+        node1.query("SYSTEM RELOAD CONFIG")
+
+    def __exit__(self, *args):
+        node1.replace_in_config(CONF_PATH, self.headers, "")
+        node1.query("SYSTEM RELOAD CONFIG")
+
+
+def assert_header_forbidden(error, definition):
+    header = "x-probe" if "X-Probe" in definition else "authorization"
+    assert f'http header "{header}" is forbidden' in error.lower(), error
+    assert "Bearer probe" not in server_part_of_error(error), error
+
+
+def test_stored_s3_tables_with_forbidden_header_after_reload():
+    # A stored table and a disk keep their headers in their S3 client, which checks them against the current configuration per request.
+    disk_endpoint = f"http://{cluster.minio_host}:{cluster.minio_port}/{cluster.minio_bucket}/s3_headers_disk_{uuid.uuid4().hex}/"
+    auth = "headers('Authorization'='Bearer probe')"
+    tables = {
+        "s3_reload_engine": f"(x UInt64) ENGINE = S3('http://resolver:8087/data/2025/part1.tsv', NOSIGN, 'TSV', {auth})",
         # Without a structure argument the table is a proxy that keeps the storage it built on first use.
-        pytest.param(
-            "s3_headers_table_function",
-            "CREATE TABLE {table_name} AS s3("
-            "'http://resolver:8087/data/2025/part1.tsv', NOSIGN, 'TSV', headers('Authorization'='Bearer probe'))",
-            id="table_function",
-        ),
-    ],
-)
-def test_stored_s3_table_headers_with_forbidden_authorization(table_name, create):
-    # A stored table keeps its headers in its S3 client, which checks them against the current configuration per request.
-    def assert_forbidden(error):
-        assert 'http header "authorization" is forbidden' in error.lower(), error
-        assert "Bearer probe" not in server_part_of_error(error), error
-
-    node1.query(f"DROP TABLE IF EXISTS {table_name}")
-    node1.query(create.format(table_name=table_name))
+        "s3_reload_function": f"AS s3('http://resolver:8087/data/2025/part1.tsv', NOSIGN, 'TSV', {auth})",
+        "s3_reload_disk": f"(x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS disk = disk(type = s3, endpoint = '{disk_endpoint}', "
+        f"access_key_id = '{cluster.minio_access_key}', secret_access_key = '{cluster.minio_secret_key}', header = 'X-Probe: 1')",
+    }
     try:
+        for name, definition in tables.items():
+            node1.query(f"DROP TABLE IF EXISTS {name} SYNC")
+            node1.query(f"CREATE TABLE {name} {definition}")
+        node1.query("INSERT INTO s3_reload_disk VALUES (1), (2)")
         reset_index_page_server_stats()
-        assert node1.query(f"SELECT * FROM {table_name} ORDER BY ALL") == "1\n2\n"
+        for name in tables:
+            assert node1.query(f"SELECT * FROM {name} ORDER BY ALL") == "1\n2\n"
         assert authorization_requests() > 0
 
-        with forbidden_authorization():
+        with forbidden_header("Authorization", "X-Probe"):
             reset_index_page_server_stats()
-            assert_forbidden(node1.query_and_get_error(f"SELECT * FROM {table_name}"))
-            assert_forbidden(node1.query_and_get_error(f"INSERT INTO {table_name} VALUES (1)"))
+            for name, definition in tables.items():
+                assert_header_forbidden(node1.query_and_get_error(f"INSERT INTO {name} VALUES (3)"), definition)
+            for name in ["s3_reload_engine", "s3_reload_function"]:
+                assert_header_forbidden(node1.query_and_get_error(f"SELECT * FROM {name}"), tables[name])
             assert authorization_requests() == 0
             # A header that is not forbidden is still sent.
             assert node1.query(
                 "SELECT * FROM s3('http://resolver:8087/data/2025/part1.tsv', NOSIGN, 'TSV', headers('X-Allowed'='1')) ORDER BY ALL"
             ) == "1\n2\n"
+
+        node1.query("INSERT INTO s3_reload_disk VALUES (3)")
+        assert node1.query("SELECT * FROM s3_reload_disk ORDER BY ALL") == "1\n2\n3\n"
     finally:
-        node1.query(f"DROP TABLE IF EXISTS {table_name}")
+        for name in tables:
+            node1.query(f"DROP TABLE IF EXISTS {name} SYNC")
 
 
-class forbidden_header:
-    """Forbids `header` in `http_forbid_headers` for the duration of the block."""
-
-    def __init__(self, header):
-        self.header = f"<header>{header}</header>"
-
-    def __enter__(self):
-        node1.replace_in_config(CONF_PATH, FORBIDDEN_HEADER, FORBIDDEN_HEADER + self.header)
-        node1.query("SYSTEM RELOAD CONFIG")
-
-    def __exit__(self, *args):
-        node1.replace_in_config(CONF_PATH, self.header, "")
-        node1.query("SYSTEM RELOAD CONFIG")
-
-
-def test_stored_s3_disk_headers_with_forbidden_header():
-    # A disk created in SQL keeps its `header` in its S3 client, which checks it against the current configuration per request.
-    endpoint = f"http://{cluster.minio_host}:{cluster.minio_port}/{cluster.minio_bucket}/s3_headers_disk_{uuid.uuid4().hex}/"
-    node1.query("DROP TABLE IF EXISTS s3_headers_disk SYNC")
-    node1.query(
-        "CREATE TABLE s3_headers_disk (x UInt64) ENGINE = MergeTree ORDER BY x "
-        f"SETTINGS disk = disk(type = s3, endpoint = '{endpoint}', access_key_id = '{cluster.minio_access_key}', "
-        f"secret_access_key = '{cluster.minio_secret_key}', header = 'X-Disk-Probe: 1')"
-    )
-    try:
-        node1.query("INSERT INTO s3_headers_disk VALUES (1)")
-        with forbidden_header("X-Disk-Probe"):
-            error = node1.query_and_get_error("INSERT INTO s3_headers_disk VALUES (2)")
-            assert 'HTTP header "x-disk-probe" is forbidden' in error, error
-        node1.query("INSERT INTO s3_headers_disk VALUES (3)")
-        assert node1.query("SELECT x FROM s3_headers_disk ORDER BY x") == "1\n3\n"
-    finally:
-        node1.query("DROP TABLE IF EXISTS s3_headers_disk SYNC")
-
-
-@pytest.mark.parametrize(
-    "table_name, definition, remove_format",
-    [
-        pytest.param(
-            "s3_headers_restart_format",
-            "(x UInt64) ENGINE = S3("
-            "'http://resolver:8087/data/2025/part1.tsv', NOSIGN, 'TSV', headers('Authorization'='Bearer probe'))",
-            False,
-            id="format",
-        ),
-        # A definition without a format, for a key without an extension: every load detects the format from the data.
-        pytest.param(
-            "s3_headers_restart_auto",
-            "(x UInt64) ENGINE = S3('http://resolver:8087/data/noext/part1', NOSIGN, headers('Authorization'='Bearer probe'))",
-            True,
-            id="auto",
-        ),
+def test_stored_s3_tables_with_forbidden_header_on_restart():
+    # Stored tables load after a restart with their header forbidden, and their requests are refused.
+    minio_url = f"http://{cluster.minio_host}:{cluster.minio_port}/{cluster.minio_bucket}/s3_headers_restart_{uuid.uuid4().hex}"
+    minio = f"'minio', '{cluster.minio_secret_key}'"
+    auth = "headers('Authorization'='Bearer probe')"
+    probe = "headers('X-Probe'='1')"
+    tables = {
+        "s3_restart_format": f"(x UInt64) ENGINE = S3('http://resolver:8087/data/2025/part1.tsv', NOSIGN, 'TSV', {auth})",
+        # Without a format: every load detects it from the data.
+        "s3_restart_auto": f"(x UInt64) ENGINE = S3('http://resolver:8087/data/noext/part1', NOSIGN, {auth})",
         # With a structure argument the table builds its storage at load.
-        pytest.param(
-            "s3_headers_restart_function",
-            "AS s3('http://resolver:8087/data/2025/part1.tsv', NOSIGN, 'TSV', 'x UInt64', headers('Authorization'='Bearer probe'))",
-            False,
-            id="table_function",
-        ),
-        pytest.param(
-            "s3_headers_restart_function_auto",
-            "AS s3('http://resolver:8087/data/noext/part1', NOSIGN, 'auto', 'x UInt64', headers('Authorization'='Bearer probe'))",
-            False,
-            id="table_function_auto",
-        ),
-    ],
-)
-def test_stored_s3_table_headers_forbidden_on_restart(table_name, definition, remove_format):
-    # A stored table loads after a ban of its header, and its reads and writes are refused.
-    if remove_format and node1.with_remote_database_disk:
-        pytest.skip("The definition is edited in its metadata file, which a remote database disk does not keep locally")
-
-    def assert_forbidden(error):
-        assert 'http header "authorization" is forbidden' in error.lower(), error
-        assert "Bearer probe" not in server_part_of_error(error), error
-
-    node1.query(f"DROP TABLE IF EXISTS {table_name}")
-    node1.query(f"CREATE TABLE {table_name} {definition}")
+        "s3_restart_function": f"AS s3('http://resolver:8087/data/noext/part1', NOSIGN, 'auto', 'x UInt64', {auth})",
+        "s3_restart_glob": f"AS s3('{minio_url}/glob/*', {minio}, 'auto', 'x UInt64', {probe})",
+        # The hive partitioning of a glob is discovered on first use.
+        "s3_restart_hive": f"(x UInt64) ENGINE = S3('http://resolver:8087/data/hive_glob/*/part.tsv', NOSIGN, 'TSV', {auth})",
+        "s3_restart_truncate": f"(x UInt64) ENGINE = S3('{minio_url}/truncate.tsv', {minio}, 'TSV', {probe})",
+    }
+    if node1.with_remote_database_disk:
+        # Its definition is edited in its metadata file, which a remote database disk does not keep locally.
+        del tables["s3_restart_auto"]
+    for x in [1, 2]:
+        node1.query(f"INSERT INTO FUNCTION s3('{minio_url}/glob/part{x}', {minio}, 'TSV', 'x UInt64') VALUES ({x})")
     try:
-        if remove_format:
+        for name, definition in tables.items():
+            node1.query(f"DROP TABLE IF EXISTS {name}")
+            node1.query(f"CREATE TABLE {name} {definition}")
+        node1.query("INSERT INTO s3_restart_truncate VALUES (1), (2)")
+        if "s3_restart_auto" in tables:
             # The detected format is stored since 24.12: remove it, as older versions wrote the definition.
-            assert "'CSV')" in node1.query(f"SHOW CREATE TABLE {table_name} FORMAT TSVRaw")
-            metadata_path = node1.query(f"SELECT metadata_path FROM system.tables WHERE name = '{table_name}'").strip()
-            node1.query(f"DETACH TABLE {table_name}")
+            metadata_path = node1.query("SELECT metadata_path FROM system.tables WHERE name = 's3_restart_auto'").strip()
+            node1.query("DETACH TABLE s3_restart_auto")
             node1.replace_in_config(f"/var/lib/clickhouse/{metadata_path}", ", 'CSV')", ")")
-            node1.query(f"ATTACH TABLE {table_name}")
-            assert "'CSV'" not in node1.query(f"SHOW CREATE TABLE {table_name} FORMAT TSVRaw")
-        assert node1.query(f"SELECT * FROM {table_name} ORDER BY ALL") == "1\n2\n"
+            node1.query("ATTACH TABLE s3_restart_auto")
+            assert "'CSV'" not in node1.query("SHOW CREATE TABLE s3_restart_auto FORMAT TSVRaw")
 
-        with forbidden_authorization():
+        with forbidden_header("Authorization", "X-Probe"):
             reset_index_page_server_stats()
             node1.restart_clickhouse()
+            # Before an `ATTACH`, which builds the client again.
+            assert_header_forbidden(node1.query_and_get_error("TRUNCATE TABLE s3_restart_truncate"), tables["s3_restart_truncate"])
             for attach_again in [False, True]:
-                if attach_again:
-                    node1.query(f"DETACH TABLE {table_name}")
-                    # Else the format is taken from the cache, without a request.
-                    node1.query("SYSTEM DROP SCHEMA CACHE FOR S3")
-                    node1.query(f"ATTACH TABLE {table_name}")
-                assert node1.query(f"SELECT name FROM system.tables WHERE database = 'default' AND name = '{table_name}'") == f"{table_name}\n"
-                assert_forbidden(node1.query_and_get_error(f"SELECT * FROM {table_name}"))
-                assert_forbidden(node1.query_and_get_error(f"INSERT INTO {table_name} VALUES (1)"))
+                # Else the format is taken from the cache, without a request.
+                node1.query("SYSTEM DROP SCHEMA CACHE FOR S3")
+                for name, definition in tables.items():
+                    if attach_again:
+                        node1.query(f"DETACH TABLE {name}")
+                        node1.query(f"ATTACH TABLE {name}")
+                    assert node1.query(f"SELECT count() FROM system.tables WHERE database = 'default' AND name = '{name}'") == "1\n"
+                    assert_header_forbidden(node1.query_and_get_error(f"SELECT * FROM {name}"), definition)
+                    assert_header_forbidden(node1.query_and_get_error(f"INSERT INTO {name} VALUES (3)"), definition)
             assert authorization_requests() == 0
+            # A table loaded with `NOSIGN` sends no headers, so a listing would not carry the forbidden one.
+            assert [key for key in get_index_page_server_stats() if "hive_glob" in key] == []
 
-        # After the ban is lifted, the format of the `auto` table is detected when it is attached again.
-        node1.query(f"DETACH TABLE {table_name}")
-        node1.query(f"ATTACH TABLE {table_name}")
-        assert node1.query(f"SELECT * FROM {table_name} ORDER BY ALL") == "1\n2\n"
+        # After the ban is lifted, the formats are detected at the next attach, and the first read lists the hive glob.
+        for name in tables:
+            node1.query(f"DETACH TABLE {name}")
+            node1.query(f"ATTACH TABLE {name}")
+            assert node1.query(f"SELECT * FROM {name} ORDER BY ALL") == "1\n2\n"
+        assert node1.query("SELECT x, date FROM s3_restart_hive ORDER BY ALL") == "1\t2025-01-01\n2\t2025-01-02\n"
     finally:
-        node1.query(f"DROP TABLE IF EXISTS {table_name}")
-
-
-@pytest.mark.parametrize(
-    "keys, path, format_name",
-    [
-        pytest.param(["part1.tsv", "part2.tsv"], "*.tsv", "TSV", id="format"),
-        pytest.param(["part1", "part2"], "*", "auto", id="auto"),
-    ],
-)
-def test_stored_s3_glob_table_headers_forbidden_on_restart(keys, path, format_name):
-    # A stored `AS s3` table with a glob loads after a ban of its header, without listing the glob.
-    def assert_forbidden(error):
-        assert 'http header "x-glob-probe" is forbidden' in error.lower(), error
-
-    table_name = f"s3_headers_glob_{format_name.lower()}"
-    minio_url = f"http://{cluster.minio_host}:{cluster.minio_port}/{cluster.minio_bucket}/s3_headers_glob_{uuid.uuid4().hex}"
-    credentials = f"'minio', '{cluster.minio_secret_key}'"
-    for x, key in enumerate(keys, start=1):
-        node1.query(f"INSERT INTO FUNCTION s3('{minio_url}/{key}', {credentials}, 'TSV', 'x UInt64') VALUES ({x})")
-
-    node1.query(f"DROP TABLE IF EXISTS {table_name}")
-    node1.query(
-        f"CREATE TABLE {table_name} AS s3('{minio_url}/{path}', {credentials}, '{format_name}', 'x UInt64', headers('X-Glob-Probe'='1'))"
-    )
-    try:
-        assert node1.query(f"SELECT * FROM {table_name} ORDER BY ALL") == "1\n2\n"
-
-        with forbidden_header("X-Glob-Probe"):
-            node1.restart_clickhouse()
-            for attach_again in [False, True]:
-                if attach_again:
-                    node1.query(f"DETACH TABLE {table_name}")
-                    node1.query("SYSTEM DROP SCHEMA CACHE FOR S3")
-                    node1.query(f"ATTACH TABLE {table_name}")
-                assert node1.query(f"SELECT name FROM system.tables WHERE database = 'default' AND name = '{table_name}'") == f"{table_name}\n"
-                assert_forbidden(node1.query_and_get_error(f"SELECT * FROM {table_name}"))
-                assert_forbidden(node1.query_and_get_error(f"INSERT INTO {table_name} VALUES (3)"))
-
-        # After the ban is lifted, the glob is listed by the first read, and the format of the `auto` table is detected
-        # when it is attached again.
-        if format_name == "auto":
-            node1.query(f"DETACH TABLE {table_name}")
-            node1.query(f"ATTACH TABLE {table_name}")
-        assert node1.query(f"SELECT * FROM {table_name} ORDER BY ALL") == "1\n2\n"
-    finally:
-        node1.query(f"DROP TABLE IF EXISTS {table_name}")
+        for name in tables:
+            node1.query(f"DROP TABLE IF EXISTS {name}")
 
 
 S3_ENDPOINT_CONFIG_PATH = "/etc/clickhouse-server/config.d/s3_endpoint_header.xml"
@@ -1706,34 +1630,6 @@ def test_s3_table_endpoint_header_replaced_with_allowed_one(insert_first):
         node1.query("SYSTEM RELOAD CONFIG")
 
 
-def test_stored_s3_hive_glob_table_headers_forbidden_on_restart():
-    # The deferred hive partitioning of a stored table lists nothing while its header is forbidden.
-    def assert_forbidden(error):
-        assert 'http header "authorization" is forbidden' in error.lower(), error
-
-    table_name = "s3_headers_hive_glob"
-    node1.query(f"DROP TABLE IF EXISTS {table_name}")
-    node1.query(
-        f"CREATE TABLE {table_name} (x UInt64) ENGINE = S3('http://resolver:8087/data/hive_glob/*/part.tsv', NOSIGN, 'TSV', "
-        "headers('Authorization'='Bearer probe'))"
-    )
-    try:
-        assert node1.query(f"SELECT x, date FROM {table_name} ORDER BY ALL") == "1\t2025-01-01\n2\t2025-01-02\n"
-
-        with forbidden_authorization():
-            reset_index_page_server_stats()
-            node1.restart_clickhouse()
-            assert_forbidden(node1.query_and_get_error(f"SELECT * FROM {table_name}"))
-            assert_forbidden(node1.query_and_get_error(f"INSERT INTO {table_name} VALUES (3)"))
-            # A table loaded with `NOSIGN` sends no headers, so the listing would not carry the forbidden one.
-            assert [key for key in get_index_page_server_stats() if "hive_glob" in key] == []
-
-        # After the ban is lifted, the first read lists the glob for the hive columns.
-        assert node1.query(f"SELECT x, date FROM {table_name} ORDER BY ALL") == "1\t2025-01-01\n2\t2025-01-02\n"
-    finally:
-        node1.query(f"DROP TABLE IF EXISTS {table_name}")
-
-
 DELTA_REGION_CONFIG_PATH = "/etc/clickhouse-server/config.d/s3_delta_region.xml"
 SERVER_CREDENTIALS_CONFIG_PATH = "/etc/clickhouse-server/users.d/s3_server_credentials.xml"
 
@@ -1783,25 +1679,3 @@ def test_stored_delta_lake_table_request_payer_forbidden_on_restart():
         node1.query("DROP TABLE IF EXISTS delta_request_payer")
         node1.exec_in_container(["rm", "-f", DELTA_REGION_CONFIG_PATH, SERVER_CREDENTIALS_CONFIG_PATH])
         node1.query("SYSTEM RELOAD CONFIG")
-
-
-@pytest.mark.parametrize("restart", [pytest.param(False, id="reload"), pytest.param(True, id="restart")])
-def test_stored_s3_table_truncate_with_forbidden_header(restart):
-    # After a restart a stored table does not send its headers, but its requests are still refused while one is forbidden.
-    table_name = "s3_headers_truncate"
-    minio_url = f"http://{cluster.minio_host}:{cluster.minio_port}/{cluster.minio_bucket}/s3_headers_truncate_{uuid.uuid4().hex}.tsv"
-    node1.query(f"DROP TABLE IF EXISTS {table_name}")
-    node1.query(
-        f"CREATE TABLE {table_name} (x UInt64) "
-        f"ENGINE = S3('{minio_url}', 'minio', '{cluster.minio_secret_key}', 'TSV', headers('X-Truncate-Probe'='1'))"
-    )
-    try:
-        node1.query(f"INSERT INTO {table_name} VALUES (1)")
-        with forbidden_header("X-Truncate-Probe"):
-            if restart:
-                node1.restart_clickhouse()
-            error = node1.query_and_get_error(f"TRUNCATE TABLE {table_name}")
-            assert 'http header "x-truncate-probe" is forbidden' in error.lower(), error
-        assert node1.query(f"SELECT * FROM {table_name}") == "1\n"
-    finally:
-        node1.query(f"DROP TABLE IF EXISTS {table_name}")

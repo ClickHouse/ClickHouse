@@ -32,9 +32,6 @@ def test_stored_s3_queue_with_forbidden_header():
     suffix = uuid.uuid4().hex
     files_url = f"http://{cluster.minio_host}:{cluster.minio_port}/{cluster.minio_bucket}/forbidden_header_queue_{suffix}"
     credentials = f"'minio', '{cluster.minio_secret_key}'"
-    node.query("DROP TABLE IF EXISTS queue_mv")
-    node.query("DROP TABLE IF EXISTS queue")
-    node.query("DROP TABLE IF EXISTS queue_dst")
     node.query("CREATE TABLE queue_dst (x UInt64) ENGINE = MergeTree ORDER BY x")
     node.query(
         f"CREATE TABLE queue (x UInt64) ENGINE = S3Queue('{files_url}/*.tsv', {credentials}, 'TSV', headers('X-Queue-Probe'='1')) "
@@ -42,13 +39,7 @@ def test_stored_s3_queue_with_forbidden_header():
     )
     node.query("CREATE MATERIALIZED VIEW queue_mv TO queue_dst AS SELECT x FROM queue")
     try:
-        node.exec_in_container(
-            [
-                "bash",
-                "-c",
-                f"echo '<clickhouse><http_forbid_headers><header>X-Queue-Probe</header></http_forbid_headers></clickhouse>' > {FORBID_CONFIG_PATH}",
-            ]
-        )
+        node.replace_config(FORBID_CONFIG_PATH, "<clickhouse><http_forbid_headers><header>X-Queue-Probe</header></http_forbid_headers></clickhouse>")
         node.restart_clickhouse()
         node.query(f"INSERT INTO FUNCTION s3('{files_url}/1.tsv', {credentials}, 'TSV', 'x UInt64') VALUES (1)")
 
