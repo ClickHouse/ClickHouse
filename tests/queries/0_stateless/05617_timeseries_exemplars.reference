@@ -2,7 +2,7 @@
 exemplars	Array(Tuple(DateTime64(3), Float64, Map(String, String)))
 0
 1
-id	Tuple(UInt64, LowCardinality(UUID))
+id	Tuple(UInt64, UUID)
 timestamp	DateTime64(3)
 value	Float64
 labels	Map(LowCardinality(String), String)
@@ -10,7 +10,7 @@ labels	Map(LowCardinality(String), String)
 -- an EXEMPLARS clause enables the table and pins the setting
 store_exemplars = true
 2
--- the exemplars table requires version 13 and can't be disabled with a clause
+-- the exemplars table requires version 17 and can't be disabled with a clause
 INVALID_SETTING_VALUE
 INCORRECT_QUERY
 INCORRECT_QUERY
