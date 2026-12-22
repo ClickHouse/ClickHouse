@@ -114,7 +114,7 @@ public:
 
     [[nodiscard]] bool hasNameOrAlias(const String & name) const
     {
-        return getMap().contains(name) || getCaseInsensitiveMap().contains(name) || isAlias(name);
+        return getMap().contains(name) || isAlias(name) || isCaseInsensitive(name);
     }
 
     /// Returns the name the entity is registered under. Resolves a case-insensitive spelling

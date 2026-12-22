@@ -1,7 +1,7 @@
 #pragma once
 
 #include <functional>
-#include <iostream>
+#include <memory>
 #include <mutex>
 #include <span>
 #include <string_view>
@@ -117,7 +117,7 @@ public:
         Patterns delimiters;
         std::span<char> word_break_characters;
         Highlighter highlighter;
-        std::istream & input_stream = std::cin;
+        /// When `in_fd` is not a terminal, the lines are read from it as they are.
         int in_fd = STDIN_FILENO;
         int out_fd = STDOUT_FILENO;
         int err_fd = STDERR_FILENO;
@@ -188,6 +188,13 @@ private:
     /// while this is set: a SQL input would otherwise be sent to the AI agent, or a question run
     /// as SQL.
     bool reading_continuation_line = false;
+
+    /// The lines of the input that were entered before the line that is being typed (see
+    /// `readLine`), each with its line feed. The predictive model predicts the next token of the
+    /// query, not of its last line, and the parser checks its predictions as the continuation of
+    /// the whole query. The string is shared with the callback of the completions that `suggest`
+    /// keeps: `suggest` outlives this reader.
+    std::shared_ptr<String> previous_lines = std::make_shared<String>();
 
     const int in_fd;
 

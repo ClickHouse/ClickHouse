@@ -5,15 +5,13 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
 #include <Columns/IColumn.h>
-#include <Compression/ICompressionCodec.h>
 #include <Compression/getCompressionCodecForFile.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeString.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/StorageID.h>
-#include <Parsers/IAST.h>
+#include <Parsers/StorageID.h>
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -213,7 +211,7 @@ private:
             UInt32 size_compressed = 0;
             UInt32 size_decompressed = 0;
             auto codec = getCompressionCodecForFile(*read_buffer, size_compressed, size_decompressed, true);
-            ++counts[codec->getCodecDescription()->formatForLogging()];
+            ++counts[getCodecFamilyChain(codec)];
         }
         return codecCountsToField(counts);
     }
@@ -311,7 +309,12 @@ StorageMergeTreeCodecBlockCounts::StorageMergeTreeCodecBlockCounts(
 void StorageMergeTreeCodecBlockCounts::checkSourceTableAccess(const StoragePtr & source_table, const ContextPtr & context)
 {
     const auto source_metadata = source_table->getInMemoryMetadataPtr(context, false);
-    context->checkAccess(AccessType::SELECT, source_table->getStorageID(), source_metadata->getColumns().getNamesOfPhysical());
+    const auto & columns = source_metadata->getColumns();
+    const auto source_table_id = source_table->getStorageID();
+    context->checkAccess(
+        AccessType::SELECT,
+        source_table_id,
+        columns.getColumnNamesForSelectAccessCheck(columns.getNamesOfPhysical(), context, source_table_id));
 }
 
 std::shared_ptr<MergeTreeData> StorageMergeTreeCodecBlockCounts::resolveSourceTable(const StorageID & source_table_id, const ContextPtr & context)
