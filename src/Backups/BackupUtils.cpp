@@ -12,6 +12,8 @@
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSQLSecurity.h>
 #include <Parsers/Access/ASTUserNameWithHost.h>
 #include <Parsers/ASTSetQuery.h>
@@ -219,14 +221,47 @@ AccessRightsElements getRequiredAccessToBackup(
     return required_access;
 }
 
+/// Whether normalizing the function names renames a column of the `SELECT` of a view: an expression without an alias,
+/// such as `ST_PointFromWKB(wkb)`, is named after its text, and the view keeps its columns under the old names.
+static bool normalizationRenamesSelectColumns(const IAST & create_query)
+{
+    const auto * create = create_query.as<ASTCreateQuery>();
+    if (!create || !create->select)
+        return false;
+
+    for (const auto & select : create->select->list_of_selects->children)
+    {
+        const auto * select_query = select->as<ASTSelectQuery>();
+        if (!select_query)
+            return true;
+
+        for (const auto & expression : select_query->select()->children)
+        {
+            if (!expression->tryGetAlias().empty())
+                continue;
+
+            auto normalized_expression = expression->clone();
+            FunctionNameNormalizer::visit(normalized_expression.get());
+            if (normalized_expression->getColumnName() != expression->getColumnName())
+                return true;
+        }
+    }
+
+    return false;
+}
+
 bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context, const String & restoring_user_name)
 {
+    /// A backup of an older version can keep a function name that `RESTORE` now normalizes when it creates the table.
+    /// It is not when that renames a column of a view, which then would not match the columns it stores.
+    const bool normalize_function_names = !normalizationRenamesSelectColumns(create_query_from_backup);
+
     auto adjust_before_comparison = [&](const IAST & query) -> boost::intrusive_ptr<ASTCreateQuery>
     {
         auto new_query = boost::static_pointer_cast<ASTCreateQuery>(query.clone());
         adjustCreateQueryForBackup(new_query, global_context);
-        /// A backup of an older version can keep a function name that `RESTORE` now normalizes when it creates the table.
-        FunctionNameNormalizer::visit(new_query.get());
+        if (normalize_function_names)
+            FunctionNameNormalizer::visit(new_query.get());
         new_query->resetUUIDs();
         new_query->if_not_exists = false;
         return new_query;
