@@ -1234,25 +1234,8 @@ void KeeperRequestDispatcher::responseThread()
                     callback = it->second.response_callback;
             }
 
-            bool deferred_deallocation = false;
-            bool response_was_sent = false;
-            if (callback)
-            {
-                try
-                {
-                    deferred_deallocation = (*callback)(response_for_session.response, response_for_session.request);
-                    response_was_sent = true;
-                }
-                catch (...)
-                {
-                    tryLogCurrentException(__PRETTY_FUNCTION__);
-                }
-            }
-
-            if (!deferred_deallocation)
-                onResponseDeallocated(*response_for_session.response);
-
-            if (response_was_sent && response_for_session.request)
+            /// Before the callback: it starts the request's `SendResponse` operation and hands its spans to the handler thread.
+            if (callback && response_for_session.request)
             {
                 response_for_session.request->spans.maybeFinalize(
                     KeeperSpan::DispatcherResponsesQueue,
@@ -1269,6 +1252,22 @@ void KeeperRequestDispatcher::responseThread()
                     "",
                     dequeue_time_us);
             }
+
+            bool deferred_deallocation = false;
+            if (callback)
+            {
+                try
+                {
+                    deferred_deallocation = (*callback)(response_for_session.response, response_for_session.request);
+                }
+                catch (...)
+                {
+                    tryLogCurrentException(__PRETTY_FUNCTION__);
+                }
+            }
+
+            if (!deferred_deallocation)
+                onResponseDeallocated(*response_for_session.response);
         }
     }
     catch (...)
