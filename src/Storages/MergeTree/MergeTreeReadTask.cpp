@@ -415,8 +415,6 @@ void MergeTreeReadTask::initializeIndexReader(const MergeTreeIndexBuildContextPt
         }
     }
 
-    /// A result of the part built before the JOIN runtime filters were ready is replaced once they are: the task then skips
-    /// the granules it has not read yet.
     const bool rebuild_with_runtime_filters = index_read_result && index_read_result->skip_index_read_result
         && index_read_result->skip_index_read_result->built_before_runtime_filters
         && !index_read_result->skip_index_read_result->for_task;

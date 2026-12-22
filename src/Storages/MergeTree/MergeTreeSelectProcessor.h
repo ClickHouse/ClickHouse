@@ -148,8 +148,7 @@ struct MergeTreeIndexBuildContext
 
     [[nodiscard]] MergeTreeIndexReadResultPtr getPreparedIndexReadResult(const MergeTreeReadTask & task) const;
 
-    /// For `result`, which `getPreparedIndexReadResult` gave a task of the part of `info`: the result built again with the
-    /// JOIN runtime filters if `result` was built before they were ready and they are ready now, otherwise null.
+    /// `result` of a task of the part of `info` built again with the JOIN runtime filters once they are ready, otherwise null.
     [[nodiscard]] MergeTreeIndexReadResultPtr getIndexReadResultWithRuntimeFilters(
         const MergeTreeReadTaskInfo & info, const StorageSnapshotPtr & storage_snapshot, const MergeTreeIndexReadResult & result) const;
 

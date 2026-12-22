@@ -38,8 +38,7 @@ struct SkipIndexReadersOfPart
 struct SkipIndexReadResult;
 using SkipIndexReadResultPtr = std::shared_ptr<SkipIndexReadResult>;
 
-/// The result built again from a result built before the JOIN runtime filters were ready, shared by all holders of the
-/// result built before, so that it is built once.
+/// The rebuild of a result built before the JOIN runtime filters were ready, shared by all its holders to build it once.
 struct SkipIndexReadResultRebuild
 {
     std::mutex mutex;
@@ -432,14 +431,12 @@ public:
         const NameSet & value_updated_columns,
         SkipIndexReadersOfPart * readers_of_part) const;
 
-    /// Whether `result` was built before the JOIN runtime filters were ready, and they are ready now.
     bool needsRebuildWithRuntimeFilters(const SkipIndexReadResult & result) const
     {
         return skip_index_reader && skip_index_reader->needsRebuildWithRuntimeFilters(result);
     }
 
-    /// Builds `result_before_runtime_filters` again with the JOIN runtime filters, once for all its holders: the tasks of
-    /// the part that start later and the tasks already reading it. Null if cancelled.
+    /// Builds `result_before_runtime_filters` again with the JOIN runtime filters, once for all its holders. Null if cancelled.
     SkipIndexReadResultPtr rebuildWithRuntimeFilters(
         const MergeTreeDataPartInfoForReaderPtr & part_info,
         const SkipIndexReadInput & input,

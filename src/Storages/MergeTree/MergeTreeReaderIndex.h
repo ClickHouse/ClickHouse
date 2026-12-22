@@ -48,7 +48,6 @@ public:
 
     bool canSkipMark(size_t mark) override;
 
-    /// Lets `canSkipMark` take the result built again once the JOIN runtime filters are ready.
     void setRebuildWithRuntimeFilters(RebuildWithRuntimeFilters rebuild) { rebuild_with_runtime_filters = std::move(rebuild); }
 
     [[nodiscard]] bool canSkipAnyMark() const override;

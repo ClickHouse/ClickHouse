@@ -155,7 +155,6 @@ public:
     void setRuntimeFilterDeclinedForSmallProbe() { runtime_filter_declined_small_probe = true; }
     void setRuntimeFilterKeepsMatchingRows() { runtime_filter_keeps_matching_rows = true; }
 
-    /// The same for the proven right-side row count that a `full_sorting_merge` runtime filter needs.
     [[nodiscard]] bool hasSmallRightSideForFullSortingMergeRuntimeFilter() const { return small_right_side_for_full_sorting_merge_runtime_filter; }
     void setSmallRightSideForFullSortingMergeRuntimeFilter() { small_right_side_for_full_sorting_merge_runtime_filter = true; }
 

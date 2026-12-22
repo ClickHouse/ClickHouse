@@ -294,14 +294,11 @@ static bool supportsRuntimeFilter(JoinAlgorithm join_algorithm, bool can_run_gra
         (join_algorithm == JoinAlgorithm::GRACE_HASH && can_run_grace_hash && join_strictness != JoinStrictness::Asof);
 }
 
-/// Whether the first entry of `join_algorithm` that is not passed over is a full sorting merge algorithm that runs the step.
 static bool runsFullSortingMerge(const JoinSettings & join_settings, const JoinOperator & join_operator)
 {
     for (auto algorithm : join_settings.join_algorithms)
     {
-        /// Passed over for a plan step: `direct` needs a key-value right side, `inequality` an inequality `ON` condition,
-        /// `grace_hash` a spill threshold and `partial_merge` a kind and strictness it supports, see
-        /// `JoinCommon::canBeExecutedByEnabledAlgorithm`.
+        /// Passed over by the join picker for this step, see `JoinCommon::canBeExecutedByEnabledAlgorithm`.
         if (algorithm == JoinAlgorithm::DIRECT || algorithm == JoinAlgorithm::INEQUALITY
             || (algorithm == JoinAlgorithm::GRACE_HASH && !join_settings.canRunGraceHash())
             || (algorithm == JoinAlgorithm::PARTIAL_MERGE && !MergeJoin::isSupported(join_operator.kind, join_operator.strictness)))
@@ -321,7 +318,6 @@ static bool runsFullSortingMerge(const JoinSettings & join_settings, const JoinO
     return false;
 }
 
-/// Recorded on the step, see `isRuntimeFilterDeclinedForSmallProbe`.
 static bool hasSmallRightSideForFullSortingMerge(
     JoinStepLogical & join_step, QueryPlan::Node & right_side, const QueryPlanOptimizationSettings & optimization_settings)
 {
@@ -610,9 +606,8 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
     /// Save original number of expression before extracting key DAGs
     const auto total_join_on_predicates_count = join_operator.expression.size();
 
-    /// Decided before `preCalculateKeys`, which moves the key expressions below the join: after it, giving up on the
-    /// filter would leave the columns they read in the join's inputs.
-    /// Compute common types for each key pair, in the order `preCalculateKeys` extracts the keys.
+    /// Common types of the key pairs, in the order `preCalculateKeys` extracts the keys. Computed before it: it moves the
+    /// key expressions below the join, and giving up on the filter after that would leave their columns in the join's inputs.
     DataTypes common_types;
     for (const auto & condition : join_operator.expression)
     {
