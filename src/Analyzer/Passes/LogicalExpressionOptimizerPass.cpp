@@ -2057,6 +2057,14 @@ public:
     /// Per enclosing query: the nodes that are kept as they are, since a rewrite can make an expression equal to a key.
     VectorWithMemoryTracking<UnorderedSetWithMemoryTracking<const IQueryTreeNode *>> nodes_keeping_redundant_equals;
 
+    /// Per enclosing query: the GROUP BY keys, if ROLLUP, CUBE, GROUPING SETS or WITH TOTALS fill them in.
+    VectorWithMemoryTracking<QueryTreeNodes> filled_in_group_by_keys;
+
+    [[nodiscard]] bool isKeptAsWritten(const QueryTreeNodePtr & node) const
+    {
+        return !nodes_keeping_redundant_equals.empty() && nodes_keeping_redundant_equals.back().contains(node.get());
+    }
+
     /// a conjunct over these can't leave ON, and full_sorting_merge rejects it there
     TableExpressionNodes preserved_join_tables;
     /// the join evaluates an input-less conjunct of ON with its left side
@@ -2148,8 +2156,11 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
-        if (mode == Mode::OTHER_REWRITES && node->getNodeType() == QueryTreeNodeType::QUERY)
-            nodes_keeping_redundant_equals.push_back(collectNodesReadingFilledInKeys(node->as<QueryNode &>()));
+        if (auto * query_node = node->as<QueryNode>())
+        {
+            nodes_keeping_redundant_equals.push_back(collectNodesReadingFilledInKeys(*query_node));
+            filled_in_group_by_keys.push_back(nodes_keeping_redundant_equals.back().empty() ? QueryTreeNodes{} : getGroupByKeys(*query_node));
+        }
 
         if (auto * join_node = node->as<JoinNode>())
         {
@@ -2167,7 +2178,27 @@ public:
             auto * function_node = node->as<FunctionNode>();
             if (function_node && function_node->getFunctionName() == "and" && getSettings()[Setting::optimize_and_compare_chain]
                 && !chainReadsGroupByKey(*function_node, node))
-                tryOptimizeAndCompareChain(node);
+            {
+                /// A derived comparison can make the chain equal to a filled-in key: `x = y AND y = 1` with `x = 1`
+                /// added to it is the key `x = y AND y = 1 AND x = 1`. Then the chain is left as it is written.
+                /// The keys that WITH FILL fills in are not listed, so there the chain is not touched at all.
+                const bool is_kept_as_written = isKeptAsWritten(node);
+                static const QueryTreeNodes no_keys;
+                const auto & keys = filled_in_group_by_keys.empty() ? no_keys : filled_in_group_by_keys.back();
+                if (!is_kept_as_written || !keys.empty())
+                {
+                    const size_t arguments_size_before = function_node->getArguments().getNodes().size();
+                    const auto function_before = function_node->getFunctionOrThrow();
+                    tryOptimizeAndCompareChain(node);
+                    if (is_kept_as_written && function_node->getArguments().getNodes().size() > arguments_size_before
+                        && isGroupByKeyAfterAggregation(node, keys))
+                    {
+                        function_node->getArguments().getNodes().resize(arguments_size_before);
+                        function_node->resolveAsFunction(function_before);
+                        and_nodes_before_compare_chain.erase(node);
+                    }
+                }
+            }
         }
     }
 
@@ -2185,7 +2216,7 @@ public:
         /// With filled-in keys every rewrite below can make an expression equal to a key, which then reads the filled-in
         /// value instead of computing its own: `x = 1 AND y = 1 AND x = 1` without its redundant comparison is the key
         /// `x = 1 AND y = 1`, and `x = 1 OR x = 2` as `x IN (1, 2)` is the key `x IN (1, 2)`.
-        if (!nodes_keeping_redundant_equals.empty() && nodes_keeping_redundant_equals.back().contains(node.get()))
+        if (isKeptAsWritten(node))
             return;
 
         if (function_node->getFunctionName() == "or")
@@ -2205,8 +2236,11 @@ public:
 
     void leaveImpl(QueryTreeNodePtr & node)
     {
-        if (mode == Mode::OTHER_REWRITES && node->getNodeType() == QueryTreeNodeType::QUERY)
+        if (node->getNodeType() == QueryTreeNodeType::QUERY)
+        {
             nodes_keeping_redundant_equals.pop_back();
+            filled_in_group_by_keys.pop_back();
+        }
 
         /// A node with a single reference is not reached again, so it needs no entry.
         QueryTreeNodePtr original_node;

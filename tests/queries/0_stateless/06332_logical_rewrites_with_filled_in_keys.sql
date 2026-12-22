@@ -28,6 +28,10 @@ SELECT '-- a chain of inequalities in AND, CUBE, in HAVING';
 SELECT x, count() FROM t_filled_in_keys WHERE id IN (1, 2, 3) GROUP BY CUBE (x, x NOT IN (1, 2)) HAVING x != 1 AND x != 2 ORDER BY ALL SETTINGS optimize_min_inequality_conjunction_chain_length = 2;
 SELECT x, count() FROM t_filled_in_keys WHERE id IN (1, 2, 3) GROUP BY CUBE (x, x NOT IN (1, 2)) HAVING x != 1 AND x != 2 ORDER BY ALL SETTINGS optimize_min_inequality_conjunction_chain_length = 100;
 
+SELECT '-- a comparison that is derived from the chain makes it the key `x = y AND y = 1 AND x = 1`, GROUPING SETS';
+SELECT a.x, b.y, a.x = b.y AND b.y = 1 AS c, count() FROM values('x UInt64', 1) AS a CROSS JOIN values('y UInt64', 1) AS b GROUP BY GROUPING SETS ((a.x, b.y), (a.x = b.y AND b.y = 1 AND a.x = 1)) ORDER BY ALL SETTINGS optimize_and_compare_chain = 1, optimize_redundant_comparisons = 0;
+SELECT a.x, b.y, a.x = b.y AND b.y = 1 AS c, count() FROM values('x UInt64', 1) AS a CROSS JOIN values('y UInt64', 1) AS b GROUP BY GROUPING SETS ((a.x, b.y), (a.x = b.y AND b.y = 1 AND a.x = 1)) ORDER BY ALL SETTINGS optimize_and_compare_chain = 0, optimize_redundant_comparisons = 0;
+
 SELECT '-- the filter of such a query is still rewritten: it is evaluated before the keys are filled in';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT x, count() FROM t_filled_in_keys WHERE x = 1 AND y = 1 AND x = 1 GROUP BY GROUPING SETS ((x, y), (x = 1 AND y = 1)) SETTINGS optimize_and_compare_chain = 1) WHERE explain LIKE 'WHERE%';
 SELECT '-- and so is a query whose keys are not filled in';
