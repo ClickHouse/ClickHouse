@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-parallel-replicas
 # - no-fasttest: uses a filesystem cache disk
+# - no-parallel-replicas: the replicas would split the reads, so the cache reads are not counted on the initiator
 # Random settings limits: force_primary_key_reverse_order=(0, 0)
 
 # `boundary_alignment = max_file_segment_size` is load-bearing: it makes
