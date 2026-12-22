@@ -7,6 +7,7 @@
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Compression/ICompressionCodec.h>
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/quoteString.h>
 
 #include <absl/container/flat_hash_set.h>
@@ -182,8 +183,18 @@ ColumnsDescription StorageSnapshot::getDescriptionForColumns(const Names & colum
 {
     ColumnsDescription res;
     const auto & columns = metadata->getColumns();
+
+    /// In the table's order: a default that names a Nested prefix is resolved in it.
+    UnorderedSetWithMemoryTracking<String> requested(column_names.begin(), column_names.end());
+    for (const auto & column : columns)
+        if (requested.contains(column.name))
+            res.add(column, "", false, false);
+
     for (const auto & name : column_names)
     {
+        if (res.has(name))
+            continue;
+
         auto column = columns.tryGetColumnOrSubcolumnDescription(GetColumnsOptions::All, name);
         if (column)
         {
@@ -222,7 +233,15 @@ void StorageSnapshot::check(const Names & column_names, bool list_columns_in_err
 
     for (const auto & name : column_names)
     {
-        bool has_column = columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name) || metadata->virtuals.has(name);
+        /// A name of an `EPHEMERAL` column means that column, not a subcolumn of the same name, and it is not stored.
+        const auto * column = columns.tryGet(name);
+        bool is_ephemeral = column && column->default_desc.kind == ColumnDefaultKind::Ephemeral;
+        bool has_column = (!is_ephemeral && columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name)) || metadata->virtuals.has(name);
+
+        if (!has_column && is_ephemeral)
+            throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
+                "Column {} of table {} is EPHEMERAL, it is not stored and cannot be read",
+                backQuote(name), storage.getStorageID().getNameForLogs());
 
         if (!has_column)
             throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,

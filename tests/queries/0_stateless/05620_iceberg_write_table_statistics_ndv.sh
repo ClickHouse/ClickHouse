@@ -4,6 +4,7 @@
 # Insert, update, delete, optimize, drop partition and expire_snapshots commits write the statistics of their snapshot.
 # A union commit replaces the parent's statistics entry and keeps its file: in `counts` lines, keeping the parent entry
 # makes the entry count grow with the snapshot count.
+# An insert whose statistics file fails to write commits without statistics, keeping the parent's entry and file.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -41,10 +42,10 @@ run t_off "INSERT INTO t_off $(values 0 1000);"
 run t_off "INSERT INTO t_off $(values 1000 1000) SETTINGS iceberg_write_table_statistics_ndv = 0;"
 stats t_off "${NAMES}"
 echo "an insert and an update on a parent with rows but no sketches sketch nothing"
-# A commit that sketched its rows logs that its parent has no sketches.
+# A commit that sketched its rows logs that its parent has no usable sketches.
 logs=$(run t_off "INSERT INTO t_off $(values 2000 1000); ALTER TABLE t_off UPDATE s = 'updated' WHERE id = 1;" --send_logs_level=debug 2>&1) \
     || echo "failed: ${logs}"
-echo "commits that sketched: $(grep -c "parent snapshot has rows but no sketches" <<< "${logs}")"
+echo "commits that sketched: $(grep -c "parent snapshot has rows but no usable sketches" <<< "${logs}")"
 stats t_off "${NAMES}"
 echo "after TRUNCATE, an insert writes the sketches of its rows"
 run t_off "TRUNCATE TABLE t_off; INSERT INTO t_off $(values 0 1000);"
@@ -97,3 +98,9 @@ metadata=$(find "${WORK_DIR}/t_insert/metadata/" -name '*.metadata.json' | sort 
 echo "statistics entries: $(local_query "SELECT length(JSONExtractArrayRaw(json, 'statistics')) FROM file('${metadata}', 'JSONAsString')")"
 echo "statistics files: $(find "${WORK_DIR}/t_insert/metadata/" -name '*.stats' | wc -l)"
 stats t_insert "${NAMES}"
+
+echo "a failed write of the statistics file keeps the parent's entry and file, and the insert commits"
+run t_failed_write "INSERT INTO t_failed_write $(values 0 1000);"
+run t_failed_write "SYSTEM ENABLE FAILPOINT iceberg_writes_lose_statistics_write_response; INSERT INTO t_failed_write $(values 1000 1000);"
+stats t_failed_write "${NAMES}"
+counts t_failed_write
