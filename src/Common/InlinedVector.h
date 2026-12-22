@@ -79,8 +79,19 @@ public:
     [[nodiscard]] bool empty() const { return size() == 0; }
     [[nodiscard]] size_t capacity() const { return isAllocated() ? storage.allocated.capacity : inline_capacity; }
 
-    [[nodiscard]] T * data() { return isAllocated() ? allocatedData() : inlinedData(); }
-    [[nodiscard]] const T * data() const { return isAllocated() ? allocatedData() : inlinedData(); }
+    [[nodiscard]] T * data()
+    {
+        if (isAllocated()) [[unlikely]]
+            return allocatedData();
+        return inlinedData();
+    }
+
+    [[nodiscard]] const T * data() const
+    {
+        if (isAllocated()) [[unlikely]]
+            return allocatedData();
+        return inlinedData();
+    }
 
     [[nodiscard]] T * begin() { return data(); }
     [[nodiscard]] T * end() { return data() + size(); }
@@ -115,7 +126,10 @@ public:
             else
                 return growAndEmplaceBack(std::forward<Args>(args)...);
         }
-        T * element = std::construct_at((allocated ? allocatedData() : inlinedData()) + old_size, std::forward<Args>(args)...);
+        T * elements = inlinedData();
+        if (allocated) [[unlikely]]
+            elements = allocatedData();
+        T * element = std::construct_at(elements + old_size, std::forward<Args>(args)...);
         metadata += 2;
         return *element;
     }
