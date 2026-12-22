@@ -1813,7 +1813,7 @@ QueryPlan buildLogicalJoinForLateral(
     }
     else
     {
-        /// The keys come from the decorrelation, so the user's `join_algorithm` list must not decide whether this join can run.
+        /// Without the buffer the user's `join_algorithm` list is kept, unless none of its algorithms can run this join.
         auto & join_settings = result_join->getJoinSettings();
         if (!JoinCommon::canBeExecutedByEnabledAlgorithm(join_settings, join_kind_to_use, JoinStrictness::All))
             join_settings.join_algorithms = {JoinAlgorithm::HASH};
