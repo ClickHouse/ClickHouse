@@ -27,10 +27,6 @@
 
 #include "config.h"
 
-/// Lets the PacketReceiver unit test attach an already-connected socket without a server.
-/// Keep in sync with the struct name in src/Client/tests/gtest_packet_receiver_timeout_latch.cpp.
-struct PacketReceiverTestAccess;
-
 namespace DB
 {
 
@@ -58,7 +54,6 @@ class NativeWriter;
 class Connection : public IServerConnection
 {
     friend class MultiplexedConnections;
-    friend struct ::PacketReceiverTestAccess;
 
 public:
     using SocketFactory = std::function<std::unique_ptr<Poco::Net::StreamSocket>(bool secure)>;
@@ -328,8 +323,6 @@ private:
 
     /// What compression settings to use while sending data for INSERT queries and external tables.
     CompressionCodecPtr compression_codec;
-    /// The `allow_experimental_codecs_in_received_data` setting of the last query, for the data received from the server.
-    bool allow_gated_codecs_in_received_data = false;
 
     /** If not nullptr, used to limit network traffic.
       * Only traffic for transferring blocks is accounted. Other packets don't.

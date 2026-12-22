@@ -9,12 +9,17 @@
 #include <string>
 #include <vector>
 
-/** These tests pin down the behavioural contract of `LZ4::decompress` for the matches
-  * with small offsets, which it copies without a branch on the offset: the first 16 bytes
-  * go through a byte shuffle by a mask from a table.
+/** These tests pin down the behavioural contract of LZ4 decode method 1
+  * (`decompressImpl<16, true>` — 16-byte copies with the branchless small-offset
+  *  match copy through `copyOverlap<16>`).
   *
-  * It is compared against the canonical reference decoder (`LZ4_decompress_safe`)
-  * for every small offset 1..15 crossed with match lengths that straddle the
+  * The variant is reached only when `PerformanceStatistics::choose_method >= 0`,
+  * because a fresh `PerformanceStatistics` first samples method 0 and small blocks
+  * (< 32 KiB) bypass the bandit straight into `decompressImpl<8>`. So none of the
+  * existing codec tests or the fuzzer exercise it. Here we force the variant with
+  * `LZ4::PerformanceStatistics{1}` and compare it against the canonical reference
+  * decoder (`LZ4_decompress_safe`) for every small offset 1..15 (the branchless
+  * `copyOverlap<16>` overlap path) crossed with match lengths that straddle the
   * 16-byte copy granularity, plus truncated and corrupted inputs.
   */
 
@@ -87,9 +92,10 @@ std::vector<UInt8> expectedOutput(
     return out;
 }
 
+/// Decode through the forced branchless variant (method 1 = `decompressImpl<16, true>`).
 /// Both buffers carry the mandatory `ADDITIONAL_BYTES_AT_END_OF_BUFFER` slack so the
 /// wild copies never read or write out of bounds.
-bool decode(
+bool decodeWithForcedVariant(
     const std::vector<UInt8> & block,
     size_t dest_size,
     std::vector<UInt8> & out)
@@ -99,11 +105,15 @@ bool decode(
 
     out.assign(dest_size + LZ4::ADDITIONAL_BYTES_AT_END_OF_BUFFER, 0);
 
+    LZ4::PerformanceStatistics stat{1}; /// Force method 1 regardless of block size.
+    EXPECT_EQ(stat.choose_method, 1);
+
     const bool ok = LZ4::decompress(
         reinterpret_cast<const char *>(source.data()),
         reinterpret_cast<char *>(out.data()),
         block.size(),
-        dest_size);
+        dest_size,
+        stat);
 
     out.resize(dest_size);
     return ok;
@@ -114,9 +124,9 @@ const std::vector<size_t> match_lengths = {4, 15, 16, 17, 31, 32};
 }
 
 /// For every small offset and a set of match lengths straddling the 16-byte copy
-/// granularity, the decoder must agree byte-for-byte with both an
+/// granularity, the forced branchless variant must agree byte-for-byte with both an
 /// independent reference computation and the canonical `LZ4_decompress_safe` decoder.
-TEST(LZ4DecompressBranchless, MatchesReferenceForSmallOffsets)
+TEST(LZ4DecompressBranchless, ForcedMethod1MatchesReferenceForSmallOffsets)
 {
     /// Non-trivial literal payloads so a wrong copy cannot accidentally pass.
     std::vector<UInt8> trailing(18);
@@ -137,8 +147,9 @@ TEST(LZ4DecompressBranchless, MatchesReferenceForSmallOffsets)
             const std::vector<UInt8> expected = expectedOutput(seed, offset, match_length, trailing);
             const size_t dest_size = expected.size();
 
+            /// Forced branchless variant.
             std::vector<UInt8> got;
-            ASSERT_TRUE(decode(block, dest_size, got));
+            ASSERT_TRUE(decodeWithForcedVariant(block, dest_size, got));
             ASSERT_EQ(got, expected);
 
             /// Canonical reference decoder.
@@ -151,7 +162,7 @@ TEST(LZ4DecompressBranchless, MatchesReferenceForSmallOffsets)
             ASSERT_EQ(ref_size, static_cast<int>(dest_size));
             ASSERT_EQ(reference, expected);
 
-            /// The whole point: the same as the reference decoder.
+            /// The whole point: forced variant == reference decoder.
             ASSERT_EQ(got, reference);
         }
     }
@@ -159,7 +170,7 @@ TEST(LZ4DecompressBranchless, MatchesReferenceForSmallOffsets)
 
 /// A block that is truncated before the match offset must be rejected (return false),
 /// not silently reported as a successful decode. The reference decoder rejects it too.
-TEST(LZ4DecompressBranchless, RejectsTruncatedInput)
+TEST(LZ4DecompressBranchless, ForcedMethod1RejectsTruncatedInput)
 {
     std::vector<UInt8> trailing(18, 0x55);
     std::vector<UInt8> seed = {0x10, 0x11, 0x12};
@@ -176,9 +187,9 @@ TEST(LZ4DecompressBranchless, RejectsTruncatedInput)
     ASSERT_LT(truncated, block.size());
     const std::vector<UInt8> truncated_block(block.begin(), block.begin() + truncated);
 
-    /// The decoder must signal failure, never claim a successful decode.
+    /// The forced variant must signal failure, never claim a successful decode.
     std::vector<UInt8> got;
-    ASSERT_FALSE(decode(truncated_block, dest_size, got));
+    ASSERT_FALSE(decodeWithForcedVariant(truncated_block, dest_size, got));
 
     /// The reference decoder cannot reconstruct the full intended output either.
     std::vector<UInt8> reference(dest_size);
@@ -191,7 +202,7 @@ TEST(LZ4DecompressBranchless, RejectsTruncatedInput)
 }
 
 /// A block whose match offset points before the start of the output must be rejected.
-TEST(LZ4DecompressBranchless, RejectsOutOfRangeOffset)
+TEST(LZ4DecompressBranchless, ForcedMethod1RejectsOutOfRangeOffset)
 {
     std::vector<UInt8> trailing(18, 0x66);
     std::vector<UInt8> seed = {0x10, 0x11, 0x12};
@@ -205,7 +216,7 @@ TEST(LZ4DecompressBranchless, RejectsOutOfRangeOffset)
     const size_t dest_size = seed.size() + match_length + trailing.size();
 
     std::vector<UInt8> got;
-    ASSERT_FALSE(decode(block, dest_size, got));
+    ASSERT_FALSE(decodeWithForcedVariant(block, dest_size, got));
 
     std::vector<UInt8> reference(dest_size);
     const int ref_size = LZ4_decompress_safe(
@@ -217,13 +228,13 @@ TEST(LZ4DecompressBranchless, RejectsOutOfRangeOffset)
 }
 
 /// A zero match offset is invalid in LZ4 (minimum match distance is 1). With `offset == 0` the
-/// match would start at the place it is written to, which is not before the start of the output, so the decoder
+/// match pointer equals `op`, which slips past the `match < output_begin` guard, so the decoder
 /// must reject it explicitly rather than synthesize output from the destination and report success.
 ///
 /// Note the reference `LZ4_decompress_safe` is lenient here: it does not reject `offset == 0`, it
 /// copies `op` onto itself and reports success with garbage output. Our decoder is deliberately
 /// stricter (fail-closed) — the contract this test pins down is that it never claims success.
-TEST(LZ4DecompressBranchless, RejectsZeroOffset)
+TEST(LZ4DecompressBranchless, ForcedMethod1RejectsZeroOffset)
 {
     std::vector<UInt8> trailing(18, 0x77);
     std::vector<UInt8> seed = {0x10, 0x11, 0x12};
@@ -236,5 +247,5 @@ TEST(LZ4DecompressBranchless, RejectsZeroOffset)
     const size_t dest_size = seed.size() + match_length + trailing.size();
 
     std::vector<UInt8> got;
-    ASSERT_FALSE(decode(block, dest_size, got));
+    ASSERT_FALSE(decodeWithForcedVariant(block, dest_size, got));
 }

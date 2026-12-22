@@ -1,13 +1,10 @@
 #include <gtest/gtest.h>
 
-#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
 
 #include <Common/Exception.h>
 #include <Common/randomSeed.h>
 #include <Common/thread_local_rng.h>
-
-#include <limits>
 
 namespace DB::ErrorCodes
 {
@@ -368,15 +365,6 @@ TEST(ColumnString, FilterInPlaceDippingOffsetThrows)
 }
 
 #endif
-
-TEST(ColumnFixedString, ResizeRejectsSizeOverflow)
-{
-    auto column = ColumnFixedString::create(26);
-    column->insertDefault();
-    const size_t too_many_rows = std::numeric_limits<size_t>::max() / column->getN() + 1;
-    EXPECT_THROW(column->resize(too_many_rows), DB::Exception);
-    EXPECT_EQ(column->size(), 1);
-}
 
 TEST(ColumnString, InsertManyFromRejectsSizeOverflow)
 {

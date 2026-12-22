@@ -48,7 +48,7 @@ namespace
         /// does not fit Int64, and `executeImpl` would throw for it
         [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
         {
-            return !integerArgumentMayHoldUnusedValuesOutsideInt64(arguments);
+            return !uint64ArgumentMayHoldUnusedValues(arguments);
         }
 
         [[nodiscard]] String getSignatureString() const override

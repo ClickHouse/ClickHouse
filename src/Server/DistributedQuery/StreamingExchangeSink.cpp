@@ -42,6 +42,7 @@ namespace ErrorCodes
     extern const int UNEXPECTED_PACKET_FROM_CLIENT;
     extern const int LOGICAL_ERROR;
     extern const int EXCHANGE_PEER_DISCONNECTED;
+    extern const int PROTOCOL_VERSION_MISMATCH;
 }
 
 void StreamingExchangeSink::extractSocket()
@@ -59,6 +60,12 @@ void StreamingExchangeSink::extractSocket()
     if (connection_wait)
         ProfileEvents::increment(ProfileEvents::StreamingExchangeConnectionWaitMicroseconds, connection_wait->elapsedMicroseconds());
     connection_wait.reset();
+    /// The packets are written in this task's version, so a consumer that asked for another one in `SourceHello` cannot read them.
+    const UInt64 consumer_version = future_connection->getProtocolVersion();
+    if (consumer_version != formats.exchange_protocol_version)
+        throw Exception(ErrorCodes::PROTOCOL_VERSION_MISMATCH,
+            "The consumer of exchange stream {} reads streaming exchange protocol version {}, but the stream is written in version {}",
+            stream_name, consumer_version, formats.exchange_protocol_version);
     socket = std::make_unique<Poco::Net::StreamSocket>(future_connection->getSocket());
     future_connection.reset();
     chassert(socket);
@@ -364,7 +371,7 @@ void StreamingExchangeSink::sendEndOfStream()
 
     LOG_TEST(log, "Writing the end-of-stream packet to exchange stream {}", stream_name);
     WriteBufferFromOwnString packet;
-    StreamingExchangeProtocol::writeEndOfStreamPacket(packet);
+    StreamingExchangeProtocol::writeEndOfStreamPacket(packet, formats);
     packet.finalize();
     enqueueBuffer(SendBuffer{.data = std::move(packet.str()), .packets = 1});
     sendToSocket();

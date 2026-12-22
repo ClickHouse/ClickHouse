@@ -38,7 +38,6 @@ namespace DB
     DECLARE(UInt64, prefer_external_sort_block_bytes, DEFAULT_BLOCK_SIZE * 256, "Preferred block size in bytes for spill files used by external `ORDER BY` and `DISTINCT`.", 0) \
     DECLARE(UInt64, max_bytes_before_external_sort, 0, "If memory usage during ORDER BY operation is exceeding this threshold in bytes, activate the 'external sorting' mode (spill data to disk). Recommended value is half of available system memory.", 0) \
     DECLARE(Double, max_bytes_ratio_before_external_sort, 0.5, "The ratio of available memory that is allowed for `ORDER BY`. Once reached, external sort is used.", 0) \
-    DECLARE(UInt64, min_bytes_before_external_sort, 0, "The minimum size in bytes of the data of one sorting stream before external `ORDER BY` writes it to disk.", 0) \
     DECLARE(UInt64, max_bytes_before_remerge_sort, 1000000000, "In case of `ORDER BY` with `LIMIT`, when the memory used by the blocks accumulated since the previous such step is higher than specified threshold, perform additional steps of merging blocks before final merge to keep just top `LIMIT` rows. Before spilling to disk because of `max_bytes_before_external_sort`, all accumulated blocks are counted.", 0) \
     DECLARE(Float, remerge_sort_lowered_memory_bytes_ratio, 2., "If memory usage after remerge does not reduced by this ratio, remerge will be disabled.", 0) \
     DECLARE(UInt64, min_free_disk_space_for_temporary_data, 0, "The minimum free disk space, in bytes, to keep while writing temporary data for external sorting, `full_sorting_merge` joins, aggregation, `DISTINCT` and `LIMIT BY`.", 0) \
@@ -71,7 +70,7 @@ namespace DB
     DECLARE(UInt64, adaptive_aggregator_freeze_threshold, 0, "The number of keys at which the adaptive aggregator freezes a thread's local hash table.", 0) \
     DECLARE(UInt64, adaptive_aggregator_freeze_threshold_bytes, 0, "The size of its hash-table buffer at which the adaptive aggregator freezes a thread's local hash table, whichever of this and the key-count threshold is reached first; 0 disables the byte bound.", 0) \
     DECLARE(Bool, adaptive_aggregator_disable_thaw, false, "Keep the adaptive aggregator's local tables frozen whatever the repeats of the staged keys, ignoring a thaw verdict remembered in the hash-table statistics.", 0) \
-    ALIAS(Bool, adaptive_aggregator_combine_rows, false, "Combine rows of the same key in the adaptive aggregator when no aggregate function needs them on their own, as with argMax, any, count, or uniq of repeated values. Release 26.12 names it `adaptive_aggregator_combine_arg_min_max`.", 0, adaptive_aggregator_combine_arg_min_max) \
+    DECLARE(Bool, adaptive_aggregator_combine_arg_min_max, false, "Combine rows of the same key in the adaptive aggregator when every aggregate function is argMax, argMin, argAndMax, argAndMin, max or min by the same column.", 0) \
     DECLARE(Bool, distributed_aggregation_memory_efficient, true, "Is the memory-saving mode of distributed aggregation enabled", 0) \
     \
     DECLARE(TotalsMode, totals_mode, TotalsMode::AFTER_HAVING_EXCLUSIVE, "How to calculate TOTALS when HAVING is present, as well as when max_rows_to_group_by and group_by_overflow_mode = 'any' are present.", IMPORTANT) \
@@ -133,7 +132,6 @@ namespace DB
     DECLARE(UInt64, window_sliding_aggregation_min_frame_rows, 0, "The smallest window frame, in rows, for which an aggregate function over a frame with a moving start is calculated from merged partial aggregation states. 0 turns it off, which is also what a plan from a peer that does not know the setting means.", 0) \
     \
     DECLARE(Bool, enable_lazy_columns_replication, false, "When enabled, replication of columns data during ARRAY JOIN and JOIN is performed lazily", 0) \
-    DECLARE(HashJoinAmacMode, enable_amac_in_hash_join, HashJoinAmacMode::AUTO, "Asynchronous memory access chaining (AMAC) for hash join lookups: `auto`, `on` or `off`. See the corresponding query setting in `Settings`.", 0) \
     DECLARE(Bool, enable_software_prefetch_in_join, true, "Enable use of software prefetch in hash join probe phase", 0) \
     DECLARE(Bool, legacy_join_size_limits_trigger_spilling, false, "Treat max_rows_in_join / max_bytes_in_join as a spill trigger instead of a hard cap", 0) \
     DECLARE(Bool, serialize_string_in_memory_with_zero_byte, true, "Whether the initiator serializes the String values inside the keys of aggregation with a zero byte at the end. This server always serializes them without the byte and always writes `false`. On by default, which is the layout of an initiator that has the `serialize_string_in_memory_with_zero_byte` setting and does not write the name.", 0) \

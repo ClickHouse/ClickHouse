@@ -32,7 +32,6 @@ namespace ErrorCodes
     extern const int MEMORY_LIMIT_EXCEEDED;
     extern const int CORRUPTED_DATA;
     extern const int SIZES_OF_ARRAYS_DONT_MATCH;
-    extern const int TOO_LARGE_ARRAY_SIZE;
 }
 
 /// Stores numbers of key-columns and value-columns.
@@ -736,8 +735,7 @@ static void setRow(
         }
         catch (const Exception & e)
         {
-            /// Hitting a limit is not data corruption, so keep the original error.
-            if (e.code() == ErrorCodes::MEMORY_LIMIT_EXCEEDED || e.code() == ErrorCodes::TOO_LARGE_ARRAY_SIZE)
+            if (e.code() == ErrorCodes::MEMORY_LIMIT_EXCEEDED)
                 throw;
 
             handle_exception(__PRETTY_FUNCTION__, e.what(), i);

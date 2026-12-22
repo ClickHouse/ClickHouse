@@ -6,7 +6,6 @@
 #include <Core/Settings.h>
 #include <Common/SettingConstraintWritability.h>
 #include <Common/SettingsChanges.h>
-#include <Common/StringUtils.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Parsers/Access/ASTSettingsProfileElement.h>
@@ -83,14 +82,7 @@ void SettingsProfileElement::init(const ASTSettingsProfileElement & ast, const A
         disallowed_values = ast.disallowed_values;
 
         if (value)
-        {
-            Field cast_value = Settings::castValueUtil(setting_name, *value);
-            /// `MaxThreads` settings cast `auto` to the current number of threads, so keep `auto` itself.
-            if (cast_value.getType() != Field::Types::String && startsWith(Settings::valueToStringUtil(setting_name, *value), "auto("))
-                value = Field("auto");
-            else
-                value = std::move(cast_value);
-        }
+            value = Settings::castValueUtil(setting_name, *value);
         if (min_value)
             min_value = Settings::castValueUtil(setting_name, *min_value);
         if (max_value)

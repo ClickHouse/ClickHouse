@@ -793,7 +793,7 @@ namespace
     template <bool is_json>
     DataTypePtr tryInferDataTypeForSingleFieldImpl(ReadBuffer & buf, const FormatSettings & settings, JSONInferenceInfo * json_info, size_t depth = 1);
 
-    bool tryInferDate(std::string_view field, DayNum & date, const DateLUTImpl & time_zone)
+    bool tryInferDate(std::string_view field, DayNum & date)
     {
         /// Minimum length of Date text representation is 8 (YYYY-M-D) and maximum is 10 (YYYY-MM-DD)
         if (field.size() < 8 || field.size() > 10)
@@ -806,7 +806,7 @@ namespace
             return false;
 
         ReadBufferFromString buf(field);
-        return tryReadDateText(date, buf, time_zone, /*allowed_delimiters=*/"-/:", /*saturate_on_overflow=*/false) && buf.eof();
+        return tryReadDateText(date, buf, DateLUT::instance(), /*allowed_delimiters=*/"-/:", /*saturate_on_overflow=*/false) && buf.eof();
     }
 
     bool fastCheckForInvalidDateTimeOrDateTime64(std::string_view field)
@@ -1155,7 +1155,7 @@ namespace
         bool has_fractional = false;
 
         /// If we read from String, we can do it in a more efficient way.
-        if (typeid(buf) == typeid(ReadBufferFromString) || typeid(buf) == typeid(ReadBufferFromOwnString))
+        if (auto * /*string_buf*/ _ = dynamic_cast<ReadBufferFromString *>(&buf))
         {
             /// Remember the pointer to the start of the number to delimit the span.
             /// We can safely get back to the start of the number, because we read from a string and we didn't reach eof.
@@ -1744,7 +1744,7 @@ DataTypePtr tryInferDateOrDateTimeFromString(std::string_view field, const Forma
     if (settings.try_infer_dates)
     {
         DayNum tmp;
-        if (tryInferDate(field, tmp, time_zone))
+        if (tryInferDate(field, tmp))
             return make_intrusive<DataTypeDate>();
     }
 
@@ -1757,9 +1757,9 @@ DataTypePtr tryInferDateOrDateTimeFromString(std::string_view field, const Forma
     return nullptr;
 }
 
-bool tryInferDateFromString(std::string_view field, DayNum & date, const DateLUTImpl & time_zone)
+bool tryInferDateFromString(std::string_view field, DayNum & date)
 {
-    return tryInferDate(field, date, time_zone);
+    return tryInferDate(field, date);
 }
 
 bool tryInferDateTimeFromString(std::string_view field, time_t & date_time, const FormatSettings & settings, const DateLUTImpl & time_zone, const DateLUTImpl & utc_time_zone)

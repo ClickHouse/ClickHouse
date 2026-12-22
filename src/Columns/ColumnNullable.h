@@ -95,8 +95,8 @@ public:
     MutableColumnPtr cloneResized(size_t size) const override;
     size_t size() const final
     {
-        if (null_map)
-            return assert_cast<const ColumnUInt8 &>(*null_map).size();
+        if (const auto * map = tryGetNullMapColumn())
+            return map->size();
         return nested_column->size();
     }
 
@@ -142,20 +142,18 @@ public:
 #endif
 
     void insertFromNotNullable(const IColumn & src, size_t n);
-    void insertRangesFrom(std::span<const SourceRange> ranges) override;
     void insertRangeFromNotNullable(const IColumn & src, size_t start, size_t length);
     void insertManyFromNotNullable(const IColumn & src, size_t position, size_t length);
 
     void insertDefault() override
     {
-        if (!null_map) [[unlikely]]
-            materializeNullMapSlow();
+        materializeNullMap();
         nested_column->insertDefault();
         /// Keep the nested column and the null map in sync even if appending to the
         /// null map throws (e.g. on a memory limit).
         try
         {
-            assert_cast<ColumnUInt8 &>(*null_map).getData().push_back(true);
+            getNullMapData().push_back(true);
         }
         catch (...)
         {

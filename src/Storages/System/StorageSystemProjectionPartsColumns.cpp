@@ -157,7 +157,7 @@ void StorageSystemProjectionPartsColumns::processPart(
     /// The rendered text is identical for every column of a part.
     String partition_str;
     if (columns_mask[0])
-        partition_str = parent_part->partition.serializeToString(state.partition_key_samples.get(*parent_part));
+        partition_str = part->partition.serializeToString(state.partition_key_samples.get(*part));
 
     size_t column_position = 0;
     auto & columns_info = state.projection_columns_info[part->name];
@@ -212,10 +212,7 @@ void StorageSystemProjectionPartsColumns::processPart(
         if (columns_mask[src_index++])
             columns[res_index++]->insert(UInt64(part->modification_time));
         if (columns_mask[src_index++])
-        {
-            time_t remove_time = part->remove_time.load(std::memory_order_relaxed);
-            columns[res_index++]->insert(static_cast<UInt64>(remove_time == std::numeric_limits<time_t>::max() ? 0 : remove_time));
-        }
+            columns[res_index++]->insert(UInt64(part->remove_time.load(std::memory_order_relaxed)));
 
         if (columns_mask[src_index++])
             columns[res_index++]->insert(UInt64(use_count));
@@ -299,7 +296,7 @@ void StorageSystemProjectionPartsColumns::processPart(
         }
 
         if (has_state_column)
-            columns[res_index++]->insert(IMergeTreeDataPart::stateString(part_state));
+            columns[res_index++]->insert(part->stateString());
     }
 }
 

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Parsers/IAST.h>
 #include <IO/ReadBuffer.h>
 
