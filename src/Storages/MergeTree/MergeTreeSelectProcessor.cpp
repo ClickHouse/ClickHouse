@@ -236,6 +236,24 @@ MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResu
     return index_read_result;
 }
 
+MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getIndexReadResultWithRuntimeFilters(
+    const MergeTreeReadTaskInfo & info, const StorageSnapshotPtr & storage_snapshot, const MergeTreeIndexReadResult & result) const
+{
+    if (!result.skip_index_read_result || !index_reader_pool->needsRebuildWithRuntimeFilters(*result.skip_index_read_result))
+        return nullptr;
+
+    const auto all_updated_columns = info.alter_conversions->getColumnsInvalidatingIndexes();
+    const auto & value_updated_columns = info.alter_conversions->getValueUpdatedColumns();
+    auto skip_index_res = index_reader_pool->rebuildWithRuntimeFilters(info.data_part_info, read_ranges.at(info.part_index_in_query),
+        storage_snapshot->metadata, all_updated_columns, value_updated_columns, *result.skip_index_read_result);
+    if (!skip_index_res)
+        return nullptr;
+
+    auto res = std::make_shared<MergeTreeIndexReadResult>(result);
+    res->skip_index_read_result = std::move(skip_index_res);
+    return res;
+}
+
 /// A mark that the primary key skips against the top-K threshold has all its rows beyond the threshold, so the
 /// `__topKFilter` would have dropped all of them. With the filter as a conjunct of the PREWHERE, the mark does not
 /// match the PREWHERE either, and the query condition cache entry of the PREWHERE is salted with the top-K plan

@@ -35,6 +35,17 @@ struct SkipIndexReadersOfPart
     UnorderedMapWithMemoryTracking<String, std::unique_ptr<MergeTreeIndexReader>> readers;
 };
 
+struct SkipIndexReadResult;
+using SkipIndexReadResultPtr = std::shared_ptr<SkipIndexReadResult>;
+
+/// The result built again from a result built before the JOIN runtime filters were ready, shared by all holders of the
+/// result built before, so that it is built once.
+struct SkipIndexReadResultRebuild
+{
+    std::mutex mutex;
+    SkipIndexReadResultPtr result TSA_GUARDED_BY(mutex);
+};
+
 struct SkipIndexReadResult
 {
     /// Granules selected by skip index(es) at read time, from `first_mark` on: those of a part, or of the ranges of a
@@ -60,14 +71,14 @@ struct SkipIndexReadResult
     bool may_skip_granules_besides_top_k_primary_key = true;
     /// Built while some JOIN runtime filter was not ready yet, so it does not prune by it.
     bool built_before_runtime_filters = false;
+    /// Set with `built_before_runtime_filters`, see `MergeTreeIndexReadResultPool::rebuildWithRuntimeFilters`.
+    std::shared_ptr<SkipIndexReadResultRebuild> rebuild;
     /// Whether `RuntimeFilterGranulesConsidered` counts the granules of the part already: a build without any ready
     /// filter does not.
     bool runtime_filter_granules_considered = false;
     /// Pre-computed index granules for indexes created for the whole part.
     IndexGranulesMap index_granules;
 };
-
-using SkipIndexReadResultPtr = std::shared_ptr<SkipIndexReadResult>;
 
 class MergeTreeSkipIndexReader
 {
@@ -130,9 +141,8 @@ public:
     void setGlobalRowIndexPruning(DynamicPredicateBuilder predicate_builder);
 
     /// Lets the pool rebuild a result built before the JOIN runtime filters were ready, once they are. Without it a result
-    /// is never rebuilt. Only the tasks of the part that start after the filters are ready see the rebuilt result: the
-    /// ranges of the tasks that already started are not narrowed, and a part whose last task started before is not
-    /// pruned by the filters at all.
+    /// is never rebuilt. The tasks of the part that start after the filters are ready take the rebuilt result, and so do
+    /// the tasks that are already reading the part, for the granules they have not read yet.
     void setRuntimeFiltersReadyCheck(RuntimeFiltersReadyCheck check) { runtime_filters_ready = std::move(check); }
 
     /// Whether `result` was built before the JOIN runtime filters were ready, and they are ready now.
@@ -421,6 +431,22 @@ public:
         const NameSet & all_updated_columns,
         const NameSet & value_updated_columns,
         SkipIndexReadersOfPart * readers_of_part) const;
+
+    /// Whether `result` was built before the JOIN runtime filters were ready, and they are ready now.
+    bool needsRebuildWithRuntimeFilters(const SkipIndexReadResult & result) const
+    {
+        return skip_index_reader && skip_index_reader->needsRebuildWithRuntimeFilters(result);
+    }
+
+    /// Builds `result_before_runtime_filters` again with the JOIN runtime filters, once for all its holders: the tasks of
+    /// the part that start later and the tasks already reading it. Null if cancelled.
+    SkipIndexReadResultPtr rebuildWithRuntimeFilters(
+        const MergeTreeDataPartInfoForReaderPtr & part_info,
+        const SkipIndexReadInput & input,
+        const StorageMetadataPtr & metadata_snapshot,
+        const NameSet & all_updated_columns,
+        const NameSet & value_updated_columns,
+        const SkipIndexReadResult & result_before_runtime_filters) const;
 
     /// Whether index read results may include a skip index part (for any part of the query).
     bool hasSkipIndexReader() const { return skip_index_reader != nullptr; }

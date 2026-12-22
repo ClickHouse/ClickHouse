@@ -3,6 +3,7 @@
 #include <Storages/MergeTree/MergeTreeIndexReadResultPool.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 #include <Common/assert_cast.h>
 
 namespace ProfileEvents
@@ -180,6 +181,21 @@ void MergeTreeReaderIndex::appendDeleteBitmapFilter(
 
 bool MergeTreeReaderIndex::canSkipMark(size_t mark)
 {
+    if (rebuild_with_runtime_filters)
+    {
+        /// At most once per millisecond: the readiness check looks the filters up under locks.
+        const UInt64 now = clock_gettime_ns(CLOCK_MONOTONIC_COARSE);
+        if (now >= next_rebuild_check_ns)
+        {
+            next_rebuild_check_ns = now + 1'000'000;
+            if (auto rebuilt = rebuild_with_runtime_filters(*index_read_result))
+            {
+                index_read_result = std::move(rebuilt);
+                rebuild_with_runtime_filters = {};
+            }
+        }
+    }
+
     return index_read_result && index_read_result->canSkipMark(mark, data_part_info_for_read->getIndexGranularity());
 }
 

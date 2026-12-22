@@ -415,10 +415,22 @@ void MergeTreeReadTask::initializeIndexReader(const MergeTreeIndexBuildContextPt
         }
     }
 
+    /// A result of the part built before the JOIN runtime filters were ready is replaced once they are: the task then skips
+    /// the granules it has not read yet.
+    const bool rebuild_with_runtime_filters = index_read_result && index_read_result->skip_index_read_result
+        && index_read_result->skip_index_read_result->built_before_runtime_filters
+        && !index_read_result->skip_index_read_result->for_task;
+
     if (index_read_result || lazy_materializing_rows || info->delete_bitmap)
     {
-        readers.prepared_index = std::make_unique<MergeTreeReaderIndex>(
+        auto index_reader = std::make_unique<MergeTreeReaderIndex>(
             readers.main.get(), std::move(index_read_result), part_rows, info->delete_bitmap);
+        if (rebuild_with_runtime_filters)
+            index_reader->setRebuildWithRuntimeFilters(
+                [build_context = index_build_context, task_info = info, storage_snapshot = readers.main->getStorageSnapshot()]
+                (const MergeTreeIndexReadResult & result)
+                { return build_context->getIndexReadResultWithRuntimeFilters(*task_info, storage_snapshot, result); });
+        readers.prepared_index = std::move(index_reader);
     }
 
 }

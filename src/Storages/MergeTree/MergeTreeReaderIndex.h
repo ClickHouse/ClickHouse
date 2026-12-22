@@ -2,6 +2,8 @@
 
 #include <Storages/MergeTree/IMergeTreeReader.h>
 
+#include <functional>
+
 namespace DB
 {
 
@@ -23,6 +25,9 @@ class MergeTreeReaderIndex : public IMergeTreeReader
 public:
     using MatchingMarks = std::vector<bool>;
 
+    /// Gives the result built again with the JOIN runtime filters for the current one once they are ready, null until then.
+    using RebuildWithRuntimeFilters = std::function<MergeTreeIndexReadResultPtr(const MergeTreeIndexReadResult &)>;
+
     MergeTreeReaderIndex(
         const IMergeTreeReader * main_reader_,
         MergeTreeIndexReadResultPtr index_read_result_,
@@ -43,6 +48,9 @@ public:
 
     bool canSkipMark(size_t mark) override;
 
+    /// Lets `canSkipMark` take the result built again once the JOIN runtime filters are ready.
+    void setRebuildWithRuntimeFilters(RebuildWithRuntimeFilters rebuild) { rebuild_with_runtime_filters = std::move(rebuild); }
+
     [[nodiscard]] bool canSkipAnyMark() const override;
 
     [[nodiscard]] bool canSkipAnyMarkBesidesTopKPrimaryKey() const override;
@@ -57,6 +65,10 @@ private:
 
     /// Used to filter data during merge tree reading.
     MergeTreeIndexReadResultPtr index_read_result;
+
+    /// Cleared once it gave a result. The reader belongs to one task, so no other thread calls it.
+    RebuildWithRuntimeFilters rebuild_with_runtime_filters;
+    UInt64 next_rebuild_check_ns = 0;
 
     const PaddedPODArray<UInt64> * lazy_materializing_rows = nullptr;
 

@@ -148,6 +148,11 @@ struct MergeTreeIndexBuildContext
 
     [[nodiscard]] MergeTreeIndexReadResultPtr getPreparedIndexReadResult(const MergeTreeReadTask & task) const;
 
+    /// For `result`, which `getPreparedIndexReadResult` gave a task of the part of `info`: the result built again with the
+    /// JOIN runtime filters if `result` was built before they were ready and they are ready now, otherwise null.
+    [[nodiscard]] MergeTreeIndexReadResultPtr getIndexReadResultWithRuntimeFilters(
+        const MergeTreeReadTaskInfo & info, const StorageSnapshotPtr & storage_snapshot, const MergeTreeIndexReadResult & result) const;
+
     /// Decides before the read that the tasks of `parts` evaluate the indexes over their own ranges, for the parts in
     /// `parts_evaluated_per_task` no task has decided for yet.
     void setPartsEvaluatedPerTask(const RangesInDataParts & parts);

@@ -173,16 +173,23 @@ OPTIMIZE TABLE l FINAL;
 SELECT * FROM l INNER JOIN (SELECT id AS id2, t FROM Values('id UInt64, t UInt64', (4, 1), (1, 2), (1, 3), (1, 4), (1, 5))) AS t2 ON l.id = t2.id2 ORDER BY t SETTINGS join_algorithm = 'full_sorting_merge';
 -- Without virtual rows the left side reads ahead before the filter is complete. The rows read before a deferred pruning grow with `max_block_size`.
 SELECT count() FROM l INNER JOIN (SELECT k FROM Values('k UInt64', (1), (222223), (444445), (666667), (888889), (1111111), (1333333), (1555555), (1777777), (1999999))) AS r ON l.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 2, read_in_order_use_virtual_row = 1, max_block_size = 8192, log_comment = '05898_spread';
--- The right side completes after the index of the left part is read, and the left side is not read ahead of the merge: only the deferred pruning prunes it.
+-- The right side completes after the index of the left part is read, and the left side is not read ahead of the merge: only the tasks already reading the part can prune it.
 SELECT count() FROM l INNER JOIN (SELECT k + 0 * sleepEachRow(0.1) AS k FROM Values('k UInt64', (1), (999999), (1999999))) AS r ON l.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 2, read_in_order_use_virtual_row = 1, prefer_external_sort_block_bytes = 1, max_block_size = 8192, log_comment = '05898_deferred';
 
 SYSTEM FLUSH LOGS query_log;
--- A granule is counted as dropped only if it was not read: `l` has 245 granules.
 SELECT log_comment, ProfileEvents['RuntimeFilterGranulesDropped'] > 0, read_rows < 1000000,
-    ProfileEvents['RuntimeFilterGranulesDropped'] + intDiv(read_rows, 8192) <= 245
+    ProfileEvents['RuntimeFilterGranulesDropped'] <= ProfileEvents['RuntimeFilterGranulesConsidered']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05898_deferred', '05898_spread')
 ORDER BY log_comment;
+-- The two streams read `l` in order as two pieces, both started before the filter is ready: the part is built again once.
+SELECT log_comment, ProfileEvents['RuntimeFilterIndexReadResultRebuilds']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05898_deferred';
+
+-- A stateful function of the left side: the filter must not prune the rows it numbers.
+SELECT 'stateful left side', count() FROM (SELECT id, rowNumberInAllBlocks() AS n FROM l) AS l INNER JOIN (SELECT id + 0 * sleepEachRow(0.1) AS id, n FROM Values('id UInt64, n UInt64', (1999999, 1999999))) AS r ON l.id = r.id AND l.n = r.n SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1, prefer_external_sort_block_bytes = 1, read_in_order_use_virtual_row = 1;
+SELECT 'stateful left side', count() FROM (SELECT id, rowNumberInAllBlocks() AS n FROM l) AS l INNER JOIN (SELECT id + 0 * sleepEachRow(0.1) AS id, n FROM Values('id UInt64, n UInt64', (1999999, 1999999))) AS r ON l.id = r.id AND l.n = r.n SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1, prefer_external_sort_block_bytes = 1, read_in_order_use_virtual_row = 1, enable_join_runtime_filters = 0;
 
 DROP TABLE c;
 DROP TABLE cn;

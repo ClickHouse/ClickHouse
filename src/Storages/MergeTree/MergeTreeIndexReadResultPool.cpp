@@ -443,6 +443,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     auto res = result_before_runtime_filters ? std::make_shared<SkipIndexReadResult>(*result_before_runtime_filters)
                                              : std::make_shared<SkipIndexReadResult>();
     res->built_before_runtime_filters = built_before_runtime_filters;
+    res->rebuild = built_before_runtime_filters ? std::make_shared<SkipIndexReadResultRebuild>() : nullptr;
     res->runtime_filter_granules_considered = runtime_filter_granules_considered;
     res->first_mark = first_mark;
     res->for_task = readers_of_part != nullptr;
@@ -1188,11 +1189,9 @@ MergeTreeIndexReadResultPool::getOrBuildIndexReadResult(
         {
             if (result_before_runtime_filters)
             {
-                LOG_DEBUG(log, "Building the index read result of part {} again: the JOIN runtime filters arrived after it was built",
-                    part_info->getPartName());
                 auto res = result_before_runtime_filters;
-                auto skip_index_res = skip_index_reader->read(part_info, input, metadata_snapshot, all_updated_columns,
-                    value_updated_columns, /*readers_of_part=*/ nullptr, result_before_runtime_filters->skip_index_read_result.get());
+                auto skip_index_res = rebuildWithRuntimeFilters(part_info, input, metadata_snapshot, all_updated_columns,
+                    value_updated_columns, *result_before_runtime_filters->skip_index_read_result);
                 /// Unless cancelled. The result built before is still correct, it only prunes less.
                 if (skip_index_res)
                 {
@@ -1268,6 +1267,27 @@ MergeTreeIndexReadResultPtr MergeTreeIndexReadResultPool::buildSkipIndexReadResu
     auto res = std::make_shared<MergeTreeIndexReadResult>();
     res->skip_index_read_result = std::move(skip_index_res);
     return res;
+}
+
+SkipIndexReadResultPtr MergeTreeIndexReadResultPool::rebuildWithRuntimeFilters(
+    const MergeTreeDataPartInfoForReaderPtr & part_info,
+    const SkipIndexReadInput & input,
+    const StorageMetadataPtr & metadata_snapshot,
+    const NameSet & all_updated_columns,
+    const NameSet & value_updated_columns,
+    const SkipIndexReadResult & result_before_runtime_filters) const
+{
+    chassert(skip_index_reader && result_before_runtime_filters.rebuild);
+    auto & rebuild = *result_before_runtime_filters.rebuild;
+    std::lock_guard lock(rebuild.mutex);
+    if (!rebuild.result)
+    {
+        LOG_DEBUG(log, "Building the index read result of part {} again: the JOIN runtime filters arrived after it was built",
+            part_info->getPartName());
+        rebuild.result = skip_index_reader->read(part_info, input, metadata_snapshot, all_updated_columns,
+            value_updated_columns, /*readers_of_part=*/ nullptr, &result_before_runtime_filters);
+    }
+    return rebuild.result;
 }
 
 void MergeTreeIndexReadResultPool::clear(size_t part_index)
