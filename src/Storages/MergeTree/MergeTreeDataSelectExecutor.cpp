@@ -3615,6 +3615,9 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
         return {ranges, in_read_hints};
     }
 
+    if (condition->cannotRejectAnyGranule())
+        return {ranges, in_read_hints};
+
     /// Whether we should use a more optimal filtering.
     bool bulk_filtering = reader_settings.secondary_indices_enable_bulk_filtering && index_helper->supportsBulkFiltering() && !use_skip_indexes_for_disjunctions;
 

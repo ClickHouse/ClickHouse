@@ -260,6 +260,19 @@ bool MergeTreeConditionBloomFilterText::alwaysUnknownOrTrue() const
          RPNElement::ALWAYS_FALSE});
 }
 
+bool MergeTreeConditionBloomFilterText::cannotRejectAnyGranule() const
+{
+    /// Such elements are may-be-true and may-be-false in `mayBeTrueOnGranule`, and so is any AND, OR or NOT of them.
+    return std::ranges::all_of(rpn, [](const RPNElement & element)
+    {
+        return element.cannot_reject_granule
+            || element.function == RPNElement::FUNCTION_UNKNOWN
+            || element.function == RPNElement::FUNCTION_NOT
+            || element.function == RPNElement::FUNCTION_AND
+            || element.function == RPNElement::FUNCTION_OR;
+    });
+}
+
 /// Keep in-sync with MergeTreeIndexConditionGin::mayBeTrueOnGranuleInPart
 bool MergeTreeConditionBloomFilterText::mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
 {
