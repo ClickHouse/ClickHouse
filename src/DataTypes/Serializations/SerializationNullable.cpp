@@ -322,7 +322,7 @@ void SerializationNullable::deserializeBinaryBulkWithMultipleStreams(
             nested_column.size());
 
     /// The null map may be shared with the substreams cache, so it is not changed in place.
-    if (col.onlyNull() && nested_column.size() > prev_nested_size)
+    if (use_default_null_map && col.onlyNull() && nested_column.size() > prev_nested_size)
     {
         ColumnPtr & null_map_ptr = col.getNullMapColumnPtr();
         auto new_null_map = IColumn::mutate(std::move(null_map_ptr));

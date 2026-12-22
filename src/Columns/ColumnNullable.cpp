@@ -441,12 +441,13 @@ void ColumnNullable::deserializeAndInsertFromArena(ReadBuffer & in, const IColum
     readBinaryLittleEndian<UInt8>(val, in);
 
     /// A row of `Nullable(Nothing)` is NULL even if the data has a value for it, which is still read.
-    const bool is_null = val != 0 || onlyNull();
-    if (is_null)
+    /// Other columns keep the flag byte as it is: the serialized key of a row is made from it.
+    const UInt8 null_flag = onlyNull() ? UInt8{1} : val;
+    if (null_flag)
         materializeNullMap();
 
     if (hasNullMap())
-        getNullMapData().push_back(is_null);
+        getNullMapData().push_back(null_flag);
 
     if (val == 0)
         nested_column->deserializeAndInsertFromArena(in, settings);

@@ -39,6 +39,9 @@ SETTINGS transform_null_in = 1;
 SELECT s, arrayMap(t -> t.1 IN (SELECT NULL), s)
 FROM (SELECT finalizeAggregation(materialize(CAST(unhex('020200000101'), 'AggregateFunction(groupArray, Tuple(Nullable(Nothing)))'))) AS s)
 SETTINGS transform_null_in = 1;
+-- A NULL flag other than 1 (here 2, from `if`) read back from an aggregate state is still the same `GROUP BY` key.
+WITH src AS (SELECT tuple(if(number % 3, NULL, number)) AS x FROM numbers(2, 1))
+SELECT x, count() FROM (SELECT x FROM src UNION ALL SELECT arrayJoin(groupArray(x)) AS y FROM src) GROUP BY x;
 DROP TABLE IF EXISTS t_nullable_nothing;
 CREATE TABLE t_nullable_nothing (a UInt64, x Tuple(Nullable(Nothing))) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_nullable_nothing SELECT number, tuple(toNullable(materialize([])[1])) FROM numbers(3);
