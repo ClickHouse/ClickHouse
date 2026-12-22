@@ -1379,7 +1379,12 @@ void visit(ASTPtr & node)
         return;
 
     for (auto & child : node->children)
+    {
+        const IAST * old_child = child.get();
         visit(child);
+        if (child.get() != old_child)
+            node->updatePointerToChild(old_child, child);
+    }
 
     if (auto * function = node->as<ASTFunction>())
     {
