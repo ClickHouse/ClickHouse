@@ -56,13 +56,10 @@ INSERT INTO t_flat FORMAT JSONEachRow {"id" : 1}, {"id" : 2, "n.v" : [5]};
 
 SELECT id, n.v, d FROM t_flat ORDER BY id;
 
--- Defaults that read each other through a subcolumn cannot be ordered, as for `INSERT INTO t_cycle (id) VALUES`.
-CREATE TABLE t_cycle (id UInt32, a Tuple(x UInt32) DEFAULT tuple(b), b UInt32 DEFAULT a.x) ENGINE = MergeTree ORDER BY id;
-INSERT INTO t_cycle -- { error UNKNOWN_IDENTIFIER }
-FORMAT JSONEachRow {"id" : 1, "a" : {"x" : 5}}, {"id" : 2, "b" : 4};
+-- Defaults that read each other through a subcolumn cannot be ordered, so the table is rejected.
+CREATE TABLE t_cycle (id UInt32, a Tuple(x UInt32) DEFAULT tuple(b), b UInt32 DEFAULT a.x) ENGINE = MergeTree ORDER BY id; -- { serverError CYCLIC_ALIASES }
 
 DROP TABLE t_subcolumns;
 DROP TABLE t_through;
 DROP TABLE t_chain;
 DROP TABLE t_flat;
-DROP TABLE t_cycle;

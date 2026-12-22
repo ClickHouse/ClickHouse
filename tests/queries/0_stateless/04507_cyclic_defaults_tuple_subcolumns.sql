@@ -28,3 +28,15 @@ INSERT INTO table_with_cyclic_defaults_tuple_subcolumns (a) VALUES ((1, 2));
 SELECT * FROM table_with_cyclic_defaults_tuple_subcolumns;
 
 DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
+
+-- A column literally named `a.x`, with no default, is not a subcolumn of `a`: no cycle.
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns
+(
+    `a.x` Int32,
+    a Tuple(x Int32) ALIAS tuple(`a.x`)
+) ENGINE = Memory;
+
+INSERT INTO table_with_cyclic_defaults_tuple_subcolumns VALUES (3);
+SELECT a FROM table_with_cyclic_defaults_tuple_subcolumns;
+
+DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;

@@ -1480,6 +1480,7 @@ void assertNoMatcherNodes(const QueryTreeNodePtr & node, const String & context_
 
 void collectAliasDependenciesFromAST(
     const ASTPtr & node,
+    const NameSet & known_names,
     const NameSet & candidate_names,
     NameSet & dependencies)
 {
@@ -1489,15 +1490,16 @@ void collectAliasDependenciesFromAST(
     if (const auto * identifier = node->as<ASTIdentifier>())
     {
         /// A subcolumn access such as `b.x` or `` `b.x` `` (a single quoted token) depends on the whole column `b`,
-        /// unless a column is literally named `b.x`.
-        if (auto column_name = Nested::tryGetColumnNameInStorage(identifier->name(), candidate_names))
+        /// unless a column is literally named `b.x` (with or without a default).
+        auto column_name = Nested::tryGetColumnNameInStorage(identifier->name(), known_names);
+        if (column_name && candidate_names.contains(*column_name))
             dependencies.insert(std::move(*column_name));
         return;
     }
 
     for (const auto & child : node->children)
         if (child)
-            collectAliasDependenciesFromAST(child, candidate_names, dependencies);
+            collectAliasDependenciesFromAST(child, known_names, candidate_names, dependencies);
 }
 
 [[noreturn]] void throwDefaultCycleException(const Strings & cycle_path)
@@ -1525,7 +1527,8 @@ void collectAliasDependenciesFromAST(
  */
 void detectRecursiveDefaultCycles(
     const ASTPtr & expression_list,
-    const NameSet & default_column_names)
+    const NameSet & default_column_names,
+    const NameSet & table_column_names)
 {
     if (!expression_list || default_column_names.empty())
         return;
@@ -1553,6 +1556,9 @@ void detectRecursiveDefaultCycles(
         alias_names.insert(alias);
         alias_to_expression.emplace(alias, child);
     }
+
+    NameSet known_names = table_column_names;
+    known_names.insert(alias_names.begin(), alias_names.end());
 
     enum class Color
     {
@@ -1591,7 +1597,7 @@ void detectRecursiveDefaultCycles(
         NameSet dependencies;
         if (auto it = alias_to_expression.find(vertex); it != alias_to_expression.end())
         {
-            collectAliasDependenciesFromAST(it->second, alias_names, dependencies);
+            collectAliasDependenciesFromAST(it->second, known_names, alias_names, dependencies);
             for (const auto & dependency : dependencies)
                 dfs(dependency);
         }
@@ -1695,7 +1701,7 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
             default_column_names.insert(alias);
     }
 
-    detectRecursiveDefaultCycles(default_expr_list, default_column_names);
+    detectRecursiveDefaultCycles(default_expr_list, default_column_names, table_column_names);
 
     ColumnsDescription fake_column_descriptions(all_columns);
     auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, fake_column_descriptions);

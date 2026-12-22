@@ -94,11 +94,4 @@ CREATE TABLE test_circ_tuple (
     a Tuple(x Int32, y Int32) DEFAULT (b.x, b.x),
     b Tuple(x Int32, y Int32) DEFAULT (c.x, 2),
     c Tuple(x Int32, y Int32) DEFAULT (a.x, 2)
-) ENGINE = Memory;
-
-INSERT INTO test_circ_tuple (id) VALUES (1); -- { serverError UNKNOWN_IDENTIFIER }
-INSERT INTO test_circ_tuple (id, a) VALUES (2, (1, 1));
-INSERT INTO test_circ_tuple (id, b) VALUES (3, (1, 1));
-INSERT INTO test_circ_tuple (id, c) VALUES (4, (1, 1));
-
-SELECT * FROM test_circ_tuple ORDER BY id;
+) ENGINE = Memory; -- { serverError CYCLIC_ALIASES }
