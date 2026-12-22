@@ -1,15 +1,15 @@
 -- Automatic parallel replicas must behave the same when an `IN` subquery carries its own `SETTINGS`
--- clause. The optimization costs a probe plan built from a clone of the query AST with
--- `automatic_parallel_replicas_mode` and `force_primary_key` dropped from it, and matches that plan
--- against the single-node plan by tree hash. A subquery's `SETTINGS` clause is part of its query-node
--- tree hash, so rewriting it in the clone makes the two plans disagree about the same `IN` set: the set
--- transplant then fails with `Cannot find a matching set in the map of sets from single-replica plan`
--- when the set is consumed above the matched node, and the matched read step is not found at all, so
--- parallel replicas are silently skipped, when it is consumed at or below it.
+-- clause. The optimization builds the plan with parallel replicas from a second analysis of the query and
+-- matches it against the single-node plan by tree hash. A subquery's `SETTINGS` clause is part of its
+-- query-node tree hash, so if the two analyses saw different clauses, the two plans would disagree about
+-- the same `IN` set: the set transplant would fail with `Cannot find a matching set in the map of sets from
+-- single-replica plan` when the set is consumed above the matched node, and the matched read step would
+-- not be found at all, so parallel replicas would be silently skipped, when it is consumed at or below it.
 --
--- Both names the optimization strips are exercised, each at the value already in force here: the default
--- `force_primary_key = 0`, and `automatic_parallel_replicas_mode = 1` as set for this file. A nested
--- clause therefore changes nothing but the subquery's hash.
+-- The clauses name the two settings the automatic mode treats differently in the plan with parallel
+-- replicas (`Context::forcesPrimaryKey`, `Context::getAutomaticParallelReplicasMode`), each at the value
+-- already in force here: the default `force_primary_key = 0`, and `automatic_parallel_replicas_mode = 1`
+-- as set for this file. A nested clause therefore changes nothing but the subquery's hash.
 
 DROP TABLE IF EXISTS t_autopr_subquery_settings;
 DROP TABLE IF EXISTS t_autopr_subquery_settings_mid;
@@ -62,8 +62,8 @@ SELECT sum(key) FROM t_autopr_subquery_settings
 WHERE non_key IN (SELECT x FROM t_autopr_subquery_settings_mid SETTINGS force_primary_key = 0)
     SETTINGS log_comment='05227_autopr_sq_b1' FORMAT TSV;
 
--- The other name the probe overrides, in both positions: `automatic_parallel_replicas_mode` is the one
--- `buildContext` reacts to, so it is not interchangeable with the clause above.
+-- The other setting, in both positions: `automatic_parallel_replicas_mode` is the one `buildContext`
+-- reacts to, so it is not interchangeable with the clause above.
 SELECT sum(key) FROM t_autopr_subquery_settings
 WHERE non_key IN (SELECT x FROM t_autopr_subquery_settings_mid SETTINGS automatic_parallel_replicas_mode = 1)
     SETTINGS log_comment='05227_autopr_sq_c0' FORMAT TSV;
