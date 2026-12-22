@@ -8,11 +8,6 @@
 
 #include <span>
 
-namespace io::prometheus::write::v2
-{
-class TimeSeries;
-}
-
 
 namespace DB
 {
@@ -28,12 +23,9 @@ struct StorageInMemoryMetadata;
 /// become absolute `Int64` counts, the float counts are copied, and the spans of a side become pairs of the bucket index and the
 /// count, empty buckets included. Only what the columns can't represent is rejected here with INCORRECT_DATA: spans not matching
 /// their buckets, values out of range. Prometheus's other `Histogram.Validate` checks are in the sink (see `validateTimeSeriesHistograms`).
+template <typename TimeSeriesProto>
 Block makePrometheusHistogramsBlock(
-    std::span<const prometheus::TimeSeries * const> time_series,
-    size_t num_metadata_rows,
-    const StorageInMemoryMetadata & metadata);
-Block makePrometheusHistogramsBlock(
-    std::span<const io::prometheus::write::v2::TimeSeries * const> time_series,
+    std::span<const TimeSeriesProto * const> time_series,
     size_t num_metadata_rows,
     const StorageInMemoryMetadata & metadata);
 

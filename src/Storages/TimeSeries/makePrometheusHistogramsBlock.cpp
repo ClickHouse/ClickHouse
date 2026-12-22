@@ -327,11 +327,8 @@ namespace
 }
 
 
-namespace
-{
-
 template <typename TimeSeriesProto>
-Block makeHistogramsBlock(
+Block makePrometheusHistogramsBlock(
     std::span<const TimeSeriesProto * const> time_series,
     size_t num_metadata_rows,
     const StorageInMemoryMetadata & metadata)
@@ -371,24 +368,10 @@ Block makeHistogramsBlock(
     return block;
 }
 
-}
-
-
-Block makePrometheusHistogramsBlock(
-    std::span<const prometheus::TimeSeries * const> time_series,
-    size_t num_metadata_rows,
-    const StorageInMemoryMetadata & metadata)
-{
-    return makeHistogramsBlock(time_series, num_metadata_rows, metadata);
-}
-
-Block makePrometheusHistogramsBlock(
-    std::span<const io::prometheus::write::v2::TimeSeries * const> time_series,
-    size_t num_metadata_rows,
-    const StorageInMemoryMetadata & metadata)
-{
-    return makeHistogramsBlock(time_series, num_metadata_rows, metadata);
-}
+template Block makePrometheusHistogramsBlock<prometheus::TimeSeries>(
+    std::span<const prometheus::TimeSeries * const>, size_t, const StorageInMemoryMetadata &);
+template Block makePrometheusHistogramsBlock<io::prometheus::write::v2::TimeSeries>(
+    std::span<const io::prometheus::write::v2::TimeSeries * const>, size_t, const StorageInMemoryMetadata &);
 
 
 void dropPrometheusHistograms(size_t num_histograms, const StorageTimeSeries & time_series_storage)
