@@ -50,6 +50,8 @@ When creating a new replica of the database, this replica creates tables by itse
 
 [`ALTER TABLE FREEZE|ATTACH|FETCH|DROP|DROP DETACHED|DETACH PARTITION|PART`](/reference/statements/alter/partition) queries are allowed but not replicated. The database engine will only add/fetch/remove the partition/part to the current replica. However, if the table itself uses a Replicated table engine, then the data will be replicated after using `ATTACH`.
 
+The other table of [`MOVE PARTITION ... TO TABLE`](/reference/statements/alter/partition#move-partition-to-table) and [`REPLACE PARTITION ... FROM`](/reference/statements/alter/partition#replace-partition) must be in the same database when the query is replicated: a table of another database is a different table on each replica, so such a query is refused.
+
 In case you need only configure a cluster without maintaining table replication, refer to [Cluster Discovery](/guides/oss/deployment-and-scaling/cluster-discovery) feature.
 
 ## Usage example {#usage-example}

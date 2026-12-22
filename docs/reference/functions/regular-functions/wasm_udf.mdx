@@ -500,7 +500,7 @@ The following query-level settings control WebAssembly UDF execution:
 
 - `webassembly_udf_max_fuel` — Fuel limit per WebAssembly UDF instance execution. Each WebAssembly instruction consumes some amount of fuel. The value is scaled by 1024 before being passed to the runtime, so `webassembly_udf_max_fuel = 1` corresponds to approximately 1024 fuel units. Set to 0 for no finite limit. Applies only to functions whose per-function setting `webassembly_udf_enable_fuel` is true, which is the default.
 
-- `webassembly_udf_max_memory` — Memory limit in bytes per WebAssembly UDF instance.
+- `webassembly_udf_max_memory` — Memory limit in bytes per WebAssembly UDF instance. It bounds each linear memory and, since version 26.12, each table of the instance.
 
 - `webassembly_udf_max_input_block_size` — Maximum number of rows passed to a WebAssembly UDF in a single block, for every ABI. Set to 0 to let `webassembly_udf_input_split_memory_ratio` size the calls of an `ABI BUFFERED_V1` function; other ABIs then receive the whole pipeline block.
 
