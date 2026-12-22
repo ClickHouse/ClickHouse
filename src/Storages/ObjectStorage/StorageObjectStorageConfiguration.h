@@ -248,6 +248,17 @@ public:
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method iterate() is not implemented for configuration type {}", getTypeName());
     }
 
+    /// See `IDataLakeMetadata::iterateAppendedFiles`.
+    virtual ObjectIterator iterateAppendedFiles(
+        const ActionsDAG * /* filter_dag */,
+        std::function<void(FileProgress)> /* callback */,
+        StorageMetadataPtr /* storage_metadata */,
+        const CursorTreeNodePtr & /* cursor */,
+        ContextPtr /* context */)
+    {
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "STREAM is not implemented for configuration type {}", getTypeName());
+    }
+
     virtual void update(ObjectStoragePtr object_storage, ContextPtr local_context);
 
     /// Request settings given as explicit arguments, which `update` keeps over the server config.

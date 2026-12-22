@@ -36,6 +36,8 @@ extern const int UNSUPPORTED_METHOD;
 }
 
 class BackgroundJobsAssignee;
+class CursorTreeNode;
+using CursorTreeNodePtr = std::shared_ptr<CursorTreeNode>;
 class SinkToStorage;
 using SinkToStoragePtr = std::shared_ptr<SinkToStorage>;
 class StorageObjectStorageConfiguration;
@@ -86,6 +88,18 @@ public:
         StorageMetadataPtr storage_metadata,
         ContextPtr context) const
         = 0;
+
+    /// Iterator to the data files appended after the snapshot of `cursor`, up to the snapshot of `storage_metadata`:
+    /// the read of `STREAM BOUNDED UNORDERED CURSOR`.
+    virtual ObjectIterator iterateAppendedFiles(
+        const ActionsDAG * /* filter_dag */,
+        FileProgressCallback /* callback */,
+        StorageMetadataPtr /* storage_metadata */,
+        const CursorTreeNodePtr & /* cursor */,
+        ContextPtr /* context */) const
+    {
+        throwNotImplemented("STREAM");
+    }
 
     /// Table schema from data lake metadata.
     [[nodiscard]] virtual NamesAndTypesList getTableSchema(ContextPtr local_context) const = 0;

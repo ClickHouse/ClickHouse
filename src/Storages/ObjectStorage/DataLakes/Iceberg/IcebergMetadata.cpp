@@ -39,7 +39,9 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
 #include <Common/Exception.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Core/Streaming/CursorTree.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <Interpreters/PreparedSets.h>
@@ -2551,6 +2553,156 @@ ObjectIterator IcebergMetadata::iterate(
         callback,
         iceberg_table_state,
         getRelevantDataSnapshotFromTableStateSnapshot(*iceberg_table_state, local_context),
+        persistent_components);
+}
+
+Iceberg::IcebergDataSnapshotPtr IcebergMetadata::getAppendedFilesSnapshot(
+    const Iceberg::TableStateSnapshot & table_state_snapshot, const CursorTreeNode & cursor, ContextPtr local_context) const
+{
+    static constexpr auto cursor_snapshot_id_key = "snapshot_id";
+    static constexpr auto cursor_sequence_number_key = "sequence_number";
+
+    for (const auto & [key, _] : cursor)
+        if (key != cursor_snapshot_id_key && key != cursor_sequence_number_key)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Unknown key '{}' in the cursor of a stream of an Iceberg table, expected '{}' and '{}'",
+                key, cursor_snapshot_id_key, cursor_sequence_number_key);
+
+    if (!cursor.hasValue(cursor_snapshot_id_key) || !cursor.hasValue(cursor_sequence_number_key))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The cursor of a stream of an Iceberg table must have '{}' and '{}'",
+            cursor_snapshot_id_key, cursor_sequence_number_key);
+
+    const Int64 cursor_snapshot_id = cursor.getValue(cursor_snapshot_id_key);
+
+    auto throw_not_reached = [&]()
+    {
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Snapshot {} of the stream cursor is not an ancestor of the read snapshot of Iceberg table {}: "
+            "it was expired, or the table was rolled back or replaced",
+            cursor_snapshot_id, persistent_components.table_path);
+    };
+
+    if (!table_state_snapshot.snapshot_id.has_value())
+        throw_not_reached();
+
+    auto metadata_cell = getMetadataJSONManagedObject(
+        table_state_snapshot.metadata_file_path,
+        object_storage,
+        persistent_components.metadata_cache,
+        local_context,
+        log,
+        getCompressionMethodFromMetadataFile(table_state_snapshot.metadata_file_path),
+        persistent_components.table_uuid);
+    const auto & metadata_object = metadata_cell->getMetadataObject();
+
+    UnorderedMapWithMemoryTracking<Int64, Poco::JSON::Object::Ptr> snapshots_by_id;
+    if (metadata_object->has(f_snapshots))
+    {
+        const auto snapshots = metadata_object->getArray(f_snapshots);
+        for (UInt32 i = 0; i < snapshots->size(); ++i)
+        {
+            auto snapshot = snapshots->getObject(i);
+            snapshots_by_id.emplace(snapshot->getValue<Int64>(f_metadata_snapshot_id), std::move(snapshot));
+        }
+    }
+
+    /// The end of the read. Also gives everything of the result but the manifests.
+    auto result = getRelevantDataSnapshotFromTableStateSnapshot(table_state_snapshot, local_context);
+
+    ManifestFileCacheKeys appended_manifests;
+    auto add_appended_manifests = [&](const ManifestFileCacheKeys & manifest_list_entries, Int64 snapshot_id)
+    {
+        for (const auto & entry : manifest_list_entries)
+            if (entry.content_type == ManifestFileContentType::DATA && entry.added_snapshot_id == snapshot_id)
+                appended_manifests.push_back(entry);
+    };
+
+    Int64 snapshot_id = *table_state_snapshot.snapshot_id;
+    for (size_t walked = 0; snapshot_id != cursor_snapshot_id; ++walked)
+    {
+        const auto it = snapshots_by_id.find(snapshot_id);
+        if (it == snapshots_by_id.end())
+            throw_not_reached();
+
+        if (walked == snapshots_by_id.size())
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "The snapshots of Iceberg table {} have a cycle of '{}'", persistent_components.table_path, f_parent_snapshot_id);
+
+        const auto & snapshot = it->second;
+        const auto summary = snapshot->has(f_summary) ? snapshot->getObject(f_summary) : nullptr;
+        if (!summary || !summary->has(f_operation))
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Snapshot {} of Iceberg table {} has no '{}' in its summary, so a stream cannot tell whether it appended data",
+                snapshot_id, persistent_components.table_path, f_operation);
+
+        /// Only appended rows are read: a `replace` holds no new rows, and updates and deletes are not followed.
+        if (summary->getValue<String>(f_operation) == f_append)
+        {
+            if (snapshot_id == result->snapshot_id)
+                add_appended_manifests(result->manifest_list_entries, snapshot_id);
+            else
+                add_appended_manifests(
+                    createIcebergDataSnapshotFromSnapshotJSON(metadata_object, snapshot, snapshot_id, local_context)->manifest_list_entries,
+                    snapshot_id);
+        }
+
+        if (!snapshot->has(f_parent_snapshot_id) || snapshot->isNull(f_parent_snapshot_id))
+            throw_not_reached();
+        snapshot_id = snapshot->getValue<Int64>(f_parent_snapshot_id);
+    }
+
+    const auto cursor_snapshot = snapshots_by_id.find(cursor_snapshot_id);
+    if (cursor_snapshot == snapshots_by_id.end())
+        throw_not_reached();
+
+    /// Format version 1 has no sequence numbers.
+    const Int64 sequence_number = cursor_snapshot->second->optValue<Int64>(f_metadata_sequence_number, 0);
+    if (cursor.getValue(cursor_sequence_number_key) != sequence_number)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Snapshot {} of the stream cursor has sequence number {} in Iceberg table {}, while the cursor has {}",
+            cursor_snapshot_id, sequence_number, persistent_components.table_path, cursor.getValue(cursor_sequence_number_key));
+
+    result->manifest_list_entries = std::move(appended_manifests);
+    result->added_files_only = true;
+    /// These describe the whole snapshot.
+    result->total_rows.reset();
+    result->total_bytes.reset();
+    result->total_position_delete_rows.reset();
+    result->total_equality_delete_rows.reset();
+    result->statistics = Poco::JSON::Array::Ptr{};
+    return result;
+}
+
+ObjectIterator IcebergMetadata::iterateAppendedFiles(
+    const ActionsDAG * filter_dag,
+    FileProgressCallback callback,
+    StorageMetadataPtr storage_metadata,
+    const CursorTreeNodePtr & cursor,
+    ContextPtr local_context) const
+{
+    auto iceberg_table_state = extractIcebergSnapshotIdFromMetadataObject(storage_metadata);
+    if (iceberg_table_state == nullptr)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Can't extract iceberg table state from storage snapshot for table location {}",
+            persistent_components.table_location);
+
+    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::IcebergIteratorInitializationMicroseconds);
+
+    return std::make_shared<IcebergIterator>(
+        object_storage,
+        local_context,
+        filter_dag,
+        callback,
+        iceberg_table_state,
+        getAppendedFilesSnapshot(*iceberg_table_state, *cursor, local_context),
         persistent_components);
 }
 

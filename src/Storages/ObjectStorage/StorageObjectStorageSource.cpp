@@ -1221,7 +1221,8 @@ std::shared_ptr<IObjectIterator> StorageObjectStorageSource::createFileIterator(
     bool ignore_archive_globs,
     bool skip_object_metadata,
     bool with_tags,
-    const std::optional<FormatSettings> & format_settings)
+    const std::optional<FormatSettings> & format_settings,
+    const CursorTreeNodePtr & stream_cursor)
 {
     const bool is_archive = configuration->isArchive();
     const bool match_web_paths_only = configuration->getType() == ObjectStorageType::Web;
@@ -1440,10 +1441,11 @@ std::shared_ptr<IObjectIterator> StorageObjectStorageSource::createFileIterator(
     {
         storage_metadata = ensureDataLakeTableState(*configuration, std::move(storage_metadata), local_context);
 
-        auto iter = configuration->iterate(
-            filter_actions_dag,
-            filter_actions_dag ? std::function<void(FileProgress)>{} : file_progress_callback,
-            query_settings.list_object_keys_size, storage_metadata, local_context);
+        auto progress_callback = filter_actions_dag ? std::function<void(FileProgress)>{} : file_progress_callback;
+        auto iter = stream_cursor
+            ? configuration->iterateAppendedFiles(filter_actions_dag, progress_callback, storage_metadata, stream_cursor, local_context)
+            : configuration->iterate(
+                filter_actions_dag, progress_callback, query_settings.list_object_keys_size, storage_metadata, local_context);
 
         if (filter_actions_dag)
         {

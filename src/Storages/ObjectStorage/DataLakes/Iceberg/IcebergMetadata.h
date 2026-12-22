@@ -223,6 +223,14 @@ public:
         StorageMetadataPtr storage_metadata,
         ContextPtr local_context) const override;
 
+    /// The cursor is `{'snapshot_id': ..., 'sequence_number': ...}` of the last snapshot that was read. Both are required and must match the snapshot.
+    ObjectIterator iterateAppendedFiles(
+        const ActionsDAG * filter_dag,
+        FileProgressCallback callback,
+        StorageMetadataPtr storage_metadata,
+        const CursorTreeNodePtr & cursor,
+        ContextPtr local_context) const override;
+
     void drop(ContextPtr context) override;
 
     DataLakeMetadataPtr cloneWithNewSettings(StorageObjectStorageConfigurationPtr configuration, ContextPtr context) const override;
@@ -264,6 +272,9 @@ private:
     getState(const ContextPtr & local_context, const String & metadata_path, Int32 metadata_version) const;
     Iceberg::IcebergDataSnapshotPtr
     getRelevantDataSnapshotFromTableStateSnapshot(Iceberg::TableStateSnapshot table_state_snapshot, ContextPtr local_context) const;
+    /// The snapshot of `table_state_snapshot` with only the data files that `append` snapshots added after the snapshot of `cursor`.
+    Iceberg::IcebergDataSnapshotPtr getAppendedFilesSnapshot(
+        const Iceberg::TableStateSnapshot & table_state_snapshot, const CursorTreeNode & cursor, ContextPtr local_context) const;
     StorageObjectStorageConfigurationPtr getConfiguration() const;
     DataLakeStorageSettings getMetadataLookupSettings() const;
 

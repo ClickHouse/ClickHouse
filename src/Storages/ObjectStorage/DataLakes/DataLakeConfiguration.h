@@ -409,6 +409,16 @@ public:
         return getMetadata()->iterate(filter_dag, callback, list_batch_size, storage_metadata, context);
     }
 
+    ObjectIterator iterateAppendedFiles(
+        const ActionsDAG * filter_dag,
+        IDataLakeMetadata::FileProgressCallback callback,
+        StorageMetadataPtr storage_metadata,
+        const CursorTreeNodePtr & cursor,
+        ContextPtr context) override
+    {
+        return getMetadata()->iterateAppendedFiles(filter_dag, callback, storage_metadata, cursor, context);
+    }
+
     void modifyFormatSettings(FormatSettings & settings_, const Context & local_context) const override
     {
         getMetadata()->modifyFormatSettings(settings_, local_context);

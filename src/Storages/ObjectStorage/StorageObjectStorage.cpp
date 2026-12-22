@@ -931,6 +931,18 @@ void StorageObjectStorage::read(
 
     const bool read_tasks_from_initiator = distributed_processing || isReadOnReplicaForInitiator(local_context, query_info);
 
+    if (query_info.isStream())
+    {
+        const auto & stream_settings = *query_info.table_expression_modifiers->getStreamSettings();
+        if (stream_settings.subscribe_for_updates || !stream_settings.unordered || stream_settings.tail || stream_settings.window)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "{} supports only STREAM BOUNDED UNORDERED with an optional CURSOR", getName());
+
+        /// A replica reads the files that the initiator lists, and the cursor is not sent to it.
+        if (read_tasks_from_initiator)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "STREAM is not supported for a distributed read of {}", getName());
+    }
+
     if (read_tasks_from_initiator && local_context->getSettingsRef()[Setting::max_streams_for_files_processing_in_cluster_functions])
         num_streams = clampClusterFunctionNumStreams(
             local_context->getSettingsRef()[Setting::max_streams_for_files_processing_in_cluster_functions]);

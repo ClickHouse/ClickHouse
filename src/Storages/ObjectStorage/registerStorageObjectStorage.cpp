@@ -1766,6 +1766,24 @@ CREATE TABLE example_table ENGINE = Iceberg(
 
 `Iceberg` table engine and table function support metadata cache storing the information of manifest files, manifest list and metadata json. The cache is stored in memory. This feature is controlled by setting `use_iceberg_metadata_files_cache`, which is enabled by default.
 
+## Reading appended rows with `STREAM` {#stream-appended-rows}
+
+With the experimental setting `enable_streaming_queries = 1`, an Iceberg table can be read with `STREAM BOUNDED UNORDERED`. The query reads the rows that were appended after a snapshot and finishes:
+
+```sql
+SELECT * FROM iceberg_table STREAM BOUNDED UNORDERED CURSOR {'snapshot_id': 3771235613839126942, 'sequence_number': 7};
+```
+
+The cursor is the `snapshot_id` and the `sequence_number` of the last snapshot that was already read; both are required, and the query fails if the snapshot has another sequence number. The query reads up to the current snapshot of the table, or up to the snapshot selected with `iceberg_snapshot_id` or `iceberg_timestamp_ms`. Snapshot identifiers are listed in `system.iceberg_history`. Without `CURSOR`, the query reads the whole table.
+
+The read follows only `append` snapshots:
+
+- Rows that are deleted or updated after the cursor are not followed, and deletes are not applied to the appended data files.
+- A snapshot that compaction writes adds no rows.
+- The query fails if the cursor snapshot is not an ancestor of the snapshot that is read, for example because it was expired or the table was rolled back.
+
+Other forms of `STREAM` (unbounded, ordered, `TAIL`, windows) and reads through cluster table functions are not supported for Iceberg tables.
+
 ## Truncate {#truncate}
 
 ClickHouse supports `TRUNCATE TABLE` for Iceberg tables. The table schema is preserved, and all visible rows are cleared. No files are removed from object storage. Instead we create an empty metadata file preserving the table schema. For a catalog-backed table the new metadata file is committed atomically through the catalog; for a table read directly from object storage it is written together with the version hint.

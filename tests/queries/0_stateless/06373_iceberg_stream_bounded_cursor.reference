@@ -1,0 +1,41 @@
+--- empty table
+BAD_ARGUMENTS
+--- without a cursor
+1
+2
+3
+4
+--- from the first snapshot
+3
+4
+2
+4
+--- from the second snapshot
+4
+--- from the current snapshot
+--- up to the second snapshot
+3
+--- a cursor after the snapshot of the query
+BAD_ARGUMENTS
+--- bad cursors
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+--- unsupported streams
+NOT_IMPLEMENTED
+NOT_IMPLEMENTED
+NOT_IMPLEMENTED
+NOT_IMPLEMENTED
+--- deleted rows are not followed
+1
+2
+4
+3
+4
+--- appended after the delete
+5
+--- expired cursor
+2
+BAD_ARGUMENTS

@@ -145,6 +145,9 @@ public:
 
     bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr) const override { return true; }
 
+    /// Only `STREAM BOUNDED UNORDERED` of an Iceberg table, see `read`.
+    bool supportsStreaming() const override { return isIcebergStorage(); }
+
     bool supportsSubsetOfColumns(const ContextPtr & context) const;
 
     bool isDataLake() const override { return configuration->isDataLakeConfiguration(); }

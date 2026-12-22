@@ -33,6 +33,9 @@ struct IcebergDataSnapshot
     IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope;
     /// The table property `schema.name-mapping.default` of the same `metadata.json`; null when absent.
     DB::IcebergNameMappingPtr name_mapping;
+    /// Set for the read of a stream from a cursor: `manifest_list_entries` are the data manifests written by the
+    /// `append` snapshots after the cursor, and only their `ADDED` entries are read.
+    bool added_files_only = false;
 
     [[nodiscard]] std::optional<size_t> getTotalRows() const
     {

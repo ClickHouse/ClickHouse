@@ -620,7 +620,10 @@ Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntry()
                     manifest = createManifestIterator(fetch->key(), fetch->get());
                     fetch.reset();
                 }
-                entry = manifest->next();
+                /// A manifest written by an `append` snapshot can also carry the files of older manifests merged into it.
+                do
+                    entry = manifest->next();
+                while (entry && data_snapshot->added_files_only && entry->parsed_entry->status != Iceberg::ManifestEntryStatus::ADDED);
             }
             catch (...)
             {
