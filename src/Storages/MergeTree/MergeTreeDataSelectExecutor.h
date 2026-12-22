@@ -23,6 +23,7 @@ namespace DB
 {
 
 class KeyCondition;
+class MergeTreeIndexReader;
 class VectorSimilarityIndexCache;
 class MergeTreeLowCardinalityDictionariesFilter;
 struct ProjectionDescription;
@@ -33,7 +34,25 @@ using ProjectionDescriptionRawPtr = const ProjectionDescription *;
 class MergeTreeDataSelectExecutor
 {
 public:
-    using PartialDisjunctionResult = boost::dynamic_bitset<>;
+    /// The result of each element of the RPN template on each mark of `[first_mark, first_mark + marks_count)`, one bit per
+    /// element per mark, merged by `mergePartialResultsForDisjunctions`. It covers the marks of a part, or only those of the
+    /// ranges of a read task that evaluates the indexes itself, so that its size does not grow with the part.
+    struct PartialDisjunctionResult
+    {
+        boost::dynamic_bitset<> bits;
+        size_t first_mark = 0;
+        size_t marks_count = 0;
+
+        void init(size_t first_mark_, size_t marks_count_, size_t rpn_size)
+        {
+            first_mark = first_mark_;
+            marks_count = marks_count_;
+            bits.resize(marks_count * rpn_size, true);
+        }
+
+        /// Wraps around for a mark before `first_mark`, which the callers check as out of range.
+        [[nodiscard]] size_t bitIndex(size_t mark, size_t rpn_size, size_t position) const { return ((mark - first_mark) * rpn_size) + position; }
+    };
 
     explicit MergeTreeDataSelectExecutor(const MergeTreeData & data_, ProjectionDescriptionRawPtr projection_ = nullptr);
 
@@ -64,7 +83,10 @@ public:
         PartitionIdToMaxBlockPtr max_block_numbers_to_read = nullptr,
         ReadFromMergeTree::AnalysisResultPtr merge_tree_select_result_ptr = nullptr,
         bool enable_parallel_reading = false,
-        std::shared_ptr<ParallelReadingExtension> extension_ = nullptr) const;
+        std::shared_ptr<ParallelReadingExtension> extension_ = nullptr,
+        /// A deserialized bucketed read must get a step even when this replica's local snapshot is
+        /// empty; initializePipeline checks it against the coordinator's buckets.
+        bool build_empty_step_for_distributed_read = false) const;
 
     /// Get an estimation for the number of marks we are going to read.
     /// Reads nothing. Secondary indexes are not used.
@@ -157,7 +179,10 @@ public:
         bool use_skip_indexes_for_disjunctions,
         PartialDisjunctionResult & partial_disjunction_result,
         const QueryStatusPtr & query_status,
-        LoggerPtr log);
+        LoggerPtr log,
+        /// A reader of the index kept between calls over ranges of the same part: created over `ranges` when null and
+        /// left null when the part has no file of the index, extended to the end of `ranges` otherwise.
+        std::unique_ptr<MergeTreeIndexReader> * kept_reader = nullptr);
 
     static MergeTreeIndexBulkGranulesMinMaxPtr getMinMaxIndexGranules(
         const MergeTreeDataPartInfoForReaderPtr & part_info,
@@ -268,13 +293,15 @@ public:
     /// Whether fewer than `limit` marks of the parts are left to read after the primary key analysis.
     /// Stops the analysis as soon as `limit` marks are found, and bounds the analysis of each part,
     /// so the answer is false when it cannot be established cheaply. Always false if `limit` is zero.
+    /// If `probe_cache` is not nullptr, a part probed with the same key condition and ranges is not probed again.
     static bool hasFewerMarksToReadThan(
         const RangesInDataParts & parts,
         const StorageMetadataPtr & metadata_snapshot,
         const ConditionTemplate<KeyCondition>::Ptr & key_condition,
         size_t limit,
         const Settings & settings,
-        LoggerPtr log);
+        LoggerPtr log,
+        PrimaryKeyProbeCache * probe_cache = nullptr);
 
     /// Apply snapshot, virtual-column, min-max and partition filters before range analysis.
     static RangesInDataParts filterParts(
@@ -319,7 +346,8 @@ public:
         LoggerPtr log,
         ReadFromMergeTree::IndexStats & index_stats,
         RangesInDataParts * deferred_parts = nullptr,
-        NameSet * deferred_statistics_columns = nullptr);
+        NameSet * deferred_statistics_columns = nullptr,
+        PrimaryKeyProbeCache * probe_cache = nullptr);
 
     /// Filter parts using the dictionaries of their `LowCardinality` columns, see `MergeTreeLowCardinalityDictionariesFilter`.
     /// Used by index analysis after the primary key and skip indexes, if the read does not use the filter itself right
@@ -483,7 +511,6 @@ public:
     /// Also, update key condition with selected sampling range.
     static MergeTreeDataSelectSamplingData getSampling(
         const SelectQueryInfo & select_query_info,
-        NamesAndTypesList available_real_columns,
         const RangesInDataParts & parts,
         ConditionTemplate<KeyCondition>::Ptr & key_condition,
         const MergeTreeData & data,
