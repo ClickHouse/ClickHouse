@@ -70,7 +70,7 @@ run_and_check "SELECT * FROM url('#frag', CSV, 'c String') SETTINGS url_base = '
 
 # Fragment-only reference with base that has a query string: query must be preserved.
 # The fragment is stripped before logging, so we expect the URL with query but without fragment.
-run_and_check "SELECT * FROM url('#frag', CSV, 'c String') SETTINGS url_base = 'http://base.invalid/dir/file.csv?token=abc', $FAST" 'http://base.invalid/dir/file.csv?token=abc'
+run_and_check "SELECT * FROM url('#frag', CSV, 'c String') SETTINGS url_base = 'http://base.invalid/dir/file.csv?id=abc', $FAST" 'http://base.invalid/dir/file.csv?id=abc'
 
 # Path-relative URL with embedded absolute URL in query parameter (should not be treated as absolute)
 run_and_check "SELECT * FROM url('data.csv?next=http://other.invalid/a', CSV, 'c String') SETTINGS url_base = 'http://base.invalid/dir/', $FAST" 'http://base.invalid/dir/data.csv?next=http://other.invalid/a'
@@ -96,7 +96,7 @@ SELECT * FROM ${CLICKHOUSE_TEST_UNIQUE_NAME}_url;
 $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ${CLICKHOUSE_TEST_UNIQUE_NAME}_url" 2>/dev/null
 
 # Empty relative reference: should return base without fragment
-run_and_check "SELECT * FROM url('', CSV, 'c String') SETTINGS url_base = 'http://base.invalid/dir/file.csv?token=abc#frag', $FAST" 'http://base.invalid/dir/file.csv?token=abc'
+run_and_check "SELECT * FROM url('', CSV, 'c String') SETTINGS url_base = 'http://base.invalid/dir/file.csv?id=abc#frag', $FAST" 'http://base.invalid/dir/file.csv?id=abc'
 
 # URL engine: resolved URL must be materialized into engine args so the table survives
 # DETACH/ATTACH (and server restart) after url_base is unset or changed.
@@ -172,3 +172,10 @@ DROP TABLE IF EXISTS ${CLICKHOUSE_TEST_UNIQUE_NAME}_url_pos_creds;
 
 # Invalid url_base (no scheme) should produce an error
 $CLICKHOUSE_CLIENT --query "SELECT * FROM url('data.csv', CSV, 'c String') SETTINGS url_base = 'example.invalid/def/', $FAST" 2>&1 | grep -oF 'must contain a scheme' | head -1
+
+# The rejected value is not echoed back: it can carry a credential, and the message reaches the client,
+# the exception column of the query log and the server log, none of which the display-secrets setting
+# gates. (last line counts the leaks; clickhouse-local is used because the client also prints back the
+# query it was given, which is the caller's own input rather than something the message disclosed)
+$CLICKHOUSE_LOCAL --query "SELECT * FROM url('data.csv', CSV, 'c String') SETTINGS url_base = 'user:SEKRIT_PW@example.invalid/def/', $FAST" 2>&1 | grep -oF 'must contain a scheme' | head -1
+$CLICKHOUSE_LOCAL --query "SELECT * FROM url('data.csv', CSV, 'c String') SETTINGS url_base = 'user:SEKRIT_PW@example.invalid/def/', $FAST" 2>&1 | grep -c SEKRIT_PW ||:
