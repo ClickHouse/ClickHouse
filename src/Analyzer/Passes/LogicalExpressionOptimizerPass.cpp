@@ -1264,6 +1264,42 @@ static void rebuildComparisonNode(ComparisonFilterInfo & filter, const ContextPt
     filter.original_node = std::move(new_node);
 }
 
+/// Whether `next` is the integer after `value`. The constants of a filter are `Int64` or `UInt64` for the types up to 64 bits.
+static bool isNextInteger(const Field & value, const Field & next)
+{
+    const auto to_wide_integer = [](const Field & field) -> std::optional<Int128>
+    {
+        if (field.getType() == Field::Types::UInt64)
+            return static_cast<Int128>(field.safeGet<UInt64>());
+        if (field.getType() == Field::Types::Int64)
+            return static_cast<Int128>(field.safeGet<Int64>());
+        return std::nullopt;
+    };
+
+    const auto wide_value = to_wide_integer(value);
+    const auto wide_next = to_wide_integer(next);
+    return wide_value && wide_next && *wide_value + 1 == *wide_next;
+}
+
+/// Whether the filters have two strict bounds with no integer between them, as in `x > 1 AND x < 2`, for an expression
+/// whose values are integers: a number, a date, a time in seconds, an enum. No value passes such filters.
+static bool hasEmptyIntegerRange(const DataTypePtr & expression_type, const std::vector<ComparisonFilterInfo> & range_filters)
+{
+    const WhichDataType which(removeLowCardinality(expression_type));
+    if (!which.isNativeInteger() && !which.isDateOrDate32() && !which.isDateTime() && !which.isEnum())
+        return false;
+
+    for (const auto & lower : range_filters)
+    {
+        if (lower.function != ComparisonFunction::GREATER || !lower.converted_value)
+            continue;
+        for (const auto & upper : range_filters)
+            if (upper.function == ComparisonFunction::LESS && upper.converted_value && isNextInteger(*lower.converted_value, *upper.converted_value))
+                return true;
+    }
+    return false;
+}
+
 /// NOLINTNEXTLINE(bugprone-return-const-ref-from-parameter)
 static const QueryTreeNodePtr & getComparisonFilterExpressionNode(const QueryTreeNodePtr & expression) { return expression; }
 static const QueryTreeNodePtr & getComparisonFilterExpressionNode(const QueryTreeNodePtrWithLocalHash & expression) { return expression.node; }
@@ -2804,6 +2840,23 @@ private:
             intersection->getArguments().getNodes() = {expression.node, std::move(constant)};
             intersection->resolveAsFunction(FunctionFactory::instance().get(function_name, getContext()));
             all_operands.emplace_back(index, std::move(intersection));
+        }
+
+        /// Two strict bounds of an expression with integer values and no integer between them: `x > 1 AND x < 2`.
+        /// Not in the ON expression of a join, which has to keep its operands. And not in the clauses after
+        /// aggregation of a query whose keys are filled in (ROLLUP, CUBE, GROUPING SETS, WITH TOTALS, WITH FILL):
+        /// a key that is folded is not the expression that its copies for `group_by_use_nulls` are anymore.
+        const bool is_kept_as_written = !nodes_keeping_redundant_equals.empty() && nodes_keeping_redundant_equals.back().contains(node.get());
+        if (enable_pruning && !found_conflict && !is_join_expression && !is_kept_as_written)
+        {
+            for (const auto & [expression, filters] : filter_map)
+            {
+                if (hasEmptyIntegerRange(expression.node->getResultType(), filters.range_filters))
+                {
+                    found_conflict = true;
+                    break;
+                }
+            }
         }
 
         /// The convertible comparisons are contradictory, so the AND evaluates to `false`.
