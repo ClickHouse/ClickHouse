@@ -142,7 +142,7 @@ ColumnPtr castColumnAccurateOrNullSkipNulls(
     auto result = IColumn::mutate(castColumnAccurateOrNull(arg, type, cache));
     auto & result_null_map = assert_cast<ColumnNullable &>(*result).getNullMapData();
     for (size_t i = 0; i < rows; ++i)
-        result_null_map[i] &= !null_map[i];
+        result_null_map[i] = result_null_map[i] && !null_map[i];
     return result;
 }
 
