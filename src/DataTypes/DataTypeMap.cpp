@@ -392,16 +392,19 @@ SELECT CAST(([1, 2, 3], ['Ready', 'Steady', 'Go']), 'Map(UInt8, String)') AS map
 
 ## Reading subcolumns of Map {#reading-subcolumns-of-map}
 
-To avoid reading the entire map, you can use subcolumns `keys` and `values` in some cases.
+To avoid reading the entire map, you can use subcolumns `keys`, `values`, and `exists_<serialized_key>` in some cases.
+
+`exists_<serialized_key>` is a read-only `UInt8` dynamic subcolumn that returns `1` if the map contains the key encoded by `<serialized_key>` (using the key type's default text serialization) and `0` otherwise — including returning `1` when the key is present with the value type's default value. Reading `exists_<serialized_key>` reads only the key streams and skips map values.
 
 **Example**
 
 ```sql title="Query"
 CREATE TABLE tab (m Map(String, UInt64)) ENGINE = Memory;
-INSERT INTO tab VALUES (map('key1', 1, 'key2', 2, 'key3', 3));
+INSERT INTO tab VALUES (map('key1', 0, 'key2', 2, 'key3', 3));
 
-SELECT m.keys FROM tab; --   same as mapKeys(m)
-SELECT m.values FROM tab; -- same as mapValues(m)
+SELECT m.keys FROM tab; --     same as mapKeys(m)
+SELECT m.values FROM tab; --   same as mapValues(m)
+SELECT m.exists_key1, m.exists_missing FROM tab;
 ```
 
 ```text title="Response"
@@ -410,8 +413,12 @@ SELECT m.values FROM tab; -- same as mapValues(m)
 └────────────────────────┘
 
 ┌─m.values─┐
-│ [1,2,3]  │
+│ [0,2,3]  │
 └──────────┘
+
+┌─m.exists_key1─┬─m.exists_missing─┐
+│             1 │                0 │
+└───────────────┴──────────────────┘
 ```
 
 ## Bucketed Map Serialization in MergeTree {#bucketed-map-serialization}
@@ -460,6 +467,8 @@ When a query reads a specific key (`m['key']`), the optimizer rewrites the expre
 The serialization layer computes which bucket the requested key belongs to and reads only that single bucket from disk.
 This rewrite happens only for tables that use `with_buckets` serialization: with `basic` serialization reading a key subcolumn
 reads the whole `Map` anyway.
+
+Similarly, for constant-key presence checks (`mapContains`, `mapContainsKey`, `has`, and `notHas`) on direct `MergeTree` tables with `with_buckets` serialization and `optimize_functions_to_subcolumns = 1`, the optimizer rewrites the predicate to `m.exists_<serialized_key>` (or `not(m.exists_<serialized_key>)`), reading only the target bucket's keys and offsets streams without reading values or `bucket_indexes`. The rewrite falls back to `m.keys` for non-constant keys, `NULL` or `NaN` needles, `Variant`/`Dynamic`/`JSON` or non-round-trip keys, wrapper storages (such as `Merge`, `Buffer`, `Alias`, or materialized views), or when `m.keys` is referenced by a key or skipping index. When `exists_<serialized_key>` is read explicitly for a floating-point zero (`0.0`/`-0.0`) or `Dynamic`/`JSON` key on a `with_buckets` part, keys are scanned across all buckets without reading values.
 
 When the full map is read (e.g., `SELECT m`), all buckets are read and reassembled into the original map. This is slower than `basic` serialization due to the overhead of reading and merging multiple substreams.
 
