@@ -215,7 +215,8 @@ private:
     /// Escaped names of dropped columns with a dynamic structure the part has no recorded substreams for.
     Names stream_prefixes_of_dropped_columns;
 
-    /// Escaped names of kept columns whose streams are named after a dropped one, they stay readable.
+    /// Escaped names of kept columns whose streams are named after a dropped one, they stay readable
+    /// unless a dropped column with a longer name owns them.
     Names stream_prefixes_of_kept_columns;
 
     /// Streams of the part that columns not dropped use, they stay readable.

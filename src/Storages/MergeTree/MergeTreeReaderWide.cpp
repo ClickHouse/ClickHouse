@@ -1195,10 +1195,22 @@ std::optional<String> MergeTreeReaderWide::getStreamName(
     if (stream_name && !stream_prefixes_of_dropped_columns.empty())
     {
         auto file_name = ISerialization::getFileNameForStream(name_and_type, substream_path, ISerialization::StreamFileNameSettings(*storage_settings));
-        auto is_named_after = [&](const String & prefix) { return isStreamNamedAfter(file_name, prefix); };
-        if (std::ranges::any_of(stream_prefixes_of_dropped_columns, is_named_after)
+
+        /// The stream belongs to the column with the longest name it is named after:
+        /// `n%2Ed%2Ee%2Ef.x` to a dropped `n.d.e.f`, not to a kept `n.d.e` or a dropped `n.d`.
+        auto longest_prefix = [&](const Names & prefixes)
+        {
+            size_t length = 0;
+            for (const auto & prefix : prefixes)
+                if (prefix.size() > length && isStreamNamedAfter(file_name, prefix))
+                    length = prefix.size();
+            return length;
+        };
+
+        size_t dropped_prefix_length = longest_prefix(stream_prefixes_of_dropped_columns);
+        if (dropped_prefix_length
             && !streams_of_kept_columns.contains(*stream_name)
-            && !std::ranges::any_of(stream_prefixes_of_kept_columns, is_named_after))
+            && longest_prefix(stream_prefixes_of_kept_columns) < dropped_prefix_length)
             return {};
     }
     return stream_name;
