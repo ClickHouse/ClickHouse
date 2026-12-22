@@ -1482,12 +1482,12 @@ private:
     VectorWithMemoryTracking<SetOfNode> importSets(const Node & node)
     {
         VectorWithMemoryTracking<SetOfNode> sets;
-        for (size_t position = 0; position < node.sets.size(); ++position)
+        for (const size_t root : node.sets)
         {
             auto sets_of_consumer = std::exchange(sets_of_current_plan, {});
 
             auto & set = sets.emplace_back();
-            set.root = node.sets[position];
+            set.root = root;
             set.plan = importSeparatePlan(set.root, [&] { return importNode(set.root); });
             set.sets_of_plan = std::exchange(sets_of_current_plan, std::move(sets_of_consumer));
             set.storage = std::make_shared<StorageDummy>(
