@@ -168,8 +168,6 @@ private:
 
     void readFileFooterIfNeeded();
     void initializeIfNeeded();
-    /// `read_options`, with the thresholds for local files if the whole file is in memory (the input is not seekable).
-    Parquet::ReadOptions readOptionsForFile(bool entire_file_in_memory) const;
     std::shared_ptr<ParquetFileBucketInfo> buckets_to_read;
     Parquet::RowGroupSelection rowGroupSelection() const;
 

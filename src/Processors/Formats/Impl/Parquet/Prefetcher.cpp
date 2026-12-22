@@ -107,6 +107,14 @@ void Prefetcher::init(
     bytes_per_read_task = options.bytes_per_read_task;
     parser_shared_resources = parser_shared_resources_;
     determineReadModeAndFileSize(reader_, options, is_cancelled);
+    if (read_mode == ReadMode::EntireFileIsInMemory)
+    {
+        /// A read from memory costs the same however small, so use the thresholds for local files. Those for remote files
+        /// (e.g. a compressed file in S3) would copy much more of the file into read buffers.
+        min_bytes_for_seek = std::min(min_bytes_for_seek, options.format.parquet.local_read_min_bytes_for_seek);
+        min_bytes_for_page_read = min_bytes_for_seek;
+        bytes_per_read_task = std::min(bytes_per_read_task / 4, min_bytes_for_seek) * 4;
+    }
     range_sets.resize(1);
 }
 
