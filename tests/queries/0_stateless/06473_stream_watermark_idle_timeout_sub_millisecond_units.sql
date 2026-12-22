@@ -1,0 +1,9 @@
+-- A watermark `IDLE TIMEOUT` in `MICROSECOND` or `NANOSECOND` used to be stored as 0 milliseconds, so the clause
+-- was dropped when the query was formatted. It keeps its value now, and a fraction of a millisecond is rejected.
+
+SELECT formatQuerySingleLine('SELECT * FROM t STREAM WATERMARK FOR ts AS ts IDLE TIMEOUT INTERVAL 5000000 MICROSECOND ORDER BY ts');
+SELECT formatQuerySingleLine('SELECT * FROM t STREAM WATERMARK FOR ts AS ts IDLE TIMEOUT INTERVAL 5000000000 NANOSECOND ORDER BY ts');
+SELECT formatQuerySingleLine('SELECT * FROM t STREAM WATERMARK FOR ts AS ts IDLE TIMEOUT INTERVAL 18446744073709551000 MICROSECOND ORDER BY ts');
+
+SELECT parseQueryToJSON('SELECT * FROM t STREAM WATERMARK FOR ts AS ts IDLE TIMEOUT INTERVAL 1500 MICROSECOND'); -- { serverError BAD_ARGUMENTS }
+SELECT parseQueryToJSON('SELECT * FROM t STREAM WATERMARK FOR ts AS ts IDLE TIMEOUT INTERVAL 1 NANOSECOND'); -- { serverError BAD_ARGUMENTS }
