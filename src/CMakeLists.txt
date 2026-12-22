@@ -714,6 +714,11 @@ elseif (WITH_COVERAGE)
     set_property(SOURCE ${SYMBOLIZER_SOURCES} APPEND PROPERTY COMPILE_OPTIONS ${WITHOUT_COVERAGE_FLAGS_LIST})
 endif()
 
+# Coverage counters in the inner loop of the LZ4 compressor slow down every compressed block.
+if (WITH_COVERAGE)
+    set_property(SOURCE Compression/LZ4_compress_faster.cpp APPEND PROPERTY COMPILE_OPTIONS ${WITHOUT_COVERAGE_FLAGS_LIST})
+endif()
+
 target_link_libraries (clickhouse_common_io
         PRIVATE
             widechar_width
