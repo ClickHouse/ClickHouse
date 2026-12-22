@@ -6340,8 +6340,9 @@ void ClientBase::checkNamedTablesForAIReadOnlyTool(
     auto add_lookup = [&](const String & database_expression, const String & name_literal)
     {
         /// A table of a database with `lazy_load_tables` is listed with the `TableProxy` engine until
-        /// its first use; the engine it is declared with, which is what reading it loads, is the first
-        /// word of `engine_full`.
+        /// its first use. It is judged by the engine it is declared with, the first word of
+        /// `engine_full`, because that is what reading it loads. Without the grant to see its
+        /// definition `engine_full` is empty, the engine stays `TableProxy`, and the table is refused.
         add_branch(fmt::format(
             "SELECT 'table' AS kind, database AS db, name AS tbl, "
             "if(engine = 'TableProxy' AND engine_full != '', extract(engine_full, '^[A-Za-z0-9_]+'), engine) AS eng "
