@@ -439,6 +439,12 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
             return description && description->default_desc.kind == ColumnDefaultKind::Ephemeral;
         };
 
+        /// The same holds for the columns read by the previous steps (e.g. `a.size0` read for `PREWHERE`): an `EPHEMERAL`
+        /// column is never read, so a column with its name there is such a subcolumn.
+        for (const auto & column : combined_columns)
+            if (column.default_desc.kind == ColumnDefaultKind::Ephemeral && additional_columns.has(column.name))
+                additional_columns.erase(column.name);
+
         /// Convert columns list to block. And convert subcolumns to full columns.
         /// Defaults should be executed on full columns to get correct values for subcolumns.
         /// TODO: rewrite with columns interface. It will be possible after changes in ExpressionActions.

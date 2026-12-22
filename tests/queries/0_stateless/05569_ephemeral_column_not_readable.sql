@@ -98,3 +98,13 @@ SELECT id, v, `a.size0`, a FROM t_eph_default_collision_missing;
 SELECT id, `a.size0`, v FROM t_eph_default_collision_missing;
 SELECT id, v FROM t_eph_default_collision_missing;
 DROP TABLE t_eph_default_collision_missing;
+
+-- The same, when the stored subcolumn was read by `PREWHERE`, by a previous step of reading.
+DROP TABLE IF EXISTS t_eph_default_prewhere;
+CREATE TABLE t_eph_default_prewhere (id UInt8, b UInt64, a Array(UInt64), `a.size0` UInt64 EPHEMERAL b + 1) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_eph_default_prewhere (id, b, a) VALUES (1, 7, [10, 20]);
+ALTER TABLE t_eph_default_prewhere ADD COLUMN v UInt64 DEFAULT `a.size0`;
+SELECT b, v, length(a) FROM t_eph_default_prewhere PREWHERE length(a) = 2 SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT b, v, `a.size0` FROM t_eph_default_prewhere PREWHERE `a.size0` = 2;
+SELECT b, v FROM t_eph_default_prewhere PREWHERE `a.size0` = 2 WHERE v = 8;
+DROP TABLE t_eph_default_prewhere;
