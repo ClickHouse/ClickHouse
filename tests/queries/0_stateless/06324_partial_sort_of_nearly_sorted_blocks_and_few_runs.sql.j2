@@ -1,0 +1,44 @@
+-- A part of `06037_partial_sort_of_nearly_sorted_blocks` and `06046_partial_sort_of_blocks_of_few_runs`, which do not run under
+-- MSan: the blocks that take a way through `partial_sort` with a buffer (dropped elements, merged runs), at the limits where the
+-- way changes, and the array functions. MSan checks that the buffers are written before they are read.
+
+{% set rows = 10000 -%}
+
+{% set cases = [
+    ('sorted, 1% moved', 'if(intHash64(number) % 100 = 0, number + 300, number)', [10, 1500, 6000, 9999]),
+    ('reversed, 3% random', 'if(intHash64(number) % 33 = 0, toInt64(intHash64(number) % 10000), 10000 - number)', [10, 1500, 6000, 9999]),
+    ('a burst of large values', 'if(number >= 3000 AND number < 3100, 30000 + number, number)', [10, 1500, 6000, 9999]),
+    ('two runs', 'number % 5000', [2499, 2500, 5000, 5001, 9999]),
+    ('four descending runs', '2500 - number % 2500', [2499, 2500, 5000, 5001, 9999]),
+    ('eight runs', 'number % 1250', [2499, 2500, 5000, 5001, 9999]),
+] -%}
+
+{% for pattern_name, pattern, limits in cases -%}
+{% for direction, sort_function in [('ASC', 'arraySort'), ('DESC', 'arrayReverseSort')] -%}
+WITH (SELECT {{ sort_function }}(groupArray(k)) FROM (SELECT {{ pattern }} AS k FROM numbers({{ rows }}))) AS sorted
+SELECT 'integers, {{ pattern_name }}, {{ direction }}', arrayMap(x -> x.2, arraySort(groupArray((l, res = arraySlice(sorted, 1, l)))))
+FROM
+(
+{%- for limit in limits %}
+    SELECT {{ limit }} AS l, groupArray(k) AS res FROM (SELECT {{ pattern }} AS k FROM numbers({{ rows }}) ORDER BY k {{ direction }} LIMIT {{ limit }}){{ ' UNION ALL' if not loop.last }}
+{%- endfor %}
+)
+SETTINGS max_block_size = {{ rows }}, max_threads = 1;
+{% endfor -%}
+{% endfor -%}
+
+-- The functions that sort a part of an array.
+{% set array_cases = [
+    ('sorted, 1% moved', 'if(intHash64(number) % 100 = 0, number + 300, number)', [10, 1500, 6000, 9999]),
+    ('four descending runs', '2500 - number % 2500', [2500, 5000, 9999]),
+] -%}
+
+{% for pattern_name, pattern, limits in array_cases -%}
+WITH (SELECT groupArray(k) FROM (SELECT {{ pattern }} AS k FROM numbers({{ rows }}))) AS keys
+SELECT 'arrays, {{ pattern_name }}', [
+{%- for limit in limits %}
+    arraySlice(arrayPartialSort({{ limit }}, keys), 1, {{ limit }}) = arraySlice(arraySort(keys), 1, {{ limit }}),
+    arraySlice(arrayPartialReverseSort({{ limit }}, keys), 1, {{ limit }}) = arraySlice(arrayReverseSort(keys), 1, {{ limit }}){{ ',' if not loop.last }}
+{%- endfor %}]
+SETTINGS max_block_size = {{ rows }}, max_threads = 1;
+{% endfor -%}

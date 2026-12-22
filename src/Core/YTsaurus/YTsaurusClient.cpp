@@ -10,6 +10,7 @@
 #include <Formats/FormatFactory.h>
 #include <Interpreters/Context.h>
 #include <Common/HTTPHeaderFilter.h>
+#include <Common/StringUtils.h>
 #include <Core/Settings.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/JSON/Parser.h>
@@ -21,7 +22,9 @@
 #include <Common/ProfileEvents.h>
 
 
+#include <algorithm>
 #include <memory>
+#include <ranges>
 #include <utility>
 
 
@@ -184,7 +187,8 @@ ReadBufferPtr YTsaurusClient::executeQuery(const YTsaurusQueryPtr query, const R
             if (connection_info.enable_heavy_proxy_redirection && query->isHeavyQuery())
                 host_for_request = getHeavyProxyURI(host_for_request);
 
-            host_for_request.setPath(fmt::format("/api/{}/{}", connection_info.api_version, query->getQueryName()));
+            const auto api_version = query->getApiVersion().value_or(connection_info.api_version);
+            host_for_request.setPath(fmt::format("/api/{}/{}", api_version, query->getQueryName()));
 
             for (const auto & query_param : query->getQueryParameters())
             {
@@ -197,7 +201,7 @@ ReadBufferPtr YTsaurusClient::executeQuery(const YTsaurusQueryPtr query, const R
             if (request_throttler && request_throttler->throttle(1))
                 ProfileEvents::increment(ProfileEvents::YTsaurusLookupThrottled);
 
-            auto buf = createQueryRWBuffer(host_for_request, out_callback, query->getHTTPMethod());
+            auto buf = createQueryRWBuffer(host_for_request, out_callback, query->getHTTPMethod(), query->getYsonParameters());
             recently_used_url_index.store(url_index, std::memory_order_relaxed);
             return buf;
         }
@@ -235,7 +239,11 @@ YTsaurusClient::URI YTsaurusClient::getHeavyProxyURI(const URI& uri)
 }
 
 
-ReadBufferPtr YTsaurusClient::createQueryRWBuffer(const URI & uri, const ReadWriteBufferFromHTTP::OutStreamCallback & out_callback, const std::string & http_method)
+ReadBufferPtr YTsaurusClient::createQueryRWBuffer(
+    const URI & uri,
+    ReadWriteBufferFromHTTP::OutStreamCallback out_callback,
+    const std::string & http_method,
+    std::string_view yson_parameters)
 {
     std::string output_params = fmt::format("<uuid_mode=text_yql;complex_type_mode=positional;encode_utf8={}>", connection_info.encode_utf8  ?  "true" : "false");
     HTTPHeaderEntries http_headers{
@@ -246,6 +254,12 @@ ReadBufferPtr YTsaurusClient::createQueryRWBuffer(const URI & uri, const ReadWri
         {"X-YT-Header-Format", "<format=text>yson"},
         {"X-YT-Output-Format", fmt::format("{}json", output_params)},
     };
+
+    if (!yson_parameters.empty())
+    {
+        http_headers.emplace_back("X-YT-Input-Format", "yson");
+        out_callback = [body = String(yson_parameters)](WriteBuffer & out) { out.write(body.data(), body.size()); };
+    }
 
     Poco::Net::HTTPBasicCredentials creds;
     auto buf = BuilderRWBufferFromHTTP(uri)
@@ -288,6 +302,80 @@ Poco::Dynamic::Var YTsaurusClient::getNodeAttribute(const String & cypress_path,
     String attribute_path = cypress_path + "/@" + attribute_name;
     auto json = getMetadata(attribute_path);
     return json;
+}
+
+YTsaurusClient::PaginationInfo YTsaurusClient::getPaginationInfo(const String & path)
+{
+    const auto node = getNodeMetadata(path);
+    PaginationInfo result;
+    result.type = getNodeTypeFromAttributes(node);
+    if (result.type != YTsaurusNodeType::DYNAMIC_TABLE)
+        return result;
+
+    result.id = node->getValue<String>("id");
+    const String node_path = "#" + result.id;
+    const bool sorted = node->getValue<bool>("sorted");
+    if (sorted)
+    {
+        auto buf = executeQuery(std::make_shared<YTsaurusGenerateTimestampQuery>());
+        readIntText(result.timestamp.emplace(), *buf);
+        skipWhitespaceIfAny(*buf);
+        assertEOF(*buf);
+        if (!*result.timestamp)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "YTsaurus returned a zero read timestamp");
+    }
+
+    const auto schema = getNodeAttribute(node_path, "schema").extract<Poco::JSON::Object::Ptr>();
+    const auto columns = schema ? schema->getArray("$value") : nullptr;
+    if (!columns)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Missing schema for YTsaurus table {}", path);
+
+    for (const auto & item : *columns)
+    {
+        const auto & column = item.extract<Poco::JSON::Object::Ptr>();
+        const auto & name = result.column_names.emplace_back(column->getValue<String>("name"));
+        if (!column->has("sort_order"))
+            continue;
+
+        if (connection_info.encode_utf8 && !std::ranges::all_of(name, isASCII))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Set `encode_utf8` to 0 for YTsaurus pagination with non-ASCII key names");
+        if (column->getValue<String>("sort_order") != "ascending")
+            throw Exception(ErrorCodes::INCORRECT_DATA, "YTsaurus pagination requires ascending keys, found column {}", name);
+        if (column->getValue<String>("type") == "any")
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA, "YTsaurus pagination requires scalar key columns, but column {} has type {}",
+                name, column->optValue<String>("type_v3", "any"));
+        result.key_columns.push_back(name);
+    }
+    if (sorted != !result.key_columns.empty())
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Inconsistent YTsaurus sorting metadata for {}", path);
+    if (sorted)
+        return result;
+
+    auto tablets = getNodeAttribute(node_path, "tablets").extract<Poco::JSON::Array::Ptr>();
+    if (!tablets->size())
+        return result;
+
+    auto buf = executeQuery(std::make_shared<YTsaurusGetTabletInfosQuery>(node_path, tablets->size()));
+    String json;
+    readStringUntilEOF(json, *buf);
+    auto ranges = Poco::JSON::Parser().parse(json).extract<Poco::JSON::Object::Ptr>()->getArray("tablets");
+    if (!ranges || ranges->size() != tablets->size())
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Expected row ranges for {} tablets in YTsaurus table {}", tablets->size(), path);
+    result.tablets.reserve(tablets->size());
+    for (const auto [info, counts] : std::views::zip(*tablets, *ranges))
+    {
+        const auto & tablet = info.extract<Poco::JSON::Object::Ptr>();
+        if (tablet->getValue<size_t>("index") != result.tablets.size())
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected tablet index in YTsaurus table {}", path);
+        const auto & range = counts.extract<Poco::JSON::Object::Ptr>();
+        const auto begin = range->getValue<Int64>("trimmed_row_count");
+        const auto end = range->getValue<Int64>("total_row_count");
+        if (begin < 0 || end < begin)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid YTsaurus tablet row range [{}, {})", begin, end);
+        result.tablets.push_back({tablet->getValue<String>("tablet_id"), static_cast<UInt64>(begin), static_cast<UInt64>(end)});
+    }
+    return result;
 }
 
 YTsaurusClient::SchemaDescription YTsaurusClient::getTableSchema(const String & cypress_path)
