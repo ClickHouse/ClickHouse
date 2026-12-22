@@ -42,7 +42,10 @@ void AdaptiveRowArguments::addColumn(const IColumn & column, const ColumnIndex *
 
     const auto * sparse = typeid_cast<const ColumnSparse *>(&column);
     if (!sparse && !indexes)
-        return addParts(column, nullptr);
+    {
+        addParts(column, nullptr);
+        return;
+    }
 
     chassert(!sparse || !indexes);
     if (used_indirect_rows == indirect_rows.size())

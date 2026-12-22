@@ -310,7 +310,8 @@ void Aggregator::executeFrozenImpl(
             /// and the other kernels reuse the last probe. Neither caches mapped values.
             IndexedKeyStateOf<LocalMethod> state(
                 nullptr, /*memoizes=*/false, inputs.keyColumns(), *indexes, key_sizes, aggregation_state_cache);
-            return probe(state);
+            probe(state);
+            return;
         }
     }
 
@@ -326,7 +327,8 @@ void Aggregator::executeFrozenImpl(
         if (!inputs.keysAreConstant() && ColumnsHashing::keysOutgrowCache<State>(row_end))
         {
             ColumnsHashing::ChunkedState<State> state(inputs.keyColumns(), key_sizes, aggregation_state_cache);
-            return probe(state);
+            probe(state);
+            return;
         }
     }
     State state(inputs.keyColumns(), key_sizes, aggregation_state_cache);
