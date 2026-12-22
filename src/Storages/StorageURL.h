@@ -136,6 +136,9 @@ protected:
         bool check_redirect_access_ = false,
         bool is_replayed_definition_ = false);
 
+    /// A stored definition loads with the format `auto` when its detection fails. Throws for such a table.
+    void checkFormatResolved(const ContextPtr & context) const;
+
     String uri;
     CompressionMethod compression_method;
     String format_name;

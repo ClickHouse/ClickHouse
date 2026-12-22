@@ -1244,7 +1244,7 @@ def test_stored_url_table_headers_with_forbidden_authorization(table_name, creat
 
 
 @pytest.mark.parametrize(
-    "table_name, definition, remove_format, secret",
+    "table_name, definition, remove_format, secret, refusal",
     [
         # Older versions stored a table created with format `auto` without a format, so its load infers the format.
         pytest.param(
@@ -1253,6 +1253,7 @@ def test_stored_url_table_headers_with_forbidden_authorization(table_name, creat
             "'http://resolver:8087/data/no_extension/part1', 'TSV', headers('Authorization'='Bearer probe'))",
             True,
             "Bearer probe",
+            None,
             id="engine_without_format",
         ),
         # The userinfo is sent in the `Authorization` header.
@@ -1261,7 +1262,27 @@ def test_stored_url_table_headers_with_forbidden_authorization(table_name, creat
             "(x UInt64) ENGINE = URL('http://user:pass@resolver:8087/data/no_extension/part1', 'TSV')",
             True,
             "user:pass",
+            None,
             id="engine_with_userinfo_without_format",
+        ),
+        # The first option is down, so the inference moves on to the second one, which sends the userinfo.
+        pytest.param(
+            "url_failover_userinfo_without_format",
+            "(x UInt64) ENGINE = URL("
+            "'http://127.0.0.1:1/data/no_extension/part1|http://user:pass@resolver:8087/data/no_extension/part1', 'TSV')",
+            True,
+            "user:pass",
+            None,
+            id="engine_failover_with_userinfo_without_format",
+        ),
+        # The endpoint is down: no header is forbidden, but the format cannot be inferred either.
+        pytest.param(
+            "url_endpoint_down_without_format",
+            "(x UInt64) ENGINE = URL('http://127.0.0.1:1/data/no_extension/part1', 'TSV')",
+            True,
+            None,
+            "Connection refused",
+            id="engine_endpoint_down_without_format",
         ),
         # With a structure argument the table builds its storage at load.
         pytest.param(
@@ -1270,11 +1291,20 @@ def test_stored_url_table_headers_with_forbidden_authorization(table_name, creat
             "'http://resolver:8087/data/2025/part1.tsv', 'TSV', 'x UInt64', headers('Authorization'='Bearer probe'))",
             False,
             "Bearer probe",
+            None,
             id="table_function_with_structure",
         ),
     ],
 )
-def test_stored_url_table_restart_with_forbidden_authorization(table_name, definition, remove_format, secret):
+def test_stored_url_table_restart_with_forbidden_authorization(table_name, definition, remove_format, secret, refusal):
+    def assert_refused(error):
+        if refusal is None:
+            assert_authorization_forbidden(error, secret=secret)
+        else:
+            assert refusal in error, error
+
+    # Otherwise an unreachable option is retried with a backoff in every statement.
+    no_retries = {"http_max_tries": 1}
     stored_definition = definition.replace(", 'TSV'", "") if remove_format else definition
     fresh_table_name = f"{table_name}_fresh"
     node1.query(f"DROP TABLE IF EXISTS {table_name}")
@@ -1306,22 +1336,28 @@ def test_stored_url_table_restart_with_forbidden_authorization(table_name, defin
                 f"INSERT INTO {table_name} SELECT 1",
                 f"SELECT count() FROM {table_name}",
             ):
-                assert_authorization_forbidden(node1.query_and_get_error(query), secret=secret)
+                assert_refused(node1.query_and_get_error(query, settings=no_retries))
             node1.query(f"DETACH TABLE {table_name}")
-            node1.query(f"ATTACH TABLE {table_name}")
-            assert_authorization_forbidden(node1.query_and_get_error(f"SELECT * FROM {table_name}"), secret=secret)
+            node1.query(f"ATTACH TABLE {table_name}", settings=no_retries)
+            assert_refused(node1.query_and_get_error(f"SELECT * FROM {table_name}", settings=no_retries))
             # A fresh definition is still refused at once.
             for statement in (
                 f"CREATE TABLE {fresh_table_name} {stored_definition}",
                 f"ATTACH TABLE {fresh_table_name} UUID '{uuid.uuid4()}' {stored_definition}",
             ):
-                assert_authorization_forbidden(node1.query_and_get_error(statement), secret=secret)
+                assert_refused(node1.query_and_get_error(statement, settings=no_retries))
             assert authorization_requests() == 0
 
-        # Without the ban an unresolved format is inferred again at load.
+        if remove_format and refusal is None:
+            # The format could be inferred now, but it stays unresolved until the table is attached again.
+            error = node1.query_and_get_error(f"SELECT * FROM {table_name}", settings=no_retries)
+            assert "run DETACH TABLE" in error, error
         node1.query(f"DETACH TABLE {table_name}")
-        node1.query(f"ATTACH TABLE {table_name}")
-        assert node1.query(f"SELECT * FROM {table_name} ORDER BY ALL") == "1\n2\n"
+        node1.query(f"ATTACH TABLE {table_name}", settings=no_retries)
+        if refusal is None:
+            assert node1.query(f"SELECT * FROM {table_name} ORDER BY ALL", settings=no_retries) == "1\n2\n"
+        else:
+            assert_refused(node1.query_and_get_error(f"SELECT * FROM {table_name}", settings=no_retries))
     finally:
         node1.query(f"DROP TABLE IF EXISTS {table_name}")
         node1.query(f"DROP TABLE IF EXISTS {fresh_table_name}")
