@@ -7,14 +7,15 @@
 #include <Columns/IColumn_fwd.h>
 #include <Core/Block_fwd.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
+#include <Formats/FormatEncodingWorkers.h>
 #include <Interpreters/Context_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/threadPoolCallbackRunner.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
 
+#include <atomic>
 #include <future>
 #include <map>
 
@@ -27,6 +28,7 @@ namespace DB
 {
 
 class FileNamesGenerator;
+using FormatEncodingRunnerPtr = std::shared_ptr<FormatEncodingRunner>;
 
 /// Theta sketches of the distinct values of the written columns, published per snapshot as the
 /// `apache-datasketches-theta-v1` blobs of an Iceberg Puffin statistics file.
@@ -34,7 +36,7 @@ class IcebergColumnSketches
 {
 public:
     /// Sketches the columns of `header` whose type has an Iceberg single-value serialization.
-    IcebergColumnSketches(const Block & header, const Poco::JSON::Array::Ptr & schema_fields);
+    IcebergColumnSketches(const Block & header, const Poco::JSON::Array::Ptr & schema_fields, const ContextPtr & context);
     ~IcebergColumnSketches();
 
     /// `columns` start with the columns of the header, in its order.
@@ -47,10 +49,17 @@ public:
 private:
     struct ColumnSketch;
 
+    void sketchUnclaimedColumns();
+    /// Sketches what is left of the current chunk and waits for the workers. Throws if an update failed.
+    void finishChunk();
+
+    const FormatEncodingRunnerPtr encoding_runner;
     std::vector<ColumnSketch> sketches;
+    /// The first sketch that no thread has claimed for the current chunk.
+    std::atomic<size_t> next_sketch{0};
     bool failed = false;
-    /// Declared after `sketches`, so its destructor waits for the tasks updating them first.
-    ThreadPoolCallbackRunnerLocal<void> runner;
+    /// The workers of the current chunk. Declared last, so its destructor waits for them first.
+    std::optional<FormatEncodingWorkers> workers;
 };
 
 /// Whether a commit writes statistics: `iceberg_write_table_statistics_ndv` is on, and the catalog is not transactional.

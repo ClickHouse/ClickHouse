@@ -11510,7 +11510,7 @@ writing them sorted. Past it, the largest buffer is written early as a smaller s
     DECLARE(Bool, iceberg_write_table_statistics_ndv, true, R"(
 A commit to an Iceberg table records the number of distinct values of each column in the table statistics of its
 snapshot, for [`use_iceberg_table_statistics_ndv`](#use_iceberg_table_statistics_ndv). It records none if the current
-snapshot of the table has rows but no such statistics, for example in a table written before 26.12. A commit to a
+snapshot of the table has rows but no such statistics, for example in a table written before 27.1. A commit to a
 table in a REST or Unity catalog records none. It throws instead if this setting is enabled with `SET`, a `SETTINGS`
 clause or a settings profile. Available since version 26.12.
 )", BETA, \

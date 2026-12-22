@@ -6,6 +6,7 @@
 #include <Core/Block.h>
 #include <Core/Settings.h>
 #include <Databases/DataLake/ICatalog.h>
+#include <Formats/FormatEncodingRunner.h>
 #include <IO/SharedThreadPools.h>
 #include <Interpreters/Context.h>
 #include <Processors/Formats/Impl/Puffin/PuffinThetaSketch.h>
@@ -13,6 +14,7 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/logger_useful.h>
+#include <base/scope_guard.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/WriteBufferFromString.h>
@@ -52,10 +54,15 @@ struct IcebergColumnSketches::ColumnSketch
     size_t position;
     Int32 field_id;
     PuffinColumnThetaSketch sketch;
+    /// The column of the current chunk, until a thread claims it.
+    ColumnPtr column;
 };
 
-IcebergColumnSketches::IcebergColumnSketches(const Block & header, const Poco::JSON::Array::Ptr & schema_fields)
-    : runner((getFormatEncodingThreadPool().initializeWithDefaultSettingsIfNotInitialized(), getFormatEncodingThreadPool().get()), ThreadName::FORMAT_ENCODER)
+IcebergColumnSketches::IcebergColumnSketches(
+    const Block & header, const Poco::JSON::Array::Ptr & schema_fields, const ContextPtr & context)
+    : encoding_runner(
+          context->hasQueryContext() ? context->getFormatEncodingRunner()
+                                     : std::make_shared<FormatEncodingRunner>(context->getSettingsRef()))
 {
     std::unordered_map<String, Int32> field_name_to_id;
     for (unsigned i = 0; i < schema_fields->size(); ++i)
@@ -69,7 +76,7 @@ IcebergColumnSketches::IcebergColumnSketches(const Block & header, const Poco::J
         if (!PuffinColumnThetaSketch::isSupportedType(column.type))
             continue;
         if (const auto it = field_name_to_id.find(column.name); it != field_name_to_id.end())
-            sketches.push_back({position, it->second, PuffinColumnThetaSketch(column.type)});
+            sketches.push_back({position, it->second, PuffinColumnThetaSketch(column.type), nullptr});
     }
 }
 
@@ -77,36 +84,52 @@ IcebergColumnSketches::~IcebergColumnSketches() = default;
 
 void IcebergColumnSketches::update(const Columns & columns)
 {
-    /// One task per column, running while the writer goes on with the next chunk, which waits for them here.
+    if (failed)
+        return;
+    /// The workers sketch the chunk while the writer goes on with it. The next `update` or `finish` does what is left.
     /// A failure must not fail the write, so it only stops the sketches from being published.
     try
     {
-        runner.waitForAllToFinishAndRethrowFirstError();
-        if (failed)
-            return;
-        /// Makes the append in `enqueueAndKeepTrack` non-allocating, so a scheduled task is always tracked.
-        runner.reserve(sketches.size());
+        finishChunk();
         for (auto & column_sketch : sketches)
-        {
-            runner.enqueueAndKeepTrack([&column_sketch, column = columns[column_sketch.position]]
-            {
-                column_sketch.sketch.update(*column);
-            });
-        }
+            column_sketch.column = columns[column_sketch.position];
+        next_sketch = 0;
+        workers.emplace(*encoding_runner, encoding_runner->maxThreads(), [this] { sketchUnclaimedColumns(); });
+        workers->wake(sketches.size());
     }
     catch (...)
     {
         tryLogCurrentException(
             getLogger("IcebergTableStatisticsNdv"), "Cannot update the column sketches, no statistics will be written");
         failed = true;
+        sketches.clear();
     }
+}
+
+void IcebergColumnSketches::sketchUnclaimedColumns()
+{
+    for (size_t i = next_sketch++; i < sketches.size(); i = next_sketch++)
+    {
+        const auto column = std::move(sketches[i].column);
+        sketches[i].sketch.update(*column);
+    }
+}
+
+void IcebergColumnSketches::finishChunk()
+{
+    if (!workers)
+        return;
+    SCOPE_EXIT({ workers.reset(); });
+    sketchUnclaimedColumns();
+    workers->stop();
+    workers->rethrowException();
 }
 
 IcebergColumnSketches::Finished IcebergColumnSketches::finish()
 {
-    runner.waitForAllToFinishAndRethrowFirstError();
     if (failed)
         return {};
+    finishChunk();
     std::map<Int32, String> result;
     for (const auto & column : sketches)
         result.emplace(column.field_id, column.sketch.serialize().bytes);

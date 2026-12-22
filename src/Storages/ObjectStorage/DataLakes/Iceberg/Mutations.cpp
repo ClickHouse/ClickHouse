@@ -427,7 +427,7 @@ static UpdatedDataFiles writeUpdatedDataFiles(
     auto header = interpreter->getUpdatedHeader();
     auto update_sample_block = getNonVirtualColumns(header, /*remove_low_cardinality=*/ true);
     if (write_statistics)
-        updated_rows_sketches = std::make_unique<IcebergColumnSketches>(update_sample_block, data_schema->getArray(Iceberg::f_fields));
+        updated_rows_sketches = std::make_unique<IcebergColumnSketches>(update_sample_block, data_schema->getArray(Iceberg::f_fields), context);
     if (preserve_row_lineage)
     {
         data_schema = addRowLineageFields(data_schema);

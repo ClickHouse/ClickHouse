@@ -461,7 +461,7 @@ std::unique_ptr<IcebergColumnSketches> IcebergWriteSession::createColumnSketches
 {
     if (!write_column_sketches)
         return nullptr;
-    return std::make_unique<IcebergColumnSketches>(*sample_block, current_schema->getArray(Iceberg::f_fields));
+    return std::make_unique<IcebergColumnSketches>(*sample_block, current_schema->getArray(Iceberg::f_fields), context);
 }
 
 IcebergColumnSketches::Finished IcebergWriteSession::finishColumnSketches(IcebergColumnSketches & sketches) const
@@ -706,6 +706,8 @@ void IcebergStorageSink::finalizeBuffers()
     /// A sink which got an error does not get here: neither its files nor its sketches are committed.
     if (column_sketches)
         session->addColumnSketches(*column_sketches);
+    /// Releases the threads of the encoding runner before the commit.
+    column_sketches.reset();
     releaseBuffers();
     /// The writers are finished, and stay in the session to be committed.
     writer_per_partition_key.clear();

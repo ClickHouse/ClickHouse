@@ -1427,7 +1427,7 @@ void compactIcebergTable(
         }
         std::optional<IcebergColumnSketches> column_sketches;
         if (shouldWriteIcebergTableStatisticsNdv(context_, /*catalog=*/ nullptr))
-            column_sketches.emplace(*sample_block_, plan.current_schema_fields);
+            column_sketches.emplace(*sample_block_, plan.current_schema_fields, context_);
 
         auto old_files = getOldFiles(object_storage_, persistent_table_components.table_path, plan);
         writeDataFiles(
