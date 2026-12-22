@@ -549,6 +549,11 @@ static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant
     if (from_type->equals(*expr_type))
         return constant_node->getValue();
 
+    /// A comparison parses a constant `String` as the other side's type, e.g. `s <= 10` compares numbers, not strings.
+    auto is_string = [](const IDataType & type) { return isStringOrFixedString(type); };
+    if (anyInTypeTree(*expr_type, is_string) && !anyInTypeTree(*from_type, is_string))
+        return std::nullopt;
+
     /// The constant becomes a bound the fold compares exactly, so a lossy conversion forgoes the fold.
     auto converted = tryConvertFieldToTypeExact(constant_node->getValue(), *expr_type, from_type.get());
     if (converted.isNull() || isParsedDifferentlyByComparison(constant_node, expr_type, converted, context))
@@ -2298,9 +2303,7 @@ private:
             }
 
             /// Both sides are non-constant (or the constant is NULL-valued) — keep as-is.
-            /// Same when both sides are constant: the comparison may parse a `String` side as the other's type
-            /// (e.g. `[10] >= '[5]'` compares arrays), which the conversion to the expression type does not follow.
-            if (!constant || expression->as<ConstantNode>())
+            if (!constant)
             {
                 all_operands.emplace_back(argument_index, argument);
                 ++argument_index;
