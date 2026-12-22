@@ -20,6 +20,7 @@
 #include <IO/S3Defines.h>
 #include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/JIT/JITCompilationSlots.h>
 #include <Interpreters/ProcessList.h>
 #include <Server/ConnectionRegistry.h>
 #include <Storages/MarkCache.h>
@@ -891,6 +892,13 @@ This setting can be modified at runtime and will take effect immediately.
     DECLARE(UInt64, compiled_expression_cache_size, DEFAULT_COMPILED_EXPRESSION_CACHE_MAX_SIZE, R"(Sets the cache size (in bytes) for [compiled expressions](/concepts/features/performance/caches/caches).)", 0) \
     \
     DECLARE(UInt64, compiled_expression_cache_elements_size, DEFAULT_COMPILED_EXPRESSION_CACHE_MAX_ENTRIES, R"(Sets the cache size (in elements) for [compiled expressions](/concepts/features/performance/caches/caches).)", 0) \
+    DECLARE(UInt64, max_concurrent_jit_compilations, 0, R"(
+The maximum number of JIT compilations that run at the same time in the server, counting the compilations of expressions, aggregate functions, sort descriptions and regular expressions together. A compilation that would go over the limit waits until another one ends. `KILL QUERY` stops the wait, and so does `max_execution_time` when `timeout_overflow_mode` is `throw`. The profile event `CompileWaitMicroseconds` counts the time spent waiting.
+
+Value `0` means no limit.
+
+This setting can be modified at runtime and will take effect immediately.
+)", 0) \
     DECLARE(UInt64, point_in_polygon_cache_size, DEFAULT_POINT_IN_POLYGON_CACHE_MAX_SIZE, R"(
 Maximum size in bytes of the cache of preprocessed polygons used by the function `pointInPolygon` with a constant polygon argument.
 Entries above the limit are evicted in least recently used order.
@@ -4089,6 +4097,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"max_concurrent_select_queries",
             {std::to_string(context->getProcessList().getMaxSelectQueriesAmount()), ChangeableWithoutRestart::Yes}},
             {"max_waiting_queries", {std::to_string(context->getProcessList().getMaxWaitingQueriesAmount()), ChangeableWithoutRestart::Yes}},
+            {"max_concurrent_jit_compilations", {std::to_string(JITCompilationSlots::instance().getMaxConcurrent()), ChangeableWithoutRestart::Yes}},
             {"concurrent_threads_soft_limit_num", {std::to_string(context->getConcurrentThreadsSoftLimitNum()), ChangeableWithoutRestart::Yes}},
             {"concurrent_threads_soft_limit_ratio_to_cores", {std::to_string(context->getConcurrentThreadsSoftLimitRatioToCores()), ChangeableWithoutRestart::Yes}},
             {"concurrent_threads_scheduler", {context->getConcurrentThreadsScheduler(), ChangeableWithoutRestart::Yes}},

@@ -106,6 +106,7 @@
 #include <Interpreters/loadMetadata.h>
 #include <Interpreters/registerInterpreters.h>
 #include <Interpreters/JIT/CompiledExpressionCache.h>
+#include <Interpreters/JIT/JITCompilationSlots.h>
 #include <Access/AccessControl.h>
 #include <Access/ContextAccess.h>
 #include <Access/User.h>
@@ -370,6 +371,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 max_backups_io_thread_pool_free_size;
     extern const ServerSettingsUInt64 max_backups_io_thread_pool_size;
     extern const ServerSettingsUInt64 max_concurrent_insert_queries;
+    extern const ServerSettingsUInt64 max_concurrent_jit_compilations;
     extern const ServerSettingsUInt64 max_concurrent_queries;
     extern const ServerSettingsUInt64 max_concurrent_select_queries;
     extern const ServerSettingsInt32 max_connections;
@@ -3078,6 +3080,7 @@ try
             global_context->getProcessList().setMaxInsertQueriesAmount(new_server_settings[ServerSetting::max_concurrent_insert_queries]);
             global_context->getProcessList().setMaxSelectQueriesAmount(new_server_settings[ServerSetting::max_concurrent_select_queries]);
             global_context->getProcessList().setMaxWaitingQueriesAmount(new_server_settings[ServerSetting::max_waiting_queries]);
+            JITCompilationSlots::instance().setMaxConcurrent(new_server_settings[ServerSetting::max_concurrent_jit_compilations]);
 
             if (config().has("keeper_server"))
             {
@@ -3731,6 +3734,7 @@ try
 
     /// Limit on total number of concurrently executed queries.
     global_context->getProcessList().setMaxSize(server_settings[ServerSetting::max_concurrent_queries]);
+    JITCompilationSlots::instance().setMaxConcurrent(server_settings[ServerSetting::max_concurrent_jit_compilations]);
 
     /// Load global settings from default_profile and system_profile.
     global_context->setDefaultProfiles(config());

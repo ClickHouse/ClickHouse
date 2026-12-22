@@ -38,6 +38,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/formatReadable.h>
 #include <Core/Types.h>
+#include <Interpreters/JIT/JITCompilationSlots.h>
 
 
 #if USE_GPU
@@ -563,6 +564,10 @@ CHJIT::~CHJIT() = default;
 
 CHJIT::CompiledModule CHJIT::compileModule(std::function<void (llvm::Module &)> compile_function, bool slp_vectorization)
 {
+    /// Waits while `max_concurrent_jit_compilations` compilations run. Taken before the machine and given back after it, so
+    /// the limit also bounds the number of machines.
+    auto slot = JITCompilationSlots::instance().acquireForCurrentQuery();
+
     /// The machine that the instance keeps, unless another compilation uses it. Nobody waits for this lock.
     if (kept_target_machine_lock.try_lock())
     {

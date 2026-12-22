@@ -46,7 +46,8 @@ class JITSymbolResolver;
   * CHJIT interface is thread safe, that means all functions can be called from multiple threads and state of CHJIT instance
   * will not be broken.
   * Compilations run in parallel: each one optimizes and generates code with a `TargetMachine` of its own, and only
-  * linking and the bookkeeping of compiled modules are serialized.
+  * linking and the bookkeeping of compiled modules are serialized. The server setting `max_concurrent_jit_compilations`
+  * limits how many run at once, in all instances together, see `JITCompilationSlots`.
   * It is client responsibility to be sure and do not use compiled code after it was released.
   *
   * An instance is shared by all queries, and what it keeps (compiled code, symbols, a machine) is the server's, see

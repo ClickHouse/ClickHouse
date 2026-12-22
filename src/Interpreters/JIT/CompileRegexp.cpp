@@ -47,6 +47,8 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CANNOT_COMPILE_CODE;
+    extern const int QUERY_WAS_CANCELLED;
+    extern const int TIMEOUT_EXCEEDED;
 }
 
 using namespace RegexpJIT;
@@ -1352,6 +1354,12 @@ RegexpJITMatcher getRegexpJITMatcher(
     }
     catch (...)
     {
+        /// Not a failure to compile: the query was killed, or ran out of time, while it waited for a slot of
+        /// `max_concurrent_jit_compilations`. It stops rather than going on with RE2.
+        const int code = getCurrentExceptionCode();
+        if (code == ErrorCodes::QUERY_WAS_CANCELLED || code == ErrorCodes::TIMEOUT_EXCEEDED)
+            throw;
+
         /// A failure to compile is not a correctness problem - the caller falls back to RE2.
         tryLogCurrentException(getLogger("CompileRegexp"), "Failed to JIT-compile a regular expression, falling back to RE2");
         return {};
