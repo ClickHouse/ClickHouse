@@ -485,7 +485,9 @@ void optimizeJoinByShards(QueryPlan::Node & root)
 
             auto * hash_join = typeid_cast<HashJoin *>(join.get());
             auto * full_sorting_merge_join = typeid_cast<FullSortingMergeJoin *>(join.get());
-            bool is_algo_supported = hash_join || full_sorting_merge_join;
+            /// A key above a join with private labels can have the spelling of a column of a source below it, so
+            /// such a join ends the chain.
+            bool is_algo_supported = (hash_join || full_sorting_merge_join) && !join_step->hasPrivateLabels();
 
             bool can_split_left_table = frame.results.front() != std::nullopt && is_algo_supported && !join->hasDelayedBlocks();
             // std::cerr << "can_split_left_table " << can_split_left_table << std::endl;

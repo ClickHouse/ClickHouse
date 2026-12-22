@@ -235,7 +235,8 @@ QueryPlan::Node * findReadingStep(QueryPlan::Node & node, FindReadingStepContext
     if (data.read_in_order_through_join)
     {
         const IJoin * join_ptr = nullptr;
-        if (const auto * join_step = typeid_cast<const JoinStep *>(step))
+        /// A sort column above a join with private labels can have the spelling of a column of the reading step.
+        if (const auto * join_step = typeid_cast<const JoinStep *>(step); join_step && !join_step->hasPrivateLabels())
             join_ptr = join_step->getJoin().get();
         if (const auto * join_step = typeid_cast<const FilledJoinStep *>(step))
         {

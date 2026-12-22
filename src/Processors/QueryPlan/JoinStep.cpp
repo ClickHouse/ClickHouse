@@ -131,6 +131,27 @@ VectorWithMemoryTracking<size_t> getPermutationForBlock(
     return permutation;
 }
 
+/// The position in `block` of each column that the join returns. The names of the two input headers are unique
+/// together, so the name of a column in its header finds it in `block`.
+VectorWithMemoryTracking<size_t> getPermutationForOutputs(const Block & block, const JoinSpec & spec)
+{
+    VectorWithMemoryTracking<size_t> permutation;
+    permutation.reserve(spec.outputs.size());
+    for (const auto & output : spec.outputs)
+    {
+        const auto & header = output.side == JoinTableSide::Left ? *spec.left_header : *spec.right_header;
+        permutation.push_back(block.getPositionByName(header.getByPosition(output.position).name));
+    }
+
+    bool is_trivial = permutation.size() == block.columns();
+    for (size_t position = 0; is_trivial && position < permutation.size(); ++position)
+        is_trivial = permutation[position] == position;
+    if (is_trivial)
+        return {};
+
+    return permutation;
+}
+
 }
 
 JoinStep::JoinStep(
@@ -243,7 +264,7 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
         return processor;
     };
 
-    auto column_permutation = getPermutationForBlock(joined_pipeline->getHeader(), lhs_header, rhs_header, required_output);
+    auto column_permutation = getOutputPermutation(joined_pipeline->getHeader(), lhs_header, rhs_header);
     if (!column_permutation.empty())
     {
         joined_pipeline->addSimpleTransform([&](const SharedHeader & header)
@@ -678,11 +699,24 @@ void JoinStep::updateOutputHeader()
 
     join_algorithm_header = std::make_shared<const Block>(JoiningTransform::transformHeader(*input_headers[0], join));
 
-    auto column_permutation = getPermutationForBlock(*join_algorithm_header, *input_headers[0], *input_headers[1], required_output);
+    auto column_permutation = getOutputPermutation(*join_algorithm_header, *input_headers[0], *input_headers[1]);
     if (!column_permutation.empty())
         output_header = std::make_shared<const Block>(ColumnPermuteTransform::permute(*join_algorithm_header, column_permutation));
     else
         output_header = join_algorithm_header;
+
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+    if (join_spec)
+        checkHeaderLayout(*output_header, *join_spec->result_header, "JoinStep");
+#endif
+}
+
+VectorWithMemoryTracking<size_t> JoinStep::getOutputPermutation(
+    const Block & algorithm_header, const Block & left_header, const Block & right_header) const
+{
+    if (join_spec)
+        return getPermutationForOutputs(algorithm_header, *join_spec);
+    return getPermutationForBlock(algorithm_header, left_header, right_header, required_output);
 }
 
 static ITransformingStep::Traits getStorageJoinTraits()

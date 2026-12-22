@@ -27,6 +27,10 @@ const FullSortingMergeJoin * getMemberJoin(const QueryPlan::Node & node)
     if (!join_step || node.children.size() != 2)
         return nullptr;
 
+    /// The step that replaces the group does not keep `JoinStep::hasPrivateLabels`.
+    if (join_step->hasPrivateLabels())
+        return nullptr;
+
     const auto & join = join_step->getJoin();
     const auto * merge_join = typeid_cast<const FullSortingMergeJoin *>(join.get());
     if (!merge_join || merge_join->isParallel())

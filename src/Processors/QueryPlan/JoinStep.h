@@ -128,6 +128,11 @@ public:
 private:
     void updateOutputHeader() override;
 
+    /// The positions in the header of the algorithm of the columns that the step returns. Empty when they are all
+    /// its columns in their order.
+    [[nodiscard]] VectorWithMemoryTracking<size_t> getOutputPermutation(
+        const Block & algorithm_header, const Block & left_header, const Block & right_header) const;
+
     /// Header that expected to be returned from IJoin
     SharedHeader join_algorithm_header;
     String join_readable_relation_name;
@@ -143,6 +148,7 @@ private:
     size_t min_block_size_bytes;
     size_t max_streams;
 
+    /// The names of the columns that the step returns when it has no specification.
     const NameSet required_output;
     SetWithMemoryTracking<size_t> columns_to_remove;
     JoinLocality locality = JoinLocality::Unspecified;
@@ -157,7 +163,14 @@ private:
     /// Runtime filters were installed for this join, see `clone`.
     bool has_runtime_filters = false;
 
+    bool has_private_labels = false;
+
 public:
+    /// Some names of the input headers are labels that the lowering of the logical join made for this step.
+    /// A column below an input can have the spelling of a label, so a proof by names must not cross this step.
+    [[nodiscard]] bool hasPrivateLabels() const { return has_private_labels; }
+    void setHasPrivateLabels(bool value) { has_private_labels = value; }
+
     /// Check if disjunction optimization was already applied to this JoinStep
     [[nodiscard]] bool isDisjunctionsOptimizationApplied() const { return disjunctions_optimization_applied; }
 
