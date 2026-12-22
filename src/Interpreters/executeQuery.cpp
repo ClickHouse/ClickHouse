@@ -344,6 +344,19 @@ static void checkASTSizeLimits(const IAST & ast, const Settings & settings)
 }
 
 
+String logCommentForLogging(const Settings & settings)
+{
+    String comment = settings[Setting::log_comment];
+    if (comment.empty())
+        return comment;
+    comment = wipeSensitiveDataAndCutToLength(std::move(comment), 0, true);
+    maskCredentialsInText(comment);
+    /// `max_query_size = 0` means "unlimited" everywhere else, so it must not truncate the comment to nothing.
+    if (settings[Setting::max_query_size] != 0 && comment.size() > settings[Setting::max_query_size])
+        comment.resize(settings[Setting::max_query_size]);
+    return comment;
+}
+
 /// Log query into text log (not into system table).
 static void logQuery(const String & query, ContextPtr context, bool internal, QueryProcessingStage::Enum stage)
 {
@@ -359,12 +372,7 @@ static void logQuery(const String & query, ContextPtr context, bool internal, Qu
         const auto & initial_query_id = client_info.initial_query_id;
         const auto & current_user = client_info.current_user;
 
-        String comment = context->getSettingsRef()[Setting::log_comment];
-        size_t max_query_size = context->getSettingsRef()[Setting::max_query_size];
-
-        if (max_query_size != 0 && comment.size() > max_query_size)
-            comment.resize(max_query_size);
-
+        String comment = logCommentForLogging(context->getSettingsRef());
         if (!comment.empty())
             comment = fmt::format(" (comment: {})", comment);
 
@@ -712,10 +720,7 @@ QueryLogElement logQueryStart(
         else if (interpreter)
             interpreter->extendQueryLogElem(elem, query_ast, context, query_database, query_table);
 
-        elem.log_comment = settings[Setting::log_comment];
-        /// `max_query_size = 0` means "unlimited" everywhere else, so it must not truncate the comment to nothing.
-        if (settings[Setting::max_query_size] != 0 && elem.log_comment.size() > settings[Setting::max_query_size])
-            elem.log_comment.resize(settings[Setting::max_query_size]);
+        elem.log_comment = logCommentForLogging(settings);
 
         if (elem.type >= settings[Setting::log_queries_min_type] && !settings[Setting::log_queries_min_query_duration_ms].totalMilliseconds())
         {
@@ -1459,10 +1464,7 @@ void logExceptionBeforeStart(
     elem.http_handler_name = context->getHTTPHandlerName();
     elem.http_request_url = httpRequestURLForLogging(context);
 
-    elem.log_comment = settings[Setting::log_comment];
-    /// `max_query_size = 0` means "unlimited" everywhere else, so it must not truncate the comment to nothing.
-    if (settings[Setting::max_query_size] != 0 && elem.log_comment.size() > settings[Setting::max_query_size])
-        elem.log_comment.resize(settings[Setting::max_query_size]);
+    elem.log_comment = logCommentForLogging(settings);
 
     if (auto txn = context->getCurrentTransaction())
         elem.tid = txn->tid;
@@ -4397,54 +4399,63 @@ static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCr
 /// if it still exists, under its current name.
 static void dropFuzzedCopy(const FuzzedCopy & copy, const ContextPtr & context)
 {
-    try
+    /// A killed waiting drop can stop part way (e.g. after a view's inner table), so a copy still there is dropped without waiting.
+    for (const bool wait : {true, false})
     {
-        auto drop = make_intrusive<ASTDropQuery>();
-        drop->kind = ASTDropQuery::Drop;
-        drop->if_exists = true;
-        drop->sync = true;
-        /// Checked under the DDL guard of the drop, so a later object with the same name is not dropped.
-        drop->uuid = copy.uuid;
-        DatabasePtr expected_database;
+        try
         {
-            /// Released before the drop, which waits until nothing uses the table.
-            auto [database, table] = DatabaseCatalog::instance().tryGetByUUID(copy.uuid);
-            if (!database && !copy.database_name.empty())
+            auto drop = make_intrusive<ASTDropQuery>();
+            drop->kind = ASTDropQuery::Drop;
+            drop->if_exists = true;
+            drop->sync = wait;
+            /// Checked under the DDL guard of the drop, so a later object with the same name is not dropped.
+            drop->uuid = copy.uuid;
+            DatabasePtr expected_database;
             {
-                database = DatabaseCatalog::instance().tryGetDatabase(copy.database_name);
-                if (database && database->getUUID() == UUIDHelpers::Nil && database->getDatabaseComment() == toString(copy.uuid))
+                /// Released before the drop, which waits until nothing uses the table.
+                auto [database, table] = DatabaseCatalog::instance().tryGetByUUID(copy.uuid);
+                if (!database && !copy.database_name.empty())
                 {
-                    expected_database = database;
-                    drop->uuid = UUIDHelpers::Nil;
+                    database = DatabaseCatalog::instance().tryGetDatabase(copy.database_name);
+                    if (database && database->getUUID() == UUIDHelpers::Nil && database->getDatabaseComment() == toString(copy.uuid))
+                    {
+                        expected_database = database;
+                        drop->uuid = UUIDHelpers::Nil;
+                    }
+                    else
+                        database = nullptr;
+                }
+                if (!database)
+                    return;
+                if (table)
+                {
+                    const auto table_id = table->getStorageID();
+                    drop->setDatabase(table_id.database_name);
+                    drop->setTable(table_id.table_name);
+                    drop->is_dictionary = table->isDictionary();
                 }
                 else
-                    database = nullptr;
+                    drop->setDatabase(database->getDatabaseName());
             }
-            if (!database)
-                return;
-            if (table)
-            {
-                const auto table_id = table->getStorageID();
-                drop->setDatabase(table_id.database_name);
-                drop->setTable(table_id.table_name);
-                drop->is_dictionary = table->isDictionary();
-            }
-            else
-                drop->setDatabase(database->getDatabaseName());
-        }
 
-        /// The server owns the copy, so it drops the copy with its own rights.
-        auto drop_context = Context::createCopy(context->getGlobalContext());
-        drop_context->makeQueryContext();
-        drop_context->setCurrentQueryId("");
-        drop_context->setSetting("ignore_drop_queries_probability", Field(0.0));
-        InterpreterDropQuery interpreter(drop, drop_context);
-        interpreter.setExpectedDatabase(std::move(expected_database));
-        interpreter.execute();
-    }
-    catch (...)
-    {
-        tryLogCurrentException(getLogger("ASTFuzzer"), "Cannot drop a fuzzed copy");
+            /// The server owns the copy, so it drops the copy with its own rights.
+            auto drop_context = Context::createCopy(context->getGlobalContext());
+            drop_context->makeQueryContext();
+            drop_context->setCurrentQueryId("");
+            drop_context->setSetting("ignore_drop_queries_probability", Field(0.0));
+            if (wait)
+                drop_context->setProcessListElement(context->getProcessListElementSafe());
+            else
+                drop_context->setSetting("database_atomic_wait_for_drop_and_detach_synchronously", Field(false));
+            InterpreterDropQuery interpreter(drop, drop_context);
+            interpreter.setExpectedDatabase(std::move(expected_database));
+            interpreter.execute();
+            return;
+        }
+        catch (...)
+        {
+            tryLogCurrentException(getLogger("ASTFuzzer"), "Cannot drop a fuzzed copy");
+        }
     }
 }
 
