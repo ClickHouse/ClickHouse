@@ -7,6 +7,10 @@
 DROP TABLE IF EXISTS src;
 DROP TABLE IF EXISTS dst_max;
 DROP TABLE IF EXISTS dst_max_2;
+DROP TABLE IF EXISTS psrc;
+DROP TABLE IF EXISTS pdst;
+DROP TABLE IF EXISTS tsrc;
+DROP TABLE IF EXISTS tdst;
 DROP TABLE IF EXISTS dst_sum;
 DROP TABLE IF EXISTS dst_plain;
 DROP TABLE IF EXISTS src_plain;
@@ -27,6 +31,22 @@ BACKUP TABLE src TO Memory('b_src') FORMAT Null;
 CREATE TABLE dst_max (k UInt8, s SimpleAggregateFunction(max, UInt64)) ENGINE = AggregatingMergeTree ORDER BY k;
 RESTORE TABLE src AS dst_max FROM Memory('b_src') SETTINGS allow_different_table_def = 1 FORMAT Null; -- { serverError CANNOT_RESTORE_TABLE }
 SELECT 'another function', count() FROM dst_max;
+
+-- Another parameter: refused.
+CREATE TABLE psrc (k UInt8, l SimpleAggregateFunction(groupArrayLastArray(2), Array(UInt64))) ENGINE = AggregatingMergeTree ORDER BY k;
+INSERT INTO psrc VALUES (1, [1, 2]);
+BACKUP TABLE psrc TO Memory('b_psrc') FORMAT Null;
+CREATE TABLE pdst (k UInt8, l SimpleAggregateFunction(groupArrayLastArray(3), Array(UInt64))) ENGINE = AggregatingMergeTree ORDER BY k;
+RESTORE TABLE psrc AS pdst FROM Memory('b_psrc') SETTINGS allow_different_table_def = 1 FORMAT Null; -- { serverError CANNOT_RESTORE_TABLE }
+SELECT 'another parameter', count() FROM pdst;
+
+-- Another function of a tuple element: refused.
+CREATE TABLE tsrc (k UInt8, t Tuple(a SimpleAggregateFunction(sum, UInt64), b UInt8)) ENGINE = AggregatingMergeTree ORDER BY k;
+INSERT INTO tsrc VALUES (1, (10, 1));
+BACKUP TABLE tsrc TO Memory('b_tsrc') FORMAT Null;
+CREATE TABLE tdst (k UInt8, t Tuple(a SimpleAggregateFunction(max, UInt64), b UInt8)) ENGINE = AggregatingMergeTree ORDER BY k;
+RESTORE TABLE tsrc AS tdst FROM Memory('b_tsrc') SETTINGS allow_different_table_def = 1 FORMAT Null; -- { serverError CANNOT_RESTORE_TABLE }
+SELECT 'tuple element', count() FROM tdst;
 
 -- The same function in another definition.
 CREATE TABLE dst_sum (k UInt8, s SimpleAggregateFunction(sum, UInt64)) ENGINE = AggregatingMergeTree ORDER BY k SETTINGS index_granularity = 4096;
@@ -100,6 +120,10 @@ SELECT 'own table, existing', * FROM t_existing ORDER BY s;
 DROP TABLE src;
 DROP TABLE dst_max;
 DROP TABLE dst_max_2;
+DROP TABLE psrc;
+DROP TABLE pdst;
+DROP TABLE tsrc;
+DROP TABLE tdst;
 DROP TABLE dst_sum;
 DROP TABLE dst_plain;
 DROP TABLE src_plain;

@@ -40,6 +40,7 @@
 #include <Parsers/parseQuery.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageMaterializedView.h>
 #include <Storages/StreamingSQLSecurity.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/FailPoint.h>
@@ -171,7 +172,17 @@ namespace
         if (!create_from_backup.columns_list || !create_from_backup.columns_list->columns)
             return;
 
-        const auto metadata = storage.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ true);
+        /// The data of a materialized view with an inner table is restored into the inner table.
+        const IStorage * storage_with_data = &storage;
+        StoragePtr target;
+        if (const auto * view = typeid_cast<const StorageMaterializedView *>(&storage); view && view->hasInnerTable())
+        {
+            target = view->tryGetTargetTable();
+            if (target)
+                storage_with_data = target.get();
+        }
+
+        const auto metadata = storage_with_data->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ true);
         const auto & columns = metadata->getColumns();
         for (const auto & ast : create_from_backup.columns_list->columns->children)
         {

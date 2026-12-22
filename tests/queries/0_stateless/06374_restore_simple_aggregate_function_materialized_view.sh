@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Tags: no-ordinary-database
+# no-ordinary-database: the inner table of a materialized view is named `.inner_id.<uuid>` only in Atomic databases.
+
+# RESTORE with allow_different_table_def compares the SimpleAggregateFunction functions of the backup with those of the
+# inner table of a materialized view, into which its data is restored.
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+${CLICKHOUSE_CLIENT} -m --query "
+CREATE TABLE input_src (k UInt8, s UInt64) ENGINE = Null;
+CREATE TABLE input_dst (k UInt8, s UInt64) ENGINE = Null;
+CREATE MATERIALIZED VIEW src_mv (k UInt8, s SimpleAggregateFunction(sum, UInt64)) ENGINE = AggregatingMergeTree ORDER BY k
+AS SELECT k, sum(s) AS s FROM input_src GROUP BY k;
+CREATE MATERIALIZED VIEW dst_inner_max (k UInt8, s SimpleAggregateFunction(sum, UInt64)) ENGINE = AggregatingMergeTree ORDER BY k
+AS SELECT k, sum(s) AS s FROM input_dst GROUP BY k;
+CREATE MATERIALIZED VIEW dst_inner_sum (k UInt8, s SimpleAggregateFunction(max, UInt64)) ENGINE = AggregatingMergeTree ORDER BY k
+AS SELECT k, max(s) AS s FROM input_dst GROUP BY k;
+INSERT INTO input_src VALUES (1, 10), (1, 20);
+OPTIMIZE TABLE src_mv FINAL;
+"
+
+inner_max=".inner_id.$(${CLICKHOUSE_CLIENT} --query "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'dst_inner_max'")"
+inner_sum=".inner_id.$(${CLICKHOUSE_CLIENT} --query "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'dst_inner_sum'")"
+
+# The view keeps its own column types when its inner table is changed.
+${CLICKHOUSE_CLIENT} -m --query "
+ALTER TABLE \`$inner_max\` MODIFY COLUMN s UInt64;
+ALTER TABLE \`$inner_max\` MODIFY COLUMN s SimpleAggregateFunction(max, UInt64);
+ALTER TABLE \`$inner_sum\` MODIFY COLUMN s UInt64;
+ALTER TABLE \`$inner_sum\` MODIFY COLUMN s SimpleAggregateFunction(sum, UInt64);
+BACKUP TABLE src_mv TO Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}') FORMAT Null;
+"
+
+# The view says sum, its inner table aggregates by max: refused, nothing is restored.
+${CLICKHOUSE_CLIENT} --query "RESTORE TABLE src_mv AS dst_inner_max FROM Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}') SETTINGS allow_different_table_def = 1 FORMAT Null" 2>&1 | grep -o -m1 "CANNOT_RESTORE_TABLE"
+${CLICKHOUSE_CLIENT} --query "SELECT 'inner max', count() FROM \`$inner_max\`"
+
+# The view says max, its inner table aggregates by sum: restored.
+${CLICKHOUSE_CLIENT} -m --query "
+RESTORE TABLE src_mv AS dst_inner_sum FROM Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}') SETTINGS allow_different_table_def = 1 FORMAT Null;
+INSERT INTO \`$inner_sum\` VALUES (1, 25);
+OPTIMIZE TABLE \`$inner_sum\` FINAL;
+SELECT 'inner sum', * FROM \`$inner_sum\`;
+"
