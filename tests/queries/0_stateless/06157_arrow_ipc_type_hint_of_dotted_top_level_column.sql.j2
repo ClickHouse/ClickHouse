@@ -44,6 +44,12 @@ INSERT INTO FUNCTION file(currentDatabase() || '_06157_p3.{{ format }}', '{{ for
     SELECT tuple(tuple(toDate32('2000-01-01')))::Tuple(b Tuple(c Date32)) AS a, tuple(toDate32('2200-01-01'))::Tuple(c Date32) AS `a.b`;
 SELECT * FROM file(currentDatabase() || '_06157_p3.{{ format }}', '{{ format }}', '`a.b.c` DateTime(\'UTC\')');
 
+-- A `Map` has the subcolumns `keys` and `values`: `m.value.c` is read from `m.value`, `m.values.c` from `m`.
+INSERT INTO FUNCTION file(currentDatabase() || '_06157_p4.{{ format }}', '{{ format }}')
+    SELECT map('k', tuple(toDate32('2000-01-01'))::Tuple(c Date32)) AS m, tuple(toDate32('2200-01-01'))::Tuple(c Date32) AS `m.value`;
+SELECT * FROM file(currentDatabase() || '_06157_p4.{{ format }}', '{{ format }}', '`m.value.c` DateTime(\'UTC\')'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT * FROM file(currentDatabase() || '_06157_p4.{{ format }}', '{{ format }}', '`m.values.c` Array(DateTime(\'UTC\'))');
+
 -- Dictionary-encoded fields: the 0xFFFFFFFF-framed messages are the schema, one dictionary per field, the batch (+ stream end).
 INSERT INTO FUNCTION file(currentDatabase() || '_06157_d1.{{ format }}', '{{ format }}')
     SELECT tuple(toLowCardinality(toDate('2120-01-01')), 7)::Tuple(x LowCardinality(Date), y Int32) AS a,

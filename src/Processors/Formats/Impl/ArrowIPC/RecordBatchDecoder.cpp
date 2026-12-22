@@ -40,6 +40,7 @@
 #include <base/scope_guard.h>
 #include <base/unaligned.h>
 #include <boost/algorithm/string/case_conv.hpp>
+#include <boost/algorithm/string/predicate.hpp>
 
 #include <algorithm>
 #include <limits>
@@ -3154,11 +3155,11 @@ RequestedTypesByField RecordBatchDecoder::bindRequestedTypes(const Block & heade
     };
 
     FieldSet top_level_fields;
-    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<const ArrowType *>> top_level_types;
+    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<const ArrowField *>> top_level_by_name;
     for (const ArrowField & field : schema.fields)
     {
         top_level_fields.fields.insert(field.name);
-        top_level_types[field.name].push_back(&field.type);
+        top_level_by_name[field.name].push_back(&field);
     }
 
     auto collect = [](this auto && self, UnorderedSetWithMemoryTracking<String> & paths, const ArrowType & type,
@@ -3195,9 +3196,27 @@ RequestedTypesByField RecordBatchDecoder::bindRequestedTypes(const Block & heade
     {
         auto [it, inserted] = nested_fields.try_emplace(field_name);
         if (inserted)
-            for (const ArrowType * type : top_level_types.at(field_name))
-                collect(it->second.fields, *type, field_name);
+            for (const ArrowField * field : top_level_by_name.at(field_name))
+                collect(it->second.fields, field->type, field_name);
         return it->second;
+    };
+
+    /// Per top-level field, the types it is decoded to, whose subcolumns `buildChunk` extracts.
+    UnorderedMapWithMemoryTracking<String, DataTypes> decoded_types;
+    auto has_subcolumn = [&](const String & field_name, const String & subcolumn)
+    {
+        auto [it, inserted] = decoded_types.try_emplace(field_name);
+        if (inserted)
+            for (const ArrowField * field : top_level_by_name.at(field_name))
+                if (field->type.kind != TypeKind::Unsupported)
+                    it->second.push_back(fieldToCHType(*field, settings, isNullableField(*field), /*allow_null_type=*/true));
+        return std::ranges::any_of(it->second, [&](const DataTypePtr & type)
+        {
+            if (type->tryGetSubcolumnType(subcolumn))
+                return true;
+            return case_insensitive
+                && std::ranges::any_of(type->getSubcolumnNames(), [&](const String & name) { return boost::iequals(name, subcolumn); });
+        });
     };
 
     auto find = [case_insensitive](FieldSet & fields, const String & prefix, std::string_view name) -> std::optional<String>
@@ -3206,15 +3225,21 @@ RequestedTypesByField RecordBatchDecoder::bindRequestedTypes(const Block & heade
     };
 
     /// As `ArrowIPC::buildChunk` finds a column: the whole name as a top-level field, else the shortest prefix of the name
-    /// that is a top-level field with the rest as a field below it. Returns that top-level field and the column's path.
+    /// that is a top-level field with the rest as a subcolumn. Returns that top-level field and the column's path, if the
+    /// decoder looks one up.
     auto bind = [&](const String & name) -> std::optional<std::pair<String, String>>
     {
         if (auto field = find(top_level_fields, "", name))
             return std::pair{*field, *field};
         for (const auto & [table, rest] : Nested::getAllColumnAndSubcolumnPairs(name))
-            if (auto field = find(top_level_fields, "", table))
-                if (auto path = find(paths_below(*field), *field + ".", rest))
-                    return std::pair{std::move(*field), std::move(*path)};
+        {
+            auto field = find(top_level_fields, "", table);
+            if (!field || !has_subcolumn(*field, String(rest)))
+                continue;
+            if (auto path = find(paths_below(*field), *field + ".", rest))
+                return std::pair{std::move(*field), std::move(*path)};
+            return {};
+        }
         return {};
     };
 

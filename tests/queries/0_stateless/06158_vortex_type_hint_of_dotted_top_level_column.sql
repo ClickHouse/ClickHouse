@@ -36,3 +36,9 @@ SELECT * FROM file(currentDatabase() || '_06158_p2.vortex', 'Vortex', '`a.b.c` D
 INSERT INTO FUNCTION file(currentDatabase() || '_06158_p3.vortex', 'Vortex')
     SELECT tuple(tuple(toDate32('2000-01-01')))::Tuple(b Tuple(c Date32)) AS a, tuple(toDate32('2200-01-01'))::Tuple(c Date32) AS `a.b`;
 SELECT * FROM file(currentDatabase() || '_06158_p3.vortex', 'Vortex', '`a.b.c` DateTime(\'UTC\')');
+
+-- A `Map` has the subcolumns `keys` and `values`: `m.value.c` is read from `m.value`, `m.values.c` from `m`.
+INSERT INTO FUNCTION file(currentDatabase() || '_06158_p4.vortex', 'Vortex')
+    SELECT map('k', tuple(toDate32('2000-01-01'))::Tuple(c Date32)) AS m, tuple(toDate32('2200-01-01'))::Tuple(c Date32) AS `m.value`;
+SELECT * FROM file(currentDatabase() || '_06158_p4.vortex', 'Vortex', '`m.value.c` DateTime(\'UTC\')'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT * FROM file(currentDatabase() || '_06158_p4.vortex', 'Vortex', '`m.values.c` Array(DateTime(\'UTC\'))');
