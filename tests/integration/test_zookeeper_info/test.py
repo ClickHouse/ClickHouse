@@ -74,16 +74,14 @@ def test_info(started_cluster):
     assert all(node_info['packets_received'] is not None for node_info in node_infos)
     assert all(node_info['packets_sent'] is not None for node_info in node_infos)
 
-    # Only the leader reports `zk_synced_followers`; the followers report `is_leader` 0.
-    assert [n['is_leader'] for n in node_infos].count('0') == 2
-    leader_infos = [n for n in node_infos if n['is_leader'] == '1']
+    leader_infos = [n for n in node_infos if n['is_leader'] is not None]
     assert len(leader_infos) == 1
     leader = leader_infos[0]
     assert int(leader['followers']) >= 0
     synced = int(leader['synced_followers'])
+    pending = int(leader['pending_syncs'])
     assert 0 <= synced <= int(leader['followers'])
-    # ClickHouse Keeper does not report `zk_pending_syncs`.
-    assert leader['pending_syncs'] is None
+    assert 0 <= pending <= int(leader['followers'])
 
     assert all(int(node_info['zxid']) > 0 for node_info in node_infos)
 
