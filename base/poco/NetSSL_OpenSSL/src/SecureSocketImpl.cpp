@@ -44,6 +44,11 @@ namespace ProfileEvents
 	extern const Event TLSServerHandshakes;
 	extern const Event TLSServerHandshakeMicroseconds;
 	extern const Event TLSServerHandshakeErrors;
+	extern const Event TLSServerHandshakesTLSv1;
+	extern const Event TLSServerHandshakesTLSv1_1;
+	extern const Event TLSServerHandshakesTLSv1_2;
+	extern const Event TLSServerHandshakesTLSv1_3;
+	extern const Event TLSServerHandshakesOtherVersion;
 }
 
 
@@ -136,9 +141,13 @@ struct HandshakeProfileEventCounter
 			watch.elapsedMicroseconds());
 	}
 
-	void succeeded() const
+	void succeeded(const SSL * ssl) const
 	{
 		ProfileEvents::increment(isServer ? ProfileEvents::TLSServerHandshakes : ProfileEvents::TLSHandshakes);
+
+		/// The negotiated protocol version of incoming connections, to find the clients that still use the legacy ones.
+		if (isServer)
+			ProfileEvents::increment(serverHandshakeVersionEvent(SSL_version(ssl)));
 	}
 
 	void failed() const
@@ -147,6 +156,18 @@ struct HandshakeProfileEventCounter
 	}
 
 private:
+	static ProfileEvents::Event serverHandshakeVersionEvent(int version)
+	{
+		switch (version)
+		{
+			case TLS1_VERSION: return ProfileEvents::TLSServerHandshakesTLSv1;
+			case TLS1_1_VERSION: return ProfileEvents::TLSServerHandshakesTLSv1_1;
+			case TLS1_2_VERSION: return ProfileEvents::TLSServerHandshakesTLSv1_2;
+			case TLS1_3_VERSION: return ProfileEvents::TLSServerHandshakesTLSv1_3;
+			default: return ProfileEvents::TLSServerHandshakesOtherVersion;
+		}
+	}
+
 	const bool isServer;
 	/// Qualified: `Poco::Stopwatch` is a different class and would win the unqualified lookup here.
 	::Stopwatch watch;
@@ -840,7 +861,7 @@ int SecureSocketImpl::completeHandshakeImpl(bool verifyPeer)
 		handshakeCounter.failed();
 		throw;
 	}
-	handshakeCounter.succeeded();
+	handshakeCounter.succeeded(_pSSL);
 	return rc;
 }
 
