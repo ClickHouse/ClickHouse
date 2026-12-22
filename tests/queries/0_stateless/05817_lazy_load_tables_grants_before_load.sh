@@ -4,7 +4,8 @@
 
 # The check that keeps a user without rights from loading a deferred table of a `lazy_load_tables` database must not
 # deny what the same user can do on a loaded table: read a virtual column granted alone, analyze a query with only
-# `SHOW COLUMNS`, and delete rows with `UPDATE _row_exists = 0` with only `ALTER DELETE`.
+# `SHOW COLUMNS`, and delete rows with `UPDATE _row_exists = 0` with only `ALTER DELETE` and `SELECT` on the column
+# of the condition.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -26,7 +27,7 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE \`$DB\`.other (id UInt64) ENGINE = MergeTree ORDER BY id;
     GRANT SELECT(_part) ON \`$DB\`.virtual TO \`$USER\`;
     GRANT SHOW COLUMNS ON \`$DB\`.show_columns TO \`$USER\`;
-    GRANT ALTER DELETE ON \`$DB\`.alter_delete TO \`$USER\`;"
+    GRANT ALTER DELETE, SELECT(id) ON \`$DB\`.alter_delete TO \`$USER\`;"
 
 $CLICKHOUSE_CLIENT -q "DETACH DATABASE \`$DB\` SYNC"
 $CLICKHOUSE_CLIENT -q "ATTACH DATABASE \`$DB\`"
