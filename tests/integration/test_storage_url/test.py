@@ -1681,14 +1681,14 @@ def test_s3_table_endpoint_header_replaced_with_allowed_one(insert_first):
         error = node1.query_and_get_error("INSERT INTO s3_endpoint_header VALUES (3)", settings=settings)
         assert "already exists" in error, error
 
-    write_s3_endpoint_header("Authorization: Bearer old")
-    node1.query("SYSTEM RELOAD CONFIG")
-    node1.query("DROP TABLE IF EXISTS s3_endpoint_header")
-    node1.query(
-        "CREATE TABLE s3_endpoint_header (x UInt64) ENGINE = S3('http://resolver:8087/data/2025/part1.tsv', 'TSV')",
-        settings=settings,
-    )
     try:
+        write_s3_endpoint_header("Authorization: Bearer old")
+        node1.query("SYSTEM RELOAD CONFIG")
+        node1.query("DROP TABLE IF EXISTS s3_endpoint_header")
+        node1.query(
+            "CREATE TABLE s3_endpoint_header (x UInt64) ENGINE = S3('http://resolver:8087/data/2025/part1.tsv', 'TSV')",
+            settings=settings,
+        )
         reset_index_page_server_stats()
         check_select()
         assert authorization_requests() > 0
@@ -1739,8 +1739,8 @@ SERVER_CREDENTIALS_CONFIG_PATH = "/etc/clickhouse-server/users.d/s3_server_crede
 
 
 def test_stored_delta_lake_table_request_payer_forbidden_on_restart():
-    if int(node1.query("SELECT count() FROM system.table_engines WHERE name = 'DeltaLake'").strip()) == 0:
-        pytest.skip("DeltaLake engine is not available")
+    if node1.is_built_with_memory_sanitizer():
+        pytest.skip("MSan builds do not have delta-kernel-rs")
 
     # delta-kernel sends the requests of a `DeltaLake` table with its own client, which gets the request payer header.
     def request_payer_requests():
@@ -1749,25 +1749,25 @@ def test_stored_delta_lake_table_request_payer_forbidden_on_restart():
     def write_config(path, config):
         node1.exec_in_container(["bash", "-c", f"echo '<clickhouse>{config}</clickhouse>' > {path}"])
 
-    # With a region, a read sends no request to detect it: the first request comes from delta-kernel.
-    write_config(
-        DELTA_REGION_CONFIG_PATH,
-        "<s3><delta_region><endpoint>http://resolver:8087/data/delta/</endpoint><region>us-east-1</region></delta_region></s3>",
-    )
-    # Else a stored table loads without its headers.
-    write_config(
-        SERVER_CREDENTIALS_CONFIG_PATH,
-        "<profiles><default><s3_allow_server_credentials_in_user_queries>1</s3_allow_server_credentials_in_user_queries>"
-        "</default></profiles>",
-    )
-    node1.query("SYSTEM RELOAD CONFIG")
-    node1.query("DROP TABLE IF EXISTS delta_request_payer")
-    # Signed: delta-kernel sends the request payer header only with a signature.
-    node1.query(
-        "CREATE TABLE delta_request_payer (x UInt64) "
-        "ENGINE = DeltaLake('http://resolver:8087/data/delta/', 'key', 'secret', headers('x-amz-request-payer'='requester'))"
-    )
     try:
+        # With a region, a read sends no request to detect it: the first request comes from delta-kernel.
+        write_config(
+            DELTA_REGION_CONFIG_PATH,
+            "<s3><delta_region><endpoint>http://resolver:8087/data/delta/</endpoint><region>us-east-1</region></delta_region></s3>",
+        )
+        # Else a stored table loads without its headers.
+        write_config(
+            SERVER_CREDENTIALS_CONFIG_PATH,
+            "<profiles><default><s3_allow_server_credentials_in_user_queries>1</s3_allow_server_credentials_in_user_queries>"
+            "</default></profiles>",
+        )
+        node1.query("SYSTEM RELOAD CONFIG")
+        node1.query("DROP TABLE IF EXISTS delta_request_payer")
+        # Signed: delta-kernel sends the request payer header only with a signature.
+        node1.query(
+            "CREATE TABLE delta_request_payer (x UInt64) "
+            "ENGINE = DeltaLake('http://resolver:8087/data/delta/', 'key', 'secret', headers('x-amz-request-payer'='requester'))"
+        )
         # There is no table at the endpoint, so the read fails after the requests of delta-kernel.
         reset_index_page_server_stats()
         node1.query_and_get_error("SELECT * FROM delta_request_payer")
