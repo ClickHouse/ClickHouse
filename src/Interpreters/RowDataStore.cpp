@@ -323,7 +323,7 @@ size_t rowStoreBatchSize(size_t row_length)
     return std::max<size_t>(1, batch_bytes / std::max<size_t>(row_length, CH_CACHE_LINE_SIZE));
 }
 
-NameSet computeRowStoreCandidateColumns(
+VectorWithMemoryTracking<size_t> computeRowStoreCandidateColumns(
     const TableJoin & table_join, const Block & right_sample_block, UInt64 right_rows, UInt64 min_string_column_bytes)
 {
     /// ANY joins materialize eagerly and don't run the batched fill the row store accelerates.
@@ -331,9 +331,10 @@ NameSet computeRowStoreCandidateColumns(
         || table_join.getClauses().empty() || table_join.getMixedJoinExpression())
         return {};
 
-    NameSet columns;
-    for (const auto & column : right_sample_block)
+    VectorWithMemoryTracking<size_t> columns;
+    for (size_t position = 0; position < right_sample_block.columns(); ++position)
     {
+        const auto & column = right_sample_block.getByPosition(position);
         const auto nested = removeNullable(column.type)->createColumn();
         if (typeid_cast<const ColumnString *>(nested.get()))
         {
@@ -342,10 +343,10 @@ NameSet computeRowStoreCandidateColumns(
             if (min_string_column_bytes != 0 && avg_value_bytes > 0
                 && avg_value_bytes <= UnhashedPackedStringRef::MAX_SMALL_LEN + sizeof(ColumnString::Offset)
                 && static_cast<Float64>(right_rows) * avg_value_bytes >= static_cast<Float64>(min_string_column_bytes))
-                columns.insert(column.name);
+                columns.push_back(position);
         }
         else if (isSupportedFixedType(column.type))
-            columns.insert(column.name);
+            columns.push_back(position);
     }
     return columns;
 }

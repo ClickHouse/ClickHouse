@@ -1196,7 +1196,7 @@ void HashJoin::initRowStore(const Block & block)
     auto can_be_in_row_store = [&](size_t saved_position)
     {
         const size_t right_position = saved_columns_positions[saved_position];
-        return table_join->getRowStoreCandidateColumns().contains(block_to_save.getByPosition(saved_position).name)
+        return std::ranges::binary_search(table_join->getRowStoreCandidateColumns(), right_position)
             && !is_wrapped(*columns[saved_position])
             && (std::ranges::contains(columns_to_add_positions, right_position) || right_position == asof_key);
     };
@@ -1237,11 +1237,10 @@ Block HashJoin::prepareRightBlock(
 
 bool HashJoin::addChunk(Chunk chunk, JoinBuildContext context)
 {
-    const size_t num_rows = chunk.getNumRows();
-    return addBlockToJoin(makeRightBlock(std::move(chunk)), num_rows, context);
+    return addBlockToJoin(makeRightBlock(std::move(chunk)), context);
 }
 
-bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */, JoinBuildContext context)
+bool HashJoin::addBlockToJoin(const Block & source_block, JoinBuildContext context)
 {
     return addBlockToJoinImpl(source_block, context, /*is_saved_block=*/ false);
 }

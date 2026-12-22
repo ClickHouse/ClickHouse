@@ -344,14 +344,6 @@ void TableJoin::setStorageJoin(std::shared_ptr<StorageJoin> storage)
     right_storage_join = storage;
 }
 
-Names TableJoin::getAllRightKeyNames() const
-{
-    Names res;
-    for (const auto & clause : clauses)
-        res.insert(res.end(), clause.key_names_right.begin(), clause.key_names_right.end());
-    return res;
-}
-
 void TableJoin::assertHasOneOnExpr() const
 {
     if (!oneDisjunct())

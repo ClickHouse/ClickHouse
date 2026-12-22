@@ -8,6 +8,11 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 JoinSwitcher::JoinSwitcher(
     std::shared_ptr<TableJoin> table_join_,
     SharedHeader right_sample_block_,
@@ -81,6 +86,9 @@ bool JoinSwitcher::switchJoin(JoinBuildContext context)
 
     /// Destroy old join & create new one.
     auto merge_join = std::make_shared<MergeJoin>(table_join, std::make_shared<const Block>(right_sample_block));
+    /// The header of the plan has the columns that the hash join returns.
+    if (merge_join->getResultSources() != hash_join->getResultSources())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeJoin returns other columns than the HashJoin that it replaces");
     if (keep_left_block_order)
         merge_join->keepLeftPipelineInOrder();
     join = std::move(merge_join);

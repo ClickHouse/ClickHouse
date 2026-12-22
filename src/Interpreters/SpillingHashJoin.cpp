@@ -410,6 +410,9 @@ void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill
                 table_join,
                 std::make_shared<const Block>(right_sample_block),
                 SizeLimits(/*max_rows_=*/0, max_bytes_before_external_join, OverflowMode::THROW));
+            /// The header of the plan has the columns that the hash join returns.
+            if (merge_join->getResultSources() != hash_join->getResultSources())
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeJoin returns other columns than the HashJoin that it replaces");
             merge_join->spillRightBlocksToDisk();
             merge_join->keepLeftPipelineInOrder();
             return merge_join;

@@ -141,8 +141,8 @@ private:
     /// The planner turns it off for a join that is faster with exact keys, see `shouldPackStringJoinKeys` in `PlannerJoins.cpp`.
     bool enable_packed_string_keys_in_hash_join = false;
 
-    /// Decision by the planner whether to enable row store tranformation or not.
-    NameSet row_store_candidate_columns;
+    /// Decision by the planner whether to enable row store tranformation or not. Positions in the right header.
+    VectorWithMemoryTracking<size_t> row_store_candidate_columns;
     std::unordered_map<String, Float64> right_columns_avg_bytes;
     /// Right columns that an expression computes, whose average size can differ from the one in `right_columns_avg_bytes`.
     NameSet right_columns_computed;
@@ -263,8 +263,8 @@ public:
     [[nodiscard]] bool joinRuntimeFilterFromFixedHashTable() const { return join_runtime_filter_from_fixed_hash_table; }
     [[nodiscard]] bool enablePackedStringKeysInHashJoin() const { return enable_packed_string_keys_in_hash_join; }
     void setPackedStringKeysInHashJoinEnabled(bool value) { enable_packed_string_keys_in_hash_join = value; }
-    void setRowStoreCandidateColumns(NameSet columns) { row_store_candidate_columns = std::move(columns); }
-    [[nodiscard]] const NameSet & getRowStoreCandidateColumns() const { return row_store_candidate_columns; }
+    void setRowStoreCandidateColumns(VectorWithMemoryTracking<size_t> columns) { row_store_candidate_columns = std::move(columns); }
+    [[nodiscard]] const VectorWithMemoryTracking<size_t> & getRowStoreCandidateColumns() const { return row_store_candidate_columns; }
     [[nodiscard]] bool isRowStoreEnabled() const { return !row_store_candidate_columns.empty(); }
     void setRightColumnAvgBytes(const String & name, Float64 avg_bytes) { right_columns_avg_bytes[name] = avg_bytes; }
     void setRightColumnComputed(const String & name) { right_columns_computed.insert(name); }
@@ -300,9 +300,6 @@ public:
 
     [[nodiscard]] const std::shared_ptr<ExpressionActions> & getMixedJoinExpression() const { return mixed_join_expression; }
     std::shared_ptr<ExpressionActions> & getMixedJoinExpression() { return mixed_join_expression; }
-
-    /// The right keys of all clauses, in order.
-    [[nodiscard]] Names getAllRightKeyNames() const;
 
     /// The right keys that the join returns.
     [[nodiscard]] NameSet requiredRightKeys() const;
