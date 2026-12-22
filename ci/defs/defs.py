@@ -436,6 +436,7 @@ class JobNames:
     DOCKER_BUILDS_AMD = "Dockers build (amd)"
     STYLE_CHECK = "Style check"
     CODE_REVIEW = "Code Review"
+    SET_SYNC_STATUS = "Set sync status"
     FAST_TEST = "Fast test"
     AVRO_RUST_TESTS = "Avro Rust tests"
     CLANG_TIDY_CHANGED_FILES = "Clang-tidy (changed files)"
@@ -902,6 +903,8 @@ class ArtifactConfigs:
         type=Artifact.Type.S3,
         path=[
             f"{TEMP_DIR}/build/programs/*_fuzzer",
+            f"{TEMP_DIR}/build/programs/clickhouse-fuzzers",
+            f"{TEMP_DIR}/build/programs/clickhouse-fuzzers.list",
             f"{TEMP_DIR}/build/programs/*_fuzzer.options",
             f"{TEMP_DIR}/build/programs/*.dict",
         ],

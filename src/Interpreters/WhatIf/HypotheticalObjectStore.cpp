@@ -251,19 +251,6 @@ bool sameTable(const StorageID & a, const StorageID & b)
     return a.uuid != UUIDHelpers::Nil && a.uuid == b.uuid;
 }
 
-/// an entry under the same database.table whose uuid is gone: the table was dropped and recreated,
-/// so the entry can never be looked up again
-template <typename EntryT>
-bool isStale(const EntryT & e, const StorageID & table_id, const String & name)
-{
-    if (e.name() != name
-        || e.table_id.getDatabaseName() != table_id.getDatabaseName()
-        || e.table_id.getTableName() != table_id.getTableName())
-        return false;
-
-    return e.table_id.uuid == UUIDHelpers::Nil || !DatabaseCatalog::instance().tryGetByUUID(e.table_id.uuid).second;
-}
-
 /// false when if_not_exists suppressed the insert, throws when the name is taken
 template <typename EntryT>
 bool prepareInsert(
@@ -284,28 +271,14 @@ bool prepareInsert(
                 table_id.getTableName());
         }
     }
-
-    std::erase_if(entries, [&](const EntryT & e) { return !sameTable(e.table_id, table_id) && isStale(e, table_id, name); });
     return true;
-}
-
-/// prefer the entry matching by uuid, fall back to a stale same-name entry
-template <typename EntryT>
-typename std::vector<EntryT>::iterator findForRemoval(
-    std::vector<EntryT> & entries, const StorageID & table_id, const String & name)
-{
-    auto pos = std::find_if(
-        entries.begin(), entries.end(), [&](const EntryT & e) { return e.name() == name && sameTable(e.table_id, table_id); });
-    if (pos != entries.end())
-        return pos;
-    return std::find_if(entries.begin(), entries.end(), [&](const EntryT & e) { return isStale(e, table_id, name); });
 }
 
 template <typename EntryT>
 bool eraseOrThrow(
     std::vector<EntryT> & entries, const StorageID & table_id, const String & name, bool if_exists, const char * kind)
 {
-    auto pos = findForRemoval(entries, table_id, name);
+    auto pos = std::ranges::find_if(entries, [&](const EntryT & e) { return e.name() == name && sameTable(e.table_id, table_id); });
     if (pos == entries.end())
     {
         if (if_exists)
@@ -377,6 +350,7 @@ bool HypotheticalObjectStore::add(
     const StorageID & table_id, const IndexDescription & index, const HypotheticalBinding & binding, bool if_not_exists)
 {
     std::lock_guard lock(mutex);
+    forgetObjectsOfGoneTables();
     if (!prepareInsert(entries, table_id, index.name, if_not_exists, "index"))
         return false;
     entries.push_back({table_id, index, binding});
@@ -386,18 +360,21 @@ bool HypotheticalObjectStore::add(
 bool HypotheticalObjectStore::remove(const StorageID & table_id, const String & index_name, bool if_exists)
 {
     std::lock_guard lock(mutex);
+    forgetObjectsOfGoneTables();
     return eraseOrThrow(entries, table_id, index_name, if_exists, "index");
 }
 
 void HypotheticalObjectStore::clear()
 {
     std::lock_guard lock(mutex);
+    forgetObjectsOfGoneTables();
     entries.clear();
 }
 
 std::vector<HypotheticalObjectStore::Entry> HypotheticalObjectStore::getForTable(const StorageID & table_id) const
 {
     std::lock_guard lock(mutex);
+    forgetObjectsOfGoneTables();
     std::vector<Entry> result;
     for (const auto & entry : entries)
     {
@@ -410,6 +387,7 @@ std::vector<HypotheticalObjectStore::Entry> HypotheticalObjectStore::getForTable
 std::vector<HypotheticalObjectStore::Entry> HypotheticalObjectStore::getAll() const
 {
     std::lock_guard lock(mutex);
+    forgetObjectsOfGoneTables();
     return entries;
 }
 
@@ -417,6 +395,7 @@ bool HypotheticalObjectStore::addProjection(
     const StorageID & table_id, const ProjectionDescription & projection, const HypotheticalBinding & binding, bool if_not_exists)
 {
     std::lock_guard lock(mutex);
+    forgetObjectsOfGoneTables();
     if (!prepareInsert(projection_entries, table_id, projection.name, if_not_exists, "projection"))
         return false;
     /// ProjectionDescription is move-only, so the caller's descriptor is cloned
@@ -427,18 +406,21 @@ bool HypotheticalObjectStore::addProjection(
 bool HypotheticalObjectStore::removeProjection(const StorageID & table_id, const String & projection_name, bool if_exists)
 {
     std::lock_guard lock(mutex);
+    forgetObjectsOfGoneTables();
     return eraseOrThrow(projection_entries, table_id, projection_name, if_exists, "projection");
 }
 
 void HypotheticalObjectStore::clearProjections()
 {
     std::lock_guard lock(mutex);
+    forgetObjectsOfGoneTables();
     projection_entries.clear();
 }
 
 std::vector<HypotheticalObjectStore::ProjectionEntry> HypotheticalObjectStore::getProjectionsForTable(const StorageID & table_id) const
 {
     std::lock_guard lock(mutex);
+    forgetObjectsOfGoneTables();
     std::vector<ProjectionEntry> result;
     for (const auto & entry : projection_entries)
     {
@@ -451,11 +433,20 @@ std::vector<HypotheticalObjectStore::ProjectionEntry> HypotheticalObjectStore::g
 std::vector<HypotheticalObjectStore::ProjectionEntry> HypotheticalObjectStore::getAllProjections() const
 {
     std::lock_guard lock(mutex);
+    forgetObjectsOfGoneTables();
     std::vector<ProjectionEntry> result;
     result.reserve(projection_entries.size());
     for (const auto & entry : projection_entries)
         result.push_back({entry.table_id, entry.projection.clone(), entry.binding});
     return result;
+}
+
+void HypotheticalObjectStore::forgetObjectsOfGoneTables() const
+{
+    const auto gone = [](const auto & entry)
+    { return entry.table_id.uuid == UUIDHelpers::Nil || !DatabaseCatalog::instance().tryGetByUUID(entry.table_id.uuid).second; };
+    std::erase_if(entries, gone);
+    std::erase_if(projection_entries, gone);
 }
 
 }

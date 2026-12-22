@@ -2,7 +2,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <algorithm>
 #include <memory>
-#include <sstream>
 #include <unordered_set>
 #include <Core/ColumnWithTypeAndName.h>
 #include <IO/WriteBufferFromString.h>
@@ -15,7 +14,10 @@
 
 #if USE_AVRO
 
+#include <Columns/ColumnArray.h>
+#include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnsNumber.h>
 #include <Core/Block.h>
 #include <Processors/Formats/IRowInputFormat.h>
 #include <DataTypes/DataTypeArray.h>
@@ -221,6 +223,31 @@ takeNullFlags(VectorWithMemoryTracking<VectorWithMemoryTracking<UInt8>> && null_
     return result;
 }
 #endif
+
+/// The keys and values of a statistics column read as Array(Tuple(key Int32, value T)), nullopt for any other layout.
+template <typename ValueColumn>
+struct FieldIdMapColumn
+{
+    const ColumnArray * array;
+    const ColumnInt32 * keys;
+    const ValueColumn * values;
+};
+
+template <typename ValueColumn>
+std::optional<FieldIdMapColumn<ValueColumn>> tryGetFieldIdMapColumn(const IColumn & column)
+{
+    const auto * array = typeid_cast<const ColumnArray *>(&column);
+    if (!array)
+        return std::nullopt;
+    const auto * key_value = typeid_cast<const ColumnTuple *>(&array->getData());
+    if (!key_value || key_value->tupleSize() != 2)
+        return std::nullopt;
+    const auto * keys = typeid_cast<const ColumnInt32 *>(&key_value->getColumn(0));
+    const auto * values = typeid_cast<const ValueColumn *>(&key_value->getColumn(1));
+    if (!keys || !values)
+        return std::nullopt;
+    return FieldIdMapColumn<ValueColumn>{array, keys, values};
+}
 
 }
 
@@ -514,7 +541,7 @@ ParsedManifestFileEntryPtr AvroForIcebergDeserializer::createParsedManifestFileE
         }
     }
 
-    const auto file_path_key = IcebergPathFromMetadata::deserialize(
+    auto file_path_key = IcebergPathFromMetadata::deserialize(
         getValueFromRowByName(row_index, c_data_file_file_path, TypeIndex::String).safeGet<String>());
     /// NOTE: This is weird, because in manifest file partition looks like this:
     /// {
@@ -537,61 +564,72 @@ ParsedManifestFileEntryPtr AvroForIcebergDeserializer::createParsedManifestFileE
 
     std::unordered_map<Int32, ColumnInfo> columns_infos;
 
-    for (const auto & path :
-         {c_data_file_value_counts, c_data_file_column_sizes, c_data_file_null_value_counts, c_data_file_nan_value_counts})
+    for (const auto & [path, count_of_column] :
+         {std::pair{c_data_file_value_counts, &ColumnInfo::rows_count},
+          std::pair{c_data_file_column_sizes, &ColumnInfo::bytes_size},
+          std::pair{c_data_file_null_value_counts, &ColumnInfo::nulls_count},
+          std::pair{c_data_file_nan_value_counts, &ColumnInfo::nans_count}})
     {
-        if (hasPath(path))
+        const auto & subcolumn = extractSubcolumnWithType(path);
+        if (!subcolumn.has_value())
+            continue;
+
+        if (const auto map = tryGetFieldIdMapColumn<ColumnInt64>(*subcolumn->first))
         {
-            Field values_count = getValueFromRowByName(row_index, path);
-            for (const auto & column_stats : values_count.safeGet<Array>())
-            {
-                const auto & column_number_and_count = column_stats.safeGet<Tuple>();
-                if (column_number_and_count.size() != 2)
-                    throw Exception(
-                        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-                        "Expected a key-value pair of 2 elements in {} in manifest file '{}', got {} elements",
-                        path, manifest_file_path, column_number_and_count.size());
-                Int32 number = static_cast<Int32>(column_number_and_count[0].safeGet<Int32>());
-                Int64 count = column_number_and_count[1].safeGet<Int64>();
-                if (path == c_data_file_value_counts)
-                    columns_infos[number].rows_count = count;
-                else if (path == c_data_file_column_sizes)
-                    columns_infos[number].bytes_size = count;
-                else if (path == c_data_file_null_value_counts)
-                    columns_infos[number].nulls_count = count;
-                else
-                    columns_infos[number].nans_count = count;
-            }
+            const size_t begin = map->array->getOffset(row_index);
+            const size_t end = begin + map->array->getSize(row_index);
+            const auto & counts = map->values->getData();
+            for (size_t i = begin; i < end; ++i)
+                columns_infos[map->keys->getElement(i)].*count_of_column = counts[i];
+            continue;
+        }
+
+        Field values_count = getValueFromRowByName(row_index, path);
+        for (const auto & column_stats : values_count.safeGet<Array>())
+        {
+            const auto & column_number_and_count = column_stats.safeGet<Tuple>();
+            if (column_number_and_count.size() != 2)
+                throw Exception(
+                    ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "Expected a key-value pair of 2 elements in {} in manifest file '{}', got {} elements",
+                    path, manifest_file_path, column_number_and_count.size());
+            Int32 number = static_cast<Int32>(column_number_and_count[0].safeGet<Int32>());
+            columns_infos[number].*count_of_column = column_number_and_count[1].safeGet<Int64>();
         }
     }
 
     std::unordered_map<Int32, std::pair<Field, Field>> value_for_bounds;
-    for (const auto & path : {c_data_file_lower_bounds, c_data_file_upper_bounds})
+    for (const auto * path : {c_data_file_lower_bounds, c_data_file_upper_bounds})
     {
-        if (hasPath(path))
+        const auto & subcolumn = extractSubcolumnWithType(path);
+        if (!subcolumn.has_value())
+            continue;
+
+        const bool is_lower_bound = path == c_data_file_lower_bounds;
+        if (const auto map = tryGetFieldIdMapColumn<ColumnString>(*subcolumn->first))
         {
-            Field bounds = getValueFromRowByName(row_index, path);
-            for (const auto & column_stats : bounds.safeGet<Array>())
+            const size_t begin = map->array->getOffset(row_index);
+            const size_t end = begin + map->array->getSize(row_index);
+            for (size_t i = begin; i < end; ++i)
             {
-                const auto & column_number_and_bound = column_stats.safeGet<Tuple>();
-                if (column_number_and_bound.size() != 2)
-                    throw Exception(
-                        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-                        "Expected a key-value pair of 2 elements in {} in manifest file '{}', got {} elements",
-                        path, manifest_file_path, column_number_and_bound.size());
-                Int32 number = static_cast<Int32>(column_number_and_bound[0].safeGet<Int32>());
-                const Field & bound_value = column_number_and_bound[1];
-
-                if (!value_for_bounds.contains(number))
-                {
-                    value_for_bounds[number] = std::make_pair(Field{}, Field{});
-                }
-
-                if (path == c_data_file_lower_bounds)
-                    value_for_bounds[number].first = bound_value;
-                else
-                    value_for_bounds[number].second = bound_value;
+                auto & bounds = value_for_bounds[map->keys->getElement(i)];
+                (is_lower_bound ? bounds.first : bounds.second) = Field(map->values->getDataAt(i));
             }
+            continue;
+        }
+
+        Field bounds_value = getValueFromRowByName(row_index, path);
+        for (const auto & column_stats : bounds_value.safeGet<Array>())
+        {
+            const auto & column_number_and_bound = column_stats.safeGet<Tuple>();
+            if (column_number_and_bound.size() != 2)
+                throw Exception(
+                    ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "Expected a key-value pair of 2 elements in {} in manifest file '{}', got {} elements",
+                    path, manifest_file_path, column_number_and_bound.size());
+            Int32 number = static_cast<Int32>(column_number_and_bound[0].safeGet<Int32>());
+            auto & bounds = value_for_bounds[number];
+            (is_lower_bound ? bounds.first : bounds.second) = column_number_and_bound[1];
         }
     }
 
@@ -652,17 +690,17 @@ ParsedManifestFileEntryPtr AvroForIcebergDeserializer::createParsedManifestFileE
         case FileContentType::DATA: {
             return std::make_shared<const ParsedManifestFileEntry>(
                 FileContentType::DATA,
-                file_path_key,
+                std::move(file_path_key),
                 row_index,
                 status,
                 sequence_number,
                 file_sequence_number,
                 snapshot_id,
                 first_row_id,
-                partition_key_value,
-                columns_infos,
-                value_for_bounds,
-                file_format,
+                std::move(partition_key_value),
+                std::move(columns_infos),
+                std::move(value_for_bounds),
+                std::move(file_format),
                 /*lower_reference_data_file_path_ = */ std::nullopt,
                 /*upper_reference_data_file_path_ = */ std::nullopt,
                 /*referenced_data_file_path_ = */ std::nullopt,
@@ -672,7 +710,7 @@ ParsedManifestFileEntryPtr AvroForIcebergDeserializer::createParsedManifestFileE
                 sort_order_id,
                 record_count,
                 file_size_in_bytes,
-                split_offsets);
+                std::move(split_offsets));
         }
         case FileContentType::POSITION_DELETE: {
             /// reference_file_path can be absent in schema for some reason, though it is present in specification: https://iceberg.apache.org/spec/#manifests
@@ -717,20 +755,20 @@ ParsedManifestFileEntryPtr AvroForIcebergDeserializer::createParsedManifestFileE
             }
             return std::make_shared<const ParsedManifestFileEntry>(
                 FileContentType::POSITION_DELETE,
-                file_path_key,
+                std::move(file_path_key),
                 row_index,
                 status,
                 sequence_number,
                 file_sequence_number,
                 snapshot_id,
                 first_row_id,
-                partition_key_value,
-                columns_infos,
-                value_for_bounds,
-                file_format,
-                lower_reference_data_file_path,
-                upper_reference_data_file_path,
-                referenced_data_file_path,
+                std::move(partition_key_value),
+                std::move(columns_infos),
+                std::move(value_for_bounds),
+                std::move(file_format),
+                std::move(lower_reference_data_file_path),
+                std::move(upper_reference_data_file_path),
+                std::move(referenced_data_file_path),
                 content_offset,
                 content_size_in_bytes,
                 /*equality_ids*/ std::nullopt,
@@ -758,23 +796,23 @@ ParsedManifestFileEntryPtr AvroForIcebergDeserializer::createParsedManifestFileE
                     c_data_file_equality_ids);
             return std::make_shared<const ParsedManifestFileEntry>(
                 FileContentType::EQUALITY_DELETE,
-                file_path_key,
+                std::move(file_path_key),
                 row_index,
                 status,
                 sequence_number,
                 file_sequence_number,
                 snapshot_id,
                 first_row_id,
-                partition_key_value,
-                columns_infos,
-                value_for_bounds,
-                file_format,
+                std::move(partition_key_value),
+                std::move(columns_infos),
+                std::move(value_for_bounds),
+                std::move(file_format),
                 /*lower_reference_data_file_path_ = */ std::nullopt,
                 /*upper_reference_data_file_path_ = */ std::nullopt,
                 /*referenced_data_file_path_ = */ std::nullopt,
                 /*content_offset_ = */ std::nullopt,
                 /*content_size_in_bytes_ = */ std::nullopt,
-                equality_ids,
+                std::move(equality_ids),
                 /*sort_order_id = */ std::nullopt,
                 record_count,
                 file_size_in_bytes);
@@ -971,9 +1009,7 @@ String AvroForIcebergDeserializer::getMetadataContent() const
     {
         metadata_object->set(key, String(value.begin(), value.end()));
     }
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    metadata_object->stringify(oss);
-    return removeAllSlashes(oss.str());
+    return removeAllSlashes(metadata_object->stringify());
 }
 
 }
