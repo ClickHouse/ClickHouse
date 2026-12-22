@@ -2,14 +2,22 @@
 
 #include <Common/FieldVisitorToString.h>
 #include <Common/HiddenSecret.h>
+#include "config.h"
+#if USE_SIMDJSON
+#include <Common/JSONParsers/SimdJSONParser.h>
+#endif
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
 #include <Common/SipHash.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/find_symbols.h>
+#include <Poco/String.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
+#include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTQueryParameter.h>
@@ -63,7 +71,8 @@ void HiddenSecretsCollector::addScalar(const Field & scalar)
 {
     if (scalar.getType() == Field::Types::String)
     {
-        addEscaped(scalar.safeGet<String>(), quoteString);
+        const auto & value = scalar.safeGet<String>();
+        addEscaped(value, quoteString);
         return;
     }
     const String text = applyVisitor(FieldVisitorToString(), scalar);
@@ -71,6 +80,88 @@ void HiddenSecretsCollector::addScalar(const Field & scalar)
     /// Some types are written as a quoted literal, like `'2001:db8::1'`, and a message can show the value without the quotes.
     if (text.size() > 2 && text.front() == '\'' && text.back() == '\'')
         addValue(std::string_view(text).substr(1, text.size() - 2));
+}
+
+void HiddenSecretsCollector::addJSONString(std::string_view value)
+{
+    addEscaped(String(value), quoteString);
+    /// As JSON output writes it, with and without escaping the forward slashes.
+    for (const bool escape_forward_slashes : {true, false})
+    {
+        if (!escape_forward_slashes && !value.contains('/'))
+            break;
+        WriteBufferFromOwnString json;
+        writeJSONStringWithSlashEscaping(value, json, escape_forward_slashes);
+        addValue(std::string_view(json.str()).substr(1, json.str().size() - 2));
+    }
+}
+
+bool HiddenSecretsCollector::addJSONMembers([[maybe_unused]] std::string_view text)
+{
+#if USE_SIMDJSON
+    SimdJSONParser parser;
+    SimdJSONParser::Element root;
+    if (!parser.parse(text, root))
+        return false;
+
+    VectorWithMemoryTracking<SimdJSONParser::Element> elements{root};
+    while (!elements.empty())
+    {
+        const auto element = elements.back();
+        elements.pop_back();
+        if (element.isObject())
+        {
+            for (const auto [key, value] : element.getObject())
+            {
+                addJSONString(key);
+                elements.push_back(value);
+            }
+        }
+        else if (element.isArray())
+        {
+            for (const auto value : element.getArray())
+                elements.push_back(value);
+        }
+        else if (element.isString())
+            addJSONString(element.getString());
+        else if (element.isInt64())
+            addValue(toString(element.getInt64()));
+        else if (element.isUInt64())
+            addValue(toString(element.getUInt64()));
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
+void HiddenSecretsCollector::addJSONMembersOfCast(const ASTFunction & cast)
+{
+    const auto * arguments = cast.arguments ? cast.arguments->as<ASTExpressionList>() : nullptr;
+    if (!arguments || arguments->children.size() != 2)
+        return;
+    const auto * value = arguments->children[0]->as<ASTLiteral>();
+    const auto * type = arguments->children[1]->as<ASTLiteral>();
+    if (!value || !type || value->value.getType() != Field::Types::String || type->value.getType() != Field::Types::String
+        || !Poco::toUpper(type->value.safeGet<String>()).contains("JSON"))
+        return;
+
+    const auto & text = value->value.safeGet<String>();
+    if (addJSONMembers(text))
+        return;
+    /// A composite with `JSON` values, like `Tuple(JSON)`, is written with each of its values quoted.
+    const char * pos = text.data();
+    const char * const end = text.data() + text.size();
+    while ((pos = find_first_symbols<'\''>(pos, end)) != end)
+    {
+        ReadBufferFromMemory buf(pos, end - pos);
+        String part;
+        if (!tryReadQuotedStringInto<false>(part, buf))
+            return;
+        if (addJSONMembers(part))
+            addEscaped(part, quoteString);
+        pos += buf.count();
+    }
 }
 
 void HiddenSecretsCollector::addMembers(const Field & composite)
@@ -199,6 +290,10 @@ void HiddenSecretsCollector::add(const IAST & hidden)
         }
         else if (const auto * parameter = node->as<ASTQueryParameter>())
             hidden_parameters.insert(parameter->name);
+        /// A `JSON` value, like a query parameter, is a string literal cast to `JSON`, and a message can show any of its
+        /// members on its own.
+        else if (const auto * function = node->as<ASTFunction>(); function && (function->name == "_CAST" || function->name == "CAST"))
+            addJSONMembersOfCast(*function);
         for (const auto & child : node->children)
             nodes.push_back(child.get());
     }
