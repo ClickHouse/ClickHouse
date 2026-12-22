@@ -83,7 +83,7 @@ public:
 
         /// Tables and table functions are replaced with subquery at Analysis stage, except special Set table.
         auto * second_argument_table = in_second_argument->as<TableNode>();
-        StorageSet * storage_set = second_argument_table != nullptr ? castStorage<StorageSet>(second_argument_table->getStorage(), DeferredTable::Load).get() : nullptr;
+        std::shared_ptr<StorageSet> storage_set = second_argument_table != nullptr ? getSetStorageFromTable(second_argument_table->getStorage(), planner_context.getQueryContext()) : nullptr;
 
         if (storage_set)
         {
@@ -97,7 +97,7 @@ public:
             auto ast = in_second_argument->toAST();
 #if CLICKHOUSE_CLOUD
             if (storage_set->getName() == "SharedSet")
-                sets.addFromStorage(set_key, std::move(ast), static_cast<StorageSharedSet *>(storage_set)->getSet(planner_context.getQueryContext()), second_argument_table->getStorageID());
+                sets.addFromStorage(set_key, std::move(ast), static_cast<StorageSharedSet *>(storage_set.get())->getSet(planner_context.getQueryContext()), second_argument_table->getStorageID());
             else
 #endif
                 sets.addFromStorage(set_key, std::move(ast), storage_set->getSet(), second_argument_table->getStorageID());
