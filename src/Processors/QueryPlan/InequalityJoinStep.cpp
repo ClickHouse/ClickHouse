@@ -9,6 +9,7 @@
 #include <IO/Operators.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/QueryExecutionCounters.h>
+#include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/QueryPlan/InequalityJoinStep.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/Transforms/ColumnPermuteTransform.h>
@@ -63,7 +64,7 @@ InequalityJoinStep::InequalityJoinStep(
     const SharedHeader & left_header_,
     const SharedHeader & right_header_,
     InequalityJoinConditions conditions_,
-    ExpressionActionsPtr residual_condition_,
+    std::optional<BoundJoinPredicate> residual_,
     JoinKind kind_,
     JoinStrictness strictness_,
     bool inputs_sorted_by_first_key_,
@@ -71,6 +72,7 @@ InequalityJoinStep::InequalityJoinStep(
     size_t max_block_size_,
     size_t max_block_bytes_)
     : conditions(conditions_)
+    , residual(std::move(residual_))
     , query_kind(kind_)
     , query_strictness(strictness_)
     , inputs_sorted_by_first_key(inputs_sorted_by_first_key_)
@@ -83,30 +85,6 @@ InequalityJoinStep::InequalityJoinStep(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "InequalityJoin does not support {} {} JOIN", toString(strictness_), toString(kind_));
     kind = ie_kind->first;
     swap_inputs = ie_kind->second;
-
-    if (residual_condition_)
-    {
-        const auto & sample = residual_condition_->getSampleBlock();
-        if (sample.columns() != 1 || !sample.getByPosition(0).type->canBeUsedInBooleanContext())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "InequalityJoin residual condition must have a single boolean output, got {}",
-                sample.dumpStructure());
-
-        InequalityJoinResidualCondition prepared;
-        prepared.actions = std::move(residual_condition_);
-        for (const auto & required_column : prepared.actions->getRequiredColumnsWithTypes())
-        {
-            bool in_left = left_header_->has(required_column.name);
-            bool in_right = right_header_->has(required_column.name);
-            if (in_left == in_right)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "InequalityJoin residual condition input {} must come from exactly one input, found in {}",
-                    required_column.name, in_left ? "both" : "neither");
-            if (in_left)
-                prepared.inputs.push_back({.side = 0, .position = left_header_->getPositionByName(required_column.name)});
-            else
-                prepared.inputs.push_back({.side = 1, .position = right_header_->getPositionByName(required_column.name)});
-        }
-        residual = std::move(prepared);
-    }
 
     updateInputHeaders({left_header_, right_header_});
 }
@@ -142,18 +120,16 @@ QueryPipelineBuilderPtr InequalityJoinStep::updatePipeline(QueryPipelineBuilders
 
     QueryExecutionCounters::addExecutedJoin(executed_kind, query_strictness, toString(JoinAlgorithm::INEQUALITY));
 
+    /// The keys and the residual read the columns of the pipelines at the positions of the input headers of the step.
+    checkHeaderLayout(pipelines[0]->getHeader(), *input_headers[0], "the left pipeline before InequalityJoinStep");
+    checkHeaderLayout(pipelines[1]->getHeader(), *input_headers[1], "the right pipeline before InequalityJoinStep");
+
     if (swap_inputs)
         std::swap(pipelines[0], pipelines[1]);
 
     SharedHeaders inputs = {pipelines[0]->getSharedHeader(), pipelines[1]->getSharedHeader()};
     auto executed_conditions = swap_inputs ? reverseInequalityJoinConditions(conditions) : conditions;
-    auto executed_residual = residual;
-    if (swap_inputs && executed_residual)
-    {
-        /// The expression and positions are orientation-independent, only the source sides flip.
-        for (auto & source : executed_residual->inputs)
-            source.side = 1 - source.side;
-    }
+    auto executed_residual = swap_inputs && residual ? residual->withSwappedSides() : residual;
     auto joining = std::make_shared<InequalityJoinTransform>(
         kind, executed_conditions, std::move(executed_residual), inputs_sorted_by_first_key, inputs, concatHeaders(inputs),
         size_limits, max_block_size, max_block_bytes);
@@ -180,6 +156,16 @@ QueryPipelineBuilderPtr InequalityJoinStep::updatePipeline(QueryPipelineBuilders
 
 void InequalityJoinStep::updateOutputHeader()
 {
+    for (const auto & condition : conditions)
+        if (condition.left_key_position >= input_headers[0]->columns() || condition.right_key_position >= input_headers[1]->columns())
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "InequalityJoin keys at positions {} and {} are outside the headers [{}] and [{}]",
+                condition.left_key_position, condition.right_key_position,
+                input_headers[0]->dumpNames(), input_headers[1]->dumpNames());
+
+    if (residual)
+        residual->validate(*input_headers[0], *input_headers[1]);
+
     output_header = concatHeaders(input_headers);
 }
 

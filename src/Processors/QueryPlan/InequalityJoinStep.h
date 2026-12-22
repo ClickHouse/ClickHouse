@@ -20,7 +20,7 @@ public:
         const SharedHeader & left_header_,
         const SharedHeader & right_header_,
         InequalityJoinConditions conditions_,
-        ExpressionActionsPtr residual_condition_,
+        std::optional<BoundJoinPredicate> residual_,
         JoinKind kind_,
         JoinStrictness strictness_,
         bool inputs_sorted_by_first_key_,
@@ -47,9 +47,8 @@ private:
 
     /// Conditions in the query orientation (`left` refers to the query's left table).
     InequalityJoinConditions conditions;
-    /// The residual ON condition with its inputs resolved against the query-orientation
-    /// headers, if any.
-    std::optional<InequalityJoinResidualCondition> residual;
+    /// The residual ON condition, if any. Its inputs read the columns of the input headers in the query orientation.
+    std::optional<BoundJoinPredicate> residual;
 
     /// The executed join type and whether to swap the input pipelines for it,
     /// derived from the query kind/strictness.

@@ -1305,6 +1305,9 @@ struct InequalityJoinPlanDescription
 {
     Names key_names_left;
     Names key_names_right;
+    /// The nodes of the join expression that compute the keys.
+    ActionsDAG::NodeRawConstPtrs key_nodes_left;
+    ActionsDAG::NodeRawConstPtrs key_nodes_right;
     std::array<JoinConditionOperator, 2> operators = {};
 };
 
@@ -1639,6 +1642,8 @@ static std::optional<InequalityJoinPlanDescription> tryExtractInequalityJoinDesc
         description.operators[i] = predicate_op;
         description.key_names_left.push_back(lhs.getColumnName());
         description.key_names_right.push_back(rhs.getColumnName());
+        description.key_nodes_left.push_back(lhs.getNode());
+        description.key_nodes_right.push_back(rhs.getNode());
 
         used_expressions.push_back(lhs);
         used_expressions.push_back(rhs);
@@ -1982,8 +1987,19 @@ static BoundJoinPredicate bindJoinPredicate(
     return predicate;
 }
 
-/// The join reads a column as its name finds it: the first of the name, in the one header that has it. Returns that
-/// column. It is not `bound`, the column by node, only where a name repeats: the planner reads the last input of a name.
+/// The join reads a column as its name finds it: the first of the name in its header. Returns that position. It is not
+/// `bound_position`, the position by node, only where a name repeats: the planner reads the last input of a name.
+static size_t getPositionThatNameFinds(size_t bound_position, const String & name, const Block & header)
+{
+    const size_t found_position = header.getPositionByName(name);
+    if (found_position != bound_position && std::ranges::count(header.getNames(), name) == 1)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Join input {} is bound to position {}, and its name finds position {} of the header [{}]",
+            name, bound_position, found_position, header.dumpNames());
+    return found_position;
+}
+
+/// The same for an input of a predicate, whose name must be in one header only.
 static JoinColumnSource getColumnThatNameFinds(
     JoinColumnSource bound, const String & name, const Block & left_header, const Block & right_header)
 {
@@ -1993,13 +2009,12 @@ static JoinColumnSource getColumnThatNameFinds(
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Join input {} must come from exactly one input, found in {}", name, in_left ? "both" : "neither");
 
-    const Block & header = in_left ? left_header : right_header;
-    const JoinColumnSource found{in_left ? JoinTableSide::Left : JoinTableSide::Right, header.getPositionByName(name)};
-    if (found != bound && std::ranges::count(header.getNames(), name) == 1)
+    const JoinTableSide found_side = in_left ? JoinTableSide::Left : JoinTableSide::Right;
+    if (found_side != bound.side)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "Join input {} is bound to position {} of the {} input, and its name finds position {} of the {} input",
-            name, bound.position, toString(bound.side), found.position, toString(found.side));
-    return found;
+            "Join input {} is bound to the {} input, and its name is in the {} input", name, toString(bound.side), toString(found_side));
+
+    return {found_side, getPositionThatNameFinds(bound.position, name, in_left ? left_header : right_header)};
 }
 
 static void keepColumnsThatNamesFind(BoundJoinPredicate & predicate, const Block & left_header, const Block & right_header)
@@ -2012,6 +2027,17 @@ static void keepColumnsThatNamesFind(BoundJoinPredicate & predicate, const Block
     }
 }
 
+/// The position of a key in the pre-join output of its side.
+static size_t getPreJoinKeyPosition(
+    const ActionsDAG::Node * key, JoinTableSide side, const PreJoinColumns & pre_join_columns, const Block & header)
+{
+    auto it = pre_join_columns.find(key);
+    if (it == pre_join_columns.end() || it->second.side != side)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Join key {} is not an output of the pre-join actions of the {} input", key->result_name, toString(side));
+    return getPositionThatNameFinds(it->second.position, key->result_name, header);
+}
+
 static void constructInequalityJoinStep(
     QueryPlanNode & node,
     ActionsDAG left_pre_join_actions,
@@ -2019,7 +2045,8 @@ static void constructInequalityJoinStep(
     ActionsDAG post_join_actions,
     const std::pair<String, bool> & residual_filter_condition,
     InequalityJoinPlanDescription description,
-    ExpressionActionsPtr residual_condition,
+    std::optional<BoundJoinPredicate> residual_condition,
+    const PreJoinColumns & pre_join_columns,
     JoinKind kind,
     JoinStrictness strictness,
     const JoinSettings & join_settings,
@@ -2064,9 +2091,14 @@ static void constructInequalityJoinStep(
     for (size_t i = 0; i < 2; ++i)
     {
         conditions[i].op = description.operators[i];
-        conditions[i].left_key_position = left_header->getPositionByName(description.key_names_left[i]);
-        conditions[i].right_key_position = right_header->getPositionByName(description.key_names_right[i]);
+        conditions[i].left_key_position = getPreJoinKeyPosition(
+            description.key_nodes_left[i], JoinTableSide::Left, pre_join_columns, *left_header);
+        conditions[i].right_key_position = getPreJoinKeyPosition(
+            description.key_nodes_right[i], JoinTableSide::Right, pre_join_columns, *right_header);
     }
+
+    if (residual_condition)
+        keepColumnsThatNamesFind(*residual_condition, *left_header, *right_header);
 
     /// `max_joined_block_size_rows = 0` means the result block size is bound by `max_block_size` alone.
     size_t max_block_size = join_settings.max_joined_block_size_rows
@@ -2757,10 +2789,14 @@ static QueryPlanNode buildPhysicalJoinImpl(
         QueryPlanNode node;
         node.children = std::move(children);
         String ie_residual_filter_condition_name = residual_filter_condition ? residual_filter_condition.getColumnName() : "";
+        std::optional<BoundJoinPredicate> inequality_join_residual;
+        if (inequality_join_residual_condition)
+            inequality_join_residual = bindJoinPredicate(
+                std::move(inequality_join_residual_condition), mixed_join_expression_inputs, pre_join_columns);
         constructInequalityJoinStep(
             node, std::move(left_dag), std::move(right_dag), std::move(residual_dag),
             std::make_pair(ie_residual_filter_condition_name, can_remove_residual_filter),
-            std::move(*inequality_join_description), std::move(inequality_join_residual_condition),
+            std::move(*inequality_join_description), std::move(inequality_join_residual), pre_join_columns,
             join_operator.kind, join_operator.strictness,
             join_settings, sorting_settings,
             optimization_settings.max_step_description_length, nodes);
