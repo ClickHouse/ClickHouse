@@ -486,7 +486,7 @@ TEST_F(DiskObjectStorageOverMemoryMetadataTest, WrappedDiskKeepsTheKeeperOfItsBa
         "keeper_blobs",
         cluster,
         std::make_shared<MetadataStorageWithKeeperName>(
-            std::make_shared<MetadataStorageFromMemory>("/", object_storage->createKeyGenerator()), object_storage),
+            std::make_shared<MetadataStorageFromMemory>("/", object_storage->createKeyGenerator())),
         object_storages,
         nullptr,
         *config,
