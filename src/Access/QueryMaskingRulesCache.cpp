@@ -15,6 +15,26 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+namespace
+{
+    std::shared_ptr<const SensitiveDataMasker> compileRule(const QueryMaskingRule & rule)
+    {
+        auto masker = std::make_shared<SensitiveDataMasker>();
+        try
+        {
+            masker->addMaskingRule(rule.getName(), rule.regexp, rule.replace, /*throw_on_match=*/ false);
+        }
+        catch (const Exception & e)
+        {
+            /// The original message quotes the whole regexp.
+            if (e.code() == ErrorCodes::CANNOT_COMPILE_REGEXP)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Query masking rule {} passed validation but cannot be compiled", backQuote(rule.getName()));
+            throw;
+        }
+        return masker;
+    }
+}
+
 
 QueryMaskingRulesCache::QueryMaskingRulesCache(const AccessControl & access_control_)
     : access_control(access_control_)
@@ -74,23 +94,22 @@ void QueryMaskingRulesCache::publishLocked()
         return std::tie(lhs.second->getName(), lhs.first) < std::tie(rhs.second->getName(), rhs.first);
     });
 
+    CompiledRules new_compiled_rules;
     auto masker = std::make_unique<SensitiveDataMasker>();
     for (const auto & [id, rule] : sorted_rules)
     {
-        try
-        {
-            masker->addMaskingRule(rule->getName(), rule->regexp, rule->replace, /*throw_on_match=*/ false);
-        }
-        catch (const Exception & e)
-        {
-            /// The original message quotes the whole regexp.
-            if (e.code() == ErrorCodes::CANNOT_COMPILE_REGEXP)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Query masking rule {} passed validation but cannot be compiled", backQuote(rule->getName()));
-            throw;
-        }
+        std::shared_ptr<const SensitiveDataMasker> compiled;
+        if (auto it = compiled_rules.find(id); it != compiled_rules.end() && it->second.first->equal(*rule))
+            compiled = it->second.second;
+        else
+            compiled = compileRule(*rule);
+
+        masker->addMaskingRules(*compiled);
+        new_compiled_rules.emplace(id, std::make_pair(rule, std::move(compiled)));
     }
 
     SensitiveDataMasker::setSQLDefinedRules(std::move(masker));
+    compiled_rules = std::move(new_compiled_rules);
     needs_publish = false;
 }
 

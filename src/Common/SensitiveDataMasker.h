@@ -93,6 +93,9 @@ public:
         bool throw_on_match
     );
 
+    /// Adds the rules of `other`, sharing their compiled regexps.
+    void addMaskingRules(const SensitiveDataMasker & other);
+
 #ifndef NDEBUG
     void printStats();
 #endif

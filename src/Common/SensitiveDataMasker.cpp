@@ -279,6 +279,11 @@ void SensitiveDataMasker::addMaskingRule(
     all_masking_rules.push_back(std::make_shared<const MaskingRule>(name, regexp_string, replacement_string, throw_on_match));
 }
 
+void SensitiveDataMasker::addMaskingRules(const SensitiveDataMasker & other)
+{
+    all_masking_rules.insert(all_masking_rules.end(), other.all_masking_rules.begin(), other.all_masking_rules.end());
+}
+
 
 size_t SensitiveDataMasker::wipeSensitiveDataThrow(std::string & data) const
 {
