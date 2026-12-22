@@ -43,6 +43,20 @@ TEST(PartTTLInfos, RecalculateUsesOnlyTheSelectingFamilies)
     EXPECT_EQ(infos.part_max_ttl, 700);
 }
 
+/// A column TTL entry whose max is NEVER (a zero timestamp never expires) must not leak into
+/// part_max_ttl: column TTLs never delete rows, so the entry is folded with max reset to 0.
+TEST(PartTTLInfos, RecalculateStripsNeverFromColumnTTL)
+{
+    MergeTreeDataPartTTLInfos infos;
+    infos.columns_ttl["c"] = {.min = 500, .max = MergeTreeDataPartTTLInfo::NEVER, .ttl_finished = false};
+    infos.table_ttl = {.min = 450, .max = 650, .ttl_finished = false};
+
+    infos.recalculatePartMinMaxTTL();
+
+    EXPECT_EQ(infos.part_min_ttl, 450);
+    EXPECT_EQ(infos.part_max_ttl, 650);
+}
+
 /// With nothing to select on, the bounds are cleared rather than left at their previous values.
 TEST(PartTTLInfos, RecalculateClearsBoundsWhenNothingSelects)
 {
