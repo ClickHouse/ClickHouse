@@ -1140,7 +1140,7 @@ MergeTreeData::DataPartPtr StorageDistributedMergeTree::tryGetSharedDiskPart(con
 
         std::lock_guard lock(remote_parts_mutex);
         /// An empty name of the replica: the part is on a shared disk.
-        remote_parts.insert_or_assign(part_to_read.name, RemotePart{.part = part, .replica = {}, .last_used_ms = now_ms});
+        remote_parts.insert_or_assign(part_to_read.name, RemotePart{.part = part, .replica = {}, .disk = nullptr, .last_used_ms = now_ms});
         return part;
     }
 
@@ -1178,7 +1178,7 @@ void StorageDistributedMergeTree::drop()
     StorageSimpleReplicatedMergeTree::drop();
 }
 
-MergeTreeData::DataPartPtr StorageDistributedMergeTree::openRemotePart(const Replica & replica, const String & part_name) const
+StorageDistributedMergeTree::RemotePart StorageDistributedMergeTree::openRemotePart(const Replica & replica, const String & part_name) const
 {
     const ReplicatedMergeTreeAddress address(replica.address);
     const String interserver_scheme = getContext()->getInterserverScheme();
@@ -1216,33 +1216,35 @@ MergeTreeData::DataPartPtr StorageDistributedMergeTree::openRemotePart(const Rep
     part->loadColumnsChecksumsIndexes(/*require_columns_checksums=*/ true, /*check_consistency=*/ false);
     part->setState(DataPartState::Active);
 
-    return part;
+    return RemotePart{.part = std::move(part), .replica = replica.name, .disk = std::move(disk)};
 }
 
 MergeTreeData::DataPartPtr StorageDistributedMergeTree::getRemotePart(const RemotePartToRead & part_to_read)
 {
     const UInt64 now_ms = nowMilliseconds();
+    const auto replicas_snapshot = getReplicas();
 
-    DataPartPtr part_to_destroy;
+    RemotePart part_to_destroy;
     {
         std::lock_guard lock(remote_parts_mutex);
         auto it = remote_parts.find(part_to_read.name);
         if (it != remote_parts.end())
         {
-            if (std::ranges::find(part_to_read.replicas, it->second.replica) != part_to_read.replicas.end())
+            if (std::ranges::find(part_to_read.replicas, it->second.replica) != part_to_read.replicas.end()
+                && replicas_snapshot->tryGetActive(it->second.replica)
+                && !it->second.disk->hasReadFailed())
             {
                 it->second.last_used_ms = now_ms;
                 return it->second.part;
             }
 
-            /// The replica does not have the part anymore.
-            part_to_destroy = std::move(it->second.part);
+            /// The replica does not have the part anymore, or it has stopped, or a read from it has failed
+            /// (a replica that has stopped is considered working until its session in Keeper expires).
+            part_to_destroy = std::move(it->second);
             remote_parts.erase(it);
         }
     }
-    part_to_destroy.reset();
-
-    const auto replicas_snapshot = getReplicas();
+    part_to_destroy = {};
 
     /// The replicas are tried in random order.
     Strings replicas_to_try = part_to_read.replicas;
@@ -1258,7 +1260,7 @@ MergeTreeData::DataPartPtr StorageDistributedMergeTree::getRemotePart(const Remo
             continue;
         }
 
-        DataPartPtr part;
+        RemotePart part;
         try
         {
             part = openRemotePart(*replica, part_to_read.name);
@@ -1274,8 +1276,10 @@ MergeTreeData::DataPartPtr StorageDistributedMergeTree::getRemotePart(const Remo
             continue;
         }
 
+        part.last_used_ms = now_ms;
+
         std::lock_guard lock(remote_parts_mutex);
-        auto [it, inserted] = remote_parts.emplace(part_to_read.name, RemotePart{.part = part, .replica = name, .last_used_ms = now_ms});
+        auto [it, inserted] = remote_parts.emplace(part_to_read.name, std::move(part));
         if (!inserted)
             it->second.last_used_ms = now_ms;
         return it->second.part;

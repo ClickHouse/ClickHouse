@@ -5454,7 +5454,8 @@ A replica finds out about the parts that the other replicas have added asynchron
 
 A replica that has stopped is considered working until its session in ClickHouse Keeper expires. The connections to the replicas
 are established before the query is sent: when there is no connection to a replica, its parts are processed by the other replicas
-that have them, and the query fails only when no such replica is left for a part.
+that have them, and the query fails only when no such replica is left for a part. A query that reads a part by the remote IO
+fails when the replica stops in the meantime, and the next queries read the part from another replica that has it.
 
 ## Merges and mutations {#merges-and-mutations}
 

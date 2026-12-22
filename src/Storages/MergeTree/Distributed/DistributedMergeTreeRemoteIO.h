@@ -8,6 +8,7 @@
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/SecretString.h>
 
+#include <atomic>
 #include <mutex>
 #include <optional>
 
@@ -107,6 +108,10 @@ public:
 
     [[nodiscard]] const String & getReplica() const { return address.replica; }
 
+    /// Whether a request to the replica for a range of a file has failed: the replica has stopped
+    /// or it does not have the part anymore. The part has to be opened again, possibly from another replica.
+    [[nodiscard]] bool hasReadFailed() const { return read_failed->load(std::memory_order_relaxed); }
+
     const String & getPath() const override { return root_path; }
 
     ReservationPtr reserve(UInt64 bytes) override;
@@ -165,6 +170,8 @@ private:
     const DistributedMergeTreeRemoteIOAddress address;
     const String part_name;
     const DistributedMergeTreeRemotePartFiles files;
+    /// It is shared with the buffers that read the files: they can outlive the disk.
+    const std::shared_ptr<std::atomic<bool>> read_failed = std::make_shared<std::atomic<bool>>(false);
 };
 
 }

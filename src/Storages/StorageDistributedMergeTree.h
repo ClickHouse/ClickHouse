@@ -11,6 +11,7 @@ namespace DB
 {
 
 class DistributedMergeTreeRemoteIOService;
+class DiskDistributedMergeTreeRemotePart;
 
 /** The table engine `DistributedMergeTree`: a `MergeTree` table whose replicas observe one common set of data parts,
   * while every part is stored only by some of the replicas.
@@ -237,9 +238,20 @@ private:
     /// Opens a part that another replica has written to a shared disk. Returns nullptr if the part is not there.
     DataPartPtr tryGetSharedDiskPart(const zkutil::ZooKeeperPtr & zookeeper, const SharedDiskPartToRead & part);
 
+    /// A part of another replica that is opened for reading.
+    struct RemotePart
+    {
+        DataPartPtr part;
+        String replica;
+        /// The disk of the part: it reads the files from the replica, and it knows whether a read has failed.
+        std::shared_ptr<const DiskDistributedMergeTreeRemotePart> disk;
+        UInt64 last_used_ms = 0;
+    };
+
     /// Opens a part of another replica: the result is a data part on a disk that reads the files from that replica.
+    /// An opened part is used again while its replica works and has the part, and while the reads from it succeed.
     DataPartPtr getRemotePart(const RemotePartToRead & part);
-    [[nodiscard]] DataPartPtr openRemotePart(const Replica & replica, const String & part_name) const;
+    [[nodiscard]] RemotePart openRemotePart(const Replica & replica, const String & part_name) const;
 
     /// --- Merges and mutations ---
 
@@ -312,13 +324,6 @@ private:
     UInt64 last_placement_refresh_ms = 0;
 
     std::shared_ptr<DistributedMergeTreeRemoteIOService> remote_io_endpoint;
-
-    struct RemotePart
-    {
-        DataPartPtr part;
-        String replica;
-        UInt64 last_used_ms = 0;
-    };
 
     struct CachedEntry
     {
