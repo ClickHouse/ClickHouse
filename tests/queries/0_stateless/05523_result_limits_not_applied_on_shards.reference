@@ -20,3 +20,7 @@ final result, break
 4
 4
 final result, throw
+shard profile, subquery
+80
+shard profile, disabled limit
+80
