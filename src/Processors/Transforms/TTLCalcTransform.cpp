@@ -159,7 +159,7 @@ void TTLCalcTransform::finalize()
     for (const auto & [name, info] : preserved_column_ttls)
     {
         data_part->ttl_infos.columns_ttl[name] = info;
-        data_part->ttl_infos.updatePartMinMaxTTL(info);
+        data_part->ttl_infos.updatePartMinMaxColumnTTL(info);
     }
 }
 

@@ -101,7 +101,7 @@ void MergeTreeDataPartTTLInfos::recalculatePartMinMaxTTL()
     part_max_ttl = 0;
 
     for (const auto & column_ttl : columns_ttl)
-        updatePartMinMaxTTL(column_ttl.second);
+        updatePartMinMaxColumnTTL(column_ttl.second);
 
     for (const auto & rows_where : rows_where_ttl)
         updatePartMinMaxTTL(rows_where.second);
