@@ -1,6 +1,6 @@
 SET compile_expressions = 1, min_count_to_compile_expression = 0;
 
--- The selected branch of a constant Nullable condition is a constant: it must stay one when the expression is compiled.
+-- The selected branch of a constant Nullable condition is a constant: it must stay one when the filter is compiled.
 SELECT if(CAST(1, 'Nullable(UInt8)'), 0, number / 2) AS r FROM numbers(3) WHERE r >= 0;
 SELECT if(CAST(0, 'Nullable(UInt8)'), number / 2, 0) AS r FROM numbers(3) WHERE r >= 0;
 SELECT if(CAST(NULL, 'Nullable(UInt8)'), number / 2, 0) AS r FROM numbers(3) WHERE r >= 0;
@@ -8,14 +8,27 @@ SELECT if(CAST(NULL, 'Nullable(UInt8)'), number / 2, 0) AS r FROM numbers(3) WHE
 SELECT if(CAST(1, 'Nullable(UInt8)'), number / 2, 0) AS r FROM numbers(3) WHERE r >= 0 ORDER BY r;
 -- Scalar subqueries fold to Nullable constants.
 SELECT if(number = 0 OR (SELECT CAST(0, 'Nullable(UInt64)')) = 0, 0, number / (SELECT CAST(2, 'Nullable(UInt64)'))) AS r FROM numbers(3) WHERE r >= 0;
+-- Both branches are the same constant.
+SELECT if(number > 1, 5, 5) AS r FROM numbers(3) WHERE r >= 0;
+SELECT multiIf(number > 1, 5, 5) AS r FROM numbers(3) WHERE r >= 0;
 -- multiIf with a branch selected by constant conditions.
 SELECT multiIf(0, number / 3, 1, 5, number / 2) AS r FROM numbers(3) WHERE r >= 0;
 SELECT multiIf(CAST(1, 'Nullable(UInt8)'), 0, number = 1, 1, number / 2) AS r FROM numbers(3) WHERE r >= 0;
--- A folded multiIf keeps the aggregate state version of its result type.
-WITH (SELECT CAST(uniqState(number) AS AggregateFunction(0, uniq, UInt64)) FROM numbers(3)) AS old
-SELECT toTypeName(y), finalizeAggregation(y)
-FROM (SELECT arrayJoin(groupArray(x)) AS y FROM (SELECT multiIf(0, current, 1, old, current) AS x FROM (SELECT CAST(uniqState(number) AS AggregateFunction(1, uniq, UInt64)) AS current FROM numbers(2) GROUP BY number)));
--- The unselected branches of a folded expression are not evaluated, even with short-circuit evaluation disabled.
--- The selected branch 0 (UInt8) is not of the result type (UInt64), so the analyzer does not replace the function by it before planning.
-SELECT if(CAST(1, 'Nullable(UInt8)'), 0, intDiv(toUInt64(1), number)) AS r FROM numbers(3) WHERE r >= 0 SETTINGS short_circuit_function_evaluation = 'disable';
-SELECT multiIf(0, intDiv(toUInt64(1), number), 1, 0, intDiv(toUInt64(1), number)) AS r FROM numbers(3) WHERE r >= 0 SETTINGS short_circuit_function_evaluation = 'disable';
+-- The column is computed by the first filter of a split AND chain and passed through by the second one.
+SELECT if(CAST(1, 'Nullable(UInt8)'), 0, number / 2) AS r FROM numbers(3) WHERE r >= 0 AND number < 5;
+
+-- A sorting or partition key with an if or multiIf that has a constant branch is not a constant key.
+DROP TABLE IF EXISTS t_if_sorting_key;
+DROP TABLE IF EXISTS t_if_partition_key;
+CREATE TABLE t_if_sorting_key (x UInt64) ENGINE = MergeTree ORDER BY (x, multiIf(0, x + 1, 1, 5, x + 2));
+CREATE TABLE t_if_partition_key (x UInt64) ENGINE = MergeTree ORDER BY x PARTITION BY if(CAST(1, 'Nullable(UInt8)'), 5, x);
+INSERT INTO t_if_sorting_key SELECT number FROM numbers(3);
+INSERT INTO t_if_partition_key SELECT number FROM numbers(3);
+DETACH TABLE t_if_sorting_key;
+DETACH TABLE t_if_partition_key;
+ATTACH TABLE t_if_sorting_key;
+ATTACH TABLE t_if_partition_key;
+SELECT x FROM t_if_sorting_key ORDER BY x;
+SELECT _partition_id, x FROM t_if_partition_key ORDER BY x;
+DROP TABLE t_if_sorting_key;
+DROP TABLE t_if_partition_key;

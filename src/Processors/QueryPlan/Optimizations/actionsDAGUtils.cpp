@@ -1172,4 +1172,32 @@ VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntim
     return findAppliedRuntimeFilters(dag.tryFindInOutputs(filter_column_name));
 }
 
+static bool containsCompiledFunction(const ActionsDAG::Node * node)
+{
+    if (node->type == ActionsDAG::ActionType::FUNCTION && node->is_function_compiled)
+        return true;
+
+    const auto & children = node->children;
+    if (children.empty())
+        return false;
+
+    bool result = false;
+    for (const auto & child : children)
+        result |= containsCompiledFunction(child);
+    return result;
+}
+
+NameSet getColumnsContainCompiledFunction(const ActionsDAG & actions_dag)
+{
+    NameSet result;
+    for (const auto * node : actions_dag.getOutputs())
+    {
+        if (containsCompiledFunction(node))
+        {
+            result.insert(node->result_name);
+        }
+    }
+    return result;
+}
+
 }

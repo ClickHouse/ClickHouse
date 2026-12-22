@@ -209,4 +209,8 @@ bool allOutputsDependsOnlyOnAllowedNodes(
 bool allOutputsDependsOnlyOnAllowedNodes(
     const NodeSet & irreducible_nodes, const MatchedTrees::Matches & matches, const ActionsDAG::Node * node, NodeMap & visited);
 
+/// Names of the outputs computed with a JIT-compiled function. The pipeline can have a full column for such an output
+/// where the output header of the step, computed before compilation, has a constant.
+NameSet getColumnsContainCompiledFunction(const ActionsDAG & actions_dag);
+
 }
