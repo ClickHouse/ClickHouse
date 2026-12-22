@@ -49,7 +49,7 @@ SELECT count() FROM (SELECT c FROM view(SELECT n.a AS a, n.c AS c FROM t_nested 
 SELECT count() FROM (SELECT id FROM t_smallest WHERE id = 0 UNION ALL SELECT c FROM v_nested) SETTINGS query_plan_remove_unused_columns = 0;
 SELECT count() FROM (SELECT toString(number) AS s, number FROM t_num ORDER BY number WITH FILL FROM 0 TO 10) SETTINGS query_plan_remove_unused_columns = 0;
 SELECT count() FROM (SELECT [number] AS s, number AS n FROM t_num ORDER BY n WITH FILL FROM 0 TO 10 INTERPOLATE (s AS arrayConcat(s, [1]))) SETTINGS query_plan_remove_unused_columns = 0;
-SELECT count() FROM (SELECT [id] AS a, id FROM t_smallest ORDER BY id WITH FILL FROM 0 TO 300 INTERPOLATE (a AS arrayConcat(a, [1])))
+SELECT count() FROM (SELECT [id] AS a, toUInt16(id) AS k FROM t_smallest ORDER BY k WITH FILL FROM 0 TO 300 INTERPOLATE (a AS arrayConcat(a, [1])))
 SETTINGS query_plan_remove_unused_columns = 0, enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_local_plan = 0,
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost', parallel_replicas_for_non_replicated_merge_tree = 1;
 
