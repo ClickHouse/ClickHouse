@@ -384,7 +384,7 @@ void optimizeFunctionArrayElementForMap(QueryTreeNodePtr & node, FunctionNode & 
 
     /// The key must be a compile-time constant — dynamic key lookups cannot be rewritten to a fixed subcolumn.
     const auto * second_argument_constant_node = function_arguments_nodes[1]->as<ConstantNode>();
-    if (!second_argument_constant_node)
+    if (!second_argument_constant_node || second_argument_constant_node->isMasked())
         return;
 
     const auto & data_type_map = assert_cast<const DataTypeMap &>(*ctx.column.type);
@@ -1020,7 +1020,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
 std::optional<String> tryGetJSONPathElement(const QueryTreeNodePtr & node, bool allow_nullable_or_low_cardinality)
 {
     const auto * constant = node->as<ConstantNode>();
-    if (!constant || constant->getValue().getType() != Field::Types::String)
+    if (!constant || constant->isMasked() || constant->getValue().getType() != Field::Types::String)
         return {};
 
     auto type = constant->getResultType();
