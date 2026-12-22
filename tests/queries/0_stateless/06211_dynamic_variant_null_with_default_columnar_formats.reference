@@ -63,6 +63,9 @@ ORC dictionary	1	\N	None	\N	None
 ORC dictionary	2	l	String	l	String
 Parquet IS NULL	1
 Parquet IS NULL without push-down	1
+Parquet no NULLs	0	Int64	0	Int64
+Parquet no NULLs	1	Int64	1	Int64
+Parquet no NULLs	2	Int64	2	Int64
 NativeWithDefaults decoded	1	\N	\N
 NativeWithDefaults decoded	2	5	q
 NativeWithDefaults	1	\N	None	\N	None

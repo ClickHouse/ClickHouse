@@ -104,6 +104,11 @@ SELECT 'Parquet IS NULL', count() FROM file(currentDatabase() || '_06211.parquet
 SELECT 'Parquet IS NULL without push-down', count()
 FROM file(currentDatabase() || '_06211.parquet', Parquet, 'id Int32, x Dynamic DEFAULT 42') WHERE x IS NULL
 SETTINGS input_format_parquet_filter_push_down = 0, input_format_parquet_bloom_filter_push_down = 0, input_format_parquet_page_filter_push_down = 0;
+-- A required field, and an optional field without NULLs.
+INSERT INTO FUNCTION file(currentDatabase() || '_06211_no_nulls.parquet', Parquet) SELECT number::Int64 AS r, toNullable(number::Int64) AS o FROM numbers(3);
+SELECT 'Parquet no NULLs', r, dynamicType(r), o, variantType(o)
+FROM file(currentDatabase() || '_06211_no_nulls.parquet', Parquet, 'r Dynamic DEFAULT 42, o Variant(Int64, String) DEFAULT \'d\'')
+ORDER BY r::Int64;
 
 -- A NativeWithDefaults block of 2 rows: `x` and `v` are NULL in row 1 and take the default in row 2 (defaults mask).
 SELECT 'NativeWithDefaults decoded', id, x, v
