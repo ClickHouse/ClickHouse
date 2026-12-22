@@ -288,7 +288,7 @@ namespace detail
 
         static constexpr Int64 key_range_requires_update = -1;
         /// `end_index` of a range whose `key_range_requires_update` marker was not popped yet,
-        /// e.g. because loop detection cleared the stack. A zero default would look like a valid empty range.
+        /// e.g. because its descendants were cut at a loop. A zero default would look like a valid empty range.
         static constexpr size_t unfinished_range_end_index = std::numeric_limits<size_t>::max();
         HashMap<UInt64, Range> already_processed_keys_to_range [[maybe_unused]];
 
@@ -322,6 +322,7 @@ namespace detail
             ++valid_keys;
 
             next_keys_to_process_stack.emplace_back(KeyAndDepth{requested_key, 0});
+            [[maybe_unused]] bool loop_found = false;
 
             /** To cache range for key without recursive function calls and custom stack we put special
               * signaling value on stack key_range_requires_update.
@@ -344,16 +345,19 @@ namespace detail
                         auto * it = already_processed_keys_to_range.find(key);
                         chassert(it);
 
-                        auto & range_to_update = it->getMapped();
-                        range_to_update.end_index = descendants.size();
+                        if (!loop_found)
+                        {
+                            auto & range_to_update = it->getMapped();
+                            range_to_update.end_index = descendants.size();
+                        }
                         continue;
                     }
                 }
 
                 if (unlikely(already_processed_keys_during_loop.find(key) != nullptr))
                 {
-                    next_keys_to_process_stack.clear();
-                    break;
+                    loop_found = true;
+                    continue;
                 }
 
                 if constexpr (std::is_same_v<Strategy, GetAllDescendantsStrategy>)
