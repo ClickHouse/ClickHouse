@@ -366,95 +366,6 @@ class CommitStatusCheck:
             raise RuntimeError(f"Failed to fetch CI report from {report_url}")
         return Result.from_file("/tmp/result_pr.json")
 
-    @staticmethod
-    def process_sync_status(commit_status_data: Optional[GH.CommitStatus], sha: str):
-        if not commit_status_data:
-            if not UserPrompt.confirm(
-                "CH Inc sync status is missing. Override to success?"
-            ):
-                sys.exit(0)
-            GH.post_commit_status(
-                CheckStatuses.CH_INC_SYNC,
-                Result.Status.OK,
-                "Manually overridden",
-                "",
-                sha=sha,
-                repo="ClickHouse/ClickHouse",
-            )
-            return
-        if commit_status_data.state in (Result.GHStatus.SUCCESS,):
-            pass
-        elif commit_status_data.state in (Result.GHStatus.FAILURE,):
-            if commit_status_data.description.startswith("tests failed"):
-                print(
-                    f"\nCH Sync failed for commit, description: {commit_status_data.description}"
-                )
-                if UserPrompt.confirm("You sure it can be ignored?"):
-                    GH.post_commit_status(
-                        commit_status_data.context,
-                        Result.Status.OK,
-                        "Ignored",
-                        commit_status_data.url,
-                        sha=sha,
-                        repo="ClickHouse/ClickHouse",
-                    )
-                else:
-                    sys.exit(0)
-            else:
-                print(
-                    f"\nCH Sync commit status state: {commit_status_data.state} and description: {commit_status_data.description} - cannot proceed"
-                )
-                sys.exit(1)
-        elif commit_status_data.state in (Result.GHStatus.PENDING,):
-            if commit_status_data.description == "tests started":
-                print(
-                    f"\n{commit_status_data.context} is pending with description {commit_status_data.description}"
-                )
-                if UserPrompt.confirm("You sure it can be ignored?"):
-                    GH.post_commit_status(
-                        commit_status_data.context,
-                        Result.Status.OK,
-                        "Ignored",
-                        commit_status_data.url,
-                        sha=sha,
-                        repo="ClickHouse/ClickHouse",
-                    )
-                else:
-                    sys.exit(0)
-            else:
-                print(
-                    f"\nCH Sync commit status state: {commit_status_data.state} and description: {commit_status_data.description} - cannot proceed"
-                )
-                sys.exit(0)
-
-    @staticmethod
-    def process_mergeable_check_status(
-        commit_status_data: Optional[GH.CommitStatus], sha: str
-    ):
-        override = False
-        if commit_status_data and commit_status_data.state in (Result.GHStatus.SUCCESS,):
-            pass
-        elif not commit_status_data:
-            override = True
-        elif commit_status_data.state in (Result.GHStatus.FAILURE,):
-            if UserPrompt.confirm("Do you want to override mergeable check?"):
-                override = True
-            else:
-                sys.exit(0)
-        else:
-            raise Exception(
-                f"Mergeable check commit status state: {commit_status_data.state} and description: {commit_status_data.description} - cannot proceed"
-            )
-        if override:
-            GH.post_commit_status(
-                CheckStatuses.MERGEABLE_CHECK,
-                Result.Status.OK,
-                "Manually overridden",
-                "",
-                sha=sha,
-                repo="ClickHouse/ClickHouse",
-            )
-
     @classmethod
     def get_commit_statuses(cls, head_sha: str) -> dict:
         """
@@ -1104,6 +1015,18 @@ def main():
             print(f"ERROR: failed to post CI summary, ex: {e}")
             traceback.print_exc()
 
+    # The statuses are not overridden: the merge queue takes only green CI
+    for context, status in (
+        (CheckStatuses.CH_INC_SYNC, sync_status),
+        (CheckStatuses.MERGEABLE_CHECK, mergeable_check_status),
+    ):
+        if not status or status.state != Result.GHStatus.SUCCESS:
+            state = f"{status.state} - {status.description}" if status else "missing"
+            print(
+                f"\n{context} is {state}: cannot add PR #{pr_number} to the merge queue"
+            )
+            sys.exit(1)
+
     if not UserPrompt.confirm(
         f"Add PR #{pr_number} to the merge queue (y - continue, n - exit)?"
     ):
@@ -1120,11 +1043,6 @@ def main():
             )
         else:
             sys.exit(0)
-
-    CommitStatusCheck.process_sync_status(sync_status, sha=head_sha)
-    CommitStatusCheck.process_mergeable_check_status(
-        mergeable_check_status, sha=head_sha
-    )
 
     if not Git.enqueue_pull_request(pr_number, "ClickHouse/ClickHouse"):
         sys.exit(1)
