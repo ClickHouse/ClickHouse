@@ -175,12 +175,11 @@ QBit는 부동소수점 수가 비트로 표현되는 방식을 활용해 `BFloa
   QBit는 벡터 검색 속도를 높여 주지만, 계산 복잡도는 여전히 O(n)입니다. 다시 말해, 데이터셋이 충분히 작아 HNSW 인덱스가 RAM에 무리 없이 올라간다면, 여전히 그 방식이 가장 빠른 선택입니다.
 </Info>
 
-### 데이터 타입 {#the-data-type}
+### 데이터 유형 {#the-data-type}
 
 QBit 컬럼을 생성하는 방법은 다음과 같습니다:
 
 ```sql
-SET allow_experimental_qbit_type = 1;
 CREATE TABLE fruit_animal
 (
   word String,
@@ -196,6 +195,10 @@ INSERT INTO fruit_animal VALUES
 ('dog',    [0.72138876, 1.55757105, 2.10953259, -0.33961248, -0.62217325]),
 ('horse',  [-0.61435682, 0.48542571, 1.21091247, -0.62530446, -1.33082533]);
 ```
+
+<Note>
+  25.10부터 25.12 버전까지는 테이블을 생성하기 전에 `SET allow_experimental_qbit_type = 1;`로 `QBit` 유형을 활성화하십시오.
+</Note>
 
 <div className="ch-image-md">
   <Frame>
@@ -293,9 +296,7 @@ BFloat16은 Float32를 절반으로 줄여 잘라낸 형식입니다. 부호 비
 
 Float32 임베딩으로 표현된 Wikipedia 기사 100만 개가 포함된 DBpedia 데이터셋을 사용해, 실제 사례에서 QBit이 어떻게 동작하는지 살펴보겠습니다.
 
-<div id="setup">
-  ### 설정 {#setup}
-</div>
+### 설정 {#setup}
 
 먼저 테이블을 생성합니다
 
@@ -313,9 +314,9 @@ CREATE TABLE dbpedia
 
 ```bash
 for i in $(seq 0 25); do
-  echo "파일 ${i} 처리 중..."
+  echo "Processing file ${i}..."
   clickhouse client -q "INSERT INTO dbpedia SELECT _id, title, text, \"text-embedding-3-large-1536-embedding\" FROM url('https://huggingface.co/api/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/parquet/default/train/${i}.parquet') SETTINGS max_http_get_redirects=5,enable_url_encoding=0;"
-  echo "파일 ${i} 완료."
+  echo "File ${i} complete."
 done
 ```
 
@@ -349,12 +350,14 @@ FROM dbpedia
 다음으로 QBit 컬럼을 추가합니다:
 
 ```sql
-SET allow_experimental_qbit_type = 1;
-
--- Float32 임베딩이 포함된 테이블이 있다고 가정합니다
+-- Assuming you have a table with Float32 embeddings
 ALTER TABLE dbpedia ADD COLUMN qbit QBit(Float32, 1536);
 ALTER TABLE dbpedia UPDATE qbit = vector WHERE 1;
 ```
+
+<Note>
+  25.10~25.12 버전에서는 컬럼을 추가하기 전에 `SET allow_experimental_qbit_type = 1;`을 실행하여 `QBit` 유형을 활성화하십시오.
+</Note>
 
 <div id="search-query">
   ### 검색 쿼리 {#search-query}
