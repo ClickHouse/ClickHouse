@@ -1377,9 +1377,8 @@ KeeperResponseForSession KeeperStateMachine::processReconfiguration(
         return { session_id, std::move(res) };
     };
 
-    /// `keeper_config_path` (`/keeper/config`) is a virtual path with no stored node, so a node-ACL check on
-    /// it finds no ACL and authorizes everyone. Reconfiguration is administrative: require a `super` identity.
-    /// The old (unauthenticated) behaviour is available behind a setting for migration.
+    /// `/keeper/config` is virtual, so a node-ACL check finds no ACL and authorizes everyone. Require a
+    /// `super` identity instead; the setting restores the old unauthenticated behaviour for migration.
     KeeperDispatcher & dispatcher = *keeper_context->getDispatcher();
     if (!dispatcher.reconfigEnabled())
         return bad_request(ZUNIMPLEMENTED);

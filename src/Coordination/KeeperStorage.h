@@ -284,8 +284,8 @@ public:
     /// Used externally. Locks storage mutex and looks up the node.
     bool checkCommittedACL(std::string_view path, int32_t permissions, int64_t session_id);
 
-    /// Authorizes administrative operations on virtual paths that have no stored ACL (and thus no ACL to
-    /// check): true only if the session is authenticated with a `super` identity.
+    /// True only if the session has `super` auth; authorizes administrative operations on virtual paths
+    /// that have no stored ACL.
     bool hasSuperAuth(int64_t session_id) const;
 
     /// If initialize_system_nodes is false, container starts with no nodes at all, not even "/".
