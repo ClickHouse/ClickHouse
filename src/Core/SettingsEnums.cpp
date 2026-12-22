@@ -135,6 +135,11 @@ IMPLEMENT_SETTING_ENUM(HashJoinLayout, ErrorCodes::BAD_ARGUMENTS,
      {"serial",   HashJoinLayout::SERIAL},
      {"parallel", HashJoinLayout::PARALLEL}})
 
+IMPLEMENT_SETTING_ENUM(JoinRuntimeBloomFilterBuiltByJoin, ErrorCodes::BAD_ARGUMENTS,
+    {{"auto",   JoinRuntimeBloomFilterBuiltByJoin::AUTO},
+     {"forced", JoinRuntimeBloomFilterBuiltByJoin::FORCED},
+     {"off",    JoinRuntimeBloomFilterBuiltByJoin::OFF}})
+
 
 IMPLEMENT_SETTING_ENUM(HashJoinAmacMode, ErrorCodes::BAD_ARGUMENTS,
     {{"auto", HashJoinAmacMode::AUTO},
@@ -639,7 +644,8 @@ IMPLEMENT_SETTING_ENUM(
     ErrorCodes::BAD_ARGUMENTS,
     {{"v0_initial", MergeTreeTextIndexSerializationVersion::V0_Initial},
      {"v1_with_codec", MergeTreeTextIndexSerializationVersion::V1_WithCodec},
-     {"v2_with_positions", MergeTreeTextIndexSerializationVersion::V2_WithPositions}})
+     {"v2_with_positions", MergeTreeTextIndexSerializationVersion::V2_WithPositions},
+     {"v3_with_scoring", MergeTreeTextIndexSerializationVersion::V3_WithScoring}})
 
 IMPLEMENT_SETTING_ENUM(
     MergeTreePartMinMaxIndexColumns,

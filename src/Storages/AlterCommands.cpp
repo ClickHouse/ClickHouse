@@ -3,6 +3,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeEnum.h>
@@ -89,6 +90,7 @@ namespace ErrorCodes
     extern const int DUPLICATE_COLUMN;
     extern const int NOT_IMPLEMENTED;
     extern const int ALTER_OF_COLUMN_IS_FORBIDDEN;
+    extern const int CANNOT_CONVERT_TYPE;
     extern const int ILLEGAL_SYNTAX_FOR_DATA_TYPE;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int SUPPORT_IS_DISABLED;
@@ -958,6 +960,25 @@ void AlterCommand::apply(
 
                 if (data_type)
                 {
+                    if (!isSecondaryDDLReplay(context))
+                    {
+                        /// The custom name is on the outer type (also when it is `Nullable`) or on the type inside `Nullable`,
+                        /// and the new type is built without it.
+                        const auto is_simple_aggregate_function = [](const DataTypePtr & checked_type)
+                        { return dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(checked_type->getCustomName()) != nullptr; };
+                        if (add_enum_values
+                            && (is_simple_aggregate_function(column.type) || is_simple_aggregate_function(removeNullable(column.type))))
+                            throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
+                                "Cannot add enum values to column {} of type {}: the new type would be a plain Enum without the "
+                                "SimpleAggregateFunction. Use MODIFY COLUMN with the full type instead",
+                                backQuote(target_column), column.type->getName());
+                        if (!haveSameSimpleAggregateFunctions(column.type, data_type))
+                            throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
+                                "Cannot change column {} from {} to {}: the stored values are aggregated by the SimpleAggregateFunction "
+                                "functions of the current type, so these functions, their parameters and the aggregated tuple elements "
+                                "cannot change",
+                                backQuote(target_column), column.type->getName(), data_type->getName());
+                    }
                     column.type = data_type;
                     /// Update statistics data type to match the new column type
                     if (!column.statistics.empty())
@@ -1442,6 +1463,18 @@ void AlterCommand::apply(
                 /// which the column's own name never appears in, so a rename does not affect them.
                 if (!metadata.columns.hasAlias(rename_to))
                     index.column_names = {rename_to};
+            }
+            else if (index.type == "vector_similarity")
+            {
+                /// vector_similarity positional arguments (method, distance function,
+                /// dimensions, and the optional quantization / HNSW tuning) are constants
+                /// that the parser accepts as bare identifiers but which
+                /// getFieldFromIndexArgumentAST interprets as string literals. Visiting
+                /// them would rewrite e.g. `hnsw` to the new column name when a column
+                /// sharing that name is renamed. Only rename inside the indexed expression.
+                const auto & declaration = index.definition_ast->as<const ASTIndexDeclaration &>();
+                if (ASTPtr expression = declaration.getExpression())
+                    rename_in(expression, rename_data);
             }
             else
             {

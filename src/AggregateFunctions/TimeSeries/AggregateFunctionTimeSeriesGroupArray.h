@@ -125,6 +125,77 @@ public:
         }
     }
 
+    /// Rows usually come in runs of one series (tables are sorted by series, timestamp): each run of equal `places[i]` is added at once.
+    void addBatch( /// NOLINT
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        const IColumn ** columns,
+        Arena * arena,
+        ssize_t if_argument_pos = -1) const override
+    {
+        if (array_of_pairs_argument || array_arguments)
+        {
+            Base::addBatch(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+            return;
+        }
+
+        const UInt8 * flags = nullptr;
+        if (if_argument_pos >= 0)
+            flags = typeid_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
+
+        const TimestampType * timestamp_data = typeid_cast<const TimestampColumnType &>(*columns[0]).getData().data();
+        const ValueType * value_data = typeid_cast<const ValueColumnType &>(*columns[1]).getData().data();
+
+        size_t i = row_begin;
+        while (i < row_end)
+        {
+            AggregateDataPtr place = places[i];
+            size_t run_end = i + 1;
+            while (run_end < row_end && places[run_end] == place)
+                ++run_end;
+
+            if (place)
+            {
+                Samples & samples = data(place + place_offset);
+                if (flags)
+                {
+                    for (size_t j = i; j != run_end; ++j)
+                    {
+                        if (flags[j])
+                            samples.add(timestamp_data[j], value_data[j]);
+                    }
+                }
+                else if (run_end == i + 1)
+                {
+                    samples.add(timestamp_data[i], value_data[i]);
+                }
+                else
+                {
+                    samples.addManyInGrowingChunks(timestamp_data + i, value_data + i, run_end - i);
+                }
+            }
+
+            i = run_end;
+        }
+    }
+
+    void addBatchWithNonNullPlaces( /// NOLINT
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        const IColumn ** columns,
+        Arena * arena,
+        ssize_t if_argument_pos = -1) const override
+    {
+        if (array_of_pairs_argument || array_arguments)
+            Base::addBatchWithNonNullPlaces(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+        else
+            addBatch(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+    }
+
     void addBatchSinglePlace(
         size_t row_begin,
         size_t row_end,
