@@ -125,7 +125,7 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
     /// `prefetchCommittedCell` for every lookup of the group, then `prefetchCommittedNode` for every lookup,
     /// then, where the data is needed, `prefetchCommittedData`. They are hints only: they change nothing, and
     /// the caller then looks the nodes up as usual. The caller must hold `storage_mutex`, as for every read.
-    size_t hashCommittedPath(std::string_view path) const { return container.hash(path); }
+    size_t hashCommittedPath(std::string_view path) const { return container.hashKey(path); }
     void prefetchCommittedCell(size_t path_hash) const { container.prefetchCell(path_hash); }
     void prefetchCommittedNode(size_t path_hash) const { container.prefetchCellTargets(path_hash); }
     void prefetchCommittedData(std::string_view path, size_t path_hash) const

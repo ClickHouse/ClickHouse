@@ -2579,16 +2579,12 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
     if constexpr (std::is_same_v<NS, KeeperMemNodesStorage>)
         prefetch_group_size = nodes.getReadPrefetchBatchSize();
 
-    /// Runs the thread-safe tasks of `[begin, end)` in order.
+    /// Runs the thread-safe tasks of `[begin, end)` in order. Tasks that are not thread-safe are skipped, phase 2 runs them.
     ///
-    /// In-memory storage: a lookup of a committed node is a chain of dependent cache misses (the hash table cell,
-    /// the key that the cell points to, the node, then its data), and a tree larger than the CPU cache pays all of
-    /// them for every task, one task after another. So the tasks are processed in groups, and the misses of a group
-    /// overlap: stage 1 hashes the path of every task and prefetches its hash table cell, stage 2 reads the cells
-    /// and prefetches the keys and the nodes, stage 3 prefetches the data of the nodes of `Get` requests, and stage 4
-    /// runs the tasks, with their unchanged `processLocal`. Stages 1-3 only prefetch: they change no state, do not
-    /// allocate and do not throw. A group never crosses `end`, so it never spans two chunks of the read pool.
-    /// Tasks that are not thread-safe are skipped, phase 2 runs them.
+    /// In-memory storage: the tasks run in groups (see the prefetching of `KeeperMemNodesStorage`). Stage 1 prefetches the
+    /// hash table cells of a group, stage 2 the keys and the nodes, stage 3 the data of `Get` requests, stage 4 runs the tasks.
+    /// Stages 1-3 change no state, do not allocate and do not throw. A group never crosses `end`, so it never spans two
+    /// chunks of the read pool.
     const auto run_range = [&](size_t begin, size_t end)
     {
         if constexpr (std::is_same_v<NS, KeeperMemNodesStorage>)
@@ -2603,6 +2599,14 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
                 for (size_t group_begin = begin; group_begin < end; group_begin += prefetch_group_size)
                 {
                     const size_t group_end = std::min(group_begin + prefetch_group_size, end);
+
+                    /// The misses of a single task have no other misses to overlap with.
+                    if (group_end - group_begin == 1)
+                    {
+                        if (tasks[group_begin].thread_safe)
+                            run_task(group_begin);
+                        continue;
+                    }
 
                     size_t count = 0;
                     for (size_t task_idx = group_begin; task_idx < group_end; ++task_idx)
