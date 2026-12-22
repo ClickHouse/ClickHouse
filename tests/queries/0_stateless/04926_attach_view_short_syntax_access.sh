@@ -51,4 +51,10 @@ ${CLICKHOUSE_CLIENT} --user "$user" --query "ATTACH VIEW $db.tbl" 2>&1 | grep -q
 ${CLICKHOUSE_CLIENT} <<EOF
 SELECT name FROM system.tables WHERE database = '$db' AND name IN ('v', 'mv', 'tbl') ORDER BY name;
 DROP USER $user;
+DROP VIEW $db.v;
+DROP VIEW $db.mv;
+ATTACH TABLE $db.tbl;
+DROP TABLE $db.tbl;
+DROP TABLE $db.dst;
+DROP TABLE $db.src;
 EOF
