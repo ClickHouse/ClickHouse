@@ -1724,7 +1724,7 @@ SELECT key, value FROM daily ORDER BY key;
 - `_redelivered` - `redelivered` flag of the message. Data type: `UInt8`.
 - `_message_id` - messageID of the received message; non-empty if was set, when message was published. Data type: `String`.
 - `_timestamp` - timestamp of the received message; non-empty if was set, when message was published. Data type: `UInt64`.
-- `_headers` - headers of the received message, empty if it has none. If the table has its own column `_headers` (also a `Nested` one), that column is used instead. Data type: `Map(String, String)`. Available since version 26.12. The values are text:
+- `_headers` - headers of the received message, empty if it has none. If the table has its own column `_headers` (also a `Nested` one), that column is used instead. Data type: `Map(String, String)`. Available since version 27.1. The values are text:
   - a string or a byte array as it is;
   - a number or a timestamp in decimal;
   - a boolean as `true` or `false`;
