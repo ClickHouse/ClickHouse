@@ -643,7 +643,10 @@ QueryPlan addMissingCorrelatedGroupsToAggregateResult(DecorrelationContext & con
 /// The aggregate filled after the result join (`filled_after_result_join`) needs no restore join, so only the others need the buffer.
 bool canRestoreEmptyGroupsOfScalarSubquery(const DecorrelationContext & context, const QueryPlan::Node * filled_after_result_join)
 {
-    bool restore_reads_buffer = referencedInputAlwaysUsesInMemoryBuffer(context);
+    const bool restore_reads_buffer = referencedInputAlwaysUsesInMemoryBuffer(context);
+    if (!restore_reads_buffer && !filled_after_result_join)
+        return false;
+
     for (const auto & [node, is_correlated] : context.correlated_plan_steps)
     {
         const auto * aggregating_step = typeid_cast<const AggregatingStep *>(node->step.get());
@@ -655,7 +658,7 @@ bool canRestoreEmptyGroupsOfScalarSubquery(const DecorrelationContext & context,
                 || !std::ranges::all_of(params.aggregates, countsToDefaultOverEmptyInput)))
             return false;
     }
-    return filled_after_result_join || restore_reads_buffer;
+    return true;
 }
 
 /// The keyless correlated aggregation whose counting aggregate is the result of the scalar subquery as is: only aliases
