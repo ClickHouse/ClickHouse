@@ -1393,8 +1393,6 @@
         <!-- <flush_interval_milliseconds>7500</flush_interval_milliseconds> -->
         <!-- Maximum size in lines for the logs. When non-flushed logs amount reaches max_size, logs dumped to the disk. -->
         <!-- <max_size_rows>1048576</max_size_rows> -->
-        <!-- Pre-allocated size in lines for the logs. -->
-        <!-- <reserved_size_rows>8192</reserved_size_rows> -->
         <!-- Lines amount threshold, reaching it launches flushing logs to the disk in background. -->
         <!-- <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold> -->
         <!-- Indication whether logs should be dumped to the disk in case of a crash -->
@@ -1417,7 +1415,6 @@
         <!-- <partition_by>toYYYYMM(event_date)</partition_by> -->
         <!-- <flush_interval_milliseconds>7500</flush_interval_milliseconds> -->
         <!-- <max_size_rows>1048576</max_size_rows> -->
-        <!-- <reserved_size_rows>8192</reserved_size_rows> -->
         <!-- <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold> -->
         <!-- Indication whether logs should be dumped to the disk in case of a crash -->
         <!-- <flush_on_crash>false</flush_on_crash> -->
@@ -1432,7 +1429,6 @@
         <!-- <partition_by>toYYYYMM(event_date)</partition_by> -->
         <!-- <flush_interval_milliseconds>7500</flush_interval_milliseconds> -->
         <!-- <max_size_rows>1048576</max_size_rows> -->
-        <!-- <reserved_size_rows>8192</reserved_size_rows> -->
         <!-- <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold> -->
         <!-- <flush_on_crash>false</flush_on_crash> -->
     </query_thread_log>
@@ -1453,7 +1449,6 @@
         <!-- <partition_by>toYYYYMM(event_date)</partition_by> -->
         <!-- <flush_interval_milliseconds>7500</flush_interval_milliseconds> -->
         <!-- <max_size_rows>1048576</max_size_rows> -->
-        <!-- <reserved_size_rows>8192</reserved_size_rows> -->
         <!-- <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold> -->
         <!-- <flush_on_crash>false</flush_on_crash> -->
     </part_log>
@@ -1471,7 +1466,6 @@
         <!-- <partition_by>toYYYYMM(event_date)</partition_by> -->
         <!-- <flush_interval_milliseconds>7500</flush_interval_milliseconds> -->
         <!-- <max_size_rows>1048576</max_size_rows> -->
-        <!-- <reserved_size_rows>8192</reserved_size_rows> -->
         <!-- <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold> -->
         <!-- <flush_on_crash>false</flush_on_crash> -->
         <!-- Only tasks longer then duration_threshold_milliseconds will be logged. Zero means log everything -->
@@ -1489,7 +1483,6 @@
         <!-- <table>text_log</table> -->
         <!-- <flush_interval_milliseconds>7500</flush_interval_milliseconds> -->
         <!-- <max_size_rows>1048576</max_size_rows> -->
-        <!-- <reserved_size_rows>8192</reserved_size_rows> -->
         <!-- <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold> -->
         <!-- <flush_on_crash>false</flush_on_crash> -->
         <!-- <level>trace</level> -->
@@ -1513,7 +1506,6 @@
         <!-- <table>metric_log</table> -->
         <!-- <flush_interval_milliseconds>7500</flush_interval_milliseconds> -->
         <!-- <max_size_rows>1048576</max_size_rows> -->
-        <!-- <reserved_size_rows>8192</reserved_size_rows> -->
         <!-- <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold> -->
         <!-- <collect_interval_milliseconds>1000</collect_interval_milliseconds> -->
         <!-- <flush_on_crash>false</flush_on_crash> -->
@@ -1526,7 +1518,6 @@
         <!-- <table>error_log</table> -->
         <!-- <flush_interval_milliseconds>7500</flush_interval_milliseconds> -->
         <!-- <max_size_rows>1048576</max_size_rows> -->
-        <!-- <reserved_size_rows>8192</reserved_size_rows> -->
         <!-- <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold> -->
         <!-- <collect_interval_milliseconds>1000</collect_interval_milliseconds> -->
         <!-- <flush_on_crash>false</flush_on_crash> -->
@@ -1538,7 +1529,6 @@
         <!-- <table>instrumentation_trace_log</table> -->
         <!-- <flush_interval_milliseconds>7500</flush_interval_milliseconds> -->
         <!-- <max_size_rows>1048576</max_size_rows> -->
-        <!-- <reserved_size_rows>8192</reserved_size_rows> -->
         <!-- <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold> -->
         <!-- <collect_interval_milliseconds>1000</collect_interval_milliseconds> -->
         <!-- <flush_on_crash>false</flush_on_crash> -->
@@ -1551,7 +1541,6 @@
         <!-- <table>query_metric_log</table> -->
         <!-- <flush_interval_milliseconds>7500</flush_interval_milliseconds> -->
         <!-- <max_size_rows>1048576</max_size_rows> -->
-        <!-- <reserved_size_rows>8192</reserved_size_rows> -->
         <!-- <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold> -->
         <!-- <collect_interval_milliseconds>1000</collect_interval_milliseconds> -->
         <!-- <flush_on_crash>false</flush_on_crash> -->
@@ -1566,7 +1555,6 @@
         <!-- <table>asynchronous_metric_log</table> -->
         <!-- <flush_interval_milliseconds>7000</flush_interval_milliseconds> -->
         <!-- <max_size_rows>1048576</max_size_rows> -->
-        <!-- <reserved_size_rows>8192</reserved_size_rows> -->
         <!-- <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold> -->
         <!-- <flush_on_crash>false</flush_on_crash> -->
     </asynchronous_metric_log>
@@ -1576,7 +1564,6 @@
         <!-- <table>iceberg_metadata_log</table> -->
         <!-- <flush_interval_milliseconds>2000</flush_interval_milliseconds> -->
         <!-- <max_size_rows>1048576</max_size_rows> -->
-        <!-- <reserved_size_rows>8192</reserved_size_rows> -->
         <!-- <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold> -->
         <!-- <flush_on_crash>false</flush_on_crash> -->
     </iceberg_metadata_log>
@@ -1586,7 +1573,6 @@
         <!-- <table>delta_lake_metadata_log</table> -->
         <!-- <flush_interval_milliseconds>2000</flush_interval_milliseconds> -->
         <!-- <max_size_rows>1048576</max_size_rows> -->
-        <!-- <reserved_size_rows>8192</reserved_size_rows> -->
         <!-- <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold> -->
         <!-- <flush_on_crash>false</flush_on_crash> -->
     </delta_lake_metadata_log>
@@ -1602,7 +1588,6 @@
         <!-- <table>opentelemetry_span_log</table> -->
         <!-- <flush_interval_milliseconds>7500</flush_interval_milliseconds> -->
         <!-- <max_size_rows>1048576</max_size_rows> -->
-        <!-- <reserved_size_rows>8192</reserved_size_rows> -->
         <!-- <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold> -->
         <!-- <flush_on_crash>false</flush_on_crash> -->
     </opentelemetry_span_log>
@@ -1616,7 +1601,6 @@
         <!---->
         <!-- <flush_interval_milliseconds>1000</flush_interval_milliseconds> -->
         <!-- <max_size_rows>1024</max_size_rows> -->
-        <!-- <reserved_size_rows>1024</reserved_size_rows> -->
         <!-- <buffer_size_rows_flush_threshold>512</buffer_size_rows_flush_threshold> -->
         <!-- <flush_on_crash>true</flush_on_crash> -->
     </crash_log>
@@ -1629,7 +1613,6 @@
         <partition_by>toYYYYMM(event_date)</partition_by>
         <flush_interval_milliseconds>7500</flush_interval_milliseconds>
         <max_size_rows>1048576</max_size_rows>
-        <reserved_size_rows>8192</reserved_size_rows>
         <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold>
         <flush_on_crash>false</flush_on_crash>
     </session_log> -->
@@ -1642,7 +1625,6 @@
         <!-- <partition_by>toYYYYMM(event_date)</partition_by> -->
         <!-- <flush_interval_milliseconds>7500</flush_interval_milliseconds> -->
         <!-- <max_size_rows>1048576</max_size_rows> -->
-        <!-- <reserved_size_rows>8192</reserved_size_rows> -->
         <!-- <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold> -->
         <!-- <flush_on_crash>false</flush_on_crash> -->
         <!-- <ttl>event_date + INTERVAL 30 DAY DELETE</ttl> -->
@@ -1657,7 +1639,6 @@
         <!---->
         <!-- <flush_interval_milliseconds>7500</flush_interval_milliseconds> -->
         <!-- <max_size_rows>1048576</max_size_rows> -->
-        <!-- <reserved_size_rows>8192</reserved_size_rows> -->
         <!-- <buffer_size_rows_flush_threshold>524288</buffer_size_rows_flush_threshold> -->
         <!-- <flush_on_crash>false</flush_on_crash> -->
         <!-- <partition_by>event_date</partition_by> -->
@@ -1732,7 +1713,6 @@
 
         <flush_interval_milliseconds></flush_interval_milliseconds>
         <max_size_rows></max_size_rows>
-        <reserved_size_rows></reserved_size_rows>
         <buffer_size_rows_flush_threshold></buffer_size_rows_flush_threshold>
         <flush_on_crash></flush_on_crash>
         <skip_alias_columns></skip_alias_columns>
