@@ -111,8 +111,13 @@ bool NO_SANITIZE_UNSIGNED_OVERFLOW trySortDistinctAsBitmap(PaddedPODArray<T> & d
 
     T * out = data.data();
     for (size_t word = 0; word < bits.size(); ++word)
+    {
         for (UInt64 mask = bits[word]; mask; mask &= mask - 1)
-            *out++ = static_cast<T>(static_cast<Unsigned>(base + word * 64 + std::countr_zero(mask)));
+        {
+            *out = static_cast<T>(static_cast<Unsigned>(base + word * 64 + std::countr_zero(mask)));
+            ++out;
+        }
+    }
     return true;
 }
 
