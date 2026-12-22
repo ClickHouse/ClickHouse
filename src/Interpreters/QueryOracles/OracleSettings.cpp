@@ -31,6 +31,11 @@ std::span<const PinnedSetting> oraclePinnedSettings()
         p.push_back({"date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands", Field(false),
                      "DateTime64 prints as the oracles expect"});
         p.push_back({"interval_output_format", Field("numeric"), "Interval prints as the oracles expect"});
+        /// GROUP BY and ORDER BY of a Variant or Dynamic key are refused by default because "it can lead to unexpected
+        /// results": the fuzzer may allow them for its own queries, but an oracle cannot compare their results (DISTINCT
+        /// and GROUP BY of a `Dynamic` holding `Array(JSON)` disagreed). With these off such a rewrite fails and is skipped.
+        p.push_back({"allow_suspicious_types_in_group_by", Field(false), "Variant/Dynamic GROUP BY keys give unexpected results"});
+        p.push_back({"allow_suspicious_types_in_order_by", Field(false), "Variant/Dynamic ORDER BY keys give unexpected results"});
         /// Extremes add rows to the result.
         p.push_back({"extremes", Field(false), "no extra rows in the compared result"});
 

@@ -4854,14 +4854,9 @@ bool QueryOracleChecker::checkLightweightUpdate(const ASTSelectQuery &, const Co
     /// reads above see them as separate patches); from now it must, so that the base parts alone hold the update.
     if (!fixture.execute("ALTER TABLE " + a + " MODIFY SETTING apply_patches_on_merge = 1"))
         return true;
-    if (!fixture.execute("OPTIMIZE TABLE " + a + " FINAL"))
-        return true;
-    /// A patch part left means that this merge did not apply it: then the arm says nothing.
-    const auto patch_parts = OracleExec::executeScalar(
-        "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = '" + a
-            + "' AND active AND startsWith(name, 'patch-')",
-        fixture.context());
-    if (!patch_parts || *patch_parts != Field(UInt64(0)))
+    /// An OPTIMIZE that merges nothing fails instead of passing: then the arm says nothing. A patch part may outlive
+    /// the merge that applied it (patch parts are removed asynchronously), so the data decides, not the parts.
+    if (!fixture.execute("OPTIMIZE TABLE " + a + " FINAL", {{"optimize_throw_if_noop", Field(UInt64(1))}}))
         return true;
     for (const auto & [apply, name] : {std::pair{apply1, "1"}, std::pair{apply0, "0"}})
     {
