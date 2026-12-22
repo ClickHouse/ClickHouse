@@ -18,6 +18,7 @@ public:
         size_t max_loading_retries_,
         std::atomic<size_t> & metadata_ref_count_,
         ObjectStorageQueueMetadata & metadata_,
+        const std::atomic<size_t> & processing_state_cache_ttl_seconds_,
         const std::string & zookeeper_name_,
         LoggerPtr log_);
 
@@ -31,7 +32,7 @@ public:
     /// Return vector of indexes of filtered paths.
     static void filterOutProcessedAndFailed(
         std::vector<std::string> & paths,
-        const std::filesystem::path & zk_path_,
+        const std::string & zk_path_,
         const std::string & zookeeper_name_,
         LoggerPtr log_);
 

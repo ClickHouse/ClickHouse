@@ -2,7 +2,9 @@
 
 #include <Core/UUID.h>
 #include <base/scope_guard.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <boost/container/flat_set.hpp>
+#include <functional>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -21,7 +23,7 @@ public:
         boost::container::flat_set<UUID> current_roles;
         boost::container::flat_set<UUID> current_roles_with_admin_option;
 
-        auto toTuple() const { return std::tie(current_roles, current_roles_with_admin_option); }
+        [[nodiscard]] auto toTuple() const { return std::tie(current_roles, current_roles_with_admin_option); }
         friend bool operator ==(const Params & lhs, const Params & rhs) { return lhs.toTuple() == rhs.toTuple(); }
         friend bool operator !=(const Params & lhs, const Params & rhs) { return !(lhs == rhs); }
         friend bool operator <(const Params & lhs, const Params & rhs) { return lhs.toTuple() < rhs.toTuple(); }
@@ -40,6 +42,9 @@ public:
     /// Called when either the specified roles or the roles granted to the specified roles are changed.
     scope_guard subscribeForChanges(const OnChangeHandler & handler) const;
 
+    /// Calls to the subscribed handlers, collected by `RoleCache` under its mutex and made after it is unlocked.
+    using Notifications = VectorWithMemoryTracking<std::function<void()>>;
+
 private:
     friend class RoleCache;
     explicit EnabledRoles(const Params & params_);
@@ -47,7 +52,7 @@ private:
     const Params params;
 
     /// Called by RoleCache to store `EnabledRolesInfo` in this `EnabledRoles` after the calculation is done.
-    void setRolesInfo(const std::shared_ptr<const EnabledRolesInfo> & info_, scope_guard * notifications);
+    void setRolesInfo(const std::shared_ptr<const EnabledRolesInfo> & info_, Notifications & notifications);
 
     std::shared_ptr<const EnabledRolesInfo> info;
     mutable std::mutex info_mutex;

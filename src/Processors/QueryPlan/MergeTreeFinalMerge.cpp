@@ -1,14 +1,14 @@
 #include <Processors/QueryPlan/MergeTreeFinalMerge.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Common/Exception.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/ExpressionAnalyzer.h>
-#include <Interpreters/TreeRewriter.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Processors/Merges/AggregatingSortedTransform.h>
 #include <Processors/Merges/CoalescingSortedTransform.h>
 #include <Processors/Merges/CollapsingSortedTransform.h>
@@ -74,7 +74,7 @@ void addMergingFinal(
                 auto required_columns = metadata_snapshot->getPartitionKey().expression->getRequiredColumns();
                 required_columns.append_range(metadata_snapshot->getSortingKey().expression->getRequiredColumns());
                 return std::make_shared<SummingSortedTransform>(header, num_outputs,
-                            sort_description, merging_params.columns_to_sum, required_columns, max_block_size_rows, /*max_block_size_bytes=*/0, /*max_dynamic_subcolumns*/std::nullopt, merging_params.allow_tuple_element_aggregation);
+                            sort_description, merging_params.columns_to_sum, required_columns, max_block_size_rows, /*max_block_size_bytes=*/0, /*max_dynamic_subcolumns*/std::nullopt, merging_params.allow_tuple_element_aggregation, /*remove_zero_rows=*/ false);
             }
 
             case MergeTreeData::MergingParams::Aggregating:
@@ -123,9 +123,7 @@ std::pair<std::shared_ptr<ExpressionActions>, String> createExpressionForPositiv
     ASTPtr sign_filter = makeASTOperator("equals", sign_indentifier, make_intrusive<ASTLiteral>(Field(static_cast<Int8>(1))));
     const auto & sign_column = header.getByName(sign_column_name);
 
-    auto syntax_result = TreeRewriter(context).analyze(sign_filter, {{sign_column.name, sign_column.type}});
-    auto actions = ExpressionAnalyzer(sign_filter, syntax_result, context).getActionsDAG(false);
-    return {std::make_shared<ExpressionActions>(std::move(actions)), sign_filter->getColumnName()};
+    return {analyzeExpressionToActions(sign_filter, {{sign_column.name, sign_column.type}}, context), sign_filter->getColumnName()};
 }
 
 std::pair<std::shared_ptr<ExpressionActions>, String> createExpressionForIsDeleted(const String & is_deleted_column_name, const Block & header, const ContextPtr & context)
@@ -135,9 +133,7 @@ std::pair<std::shared_ptr<ExpressionActions>, String> createExpressionForIsDelet
 
     const auto & is_deleted_column = header.getByName(is_deleted_column_name);
 
-    auto syntax_result = TreeRewriter(context).analyze(is_deleted_filter, {{is_deleted_column.name, is_deleted_column.type}});
-    auto actions = ExpressionAnalyzer(is_deleted_filter, syntax_result, context).getActionsDAG(false);
-    return {std::make_shared<ExpressionActions>(std::move(actions)), is_deleted_filter->getColumnName()};
+    return {analyzeExpressionToActions(is_deleted_filter, {{is_deleted_column.name, is_deleted_column.type}}, context), is_deleted_filter->getColumnName()};
 }
 
 }
@@ -149,7 +145,7 @@ namespace
 SortDescription buildFinalSortDescription(const StorageMetadataPtr & metadata_snapshot, const Settings & settings)
 {
     Names sort_columns = metadata_snapshot->getSortingKeyColumns();
-    std::vector<bool> reverse_flags = metadata_snapshot->getSortingKeyReverseFlags();
+    auto reverse_flags = metadata_snapshot->getSortingKeyReverseFlags();
     SortDescription sort_description;
     sort_description.compile_sort_description = settings[Setting::compile_sort_description];
     sort_description.min_count_to_compile_sort_description = settings[Setting::min_count_to_compile_sort_description];
@@ -186,7 +182,7 @@ Pipe buildFullFinalMergePipe(
 }
 
 Pipe buildDistributedFinalPipe(
-    const std::vector<DistributedReadBucket> & lanes,
+    const VectorWithMemoryTracking<DistributedReadBucket> & lanes,
     const StorageMetadataPtr & metadata_snapshot,
     MergeTreeData::MergingParams merging_params,
     size_t max_block_size_rows,

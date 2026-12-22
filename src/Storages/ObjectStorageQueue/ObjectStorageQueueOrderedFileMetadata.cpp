@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueOrderedFileMetadata.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueMetadata.h>
 #include <Storages/VirtualColumnUtils.h>
@@ -8,8 +9,10 @@
 #include <Interpreters/Context.h>
 #include <Poco/JSON/Parser.h>
 #include <numeric>
+#include <set>
 
 #include <boost/algorithm/string/replace.hpp>
+#include <fmt/ranges.h>
 
 namespace ProfileEvents
 {
@@ -28,14 +31,14 @@ namespace ErrorCodes
 
 namespace
 {
-    std::string getProcessedPathWithBucket(const std::filesystem::path & zk_path, size_t bucket)
+    std::string getProcessedPathWithBucket(const std::string & zk_path, size_t bucket)
     {
-        return zk_path / "buckets" / toString(bucket) / "processed";
+        return zkutil::joinZooKeeperPath(zk_path, "buckets", toString(bucket), "processed");
     }
 
-    std::string getProcessedPathWithoutBucket(const std::filesystem::path & zk_path)
+    std::string getProcessedPathWithoutBucket(const std::string & zk_path)
     {
-        return zk_path / "processed";
+        return zkutil::joinZooKeeperPath(zk_path, "processed");
     }
 
     bool useBucketsForProcessing(size_t buckets_num)
@@ -114,7 +117,7 @@ namespace
     /// Requires `partitioning_mode` and `parser` because when `bucketing_mode == PARTITION`
     /// the bucket index is derived from the partition key rather than the full file path.
     std::string getProcessedBucketPath(
-        const std::filesystem::path & zk_path,
+        const std::string & zk_path,
         const std::string & path,
         size_t buckets_num,
         ObjectStorageQueueBucketingMode bucketing_mode,
@@ -130,7 +133,7 @@ namespace
     /// `getProcessedBucketPath(...)` in non-partitioned mode, or
     /// `getProcessedBucketPath(...) / <partition_key>` in HIVE/REGEX mode.
     std::string getProcessedPath(
-        const std::filesystem::path & zk_path,
+        const std::string & zk_path,
         const std::string & path,
         size_t buckets_num,
         ObjectStorageQueueBucketingMode bucketing_mode,
@@ -139,7 +142,7 @@ namespace
     {
         auto bucket_path = getProcessedBucketPath(zk_path, path, buckets_num, bucketing_mode, partitioning_mode, parser);
         if (hasPartitioningMode(partitioning_mode))
-            return std::filesystem::path(std::move(bucket_path)) / getPartitionKey(path, partitioning_mode, parser);
+            return zkutil::joinZooKeeperPath(bucket_path, getPartitionKey(path, partitioning_mode, parser));
         return bucket_path;
     }
 
@@ -154,7 +157,7 @@ std::string ObjectStorageQueueOrderedFileMetadata::BucketInfo::toString() const
 }
 
 std::vector<std::string> ObjectStorageQueueOrderedFileMetadata::getLastProcessedPaths(
-    const std::filesystem::path & zk_path_,
+    const std::string & zk_path_,
     size_t buckets_num_,
     ObjectStorageQueuePartitioningMode partitioning_mode_,
     const std::string & zookeeper_name_,
@@ -405,7 +408,7 @@ ObjectStorageQueueOrderedFileMetadata::BucketHolder::~BucketHolder()
 }
 
 ObjectStorageQueueOrderedFileMetadata::ObjectStorageQueueOrderedFileMetadata(
-    const std::filesystem::path & zk_path_,
+    const std::string & zk_path_,
     const std::string & path_,
     FileStatusPtr file_status_,
     BucketInfoPtr bucket_info_,
@@ -413,6 +416,7 @@ ObjectStorageQueueOrderedFileMetadata::ObjectStorageQueueOrderedFileMetadata(
     size_t max_loading_retries_,
     std::atomic<size_t> & metadata_ref_count_,
     bool use_persistent_processing_nodes_,
+    const std::atomic<size_t> & processing_state_cache_ttl_seconds_,
     const std::string & zookeeper_name_,
     ObjectStorageQueueBucketingMode bucketing_mode_,
     ObjectStorageQueuePartitioningMode partitioning_mode_,
@@ -421,13 +425,14 @@ ObjectStorageQueueOrderedFileMetadata::ObjectStorageQueueOrderedFileMetadata(
     : ObjectStorageQueueIFileMetadata(
         path_,
         zookeeper_name_,
-        /* processing_node_path */zk_path_ / "processing" / getNodeName(path_),
+        /* processing_node_path */zkutil::joinZooKeeperPath(zk_path_, "processing", getNodeName(path_)),
         /* processed_node_path */getProcessedPath(zk_path_, path_, buckets_num_, bucketing_mode_, partitioning_mode_, parser_),
-        /* failed_node_path */zk_path_ / "failed" / getNodeName(path_),
+        /* failed_node_path */zkutil::joinZooKeeperPath(zk_path_, "failed", getNodeName(path_)),
         file_status_,
         max_loading_retries_,
         metadata_ref_count_,
         use_persistent_processing_nodes_,
+        processing_state_cache_ttl_seconds_,
         log_)
     , buckets_num(buckets_num_)
     , zk_path(zk_path_)
@@ -618,7 +623,7 @@ bool ObjectStorageQueueOrderedFileMetadata::getMaxProcessedFilesByPartition(
 
     Strings partition_processed_paths;
     for (const auto & partition : partitions)
-        partition_processed_paths.push_back(std::filesystem::path(processed_node_path_) / partition);
+        partition_processed_paths.push_back(zkutil::joinZooKeeperPath(processed_node_path_, partition));
 
     zkutil::ZooKeeper::MultiTryGetResponse responses;
 
@@ -660,7 +665,7 @@ ObjectStorageQueueOrderedFileMetadata::getBucketForPath(
 }
 
 ObjectStorageQueueOrderedFileMetadata::BucketHolderPtr ObjectStorageQueueOrderedFileMetadata::tryAcquireBucket(
-    const std::filesystem::path & zk_path,
+    const std::string & zk_path,
     const Bucket & bucket,
     bool /*use_persistent_processing_nodes_*/,
     const std::atomic<size_t> & persistent_processing_node_ttl_seconds_,
@@ -668,7 +673,7 @@ ObjectStorageQueueOrderedFileMetadata::BucketHolderPtr ObjectStorageQueueOrdered
     LoggerPtr log_)
 {
     auto zk_retry = ObjectStorageQueueMetadata::getKeeperRetriesControl(log_);
-    const auto bucket_path = zk_path / "buckets" / toString(bucket);
+    const auto bucket_path = zkutil::joinZooKeeperPath(zk_path, "buckets", toString(bucket));
 
 #ifdef DEBUG_OR_SANITIZER_BUILD
     bool bucket_exists = false;
@@ -679,7 +684,7 @@ ObjectStorageQueueOrderedFileMetadata::BucketHolderPtr ObjectStorageQueueOrdered
     chassert(bucket_exists);
 #endif
 
-    const auto bucket_lock_path = bucket_path / "lock";
+    const auto bucket_lock_path = zkutil::joinZooKeeperPath(bucket_path, "lock");
     const auto processor_info = getProcessorInfo(generateProcessingID());
 
     Coordination::Error code = {};
@@ -988,41 +993,74 @@ void ObjectStorageQueueOrderedFileMetadata::migrateToBuckets(
 
     chassert(prev_value == 0 || prev_value == 1);
 
+    if (!DB::useBucketsForProcessing(value))
+    {
+        LOG_TRACE(log, "New number of buckets is {}, keeping the metadata structure without buckets", value);
+        return;
+    }
+
+    const std::string buckets_path = zkutil::joinZooKeeperPath(zk_path, "buckets");
+    const std::string table_metadata_path = zkutil::joinZooKeeperPath(zk_path, "metadata");
+
     for (size_t try_num = 0; try_num <= retries; ++try_num)
     {
         requests.clear();
 
-        const auto old_processed_path = prev_value == 0
-            ? getProcessedPathWithoutBucket(zk_path)
-            : getProcessedPathWithBucket(zk_path, 0);
+        /// The table metadata gets the new number of buckets only after a migration. Before it, bucket 0 may hold
+        /// the pointer of the whole queue, put there by older versions for `buckets = 1`.
+        Coordination::Stat table_metadata_stat;
+        const auto table_metadata = ObjectStorageQueueTableMetadata::parse(zk_client->get(table_metadata_path, &table_metadata_stat));
+        const bool use_legacy_bucket_0 = prev_value == 1 && !DB::useBucketsForProcessing(table_metadata.getBucketsNum());
 
-        NodeMetadata processed_node;
-        Coordination::Stat processed_node_stat;
-        bool has_processed_node = ObjectStorageQueueOrderedFileMetadata::getMaxProcessedNode(
-            processed_node,
-            &processed_node_stat,
-            old_processed_path,
-            log,
-            zookeeper_name_);
-
-        if (!has_processed_node)
+        std::vector<std::string> missing_bucket_paths;
+        if (!zk_client->exists(buckets_path))
+            missing_bucket_paths.push_back(buckets_path);
+        for (size_t i = 0; i < value; ++i)
         {
-            LOG_TRACE(log, "Processed node does not exist at path {}", old_processed_path);
+            const std::string bucket_path = zkutil::joinZooKeeperPath(buckets_path, toString(i));
+            if (!zk_client->exists(bucket_path))
+                missing_bucket_paths.push_back(bucket_path);
+        }
+
+        std::vector<std::string> candidate_paths{getProcessedPathWithoutBucket(zk_path)};
+        if (use_legacy_bucket_0)
+            candidate_paths.push_back(getProcessedPathWithBucket(zk_path, 0));
+
+        /// Every file up to the greatest pointer is processed.
+        std::vector<std::string> old_processed_paths;
+        NodeMetadata processed_node;
+        for (const auto & path : candidate_paths)
+        {
+            NodeMetadata node;
+            Coordination::Stat stat;
+            if (!ObjectStorageQueueOrderedFileMetadata::getMaxProcessedNode(node, &stat, path, log, zookeeper_name_))
+                continue;
+
+            requests.push_back(zkutil::makeRemoveRequest(path, stat.version));
+            if (old_processed_paths.empty() || processed_node.file_path < node.file_path)
+                processed_node = node;
+            old_processed_paths.push_back(path);
+        }
+
+        if (old_processed_paths.empty())
+        {
+            for (const auto & path : missing_bucket_paths)
+                zk_client->createIfNotExists(path, "");
+            LOG_TRACE(log, "Processed node does not exist at paths {}", fmt::join(candidate_paths, ", "));
             return;
         }
 
-        requests.push_back(zkutil::makeRemoveRequest(old_processed_path, processed_node_stat.version));
+        for (const auto & path : missing_bucket_paths)
+            requests.push_back(zkutil::makeCreateRequest(path, "", zkutil::CreateMode::Persistent));
 
         for (size_t i = 0; i < value; ++i)
         {
-            const auto new_processed_path = getProcessedPathWithBucket(zk_path, /* bucket */i);
-            zk_client->createAncestors(new_processed_path);
-
             requests.push_back(zkutil::makeCreateRequest(
-                                new_processed_path,
+                                getProcessedPathWithBucket(zk_path, /* bucket */i),
                                 processed_node.toString(),
                                 zkutil::CreateMode::Persistent));
         }
+        requests.push_back(zkutil::makeCheckRequest(table_metadata_path, table_metadata_stat.version));
 
         responses.clear();
         code = zk_client->tryMulti(requests, responses);
@@ -1030,7 +1068,7 @@ void ObjectStorageQueueOrderedFileMetadata::migrateToBuckets(
         {
             LOG_TRACE(log,
                       "Successfully migrated metadata from {} to {} buckets",
-                      old_processed_path, value);
+                      fmt::join(old_processed_paths, ", "), value);
             return;
         }
 
@@ -1046,30 +1084,37 @@ void ObjectStorageQueueOrderedFileMetadata::migrateToBuckets(
                 throw zkutil::KeeperMultiException(code, requests, responses);
         }
 
-        if (responses[0]->error != Coordination::Error::ZOK)
+        const auto failed_idx = zkutil::getFailedOpIndex(code, responses);
+        if (failed_idx < old_processed_paths.size())
         {
+            if (code == Coordination::Error::ZNONODE)
+            {
+                LOG_TRACE(log,
+                          "Old processed node no longer exists, "
+                          "metadata must have been migrated concurrently by another replica, will recheck");
+                continue;
+            }
+
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                             "Cannot change old metadata structure, "
                             "because someone is modifying it concurrently");
         }
 
-        if (responses[0]->error == Coordination::Error::ZNONODE)
+        if (code == Coordination::Error::ZNODEEXISTS
+            && failed_idx < old_processed_paths.size() + missing_bucket_paths.size())
         {
-            LOG_TRACE(log,
-                      "Old processed node no longer exists, "
-                      "metadata must have been migrated concurrently by another replica, will recheck");
+            LOG_TRACE(log, "Bucket node {} was created concurrently by another replica, will recheck",
+                      requests[failed_idx]->getPath());
             continue;
         }
 
-        const auto failed_idx = zkutil::getFailedOpIndex(code, responses);
-        if (prev_value != 0
-            /// idx=0 - for delete node request
-            /// idx=1 - for create bucket 0 request
-            /// idx=2 - for create bucket 1 request
-            /// Failed idx=2 means that metadata was updated concurrently by another replica,
-            /// in this case we just quit.
-            && failed_idx == 2
-            && code == Coordination::Error::ZNODEEXISTS)
+        if (failed_idx == requests.size() - 1)
+        {
+            LOG_TRACE(log, "Table metadata was changed concurrently, will recheck");
+            continue;
+        }
+
+        if (code == Coordination::Error::ZNODEEXISTS)
         {
             LOG_TRACE(log,
                       "Bucket node already exists, "
@@ -1087,7 +1132,7 @@ void ObjectStorageQueueOrderedFileMetadata::migrateToBuckets(
 
 void ObjectStorageQueueOrderedFileMetadata::filterOutProcessedAndFailed(
     std::vector<std::string> & paths,
-    const std::filesystem::path & zk_path_,
+    const std::string & zk_path_,
     size_t buckets_num,
     const std::string & zookeeper_name_,
     ObjectStorageQueueBucketingMode bucketing_mode,
@@ -1095,24 +1140,48 @@ void ObjectStorageQueueOrderedFileMetadata::filterOutProcessedAndFailed(
     const ObjectStorageQueueFilenameParser * parser,
     LoggerPtr log_)
 {
+    if (paths.empty())
+        return;
+
     const bool use_buckets_for_processing = buckets_num > 1;
     buckets_num = std::max<size_t>(buckets_num, 1);
+
+    /// Read watermarks only for buckets represented in this listing. Keep reads separate
+    /// per bucket so their size does not grow with the number of relevant buckets.
+    std::vector<Bucket> file_buckets;
+    std::set<Bucket> relevant_buckets;
+    if (use_buckets_for_processing)
+    {
+        file_buckets.reserve(paths.size());
+        for (const auto & path : paths)
+        {
+            const Bucket bucket = getBucketForPathImpl(path, buckets_num, bucketing_mode, partitioning_mode, parser);
+            file_buckets.push_back(bucket);
+            relevant_buckets.insert(bucket);
+        }
+    }
+    else
+    {
+        /// Without buckets all files belong to bucket 0.
+        file_buckets.assign(paths.size(), 0);
+        relevant_buckets.insert(0);
+    }
 
     /// When partitioning is not used, consider PartitionKey an empty string.
     using PartitionKey = std::string;
     std::map<Bucket, std::unordered_map<PartitionKey, std::string>> last_processed_file_map;
 
-    for (size_t i = 0; i < buckets_num; ++i)
+    for (const auto bucket : relevant_buckets)
     {
         auto processed_node_path = use_buckets_for_processing
-            ? getProcessedPathWithBucket(zk_path_, i)
+            ? getProcessedPathWithBucket(zk_path_, bucket)
             : getProcessedPathWithoutBucket(zk_path_);
 
         if (hasPartitioningMode(partitioning_mode))
         {
             std::unordered_map<PartitionKey, std::string> max_processed_files;
             if (getMaxProcessedFilesByPartition(max_processed_files, processed_node_path, log_, zookeeper_name_))
-                last_processed_file_map[i] = std::move(max_processed_files);
+                last_processed_file_map[bucket] = std::move(max_processed_files);
         }
         else
         {
@@ -1124,7 +1193,7 @@ void ObjectStorageQueueOrderedFileMetadata::filterOutProcessedAndFailed(
                 log_,
                 zookeeper_name_);
             if (state.last_processed_path.has_value())
-                last_processed_file_map[i][""] = *state.last_processed_path;
+                last_processed_file_map[bucket][""] = *state.last_processed_path;
         }
     }
 
@@ -1133,9 +1202,7 @@ void ObjectStorageQueueOrderedFileMetadata::filterOutProcessedAndFailed(
     for (size_t i = 0; i < paths.size(); ++i)
     {
         const auto & path = paths[i];
-        const auto bucket = use_buckets_for_processing
-            ? getBucketForPathImpl(path, buckets_num, bucketing_mode, partitioning_mode, parser)
-            : 0;
+        const auto bucket = file_buckets[i];
         if (!last_processed_file_map.empty())
         {
             if (hasPartitioningMode(partitioning_mode))
@@ -1158,7 +1225,7 @@ void ObjectStorageQueueOrderedFileMetadata::filterOutProcessedAndFailed(
                 }
             }
         }
-        failed_paths.push_back(zk_path_ / "failed" / getNodeName(path));
+        failed_paths.push_back(zkutil::joinZooKeeperPath(zk_path_, "failed", getNodeName(path)));
         check_paths_indexes.push_back(i);
     }
 
