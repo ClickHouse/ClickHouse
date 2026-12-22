@@ -8726,9 +8726,6 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     if (query_node_typed.isResolved())
         return;
 
-    /// A subquery nested in a table function argument is a complete query whose tables and aliases are looked up the way the
-    /// builder lower-cased them, so the enclosing argument's read-as-written flag must not leak into it.
-
     bool is_rollup_or_cube = query_node_typed.isGroupByWithRollup() || query_node_typed.isGroupByWithCube();
 
     if (query_node_typed.isGroupByWithGroupingSets()
@@ -9354,8 +9351,6 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
 
     if (union_node_typed.isResolved())
         return;
-
-    /// As in `resolveQuery`: a nested union does not inherit the read-as-written flag of an enclosing table function argument.
 
     auto & queries_nodes = union_node_typed.getQueries().getNodes();
 
