@@ -299,12 +299,14 @@ const Block StorageMergeTreeIndex::virtuals_sample_block{part_name_column, mark_
 StorageMergeTreeIndex::StorageMergeTreeIndex(
     const StorageID & table_id_,
     const StoragePtr & source_table_,
+    const StorageID & source_table_id_,
     const StorageMetadataPtr & source_metadata_snapshot_,
     const ColumnsDescription & columns,
     bool with_marks_,
     bool with_minmax_)
     : StorageWithCommonVirtualColumns(table_id_)
     , source_table(source_table_)
+    , source_table_id(source_table_id_)
     , with_marks(with_marks_)
     , with_minmax(with_minmax_)
     , source_metadata_snapshot(source_metadata_snapshot_)
@@ -452,21 +454,19 @@ void StorageMergeTreeIndex::readImpl(
         columns_from_storage.push_back(column_name);
     }
 
-    auto source_storage_id = source_table->getStorageID();
-
     /// Column-level grants are tracked against top-level storage columns only, so map any requested
     /// subcolumns (e.g. `t.a`) to their parent storage column (e.g. `t`).
     context->checkAccess(
         AccessType::SELECT,
-        source_storage_id,
-        storage_columns.getColumnNamesForSelectAccessCheck(columns_from_storage, context, source_storage_id));
+        source_table_id,
+        storage_columns.getColumnNamesForSelectAccessCheck(columns_from_storage, context, source_table_id));
 
     /// We cannot apply a row policy to granules, but the index leaks keys of the rows it hides
-    if (getEffectiveRowPolicyFilter(*source_table, context))
+    if (getEffectiveRowPolicyFilter(*source_table, source_table_id, context))
         throw Exception(ErrorCodes::ACCESS_DENIED,
             "Cannot read from `mergeTreeIndex` because a row policy is applied on table {}. "
             "Reading the index could violate the row policy",
-            source_storage_id.getNameForLogs());
+            source_table_id.getNameForLogs());
 
     auto sample_block = std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(column_names));
 
@@ -487,7 +487,7 @@ void ReadFromMergeTreeIndex::initializePipeline(QueryPipelineBuilder & pipeline,
         storage->with_marks ? " with marks" : "",
         storage->with_minmax ? " with minmax_idx" : "",
         filtered_parts.size(),
-        storage->source_table->getStorageID().getNameForLogs());
+        storage->source_table_id.getNameForLogs());
 
     pipeline.init(Pipe(std::make_shared<MergeTreeIndexSource>(
         getOutputHeader(),

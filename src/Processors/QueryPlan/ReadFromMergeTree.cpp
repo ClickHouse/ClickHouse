@@ -4721,7 +4721,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
             && (is_initial_query || !settings[Setting::distributed_index_analysis_only_on_coordinator])
             /// The replicas analyze the indexes with `mergeTreeAnalyzeIndexes`, which is refused for a user
             /// whose rows of the table are restricted by a row policy. Such a query analyzes the indexes locally.
-            && !getEffectiveRowPolicyFilter(data, context_);
+            && !getEffectiveRowPolicyFilter(data, query_info_.getStorageIDFor(data), context_);
 
         if (!distributed_index_analysis_enabled)
         {
@@ -8059,7 +8059,7 @@ bool ReadFromMergeTree::canEstimateFromStatistics() const
 
     /// The statistics also describe the rows a row policy hides, so estimates made from them would reveal their values,
     /// see `filterPartsByStatistics`.
-    return !query_info.row_level_filter && !getEffectiveRowPolicyFilter(data, getContext());
+    return !query_info.row_level_filter && !getEffectiveRowPolicyFilter(data, getResolvedStorageID(), getContext());
 }
 
 ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstimator(

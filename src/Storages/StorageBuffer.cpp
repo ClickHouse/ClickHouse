@@ -522,6 +522,7 @@ void StorageBuffer::read(
         if (dst_has_same_structure)
         {
             /// The destination table has the same structure of the requested columns and we can simply read blocks from there.
+            query_info.storage_id = StorageID(destination_id.database_name, destination_id.table_name);
             destination->read(
                 query_plan, column_names, destination_snapshot, query_info,
                 local_context, processed_stage, max_block_size, num_streams);
@@ -677,6 +678,7 @@ void StorageBuffer::read(
                 }
 
                 src_table_query_info.initial_storage_snapshot = storage_snapshot;
+                src_table_query_info.storage_id = StorageID(destination_id.database_name, destination_id.table_name);
                 destination->read(
                         query_plan, columns_intersection, destination_snapshot, src_table_query_info,
                         local_context, processed_stage, max_block_size, num_streams);

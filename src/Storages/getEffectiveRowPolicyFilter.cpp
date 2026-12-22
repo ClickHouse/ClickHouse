@@ -28,16 +28,11 @@ void collectRowPolicyFilters(
         std::move(result),
         context->getRowPolicyFilter(storage_id.getDatabaseName(), storage_id.getTableName(), RowPolicyFilterType::SELECT_FILTER));
 
-    for (const auto & underlying : storage.getUnderlyingStorages())
-        if (underlying)
-            collectRowPolicyFilters(*underlying, underlying->getStorageID(), context, result, visited);
+    for (const auto & underlying : storage.getUnderlyingStorages(context))
+        if (underlying.storage)
+            collectRowPolicyFilters(*underlying.storage, underlying.storage_id, context, result, visited);
 }
 
-}
-
-RowPolicyFilterPtr getRowPolicyFilterForStorage(const IStorage & storage, const ContextPtr & context)
-{
-    return getRowPolicyFilterForStorage(storage, storage.getStorageID(), context);
 }
 
 RowPolicyFilterPtr getRowPolicyFilterForStorage(const IStorage & storage, const StorageID & storage_id, const ContextPtr & context)
@@ -46,11 +41,6 @@ RowPolicyFilterPtr getRowPolicyFilterForStorage(const IStorage & storage, const 
     NameSet visited;
     collectRowPolicyFilters(storage, storage_id, context, result, visited);
     return result;
-}
-
-RowPolicyFilterPtr getEffectiveRowPolicyFilter(const IStorage & storage, const ContextPtr & context)
-{
-    return getEffectiveRowPolicyFilter(storage, storage.getStorageID(), context);
 }
 
 RowPolicyFilterPtr getEffectiveRowPolicyFilter(const IStorage & storage, const StorageID & storage_id, const ContextPtr & context)

@@ -11,9 +11,11 @@ namespace DB
 class StorageMergeTreeAnalyzeIndexes final : public StorageWithCommonVirtualColumns
 {
 public:
+    /// `source_table_id_` is the name the query found `source_table_` by.
     StorageMergeTreeAnalyzeIndexes(
         const StorageID & table_id_,
         const StoragePtr & source_table_,
+        const StorageID & source_table_id_,
         const ColumnsDescription & columns,
         std::vector<String> parts_,
         const ASTPtr & primary_key_predicate_,
@@ -37,6 +39,7 @@ private:
     friend class ReadFromMergeTreeAnalyzeIndexes;
 
     StoragePtr source_table;
+    StorageID source_table_id;
     MergeTreeData::DataPartsVector data_parts;
     MergeTreeSettingsPtr table_settings;
     ASTPtr predicate;

@@ -174,7 +174,7 @@ namespace
         /// A row policy and the `additional_table_filters` setting are not part of the query tree, so their
         /// expressions are scanned separately. (`additional_result_filter` needs no scan: it sees only the
         /// query's result columns, so any use of `tags` in it is already visible to the query tree scan.)
-        auto row_policy_filter = getRowPolicyFilterForStorage(storage, context);
+        auto row_policy_filter = getRowPolicyFilterForStorage(storage, query_info.getStorageIDFor(storage), context);
         if (row_policy_filter
             && (!row_policy_filter->expression || !findRequestedTagsInAST(*row_policy_filter->expression, requested_tags)))
             return {};

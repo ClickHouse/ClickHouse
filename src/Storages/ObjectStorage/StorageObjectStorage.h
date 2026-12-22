@@ -81,7 +81,8 @@ public:
         size_t num_streams) override;
 
     /// Requires `updateExternalDynamicMetadataIfExists` to have run for `context` before `storage_snapshot` was taken.
-    StoragePtr getStorageForParallelReplicasRead(const StorageSnapshotPtr & storage_snapshot, const ContextPtr & context) const override;
+    StoragePtr getStorageForParallelReplicasRead(
+        const StorageSnapshotPtr & storage_snapshot, const StorageID & table_id, const ContextPtr & context) const override;
 
     void setHasClusterVariant() { has_cluster_variant = true; }
 

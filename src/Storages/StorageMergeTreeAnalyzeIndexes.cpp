@@ -290,7 +290,7 @@ void ReadFromMergeTreeAnalyzeIndexes::initializePipeline(QueryPipelineBuilder & 
 {
     LOG_DEBUG(log, "Analyzing index from {} parts of table {}",
         storage->data_parts.size(),
-        storage->source_table->getStorageID().getNameForLogs());
+        storage->source_table_id.getNameForLogs());
 
     pipeline.init(Pipe(std::make_shared<MergeTreeAnalyzeIndexSource>(
         getOutputHeader(),
@@ -312,12 +312,14 @@ void ReadFromMergeTreeAnalyzeIndexes::initializePipeline(QueryPipelineBuilder & 
 StorageMergeTreeAnalyzeIndexes::StorageMergeTreeAnalyzeIndexes(
     const StorageID & table_id_,
     const StoragePtr & source_table_,
+    const StorageID & source_table_id_,
     const ColumnsDescription & columns,
     std::vector<String> parts_,
     const ASTPtr & predicate_,
     const OptionalVectorSearchParameters & vector_search_parameters_)
     : StorageWithCommonVirtualColumns(table_id_)
     , source_table(resolveStorageProxyLoading(source_table_))
+    , source_table_id(source_table_id_)
     , predicate(predicate_)
     , vector_search_parameters(vector_search_parameters_)
 {
@@ -359,16 +361,16 @@ void StorageMergeTreeAnalyzeIndexes::readImpl(
     size_t /*max_block_size*/,
     size_t num_streams)
 {
-    context->checkAccess(AccessType::SELECT, source_table->getStorageID());
+    context->checkAccess(AccessType::SELECT, source_table_id);
 
     /// The indexes are analyzed for all the rows of the table, and a row policy cannot be applied to granules.
     /// The ranges that are left for a predicate tell whether the table has rows that match it,
     /// so a user could find out about the rows that a row policy hides, one predicate after another.
-    if (getEffectiveRowPolicyFilter(*source_table, context))
+    if (getEffectiveRowPolicyFilter(*source_table, source_table_id, context))
         throw Exception(ErrorCodes::ACCESS_DENIED,
             "Cannot read from `mergeTreeAnalyzeIndexes` because a row policy is applied on table {}. "
             "Analyzing the indexes could violate the row policy",
-            source_table->getStorageID().getNameForLogs());
+            source_table_id.getNameForLogs());
 
     auto sample = storage_snapshot->metadata->getSampleBlock();
     auto [columns_mask, header] = getQueriedColumnsMaskAndHeader(sample, column_names);

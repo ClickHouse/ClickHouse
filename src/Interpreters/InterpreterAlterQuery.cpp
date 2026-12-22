@@ -799,7 +799,7 @@ void checkNoRowPolicyForPartitionSources(
         RowPolicyFilterPtr row_policy_filter;
         if (auto storage = DatabaseCatalog::instance().tryGetTable(source, context))
         {
-            row_policy_filter = getEffectiveRowPolicyFilter(*storage, context);
+            row_policy_filter = getEffectiveRowPolicyFilter(*storage, source, context);
         }
         else
         {
