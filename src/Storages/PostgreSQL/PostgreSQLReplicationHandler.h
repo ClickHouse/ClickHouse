@@ -30,7 +30,8 @@ public:
             ContextPtr context_,
             bool is_attach_,
             const MaterializedPostgreSQLSettings & replication_settings,
-            bool is_materialized_postgresql_database_);
+            bool is_materialized_postgresql_database_,
+            postgres::ConnectionInterrupterPtr connection_interrupter_ = nullptr);
 
     /// Activate task to be run from a separate thread: wait until connection is available and call startReplication().
     void startup(bool delayed);
@@ -126,6 +127,9 @@ private:
 
     /// Connection string and address for logs.
     postgres::ConnectionInfo connection_info;
+
+    /// `shutdown` interrupts the connections that are safe to cut, so it does not wait for PostgreSQL to answer them.
+    const postgres::ConnectionInterrupterPtr connection_interrupter;
 
     /// max_block_size for replication stream.
     const size_t max_block_size;

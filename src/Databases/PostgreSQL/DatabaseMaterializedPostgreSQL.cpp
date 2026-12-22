@@ -122,7 +122,8 @@ void DatabaseMaterializedPostgreSQL::startSynchronization()
             getContext(),
             is_attach,
             *settings,
-            /* is_materialized_postgresql_database = */ true);
+            /* is_materialized_postgresql_database = */ true,
+            connection_interrupter);
 
     std::set<String> tables_to_replicate;
     std::set<String> new_unmaterialized_published_tables;
@@ -602,6 +603,7 @@ void DatabaseMaterializedPostgreSQL::detachTablePermanently(ContextPtr, const St
 
 void DatabaseMaterializedPostgreSQL::shutdown()
 {
+    connection_interrupter->interrupt();
     shutdown_called = true;
     startup_task->deactivate();
     stopReplication();
@@ -611,6 +613,8 @@ void DatabaseMaterializedPostgreSQL::shutdown()
 
 void DatabaseMaterializedPostgreSQL::stopReplication()
 {
+    connection_interrupter->interrupt();
+
     /// Cancel the startup retry loop first: `tryStartSynchronization` keeps re-scheduling itself
     /// every 5 seconds until startup succeeds, and `InterpreterDropQuery` calls this method long
     /// before `shutdown` deactivates the task. Without this, a queued retry could re-enter

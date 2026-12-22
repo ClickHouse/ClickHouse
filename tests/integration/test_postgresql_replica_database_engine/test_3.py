@@ -3817,6 +3817,101 @@ def test_table_engine_unsupported_structure_error(started_cluster):
     pg_manager.execute("DROP TABLE mpg_like_source")
 
 
+def wait_for_create_publication_waiting_for_lock(cursor):
+    query = "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE 'CREATE PUBLICATION%'"
+    for _ in range(120):
+        cursor.execute(query)
+        if cursor.fetchall()[0][0] == 1:
+            return
+        time.sleep(0.5)
+    assert False, "CREATE PUBLICATION does not wait for the table lock"
+
+
+def test_server_stops_while_table_startup_waits_for_postgresql(started_cluster):
+    # While another PostgreSQL session holds a lock on the table, the startup of the table waits in
+    # `CREATE PUBLICATION`. The server must still stop without waiting for PostgreSQL.
+    table = "table_startup_waits"
+    cursor = pg_manager.get_db_cursor()
+    create_postgres_table(cursor, table)
+    instance.query(
+        f"INSERT INTO postgres_database.{table} SELECT number, number FROM numbers(50)"
+    )
+
+    lock_conn = get_postgres_conn(
+        ip=started_cluster.postgres_ip,
+        port=started_cluster.postgres_port,
+        database=True,
+        auto_commit=False,
+    )
+    try:
+        lock_conn.cursor().execute(f'LOCK TABLE "{table}" IN ACCESS EXCLUSIVE MODE')
+
+        instance.query(f"DROP TABLE IF EXISTS {table} SYNC")
+        # The startup of an attached table runs in the background, so ATTACH does not wait for the lock.
+        instance.query(
+            f"""
+            ATTACH TABLE {table} UUID '{uuid.uuid4()}' (key Int32, value Int32)
+            ENGINE=MaterializedPostgreSQL('{started_cluster.postgres_ip}:{started_cluster.postgres_port}', 'postgres_database', '{table}', 'postgres', '{pg_pass}')
+            ORDER BY key
+            """
+        )
+        wait_for_create_publication_waiting_for_lock(cursor)
+
+        assert instance.stop_clickhouse(stop_wait_sec=60)
+    finally:
+        lock_conn.rollback()
+        lock_conn.close()
+
+    instance.start_clickhouse()
+    assert_eq_with_retry(instance, f"SELECT count() FROM {table}", "50\n")
+    instance.query(f"DROP TABLE {table} SYNC")
+    cursor.execute(f'DROP TABLE "{table}"')
+
+
+def test_server_stops_while_database_startup_waits_for_postgresql(started_cluster):
+    # The same for the startup of a database, which runs in its own background task.
+    table = "database_startup_waits"
+    materialized_database = "test_database_startup_waits"
+    cursor = pg_manager.get_db_cursor()
+    create_postgres_table(cursor, table)
+    instance.query(
+        f"INSERT INTO postgres_database.{table} SELECT number, number FROM numbers(50)"
+    )
+
+    lock_conn = get_postgres_conn(
+        ip=started_cluster.postgres_ip,
+        port=started_cluster.postgres_port,
+        database=True,
+        auto_commit=False,
+    )
+    try:
+        lock_conn.cursor().execute(f'LOCK TABLE "{table}" IN ACCESS EXCLUSIVE MODE')
+
+        pg_manager.create_materialized_db(
+            ip=started_cluster.postgres_ip,
+            port=started_cluster.postgres_port,
+            materialized_database=materialized_database,
+            settings=[f"materialized_postgresql_tables_list = '{table}'"],
+        )
+        wait_for_create_publication_waiting_for_lock(cursor)
+
+        assert instance.stop_clickhouse(stop_wait_sec=60)
+    finally:
+        lock_conn.rollback()
+        lock_conn.close()
+
+    instance.start_clickhouse()
+    check_tables_are_synchronized(
+        instance, table, materialized_database=materialized_database
+    )
+    assert (
+        instance.query(f"SELECT count() FROM `{materialized_database}`.`{table}`")
+        == "50\n"
+    )
+    pg_manager.drop_materialized_db(materialized_database)
+    cursor.execute(f'DROP TABLE "{table}"')
+
+
 if __name__ == "__main__":
     cluster.start()
     input("Cluster created, press any key to destroy...")

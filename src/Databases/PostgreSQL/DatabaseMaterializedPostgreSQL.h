@@ -102,6 +102,10 @@ private:
     postgres::ConnectionInfo connection_info;
     std::unique_ptr<MaterializedPostgreSQLSettings> settings;
 
+    /// Shared with every replication handler of the database. Interrupted before the startup task is deactivated,
+    /// because that task runs the handler's startup, which can wait for PostgreSQL.
+    const postgres::ConnectionInterrupterPtr connection_interrupter = std::make_shared<postgres::ConnectionInterrupter>();
+
     std::shared_ptr<PostgreSQLReplicationHandler> replication_handler;
 
     mutable std::mutex tables_mutex;
