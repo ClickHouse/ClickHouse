@@ -37,6 +37,9 @@ bool canWriteToQueryResultCacheOnDisk(ContextPtr context, QueryResultCacheOnDisk
 /// and neither does an in-memory cache with zero limits.
 bool hasQueryResultCacheWriteBackend(ContextPtr context, QueryResultCacheOnDiskPtr on_disk_cache);
 
+/// Call before probing the cache, only for queries or subqueries eligible for caching.
+void checkQueryResultCacheForPartialCancellation(const ContextPtr & context, const QueryResultCacheOnDiskPtr & on_disk_cache);
+
 /// Checks that query cache can be used for query.
 /// Only use the query cache if the query does not contain non-deterministic functions or system tables (which are typically non-deterministic)
 /// Throws if ast contains non-deterministic functions or system tables and appropriate handling setting is set to throw.

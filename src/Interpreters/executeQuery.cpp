@@ -253,7 +253,6 @@ namespace Setting
     extern const SettingsUInt64 session_query_ids_history_size;
     extern const SettingsBool throw_on_unsupported_query_inside_transaction;
     extern const SettingsSetOperationMode union_default_mode;
-    extern const SettingsBool partial_result_on_first_cancel;
     extern const SettingsBool use_query_cache;
     extern const SettingsBool wait_for_async_insert;
     extern const SettingsSeconds wait_for_async_insert_timeout;
@@ -3736,11 +3735,10 @@ static BlockIO executeQueryImpl(
         /// The query result cache on disk (backed by a preconfigured filesystem cache), see setting `query_cache_on_disk_cache_name`.
         QueryResultCacheOnDiskPtr query_result_cache_on_disk;
         if (can_use_query_result_cache)
+        {
             query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(settings);
-
-        const bool has_query_cache_write_backend = settings[Setting::use_query_cache] && hasQueryResultCacheWriteBackend(context, query_result_cache_on_disk);
-        if (has_query_cache_write_backend && settings[Setting::partial_result_on_first_cancel])
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "use_query_cache and partial_result_on_first_cancel cannot be used together");
+            checkQueryResultCacheForPartialCancellation(context, query_result_cache_on_disk);
+        }
 
         /// If the query runs with "use_query_cache = 1", we first probe if the query result cache already contains the query result (if
         /// yes: return result from cache). If doesn't, we execute the query normally and write the result into the query result cache. Both

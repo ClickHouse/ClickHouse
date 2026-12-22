@@ -37,17 +37,42 @@ cancel_after_reading "$pid"
 trap - EXIT
 echo "Finished after one cancel"
 
-# Reject the combination before execution, even without an actual cancellation.
-if error=$($CLICKHOUSE_CLIENT -q "
+# HTTP INSERT may already have enqueued the row by the time cache eligibility is checked.
+table="scalar_cancel_insert_$$"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE $table (n UInt64) ENGINE = Memory"
+trap '$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS $table"' EXIT
+$CLICKHOUSE_CURL --fail --show-error "$CLICKHOUSE_URL" --data-binary "
+    INSERT INTO $table SETTINGS async_insert = 1, wait_for_async_insert = 1,
+        use_query_cache = 1, partial_result_on_first_cancel = 1 VALUES (1)"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM $table SETTINGS use_query_cache = 0"
+$CLICKHOUSE_CLIENT -q "DROP TABLE $table"
+trap - EXIT
+
+expect_cache_conflict()
+{
+    local error
+    if error=$($CLICKHOUSE_CLIENT -q "$1" 2>&1); then
+        echo "Expected incompatible query cache settings to fail: $1" >&2
+        exit 1
+    fi
+    if [[ "$error" != *"use_query_cache and partial_result_on_first_cancel cannot be used together"* ]]; then
+        echo "$error" >&2
+        exit 1
+    fi
+}
+
+expect_cache_conflict "
     SELECT (SELECT sum(number) FROM numbers(100))
-    SETTINGS use_query_cache = 1, partial_result_on_first_cancel = 1" 2>&1); then
-    echo "Expected incompatible query cache settings to fail" >&2
-    exit 1
-fi
-if [[ "$error" != *"use_query_cache and partial_result_on_first_cancel cannot be used together"* ]]; then
-    echo "$error" >&2
-    exit 1
-fi
+    SETTINGS use_query_cache = 1, partial_result_on_first_cancel = 1"
+
+# A subquery can opt in even when the outer query does not use the cache.
+expect_cache_conflict "
+    SELECT * FROM (SELECT (SELECT groupArray(number) FROM numbers(100)) AS s SETTINGS use_query_cache = 1)
+    SETTINGS use_query_cache = 0, partial_result_on_first_cancel = 1, query_cache_system_table_handling = 'save'"
+
+expect_cache_conflict "
+    SELECT * FROM (SELECT 1 UNION ALL SELECT 2 SETTINGS use_query_cache = 1)
+    SETTINGS use_query_cache = 0, partial_result_on_first_cancel = 1, query_cache_system_table_handling = 'save'"
 
 # With soft cancellation disabled the same query can still populate the cache.
 tag="${CLICKHOUSE_DATABASE}_scalar_cancel_cache_$$"

@@ -62,6 +62,7 @@ namespace Setting
 {
     extern const SettingsBool enable_writes_to_query_cache;
     extern const SettingsBool extremes;
+    extern const SettingsBool partial_result_on_first_cancel;
     extern const SettingsString obfuscate_seed;
     extern const SettingsUInt64 max_result_bytes;
     extern const SettingsUInt64 max_result_rows;
@@ -72,6 +73,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int QUERY_CACHE_USED_WITH_NONDETERMINISTIC_FUNCTIONS;
     extern const int QUERY_CACHE_USED_WITH_SYSTEM_TABLE;
 }
@@ -350,6 +352,16 @@ bool hasQueryResultCacheWriteBackend(ContextPtr context, QueryResultCacheOnDiskP
     /// yet), or a maximum entry size of 0, never stores anything, so it must not trigger the checks which protect against storing
     /// wrong results.
     return canWriteToQueryResultCacheInMemory(context) || canWriteToQueryResultCacheOnDisk(context, on_disk_cache);
+}
+
+void checkQueryResultCacheForPartialCancellation(const ContextPtr & context, const QueryResultCacheOnDiskPtr & on_disk_cache)
+{
+    /// A subquery can opt into caching independently, but cancellation of the entire query
+    /// can still leave it with a partial scalar even if its own settings override the flag.
+    if ((context->getSettingsRef()[Setting::partial_result_on_first_cancel]
+         || (context->hasQueryContext() && context->getQueryContext()->getSettingsRef()[Setting::partial_result_on_first_cancel]))
+        && hasQueryResultCacheWriteBackend(context, on_disk_cache))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "use_query_cache and partial_result_on_first_cancel cannot be used together");
 }
 
 bool checkCanWriteQueryResultCache(ASTPtr ast, ContextPtr context, QueryResultCacheOnDiskPtr on_disk_cache, bool skip_context_check)

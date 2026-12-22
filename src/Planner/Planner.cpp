@@ -873,6 +873,7 @@ void Planner::buildPlanForUnionNode()
 
         /// The query result cache on disk (backed by a preconfigured filesystem cache), see setting `query_cache_on_disk_cache_name`.
         query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(settings);
+        checkQueryResultCacheForPartialCancellation(query_context, query_result_cache_on_disk);
 
         if (shouldReadFromQueryCacheForSubquery(settings, select_query_options, query_context)
             && tryAddReadFromQueryResultCacheStep(
@@ -1087,7 +1088,10 @@ void Planner::buildPlanForQueryNode()
     /// The query result cache on disk (backed by a preconfigured filesystem cache), see setting `query_cache_on_disk_cache_name`.
     QueryResultCacheOnDiskPtr query_result_cache_on_disk;
     if (should_cache)
+    {
         query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(settings);
+        checkQueryResultCacheForPartialCancellation(query_context, query_result_cache_on_disk);
+    }
 
     /// If it is a non-internal SELECT, and passive (read) use of the query cache is enabled, and the cache knows the query, then add a ReadFromQueryResultCacheStep instead of building the rest of the plan.
     if (should_cache && shouldReadFromQueryCacheForSubquery(settings, select_query_options, query_context)
