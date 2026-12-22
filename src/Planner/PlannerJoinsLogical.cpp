@@ -203,15 +203,6 @@ static bool conversionKeepsDefault(const DataTypePtr & from, const DataTypePtr &
     return castColumn({from->createColumnConstWithDefaultValue(1), from, ""}, to)->isDefaultAt(0);
 }
 
-/// Whether a join fills a not-matched row with the column default; not so for an `Enum` whose smallest value is not 0.
-static bool fillIsColumnDefault(const DataTypePtr & type)
-{
-    const auto nested = removeLowCardinality(type);
-    auto column = nested->createColumn();
-    nested->insertDefaultInto(*column);
-    return column->isDefaultAt(0);
-}
-
 static UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>
 buildJoinUsingCondition(const QueryTreeNodePtr & node, JoinOperatorBuildContext & builder_context)
 {
@@ -269,11 +260,11 @@ buildJoinUsingCondition(const QueryTreeNodePtr & node, JoinOperatorBuildContext 
             const auto * component = nodes.at(0);
             const auto * merged = nodes.at(1);
             const auto & context = builder_context.planner_context->getQueryContext();
-            /// The column default, which `firstNonDefault` skips; the type default is not one for `Date32`.
+            /// The default which `firstNonDefault` skips (the first value of an `Enum`); `getDefault` is not one for `Date32`.
             auto add_default = [&dag](const DataTypePtr & type)
             {
                 auto column = type->createColumn();
-                column->insertDefault();
+                type->insertDefaultInto(*column);
                 const auto value = (*column)[0];
                 return &dag.addColumn(type->createColumnConst(0, value), type, calculateConstantActionNodeName(value, type));
             };
@@ -323,7 +314,6 @@ buildJoinUsingCondition(const QueryTreeNodePtr & node, JoinOperatorBuildContext 
             const bool is_merged_key_component = left_args.size() > 1 && index < left_args.size();
             if (is_merged_key_component
                 && removeLowCardinality(arg_type)->canBeInsideNullable() && removeLowCardinality(lhs.getType())->canBeInsideNullable()
-                && fillIsColumnDefault(arg_type) && fillIsColumnDefault(lhs.getType())
                 && !conversionKeepsDefault(arg_type, result_type))
                 JoinActionRef::transform({arg, lhs}, cast_filled_component);
             else
