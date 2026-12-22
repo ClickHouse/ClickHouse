@@ -2332,6 +2332,12 @@ static void capStreamsByReadBytes(
         log);
 }
 
+static bool readsDistinctJSONPathsSubcolumn(const Names & column_names)
+{
+    const String suffix = String(".") + DataTypeObject::SPECIAL_SUBCOLUMN_NAME_FOR_DISTINCT_PATHS_CALCULATION;
+    return std::ranges::any_of(column_names, [&](const String & name) { return name.ends_with(suffix); });
+}
+
 Pipe ReadFromMergeTree::spreadMarkRangesAmongStreams(
     RangesInDataParts && parts_with_ranges,
     const MergeTreeIndexBuildContextPtr & index_build_context,
@@ -2464,7 +2470,8 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreams(
         !query_info.row_level_filter &&
         !query_info.prewhere_info &&
         !reader_settings.use_query_condition_cache && /// the query condition cache produces incorrect results with intersecting ranges
-        !isVectorColumnReplaced()) /// Vector search optimization needs ranges & offsets to be stable
+        !isVectorColumnReplaced() && /// Vector search optimization needs ranges & offsets to be stable
+        !readsDistinctJSONPathsSubcolumn(column_names)) /// its paths are in the first row of a block, which the layer filter can drop
     {
         NameSet column_names_set(column_names.begin(), column_names.end());
         Names in_order_column_names_to_read(column_names);
