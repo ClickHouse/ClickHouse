@@ -9,6 +9,8 @@
 #include <Common/Exception.h>
 #include "delta_kernel_ffi.hpp"
 
+#include <exception>
+
 namespace DB
 {
 class Block;
@@ -58,6 +60,9 @@ namespace KernelUtils
     /// object store does not always keep the response body, so a bare `403 Forbidden` counts too.
     /// The callers retry only once and only when the refresh actually produced new credentials.
     bool isStaleCredentialsError(std::string_view message);
+
+    std::string rememberCallbackException(const void * owner, std::exception_ptr exception);
+    void forgetCallbackExceptions(const void * owner);
 
     /// Process DeltaKernel result in cases is is ::ExternResult,
     /// which means that it would either contain the result of type `T` or the error.
