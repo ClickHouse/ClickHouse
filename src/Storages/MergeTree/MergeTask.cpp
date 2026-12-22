@@ -3177,7 +3177,8 @@ bool MergeTask::MergeProjectionsStage::finalizeProjectionsAndWholeMerge() const
     /// Syncing the part directory does not persist the entries inside `<projection>.proj`, and a
     /// merged projection is written in place, so there is no rename to sync it. It must stay below
     /// commitTransaction: that is where `Packed` storage finalizes `data.packed`.
-    const bool fsync_projection_directory = (*global_ctx->data_settings)[MergeTreeSetting::fsync_part_directory];
+    const bool fsync_projection_directory = global_ctx->new_data_part->sync_before_commit
+        || (*global_ctx->data_settings)[MergeTreeSetting::fsync_part_directory];
 
     for (const auto & task : ctx->tasks_for_projections)
     {
