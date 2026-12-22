@@ -77,6 +77,8 @@ as_user "SELECT count() FROM v2"
 as_user "DESCRIBE (SELECT id FROM v2)"
 as_user "SELECT x FROM (SELECT dictGet('d', 'v', id) AS n, id AS x FROM plain) ORDER BY x"
 as_user "SELECT uid FROM v6 ORDER BY uid"
+as_user "SELECT x FROM (SELECT dictGet('d', 'v', id) AS n, id AS x FROM plain) ORDER BY x SETTINGS analyzer_inline_views = 0"
+as_user "SELECT x FROM (SELECT dictGet('d', 'v', id) AS n, id AS x FROM plain) ORDER BY x SETTINGS analyzer_inline_views = 1"
 
 echo "--- read"
 as_user "SELECT name FROM v2 ORDER BY id"
@@ -92,6 +94,7 @@ as_user "SELECT n + 0 AS a, (SELECT a FROM (SELECT id, dictGet('d', 'v', id) AS 
 as_user "SELECT dictGet('d', 'v', number) FROM numbers(0)"
 as_user "DESCRIBE (SELECT name FROM v2)"
 as_user "SELECT 1 AS x, x FROM (SELECT dictGet('d', 'v', id) AS n, id AS x FROM plain)"
+as_user "SELECT n FROM (SELECT dictGet('d', 'v', id) AS n, id AS x FROM plain) SETTINGS analyzer_inline_views = 1"
 
 ${CLICKHOUSE_CLIENT} -m --query "
     GRANT dictGet ON d TO ${username};
@@ -126,6 +129,8 @@ ${CLICKHOUSE_CLIENT} -m --query "
     SELECT bb FROM (SELECT a, b AS bb FROM file('${file}', 'JSONEachRow', 'a UInt8, b UInt8')) SETTINGS input_format_allow_errors_num = 10;
     CREATE VIEW vi AS SELECT 1 AS c, b FROM (SELECT a AS n, b FROM file('${file}', 'JSONEachRow', 'a UInt8, b UInt8'));
     SELECT count() FROM vi SETTINGS analyzer_inline_views = 1, input_format_allow_errors_num = 10;
+    CREATE VIEW vi0 AS SELECT 1 AS c, b FROM (SELECT a AS n, b FROM file('${file}', 'JSONEachRow', 'a UInt8, b UInt8')) SETTINGS analyzer_inline_views = 0;
+    SELECT count() FROM vi0 SETTINGS analyzer_inline_views = 1, input_format_allow_errors_num = 10;
 "
 
 ${CLICKHOUSE_CLIENT} -m --query "

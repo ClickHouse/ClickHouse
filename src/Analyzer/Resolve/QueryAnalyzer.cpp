@@ -7913,6 +7913,7 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
     ASTPtr view_ast = storage_snapshot->metadata->getSelectQuery().inner_query->clone();
     auto view_query_tree = buildQueryTree(view_ast, view_context);
     QueryAnalyzer view_analyzer(this->only_analyze);
+    view_analyzer.resolves_inlined_view_body = true;
     view_analyzer.resolve(view_query_tree, {}, view_context);
 
     /// Mark the inlined query as a subquery so it is wrapped in parentheses when serialized to AST
@@ -8714,7 +8715,8 @@ bool canRemoveProjectionNodes(
   * The decision reads only the syntax of the unresolved query, and a node is kept when in doubt.
   * Each removed node is one that `RemoveUnusedProjectionColumnsPass` removes after the analysis.
   */
-void removeUnreadProjectionNodesOfSubqueries(const QueryTreeNodePtr & query_tree_node, const IdentifierResolveScope & scope)
+void removeUnreadProjectionNodesOfSubqueries(
+    const QueryTreeNodePtr & query_tree_node, const IdentifierResolveScope & scope, bool is_inlined_view_body)
 {
     auto & query_node = query_tree_node->as<QueryNode &>();
     if (!query_node.getJoinTreeNode())
@@ -8805,10 +8807,7 @@ void removeUnreadProjectionNodesOfSubqueries(const QueryTreeNodePtr & query_tree
 
     /// The pass keeps the first column of a subquery when it reads none, so the first node is removed only when a column
     /// after it is certainly read: a bare identifier of the projection of the top-level query reading a single subquery.
-    /// The projection of a view body inlined by `analyzer_inline_views` is pruned after its analysis as a top-level query.
-    const bool projection_is_kept = !scope.parent_scope
-        && !scope.context->getSettingsRef()[Setting::analyzer_inline_views]
-        && !query_node.getSettingsChanges().tryGet("analyzer_inline_views");
+    const bool projection_is_kept = !scope.parent_scope && !is_inlined_view_body;
 
     for (const auto & subquery_node : subqueries)
     {
@@ -8969,7 +8968,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     if (query_node_typed.hasQualify() && query_node_typed.isGroupByWithTotals() && is_rollup_or_cube)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WITH TOTALS and WITH ROLLUP or CUBE are not supported together in presence of QUALIFY");
 
-    removeUnreadProjectionNodesOfSubqueries(query_node, scope);
+    removeUnreadProjectionNodesOfSubqueries(query_node, scope, resolves_inlined_view_body);
 
     /// The alias names of the top level projection nodes become the column names of the result.
     /// They are collected before resolution: resolution can replace a projection node

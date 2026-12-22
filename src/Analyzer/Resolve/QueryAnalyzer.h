@@ -461,6 +461,8 @@ private:
     const bool view_source_in_subqueries;
     /// False for stored SQL: table names in it are read as written.
     const bool allow_compound_table_identifier_qualification;
+    /// Set for the analyzer of a view body inlined by `analyzer_inline_views`: the enclosing query prunes its projection.
+    bool resolves_inlined_view_body = false;
 
     /// True while resolving a cloned AND/OR expression to infer its real result type and detect
     /// semantic carriers. Scalar subqueries are analyzed without execution, and the regular early
