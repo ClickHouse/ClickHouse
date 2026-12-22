@@ -104,6 +104,7 @@ namespace ErrorCodes
     extern const int ABORTED;
     extern const int TABLE_UUID_MISMATCH;
     extern const int KEEPER_EXCEPTION;
+    extern const int TIMEOUT_EXCEEDED;
 }
 
 namespace FailPoints
@@ -1843,6 +1844,11 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 ///    (specifically, the assert in ~WriteBuffer()).
                 if (execution.interrupt_execution.load())
                     throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Refresh for view {} cancelled", view_storage_id.getFullTableName());
+
+                /// With `timeout_overflow_mode = 'break'` the executor returns normally, but a blocking step (e.g. aggregation)
+                /// may have read the whole source and then dropped its result, so the source cursor must not be persisted.
+                if (query_snapshot_store && !process_list_entry->getQueryStatus()->checkTimeLimitSoft())
+                    throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Refresh for view {} was stopped by the time limit", view_storage_id.getFullTableName());
 
                 if (query_snapshot_store && !query_snapshot_store->getLastCommittedSnapshot())
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Refresh for view {} has no query snapshot, because the read of its source did not come to its end", view_storage_id.getFullTableName());
