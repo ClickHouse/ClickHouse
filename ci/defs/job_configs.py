@@ -143,6 +143,7 @@ PERF_SELECT_TESTS_HOOK = "python3 ./ci/jobs/scripts/job_hooks/perf_select_tests_
 # in-docker job, so the job never resolves the secret. A no-op for every job
 # that is not a targeted check.
 SELECT_TESTS_HOOK = "python3 ./ci/jobs/scripts/job_hooks/select_tests_hook.py"
+CI_TESTS_SLICE_HOOK = "python3 ./ci/jobs/scripts/job_hooks/ci_tests_slice_hook.py"
 
 BINARY_DOCKER_COMMAND = (
     f"clickhouse/binary-builder{HOST_NETWORK}"
@@ -272,16 +273,16 @@ common_build_job_config = Job.Config(
 )
 
 common_ft_job_config = Job.Config(
-    pre_hooks=[CI_LOGS_CREDENTIALS_HOOK, SELECT_TESTS_HOOK],
+    pre_hooks=[CI_LOGS_CREDENTIALS_HOOK, SELECT_TESTS_HOOK, CI_TESTS_SLICE_HOOK],
     name=JobNames.STATELESS,
     runs_on=[],  # from parametrize
     command='python3 ./ci/jobs/functional_tests.py --options "{PARAMETER}"',
     # some tests can be flaky due to very slow disks - use tmpfs for temporary ClickHouse files
-    # --cap-add=SYS_PTRACE and --privileged for gdb in docker
-    # --root/--privileged/--cgroupns=host is required for clickhouse-test --memory-limit
+    # --cap-add=SYS_PTRACE for gdb in docker
+    # `ci_tests.slice` is mounted rw at its host path, so `/proc/self/cgroup` paths resolve for clickhouse-test --memory-limit
     # --ulimit nofile is raised so that azurite-rs (the in-process Azure Blob
     # Storage emulator) does not run out of file descriptors under parallel load
-    run_in_docker=f"clickhouse/stateless-test+--memory={LIMITED_MEM}+--cgroupns=host+--cap-add=SYS_PTRACE+--privileged+--security-opt seccomp=unconfined+--ulimit nofile=1048576:1048576+--tmpfs /tmp/clickhouse:mode=1777+--volume=./ci/tmp/var/lib/clickhouse:/var/lib/clickhouse+--volume=./ci/tmp/etc/clickhouse-client:/etc/clickhouse-client+--volume=./ci/tmp/etc/clickhouse-server:/etc/clickhouse-server+--volume=./ci/tmp/etc/clickhouse-server1:/etc/clickhouse-server1+--volume=./ci/tmp/etc/clickhouse-server2:/etc/clickhouse-server2+--volume=./ci/tmp/var/log:/var/log+root",
+    run_in_docker=f"clickhouse/stateless-test+--memory={LIMITED_MEM}+--cgroupns=host+--cgroup-parent=ci_tests.slice+--volume=/sys/fs/cgroup/ci_tests.slice:/sys/fs/cgroup/ci_tests.slice:rw+--cap-add=SYS_PTRACE+--security-opt seccomp=unconfined+--ulimit nofile=1048576:1048576+--tmpfs /tmp/clickhouse:mode=1777+--volume=./ci/tmp/var/lib/clickhouse:/var/lib/clickhouse+--volume=./ci/tmp/etc/clickhouse-client:/etc/clickhouse-client+--volume=./ci/tmp/etc/clickhouse-server:/etc/clickhouse-server+--volume=./ci/tmp/etc/clickhouse-server1:/etc/clickhouse-server1+--volume=./ci/tmp/etc/clickhouse-server2:/etc/clickhouse-server2+--volume=./ci/tmp/var/log:/var/log+root",
     digest_config=Job.CacheDigestConfig(
         include_paths=[
             "./ci/jobs/functional_tests.py",
@@ -300,6 +301,7 @@ common_ft_job_config = Job.Config(
             # The pre-hook runs that selection host-side; its result decides
             # which tests this job runs.
             "./ci/jobs/scripts/job_hooks/select_tests_hook.py",
+            "./ci/jobs/scripts/job_hooks/ci_tests_slice_hook.py",
             # The selector modules decide which tests a targeted job runs.
             "./ci/jobs/scripts/coverage_selection.py",
             "./ci/jobs/scripts/test_selection_config.py",
@@ -331,7 +333,7 @@ common_unit_test_job_config = Job.Config(
     name=JobNames.UNITTEST,
     runs_on=[],  # from parametrize()
     command="python3 ./ci/jobs/unit_tests_job.py --gtest_filter=-FunctionsStress.*",
-    run_in_docker="clickhouse/test-base+--privileged",
+    run_in_docker="clickhouse/test-base+--security-opt seccomp=unconfined",
     digest_config=Job.CacheDigestConfig(
         include_paths=[
             "./ci/jobs/unit_tests_job.py",
@@ -412,6 +414,7 @@ common_integration_test_job_config = Job.Config(
             "./ci/jobs/scripts/prefetch-integration-test-images",
         ],
     ),
+    # `--privileged`: the nested `dockerd` mounts overlayfs, sets iptables rules and writes cgroups.
     # Under `--cgroupns=host` the nested daemon parents its containers at the host's `/docker`,
     # a sibling of this cgroup, so `--memory` bounds only the harness. Explicit because the
     # daemon default is configurable and `host` would silently restore that leak.
@@ -1092,7 +1095,6 @@ class JobConfigs:
             requires=[ArtifactNames.CH_ARM_ASAN_UBSAN],
         ),
     )
-    # --root/--privileged/--cgroupns=host is required for clickhouse-test --memory-limit
     #
     # Per-arch Bugfix Validation Check (functional tests).
     #
@@ -1117,11 +1119,12 @@ class JobConfigs:
     # check, those PRs would fail Bugfix validation on the "wrong" arch.
     # Splitting per-arch + aggregating in the post-hook fixes that.
     bugfix_validation_ft_pr_jobs = Job.Config(
+        pre_hooks=[CI_TESTS_SLICE_HOOK],
         name=JobNames.BUGFIX_VALIDATE,
         runs_on=None,  # set per ParamSet
         command="python3 ./ci/jobs/functional_tests.py --options BugfixValidation",
         # some tests can be flaky due to very slow disks - use tmpfs for temporary ClickHouse files
-        run_in_docker="clickhouse/stateless-test+--privileged+--cgroupns=host+root+--security-opt seccomp=unconfined+--ulimit nofile=1048576:1048576+--tmpfs /tmp/clickhouse:mode=1777",
+        run_in_docker=f"clickhouse/stateless-test+--memory={LIMITED_MEM}+--cgroupns=host+--cgroup-parent=ci_tests.slice+--volume=/sys/fs/cgroup/ci_tests.slice:/sys/fs/cgroup/ci_tests.slice:rw+--cap-add=SYS_PTRACE+root+--security-opt seccomp=unconfined+--ulimit nofile=1048576:1048576+--tmpfs /tmp/clickhouse:mode=1777",
         # No digest_config: the Bugfix Validation verdict is intentionally NOT
         # cacheable. Its inputs are not captured by any set of repository files -
         # it depends on (1) the PR's source fix and (2) the master-HEAD binary
@@ -1263,7 +1266,7 @@ class JobConfigs:
                 runs_on=RunnerLabels.AMD_LARGE,
                 requires=[ArtifactNames.CH_AMD_MSAN],
             )
-            for total_batches in (3,)
+            for total_batches in (4,)
             for batch in range(1, total_batches + 1)
         ],
         *[
@@ -1427,9 +1430,7 @@ class JobConfigs:
         # `unit_tests_dbms` needs `io_uring` (the `silk` fiber runtime calls
         # `io_uring_queue_init_params` at startup), which Docker's default seccomp
         # profile blocks — without this the before-binary aborts before any test runs.
-        # `--privileged` mirrors how the regular unit-test job runs the same binary
-        # (`clickhouse/test-base+--privileged`).
-        run_in_docker=BINARY_DOCKER_COMMAND + "+--privileged",
+        run_in_docker=BINARY_DOCKER_COMMAND + "+--security-opt seccomp=unconfined",
         needs_submodules=True,
         timeout=3600 * 4,
         digest_config=Job.CacheDigestConfig(
@@ -1889,13 +1890,19 @@ class JobConfigs:
         allow_failure=False,
     )
     # The merge-queue counterpart of `integration_test_targeted_pr_jobs`, on the only
-    # build the queue makes. See `ci/workflows/merge_queue.py`.
+    # build the queue makes. See `ci/workflows/merge_queue.py`. Split into 2 batches that
+    # each run under the budget of the queue (`MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT`):
+    # one job with a 10-minute budget ran 18 to 25 of a selection of 100 modules. A
+    # second batch the selection does not need skips itself (`split_targeted_batches`).
     integration_test_targeted_mq_jobs = common_integration_test_job_config.parametrize(
-        Job.ParamSet(
-            parameter="amd_release, targeted",
-            runs_on=RunnerLabels.AMD_MEDIUM,
-            requires=[ArtifactNames.CH_AMD_RELEASE],
-        )
+        *[
+            Job.ParamSet(
+                parameter=f"amd_release, targeted, {batch}/2",
+                runs_on=RunnerLabels.AMD_MEDIUM,
+                requires=[ArtifactNames.CH_AMD_RELEASE],
+            )
+            for batch in range(1, 3)
+        ]
     )
     # Keeper stress job config — shared by PR and nightly workflows.
     # Mode (PR vs nightly faults vs nightly no-faults) is determined inside the job
