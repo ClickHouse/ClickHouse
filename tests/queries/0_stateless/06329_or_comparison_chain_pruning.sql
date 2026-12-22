@@ -43,8 +43,16 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 SELECT '-- kept without the setting';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_or_chain WHERE x < 3 OR x < 7 SETTINGS optimize_redundant_comparisons = 0) WHERE explain LIKE 'WHERE%';
 
-SELECT '-- a comparison that throws is not hidden by a constant';
+SELECT '-- a comparison that throws is not hidden by a constant, also if it is of a type that is not analyzed';
 SELECT count() FROM t_or_chain WHERE x > 5 OR x <= 5 OR x > 'abc'; -- { serverError TYPE_MISMATCH }
+SELECT count() FROM t_or_chain WHERE f > 'abc' OR x > 5 OR x <= 5; -- { serverError CANNOT_PARSE_NUMBER }
+
+SELECT '-- a String is compared with a FixedString after padding: these chains are kept';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_or_chain WHERE s < toFixedString('a', 2) OR s >= 'a\0') WHERE explain LIKE 'WHERE%';
+SELECT count() FROM values('s String', ('a')) WHERE s < toFixedString('a', 2) OR s >= 'a\0';
+SELECT count() FROM values('s String', ('a')) WHERE s < toFixedString('a', 2) OR s = 'a';
+SELECT count() FROM values('s LowCardinality(String)', ('a')) WHERE s < toFixedString('a', 2) OR s >= 'a\0';
+SELECT count() FROM values('s FixedString(2)', ('a')) WHERE s < 'a' OR s >= 'a\0';
 
 SELECT '-- the values are the same with and without the optimization';
 SELECT

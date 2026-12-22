@@ -3052,6 +3052,7 @@ private:
         ComparisonFilterMap filter_map;
         IndexedNodes all_operands;
         bool is_always_true = false;
+        bool has_comparison_that_can_throw = false;
         size_t argument_index = 0;
         for (const auto & argument : function_node.getArguments())
         {
@@ -3076,10 +3077,25 @@ private:
                 }
             }
 
+            /// A `String` is compared with a `FixedString` after padding with zero bytes, which is not the order of
+            /// the `String` values: `'a' < toFixedString('a', 2)` is false, and so is `'a' >= 'a\0'`.
+            const auto is_padded_comparison = [&]
+            {
+                const auto expression_type = removeLowCardinality(expression->getResultType());
+                const auto constant_type = removeLowCardinality(constant->getResultType());
+                return isStringOrFixedString(expression_type) && isStringOrFixedString(constant_type)
+                    && isFixedString(expression_type) != isFixedString(constant_type);
+            };
+
             /// Like in AND chains, operands with non-deterministic or aggregate functions are kept as they are.
-            if (!constant || !isTotallyOrderedType(expression->getResultType())
+            if (!constant || !isTotallyOrderedType(expression->getResultType()) || is_padded_comparison()
                 || hasNonDeterministicFunction(expression) || hasAggregateFunctionNodes(expression))
             {
+                /// A comparison with a constant that does not convert to the type of the expression can throw,
+                /// which a chain that is folded to a constant would hide.
+                if (constant && !tryConvertToColumnType(constant, removeLowCardinality(expression->getResultType()), getContext()))
+                    has_comparison_that_can_throw = true;
+
                 all_operands.emplace_back(argument_index, argument);
                 ++argument_index;
                 continue;
@@ -3096,6 +3112,9 @@ private:
         {
             /// A comparison with a constant that does not convert to the type of the expression can throw, and the
             /// constant would hide it. The checks are the ones of the AND chain that folds to `false`.
+            if (has_comparison_that_can_throw)
+                return;
+
             for (const auto & entry : filter_map)
                 for (const auto & filter : entry.second.opaque_filters)
                     if (!filter.converted_value)
