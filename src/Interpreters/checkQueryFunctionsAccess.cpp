@@ -66,15 +66,26 @@ void checkSQLFunctionBody(const String & name, const ContextPtr & context)
     if (!create_function_query || !create_function_query->function_core)
         return;
 
+    /// Check each body once per check: bodies can apply other functions several times each.
+    /// Forget the checked bodies when the outermost check ends.
+    thread_local std::unordered_set<String> functions_checked;
+    if (functions_checked.contains(name))
+        return;
+
     /// Reject a body that applies the function itself with `APPLY`: UDF expansion does not reach it.
     thread_local std::unordered_set<String> functions_in_check;
     if (!functions_in_check.insert(name).second)
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Recursive function call detected during function call {}", name);
-    SCOPE_EXIT(functions_in_check.erase(name));
+    SCOPE_EXIT({
+        functions_in_check.erase(name);
+        if (functions_in_check.empty())
+            functions_checked.clear();
+    });
 
     ASTPtr body = create_function_query->function_core->clone();
     UserDefinedSQLFunctionVisitor::visit(body, context);
     checkExpression(body.get(), context);
+    functions_checked.insert(name);
 }
 
 void checkExpression(const IAST * ast, const ContextPtr & context)

@@ -40,6 +40,8 @@ ALTER ON CLUSTER ADD PROJECTION INDEX with APPLY of a SQL UDF
 ACCESS_DENIED
 ALTER ADD PROJECTION with APPLY of a recursive SQL UDF
 Code: 1
+APPLY of a chain of SQL UDFs
+Code: 60
 ADD COLUMN with assignCentroid of a constant array
 OK
 ALTER ON CLUSTER UPDATE

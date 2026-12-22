@@ -73,6 +73,13 @@ run "ALTER ON CLUSTER ADD PROJECTION with APPLY of a SQL UDF" "ALTER TABLE $db.d
 run "ALTER ON CLUSTER ADD PROJECTION INDEX with APPLY of a SQL UDF" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD PROJECTION p INDEX * APPLY(${db}_demangle) TYPE basic()"
 # A SQL UDF whose body applies itself is rejected, not checked without end.
 run "ALTER ADD PROJECTION with APPLY of a recursive SQL UDF" "ALTER TABLE $db.dst ADD PROJECTION p (SELECT * APPLY(${db}_self) ORDER BY s)"
+# A chain of SQL UDFs whose bodies apply the previous one twice: each body is checked once, not 2^25 times.
+chain="CREATE FUNCTION ${db}_chain0 AS (x) -> x;"
+for i in $(seq 1 25); do
+    chain+="CREATE FUNCTION ${db}_chain$i AS (x) -> (SELECT * APPLY(${db}_chain$((i - 1))) APPLY(${db}_chain$((i - 1))) FROM (SELECT x AS v));"
+done
+$CLICKHOUSE_CLIENT -q "$chain"
+run "APPLY of a chain of SQL UDFs" "ALTER TABLE $db.missing ADD PROJECTION p (SELECT * APPLY(${db}_chain25) ORDER BY s)"
 # An argument that is not a literal is not known to the check: `assignCentroid` must not take it for the name of a dictionary.
 run "ADD COLUMN with assignCentroid of a constant array" "ALTER TABLE $db.dst ADD COLUMN c UInt32 DEFAULT assignCentroid([1., 2.], CAST([[0.0, 0.0]], 'Array(Array(Float32))'))"
 # The hosts of `ON CLUSTER` run mutations without the user.
@@ -139,3 +146,4 @@ $CLICKHOUSE_CLIENT -q "
 $CLICKHOUSE_CLIENT -q "DROP USER $user"
 $CLICKHOUSE_CLIENT -q "DROP FUNCTION ${db}_demangle"
 $CLICKHOUSE_CLIENT -q "DROP FUNCTION ${db}_self"
+for i in $(seq 0 25); do $CLICKHOUSE_CLIENT -q "DROP FUNCTION ${db}_chain$i"; done
