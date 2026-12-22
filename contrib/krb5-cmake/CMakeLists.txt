@@ -20,8 +20,6 @@ set(KRB5_ET_BIN_DIR "${CMAKE_CURRENT_BINARY_DIR}/include_private")
 
 set(ALL_SRCS
     "${KRB5_SOURCE_DIR}/util/et/et_name.c"
-    # Defines `com_err_hook_lock`. `error_message.c` references it only when `k5_mutex_finish_init` is not inlined,
-    # that is, at `-O0` (`-DDEBUG_O_LEVEL=0`), so an optimized build does not show that this source is needed.
     "${KRB5_SOURCE_DIR}/util/et/com_err.c"
     "${KRB5_SOURCE_DIR}/util/et/error_message.c"
     "${KRB5_SOURCE_DIR}/lib/gssapi/mechglue/g_inq_names.c"
