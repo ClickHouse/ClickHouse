@@ -1,0 +1,22 @@
+Index analysis at planning time
+t_g1	2
+t_g4	8
+t_g4 x	4
+t_g4 y	4
+t_g4 or = x + y	1
+t_mixed	5
+t_g4 pk	499
+t_g4 pk and or	3
+2
+2
+0
+Index analysis at read time
+2
+2
+0
+06191_t_g4	512
+06191_t_mixed	320
+Full scan
+2
+2
+0
