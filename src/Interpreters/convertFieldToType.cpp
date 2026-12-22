@@ -765,7 +765,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     if (which_type.isDateTime64() && which_from_type.isDate())
     {
         const auto & date_time64_type = static_cast<const DataTypeDateTime64 &>(type);
-        const auto value = date_time64_type.getTimeZone().fromDayNum(DayNum(static_cast<UInt16>(src.safeGet<UInt16>())));
+        const auto value = date_time64_type.getTimeZone().fromDayNum(ExtendedDayNum(static_cast<UInt16>(src.safeGet<UInt16>())));
         return DecimalField<DateTime64>(
             DecimalUtils::decimalFromComponentsWithMultiplier<DateTime64>(value, 0, date_time64_type.getScaleMultiplier()),
             date_time64_type.getScale());

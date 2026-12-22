@@ -352,7 +352,7 @@ ColumnPtr compareDateOrDateTimeColumnWithConstantDateTime64(
         const DateLUTImpl & time_zone = common_date_time64.getTimeZone();
         compare(dates->getData().data(), [&](UInt64 day)
         {
-            return static_cast<Int64>(time_zone.fromDayNum(DayNum(static_cast<UInt16>(day)))) * scale_multiplier;
+            return static_cast<Int64>(time_zone.fromDayNum(ExtendedDayNum(static_cast<UInt16>(day)))) * scale_multiplier;
         });
     }
     else
