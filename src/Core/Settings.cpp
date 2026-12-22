@@ -867,7 +867,7 @@ Disable it for S3-compatible storages that reject user-defined object metadata. 
 )", 0, \
         {"26.11", true, true, "New setting to disable the idempotency id in the metadata of objects uploaded to S3."}) \
     DECLARE(Bool, s3_validate_etag_on_read, true, R"(
-When reading an object from S3 (or an S3-compatible store such as GCS), check that every GET request returns the same ETag that was observed when the object was listed. With the native GCS client (`use_native_gcs`), every read request is instead pinned to the object generation observed at listing time with an `IfGenerationMatch` precondition. A single file read issues many ranged GET requests; if the object is overwritten in place between them (for example by an external writer rewriting a fixed key), the reads can otherwise be stitched together from two different object generations and surface as a corrupted checksum or parse error. When a mismatch is detected the read fails with `S3_OBJECT_CHANGED_DURING_READ` instead of returning inconsistent data. Disable only for workloads that intentionally read objects that are being overwritten and can tolerate inconsistent reads. Not applied to the files of Iceberg tables that are read without an object metadata request (manifests, and Parquet and ORC data files read through a table), which are never overwritten.
+When reading an object from S3 (or an S3-compatible store such as GCS), check that every GET request returns the same ETag that was observed when the object was listed. With the native GCS client (`use_native_gcs`), every read request is instead pinned to the object generation observed at listing time with an `IfGenerationMatch` precondition. A single file read issues many ranged GET requests; if the object is overwritten in place between them (for example by an external writer rewriting a fixed key), the reads can otherwise be stitched together from two different object generations and surface as a corrupted checksum or parse error. When a mismatch is detected the read fails with `S3_OBJECT_CHANGED_DURING_READ` instead of returning inconsistent data. Disable only for workloads that intentionally read objects that are being overwritten and can tolerate inconsistent reads. Not applied to the files of Iceberg tables that are read without an object metadata request (manifests, and Parquet and ORC data files and position delete files read through a table), which are never overwritten.
 )", 0, \
         {"26.7", false, true, "New setting to detect concurrent in-place overwrites of S3/GCS objects during a read by validating the GET response ETag against the listed one. previous_value=false so `compatibility` with versions before 26.7 restores the pre-existing behavior (no validation)."}) \
     DECLARE(Bool, use_native_gcs, false, R"(
@@ -877,7 +877,7 @@ For the `gcs` table function, the native client authenticates with Application D
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting to use the native Google Cloud SDK (google-cloud-cpp) for the `gcs` table function and dynamic GCS disks instead of the S3-compatibility path. Default `false` keeps the existing S3-compatible behavior."}) \
     DECLARE(Bool, azure_validate_etag_on_read, true, R"(
-When reading a blob from Azure Blob Storage through the `azureBlobStorage` / `azureBlobStorageCluster` table functions or the `AzureBlobStorage` table engine, pin every `GET` request to the generation of the blob that was observed when it was listed by sending its `ETag` in `If-Match`, and check the `ETag` of the response. A single file read issues many ranged `GET` requests; if the blob is overwritten in place between them (for example by an external writer rewriting a fixed key), the reads can otherwise be stitched together from two different generations of the blob and surface as a corrupted checksum or parse error. The size recorded at listing time is also used as the right bound of the read, so it is only correct for the generation it was recorded for. When a mismatch is detected the read fails with `AZURE_OBJECT_CHANGED_DURING_READ` instead of returning inconsistent data. Disable only for workloads that intentionally read blobs that are being overwritten and can tolerate inconsistent reads. Not applied to the files of Iceberg tables that are read without an object metadata request (manifests, and Parquet and ORC data files read through a table), which are never overwritten.
+When reading a blob from Azure Blob Storage through the `azureBlobStorage` / `azureBlobStorageCluster` table functions or the `AzureBlobStorage` table engine, pin every `GET` request to the generation of the blob that was observed when it was listed by sending its `ETag` in `If-Match`, and check the `ETag` of the response. A single file read issues many ranged `GET` requests; if the blob is overwritten in place between them (for example by an external writer rewriting a fixed key), the reads can otherwise be stitched together from two different generations of the blob and surface as a corrupted checksum or parse error. The size recorded at listing time is also used as the right bound of the read, so it is only correct for the generation it was recorded for. When a mismatch is detected the read fails with `AZURE_OBJECT_CHANGED_DURING_READ` instead of returning inconsistent data. Disable only for workloads that intentionally read blobs that are being overwritten and can tolerate inconsistent reads. Not applied to the files of Iceberg tables that are read without an object metadata request (manifests, and Parquet and ORC data files and position delete files read through a table), which are never overwritten.
 )", 0, \
         {"26.10", false, true, "The validation is enabled by default again: 26.9 does not have it."}, \
         {"26.9", true, false, "26.9 does not have this validation, which was backported to 26.7 and 26.8 but not to 26.9."}, \
@@ -3039,6 +3039,8 @@ Enabling this setting makes the captured query collect per-processor timings, wh
 That cost is decided before the query runs, so a captured query pays it even where its row is dropped afterwards by [`log_queries_min_type`](/reference/settings/session-settings/log#log_queries_min_type) or [`log_queries_min_query_duration_ms`](/reference/settings/session-settings/log#log_queries_min_query_duration_ms) — neither is knowable that early. A query answered from the [query cache](/concepts/features/performance/caches/query-cache) executes no plan and so has none to store.
 
 It also causes step descriptions produced by plan optimizations (for example merged expressions) to be retained rather than discarded, which makes them visible in `system.processors_profile_log.plan_step_description` as well.
+
+The plan carries a `ShapeHash`: a hash of its steps and expressions that is equal for plans that differ only in their constants, so it groups the executions of one query with different parameters. Distributed plans are not supported yet: for remote reads and parallel replicas, the hash depends on the constants the source sends to the other servers. It also depends on the searched string of a direct read from a text index.
 
 See also:
 
@@ -7873,6 +7875,15 @@ Possible values:
 - 1 - Enabled
 )", 0, \
         {"26.3", false, true, "Enables cache of parquet file metadata."}) \
+    DECLARE(Bool, use_vortex_metadata_cache, true, R"(
+If turned on, a read of a `Vortex` file by the `file` table function, the `File` table engine or an object storage takes the parsed footer of the file (its schema, statistics and layout) from a cache of the server, and puts it there after it reads the footer. The key is the path of the file and a version token, the ETag of an object or the modification time, inode and size of a local file not modified in the last seconds. For an object, the key also has the identity of the credentials of the read, because a hit sends no request with them, and the object is cached only if each request of the read checks its ETag (`s3_validate_etag_on_read`, `azure_validate_etag_on_read`). Credentials without a known identity, such as those of Azure, use the cache only after a request with them has authorized the read. Files in archives, files read through decompression and files smaller than 64 KiB are not cached. See the server settings `vortex_metadata_cache_size` and `vortex_metadata_cache_max_entries`.
+
+Possible values:
+
+- 0 - Disabled
+- 1 - Enabled
+)", 0, \
+        {"27.1", false, true, "New setting to cache the footers of Vortex files."}) \
     DECLARE(Seconds, iceberg_compaction_delay_bias, 60 * 60 * 3, R"(
 Minimum time of delay between 2 background compaction operations.
 )", 0, \
@@ -8540,6 +8551,8 @@ Possible values:
 - `7` — Also carries the UUID of the parent table, which a `Replicated` database uses to execute the query only if the table exists.
 - `8` — Also carries the user and the roles of the initiator, which the hosts use with the server setting `distributed_ddl_use_initial_user_and_roles`.
 
+Since version 27.1, with that server setting an entry has at least version `8`, whatever the value of this setting.
+
 Cloud default value: `6`.
 )", 0) \
     \
@@ -9062,7 +9075,7 @@ Enable multithreading after evaluating window functions to allow parallel stream
     DECLARE(Bool, query_plan_optimize_lazy_materialization, true, R"(
 Enables the lazy materialization optimization for `ORDER BY ... LIMIT n` queries: the columns that are not needed for sorting and filtering are read only for the `n` rows that remain after `LIMIT`, instead of for all the rows read. This reduces the amount of data read for top-N queries over wide tables.
 
-The optimization is not used if `n` is greater than `query_plan_max_limit_for_lazy_materialization`, or with `LIMIT ... WITH TIES`.
+The optimization is not used if `n` is greater than `query_plan_max_limit_for_lazy_materialization`. For `LIMIT ... WITH TIES`, see `query_plan_lazy_materialization_with_ties`.
 )", 0, \
         {"25.4", false, true, "Added new setting to use query plan for lazy materialization optimisation"}) \
     DECLARE(Bool, query_plan_optimize_lazy_materialization_for_object_storage, true, R"(
@@ -9083,6 +9096,10 @@ again is computed twice, cheaply, above the `LIMIT`, instead of becoming a colum
 in between. Takes effect only if `query_plan_optimize_lazy_materialization` is enabled.
 )", 0, \
         {"26.11", false, true, "New setting to use lazy materialization for `LIMIT n` queries over joins."}) \
+    DECLARE(Bool, query_plan_lazy_materialization_with_ties, true, R"(
+Use lazy materialization for `ORDER BY ... LIMIT n WITH TIES` queries, on one table and over joins. It is used only when the query sorts all the rows it reads, and not when the rows come already sorted, for example from a read in the order of the table's sorting key, because the number of rows after the `LIMIT` has no bound. The lazy read keeps all the rows after the `LIMIT` in memory, and it cannot spill them to disk as the sort can. Takes effect only if `query_plan_optimize_lazy_materialization` is enabled.
+)", 0, \
+        {"27.1", false, true, "New setting to use lazy materialization for `ORDER BY ... LIMIT n WITH TIES` queries."}) \
     DECLARE(UInt64, query_plan_max_limit_for_lazy_materialization, 10000, R"(Control maximum limit value that allows to use query plan for lazy materialization optimization. If zero, there is no limit.
 )", 0, \
         {"25.12", 100, 10000, "Increase the limit after performance improvement"}, \
@@ -10035,6 +10052,14 @@ Only has an effect in ClickHouse Cloud. Wait time in milliseconds to receive any
 Cloud default value: `20000`.
 )", 0, \
         {"24.10", 10000, 10000, "A setting for ClickHouse Cloud"}) \
+    DECLARE(NonZeroUInt64, distributed_cache_clear_cache_timeout_sec, 600, R"(
+Only has an effect in ClickHouse Cloud. Maximum time in seconds which `SYSTEM CLEAR DISTRIBUTED CACHE` waits for a distributed cache server to drop its cache. The drop takes time proportional to the size of the cache, so this wait is not limited by `distributed_cache_receive_timeout_milliseconds`. A server which stops reporting the progress of the drop ends the wait earlier, see `distributed_cache_clear_cache_progress_interval_ms`. Minimum: 1.
+)", 0, \
+        {"27.1", 600, 600, "New setting"}) \
+    DECLARE(NonZeroUInt64, distributed_cache_clear_cache_progress_interval_ms, 1000, R"(
+Only has an effect in ClickHouse Cloud. Interval in milliseconds at which a distributed cache server reports the progress of the drop to `SYSTEM CLEAR DISTRIBUTED CACHE`. The statement fails when a server reports nothing for this interval plus `distributed_cache_receive_timeout_milliseconds`, which is the time allowed for the network. A server stops the drop when it cannot report the progress, which is how a cancelled or timed out statement stops the drop. Minimum: 1.
+)", 0, \
+        {"27.1", 1000, 1000, "New setting"}) \
     DECLARE(UInt64, distributed_cache_wait_connection_from_pool_milliseconds, 100, R"(
 Only has an effect in ClickHouse Cloud. Wait time in milliseconds to receive connection from connection pool if distributed_cache_pool_behaviour_on_limit is wait
 )", 0, \
@@ -11399,6 +11424,8 @@ In `clickhouse-local` it is enabled by default and can be explicitly disabled.
 Allow extracting common expressions from disjunctions in WHERE, PREWHERE, ON, HAVING and QUALIFY expressions. A logical expression like `(A AND B) OR (A AND C)` can be rewritten to `A AND (B OR C)`, which might help to utilize:
 - indices in simple filtering expressions
 - cross to inner join optimization
+
+In WHERE and PREWHERE, the disjuncts that several conjuncts share are also taken out of them if what is left of the conjuncts cannot be true together: `(A OR C) AND (B OR C)` is rewritten to `C` if `A AND B` is always false, for example `(x > 5 OR id = 7) AND (x < 3 OR id = 7)` is rewritten to `id = 7`.
 )", 0, \
         {"25.1", false, true, "Optimize WHERE, PREWHERE, ON, HAVING and QUALIFY expressions by extracting common expressions out from disjunction of conjunctions."}, \
         {"24.12", false, false, "Introduce setting to optimize WHERE, PREWHERE, ON, HAVING and QUALIFY expressions by extracting common expressions out from disjunction of conjunctions."}) \
@@ -11407,7 +11434,7 @@ Populate constant comparison in AND chains to enhance filtering ability. Support
 )", 0, \
         {"25.2", false, true, "A new setting"}) \
     DECLARE(Bool, optimize_redundant_comparisons, true, R"(
-Detect conflicting and redundant comparison conditions on the same expression within AND chains. For example, `a < 1 AND a > 5` would be rewritten to `false`. A contradiction between two `equals` on the same expression (for example, `a = 1 AND a = 2`) is detected independently of this setting.
+Detect conflicting and redundant comparison conditions on the same expression within AND chains. For example, `a < 1 AND a > 5` would be rewritten to `false`, and so would `a > 1 AND a < 2` for an expression whose values are integers (a number, a date, a time in seconds, an enum). A contradiction between two `equals` on the same expression (for example, `a = 1 AND a = 2`) is detected independently of this setting.
 )", 0, \
         {"26.7", false, true, "New setting to detect conflicting and redundant comparison conditions on the same expression within AND chains."}) \
     DECLARE(UInt64, optimize_and_compare_chain_max_hash_work, 5'000'000, R"(

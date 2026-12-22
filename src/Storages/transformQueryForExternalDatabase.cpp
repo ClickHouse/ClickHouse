@@ -1360,7 +1360,7 @@ bool containsSourceColumn(const ASTPtr & node, const SourceColumnNames & source_
 /// `clone_query` is a copy of the query that this function owns as a whole: its `WHERE` and `PREWHERE` are rewritten in place.
 String transformQueryForExternalDatabaseImpl(
     MutableASTPtr clone_query,
-    Names used_columns,
+    const Names & used_columns,
     const NamesAndTypesList & available_columns,
     IdentifierQuotingStyle identifier_quoting_style,
     LiteralEscapingStyle literal_escaping_style,

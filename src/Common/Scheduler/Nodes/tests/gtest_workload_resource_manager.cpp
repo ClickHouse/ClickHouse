@@ -2303,7 +2303,7 @@ struct TestAllocationArray
             approve_order += std::to_string(mem);
     }
 
-    TestAllocationArray & setWorkload(const String & workload, std::vector<size_t> indexes)
+    TestAllocationArray & setWorkload(const String & workload, const std::vector<size_t> & indexes)
     {
         ClassifierPtr c = t.manager->acquire(workload);
         ResourceLink link = c->get(resource);

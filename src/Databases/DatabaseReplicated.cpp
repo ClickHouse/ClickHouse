@@ -1791,6 +1791,7 @@ BlockIO DatabaseReplicated::tryEnqueueReplicatedDDL(const ASTPtr & query, Contex
     entry.tracing_context = OpenTelemetry::CurrentContext();
     entry.initial_query_id = query_context->getClientInfo().initial_query_id;
     entry.is_backup_restore = flags.distributed_backup_restore;
+    entry.setInitiatorUserIfRequired(query_context);
     String node_path = worker->tryEnqueueAndExecuteEntry(entry, query_context, flags);
 
     Strings hosts_to_wait;
@@ -2091,7 +2092,7 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
     /// 1) RENAME TABLE. There could be multiple pairs of tables (e.g. RENAME b TO c, a TO b, c TO d)
     /// But it is equal to multiple subsequent RENAMEs each of which operates only with two tables
     /// 2) EXCHANGE TABLE. This query swaps two names atomically and could not be represented with two separate RENAMEs
-    auto rename_table = [&](String from, String to)
+    auto rename_table = [&](const String & from, const String & to)
     {
         LOG_DEBUG(log, "Will RENAME TABLE {} TO {}", backQuoteIfNeed(from), backQuoteIfNeed(to));
         DDLGuardPtr table_guard = DatabaseCatalog::instance().getDDLGuard(db_name, std::min(from, to), this);

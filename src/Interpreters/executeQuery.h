@@ -155,6 +155,9 @@ void normalizeAnalyzerSettings(IAST & ast);
 /// Parses the query only to produce text with secrets hidden; returns an empty string if the query does not parse.
 String formatQueryForLogging(const String & query, const Settings & settings);
 
+/// `log_comment` for logging, masked as the query text that sets it, before it is cut to `max_query_size`.
+String logCommentForLogging(const Settings & settings);
+
 /// Prepares a QueryLogElement and, if enabled, logs it to system.query_log
 QueryLogElement logQueryStart(
     const std::chrono::time_point<std::chrono::system_clock> & query_start_time,

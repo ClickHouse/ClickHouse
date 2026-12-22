@@ -16,6 +16,8 @@
 #include <Core/InterserverSecretHash.h>
 #include <Core/NativeProtocolHandshake.h>
 #include <Core/ProtocolDefines.h>
+#include <Core/ParallelReplicasProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Core/QueryProcessingStage.h>

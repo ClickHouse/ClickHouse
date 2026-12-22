@@ -155,10 +155,8 @@ void checkNoRowPolicyForSetOperands(
                         "Table {} on the right side of IN does not exist on the initiator. The other hosts do not run the query as "
                         "the initiating user. So the initiator must check whether the table is a Set table with a row policy. Run the "
                         "query on a host that has this table. Alternatively, let every host check the table as the initiating user. "
-                        "For that, enable the server setting distributed_ddl_use_initial_user_and_roles on every host, and set "
-                        "distributed_ddl_entry_format_version to at least {}",
-                        table_identifier->formatForErrorMessage(),
-                        DDLLogEntry::INITIATOR_USER_VERSION);
+                        "For that, enable the server setting distributed_ddl_use_initial_user_and_roles on every host",
+                        table_identifier->formatForErrorMessage());
 
                 auto * table_node = resolved.resolved_identifier ? resolved.resolved_identifier->as<TableNode>() : nullptr;
                 if (auto storage_set = table_node ? getSetStorageFromTable(table_node->getStorage(), context) : nullptr)
@@ -1041,7 +1039,7 @@ static void validateUpdateColumns(
 /// because their sizes couldn't change, since sizes of all nested subcolumns must be consistent.
 static std::optional<std::vector<ASTPtr>> getExpressionsOfUpdatedNestedSubcolumns(
     const String & column_name,
-    NameSet affected_materialized,
+    const NameSet & affected_materialized,
     const NamesAndTypesList & all_columns,
     const std::unordered_map<String, ASTPtr> & column_to_update_expression)
 {
@@ -1358,14 +1356,13 @@ void MutationsInterpreter::prepare(bool dry_run)
     all_affected_materialized.insert(patch_affected_materialized.begin(), patch_affected_materialized.end());
     all_affected_materialized.insert(clear_affected_materialized.begin(), clear_affected_materialized.end());
 
+    columns_changed_by_commands = updated_columns;
+    columns_changed_by_commands.insert(patch_updated_columns.begin(), patch_updated_columns.end());
+    columns_changed_by_commands.insert(clear_column_names.begin(), clear_column_names.end());
+    columns_changed_by_commands.insert(all_affected_materialized.begin(), all_affected_materialized.end());
+
     if (settings.recalculate_dependencies_of_updated_columns)
-    {
-        NameSet columns_for_dependencies = updated_columns;
-        columns_for_dependencies.insert(patch_updated_columns.begin(), patch_updated_columns.end());
-        columns_for_dependencies.insert(clear_column_names.begin(), clear_column_names.end());
-        columns_for_dependencies.insert(all_affected_materialized.begin(), all_affected_materialized.end());
-        dependencies = getAllColumnDependencies(metadata_snapshot, columns_for_dependencies, has_dependency);
-    }
+        dependencies = getAllColumnDependencies(metadata_snapshot, columns_changed_by_commands, has_dependency);
 
     bool need_rebuild_indexes = false;
     bool need_rebuild_indexes_for_update_delete = false;

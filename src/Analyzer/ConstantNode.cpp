@@ -171,7 +171,7 @@ private:
 }
 
 ConstantNode::ConstantNode(ConstantValue constant_value_)
-    : ConstantNode(constant_value_, nullptr /*source_expression*/)
+    : ConstantNode(std::move(constant_value_), nullptr /*source_expression*/)
 {}
 
 ConstantNode::ConstantNode(ColumnConstPtr constant_column_, DataTypePtr value_data_type_)

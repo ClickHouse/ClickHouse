@@ -3503,7 +3503,7 @@ bool ClientBase::receiveEndOfQueryForInsert(ASTPtr parsed_query)
     }
 }
 
-bool ClientBase::sendCancel(std::exception_ptr exception_ptr)
+bool ClientBase::sendCancel(const std::exception_ptr & exception_ptr)
 {
     if (!connection->isConnected())
     {
