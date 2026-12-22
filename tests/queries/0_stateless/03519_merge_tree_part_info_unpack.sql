@@ -25,8 +25,6 @@ SELECT info.partition_id, info.prefix, info.suffix, info.min_block, info.max_blo
 
 SELECT mergeTreePartInfo('broken_1_2_1_0'); -- { serverError 36 }
 
-SELECT mergeTreePartInfo('broken_1_2_1_0'); -- { serverError 36 }
-
 SELECT mergeTreePartInfo('broken_1_2_3'); -- { serverError 36 }
 
 SELECT mergeTreePartInfo('broken_1_2_3_try1'); -- { serverError 36 }
