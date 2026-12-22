@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstring>
 #include <optional>
 #include <utility>
 #include <variant>
@@ -138,20 +139,41 @@ public:
     template <typename Callback>
     void forEachFirstReference(size_t indexed_data_size, size_t row_begin, size_t row_end, Callback && callback) const
     {
+        chassert(row_begin <= row_end && row_end <= size());
         PaddedPODArray<UInt8> seen(indexed_data_size, 0);
         size_t num_seen = 0;
         visitIndexes([&](const auto & indexes_data)
         {
-            for (size_t row = row_begin; row < row_end && num_seen < indexed_data_size; ++row)
+            /// A join can repeat a position thousands of times. Sample the middle of the range to
+            /// keep the ordinary loop for short runs. Every skipped window is checked in full.
+            constexpr size_t window = 32;
+            auto all_equal = [&](size_t row)
             {
-                const size_t position = indexes_data[row];
-                if (!seen[position])
+                const auto * first = indexes_data.data() + row;
+                return std::memcmp(first, first + 1, (window - 1) * sizeof(*first)) == 0;
+            };
+            auto visit = [&]<bool skip_runs>()
+            {
+                for (size_t row = row_begin; row < row_end && num_seen < indexed_data_size; ++row)
                 {
-                    seen[position] = 1;
-                    ++num_seen;
-                    callback(row, position);
+                    const size_t position = indexes_data[row];
+                    if (!seen[position])
+                    {
+                        seen[position] = 1;
+                        ++num_seen;
+                        callback(row, position);
+                    }
+                    if constexpr (skip_runs)
+                    {
+                        if (row % window == 0 && row_end - row >= window && all_equal(row))
+                            row += window - 1;
+                    }
                 }
-            }
+            };
+            if (row_end - row_begin >= 2 * window && all_equal(row_begin + (row_end - row_begin) / 2))
+                visit.template operator()<true>();
+            else
+                visit.template operator()<false>();
         });
     }
 

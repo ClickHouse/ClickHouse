@@ -228,6 +228,8 @@ std::pair<IColumn::Filter, size_t> DistinctLowCardinalityFilter::buildMask(const
 namespace
 {
 
+using FirstReferenceRows = PaddedPODArray<size_t>;
+
 /// Builds the `DISTINCT` filter for a chunk: `filter[i] == 1` for rows whose key was not in the set yet (the
 /// rows are inserted into the set). `mask[i] == 0` marks rows excluded from the deduplication - known
 /// duplicates by the `LowCardinality` dictionary index, or `NULL`-key rows in the `skip_null_keys` mode -
@@ -510,9 +512,16 @@ size_t DistinctSetFilter::estimateFilteringMemory(const Chunk & chunk) const
     const size_t mask_bytes = roundUpToPowerOfTwoOrZero(
         chunk.getNumRows() * sizeof(IColumn::Filter::value_type) + IColumn::Filter::pad_left + IColumn::Filter::pad_right);
     const size_t num_masks = skip_null_keys ? 4 : 2;
-    /// Packed keys live through insertion but are released before filtering copies the columns.
-    const size_t prepared_keys_bytes = data->estimatePreparedKeysMemory(chunk.getNumRows(), key_sizes);
-    return std::max<size_t>(chunk.allocatedBytes(), prepared_keys_bytes) + num_masks * mask_bytes;
+
+    /// Indexed hash keys reserve one first row per stored position. Like packed keys, these
+    /// row numbers are released before filtering copies the columns.
+    const auto * indexed_hash_keys = data->type == SetVariants::Type::hashed ? getIndexedKeys(chunk.getColumns()) : nullptr;
+    const size_t insertion_bytes = indexed_hash_keys
+        ? PODArrayDetails::minimum_memory_for_elements(
+            indexed_hash_keys->values.front()->size(), sizeof(FirstReferenceRows::value_type),
+            FirstReferenceRows::pad_left, FirstReferenceRows::pad_right)
+        : data->estimatePreparedKeysMemory(chunk.getNumRows(), key_sizes);
+    return std::max<size_t>(chunk.allocatedBytes(), insertion_bytes) + num_masks * mask_bytes;
 }
 
 Chunk DistinctSetFilter::filter(Chunk chunk)
@@ -661,14 +670,42 @@ DistinctSetFilter::FilterResult DistinctSetFilter::filterIndexedKeys(
             return;
         }
 
-        /// Visit keys in first occurrence order. Different positions may still hold equal keys.
-        typename std::decay_t<decltype(method)>::State state(values, key_sizes, nullptr, {.skips_rows = true, .asks_few_rows = true});
+        /// Different positions can hold equal keys, so insert them in first occurrence order.
+        using Method = std::decay_t<decltype(method)>;
+        const size_t num_values = values.front()->size();
         size_t visited = 0;
-        keys.indexes.forEachFirstReference(values.front()->size(), 0, num_rows, [&](size_t row, size_t position)
+        if constexpr (std::is_same_v<Method, SetMethodHashed<typename Method::Data>>)
         {
-            filter_values[row] = state.emplaceKey(method.data, position, data->string_pool).isInserted();
-            ++visited;
-        });
+            /// After `ARRAY JOIN`, first occurrences often visit positions 0, 1, ... in order.
+            /// Give `HashMethodHashed` that exact range so it can prepare the hashes in batches.
+            FirstReferenceRows first_rows;
+            first_rows.reserve_exact(num_values);
+            bool is_prefix = true;
+            keys.indexes.forEachFirstReference(num_values, 0, num_rows, [&](size_t row, size_t position)
+            {
+                is_prefix &= position == first_rows.size();
+                first_rows.push_back(row);
+            });
+            visited = first_rows.size();
+            typename Method::State state(values, key_sizes, nullptr,
+                {.end = is_prefix ? visited : num_values, .skips_rows = !is_prefix, .asks_few_rows = !is_prefix});
+            const ColumnIndexView indexes(keys.indexes);
+            for (size_t i = 0; i < visited; ++i)
+            {
+                const size_t row = first_rows[i];
+                const size_t position = is_prefix ? i : indexes[row];
+                filter_values[row] = state.emplaceKey(method.data, position, data->string_pool).isInserted();
+            }
+        }
+        else
+        {
+            typename Method::State state(values, key_sizes, nullptr, {.skips_rows = true, .asks_few_rows = true});
+            keys.indexes.forEachFirstReference(num_values, 0, num_rows, [&](size_t row, size_t position)
+            {
+                filter_values[row] = state.emplaceKey(method.data, position, data->string_pool).isInserted();
+                ++visited;
+            });
+        }
         ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, num_rows - visited);
     });
 

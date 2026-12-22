@@ -147,7 +147,7 @@ public:
     /// when the bound is not representable.
     [[nodiscard]] size_t estimateGrowthMemory(const Chunk & chunk) const;
 
-    /// Estimates peak workspace for packed keys, a copy of the prepared input, and top-level row masks.
+    /// Estimates peak workspace for packed keys or first references, a copy of the input and row masks.
     /// Excludes retained set growth. Requires columns normalized by `prepareForInsert`. Column-specific
     /// temporary allocations can exceed this estimate.
     [[nodiscard]] size_t estimateFilteringMemory(const Chunk & chunk) const;
