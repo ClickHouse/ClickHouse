@@ -698,7 +698,7 @@ size_t ColumnUnique<ColumnType>::uniqueDeserializeAndInsertFromArena(ReadBuffer 
         if (in.available() < size_of_value_if_fixed)
             throw Exception(ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF, "Not enough data to deserialize fixed size value in ColumnUnique.");
 
-        if constexpr (EndianSerialization<ColumnType> && std::endian::native != std::endian::little)
+        if constexpr (std::endian::native != std::endian::little && EndianSerialization<ColumnType>)
         {
             char buffer[sizeof(typename ColumnType::ValueType)];
             reverseMemcpy(buffer, in.position(), size_of_value_if_fixed);
