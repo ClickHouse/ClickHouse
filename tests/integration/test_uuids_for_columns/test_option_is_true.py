@@ -473,6 +473,48 @@ def test_replicated_drop_dotted_column_preserves_nested_uuid(started_cluster):
     ))
 
 
+def test_replicated_conditional_drop_preserves_nested_uuid(started_cluster):
+    """
+    A conditional drop of an exact column that no longer exists is a no-op. It must not be
+    simulated as dropping the `name.*` group and erase a surviving nested column's identity.
+    """
+    keeper_path = "/clickhouse/tables/uuid_replicated_conditional_drop"
+    uuid_na = "55555555-5555-4555-8555-555555555551"
+    uuid_sep = "55555555-5555-4555-8555-555555555552"
+    node_1.query("DROP TABLE IF EXISTS default.uuid_conditional_atomic SYNC")
+    node_2.query("DROP DATABASE IF EXISTS uuid_conditional_mem_db")
+    node_2.query("CREATE DATABASE uuid_conditional_mem_db ENGINE = Memory")
+    node_2.query("DROP TABLE IF EXISTS uuid_conditional_mem_db.uuid_conditional_memory SYNC")
+
+    node_1.query(
+        f"CREATE TABLE uuid_conditional_atomic (n UInt8, `n.a` UInt8 COLUMN_UUID '{uuid_na}', "
+        f"sep UInt8 COLUMN_UUID '{uuid_sep}') "
+        f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r1') ORDER BY tuple() SETTINGS share_nested_offsets = 0"
+    )
+    node_2.query(
+        "CREATE TABLE uuid_conditional_mem_db.uuid_conditional_memory (n UInt8, `n.a` UInt8, sep UInt8) "
+        f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r2') ORDER BY tuple() SETTINGS share_nested_offsets = 0"
+    )
+
+    node_2.query(
+        "ALTER TABLE uuid_conditional_mem_db.uuid_conditional_memory "
+        "DROP COLUMN n, DROP COLUMN IF EXISTS n SETTINGS alter_sync = 2"
+    )
+    node_1.query("SYSTEM SYNC REPLICA uuid_conditional_atomic")
+    assert table_column_uuids(node_1, "uuid_conditional_atomic") == {"n.a": uuid_na, "sep": uuid_sep}
+    zero_uuids(node_2.query(
+        "SELECT uuid FROM system.columns WHERE database = 'uuid_conditional_mem_db' "
+        "AND table = 'uuid_conditional_memory'"
+    ))
+
+    node_2.query(
+        "ALTER TABLE uuid_conditional_mem_db.uuid_conditional_memory "
+        "DROP COLUMN IF EXISTS n SETTINGS alter_sync = 2"
+    )
+    node_1.query("SYSTEM SYNC REPLICA uuid_conditional_atomic")
+    assert table_column_uuids(node_1, "uuid_conditional_atomic") == {"n.a": uuid_na, "sep": uuid_sep}
+
+
 def test_replicated_memory_drop_non_contiguous_nested_group(started_cluster):
     """
     `DROP COLUMN n` without an exact `n` removes only the first contiguous `n.*` group, matching
@@ -847,6 +889,11 @@ def test_table_function_structure_nil_column_uuid_rejected(started_cluster):
             "uuid_tf_nil_null_outer",
             f"CREATE TABLE uuid_tf_nil_null_outer (x UInt8) "
             f"AS null('x UInt8 COLUMN_UUID ''{nil_uuid}''')",
+        ),
+        (
+            "uuid_tf_nil_values",
+            f"CREATE TABLE uuid_tf_nil_values "
+            f"AS values('x UInt8 COLUMN_UUID ''{nil_uuid}''', '1')",
         ),
     ):
         node_1.query(f"DROP TABLE IF EXISTS {table}")
@@ -1731,6 +1778,20 @@ def test_create_as_table_after_disabling(started_cluster):
         format_source_uuid = column_uuid(node_1, "uuid_tf_format_source", "x")
         assert format_source_uuid == "22222222-2222-4222-8222-222222222222"
 
+        node_1.query("DROP TABLE IF EXISTS uuid_tf_url_rendered_copy")
+        node_1.query("DROP TABLE IF EXISTS uuid_tf_url_source")
+        node_1.query("DROP NAMED COLLECTION IF EXISTS uuid_tf_url_collection")
+        node_1.query(
+            "CREATE NAMED COLLECTION uuid_tf_url_collection AS "
+            "url = 'http://127.0.0.1:1/file.csv', format = 'CSV'"
+        )
+        node_1.query(
+            "CREATE TABLE uuid_tf_url_source (x UInt8) "
+            "AS url(uuid_tf_url_collection, structure = 'x UInt8 COLUMN_UUID ''44444444-4444-4444-8444-444444444444''')"
+        )
+        url_source_uuid = column_uuid(node_1, "uuid_tf_url_source", "x")
+        assert url_source_uuid != "00000000-0000-0000-0000-000000000000"
+
         node_1.query("DROP TABLE IF EXISTS uuid_tf_concat_source")
         node_1.query(
             "CREATE TABLE uuid_tf_concat_source "
@@ -1739,7 +1800,12 @@ def test_create_as_table_after_disabling(started_cluster):
         concat_source_uuid = column_uuid(node_1, "uuid_tf_concat_source", "x")
         assert concat_source_uuid == "33333333-3333-4333-8333-333333333333"
 
-        for table in ("uuid_tf_function_source", "uuid_tf_format_source", "uuid_tf_concat_source"):
+        for table in (
+            "uuid_tf_function_source",
+            "uuid_tf_format_source",
+            "uuid_tf_concat_source",
+            "uuid_tf_url_source",
+        ):
             assert "COLUMN_UUID" not in node_1.query(f"SHOW CREATE TABLE {table}")
             assert (
                 node_1.query(
@@ -1779,6 +1845,7 @@ def test_create_as_table_after_disabling(started_cluster):
             ("uuid_tf_function_source", "uuid_tf_function_rendered_copy"),
             ("uuid_tf_format_source", "uuid_tf_format_rendered_copy"),
             ("uuid_tf_concat_source", "uuid_tf_concat_rendered_copy"),
+            ("uuid_tf_url_source", "uuid_tf_url_rendered_copy"),
         ):
             rendered = node_1.query(f"SHOW CREATE TABLE {table} FORMAT TSVRaw")
             assert "COLUMN_UUID" not in rendered
@@ -1829,6 +1896,11 @@ def test_create_as_table_after_disabling(started_cluster):
     zero_uuids(node_1.query("SELECT uuid FROM system.columns WHERE table = 'uuid_tf_format_rendered_copy'"))
     assert column_uuid(node_1, "uuid_tf_concat_source", "x") == concat_source_uuid
     zero_uuids(node_1.query("SELECT uuid FROM system.columns WHERE table = 'uuid_tf_concat_rendered_copy'"))
+    assert column_uuid(node_1, "uuid_tf_url_source", "x") == url_source_uuid
+    zero_uuids(node_1.query("SELECT uuid FROM system.columns WHERE table = 'uuid_tf_url_rendered_copy'"))
+    node_1.query("DROP TABLE IF EXISTS uuid_tf_url_rendered_copy")
+    node_1.query("DROP TABLE IF EXISTS uuid_tf_url_source")
+    node_1.query("DROP NAMED COLLECTION IF EXISTS uuid_tf_url_collection")
     copy_table_uuid = node_1.query(
         "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND table = 'uuid_timeseries_copy'"
     ).strip()
@@ -1873,6 +1945,84 @@ def test_format_data_argument_is_not_rewritten(started_cluster):
     finally:
         node_1.query("DROP TABLE IF EXISTS uuid_payload_atomic_copy")
         node_1.query("DROP TABLE IF EXISTS uuid_payload_atomic")
+
+
+def test_values_data_argument_is_not_rewritten(started_cluster):
+    """
+    `values` interprets its first argument as a schema only when it resolves as one. A row that
+    merely looks like a column declaration with an unknown type must stay data, including when
+    the UUID reset runs for a database without column UUID support or during rendering.
+    """
+    payload = "x UnknownType COLUMN_UUID '11111111-1111-4111-8111-111111111111'"
+    payload_sql = payload.replace("'", "''")
+
+    db = "uuid_values_payload_review"
+    node_1.query(f"DROP DATABASE IF EXISTS {db}")
+    node_1.query(f"CREATE DATABASE {db} ENGINE = Memory")
+    try:
+        node_1.query(
+            f"CREATE TABLE {db}.t AS values('{payload_sql}', 'second')"
+        )
+        assert (
+            node_1.query(
+                f"SELECT count(), countIf(c1 = '{payload_sql}'), countIf(c1 = 'second') FROM {db}.t"
+            ).strip()
+            == "2\t1\t1"
+        )
+    finally:
+        node_1.query(f"DROP DATABASE {db}")
+
+    node_1.query("DROP TABLE IF EXISTS uuid_values_payload_atomic")
+    node_1.query(
+        "CREATE TABLE uuid_values_payload_atomic AS values("
+        f"'{payload_sql}', 'second')"
+    )
+    try:
+        rendered = node_1.query("SHOW CREATE TABLE uuid_values_payload_atomic FORMAT TSVRaw")
+        assert (
+            node_1.query(
+                "SELECT count(), countIf(c1 = "
+                f"'{payload_sql}'), countIf(c1 = 'second') FROM uuid_values_payload_atomic"
+            ).strip()
+            == "2\t1\t1"
+        )
+        node_1.query("DROP TABLE IF EXISTS uuid_values_payload_atomic_copy")
+        node_1.query(rendered.replace("uuid_values_payload_atomic", "uuid_values_payload_atomic_copy"))
+        assert (
+            node_1.query(
+                "SELECT count(), countIf(c1 = "
+                f"'{payload_sql}'), countIf(c1 = 'second') FROM uuid_values_payload_atomic_copy"
+            ).strip()
+            == "2\t1\t1"
+        )
+    finally:
+        node_1.query("DROP TABLE IF EXISTS uuid_values_payload_atomic_copy")
+        node_1.query("DROP TABLE IF EXISTS uuid_values_payload_atomic")
+
+
+def test_url_headers_without_structure_renders(started_cluster):
+    """
+    `headers(...)` in a `url` definition is an optional argument, not a structure; rendering the
+    definition must not try to evaluate it as a column declaration list.
+    """
+    node_1.query("DROP TABLE IF EXISTS uuid_url_headers_render")
+    node_1.query(
+        "CREATE TABLE uuid_url_headers_render (x UInt8) "
+        "AS url('http://127.0.0.1:1/file.csv', 'CSV', headers('X-Example' = 'example'))"
+    )
+    try:
+        rendered = node_1.query("SHOW CREATE TABLE uuid_url_headers_render FORMAT TSVRaw")
+        assert "headers" in rendered
+        assert "COLUMN_UUID" not in rendered
+        assert (
+            node_1.query(
+                "SELECT create_table_query NOT LIKE '%COLUMN_UUID%' FROM system.tables "
+                "WHERE database = currentDatabase() AND table = 'uuid_url_headers_render'"
+            ).strip()
+            == "1"
+        )
+    finally:
+        node_1.query("DROP TABLE IF EXISTS uuid_url_headers_render")
 
 
 def test_table_function_structure_column_uuid_disabled(started_cluster):

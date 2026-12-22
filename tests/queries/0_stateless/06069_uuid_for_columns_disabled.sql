@@ -56,4 +56,18 @@ CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t AS generateRandom('x UInt8 COL
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('t_uuid_for_columns_disabled_generate_random', 't_uuid_for_columns_disabled_generate_random_nil', 't_uuid_for_columns_disabled_generate_random_outer', 't_uuid_for_columns_disabled_format', 't_uuid_for_columns_disabled_null', 't_uuid_for_columns_disabled_file');
 
+-- `headers(...)` is an optional URL argument, not a structure; rendering must not evaluate it.
+CREATE TABLE t_uuid_for_columns_disabled_url_headers (x UInt8) AS url('http://127.0.0.1:1/file.csv', 'CSV', headers('X-Example' = 'example'));
+SELECT count() FROM system.tables WHERE database = currentDatabase() AND table = 't_uuid_for_columns_disabled_url_headers' AND position(create_table_query, 'headers') > 0;
+DROP TABLE t_uuid_for_columns_disabled_url_headers;
+
+-- The first `values` argument is a schema only if it parses and resolves as one; otherwise it is row data.
+CREATE TABLE t_uuid_for_columns_disabled_values AS values('x UnknownType COLUMN_UUID ''11111111-1111-4111-8111-111111111111''', 'second');
+SELECT count() FROM t_uuid_for_columns_disabled_values;
+SELECT count() FROM t_uuid_for_columns_disabled_values WHERE c1 = 'x UnknownType COLUMN_UUID ''11111111-1111-4111-8111-111111111111''';
+SELECT count() FROM t_uuid_for_columns_disabled_values WHERE c1 = 'second';
+DROP TABLE t_uuid_for_columns_disabled_values;
+
+CREATE TABLE t_uuid_for_columns_disabled_values_schema AS values('x UInt8 COLUMN_UUID ''11111111-1111-4111-8111-111111111111''', '1'); -- { serverError BAD_ARGUMENTS }
+
 DROP TABLE IF EXISTS t_uuid_for_columns_attach;
