@@ -56,8 +56,9 @@ SELECT trunc(j, -1) AS x FROM t_rounding_int64 ORDER BY x DESC LIMIT 3;
 SELECT identity(trunc(j, -1)) AS x FROM t_rounding_int64 ORDER BY x DESC LIMIT 3;
 SELECT count() FROM t_rounding_int64 WHERE trunc(j, -1) > 100;
 SELECT count() FROM t_rounding_int64 WHERE identity(trunc(j, -1)) > 100;
-SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT trunc(j, -1) AS x FROM t_rounding_int64 ORDER BY x LIMIT 3 SETTINGS optimize_read_in_order = 1, query_plan_read_in_order = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%Read type%';
-SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT floor(j, -1) AS x FROM t_rounding_int64 ORDER BY x LIMIT 3 SETTINGS optimize_read_in_order = 1, query_plan_read_in_order = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%Read type%';
+-- Whether the read is in the order of the key, forward or reverse: 1 for `trunc`, 0 for `floor`, whose range is not known here.
+SELECT countIf(explain LIKE '%Read type: In%Order%') FROM (EXPLAIN indexes = 1 SELECT trunc(j, -1) AS x FROM t_rounding_int64 ORDER BY x LIMIT 3 SETTINGS optimize_read_in_order = 1, query_plan_read_in_order = 1, enable_parallel_replicas = 0);
+SELECT countIf(explain LIKE '%Read type: In%Order%') FROM (EXPLAIN indexes = 1 SELECT floor(j, -1) AS x FROM t_rounding_int64 ORDER BY x LIMIT 3 SETTINGS optimize_read_in_order = 1, query_plan_read_in_order = 1, enable_parallel_replicas = 0);
 
 DROP TABLE t_rounding_int64;
 
