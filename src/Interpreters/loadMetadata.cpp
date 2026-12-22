@@ -12,7 +12,8 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
-#include <Interpreters/InterpreterSystemQuery.h>
+#include <Interpreters/SystemCommands/SystemCommandsActionLocks.h>
+#include <Interpreters/SystemCommands/SystemCommandsDropReplica.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/loadMetadata.h>
 
@@ -150,7 +151,7 @@ static void checkUnsupportedVersion(ContextMutablePtr, const String & database_n
 
 static void checkIncompleteOrdinaryToAtomicConversion(ContextPtr context, const std::map<String, fs::path> & databases)
 {
-    if (context->getConfigRef().has("allow_reserved_database_name_tmp_convert"))
+    if (context->getConfigRefSlow().has("allow_reserved_database_name_tmp_convert"))
         return;
 
     auto convert_flag_path = pathFromString(context->getFlagsPath()) / "convert_ordinary_to_atomic";
@@ -298,7 +299,7 @@ LoadTaskPtrs loadMetadata(ContextMutablePtr context, const String & default_data
     {
         loadDatabase(context, name, metadata_file, has_force_restore_data_flag);
         loaded_databases.insert({name, DatabaseCatalog::instance().getDatabase(name)});
-        if (name.starts_with(InterpreterSystemQuery::RESTORING_DATABASE_NAME_FOR_TABLE_DROPPING_PREFIX))
+        if (name.starts_with(RESTORING_DATABASE_NAME_FOR_TABLE_DROPPING_PREFIX))
             restoring_database_for_table_dropping_names.insert(name);
     }
 
@@ -306,7 +307,7 @@ LoadTaskPtrs loadMetadata(ContextMutablePtr context, const String & default_data
     {
         loadDatabase(context, name, metadata_file, has_force_restore_data_flag);
         loaded_databases.insert({name, DatabaseCatalog::instance().getDatabase(name)});
-        if (name.starts_with(InterpreterSystemQuery::RESTORING_DATABASE_NAME_FOR_TABLE_DROPPING_PREFIX))
+        if (name.starts_with(RESTORING_DATABASE_NAME_FOR_TABLE_DROPPING_PREFIX))
             restoring_database_for_table_dropping_names.insert(name);
     }
 
@@ -526,7 +527,7 @@ static void maybeConvertOrdinaryDatabaseToAtomic(ContextMutablePtr context, cons
             ActionLocks::PartsMerge, ActionLocks::PartsFetch, ActionLocks::PartsSend, ActionLocks::DistributedSend
         };
         for (const auto & action : actions_to_stop)
-            InterpreterSystemQuery::startStopActionInDatabase(action, /* start */ false, database_name, database, context, log);
+            startStopActionInDatabase(action, /* start */ false, database_name, database, context, log);
 
         local_context->setSetting("check_table_dependencies", false);
         local_context->setSetting("check_referential_table_dependencies", false);
@@ -534,7 +535,7 @@ static void maybeConvertOrdinaryDatabaseToAtomic(ContextMutablePtr context, cons
 
         LOG_INFO(log, "Will start background operations after renaming tables in database {}", database_name);
         for (const auto & action : actions_to_stop)
-            InterpreterSystemQuery::startStopActionInDatabase(action, /* start */ true, database_name, database, context, log);
+            startStopActionInDatabase(action, /* start */ true, database_name, database, context, log);
 
         auto new_database = DatabaseCatalog::instance().getDatabase(database_name);
         UUID db_uuid = new_database->getUUID();

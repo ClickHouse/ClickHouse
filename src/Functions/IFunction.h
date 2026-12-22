@@ -62,6 +62,12 @@ public:
     /// themselves but still propagate them (`CAST`, `toNullable`, ...) override this.
     [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
 
+    /// True when the result on not null values does not depend on whether the argument types are `Nullable`.
+    [[nodiscard]] virtual bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const
+    {
+        return useDefaultImplementationForNulls();
+    }
+
     /// Cancel current execution if possible
     /// Method `execute` called from another thread should stop after this method is called and throw an exception.
     virtual void cancelExecution() const {}
@@ -290,6 +296,11 @@ public:
       */
     virtual bool isSpatialPredicate() const { return false; }
 
+    /** Returns true if every value of the result is 0, 1 or NULL, so comparing it with 0 or 1 yields the value
+      * itself or its negation. A `UInt8` result type does not imply this (e.g. `countDigits`).
+      */
+    virtual bool isBooleanValued() const { return false; }
+
     /** Should we evaluate this function while constant folding, if arguments are constants?
       * Usually this is true. Notable counterexample is function 'sleep'.
       * If we will call it during query analysis, we will sleep extra amount of time.
@@ -441,8 +452,8 @@ public:
         bool is_always_monotonic = false; /// Is true if function is monotonic on the whole input range I
         bool is_strict = false;      /// true if the function is strictly decreasing or increasing.
         /// Is true if the function is monotonic over the whole subset of the input range on which it
-        /// is defined, while the rest of the range either throws an exception or wraps around (so it
-        /// is weaker than is_always_monotonic, which requires the whole range to be mapped).
+        /// is defined and throws an exception for the rest (weaker than is_always_monotonic). A function
+        /// that wraps around instead does not qualify, because a key expression stores its wrapped results.
         /// It is enough to push a comparison constant through a sorting or partition key expression:
         /// a constant outside of that subset is rejected by the guards in `applyFunctionChainToColumn`.
         /// It is not enough to map a key range through the function, which needs `is_monotonic`.
@@ -463,6 +474,10 @@ public:
     /// nullptr when the function is constructed outside the factory
     const FunctionCreator * getFactoryHandle() const { return factory_handle; }
     void setFactoryHandle(const FunctionCreator * h) const { factory_handle = h; }
+
+    /// A new resolver that builds this function with the same settings for other argument types,
+    /// or nullptr if the function does not support it.
+    virtual FunctionOverloadResolverPtr recreateOverloadResolver() const { return nullptr; }
 
 private:
     mutable const FunctionCreator * factory_handle = nullptr;
@@ -527,6 +542,9 @@ public:
 
     /// See IFunctionBase::isSpatialPredicate.
     virtual bool isSpatialPredicate() const { return false; }
+
+    /// See IFunctionBase::isBooleanValued.
+    virtual bool isBooleanValued() const { return false; }
 
     /// See `IFunctionBase::isExpensive`.
     virtual bool isExpensive() const { return false; }
@@ -725,6 +743,17 @@ public:
       */
     [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
 
+    /// True when the result on not null values does not depend on whether the argument types are `Nullable`.
+    [[nodiscard]] virtual bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const
+    {
+        return useDefaultImplementationForNulls();
+    }
+
+    /// A new resolver that builds this function with the same settings for other argument types, or nullptr if it does not
+    /// support it. For a function that its own resolver creates for the argument types; a function that the factory creates
+    /// for any argument types is reused as is.
+    [[nodiscard]] virtual FunctionOverloadResolverPtr recreateOverloadResolver() const { return nullptr; }
+
     /** Default implementation in presence of arguments with type Nothing is the following:
       *  If some of arguments have type Nothing then default implementation is to return constant column with type Nothing
       */
@@ -807,6 +836,8 @@ public:
     /// See `IFunctionBase::isExpensive`.
     [[nodiscard]] virtual bool isExpensive() const { return false; }
     [[nodiscard]] virtual bool isSpatialPredicate() const { return false; }
+    /// See IFunctionBase::isBooleanValued.
+    [[nodiscard]] virtual bool isBooleanValued() const { return false; }
 
     using ShortCircuitSettings = IFunctionBase::ShortCircuitSettings;
     virtual bool isShortCircuit(ShortCircuitSettings & /*settings*/, size_t /*number_of_arguments*/) const { return false; }

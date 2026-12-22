@@ -91,7 +91,7 @@ function insert()
 
 
 
-TIMEOUT=20
+TIMEOUT=10
 
 create_db $TIMEOUT &
 sync_db $TIMEOUT &

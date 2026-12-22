@@ -2,9 +2,11 @@
 
 #include "config.h"
 
+#include <Client/MessageWriteBuffer.h>
 #include <Client/ProgressTable.h>
 #include <Client/Suggest.h>
 #include <IO/CompressionMethod.h>
+#include <IO/Operators.h>
 #include <IO/WriteBuffer.h>
 #include <Common/DNSResolver.h>
 #include <Common/InterruptListener.h>
@@ -86,8 +88,10 @@ enum ProgressOption
     ERR,
 };
 ProgressOption toProgressOption(std::string progress);
-std::istream& operator>> (std::istream & in, ProgressOption & progress);
+/// Lets `boost::program_options` parse the value of an option of this type without a `std::istream`.
+void validate(boost::any & value, const std::vector<std::string> & values, ProgressOption * target_type, int);
 
+class Autocomplete;
 class InternalTextLogs;
 class TestHint;
 class TerminalKeystrokeInterceptor;
@@ -101,10 +105,38 @@ struct MergeTreeSettings;
  * or be embedded into server.
  * Always keep in mind that there can be several instances of this class within
  * a process. Thus, it cannot keep its state in global shared variables or even use them.
- * The best example - std::cin, std::cout and std::cerr.
+ * The best example - the standard streams: the client reads and writes the descriptors it is given.
  */
 class ClientBase
 {
+protected:
+    /// The messages of the client, as opposed to the results of queries, are written to these two buffers:
+    /// `output_stream` writes to the standard output and `error_stream` to the standard error stream
+    /// (to the descriptors that stand for them in the embedded client).
+    ///
+    /// The rule of flushing: a message is flushed by the statement that completes it.
+    /// Every statement that writes to one of these buffers ends with `<< flush`, with two exceptions.
+    /// A statement that leaves a line unfinished does not flush: the one that writes the end of the line does,
+    /// whatever is done in between, as it was with `std::cout` on a terminal, where it was line-buffered.
+    /// And the statements that write the lines of one message one after another, such as the help,
+    /// with nothing else done between them, flush once: the last of them does.
+    /// So the output is what `std::cout` gave on a terminal and `std::cerr` gave everywhere.
+    ///
+    /// So a complete message is never left in these buffers: not when something is written to the same descriptor
+    /// or to the same terminal through another buffer (`std_out` for the results, `tty_buf` for the progress,
+    /// `out_logs_buf` for the server logs), not when the client waits for input, and not when the process exits
+    /// in a way that does not destroy the client (`exit`, `_exit`, a signal). The output appears in the order
+    /// in which it was written, whether the descriptors are a terminal, a pipe or a file.
+    /// The buffers of the results are flushed by the code that writes the results.
+    ///
+    /// The buffers are not synchronized: only the thread that runs the client writes to them.
+    /// A thread that has something to say makes its own `MessageWriteBuffer` for the descriptor.
+    ///
+    /// They are the first members, so that they are destroyed last: destructors of other members write to them.
+    /// Mutable: writing a message does not change the state of the client, and `const` methods report errors too.
+    mutable MessageWriteBuffer output_stream;
+    mutable MessageWriteBuffer error_stream;
+
 public:
     using Arguments = std::vector<String>;
 
@@ -112,10 +144,7 @@ public:
     (
         int in_fd_ = STDIN_FILENO,
         int out_fd_ = STDOUT_FILENO,
-        int err_fd_ = STDERR_FILENO,
-        std::istream & input_stream_ = std::cin,
-        std::ostream & output_stream_ = std::cout,
-        std::ostream & error_stream_ = std::cerr
+        int err_fd_ = STDERR_FILENO
     );
     virtual ~ClientBase();
 
@@ -412,9 +441,9 @@ protected:
     void recordErrorForAIContext(std::string_view query_or_input, const ASTPtr & parsed_query);
 
     /// Make the error of a query that the AI agent runs without asking the user safe to print: its
-    /// message is chosen by the model as much as the result is (`throwIf(1, <escape sequence>)`), and
-    /// `processError` writes it to the terminal as it is. Called after the error is recorded into the
-    /// AI context, so the model still sees the message unchanged.
+    /// message is chosen by the model (`throwIf(1, <escape sequence>)`), and `processError` writes
+    /// it to the terminal as it is. Called after the error is recorded into the AI context, so the
+    /// model still sees the message unchanged.
     void sanitizeErrorOfUnconfirmedAIQuery();
 
     /// The same, for a query that failed to parse. In interactive mode the parse error is only
@@ -482,6 +511,9 @@ protected:
 
     /// Used to check certain things that are considered unsafe for the embedded client
     virtual bool isEmbeeddedClient() const = 0;
+
+    /// Called after each query to reset the client context: by default, to the settings it had before the query.
+    virtual void resetClientContextAfterQuery(const Settings & settings_before_query);
 
     /// Throws if `pager_command` is not empty on a platform where a pager cannot be started.
     static void checkPagerIsSupported(const String & pager_command);
@@ -642,6 +674,12 @@ protected:
     bool load_suggestions = false;
     bool wait_for_suggestions_to_load = false;
 
+    /// Predictive next-token model (on by default, see --autocomplete_model), layered on top of
+    /// `suggest`. A member so it outlives the line reader, which holds a pointer to it. Held by
+    /// pointer (with a forward declaration) to keep the heavy model/connection headers out of the
+    /// widely-included ClientBase.h.
+    std::unique_ptr<Autocomplete> autocomplete;
+
     std::vector<String> queries; /// Queries passed via '--query'
     std::vector<String> queries_files; /// If not empty, queries will be read from these files
     std::vector<String> interleave_queries_files; /// If not empty, run queries from these files before processing every file from 'queries_files'.
@@ -700,9 +738,6 @@ protected:
 
     /// The user can specify to redirect query output to a file.
     std::unique_ptr<WriteBuffer> out_file_buf;
-    /// Makes the control characters in the output of a query the AI agent runs without asking the
-    /// user visible, see `initOutputFormat`. It wraps `std_out_wrapper`, and `out_file_buf` wraps it.
-    std::unique_ptr<WriteBuffer> sanitizing_out_buf;
     std::shared_ptr<IOutputFormat> output_format;
 
     /// The user could specify special file for server logs (stderr by default)
@@ -710,7 +745,7 @@ protected:
     String server_logs_file;
     std::unique_ptr<InternalTextLogs> logs_out_stream;
 
-    /// /dev/tty if accessible or std::cerr - for progress bar.
+    /// /dev/tty if accessible or the standard error stream - for progress bar.
     /// But running embedded into server, we write the progress to given tty file dexcriptor.
     /// We prefer to output progress bar directly to tty to allow user to redirect stdout and stderr and still get the progress indication.
     std::unique_ptr<WriteBufferFromFileDescriptor> tty_buf;
@@ -984,12 +1019,6 @@ protected:
     bool local_format_error_happened = false;
 
     std::function<void(bool)> on_waiting_for_query_input;
-
-    /// Unpacked descriptors and streams for the ease of use.
-    std::istream & input_stream;
-    std::ostream & output_stream;
-    std::ostream & error_stream;
-
 };
 
 }

@@ -218,9 +218,9 @@ import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
 
 如果两个 `MergeTree` 表均按连接键的同一函数进行分区，则逐个分区地执行这两个表的 JOIN，例如两个表都使用 `PARTITION BY toYYYYMM(date)`，并通过 `ON l.date = r.date` 进行连接。此时，连接键相等的行在两个表中都位于 ID 相同的分区内，因此每组分区都可以在各自的 stream 中使用各自的小型哈希表完成连接，而无需按键的哈希值打散行。无法产生结果行的分区不会被读取，例如对于 `INNER JOIN`，仅存在于其中一个表中的分区会被跳过。
 
-分区最多被拆分为 `max_threads` 个分组，每个分组由一个线程负责读取和连接。因此，如果表中待读取的分区数少于 `max_threads`，连接所用的线程数会比通常情况少。
+如果待读取的分区数不少于 `max_threads`，这些分区会被拆分为 `max_threads` 个大小大致相同的分组，每个分组由一个线程负责读取和连接。如果分区数较少，则每个分区各为一个分组，线程按各分组的大小按比例分配给各分组，每个分组至少分配一个线程，这与 `Merge` 表在其各个底层表之间分配线程的方式类似。如果参与连接的表只有一个共同分区，则按常规方式执行连接，但不会读取其他分区。
 
-可能落盘的连接 (参见 `max_bytes_before_external_join` 和 `max_bytes_ratio_before_external_join`) 会按分组落盘：阈值在各分组之间平均分配，当某个分组自身的右侧达到其分配份额时，该分组即切换为外部连接，其他分组仍保留在内存中。每个分组的份额至少为 1 MiB；如果整个阈值小于 1 MiB，则为整个阈值。
+可能落盘的连接 (参见 `max_bytes_before_external_join` 和 `max_bytes_ratio_before_external_join`) 会按分组落盘：阈值按各分组的线程数按比例分配给各分组，当某个分组自身的右侧达到其分配份额时，该分组即切换为外部连接，其他分组仍保留在内存中。每个分组的份额至少为其线程数 × 1 MiB；如果整个阈值小于该值，则为整个阈值。
 
 适用于 `hash` 和 `parallel_hash` 算法，以及仅包含单个由等值条件构成的析取项的 `INNER`、`LEFT`、`RIGHT` 和 `FULL` 连接。分区键的每个元素都必须是单个列的函数，且该列为连接键。以下情况不会应用此优化：分区键依赖于浮点列或未显式指定时区的 `DateTime`，或对 `Int8` 或 `Int16` 列应用了函数 (写入 parts 时该列可能是 `Enum`) ；表中存在某个 part，其所在分区与当前分区键根据该 part 中的值计算出的分区不一致——在对分区键列执行 `ALTER TABLE ... MODIFY COLUMN` 之后可能出现这种情况。
 
@@ -672,6 +672,24 @@ JOIN 顺序优化器在放弃当前算法并回退到 `query_plan_optimize_join_
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置：移除另一侧未被读取、且保留侧每一行恰好输出一次的 `LEFT` 或 `RIGHT` `JOIN`。"}]}]} />
 
 如果 `LEFT` 或 `RIGHT` `JOIN` 另一侧的列均未被读取，且保留侧的每一行恰好输出一次，则移除该 `JOIN`。符合条件的连接包括：`ANY` 连接，以及另一侧按连接键唯一的连接，例如在连接键上使用 `GROUP BY` 或 `DISTINCT` 的子查询，或者没有分区键、且其 `UNIQUE KEY` 被连接键覆盖的表。此时将完全不读取另一侧。
+
+## query_plan_remove_unused_subcolumns {#query_plan_remove_unused_subcolumns}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置：当查询仅用到某列的子列、未使用该列的其他部分时，只读取这些子列而非整列。"}]}]} />
+
+启用或禁用一项查询计划级别的优化：当查询仅用到某列的子列、未使用该列的其他部分时，只读取这些子列而非整列。例如，`SELECT t.a FROM (SELECT * FROM tab)` 只读取 `t.a`。
+仅当设置 [query&#95;plan&#95;enable&#95;optimizations](/zh/reference/settings/session-settings/query-plan#query_plan_enable_optimizations) 为 1 时生效。
+
+<Note>
+  这是一个专家级设置，仅供开发人员调试使用。该设置将来可能以不向后兼容的方式发生变更，也可能被移除。
+</Note>
+
+可选值：
+
+* 0 - 禁用
+* 1 - 启用
 
 ## query_plan_replace_always_true_filter {#query_plan_replace_always_true_filter}
 
