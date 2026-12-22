@@ -10,7 +10,6 @@
 #include <Coordination/KeeperCommon.h>
 #include <Coordination/KeeperDispatcher.h>
 #include <Coordination/KeeperRequestDispatcher.h>
-#include <Coordination/KeeperRequestDispatcherOld.h>
 #include <Coordination/KeeperServer.h>
 #include <Common/ZooKeeper/KeeperOverDispatcher.h>
 #include <Coordination/KeeperConstants.h>
@@ -67,6 +66,7 @@ namespace DB::CoordinationSetting
 namespace DB::ErrorCodes
 {
     extern const int UNKNOWN_FORMAT_VERSION;
+    extern const int CORRUPTED_DATA;
 }
 
 TEST(CoordinationSettingsValidation, RejectZeroBatchSizes)
@@ -117,6 +117,60 @@ TEST(CoordinationSettingsValidation, RemoteDiskStreamingRequiresChunks)
     EXPECT_THROW(load(""), DB::Exception);
     EXPECT_THROW(load("<snapshot_transfer_chunk_size>0</snapshot_transfer_chunk_size>"), DB::Exception);
     EXPECT_NO_THROW(load("<snapshot_transfer_chunk_size>4096</snapshot_transfer_chunk_size>"));
+}
+
+TEST(CoordinationSettingsValidation, SnapshotNodesPerChunk)
+{
+    auto load = [](const std::string & value)
+    {
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(
+            "<clickhouse><keeper_server><coordination_settings><snapshot_nodes_per_chunk>" + value
+            + "</snapshot_nodes_per_chunk></coordination_settings></keeper_server></clickhouse>");
+        DB::CoordinationSettings settings;
+        settings.loadFromConfig("keeper_server.coordination_settings", *config);
+    };
+
+    /// One frame per handful of nodes is rejected; 0 writes one frame.
+    EXPECT_NO_THROW(load("0"));
+    EXPECT_NO_THROW(load("1000"));
+    EXPECT_THROW(load("1"), DB::Exception);
+    EXPECT_THROW(load("999"), DB::Exception);
+}
+
+TEST(CoordinationSettingsValidation, SnapshotLoadThreads)
+{
+    auto load = [](const std::string & value)
+    {
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(
+            "<clickhouse><keeper_server><coordination_settings><snapshot_load_threads>" + value
+            + "</snapshot_load_threads></coordination_settings></keeper_server></clickhouse>");
+        DB::CoordinationSettings settings;
+        settings.loadFromConfig("keeper_server.coordination_settings", *config);
+    };
+
+    EXPECT_NO_THROW(load("0"));
+    EXPECT_NO_THROW(load("256"));
+    EXPECT_THROW(load("257"), DB::Exception);
+}
+
+TEST(CoordinationSettingsValidation, NuraftThreadPoolSize)
+{
+    auto load = [](const std::string & value)
+    {
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(
+            "<clickhouse><keeper_server><coordination_settings><nuraft_thread_pool_size>" + value
+            + "</nuraft_thread_pool_size></coordination_settings></keeper_server></clickhouse>");
+        DB::CoordinationSettings settings;
+        settings.loadFromConfig("keeper_server.coordination_settings", *config);
+    };
+
+    /// 0 keeps the default size, max(16, number of CPU cores).
+    EXPECT_NO_THROW(load("0"));
+    EXPECT_NO_THROW(load("1"));
+    EXPECT_NO_THROW(load("256"));
+    /// Rejected instead of exhausting the thread limit, or wrapping to 0 in the `unsigned int` of NuRaft.
+    EXPECT_THROW(load("257"), DB::Exception);
+    EXPECT_THROW(load("4294967296"), DB::Exception);
 }
 
 TEST(CoordinationSettingsValidation, CommitProfilerRequiresSamplingProfiler)
@@ -1574,6 +1628,64 @@ TEST_P(CoordinationTest, TestRequestBatchLogEntryVersion)
     EXPECT_THROW(this->keeper_context->updateSettings(bad_settings), DB::Exception);
 }
 
+/// A malformed legacy log entry is rejected as corrupted data.
+TEST_P(CoordinationTest, TestMalformedLegacyLogEntryIsRejected)
+{
+    using namespace Coordination;
+    using namespace DB;
+
+    ChangelogDirTest snapshots("./snapshots");
+    this->setSnapshotDirectory("./snapshots");
+
+    SnapshotsQueue snapshots_queue{1};
+    auto state_machine = std::make_shared<KeeperStateMachine>(
+        [](KeeperResponseForSession) {}, snapshots_queue, this->keeper_context, nullptr);
+    state_machine->init();
+
+    auto create = std::make_shared<ZooKeeperCreateRequest>();
+    create->path = "/a";
+    create->xid = 1;
+    KeeperRequestBatch batch;
+    batch.requests.push_back(KeeperRequestForSession{.session_id = 1, .request = create});
+
+    auto buffers = KeeperStateMachine::serializeRequestBatch(batch, /*log_entry_version=*/0);
+    ASSERT_EQ(buffers.size(), 1);
+    auto & legacy = *buffers[0];
+    EXPECT_EQ(state_machine->parseRequestBatch(legacy, /*final=*/true)->requests.size(), 1);
+
+    auto expect_corrupted = [&](nuraft::buffer & entry)
+    {
+        try
+        {
+            state_machine->parseRequestBatch(entry, /*final=*/true);
+            FAIL() << "Expected an exception";
+        }
+        catch (const DB::Exception & e)
+        {
+            EXPECT_EQ(e.code(), DB::ErrorCodes::CORRUPTED_DATA) << e.message();
+        }
+    };
+
+    /// The request length follows the session id.
+    for (int32_t length : {0, 3, -1, std::numeric_limits<int32_t>::min()})
+    {
+        SCOPED_TRACE(length);
+        WriteBufferFromNuraftBuffer length_buf;
+        Coordination::write(length, length_buf);
+        auto copy = nuraft::buffer::copy(legacy);
+        memcpy(copy->data_begin() + sizeof(int64_t), length_buf.getBuffer()->data_begin(), sizeof(length));
+        expect_corrupted(*copy);
+    }
+
+    /// The entry ends right after the zxid, without the digest version and value.
+    {
+        const size_t truncated_size = legacy.size() - sizeof(uint8_t) - sizeof(uint64_t);
+        auto truncated = nuraft::buffer::alloc(truncated_size);
+        memcpy(truncated->data_begin(), legacy.data_begin(), truncated_size);
+        expect_corrupted(*truncated);
+    }
+}
+
 TEST_P(CoordinationTest, TestCreateNodeWithAuthSchemeForAclWhenAuthIsPrecommitted)
 {
     using namespace Coordination;
@@ -2402,18 +2514,12 @@ public:
     }
 
     static size_t responsesQueueSize(const KeeperRequestDispatcher & dispatcher) { return dispatcher.responses_queue.size(); }
-};
 
-class KeeperRequestDispatcherOldTestAccessor
-{
-public:
-    static void addErrorResponses(
-        KeeperRequestDispatcherOld & dispatcher,
-        const KeeperRequestsForSessions & requests_for_sessions,
-        Coordination::Error error,
-        bool may_have_dependent_reads)
+    static int64_t requestsQueueBytes(const KeeperRequestDispatcher & dispatcher) { return dispatcher.requests_queue_bytes.load(); }
+
+    static bool tryPopRequest(KeeperRequestDispatcher & dispatcher, KeeperRequestForSession & request)
     {
-        dispatcher.addErrorResponses(requests_for_sessions, error, may_have_dependent_reads);
+        return dispatcher.tryPopRequest(request);
     }
 };
 
@@ -2591,7 +2697,6 @@ HistogramMetrics::Metric::Counter waitForWriteObservations()
 }
 
 using RequestDispatcherAccessor = DB::KeeperRequestDispatcherTestAccessor;
-using RequestDispatcherOldAccessor = DB::KeeperRequestDispatcherOldTestAccessor;
 using DispatcherAccessor = DB::KeeperDispatcherTestAccessor;
 
 }
@@ -2868,32 +2973,6 @@ TEST(KeeperDispatcher, SessionIDErrorReachesWaiter)
     EXPECT_EQ(RequestDispatcherAccessor::headIdx(dispatcher), batch_idx + 1) << "the dropped batch was not popped";
 }
 
-/// use_new_dispatcher is a setting, so the old dispatcher is a live carrier of the same defect. It
-/// has no in-flight batch tracking, so it synthesizes the error straight from addErrorResponses.
-TEST(KeeperDispatcherOld, SessionIDErrorReachesWaiter)
-{
-    DispatcherFixture fixture;
-    DB::KeeperRequestDispatcherOld dispatcher_old(fixture.server.get(), fixture.router());
-    /// Its threads loop until the context says shutdown, the way KeeperDispatcher::shutdown does it.
-    SCOPE_EXIT({
-        fixture.keeper_context->setShutdownCalled();
-        dispatcher_old.shutdown();
-    });
-
-    RequestDispatcherOldAccessor::addErrorResponses(
-        dispatcher_old,
-        {makeSessionIDRequest(/*server_id=*/ 1, /*internal_id=*/ 13)},
-        Coordination::Error::ZCONNECTIONLOSS,
-        /*may_have_dependent_reads=*/ false);
-
-    ASSERT_EQ(fixture.routed.size(), 1u) << "the dropped SessionID error did not reach its waiter";
-    const auto & response = fixture.routed.front();
-    EXPECT_EQ(response.response->error, Coordination::Error::ZCONNECTIONLOSS);
-    const auto & session_id_response = dynamic_cast<const Coordination::ZooKeeperSessionIDResponse &>(*response.response);
-    EXPECT_EQ(session_id_response.server_id, 1);
-    EXPECT_EQ(session_id_response.internal_id, 13);
-}
-
 /// Unlike the arms above, which stop at the router seam, this one drives the production router and
 /// asserts on the getSessionID waiter a client actually blocks on.
 TEST(KeeperDispatcher, SessionIDErrorReachesRealWaiter)
@@ -2983,14 +3062,14 @@ TEST(KeeperDispatcher, SessionIDFromBeforeRestartDoesNotAnswerNewRequest)
 }
 
 /// A request accepted before the shutdown flag was set is discarded without a response: the drains
-/// do not synthesize one, and the old dispatcher's requestThread abandons what it already popped.
+/// do not synthesize one.
 /// Routing cannot cover that, so the waiter is completed once no dispatcher can produce a response.
 TEST(KeeperDispatcher, PendingSessionIDRequestsFailOnShutdown)
 {
     DispatcherFixture fixture;
     fixture.dispatcher.reset();
 
-    /// Drives the real KeeperDispatcher::shutdown, so removing its call reddens this arm. Neither
+    /// Drives the real KeeperDispatcher::shutdown, so removing its call reddens this test. No
     /// dispatcher is constructed and `server` is left null: shutdown skips both, and the waiter
     /// must still be completed.
     DB::KeeperDispatcher keeper_dispatcher;
@@ -3071,40 +3150,6 @@ const std::vector<Int64> huge_timeouts_ms = {
 /// predicate fired, while a wait whose duration was lost returns immediately instead.
 constexpr Int64 notify_after_ms = 300;
 
-}
-
-/// A very long timeout must remain a very long timeout: with the raw conversion the deadline wraps
-/// into the past, so the wait gives up at once and reports that the log was not committed.
-TEST(KeeperContext, WaitCommittedUptoKeepsHugeTimeout)
-{
-    /// The parameter is unsigned, so a negative count arrives here as a huge positive one.
-    std::vector<UInt64> timeouts;
-    for (Int64 ms : huge_timeouts_ms)
-        timeouts.push_back(static_cast<UInt64>(ms));
-    timeouts.push_back(std::numeric_limits<UInt64>::max());
-
-    for (UInt64 timeout_ms : timeouts)
-    {
-        SCOPED_TRACE(timeout_ms);
-
-        auto keeper_context = std::make_shared<DB::KeeperContext>(true, std::make_shared<DB::CoordinationSettings>());
-        keeper_context->setLastCommitIndex(1);
-
-        std::thread committer(
-            [&]
-            {
-                std::this_thread::sleep_for(std::chrono::milliseconds(notify_after_ms));
-                keeper_context->setLastCommitIndex(10);
-            });
-
-        Stopwatch watch;
-        const bool committed = keeper_context->waitCommittedUpto(10, timeout_ms);
-        const auto elapsed_ms = watch.elapsedMilliseconds();
-        committer.join();
-
-        EXPECT_TRUE(committed);
-        EXPECT_GE(elapsed_ms, static_cast<UInt64>(notify_after_ms) / 2);
-    }
 }
 
 /// All three callers of interruptibleSleep build the period from a coordination setting, so this
@@ -3276,6 +3321,35 @@ TEST(KeeperDispatcher, FullRequestQueueWaiterGivesUpOnShutdown)
     EXPECT_LT(elapsed_ms, operation_timeout_ms / 2);
 
     dispatcher.drainAndCheckQueues(/*closed_all_connections=*/ true);
+}
+
+/// A request's queue byte cost is computed once, when it is queued, and travels with it: popping it
+/// subtracts the stored number, so requests_queue_bytes returns to zero.
+TEST(KeeperDispatcher, RequestQueueBytesUseCostStoredAtPush)
+{
+    DispatcherFixture fixture;
+    auto & dispatcher = *fixture.dispatcher;
+
+    Coordination::Requests gets;
+    for (size_t i = 0; i < 100; ++i)
+        gets.push_back(zkutil::makeGetRequest("/node_" + std::to_string(i)));
+    const auto multi_read = makeMultiRequest(gets);
+    const auto create = makeCreateRequest("/a", "data");
+    const size_t multi_read_cost = multi_read->bytesSize() + sizeof(Coordination::ZooKeeperRequest);
+    const size_t create_cost = create->bytesSize() + sizeof(Coordination::ZooKeeperRequest);
+
+    ASSERT_TRUE(dispatcher.putRequest(multi_read, /*session_id=*/ 1, /*use_xid_64=*/ false));
+    ASSERT_TRUE(dispatcher.putRequest(create, /*session_id=*/ 1, /*use_xid_64=*/ false));
+    EXPECT_EQ(RequestDispatcherAccessor::requestsQueueBytes(dispatcher), static_cast<int64_t>(multi_read_cost + create_cost));
+
+    DB::KeeperRequestForSession popped;
+    ASSERT_TRUE(RequestDispatcherAccessor::tryPopRequest(dispatcher, popped));
+    EXPECT_EQ(popped.request.get(), multi_read.get());
+    EXPECT_EQ(popped.request_bytes_cost, multi_read_cost);
+    EXPECT_EQ(RequestDispatcherAccessor::requestsQueueBytes(dispatcher), static_cast<int64_t>(create_cost));
+
+    dispatcher.drainAndCheckQueues(/*closed_all_connections=*/ true);
+    EXPECT_EQ(RequestDispatcherAccessor::requestsQueueBytes(dispatcher), 0);
 }
 
 #endif

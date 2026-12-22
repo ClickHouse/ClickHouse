@@ -23,12 +23,6 @@ macro(set_rust_target)
             set(Rust_CARGO_TARGET "loongarch64-unknown-linux-gnu" CACHE INTERNAL "Rust config")
         elseif(CMAKE_TOOLCHAIN_FILE MATCHES "linux/toolchain-s390x")
             set(Rust_CARGO_TARGET "s390x-unknown-linux-gnu" CACHE INTERNAL "Rust config")
-        elseif(CMAKE_TOOLCHAIN_FILE MATCHES "windows/toolchain-x86_64")
-            # `gnullvm`, not `gnu`: the mingw-w64 target whose runtime is the one we link, LLVM libunwind and
-            # compiler-rt, rather than libgcc. Corrosion requires the target to be installed in the toolchain
-            # (`rustup target add`), although the standard library is built from its sources (see
-            # RUST_CARGO_BUILD_STD).
-            set(Rust_CARGO_TARGET "x86_64-pc-windows-gnullvm" CACHE INTERNAL "Rust config")
         else()
             message(FATAL_ERROR "Unknown rust target for toolchain ${CMAKE_TOOLCHAIN_FILE}")
         endif()
@@ -652,8 +646,8 @@ function(clickhouse_config_crate_flags target_name)
         set(_rust_lib_path "${CMAKE_CURRENT_BINARY_DIR}/lib${target_name}.a")
     endif()
 
-    # Skip on Darwin (Mach-O), Windows (COFF), ppc64le (broken .eh_frame), and dummy builds.
-    if (CMAKE_OBJCOPY AND NOT OS_DARWIN AND NOT OS_WINDOWS
+    # Skip on Darwin (Mach-O), ppc64le (broken .eh_frame), and dummy builds.
+    if (CMAKE_OBJCOPY AND NOT OS_DARWIN
         AND NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "ppc64le"
         AND NOT CMAKE_AR MATCHES "dummy_compiler_linker")
         # Verify the library path looks plausible at configure time.  The file

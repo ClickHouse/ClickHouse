@@ -4,6 +4,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 
+#include <Databases/DatabaseBackup.h>
 #include <Databases/IDatabase.h>
 #include <Databases/LoadingStrictnessLevel.h>
 
@@ -572,6 +573,45 @@ size_t getClusterQueriedNodes(const ContextPtr & context, const ClusterPtr & clu
     return (num_remote_shards + num_local_shards) * max_parallel_replicas;
 }
 
+/// True if `target` sits, within the join tree `node`, on a side that an outer join fills with
+/// defaults for unmatched rows. `padded_by_ancestor` carries that state down from enclosing joins.
+bool isTableExpressionOnOuterJoinNullSide(const QueryTreeNodePtr & node, const QueryTreeNodePtr & target, bool padded_by_ancestor)
+{
+    if (node == target)
+        return padded_by_ancestor;
+
+    if (const auto * join_node = node->as<JoinNode>())
+    {
+        const auto kind = join_node->getKind();
+        /// `SEMI JOIN` keeps only rows that have a match, so it never emits default-padded rows on the
+        /// kept side and does not break the shard-local invariant. Every other strictness that keeps
+        /// unmatched rows (including `ANTI`, which keeps the non-matching rows of the kept side and thus
+        /// defaults the other side's columns) is treated as padding per the join kind.
+        const bool pads = join_node->getStrictness() != JoinStrictness::Semi;
+        /// A `RIGHT`/`FULL` join pads the left side; a `LEFT`/`FULL` join pads the right side.
+        const bool left_padded = padded_by_ancestor || (pads && isRightOrFull(kind));
+        const bool right_padded = padded_by_ancestor || (pads && isLeftOrFull(kind));
+        return isTableExpressionOnOuterJoinNullSide(join_node->getLeftTableExpressionNode(), target, left_padded)
+            || isTableExpressionOnOuterJoinNullSide(join_node->getRightTableExpressionNode(), target, right_padded);
+    }
+
+    if (const auto * array_join_node = node->as<ArrayJoinNode>())
+        return isTableExpressionOnOuterJoinNullSide(array_join_node->getTableExpressionNode(), target, padded_by_ancestor);
+
+    /// A cross/comma join never pads its own operands, but it does not shield them from padding by an
+    /// enclosing outer join: `t CROSS JOIN u RIGHT JOIN v` builds `JoinNode(RIGHT){CrossJoinNode[t, u], v}`,
+    /// so `t` and `u` are on the padded left side.
+    if (const auto * cross_join_node = node->as<CrossJoinNode>())
+    {
+        for (const auto & table_expression : cross_join_node->getTableExpressions())
+            if (isTableExpressionOnOuterJoinNullSide(table_expression, target, padded_by_ancestor))
+                return true;
+        return false;
+    }
+
+    return false;
+}
+
 }
 
 /// For destruction of std::unique_ptr of type that is incomplete in class definition.
@@ -693,6 +733,7 @@ StorageDistributed::StorageDistributed(
     if (!relative_data_path.empty())
     {
         storage_policy = getContext()->getStoragePolicy(storage_policy_name_);
+        DatabaseBackup::checkStoragePolicyOwner(*storage_policy, id_);
         data_volume = storage_policy->getVolume(0);
         if (storage_policy->getVolumes().size() > 1)
             LOG_WARNING(log, "Storage policy for Distributed table has multiple volumes. "
@@ -919,6 +960,22 @@ bool StorageDistributed::isShardingKeySuitsQueryTreeNodeExpression(
     /// The set registry of a planner context derived per child table is empty, and
     /// `PlannerActionsVisitor` resolves `IN` through it.
     collectSets(expr, *query_info.planner_context);
+
+    /// A group lives on one shard only if the expression is over this table's own columns: another
+    /// table's column may share the sharding key's name yet span shards.
+    if (query_info.table_expression && hasUnknownColumn(expr, query_info.table_expression))
+        return false;
+
+    /// On an outer-join padded side even this table's own sharding-key column takes the same default
+    /// on every shard for unmatched rows, so that group spans shards.
+    if (query_info.query_tree && query_info.table_expression)
+    {
+        if (const auto * query_node = query_info.query_tree->as<QueryNode>())
+        {
+            if (isTableExpressionOnOuterJoinNullSide(query_node->getJoinTreeNode(), query_info.table_expression, /*padded_by_ancestor=*/ false))
+                return false;
+        }
+    }
 
     // When comparing sharding key expressions, we need to ignore table qualifiers in column names
     // because the sharding key is defined without table qualifiers, but the query expression
@@ -1309,7 +1366,7 @@ void StorageDistributed::read(
 }
 
 
-SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
+SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool async_insert)
 {
     checkLocalShardAccess(AccessType::INSERT, local_context);
 
@@ -1356,8 +1413,17 @@ SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadata
     else
         columns_to_send = metadata_snapshot->getSampleBlockNonMaterialized().getNames();
 
+    ContextPtr sink_context = local_context;
+    /// Shards must not queue a synchronous send from a flush: flushes of different servers can wait for each other.
+    if (insert_sync && async_insert)
+    {
+        auto context_copy = Context::createCopy(local_context);
+        context_copy->setSetting("async_insert", false);
+        sink_context = std::move(context_copy);
+    }
+
     /// DistributedSink will not own cluster, but will own ConnectionPools of the cluster
-    return std::make_shared<DistributedSink>(local_context, *this, metadata_snapshot, cluster, insert_sync, timeout, columns_to_send);
+    return std::make_shared<DistributedSink>(sink_context, *this, metadata_snapshot, cluster, insert_sync, timeout, columns_to_send);
 }
 
 
@@ -1700,6 +1766,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
 
     /// Here we take addresses from destination cluster and assume source table exists on these nodes
     size_t replica_index = 0;
+    UInt64 min_worker_protocol_version = std::numeric_limits<UInt64>::max();
     for (const auto & replicas : cluster->getShardsInfo())
     {
         /// Skip unavailable hosts if necessary
@@ -1709,6 +1776,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
         /// There will be only one replica, because we consider each replica as a shard
         for (const auto & try_result : try_results)
         {
+            min_worker_protocol_version = std::min(min_worker_protocol_version, try_result->getWorkerClusterFunctionProtocolVersion());
             IConnections::ReplicaInfo replica_info{ .number_of_current_replica = replica_index++ };
 
             auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
@@ -1736,6 +1804,9 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
             pipeline.addCompletedPipeline(std::move(remote_pipeline));
         }
     }
+
+    if (extension.min_worker_cluster_function_protocol_version && replica_index > 0)
+        extension.min_worker_cluster_function_protocol_version->store(min_worker_protocol_version);
 
     return pipeline;
 }
@@ -2708,8 +2779,7 @@ void registerStorageDistributed(StorageFactory & factory)
                 *structure_context->getCluster(expanded_cluster_name),
                 StorageID{remote_database, remote_table},
                 structure_context,
-                /* table_func_ptr = */ nullptr);
-            columns.clearColumnTTLs();
+                /* table_func_ptr = */ nullptr).cloneNamesTypesAndDefaults();
         }
 
         return std::make_shared<StorageDistributed>(
@@ -3107,10 +3177,7 @@ void registerStorageRemote(StorageFactory & factory)
                     args.getLocalContext(),
                     parsed.remote_table_function_ptr);
                 if (columns.empty())
-                {
-                    columns = std::move(inferred);
-                    columns.clearColumnTTLs();
-                }
+                    columns = inferred.cloneNamesTypesAndDefaults();
             }
             catch (const Exception & e)
             {

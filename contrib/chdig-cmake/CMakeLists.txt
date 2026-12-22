@@ -1,8 +1,7 @@
 set(ENABLE_CHDIG_DEFAULT ${ENABLE_RUST})
 # SANITIZE            - Some issues with undefined symbols
 # OS_FREEBSD          - linking issues (undefined reference to `getrandom' and CityHash128())
-# OS_WINDOWS          - the crates compile for Windows, but nothing has run it there
-if (ENABLE_CHDIG_DEFAULT AND (SANITIZE OR OS_FREEBSD OR OS_WINDOWS))
+if (ENABLE_CHDIG_DEFAULT AND (SANITIZE OR OS_FREEBSD))
     message(STATUS "Environment is not compatible with chdig. Disabling.")
     set(ENABLE_CHDIG_DEFAULT OFF)
 endif()
