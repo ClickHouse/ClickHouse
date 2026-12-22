@@ -13,6 +13,7 @@
 #include <Analyzer/Utils.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/AccurateComparison.h>
@@ -310,6 +311,17 @@ static bool isImpliedIndexHint(const QueryTreeNodePtr & node)
         return false;
     const auto * index_hint = FunctionIndexHint::tryGet(function_node->getFunction());
     return index_hint && index_hint->isImplied();
+}
+
+/// The comparison rewrites decide by the order of the constants as `Field` values. For the plain types it is the order
+/// of the comparison functions. For the composite ones it is not: a `NULL` inside an array is the greatest element for
+/// the functions and the least one for `Field`, a `String` inside a tuple is compared with a `FixedString` after padding
+/// with zero bytes, and the type of a value inside a `Dynamic` is not in its `Field`.
+static bool isComparedInTheOrderOfFields(const DataTypePtr & type)
+{
+    const WhichDataType which(removeNullable(removeLowCardinality(type)));
+    return which.isInteger() || which.isFloat() || which.isDecimal() || which.isDateOrDate32() || which.isDateTimeOrDateTime64()
+        || which.isStringOrFixedString() || which.isEnum() || which.isUUID() || which.isIPv4() || which.isIPv6();
 }
 
 /// Appends the arguments of `node`, lifting those of nested functions with the same name, recursively.
@@ -2311,6 +2323,9 @@ private:
         std::vector<QueryTreeNodePtr> replacements(conjuncts.size());
         std::vector<bool> is_replaced(conjuncts.size(), false);
         bool replaced_anything = false;
+        /// The groups that are kept as they are. Every disjunct that the conjuncts of a group share leads to the same
+        /// group, with the same answer.
+        SetWithMemoryTracking<VectorWithMemoryTracking<size_t>> kept_groups;
 
         for (const auto & disjunct : disjuncts_in_order)
         {
@@ -2318,11 +2333,11 @@ private:
             if (isImpliedIndexHint(disjunct) || hasNonDeterministicFunction(disjunct))
                 continue;
 
-            std::vector<size_t> group;
+            VectorWithMemoryTracking<size_t> group;
             for (size_t i : conjuncts_of_disjunct.at(keys(disjunct)))
                 if (!is_replaced[i])
                     group.push_back(i);
-            if (group.size() < 2)
+            if (group.size() < 2 || kept_groups.contains(group))
                 continue;
 
             /// The disjuncts that every conjunct of the group has, in the order of the first conjunct.
@@ -2366,7 +2381,10 @@ private:
             }
 
             if (!has_empty_rest && !isAlwaysFalseConjunction(std::move(rests)))
+            {
+                kept_groups.insert(std::move(group));
                 continue;
+            }
 
             QueryTreeNodePtr replacement;
             if (common.size() == 1)
@@ -2405,8 +2423,32 @@ private:
         node = std::move(new_node);
 
         /// A factored disjunct can contradict another conjunct: `(x = 1 OR y = 1) AND (x = 1 OR y != 1) AND x != 1`.
-        if (const auto * new_and_node = node->as<FunctionNode>(); new_and_node && new_and_node->getFunctionName() == "and")
+        if (const auto * new_and_node = node->as<FunctionNode>();
+            new_and_node && new_and_node->getFunctionName() == "and" && areComparisonsInTheOrderOfFields(*new_and_node))
             tryOptimizeAndCompareNotEqualsChain(node);
+    }
+
+    /// The comparison rewrites must not decide on a conjunction that this rewrite has made, if one of its comparisons
+    /// is of values that are not compared in the order of `Field`, see `isComparedInTheOrderOfFields`.
+    /// And a `String` is compared with a `FixedString` after padding with zero bytes, while the comparison rewrites take
+    /// the constant for a value of the type of the expression (issue #116850).
+    static bool areComparisonsInTheOrderOfFields(const FunctionNode & and_node)
+    {
+        for (const auto & conjunct : and_node.getArguments().getNodes())
+        {
+            const auto * comparison = conjunct->as<FunctionNode>();
+            if (!comparison || !toComparisonFunction(comparison->getFunctionName()))
+                continue;
+            const auto & lhs_type = comparison->getArguments().getNodes()[0]->getResultType();
+            const auto & rhs_type = comparison->getArguments().getNodes()[1]->getResultType();
+            if (!isComparedInTheOrderOfFields(lhs_type) || !isComparedInTheOrderOfFields(rhs_type))
+                return false;
+            const WhichDataType lhs_which(removeNullable(removeLowCardinality(lhs_type)));
+            const WhichDataType rhs_which(removeNullable(removeLowCardinality(rhs_type)));
+            if (lhs_which.isStringOrFixedString() && rhs_which.isStringOrFixedString() && lhs_which.isFixedString() != rhs_which.isFixedString())
+                return false;
+        }
+        return true;
     }
 
     /// Whether the conjunction of `conjuncts` is always false according to the comparison rewrites.
@@ -2423,18 +2465,8 @@ private:
             conjunction = flattened ? std::move(flattened) : std::move(and_node);
         }
 
-        /// A `String` is compared with a `FixedString` after padding with zero bytes, while the comparison rewrites take
-        /// the constant for a value of the type of the expression (issue #116850): such a comparison decides nothing here.
-        for (const auto & conjunct : conjunction->as<FunctionNode &>().getArguments().getNodes())
-        {
-            const auto * comparison = conjunct->as<FunctionNode>();
-            if (!comparison || !toComparisonFunction(comparison->getFunctionName()))
-                continue;
-            const auto & lhs_type = removeLowCardinality(comparison->getArguments().getNodes()[0]->getResultType());
-            const auto & rhs_type = removeLowCardinality(comparison->getArguments().getNodes()[1]->getResultType());
-            if (isStringOrFixedString(lhs_type) && isStringOrFixedString(rhs_type) && isFixedString(lhs_type) != isFixedString(rhs_type))
-                return false;
-        }
+        if (!areComparisonsInTheOrderOfFields(conjunction->as<FunctionNode &>()))
+            return false;
 
         const auto is_false = [&] { return tryGetBooleanConstant(conjunction) == std::optional<UInt64>(0); };
         const auto is_and = [&]

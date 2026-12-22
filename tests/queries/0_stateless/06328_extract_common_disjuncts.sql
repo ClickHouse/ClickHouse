@@ -31,9 +31,23 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (n > 5 OR id = 7) AND (n < 3 OR id = 7)) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (rand() % 9 > 5 OR id = 7) AND (rand() % 9 < 3 OR id = 7)) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (x > 5 OR rand() = 7) AND (x < 3 OR rand() = 7)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (x > 5 OR id = 7 OR s = 'a') AND (x > 3 OR id = 7 OR s = 'a')) WHERE explain LIKE 'WHERE%';
 SELECT '-- kept: a String is compared with a FixedString after padding, so `s >= toFixedString(\'9\', 2) AND s <= \'9\'` holds for 9';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (s >= toFixedString('9', 2) OR id = 7) AND (s <= '9' OR id = 7)) WHERE explain LIKE 'WHERE%';
 SELECT count() FROM t_common_disjuncts WHERE (s >= toFixedString('9', 2) OR id = 7) AND (s <= '9' OR id = 7);
+SELECT '-- kept: the values of composite types are not compared in the order of the constants, as a NULL in an array is';
+SELECT '-- its greatest element, and a String in a tuple is padded too: the comparisons below hold for the row';
+DROP TABLE IF EXISTS t_common_disjuncts_composite;
+CREATE TABLE t_common_disjuncts_composite (id UInt8, a Array(Nullable(UInt8)), s String) ENGINE = Memory;
+INSERT INTO t_common_disjuncts_composite VALUES (0, [1], '9');
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts_composite WHERE (a = [1] OR id = 7) AND (a < [NULL] OR id = 7)) WHERE explain LIKE 'WHERE%';
+SELECT count() FROM t_common_disjuncts_composite WHERE (a = [1] OR id = 7) AND (a < [NULL] OR id = 7);
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts_composite WHERE (tuple(s) >= tuple(toFixedString('9', 2)) OR id = 7) AND (tuple(s) <= tuple('9') OR id = 7)) WHERE explain LIKE 'WHERE%';
+SELECT count() FROM t_common_disjuncts_composite WHERE (tuple(s) >= tuple(toFixedString('9', 2)) OR id = 7) AND (tuple(s) <= tuple('9') OR id = 7);
+SELECT '-- the factored disjunct is of a composite type: nothing is decided about the new conjunction';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts_composite WHERE (a = [1] OR id = 7) AND (a = [1] OR id != 7) AND a < [NULL]) WHERE explain LIKE 'WHERE%';
+SELECT count() FROM t_common_disjuncts_composite WHERE (a = [1] OR id = 7) AND (a = [1] OR id != 7) AND a < [NULL];
+DROP TABLE t_common_disjuncts_composite;
 SELECT '-- kept without the setting';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (x > 5 OR id = 7) AND (x < 3 OR id = 7) SETTINGS optimize_extract_common_expressions = 0) WHERE explain LIKE 'WHERE%';
 
