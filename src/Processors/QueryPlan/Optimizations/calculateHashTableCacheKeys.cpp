@@ -275,22 +275,19 @@ UInt64 calculateHashFromStep(
     registry.folded_constants = folded_constants;
     registry.for_autopr_plan_matching = for_autopr_plan_matching;
     /// The bytes are hashed in-process by the same binary that wrote them and never reach another
-    /// node, so the version to write with is simply the one this binary speaks. Leaving it at the
-    /// default 0 would make every step that gates on a minimum version (e.g. `WindowStep`) either
-    /// throw or silently write an older encoding. The key then varies across server versions, which
-    /// only invalidates in-memory cache entries.
+    /// node, so the version to write with is simply the one this binary speaks. The key then varies
+    /// across server versions, which only invalidates in-memory cache entries.
     /// Give the step its own input header: a column name in its payload is then identified by where it
     /// sits in that header as well as by its (normalized) text, which is what keeps the same name taken
     /// from two different join inputs apart. See `writeCacheKeyColumnName`.
     /// `step_version` is set below, inside the `isSerializable` guard: `versionToWrite` throws for a step
     /// the registry does not know, and this runs for every transforming step in the plan, serializable or
     /// not - a `FilledJoin` (a direct join) reached it and the query failed with `Unknown query plan step`.
-    IQueryPlanStep::Serialization ctx{
-        .out = wbuf,
-        .registry = registry,
-        .for_cache_key = true,
-        .version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION,
-        .input_header = transform.getInputHeaders().empty() ? nullptr : transform.getInputHeaders().front().get()};
+    const Block * input_header = nullptr;
+    if (!transform.getInputHeaders().empty())
+        input_header = transform.getInputHeaders().front().get();
+    IQueryPlanStep::Serialization ctx(
+        wbuf, registry, QueryPlanSerializationVersion(), /*step_version=*/ 0, /*for_cache_key=*/ true, input_header);
 
     const auto step_name = transform.getSerializationName();
     writeStringBinary(step_name, wbuf);
@@ -809,11 +806,11 @@ static UInt64 mixGroupByCapsIntoKey(const QueryPlan::Node & aggregating_node, UI
 /// and with it the verdict that a run stores in the statistics (see `Aggregator::adaptiveStagingVerdict`).
 /// The limit sets the count that the pruning compares with, so both depend on it. Such a step then keeps
 /// statistics of its own: the same aggregation without the pruning, or with another limit, neither follows
-/// its verdict nor overwrites it.
+/// its verdict nor overwrites it. A `max` or `min` rank is not mixed in: `adaptiveTopKPruningFreesStaging` never weighs it.
 static UInt64 mixAdaptiveTopKPruningIntoKey(const AggregatingStep & aggregating, UInt64 key)
 {
     const auto & params = aggregating.getParams();
-    if (!params.adaptiveTopKPrunes())
+    if (!params.adaptiveTopKPrunes() || params.bucket_top_k_extremum != Aggregator::Params::BucketTopKExtremum::None)
         return key;
 
     SipHash hash;
