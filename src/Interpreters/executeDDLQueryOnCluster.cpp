@@ -13,7 +13,7 @@
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DDLWorker.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Parsers/ASTAlterQuery.h>
@@ -159,11 +159,14 @@ void rejectPartitionValuesInReplicatedDatabase(const IAST & ast, const StorageID
     }
 }
 
-static bool needsDefaultDatabaseForBareDictionaryOnCluster(const ASTPtr & query_ptr)
+static bool needsDefaultDatabaseForBareNameOnCluster(const ASTPtr & query_ptr)
 {
     const auto * system_query = query_ptr->as<ASTSystemQuery>();
     if (!system_query)
         return false;
+
+    if (system_query->type == ASTSystemQuery::Type::FLUSH_ASYNC_INSERT_QUEUE)
+        return std::ranges::any_of(system_query->tables, [](const auto & table) { return table.first.empty(); });
 
     if (system_query->type != ASTSystemQuery::Type::RELOAD_DICTIONARY
         && system_query->type != ASTSystemQuery::Type::UNLOAD_DICTIONARY)
@@ -247,7 +250,7 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
         access_to_check.begin(),
         access_to_check.end(),
         [](const AccessRightsElement & elem) { return elem.isEmptyDatabase(); })
-        || needsDefaultDatabaseForBareDictionaryOnCluster(query_ptr);
+        || needsDefaultDatabaseForBareNameOnCluster(query_ptr);
 
     bool use_local_default_database = false;
     const String & current_database = context->getCurrentDatabase();
