@@ -152,11 +152,11 @@ void ASTWindowDefinition::formatImpl(WriteBuffer & ostr, const FormatSettings & 
         offset_frame.need_parens = true;
 
         ostr << frame_type << " BETWEEN ";
-        if (frame_begin_type == WindowFrame::BoundaryType::Current)
+        if (frame_begin_type == WindowFrameBoundaryType::Current)
         {
             ostr << "CURRENT ROW";
         }
-        else if (frame_begin_type == WindowFrame::BoundaryType::Unbounded)
+        else if (frame_begin_type == WindowFrameBoundaryType::Unbounded)
         {
             ostr << "UNBOUNDED PRECEDING";
         }
@@ -167,11 +167,11 @@ void ASTWindowDefinition::formatImpl(WriteBuffer & ostr, const FormatSettings & 
                 << (!frame_begin_preceding ? "FOLLOWING" : "PRECEDING");
         }
         ostr << " AND ";
-        if (frame_end_type == WindowFrame::BoundaryType::Current)
+        if (frame_end_type == WindowFrameBoundaryType::Current)
         {
             ostr << "CURRENT ROW";
         }
-        else if (frame_end_type == WindowFrame::BoundaryType::Unbounded)
+        else if (frame_end_type == WindowFrameBoundaryType::Unbounded)
         {
             ostr << "UNBOUNDED FOLLOWING";
         }
@@ -237,25 +237,25 @@ void ASTWindowDefinition::writeJSON(WriteBuffer & out) const
         w.writeBool("frame_is_default", false);
         switch (frame_type)
         {
-            case WindowFrame::FrameType::ROWS:
+            case WindowFrameType::ROWS:
                 w.writeString("frame_type", "ROWS");
                 break;
-            case WindowFrame::FrameType::GROUPS:
+            case WindowFrameType::GROUPS:
                 w.writeString("frame_type", "GROUPS");
                 break;
-            case WindowFrame::FrameType::RANGE:
+            case WindowFrameType::RANGE:
                 w.writeString("frame_type", "RANGE");
                 break;
         }
         switch (frame_begin_type)
         {
-            case WindowFrame::BoundaryType::Unbounded:
+            case WindowFrameBoundaryType::Unbounded:
                 w.writeString("frame_begin_type", "Unbounded");
                 break;
-            case WindowFrame::BoundaryType::Current:
+            case WindowFrameBoundaryType::Current:
                 w.writeString("frame_begin_type", "Current");
                 break;
-            case WindowFrame::BoundaryType::Offset:
+            case WindowFrameBoundaryType::Offset:
                 w.writeString("frame_begin_type", "Offset");
                 break;
         }
@@ -263,13 +263,13 @@ void ASTWindowDefinition::writeJSON(WriteBuffer & out) const
         w.writeBool("frame_begin_preceding", frame_begin_preceding);
         switch (frame_end_type)
         {
-            case WindowFrame::BoundaryType::Unbounded:
+            case WindowFrameBoundaryType::Unbounded:
                 w.writeString("frame_end_type", "Unbounded");
                 break;
-            case WindowFrame::BoundaryType::Current:
+            case WindowFrameBoundaryType::Current:
                 w.writeString("frame_end_type", "Current");
                 break;
-            case WindowFrame::BoundaryType::Offset:
+            case WindowFrameBoundaryType::Offset:
                 w.writeString("frame_end_type", "Offset");
                 break;
         }
@@ -285,19 +285,19 @@ void ASTWindowListElement::writeJSON(WriteBuffer & out) const
     w.writeChild("definition", definition);
 }
 
-static WindowFrame::FrameType parseFrameType(const String & s)
+static WindowFrameType parseFrameType(const String & s)
 {
-    if (s == "ROWS") return WindowFrame::FrameType::ROWS;
-    if (s == "GROUPS") return WindowFrame::FrameType::GROUPS;
-    if (s == "RANGE") return WindowFrame::FrameType::RANGE;
+    if (s == "ROWS") return WindowFrameType::ROWS;
+    if (s == "GROUPS") return WindowFrameType::GROUPS;
+    if (s == "RANGE") return WindowFrameType::RANGE;
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown WindowFrame FrameType: '{}'", s);
 }
 
-static WindowFrame::BoundaryType parseBoundaryType(const String & s)
+static WindowFrameBoundaryType parseBoundaryType(const String & s)
 {
-    if (s == "Unbounded") return WindowFrame::BoundaryType::Unbounded;
-    if (s == "Current") return WindowFrame::BoundaryType::Current;
-    if (s == "Offset") return WindowFrame::BoundaryType::Offset;
+    if (s == "Unbounded") return WindowFrameBoundaryType::Unbounded;
+    if (s == "Current") return WindowFrameBoundaryType::Current;
+    if (s == "Offset") return WindowFrameBoundaryType::Offset;
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown WindowFrame BoundaryType: '{}'", s);
 }
 
@@ -373,18 +373,18 @@ void ASTWindowDefinition::readJSON(const Poco::JSON::Object & json)
             frame_begin_offset = child;
             children.push_back(frame_begin_offset);
         }
-        if (frame_begin_type == WindowFrame::BoundaryType::Offset && !frame_begin_offset)
+        if (frame_begin_type == WindowFrameBoundaryType::Offset && !frame_begin_offset)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Missing 'frame_begin_offset' for Offset frame boundary during AST JSON deserialization");
         /// The parser attaches an offset expression only for an `Offset` boundary, and `formatImpl` hides
         /// it for `CURRENT ROW`/`UNBOUNDED`; but `QueryTreeBuilder::buildWindow` resolves the child whenever
         /// the pointer exists, so a hidden offset on a non-`Offset` boundary is parser-impossible. Reject it.
-        if (frame_begin_type != WindowFrame::BoundaryType::Offset && frame_begin_offset)
+        if (frame_begin_type != WindowFrameBoundaryType::Offset && frame_begin_offset)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "'frame_begin_offset' is only valid for an Offset frame boundary during AST JSON deserialization");
 
         if (!r.has("frame_begin_preceding"))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Missing 'frame_begin_preceding' for a non-default-frame window during AST JSON deserialization");
         frame_begin_preceding = r.getBool("frame_begin_preceding");
-        if (frame_begin_type != WindowFrame::BoundaryType::Offset && !frame_begin_preceding)
+        if (frame_begin_type != WindowFrameBoundaryType::Offset && !frame_begin_preceding)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "'frame_begin_preceding' must be true for a non-Offset frame boundary during AST JSON deserialization");
 
@@ -396,15 +396,15 @@ void ASTWindowDefinition::readJSON(const Poco::JSON::Object & json)
             frame_end_offset = child;
             children.push_back(frame_end_offset);
         }
-        if (frame_end_type == WindowFrame::BoundaryType::Offset && !frame_end_offset)
+        if (frame_end_type == WindowFrameBoundaryType::Offset && !frame_end_offset)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Missing 'frame_end_offset' for Offset frame boundary during AST JSON deserialization");
-        if (frame_end_type != WindowFrame::BoundaryType::Offset && frame_end_offset)
+        if (frame_end_type != WindowFrameBoundaryType::Offset && frame_end_offset)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "'frame_end_offset' is only valid for an Offset frame boundary during AST JSON deserialization");
 
         if (!r.has("frame_end_preceding"))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Missing 'frame_end_preceding' for a non-default-frame window during AST JSON deserialization");
         frame_end_preceding = r.getBool("frame_end_preceding");
-        if (frame_end_type != WindowFrame::BoundaryType::Offset && frame_end_preceding)
+        if (frame_end_type != WindowFrameBoundaryType::Offset && frame_end_preceding)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "'frame_end_preceding' must be false for a non-Offset frame boundary during AST JSON deserialization");
     }

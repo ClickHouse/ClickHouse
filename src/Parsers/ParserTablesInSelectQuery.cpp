@@ -71,7 +71,7 @@ bool ParserTableExpression::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
                 ParserAlias alias_parser(allow_alias_without_as_keyword);
                 ASTPtr alias_node;
                 if (alias_parser.parse(pos, alias_node, expected))
-                    subquery->setAlias(getIdentifierName(alias_node));
+                    setParsedAlias(*subquery, alias_node);
 
                 res->subquery = std::move(subquery);
             }

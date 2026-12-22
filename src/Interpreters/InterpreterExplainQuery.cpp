@@ -8,7 +8,7 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <DataTypes/DataTypeString.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -28,7 +28,7 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/ExpressionListParsers.h>
-#include <Parsers/FunctionParameterValuesVisitor.h>
+#include <Interpreters/FunctionParameterValuesVisitor.h>
 #include <Parsers/FunctionSecretArgumentsFinderAST.h>
 #include <Interpreters/SecretArgumentsRegistry.h>
 #include <Functions/FunctionFactory.h>
@@ -1068,6 +1068,7 @@ InterpreterExplainQuery::AnalyzedInnerQuery & InterpreterExplainQuery::getAnalyz
 
     const auto analyze_settings = checkAndGetSettings<QueryAnalyzeSettings>(ast.getSettings());
     result->query_plan_options = analyze_settings.query_plan_options;
+    result->query_plan_options.mask_secrets = !canDisplaySecrets(getContext());
     result->time = analyze_settings.query_plan_options.time;
 
     /// Turns join statistics on for this query. It must happen before any interpreter is built: every
@@ -1240,6 +1241,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 }
 
             auto settings = checkAndGetSettings<QueryPlanSettings>(ast_settings, pretty_version);
+            settings.query_plan_options.mask_secrets = !canDisplaySecrets(query_context);
 
             if (settings.query_plan_options.tree)
             {

@@ -2,7 +2,7 @@
 
 #include "config.h"
 
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Common/SystemLogBase.h>
 #include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>

@@ -6,13 +6,13 @@
 
 namespace Poco::JSON { class Object; }
 #include <Parsers/SyncReplicaMode.h>
-#include <Server/ServerType.h>
+#include <Common/ServerType.h>
 #include <base/EnumReflection.h>
 
 #include "config.h"
 
 #if USE_XRAY
-#include <Interpreters/InstrumentationManager.h>
+#include <Parsers/InstrumentationTypes.h>
 #include <variant>
 #include <Common/VectorWithMemoryTracking.h>
 #endif
@@ -299,10 +299,7 @@ public:
         return res;
     }
 
-    ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams & params) const override
-    {
-        return removeOnCluster<ASTSystemQuery>(clone(), params.default_database);
-    }
+    ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams & params) const override;
 
     QueryKind getQueryKind() const override { return QueryKind::System; }
 

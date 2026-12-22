@@ -263,6 +263,14 @@ void DatabaseOnDisk::createTable(
     const auto & create = query->as<ASTCreateQuery &>();
     chassert(table_name == create.getTable());
 
+    /// A table with `leader_election` is refused when such a database loads it (see `DatabaseOrdinary::loadTableLazy`).
+    /// So it is refused here as well, before its definition is stored: otherwise it would work until the database
+    /// is attached again, and could not be read or dropped after that.
+    if (loadsTablesLazily() && table->dropSkipsDataDirectoryCleanup())
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Table {}.{} has `leader_election` enabled, which is not supported in a database with the `lazy_load_tables` setting",
+            backQuote(getDatabaseName()), backQuote(table_name));
+
     /// Create a file with metadata if necessary - if the query is not ATTACH.
     /// Write the query of `ATTACH table` to it.
 
@@ -465,13 +473,25 @@ void DatabaseOnDisk::dropTable(ContextPtr local_context, const String & table_na
         throw;
     }
 
-    for (const auto & [disk_name, disk] : getContext()->getDisksMap())
+    /// Honor the storage's data-cleanup skip contract. A `MergeTree` with `leader_election = 1`
+    /// keeps its data on shared object storage owned by whichever node holds the lease, and
+    /// `StorageMergeTree::drop` deliberately skips local cleanup; without this, the on-disk
+    /// database drop path below would still `removeRecursive` the shared prefix on a follower and
+    /// delete data the live leader owns (the documented "DROP TABLE removes only local metadata").
+    if (table && table->dropSkipsDataDirectoryCleanup())
     {
-        if (disk->isBroken() || disk->isReadOnly() || !disk->existsDirectory(table_data_path_relative))
-            continue;
+        LOG_INFO(log, "Skipping data directory cleanup for dropped table {}: storage manages its data externally", table_name);
+    }
+    else
+    {
+        for (const auto & [disk_name, disk] : getContext()->getDisksMap())
+        {
+            if (disk->isBroken() || disk->isReadOnly() || !disk->existsDirectory(table_data_path_relative))
+                continue;
 
-        LOG_INFO(log, "Removing data directory from disk {} with path {} for dropped table {} ", disk_name, table_data_path_relative, table_name);
-        disk->removeRecursive(table_data_path_relative);
+            LOG_INFO(log, "Removing data directory from disk {} with path {} for dropped table {} ", disk_name, table_data_path_relative, table_name);
+            disk->removeRecursive(table_data_path_relative);
+        }
     }
     db_disk->removeFileIfExists(table_metadata_path_drop);
 }
