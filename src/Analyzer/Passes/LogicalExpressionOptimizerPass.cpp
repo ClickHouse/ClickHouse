@@ -1003,7 +1003,6 @@ static void rebuildComparisonNode(ComparisonFilterInfo & filter, const ContextPt
     filter.original_node = std::move(new_node);
 }
 
-/// NOLINTNEXTLINE(bugprone-return-const-ref-from-parameter)
 /// Whether `next` is the integer after `value`. The constants of a filter are `Int64` or `UInt64` for the types up to 64 bits.
 static bool isNextInteger(const Field & value, const Field & next)
 {
@@ -1040,6 +1039,7 @@ static bool hasEmptyIntegerRange(const DataTypePtr & expression_type, const std:
     return false;
 }
 
+/// NOLINTNEXTLINE(bugprone-return-const-ref-from-parameter)
 static const QueryTreeNodePtr & getComparisonFilterExpressionNode(const QueryTreeNodePtr & expression) { return expression; }
 static const QueryTreeNodePtr & getComparisonFilterExpressionNode(const QueryTreeNodePtrWithLocalHash & expression) { return expression.node; }
 
@@ -2421,7 +2421,7 @@ private:
         {
             for (const auto & [expression, filters] : filter_map)
             {
-                if (hasEmptyIntegerRange(getComparisonFilterExpressionNode(expression)->getResultType(), filters.range_filters))
+                if (hasEmptyIntegerRange(expression.node->getResultType(), filters.range_filters))
                 {
                     found_conflict = true;
                     break;
