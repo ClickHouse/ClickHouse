@@ -12,10 +12,13 @@
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/UnionNode.h>
 
+#include <Core/Field.h>
+
 #include <Parsers/ASTFunction.h>
 
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/Exception.h>
+#include <Common/SettingsChanges.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 
@@ -54,7 +57,52 @@ String placeholderName(size_t placeholder_number)
     return "_" + std::to_string(placeholder_number);
 }
 
-/// A copy of a node also copies the names and settings that it holds besides its children, so each of them counts as a node.
+/// One, and also each element of an array, a tuple, a map or an object.
+size_t countFieldValues(const Field & field)
+{
+    size_t values = 0;
+    VectorWithMemoryTracking<const Field *> fields_to_count{&field};
+    while (!fields_to_count.empty())
+    {
+        const Field * field_to_count = fields_to_count.back();
+        fields_to_count.pop_back();
+        ++values;
+
+        switch (field_to_count->getType())
+        {
+            case Field::Types::Array:
+                for (const auto & element : field_to_count->safeGet<Array>())
+                    fields_to_count.push_back(&element);
+                break;
+            case Field::Types::Tuple:
+                for (const auto & element : field_to_count->safeGet<Tuple>())
+                    fields_to_count.push_back(&element);
+                break;
+            case Field::Types::Map:
+                for (const auto & element : field_to_count->safeGet<Map>())
+                    fields_to_count.push_back(&element);
+                break;
+            case Field::Types::Object:
+                for (const auto & [_, element] : field_to_count->safeGet<Object>())
+                    fields_to_count.push_back(&element);
+                break;
+            default:
+                break;
+        }
+    }
+    return values;
+}
+
+size_t countSettingsChanges(const SettingsChanges & settings_changes)
+{
+    size_t values = 0;
+    for (const auto & change : settings_changes)
+        values += countFieldValues(change.value);
+    return values;
+}
+
+/// A copy of a node also copies the names and settings that it holds besides its children, so each of them,
+/// and each element of a setting value, counts as a node.
 size_t countNodeWithNames(const IQueryTreeNode & node)
 {
     size_t names = 0;
@@ -84,7 +132,7 @@ size_t countNodeWithNames(const IQueryTreeNode & node)
         case QueryTreeNodeType::QUERY:
         {
             const auto & query_node = node.as<QueryNode &>();
-            names = query_node.getSettingsChanges().size() + query_node.getDefaultSettings().size()
+            names = countSettingsChanges(query_node.getSettingsChanges()) + query_node.getDefaultSettings().size()
                 + query_node.getQueryParameters().size() + query_node.getProjectionColumns().size()
                 + query_node.getProjectionAliasesToOverride().size();
             break;
@@ -92,12 +140,12 @@ size_t countNodeWithNames(const IQueryTreeNode & node)
         case QueryTreeNodeType::UNION:
         {
             const auto & union_node = node.as<UnionNode &>();
-            names = union_node.getSettingsChanges().size() + union_node.getDefaultSettings().size()
+            names = countSettingsChanges(union_node.getSettingsChanges()) + union_node.getDefaultSettings().size()
                 + union_node.getQueryParameters().size() + union_node.getRecursiveCTEKeyColumns().size();
             break;
         }
         case QueryTreeNodeType::TABLE_FUNCTION:
-            names = node.as<TableFunctionNode &>().getSettingsChanges().size();
+            names = countSettingsChanges(node.as<TableFunctionNode &>().getSettingsChanges());
             break;
         default:
             break;
