@@ -2771,7 +2771,12 @@ void DatabaseReplicated::drop(ContextPtr context_)
     waitDatabaseStarted();
 
     auto current_zookeeper = getZooKeeper();
-    current_zookeeper->set(replica_path, DROPPED_MARK, -1);
+    /// The replica is gone when an earlier attempt of this drop removed it. The path in Keeper may belong to another database by then
+    if (current_zookeeper->trySet(replica_path, DROPPED_MARK, -1) == Coordination::Error::ZNONODE)
+    {
+        DatabaseAtomic::drop(context_);
+        return;
+    }
     createEmptyLogEntry(current_zookeeper);
 
     DatabaseAtomic::drop(context_);
