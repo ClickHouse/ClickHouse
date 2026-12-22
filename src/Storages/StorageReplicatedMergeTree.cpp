@@ -616,6 +616,12 @@ ColumnsDescription carrySharedColumnUUIDs(
             if (command.clear || command.partition)
                 continue;
 
+            /// Mirror `AlterCommand::apply`: with IF EXISTS, an absent exact column is a no-op
+            /// rather than a request to drop a `name.*` group.
+            if (command.if_exists
+                && std::find(column_names.begin(), column_names.end(), command.column_name) == column_names.end())
+                continue;
+
             /// Mirror `ColumnsDescription::remove`: an exact column takes precedence and removes
             /// only itself; otherwise only the first contiguous `name.*` group is removed.
             const auto range = find_column_range(command.column_name);

@@ -1,5 +1,6 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Common/StringUtils.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <Core/Defines.h>
 #include <Core/ServerSettings.h>
@@ -393,7 +394,8 @@ bool tryResetColumnUUIDsInStructureString(const String & structure, String & res
     return true;
 }
 
-bool tryResetColumnUUIDsInStructureArgument(ASTPtr & argument, const ContextPtr & context)
+bool tryResetColumnUUIDsInStructureArgument(
+    ASTPtr & argument, const ContextPtr & context, bool require_valid_column_declaration_list = false)
 {
     if (!argument)
         return false;
@@ -414,6 +416,18 @@ bool tryResetColumnUUIDsInStructureArgument(ASTPtr & argument, const ContextPtr 
 
     if (!containsCaseInsensitive(structure, "COLUMN_UUID"))
         return false;
+
+    /// Some table functions try to interpret a data argument as a column declaration list. Only
+    /// strip identities if that interpretation actually succeeds as a schema, not merely parses
+    /// syntactically as declarations.
+    if (require_valid_column_declaration_list)
+    {
+        ColumnsDescription parsed_columns;
+        String error;
+        if (!tryParseColumnsListFromString(
+                structure, parsed_columns, context, error, /*validate_column_uuid_clauses=*/ false))
+            return false;
+    }
 
     String stripped;
     if (!tryResetColumnUUIDsInStructureString(structure, stripped))
@@ -508,10 +522,37 @@ void resetColumnUUIDsInTableFunctionStructure(IAST * ast_function, const Context
         return;
     }
 
-    if (name == "file" || name == "url")
+    if (name == "file")
     {
         if (args.size() > 2)
             reset_at(2);
+        return;
+    }
+
+    if (name == "url")
+    {
+        bool has_structure_key_value = false;
+        VectorWithMemoryTracking<ASTPtr *> positional_args;
+        for (auto & arg : args)
+        {
+            if (ASTPtr * value = getStructureKeyValueArgument(arg.get()))
+            {
+                tryResetColumnUUIDsInStructureArgument(*value, context);
+                has_structure_key_value = true;
+                continue;
+            }
+
+            if (const auto * arg_function = arg->as<ASTFunction>())
+            {
+                if (arg_function->name == "headers" || arg_function->name == "equals")
+                    continue;
+            }
+
+            positional_args.push_back(&arg);
+        }
+
+        if (!has_structure_key_value && positional_args.size() > 2)
+            tryResetColumnUUIDsInStructureArgument(*positional_args[2], context);
         return;
     }
 
@@ -575,7 +616,8 @@ void resetColumnUUIDsInTableFunctionStructure(IAST * ast_function, const Context
     if (name == "values")
     {
         if (args.size() > 1 && args[0]->as<ASTLiteral>())
-            tryResetColumnUUIDsInStructureArgument(args[0], context);
+            tryResetColumnUUIDsInStructureArgument(
+                args[0], context, /*require_valid_column_declaration_list=*/ true);
         return;
     }
 
@@ -627,29 +669,35 @@ bool tryParseColumnsListFromString(
         return false;
     }
 
-    validateColumnUUIDClauses(
-        columns_list_raw->as<const ASTExpressionList &>(), context, validate_column_uuid_clauses);
-
+    ColumnsDescription parsed_columns;
     try
     {
         auto columns_list = make_intrusive<ASTColumns>();
         columns_list->set(columns_list->columns, columns_list_raw);
         auto structure_context = getStructureContext(context);
-        columns = InterpreterCreateQuery::getColumnsDescription(*columns_list, structure_context, LoadingStrictnessLevel::CREATE);
+        parsed_columns = InterpreterCreateQuery::getColumnsDescription(
+            *columns_list, structure_context, LoadingStrictnessLevel::CREATE);
         auto validation_settings = DataTypeValidationSettings(structure_context->getSettingsRef());
-        for (const auto & [name, type] : columns.getAll())
+        for (const auto & [name, type] : parsed_columns.getAll())
         {
             validateDataType(type, validation_settings);
             if (context->shouldCheckAggregateFunctionsAgainstSettings())
                 validateAggregateFunctionTypes(type, context->getSettingsRef());
         }
-        return true;
     }
     catch (...)
     {
         error = getCurrentExceptionMessage(false);
         return false;
     }
+
+    /// Validate UUID clauses only after the string is known to be a valid column declaration
+    /// list. Otherwise a data row that merely parses like declarations would be rejected.
+    validateColumnUUIDClauses(
+        columns_list_raw->as<const ASTExpressionList &>(), context, validate_column_uuid_clauses);
+
+    columns = std::move(parsed_columns);
+    return true;
 }
 
 namespace
