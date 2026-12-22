@@ -206,7 +206,7 @@ void StorageExecutable::readImpl(
 
     /// The caller's result filter applies to the result of the outer query, not to the input queries.
     auto input_query_context = Context::createCopy(context);
-    input_query_context->setSetting("additional_result_filter", Field{""});
+    input_query_context->setSetting("additional_result_filter", String{});
 
     /// The analyzer substitutes the inserted block of a materialized view for its source table only when given it.
     for (auto & input_query : input_queries)
