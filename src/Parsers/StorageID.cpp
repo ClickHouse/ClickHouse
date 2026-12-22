@@ -22,6 +22,8 @@ StorageID::StorageID(const ASTQueryWithTableAndOutput & query)
 {
     database_name = query.getDatabase();
     table_name = query.getTable();
+    database_name_quote = identifierPartQuoteFromAST(query.database);
+    table_name_quote = identifierPartQuoteFromAST(query.table);
     uuid = query.uuid;
     assertNotEmpty();
 }
@@ -29,6 +31,7 @@ StorageID::StorageID(const ASTQueryWithTableAndOutput & query)
 StorageID::StorageID(const ASTTableIdentifier & table_identifier_node)
     : StorageID(table_identifier_node.getTableId())
 {
+    assertNotEmpty();
 }
 
 StorageID::StorageID(const ASTPtr & node)

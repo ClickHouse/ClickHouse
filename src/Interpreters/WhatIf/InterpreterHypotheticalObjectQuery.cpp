@@ -234,7 +234,15 @@ BlockIO InterpreterHypotheticalObjectQuery::execute()
     auto table_id = context->tryResolveStorageID(StorageID(query.getDatabase(), query.getTable()), Context::ResolveExternal);
     const bool is_temporary = static_cast<bool>(table_id);
     if (!is_temporary)
-        table_id = StorageID(context->resolveDatabase(query.getDatabase()), query.getTable());
+    {
+        /// StorageID built from the AST carries the quote pins, so double-quoted parts stay exact.
+        table_id = StorageID(query);
+        if (table_id.database_name.empty())
+        {
+            table_id.database_name = context->resolveDatabase(table_id.database_name);
+            table_id.database_name_quote = IdentifierPartQuote::DoubleQuoted;
+        }
+    }
 
     /// same privilege as the real ADD PROJECTION, before the table is looked up so nothing about it leaks;
     /// dropping needs it too, otherwise the drop alone would answer what the caller may not ask

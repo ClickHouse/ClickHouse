@@ -250,6 +250,8 @@ void ExternalTablesHandler::handlePart(const Poco::Net::MessageHeader & header, 
 
     auto temporary_id = StorageID::createEmpty();
     temporary_id.table_name = data->table_name;
+    /// The uploaded name is a literal identity, not an SQL reference: match it exactly regardless of `database_and_table_name_matching`.
+    temporary_id.table_name_quote = IdentifierPartQuote::DoubleQuoted;
 
     auto resolved = getContext()->tryResolveStorageID(temporary_id, Context::ResolveExternal);
 

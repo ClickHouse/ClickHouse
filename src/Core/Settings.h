@@ -116,6 +116,7 @@ class WriteBuffer;
     M(CLASS_NAME, S3RequestPayer) \
     M(CLASS_NAME, S3UriStyle) \
     M(CLASS_NAME, SQLSecurityType) \
+    M(CLASS_NAME, NameMatchMode) \
     M(CLASS_NAME, SQLSecurityViewIsolation) \
     M(CLASS_NAME, StreamingHandleErrorMode) \
     M(CLASS_NAME, String) \

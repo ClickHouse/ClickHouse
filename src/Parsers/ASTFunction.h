@@ -21,7 +21,7 @@ class ASTFunction : public ASTWithAlias
     struct ASTFunctionFlags
     {
         using ParentFlags = ASTWithAlias::ASTWithAliasFlags;
-        static constexpr UInt32 RESERVED_BITS = ParentFlags::RESERVED_BITS + 12;
+        static constexpr UInt32 RESERVED_BITS = ParentFlags::RESERVED_BITS + 16;
 
         UInt32 _parent_reserved : ParentFlags::RESERVED_BITS;
         UInt32 is_operator : 1;
@@ -32,7 +32,9 @@ class ASTFunction : public ASTWithAlias
         UInt32 is_compound_name : 1;
         UInt32 nulls_action : 2; /// 2 bits for NullsAction (3 values)
         UInt32 kind : 4; /// 4 bits for Kind
-        UInt32 unused : 17;
+        UInt32 window_name_quote : 2; /// 2 bits for IdentifierPartQuote of `window_name`
+        UInt32 name_quote : 2; /// 2 bits for IdentifierPartQuote of `name`
+        UInt32 unused : 13;
     };
 
 public:
@@ -70,6 +72,15 @@ public:
 
     String window_name;
     ASTPtr window_definition;
+
+    /// Quoting of the `OVER window_name` reference as written in the query.
+    [[nodiscard]] IdentifierPartQuote getWindowNameQuote() const { return static_cast<IdentifierPartQuote>(flags<ASTFunctionFlags>().window_name_quote); }
+    void setWindowNameQuote(IdentifierPartQuote quote) { flags<ASTFunctionFlags>().window_name_quote = static_cast<UInt32>(quote); }
+
+    /// Quoting of the function name as written in the query, e.g. `"f"(x)`. It matters for a call to a lambda
+    /// defined in the query, whose name is matched like other query-scope names.
+    [[nodiscard]] IdentifierPartQuote getNameQuote() const { return static_cast<IdentifierPartQuote>(flags<ASTFunctionFlags>().name_quote); }
+    void setNameQuote(IdentifierPartQuote quote) { flags<ASTFunctionFlags>().name_quote = static_cast<UInt32>(quote); }
 
     NullsAction getNullsAction() const { return static_cast<NullsAction>(flags<ASTFunctionFlags>().nulls_action); }
     void setNullsAction(NullsAction value) { flags<ASTFunctionFlags>().nulls_action = static_cast<UInt32>(value); }

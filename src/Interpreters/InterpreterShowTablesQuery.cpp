@@ -10,6 +10,7 @@
 #include <Interpreters/InterpreterShowTablesQuery.h>
 #include <Interpreters/executeQuery.h>
 #include <Parsers/ASTShowTablesQuery.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <Storages/ColumnsDescription.h>
 #include <Common/Macros.h>
@@ -163,7 +164,11 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
     if (query.temporary && !query.getFrom().empty())
         throw Exception(ErrorCodes::SYNTAX_ERROR, "The `FROM` and `TEMPORARY` cannot be used together in `SHOW TABLES`");
 
+    /// An empty FROM means the current database, which is canonical already.
     String database = getContext()->resolveDatabase(query.getFrom());
+    if (query.from)
+        database = DatabaseCatalog::instance().resolveDatabaseNameSpelling(
+            database, identifierPartQuoteFromAST(query.from), getContext());
     DatabaseCatalog::instance().assertDatabaseExists(database);
 
     WriteBufferFromOwnString rewritten_query;
@@ -233,7 +238,11 @@ BlockIO InterpreterShowTablesQuery::execute()
         return res;
     }
     auto rewritten_query = getRewrittenQuery();
+    /// An empty FROM means the current database, which is canonical already.
     String database = getContext()->resolveDatabase(query.getFrom());
+    if (query.from)
+        database = DatabaseCatalog::instance().resolveDatabaseNameSpelling(
+            database, identifierPartQuoteFromAST(query.from), getContext());
     auto query_context = Context::createCopy(getContext());
     query_context->makeQueryContext();
     query_context->setCurrentQueryId("");

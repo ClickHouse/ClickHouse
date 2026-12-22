@@ -145,6 +145,14 @@ struct IdentifierResolveScope
     /// Argument can be expression like constant, column, function or table expression
     std::unordered_map<std::string, QueryTreeNodePtr> expression_argument_name_to_node;
 
+    /// Argument names registered from a double-quoted definition (quoted lambda argument or
+    /// recursive CTE name); under `standard` matching they are excluded from folded lookups.
+    std::unordered_set<std::string> pinned_expression_argument_names;
+
+    /// Aliases of the top-level projection expressions written double-quoted. The resolved projection
+    /// nodes do not always keep the alias, so the pins of the projection columns are taken from here.
+    std::unordered_set<std::string> pinned_projection_alias_names;
+
     /// Set when this lambda scope inlines a call: the projection names of the call's arguments.
     std::optional<ProjectionNames> inlined_call_arguments_projection_names;
 

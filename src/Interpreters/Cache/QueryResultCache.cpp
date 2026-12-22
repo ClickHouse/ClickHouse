@@ -8,6 +8,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Parsers/InDepthNodeVisitor.h>
+#include <Interpreters/hashDoubleQuotedNames.h>
 #include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTCreateFunctionWithDriverQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -535,13 +536,14 @@ public:
         }
         else if (auto * identifier = ast->as<ASTIdentifier>())
         {
-            if (identifier->compound() && isPlannerGeneratedTableAlias(identifier->name_parts[0]))
+            if (identifier->compound() && isPlannerGeneratedTableAlias(identifier->name_parts[0].spelling))
             {
                 /// Preserve every component after the planner alias, so identifiers like
                 /// `__table1.nested.field` are normalized to `nested.field`, not just `nested`.
-                std::vector<String> trimmed_parts(identifier->name_parts.begin() + 1, identifier->name_parts.end());
+                IdentifierName trimmed_parts(std::vector<IdentifierPart>(identifier->name_parts.begin() + 1, identifier->name_parts.end()));
                 auto new_identifier = make_intrusive<ASTIdentifier>(std::move(trimmed_parts));
-                new_identifier->setAlias(identifier->tryGetAlias());
+                /// Keep the alias quote: it is part of the hash under `standard` name matching.
+                new_identifier->setAlias(identifier->alias, identifier->getAliasQuote());
                 ast = std::move(new_identifier);
             }
         }
@@ -615,6 +617,7 @@ std::pair<IASTHash, String> calculateASTHashAndQueryString(
     /// Hash the AST, we must consider aliases (issue #56258)
     SipHash hash;
     ast->updateTreeHash(hash, /*ignore_aliases=*/ false);
+    updateHashWithDoubleQuotedNames(*ast, hash);
 
     /// Also hash the database specified via SQL `USE db`, otherwise identifiers in same query (AST) may mean different columns in different
     /// tables (issue #64136)

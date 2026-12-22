@@ -36,6 +36,7 @@ ALLOWED = (
     "Core/DecimalFunctions.h",
     "Core/Defines.h",
     "Core/Field.h",
+    "Core/IdentifierName.h",
     "Core/Joins.h",
     "Core/MultiEnum.h",
     "Core/Names.h",

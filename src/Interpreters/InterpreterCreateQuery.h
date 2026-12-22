@@ -171,6 +171,9 @@ private:
     /// Checks the rights for the tables that the query of a materialized view reads, also when the query cannot be analyzed.
     void checkAccessForTablesOfMaterializedView(const ASTCreateQuery & create) const;
     void validateMaterializedViewColumnsAndEngine(const ASTCreateQuery & create, const TableProperties & properties);
+    /// Under `standard` column matching, reject view bodies whose column spellings rely on case
+    /// folding: the stored query must analyze in sensitive-mode sessions too.
+    void validateViewSelectColumnSpellings(const ASTCreateQuery & create) const;
     void setEngine(ASTCreateQuery & create) const;
     void rewriteTableFunctionToTableEngine(ASTCreateQuery & create, TableProperties & properties, LoadingStrictnessLevel mode) const;
     [[nodiscard]] AccessRightsElements getRequiredAccess() const;

@@ -78,7 +78,7 @@ void collectInLambdaArgumentIdentifiers(
     {
         const auto & rhs = func->arguments->children[1];
         if (const auto * rhs_identifier = rhs->as<ASTIdentifier>(); rhs_identifier && !rhs->as<ASTTableIdentifier>()
-            && std::find(lambda_arguments.begin(), lambda_arguments.end(), rhs_identifier->name_parts.front()) != lambda_arguments.end())
+            && std::find(lambda_arguments.begin(), lambda_arguments.end(), rhs_identifier->name_parts.front().spelling) != lambda_arguments.end())
             result.insert(rhs.get());
     }
 
@@ -105,7 +105,7 @@ bool isColumnIdentifier(const ASTIdentifier & identifier, const ColumnsDescripti
     if (columns.hasColumnOrSubcolumn(GetColumnsOptions::All, identifier.name()))
         return true;
 
-    const auto & parts = identifier.name_parts;
+    const auto parts = identifier.name_parts.spellings();
 
     /// The qualifiers are not checked against the name of the table, which is not known here. The
     /// analyzer resolves `x.y` to a table when it is not a column of the query, and then `x.y` with
@@ -132,7 +132,7 @@ std::optional<String> findAliasColumn(const ASTIdentifier & identifier, const Co
     if (columns.hasAlias(identifier.name()))
         return identifier.name();
 
-    const auto & parts = identifier.name_parts;
+    const auto parts = identifier.name_parts.spellings();
     if (parts.size() < 2)
         return {};
 
@@ -176,7 +176,7 @@ void expandAliasColumns(
 
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
-        if (lambda_arguments.contains(identifier->name_parts.empty() ? identifier->name() : identifier->name_parts.front()))
+        if (lambda_arguments.contains(identifier->name_parts.empty() ? identifier->name() : identifier->name_parts.front().spelling))
             return;
 
         auto alias_name = findAliasColumn(*identifier, columns);
@@ -211,7 +211,7 @@ void expandAliasColumns(
     {
         const auto * rhs_identifier = func->arguments->children[1]->as<ASTIdentifier>();
         if (rhs_identifier && rhs_identifier->name_parts.size() == 2
-            && isVisibleTable(rhs_identifier->name_parts[0], rhs_identifier->name_parts[1], context))
+            && isVisibleTable(rhs_identifier->name_parts[0].spelling, rhs_identifier->name_parts[1].spelling, context))
         {
             auto & lhs = func->arguments->children[0];
             auto * old_ptr = lhs.get();

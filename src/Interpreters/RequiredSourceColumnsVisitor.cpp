@@ -171,7 +171,7 @@ void RequiredSourceColumnsMatcher::visit(const ASTIdentifier & node, const ASTPt
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Expected not empty name");
 
     /// A field of a lambda argument, such as `x.a` in `arrayMap(x -> x.a, arr)`, is resolved through the argument, not a column.
-    if (node.compound() && data.private_aliases.contains(node.name_parts.front()))
+    if (node.compound() && data.private_aliases.contains(node.name_parts.front().spelling))
         return;
 
     if (!data.private_aliases.contains(node.name()))

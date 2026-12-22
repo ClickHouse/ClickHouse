@@ -125,7 +125,7 @@ void HiddenSecretsCollector::addIdentifier(const ASTIdentifier & identifier)
     if (identifier.compound())
     {
         for (const auto & part : identifier.name_parts)
-            addEscaped(part, backQuote);
+            addEscaped(part.spelling, backQuote);
     }
     /// A message can show the identifier as it is written in the query, like `` `db`.`my table` ``.
     WriteBufferFromOwnString text;

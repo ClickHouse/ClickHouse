@@ -69,7 +69,7 @@ void ColumnAliasesMatcher::visit(ASTIdentifier & node, ASTPtr & ast, Data & data
 
         /// A field of a lambda argument, such as `z.v` in `arrayExists(z -> z.v = 'a', arr)`, is resolved through
         /// the argument before any column, so it must not be replaced by an `ALIAS` column that happens to be named `z.v`.
-        if (node.compound() && data.private_aliases.contains(node.name_parts.front()))
+        if (node.compound() && data.private_aliases.contains(node.name_parts.front().spelling))
             return;
 
         const auto & col = data.columns.get(*column_name);

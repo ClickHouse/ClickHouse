@@ -214,10 +214,10 @@ NameSet getLambdaBoundNames(ASTFunction & lambda)
 bool isLambdaParameterReference(const ASTIdentifier & identifier, const NameSet & lambda_parameters)
 {
     return lambda_parameters.contains(identifier.name())
-        || (identifier.compound() && lambda_parameters.contains(identifier.name_parts.front()));
+        || (identifier.compound() && lambda_parameters.contains(identifier.name_parts.front().spelling));
 }
 
-void replaceIdentifier(ASTPtr & ast, std::vector<String> && name_parts)
+void replaceIdentifier(ASTPtr & ast, IdentifierName && name_parts)
 {
     auto alias = ast->tryGetAlias();
     ast = make_intrusive<ASTIdentifier>(std::move(name_parts));
@@ -253,7 +253,7 @@ void collectIdentifierNames(const ASTPtr & ast, NameSet & names)
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
         names.insert(identifier->name());
-        names.insert(identifier->name_parts.front());
+        names.insert(identifier->name_parts.front().spelling);
         return;
     }
 
@@ -311,14 +311,14 @@ void renameLambdaParameterReferences(
 
         if (identifier->name() == old_name)
         {
-            replaceIdentifier(ast, {new_name});
+            replaceIdentifier(ast, IdentifierName(new_name));
         }
-        else if (identifier->compound() && identifier->name_parts.front() == old_name && !sibling_parameters.contains(identifier->name()))
+        else if (identifier->compound() && identifier->name_parts.front().spelling == old_name && !sibling_parameters.contains(identifier->name()))
         {
             /// An element of the parameter, such as `p.x` of the parameter `p`,
             /// unless the lambda has a parameter `p.x` as well.
             auto name_parts = identifier->name_parts;
-            name_parts.front() = new_name;
+            name_parts.front().spelling = new_name;
             replaceIdentifier(ast, std::move(name_parts));
         }
         return;
@@ -420,7 +420,7 @@ void replaceIdentifierWithSubcolumnExtraction(
             renameLambdaParameterReferences(body, old_name, new_name, sibling_parameters, rename_calls, body_callable_names);
             for (auto * parameter : lambda_parameters_asts)
                 if ((*parameter)->as<ASTIdentifier &>().name() == old_name)
-                    replaceIdentifier(*parameter, {new_name});
+                    replaceIdentifier(*parameter, IdentifierName(new_name));
             renameLambdaBodyAliases(body, old_name, new_name);
             parameters.insert(new_name);
             bound_names.erase(old_name);

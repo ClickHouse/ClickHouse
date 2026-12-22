@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/IdentifierName.h>
 #include <Parsers/IAST.h>
 #include <Parsers/WindowFrameType.h>
 
@@ -24,6 +25,8 @@ struct ASTWindowDefinition : public IAST
     WindowFrameBoundaryType frame_end_type = WindowFrameBoundaryType::Current;
     ASTPtr frame_end_offset;
     bool frame_end_preceding = false;
+    /// Quoting of the parent window name as written in the query. Last, so it fits in the tail padding.
+    IdentifierPartQuote parent_window_name_quote = IdentifierPartQuote::Unquoted;
 
     ASTPtr clone() const override;
 
@@ -50,6 +53,8 @@ protected:
 struct ASTWindowListElement : public IAST
 {
     String name;
+    /// Quoting of the window name as written in the query.
+    IdentifierPartQuote name_quote = IdentifierPartQuote::Unquoted;
 
     // ASTWindowDefinition
     ASTPtr definition;
