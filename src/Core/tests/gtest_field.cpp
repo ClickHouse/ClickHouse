@@ -137,7 +137,7 @@ GTEST_TEST(Field, DestroyNestedAtGlobalMemoryLimit)
 {
     std::thread([]
     {
-        MemoryTracker global(nullptr, VariableContext::Global, false);
+        MemoryTracker global(&total_memory_tracker, VariableContext::Global, false);
         DB::ThreadStatus thread_status;
         thread_status.memory_tracker.setParent(&global);
         thread_status.untracked_memory_limit = 0;
