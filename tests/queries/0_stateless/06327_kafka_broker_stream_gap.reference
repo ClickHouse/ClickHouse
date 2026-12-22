@@ -1,0 +1,15 @@
+sql_with_gap
+0	0	10	a0
+0	1	11	a0b
+2	0	30	b2
+2	1	31	b2b
+stream_with_gap
+0	0	10	a0
+0	1	11	a0b
+stream_after_sync
+0	0	10	a0
+0	1	11	a0b
+1	0	20	a1
+1	1	21	a1b
+2	0	30	b2
+2	1	31	b2b
