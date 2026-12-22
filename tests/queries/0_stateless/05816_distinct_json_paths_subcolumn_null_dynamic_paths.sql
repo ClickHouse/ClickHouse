@@ -59,6 +59,10 @@ SELECT 'split ranges injection', distinctJSONPaths(j) FROM update_wide_split SET
 SELECT 'split ranges injection', distinctJSONPaths(j) FROM update_wide_split SETTINGS optimize_functions_to_subcolumns = 0,
   max_threads = 2, max_block_size = 65409, merge_tree_min_rows_for_concurrent_read = 1, merge_tree_min_bytes_for_concurrent_read = 1,
   merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 1;
+SELECT 'split ranges injection, layer filters', count() > 0 FROM (EXPLAIN PIPELINE SELECT distinctJSONPaths(j) FROM update_wide_split
+  SETTINGS optimize_functions_to_subcolumns = 1, max_threads = 2, max_block_size = 65409, merge_tree_min_rows_for_concurrent_read = 1,
+  merge_tree_min_bytes_for_concurrent_read = 1, merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 1)
+WHERE explain ILIKE '%FilterSortedStreamByRange%';
 
 -- The Compact part keeps the statistics of the first source part (p:0), although the inserted block has a value of p.
 CREATE TABLE source_parts (key UInt64, j JSON) ENGINE = MergeTree ORDER BY key
