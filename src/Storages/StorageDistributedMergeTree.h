@@ -6,6 +6,8 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
+#include <filesystem>
+
 
 namespace DB
 {
@@ -185,9 +187,13 @@ private:
     {
         String name;
         MergeTreePartInfo info;
+        /// The shared disks that the part is recorded on in Keeper. If it is empty, the part is not in the common set anymore
+        /// (it is a source part of a merge that is not finished), and it is looked for in the directories of `replicas`
+        /// on the shared disks of the table.
         Strings disks;
-        /// The replicas that have it, if the part cannot be read from the disks.
+        /// The replicas that have it.
         Strings replicas;
+        UInt64 rows = 0;
     };
 
     /// The parts that a query has to read: the parts of the common set, or the parts they are made of if a merge or a mutation
@@ -273,6 +279,18 @@ private:
     void registerPartsOnSharedDisks(const zkutil::ZooKeeperPtr & zookeeper);
     /// Opens a part that another replica has written to a shared disk. Returns nullptr if the part is not there.
     DataPartPtr tryGetSharedDiskPart(const zkutil::ZooKeeperPtr & zookeeper, const SharedDiskPartToRead & part);
+    /// Opens a part on a shared disk by its place there, which the replica that has sent a query tells: that replica has opened
+    /// the part already, and the record of the part in Keeper can be removed by now (the part was merged). The place is checked:
+    /// it must be in the directory of the table of one of its replicas. Returns nullptr if the part is not there.
+    DataPartPtr tryGetSharedDiskPartByPlace(const String & part_name, const String & disk_name, const String & path);
+    DataPartPtr openSharedDiskPart(const DiskPtr & disk, const std::filesystem::path & path_on_disk, const String & part_name);
+    /// Opens a part that one of the replicas has on a shared disk, by the directories of the tables of the replicas:
+    /// it is for a part that is not in the common set anymore, so its place is not recorded in Keeper
+    /// (a source part of a merge that is not finished). Returns nullptr if the part is not found.
+    DataPartPtr tryGetSharedDiskPartOfReplicas(const zkutil::ZooKeeperPtr & zookeeper, const String & part_name, const Strings & replicas_with_part);
+    /// The directories of the tables of the replicas, relative to their disks: a replica records it in Keeper when it starts.
+    /// It is known also for a replica that does not work. A replica without a record is not in the result.
+    MapWithMemoryTracking<String, String> getDataPathsOfReplicas(const zkutil::ZooKeeperPtr & zookeeper, const Strings & replica_names);
 
     /// A part of another replica that is opened for reading.
     struct RemotePart
@@ -382,6 +400,10 @@ private:
 
     /// The parts of this replica that are known to be registered on the shared disks. It is used only by `placementTask`.
     NameSet parts_registered_on_shared_disks;
+
+    /// The directories of the tables of the replicas that are read from Keeper, see `getDataPathsOfReplicas`.
+    std::mutex data_paths_mutex;
+    MapWithMemoryTracking<String, String> data_paths_of_replicas TSA_GUARDED_BY(data_paths_mutex);
 
     std::mutex remote_parts_mutex;
     MapWithMemoryTracking<String, RemotePart> remote_parts TSA_GUARDED_BY(remote_parts_mutex);

@@ -1,0 +1,16 @@
+The replicas that do not have the parts read them from the shared disk
+r1	4
+The queries are processed by all replicas
+r1	4000	7998000	1000
+r2	4000	7998000	1000
+r3	4000	7998000	1000
+A part of the first replica is read by the second replica from its place on the shared disk
+1000	499500
+A part of another table on the same disk is not read
+BAD_ARGUMENTS
+A directory of another table under the name of a part of this table is not read
+BAD_ARGUMENTS
+A path that leaves the directory of the table is not read
+BAD_ARGUMENTS
+A disk that is not a shared disk of the table is not read
+BAD_ARGUMENTS

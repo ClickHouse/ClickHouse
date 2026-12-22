@@ -22,6 +22,9 @@ struct DistributedMergeTreeReplica
     String availability_zone;
     /// The value of `ReplicatedMergeTreeAddress`: the host and the ports for the exchange of parts and for the queries.
     String address;
+    /// The directory of the table of the replica, relative to its disks. A part of the replica on a disk that is shared
+    /// between the replicas is in this directory: another replica is allowed to read a part of the table only from there.
+    String data_path;
 
     /// `sipHash64` of the name.
     UInt64 name_hash = 0;

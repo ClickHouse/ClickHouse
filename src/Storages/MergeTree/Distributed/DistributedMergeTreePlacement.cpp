@@ -29,7 +29,8 @@ String DistributedMergeTreeReplica::toString() const
     out << "format version: 1\n"
         << "stores parts: " << stores_parts << "\n"
         << "availability zone: " << escape << availability_zone << "\n"
-        << "address: " << escape << address << "\n";
+        << "address: " << escape << address << "\n"
+        << "data path: " << escape << data_path << "\n";
     return out.str();
 }
 
@@ -49,6 +50,7 @@ DistributedMergeTreeReplica DistributedMergeTreeReplica::parse(const String & na
     in >> "stores parts: " >> res.stores_parts >> "\n";
     in >> "availability zone: " >> escape >> res.availability_zone >> "\n";
     in >> "address: " >> escape >> res.address >> "\n";
+    in >> "data path: " >> escape >> res.data_path >> "\n";
     assertEOF(in);
 
     return res;
