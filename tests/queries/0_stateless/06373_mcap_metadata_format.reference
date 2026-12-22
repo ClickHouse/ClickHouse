@@ -1,0 +1,46 @@
+--- schema ---
+profile	String
+library	String
+num_messages	Nullable(UInt64)
+num_chunks	Nullable(UInt32)
+message_start_time	Nullable(DateTime64(9))
+message_end_time	Nullable(DateTime64(9))
+schemas	Array(Tuple(id UInt16, name String, encoding String, data String))
+channels	Array(Tuple(id UInt16, topic String, schema_id UInt16, message_encoding String, metadata Map(String, String), num_messages Nullable(UInt64)))
+chunks	Array(Tuple(message_start_time DateTime64(9), message_end_time DateTime64(9), offset UInt64, length UInt64, compression String, compressed_size UInt64, uncompressed_size UInt64, channel_ids Array(UInt16)))
+attachments	Array(Tuple(name String, media_type String, log_time DateTime64(9), data_size UInt64, offset UInt64, length UInt64))
+metadata	Array(Tuple(name String, metadata Map(String, String)))
+--- a file with chunks, attachments and a metadata record ---
+Row 1:
+──────
+profile:            
+library:            clickhouse-test
+num_messages:       30
+num_chunks:         7
+message_start_time: 2026-01-01 00:00:00.000000000
+message_end_time:   2026-01-01 00:00:00.029000000
+schemas:            [(1,'Imu','jsonschema','{"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}}}'),(2,'geometry_msgs/msg/Point','ros2msg','float64 x\nfloat64 y\nfloat64 z\n')]
+channels:           [(1,'/imu',1,'json',{},10),(2,'/pose',2,'cdr',{'offered_qos_profiles':'- history: 1\n  depth: 10\n'},10),(3,'/log',0,'json',{'level':'info','source':'test'},10)]
+chunks:             [('2026-01-01 00:00:00.000000000','2026-01-01 00:00:00.000000000',168,373,'zstd',320,439,[1]),('2026-01-01 00:00:00.001000000','2026-01-01 00:00:00.005000000',572,218,'zstd',165,264,[2,3,1]),('2026-01-01 00:00:00.006000000','2026-01-01 00:00:00.010000000',915,221,'zstd',168,266,[1,2,3]),('2026-01-01 00:00:00.011000000','2026-01-01 00:00:00.015000000',1261,212,'zstd',159,259,[3,1,2]),('2026-01-01 00:00:00.016000000','2026-01-01 00:00:00.020000000',1598,214,'zstd',161,267,[2,3,1]),('2026-01-01 00:00:00.021000000','2026-01-01 00:00:00.025000000',1937,225,'zstd',172,269,[1,2,3]),('2026-01-01 00:00:00.026000000','2026-01-01 00:00:00.029000000',2356,197,'zstd',144,208,[3,1,2])]
+attachments:        [('calibration.txt','text/plain','2026-01-01 00:00:00.000000000',7,91,77),('notes.txt','text/plain','2026-01-01 00:00:00.000000001',5,2287,69)]
+metadata:           [('robot',{'name':'r2','site':'lab'})]
+--- files of other writers, without chunks, without a summary section, without messages ---
+cli_zstd: mcap-cli/0.4.0 mcap-rust/0.25.1	30	6	1767225600000000000	1767225600029000000	2	[('/imu',10),('/pose',10),('/log',10)]	6	2	1
+padded: 	10	1	0	9	1	[('example',10)]	1	0	0
+unchunked: clickhouse-test	30	0	1767225600000000000	1767225600029000000	2	[('/imu',10),('/pose',10),('/log',10)]	0	0	0
+no_summary: clickhouse-test	\N	\N	\N	\N	0	[]	0	0	0
+empty: clickhouse-test	0	0	\N	\N	2	[('/imu',NULL),('/pose',NULL),('/log',NULL)]	0	0	0
+--- one row per file ---
+3
+--- the chunks of a time range ---
+915	221	zstd	168	266	[1,2,3]
+1261	212	zstd	159	259	[3,1,2]
+1598	214	zstd	161	267	[2,3,1]
+--- a subset of tuple elements and other types ---
+30	[('/imu',10),('/pose',10),('/log',10)]	[('calibration.txt',7),('notes.txt',5)]
+--- errors ---
+THERE_IS_NO_COLUMN
+NOT_IMPLEMENTED
+INCORRECT_DATA
+INCORRECT_DATA
+INCORRECT_DATA

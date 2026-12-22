@@ -935,6 +935,7 @@
           ]
         },
         "reference/formats/Markdown",
+        "reference/formats/MCAPMetadata",
         "reference/formats/MsgPack",
         "reference/formats/MySQLDump",
         "reference/formats/MySQLWire",
