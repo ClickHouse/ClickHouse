@@ -67,6 +67,8 @@ RUN PLAN $plan${"version": 1, "result": "d", "nodes": [
 -- A document with `exchange` nodes is a plan for a cluster. Here all its parts run on this server.
 SET distributed_plan_execute_locally = 1;
 SET param__internal_cascades_cluster_node_count = 4;
+-- With a limit on the rows or bytes of a `DISTINCT`, the optimizer keeps the step on one node.
+SET max_rows_in_distinct = 0, max_bytes_in_distinct = 0;
 
 SELECT '-- only a final node, above a gather';
 RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
