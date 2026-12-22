@@ -1,7 +1,7 @@
 #include <Coordination/KeeperMemNodesStorage.h>
 
-#include <Coordination/CoordinationSettings.h>
 #include <Coordination/KeeperStorage.h>
+#include <Coordination/CoordinationSettings.h>
 #include <Coordination/KeeperContext.h>
 #include <Coordination/KeeperSnapshotManager.h>
 #include <Coordination/ParallelScatter.h>
