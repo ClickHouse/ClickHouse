@@ -11,7 +11,7 @@
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/UUID.h>
 #include <Interpreters/IExternalLoadable.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/IKeyValueEntity.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/JoinUtils.h>
@@ -398,11 +398,13 @@ public:
 
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(full_column.get()))
             {
-                const auto & row_null_map = nullable->getNullMapData();
-                if (key_row_is_null.empty())
-                    key_row_is_null.resize_fill(row_null_map.size(), 0);
-                for (size_t row = 0; row < row_null_map.size(); ++row)
-                    key_row_is_null[row] |= row_null_map[row];
+                if (auto row_null_map = nullable->tryGetNullMapData())
+                {
+                    if (key_row_is_null.empty())
+                        key_row_is_null.resize_fill(row_null_map->size(), 0);
+                    for (size_t row = 0; row < row_null_map->size(); ++row)
+                        key_row_is_null[row] |= (*row_null_map)[row];
+                }
 
                 key_columns[i] = nullable->getNestedColumnPtr();
                 key_types[i] = removeNullable(full_type);

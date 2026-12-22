@@ -1,0 +1,123 @@
+---
+title: 'Quelle fonction utiliser pour compter les valeurs distinctes dans ClickHouse ?'
+sidebarTitle: 'Choisir une fonction de comptage distinct'
+slug: /resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function
+description: 'Compare uniq, uniqExact, uniqCombined, uniqCombined64, uniqHLL12, uniqTheta, uniqUpTo et groupBitmap, et indique laquelle utiliser pour compter les valeurs distinctes.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Functions', 'Performance and Optimizations']
+keywords: ['count distinct', 'uniq', 'uniqExact', 'uniqCombined', 'uniqTheta', 'uniqUpTo', 'groupBitmap', 'HyperLogLog', 'cardinality']
+---
+
+Utilisez [`uniq`](/fr/reference/functions/aggregate-functions/uniq) lorsqu&#39;un résultat approximatif suffit, et [`uniqExact`](/fr/reference/functions/aggregate-functions/uniqExact) lorsque vous avez besoin du nombre exact. Par défaut, `COUNT(DISTINCT x)` équivaut à `uniqExact(x)`. Les autres fonctions offrent chacune un compromis différent entre mémoire, précision et temps CPU, et répondent à des cas particuliers.
+
+## Aperçu des fonctions {#the-functions-at-a-glance}
+
+| Fonction                                                                                  | Résultat          | Fonctionnement                                                                                                                                                                                                                                         | Quand l’utiliser                                                                                                                                                                                      |
+| ----------------------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`uniqExact`](/fr/reference/functions/aggregate-functions/uniqExact)                         | Exact             | Une table de hachage de toutes les valeurs distinctes. L’état croît avec le nombre de valeurs distinctes.                                                                                                                                              | Vous avez besoin du nombre exact.                                                                                                                                                                     |
+| [`uniq`](/fr/reference/functions/aggregate-functions/uniq)                                   | Approximatif      | Échantillonnage adaptatif : conserve un échantillon d’au plus 65536 valeurs de hachage. Très efficace côté CPU.                                                                                                                                        | Le cas général. La documentation de référence la recommande dans presque tous les scénarios.                                                                                                          |
+| [`uniqCombined`](/fr/reference/functions/aggregate-functions/uniqCombined)                   | Approximatif      | Un tableau pour les petits ensembles, puis une table de hachage, puis HyperLogLog de taille fixe. Le logarithme en base 2 du nombre de cellules HyperLogLog est un paramètre facultatif (de 12 à 20, 17 par défaut).                                   | Vous conservez ou transférez de nombreux états. Par rapport à `uniq`, elle consomme plusieurs fois moins de mémoire et est plusieurs fois plus précise, mais elle est généralement un peu plus lente. |
+| [`uniqCombined64`](/fr/reference/functions/aggregate-functions/uniqCombined64)               | Approximatif      | Identique à `uniqCombined`, mais avec un hachage sur 64 bits pour tous les types de données. `uniqCombined` utilise un hachage sur 32 bits pour les types autres que `String`.                                                                         | Le nombre de valeurs distinctes peut dépasser `UINT_MAX` (environ 4.3 milliards).                                                                                                                     |
+| [`uniqHLL12`](/fr/reference/functions/aggregate-functions/uniqHLL12)                         | Approximatif      | HyperLogLog avec 2^12 cellules.                                                                                                                                                                                                                        | Déconseillée. Utilisez plutôt `uniq` ou `uniqCombined`.                                                                                                                                               |
+| [`uniqTheta`](/fr/reference/functions/aggregate-functions/uniqthetasketch)                   | Approximatif      | Une esquisse Theta : conserve les plus petites valeurs de hachage rencontrées et estime le nombre à partir de la proportion de l’espace de hachage qu’elles couvrent. L’erreur relative documentée est de 3.125 % avec un niveau de confiance de 95 %. | Vous avez besoin d’opérations ensemblistes sur les états : [`uniqThetaUnion`, `uniqThetaIntersect` et `uniqThetaNot`](/fr/reference/functions/regular-functions/uniqtheta-functions).                    |
+| [`uniqUpTo(N)`](/fr/reference/functions/aggregate-functions/parametric-functions#uniquptonx) | Exact jusqu’à `N` | Un tableau d’au plus `N` valeurs (`N` vaut au maximum 100). Renvoie `N + 1` lorsqu’il y a plus de `N` valeurs distinctes.                                                                                                                              | Vous avez seulement besoin de savoir si le nombre atteint un petit seuil.                                                                                                                             |
+| [`groupBitmap`](/fr/reference/functions/aggregate-functions/groupBitmap)                     | Exact             | Un bitmap Roaring. Ne fonctionne qu’avec des valeurs entières.                                                                                                                                                                                         | Les valeurs sont des identifiants entiers denses, ou vous avez besoin d’opérations ensemblistes avec les [fonctions bitmap](/fr/reference/functions/regular-functions/bitmap-functions).                 |
+
+## Comparaison des résultats {#compare-the-results}
+
+La requête suivante compte 300000 valeurs distinctes parmi 1000000 lignes avec chacune des fonctions :
+
+```sql
+SELECT
+    count(DISTINCT user_id) AS count_distinct,
+    uniqExact(user_id) AS uniq_exact,
+    uniq(user_id) AS uniq,
+    uniqCombined(user_id) AS uniq_combined,
+    uniqCombined64(user_id) AS uniq_combined64,
+    uniqHLL12(user_id) AS uniq_hll12,
+    uniqTheta(user_id) AS uniq_theta,
+    uniqUpTo(10)(user_id) AS uniq_up_to_10,
+    groupBitmap(user_id) AS group_bitmap
+FROM
+(
+    SELECT number % 300000 AS user_id
+    FROM numbers(1000000)
+)
+FORMAT Vertical;
+```
+
+```text
+Row 1:
+──────
+count_distinct:  300000
+uniq_exact:      300000
+uniq:            301750
+uniq_combined:   300800
+uniq_combined64: 300800
+uniq_hll12:      298201
+uniq_theta:      298099
+uniq_up_to_10:   11
+group_bitmap:    300000
+```
+
+## Pourquoi la taille de l&#39;état est importante {#why-the-size-of-the-state-matters}
+
+Chaque fonction conserve un état pour chaque groupe d&#39;un `GROUP BY`. Prenons une requête comme celle-ci :
+
+```sql
+SELECT url, uniq(user_id)
+FROM page_views
+GROUP BY url;
+```
+
+Il peut exister des millions d&#39;URL distinctes, et la plupart d&#39;entre elles ne sont visitées que par un ou deux utilisateurs. Allouer un HyperLogLog complet pour chaque URL (environ 2.5 Ko avec `uniqHLL12`, et de 80 à 96 Kio avec la précision par défaut de `uniqCombined`) gaspillerait l&#39;essentiel de la mémoire. C&#39;est pourquoi les fonctions approximatives de ClickHouse reposent sur des structures de données combinées : `uniq`, `uniqCombined` et `uniqHLL12` commencent avec un petit tableau ou une petite table de hachage et ne basculent vers la structure plus volumineuse que lorsqu&#39;un groupe accumule suffisamment de valeurs.
+
+C&#39;est également cet état qui est stocké dans une colonne de type [`AggregateFunction`](/fr/reference/data-types/aggregatefunction) (par exemple, dans une table [`AggregatingMergeTree`](/fr/reference/engines/table-engines/mergetree-family/aggregatingmergetree)) et qui est transmis entre les serveurs lors d&#39;une requête distribuée. La requête suivante affiche la taille en octets de l&#39;état sérialisé de chaque fonction pour 2, 100, 10000 et 1000000 valeurs `UInt32` distinctes :
+
+```sql
+SELECT
+    n,
+    length(CAST(uniqExactState(number) AS String)) AS uniq_exact,
+    length(CAST(uniqState(number) AS String)) AS uniq,
+    length(CAST(uniqCombinedState(number) AS String)) AS uniq_combined,
+    length(CAST(uniqHLL12State(number) AS String)) AS uniq_hll12,
+    length(CAST(uniqThetaState(number) AS String)) AS uniq_theta,
+    length(CAST(uniqUpToState(10)(number) AS String)) AS uniq_up_to_10,
+    length(CAST(groupBitmapState(number) AS String)) AS group_bitmap
+FROM
+(
+    SELECT
+        arrayJoin([2, 100, 10000, 1000000]) AS n,
+        arrayJoin(range(n)) AS number
+)
+GROUP BY n
+ORDER BY n;
+```
+
+```text
+   ┌───────n─┬─uniq_exact─┬───uniq─┬─uniq_combined─┬─uniq_hll12─┬─uniq_theta─┬─uniq_up_to_10─┬─group_bitmap─┐
+1. │       2 │          9 │     11 │            10 │         10 │         33 │             9 │           10 │
+2. │     100 │        401 │    403 │           402 │       2651 │        818 │             1 │           17 │
+3. │   10000 │      40002 │  40004 │         81993 │       2651 │      42547 │             1 │           17 │
+4. │ 1000000 │    4000003 │ 250503 │         81993 │       2651 │      52259 │             1 │          233 │
+   └─────────┴────────────┴────────┴───────────────┴────────────┴────────────┴───────────────┴──────────────┘
+```
+
+Pour un groupe comportant deux valeurs, chaque état est de petite taille (de 9 à 33 octets). À mesure que le nombre de valeurs distinctes augmente, l’état de `uniqExact` croît linéairement (4 octets par valeur `UInt32`), tandis que les états des fonctions approximatives restent bornés. L’état de `uniqUpTo(10)` se réduit à un octet dès qu’un groupe contient plus de 10 valeurs. L’état de `groupBitmap` est ici très compact, car les valeurs sont des entiers consécutifs, ce qui constitue le cas le plus favorable pour un bitmap Roaring.
+
+## Modifier le comportement de COUNT(DISTINCT) {#change-what-count-distinct-does}
+
+Le paramètre [`count_distinct_implementation`](/fr/reference/settings/session-settings/count-distinct#count_distinct_implementation) détermine la fonction utilisée par `COUNT(DISTINCT ...)`. La valeur par défaut est `uniqExact`. Vous pouvez la remplacer par une fonction approximative sans avoir à réécrire vos requêtes :
+
+```sql
+SELECT count(DISTINCT number % 300000) AS count_distinct
+FROM numbers(1000000)
+SETTINGS count_distinct_implementation = 'uniqCombined';
+```
+
+```text
+   ┌─count_distinct─┐
+1. │         300800 │
+   └────────────────┘
+```

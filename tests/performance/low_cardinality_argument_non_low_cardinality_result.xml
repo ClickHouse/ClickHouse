@@ -1,0 +1,83 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <drop_query>
+        DROP DICTIONARY IF EXISTS lc_arg_dict;
+    </drop_query>
+    <drop_query>
+        DROP TABLE IF EXISTS lc_arg_dict_source;
+    </drop_query>
+    <drop_query>
+        DROP TABLE IF EXISTS lc_args;
+    </drop_query>
+
+    <create_query>
+        CREATE TABLE lc_arg_dict_source (k String, c1 String, c2 String, c3 String, c4 String, c5 String, c6 String)
+        ENGINE = MergeTree ORDER BY k;
+    </create_query>
+    <create_query>
+        INSERT INTO lc_arg_dict_source
+        SELECT 'a' || toString(number), 'x' || toString(number % 7), toString(cityHash64(number)), 'b.' || toString(number),
+            'n' || toString(number), if(number % 2 = 0, 'p1', 'p2'), if(number % 10 = 0, '-', 's' || toString(number % 5))
+        FROM numbers(1080);
+    </create_query>
+    <create_query>
+        CREATE DICTIONARY lc_arg_dict (k String, c1 String, c2 String, c3 String, c4 String, c5 String, c6 String)
+        PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 'lc_arg_dict_source')) LIFETIME(0) LAYOUT(COMPLEX_KEY_HASHED());
+    </create_query>
+
+    <create_query>
+        CREATE TABLE lc_args (id UInt64, k LowCardinality(String), d LowCardinality(String)) ENGINE = MergeTree ORDER BY id;
+    </create_query>
+    <create_query>
+        INSERT INTO lc_args
+        SELECT number, 'a' || toString(cityHash64(number) % 140), toString(cityHash64(number, 3) % 125) || '.25'
+        FROM numbers(70000000);
+    </create_query>
+    <create_query>
+        OPTIMIZE TABLE lc_args FINAL;
+    </create_query>
+
+    <!-- Tuple result: a 6-attribute dictGet on a 140-value key. -->
+    <query>
+        SELECT count() FROM lc_args WHERE id &lt; 12000000 AND NOT ignore(dictGet('lc_arg_dict', ('c1', 'c2', 'c3', 'c4', 'c5', 'c6'), k))
+        SETTINGS optimize_move_to_prewhere = 0
+        FORMAT Null
+    </query>
+
+    <!-- Decimal result on a 125-value column. -->
+    <query>
+        SELECT sum(toDecimal64(d, 2)) FROM lc_args FORMAT Null
+    </query>
+
+    <!-- Map result with 49% distinct values per block: the most distinct block that is computed once per value. -->
+    <query>
+        SELECT sum(length(mapKeys(extractKeyValuePairs(toLowCardinality(concat('k=', toString(intDiv(number * 100, 204)), ',v=x')), '=', ','))))
+        FROM numbers(10000000)
+        FORMAT Null
+    </query>
+
+    <!-- 62% distinct values per block: computed once per row, as before. -->
+    <query>
+        SELECT sum(length(mapKeys(extractKeyValuePairs(toLowCardinality(concat('k=', toString(intDiv(number * 100, 160)), ',v=x')), '=', ','))))
+        FROM numbers(10000000)
+        FORMAT Null
+    </query>
+
+    <!-- Array result: computed once per row, as before. -->
+    <query>
+        SELECT sum(length(splitByChar('1', k))) FROM lc_args WHERE id &lt; 15000000 FORMAT Null
+    </query>
+
+    <drop_query>
+        DROP DICTIONARY IF EXISTS lc_arg_dict;
+    </drop_query>
+    <drop_query>
+        DROP TABLE IF EXISTS lc_arg_dict_source;
+    </drop_query>
+    <drop_query>
+        DROP TABLE IF EXISTS lc_args;
+    </drop_query>
+</test>

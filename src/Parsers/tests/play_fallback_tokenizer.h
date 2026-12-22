@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <string>
 #include <vector>
+#include <Common/VectorWithMemoryTracking.h>
 
 /** C++ port of `fallbackTokenize` from `programs/server/play.html` - the plain-JS tokenizer the Web
   * UI uses on the request path when the WASM lexer cannot produce a token list (WebAssembly is
@@ -37,9 +38,9 @@ struct Token
     std::string text;
 };
 
-inline std::vector<Token> tokenize(const std::string & text)
+inline DB::VectorWithMemoryTracking<Token> tokenize(const std::string & text)
 {
-    std::vector<Token> tokens;
+    DB::VectorWithMemoryTracking<Token> tokens;
     size_t i = 0;
     const size_t n = text.size();
 

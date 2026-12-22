@@ -17,7 +17,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/TypeTree.h>
 #include <Common/FieldVisitorToCastedLiteral.h>
-#include <Parsers/parseFieldFromCastedLiteral.h>
+#include <DataTypes/parseFieldFromCastedLiteral.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
@@ -327,7 +327,7 @@ static DataTypePtr create(const ASTPtr & arguments)
     AggregateFunctionProperties properties;
     AggregateFunctionPtr function = AggregateFunctionFactory::instance().get(function_name, action, argument_types, params_row, properties);
 
-    return std::make_shared<DataTypeAggregateFunction>(function, argument_types, params_row, version);
+    return make_intrusive<DataTypeAggregateFunction>(function, argument_types, params_row, version);
 }
 
 /// `choose_version` returns the version to pin on a versioned aggregate function type, or nothing
@@ -353,7 +353,7 @@ static void setVersionToAggregateFunctionsImpl(
         if (aggregate_function_type->hasExplicitVersion() && aggregate_function_type->getVersion() == new_version)
             return column_type;
 
-        auto new_type = std::make_shared<DataTypeAggregateFunction>(
+        auto new_type = make_intrusive<DataTypeAggregateFunction>(
             function, aggregate_function_type->getArgumentsDataTypes(), aggregate_function_type->getParameters(), new_version);
 
         /// A custom name is part of the observable type and must survive the replacement. The only
