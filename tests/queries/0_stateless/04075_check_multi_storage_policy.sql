@@ -18,3 +18,5 @@ DROP TABLE IF EXISTS test_policy;
 CREATE TABLE test_policy (id UInt64)
     ENGINE = MergeTree() ORDER BY id
 SETTINGS  storage_policy = 'default';
+
+DROP TABLE test_policy;
