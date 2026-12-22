@@ -6,6 +6,7 @@
 
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/StreamColumnsUtils.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/WindowFunctionsUtils.h>
 #include <Analyzer/traverseQueryTree.h>
@@ -43,6 +44,16 @@ void rejectIf(bool condition, std::string_view construct)
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "{} is not supported over an unbounded STREAM", construct);
 }
 
+bool hasStreamColumnInGroupBy(const QueryNode & query_node)
+{
+    bool has_stream_column = false;
+    traverseQueryTree(query_node.getGroupByNode(),
+        [](const QueryTreeNodePtr & parent, const QueryTreeNodePtr &) { return !isQueryOrUnionNode(parent); },
+        [&](const QueryTreeNodePtr & node) { has_stream_column |= tryGetStreamColumnOfFunctionNode(node).has_value(); });
+
+    return has_stream_column;
+}
+
 void validateStreamingAggregation(const QueryTreeNodePtr & query_tree)
 {
     const auto & query_node = query_tree->as<QueryNode &>();
@@ -57,6 +68,7 @@ void validateStreamingAggregation(const QueryTreeNodePtr & query_tree)
     rejectIf(grid && grid->slide != grid->size, "GROUP BY, HAVING or an aggregate function with a HOP window");
     rejectIf(query_node.isGroupByWithTotals(), "WITH TOTALS");
     rejectIf(query_node.isGroupByWithRollup() || query_node.isGroupByWithCube() || query_node.isGroupByWithGroupingSets(), "ROLLUP, CUBE or GROUPING SETS");
+    rejectIf(hasStreamColumnInGroupBy(query_node), "A stream column in a GROUP BY key");
     rejectIf(settings[Setting::group_by_overflow_mode] != OverflowMode::THROW, "The setting group_by_overflow_mode other than throw");
 }
 

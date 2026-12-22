@@ -76,9 +76,9 @@ REGISTER_FUNCTION(StreamColumnAccessor)
     FunctionDocumentation::Description description = R"(
 Returns the time attribute of the current row of a stream: its event time.
 
-For a row of a table read with `STREAM ... WATERMARK FOR column AS expression` it is the value of that column.
-For a row that a window aggregation returns it is the last moment of its window: `windowEnd()` minus one unit of the type.
-The value is not a column of a table, so the function cannot be used in `PREWHERE`.
+A row has a time attribute when its stream is read with `STREAM ... WATERMARK FOR column AS expression`.
+For a row of the table it is the value of that column.
+For a row that an operation over the stream returns, such as an aggregation, it is the time that the operation gives to its result.
     )";
     FunctionDocumentation::Syntax syntax = "timeAttribute()";
     FunctionDocumentation::Arguments arguments = {};
@@ -132,14 +132,9 @@ REGISTER_FUNCTION(WindowStart)
     FunctionDocumentation::Description description = R"(
 Returns the start of the window of the current row of a stream. The start belongs to the window.
 
-A stream has windows when it is read with `STREAM ... WATERMARK ... TUMBLE` or `STREAM ... WATERMARK ... HOP`.
-Only the rows that a window aggregation returns have a window. For other rows the function throws an exception.
-
-A window aggregation is a `GROUP BY`, or an aggregate function without it, over a stream with windows.
-It returns one row per window and key when the watermark passes the end of the window.
-A window without rows returns nothing, and the last window stays open until a later row moves the watermark.
-A row whose window is already returned is dropped.
-An aggregation over `HOP` windows is not supported yet.
+A stream has windows when it is read with a window clause, such as `STREAM ... WATERMARK ... TUMBLE`.
+A row has a window when an operation over the windows of the stream returns it, such as an aggregation.
+For a row without a window the function throws an exception.
     )";
     FunctionDocumentation::Syntax syntax = "windowStart()";
     FunctionDocumentation::Arguments arguments = {};
@@ -194,14 +189,9 @@ REGISTER_FUNCTION(WindowEnd)
     FunctionDocumentation::Description description = R"(
 Returns the end of the window of the current row of a stream. The end does not belong to the window.
 
-A stream has windows when it is read with `STREAM ... WATERMARK ... TUMBLE` or `STREAM ... WATERMARK ... HOP`.
-Only the rows that a window aggregation returns have a window. For other rows the function throws an exception.
-
-A window aggregation is a `GROUP BY`, or an aggregate function without it, over a stream with windows.
-It returns one row per window and key when the watermark passes the end of the window.
-A window without rows returns nothing, and the last window stays open until a later row moves the watermark.
-A row whose window is already returned is dropped.
-An aggregation over `HOP` windows is not supported yet.
+A stream has windows when it is read with a window clause, such as `STREAM ... WATERMARK ... TUMBLE`.
+A row has a window when an operation over the windows of the stream returns it, such as an aggregation.
+For a row without a window the function throws an exception.
     )";
     FunctionDocumentation::Syntax syntax = "windowEnd()";
     FunctionDocumentation::Arguments arguments = {};

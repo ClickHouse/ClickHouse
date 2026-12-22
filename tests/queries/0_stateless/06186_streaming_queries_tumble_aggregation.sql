@@ -50,6 +50,9 @@ SELECT k, count() FROM t_tumble_aggregation STREAM WATERMARK FOR ts AS ts TUMBLE
 SELECT k, count() FROM t_tumble_aggregation STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE GROUP BY k WITH ROLLUP; -- { serverError ILLEGAL_STREAM }
 SELECT k, count() FROM t_tumble_aggregation STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE GROUP BY k SETTINGS group_by_overflow_mode = 'any'; -- { serverError ILLEGAL_STREAM }
 
+-- timeAttribute() cannot be in a GROUP BY key: in the result it is the time of the window, not of an input row.
+SELECT count() FROM t_tumble_aggregation STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE GROUP BY toSecond(timeAttribute()); -- { serverError ILLEGAL_STREAM }
+
 -- A row is late when the watermark has closed its window before the row arrives: such a row is dropped.
 -- A row behind the watermark in a window that is still open is counted. With blocks of one row every row arrives on its own.
 CREATE TABLE t_tumble_aggregation_late (ts DateTime('UTC'), x UInt64)
