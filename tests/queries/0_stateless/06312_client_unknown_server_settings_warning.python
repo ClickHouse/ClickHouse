@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# A fake server sends settings unknown to clickhouse-client in its Hello packet. The client skips them,
+# warns with at most 3 names, each cut to 128 bytes, and runs the query.
+
+import os
+import sys
+
+CURDIR = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(CURDIR, "helpers"))
+
+from fake_native_server import runClientAgainstFakeServer
+
+END_OF_STREAM = b"\x05"
+
+settings = ["unknown_" + "x" * 200, "max_threads"] + [f"unknown_setting_{i}" for i in range(1, 5)]
+output = runClientAgainstFakeServer(END_OF_STREAM, settings=settings)
+assert "Exception" not in output, output
+print(output.strip())
