@@ -685,12 +685,13 @@ SELECT id FROM t_exists_alter_compact WHERE mapContains(m, toInt64(1)) ORDER BY 
 SYSTEM START MERGES t_exists_alter_compact;
 DROP TABLE t_exists_alter_compact;
 
-SELECT '=== 10. Trivial ALIAS column with ALIAS-only SELECT grant does not fail with ACCESS_DENIED ===';
+SELECT '=== 10. Narrow SELECT grants (ALIAS-only and m.keys-only) do not fail with ACCESS_DENIED ===';
 
 DROP TABLE IF EXISTS t_exists_alias_grant;
 CREATE TABLE t_exists_alias_grant
 (
     m Map(LowCardinality(String), String),
+    m_plain Map(String, String),
     a Map(LowCardinality(String), String) ALIAS m
 )
 ENGINE = MergeTree ORDER BY tuple()
@@ -699,14 +700,15 @@ SETTINGS
     map_serialization_version = 'with_buckets',
     map_serialization_version_for_zero_level_parts = 'with_buckets';
 
-INSERT INTO t_exists_alias_grant (m) VALUES ({'a': 'value'});
+INSERT INTO t_exists_alias_grant (m, m_plain) VALUES ({'a': 'value'}, {'a': 'value'});
 
 DROP USER IF EXISTS {CLICKHOUSE_DATABASE:Identifier};
 CREATE USER {CLICKHOUSE_DATABASE:Identifier};
-GRANT SELECT(a) ON t_exists_alias_grant TO {CLICKHOUSE_DATABASE:Identifier};
+GRANT SELECT(a), SELECT(`m_plain.keys`) ON t_exists_alias_grant TO {CLICKHOUSE_DATABASE:Identifier};
 
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT has(a, 'a'), notHas(a, 'a') FROM t_exists_alias_grant SETTINGS optimize_functions_to_subcolumns = 0, optimize_rewrite_has_to_in = 0, enable_parallel_replicas = 0;
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT has(a, 'a'), notHas(a, 'a') FROM t_exists_alias_grant SETTINGS optimize_functions_to_subcolumns = 1, optimize_rewrite_has_to_in = 0, enable_parallel_replicas = 0;
+EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT mapContains(m_plain, 'a'), mapContainsKey(m_plain, 'a'), has(m_plain, 'a'), notHas(m_plain, 'a') FROM t_exists_alias_grant SETTINGS optimize_functions_to_subcolumns = 1, optimize_rewrite_has_to_in = 0, enable_parallel_replicas = 0;
 
 DROP USER {CLICKHOUSE_DATABASE:Identifier};
 DROP TABLE t_exists_alias_grant;

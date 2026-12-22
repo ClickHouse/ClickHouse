@@ -106,6 +106,7 @@
 1	1
 2	0
 1
-=== 10. Trivial ALIAS column with ALIAS-only SELECT grant does not fail with ACCESS_DENIED ===
+=== 10. Narrow SELECT grants (ALIAS-only and m.keys-only) do not fail with ACCESS_DENIED ===
 1	0
 1	0
+1	1	1	0

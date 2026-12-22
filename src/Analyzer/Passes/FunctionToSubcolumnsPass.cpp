@@ -808,12 +808,10 @@ bool tryOptimizeMapKeyContainsToSubcolumn(
         || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationMap::isKeyExistsSubcolumn, column.type))
         return false;
 
-    /// When `getTypedNodesForOptimization` followed a trivial `ALIAS` chain (e.g. `a ALIAS m`),
-    /// replacing `has(a, 'k')` with `m.exists_k` drops the alias from required columns so access
-    /// checks authorize `m` instead of `a`. Skip the rewrite if the caller lacks `SELECT` access
-    /// on the rewritten target column (e.g. `GRANT SELECT(a)` without `GRANT SELECT(m)`).
-    if (const auto * original_arg = function_arguments_nodes[0]->as<ColumnNode>();
-        original_arg && original_arg->hasExpression())
+    /// Only rewrite to `m.exists_<key>` if the caller holds `SELECT` privilege on the rewritten target
+    /// column (matching `ColumnsDescription::getRequiredColumnsForAccessCheck`). Otherwise fall back so
+    /// queries authorized via an `ALIAS` grant (`GRANT SELECT(a)`) or an explicit subcolumn grant
+    /// (`GRANT SELECT(`m.keys`)`) do not fail with `ACCESS_DENIED`.
     {
         const auto & table_id = storage->getStorageID();
         const auto access_rights = ctx.context->getAccess()->getAccessRightsWithImplicit();
