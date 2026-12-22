@@ -461,7 +461,7 @@ Enabled by default.
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.4"},{"label": "1"},{"label": "Ignore unnecessary fields and not parse them. Enabling this may not throw exceptions on json strings of invalid format or with duplicated fields"}]}]}/>
 
-Ignore unnecessary fields and not parse them. Enabling this may not throw exceptions on json strings of invalid format or with duplicated fields
+Ignore unnecessary fields and not parse them. Enabling this may not throw exceptions on json strings of invalid format or with duplicated fields. It has no effect when `input_format_skip_unknown_fields` is disabled.
 
 ## input_format_json_infer_array_of_dynamic_from_array_of_different_types {#input_format_json_infer_array_of_dynamic_from_array_of_different_types}
 
@@ -1138,6 +1138,20 @@ On the server, the file must be inside the `user_files` directory, and a relativ
 Since version 26.12, a query that writes the file requires the `WRITE ON FILE` grant and is refused in readonly mode
 (`readonly` above 0, which every HTTP GET request implies), as for `rename_files_after_processing`.
 
+The server also refuses it where the data is read without a user, for example:
+
+- streaming engines (`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`) consuming in the background;
+- the sources of dictionaries;
+- queries replayed by `ON CLUSTER`.
+
+To keep the records a streaming engine cannot parse, remove this setting and set the engine's error handling mode to `stream`:
+
+- `kafka_handle_error_mode` for `Kafka`;
+- `rabbitmq_handle_error_mode` for `RabbitMQ`;
+- `nats_handle_error_mode` for `NATS`;
+- `pulsar_handle_error_mode` for `Pulsar`;
+- `handle_error_mode` for `FileLog`.
+
 ## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -1147,6 +1161,8 @@ Since version 26.12, a query that writes the file requires the `WRITE ON FILE` g
 Enables or disables skipping the repeated occurrences of a field within one row of input data.
 
 When enabled, a field that appears more than once in a row keeps its first value and its other occurrences are skipped, instead of throwing the `Duplicate field found` exception. Schema inference then infers the type of such a field from its first value.
+
+While `input_format_json_ignore_unnecessary_fields` and `input_format_skip_unknown_fields` are enabled (the default), `JSONEachRow` does not check the fields that follow once all columns of a row were read, so a field repeated there is skipped even when this setting is disabled.
 
 Supported formats:
 
@@ -1184,6 +1200,14 @@ Possible values:
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": ""},{"label": "New setting for the `SQLite` input format: the name of the table to read."}]}]}/>
 
 Name of the table in SQLite input from which to read data. If empty, the first table from the SQLite database is used.
+
+## input_format_text_batch_parsing {#input_format_text_batch_parsing}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "New setting. The data of the `CSV` and `TabSeparated` formats is parsed in batches of rows, which is faster."}]}]}/>
+
+Parse the data of the `CSV` and `TabSeparated` families of formats in batches of rows: the boundaries of all fields of the next several dozen rows are found first, and then the values are converted one column after another. It is faster than parsing one field after another. The parsed data and the errors do not depend on this setting.
 
 ## input_format_try_infer_dates {#input_format_try_infer_dates}
 

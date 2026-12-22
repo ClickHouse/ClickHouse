@@ -379,7 +379,7 @@ def setup_build_caches_env(info):
 THINLTO_CACHE_S3_PATH = f"{Settings.S3_ARTIFACT_BUCKET}/ccache/thinlto_cache"
 THINLTO_CACHE_DIR = f"{temp_dir}/thinlto_cache"
 THINLTO_CACHE_MARKER = f"{temp_dir}/thinlto_cache.restored"
-# How many commits of the build's master history a restore tries before the newest archive.
+# How many commits of the build's history a restore tries before the newest archive.
 THINLTO_CACHE_ANCESTORS = 10
 
 
@@ -429,7 +429,7 @@ def records_access_time(directory):
 
 
 def download_thinlto_cache(info, release_type, official):
-    """Downloads the archive of the nearest cache of this build's master history. Returns its path, or None."""
+    """Downloads the archive of the cache of this build's commit or its nearest ancestor. Returns its path, or None."""
     cache_name = thinlto_cache_name(release_type, official)
     os.makedirs(THINLTO_CACHE_DIR, exist_ok=True)
     publishes = info.pr_number == 0
@@ -444,8 +444,11 @@ def download_thinlto_cache(info, release_type, official):
         return None
     archive = f"{temp_dir}/thinlto_cache_{release_type}.tar.zst"
     # lld keys a module's entry on the modules it imports, so the archive of the
-    # nearest commit of this build's master history misses the fewest entries.
-    commits = (info.get_kv_data("master_track_commits_sha") or [])[:THINLTO_CACHE_ANCESTORS]
+    # nearest commit of this build's history misses the fewest entries.
+    history_key = "thinlto_cache_commits_sha" if info.is_merge_queue_event else "master_track_commits_sha"
+    history = (info.get_kv_data(history_key) or [])[:THINLTO_CACHE_ANCESTORS]
+    # A master commit's merge queue build has published the cache of the same tree.
+    commits = ([info.sha] if publishes else []) + history
     for name in [f"{cache_name}/{sha}" for sha in commits] + [cache_name]:
         if S3.copy_file_from_s3(
             s3_path=f"{THINLTO_CACHE_S3_PATH}/{name}.tar.zst",
@@ -923,6 +926,7 @@ def main():
             plain_rewritable_dir = f"{Utils.cwd()}/ci/tmp/windows-plain-rewritable"
             cache_dir = f"{Utils.cwd()}/ci/tmp/windows-cache"
             self_extracting_dir = f"{Utils.cwd()}/ci/tmp/windows-self-extracting"
+            server_dir = f"{Utils.cwd()}/ci/tmp/windows-server"
             # A check of the output takes it with `out="$(...)" && test "$out" = ...` rather than
             # `test "$(...)" = ...`: the status of a command substitution inside an argument is
             # discarded, so a process that prints the expected result and then fails would pass.
@@ -1103,6 +1107,19 @@ def main():
                     f" ALTER TABLE t UNFREEZE WITH NAME 's' FORMAT Null;"
                     f" DROP TABLE t SYNC\""
                     f" && test -z \"$(find {freeze_dir}/store {freeze_dir}/shadow -type f ! -name increment.txt)\"",
+                ),
+                # The server, which is the only program of the binary that listens: its startup,
+                # the accept loops of its protocols and its shutdown are on no path that
+                # `clickhouse-local` takes. The script starts it without a configuration file,
+                # queries it over HTTP from the host and over the native protocol with
+                # `clickhouse.exe client`, stops it with `SYSTEM SHUTDOWN`, which must make it exit
+                # with 0, and starts it again on the data that it has left, with a configuration
+                # file, a log file and a pid file given by their Windows paths.
+                (
+                    "clickhouse.exe server",
+                    f"{wine_env} ./utils/windows-selftest/server.sh"
+                    f" {server_dir} \"$({wine_env} winepath -w {server_dir})\""
+                    f" wine {build_dir}/programs/clickhouse.exe",
                 ),
             ]
             # Run all of them even after one fails: while the port is being brought up every
