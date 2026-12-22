@@ -15,11 +15,13 @@
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
+#include <base/scope_guard.h>
 
 #include <fmt/ranges.h>
 
 #include <algorithm>
 #include <atomic>
+#include <exception>
 #include <filesystem>
 #include <optional>
 #include <set>
@@ -491,6 +493,11 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
         uint64_t digest = 0;
         size_t nodes_read = 0;
         size_t path_size = 0;
+        const int exceptions_at_start = std::uncaught_exceptions();
+        SCOPE_EXIT({
+            if (std::uncaught_exceptions() > exceptions_at_start)
+                reader.stopTakingChunks();
+        });
         while (stream.readNodePathSize(path_size))
         {
             const size_t batch_idx = num_chunks ? stream.currentChunk() : nodes_read / SNAPSHOT_LOAD_BATCH_NODES;
