@@ -148,6 +148,7 @@
 #include <Common/SipHash.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
+#include <Common/DateLUTImpl.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
@@ -1672,18 +1673,18 @@ void QueryFuzzer::fuzzWindowFrame(ASTWindowDefinition & def)
     {
         case 0: {
             const auto r = fuzz_rand() % 3;
-            def.frame_type = r == 0 ? WindowFrame::FrameType::ROWS
-                : r == 1            ? WindowFrame::FrameType::RANGE
-                                    : WindowFrame::FrameType::GROUPS;
+            def.frame_type = r == 0 ? WindowFrameType::ROWS
+                : r == 1            ? WindowFrameType::RANGE
+                                    : WindowFrameType::GROUPS;
             break;
         }
         case 1: {
             const auto r = fuzz_rand() % 3;
-            def.frame_begin_type = r == 0 ? WindowFrame::BoundaryType::Unbounded
-                : r == 1                  ? WindowFrame::BoundaryType::Current
-                                          : WindowFrame::BoundaryType::Offset;
+            def.frame_begin_type = r == 0 ? WindowFrameBoundaryType::Unbounded
+                : r == 1                  ? WindowFrameBoundaryType::Current
+                                          : WindowFrameBoundaryType::Offset;
 
-            if (def.frame_begin_type == WindowFrame::BoundaryType::Offset)
+            if (def.frame_begin_type == WindowFrameBoundaryType::Offset)
             {
                 // The offsets are fuzzed normally through 'children'.
                 def.setOrReplace(def.frame_begin_offset, make_intrusive<ASTLiteral>(getRandomField(0)));
@@ -1696,11 +1697,11 @@ void QueryFuzzer::fuzzWindowFrame(ASTWindowDefinition & def)
         }
         case 2: {
             const auto r = fuzz_rand() % 3;
-            def.frame_end_type = r == 0 ? WindowFrame::BoundaryType::Unbounded
-                : r == 1                ? WindowFrame::BoundaryType::Current
-                                        : WindowFrame::BoundaryType::Offset;
+            def.frame_end_type = r == 0 ? WindowFrameBoundaryType::Unbounded
+                : r == 1                ? WindowFrameBoundaryType::Current
+                                        : WindowFrameBoundaryType::Offset;
 
-            if (def.frame_end_type == WindowFrame::BoundaryType::Offset)
+            if (def.frame_end_type == WindowFrameBoundaryType::Offset)
             {
                 def.setOrReplace(def.frame_end_offset, make_intrusive<ASTLiteral>(getRandomField(0)));
             }
@@ -1721,8 +1722,8 @@ void QueryFuzzer::fuzzWindowFrame(ASTWindowDefinition & def)
         default: break;
     }
 
-    if (def.frame_type == WindowFrame::FrameType::RANGE && def.frame_begin_type == WindowFrame::BoundaryType::Unbounded
-        && def.frame_begin_preceding && def.frame_end_type == WindowFrame::BoundaryType::Current)
+    if (def.frame_type == WindowFrameType::RANGE && def.frame_begin_type == WindowFrameBoundaryType::Unbounded
+        && def.frame_begin_preceding && def.frame_end_type == WindowFrameBoundaryType::Current)
     {
         def.frame_is_default = true; /* NOLINT clang-tidy could you just shut up please */
     }
@@ -1789,10 +1790,59 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
         }
     }
 
+    /// A Keeper path from the statement makes the copy share the original's state; a suffix puts it beside the original, not under it
+    if (storage.settings)
+    {
+        const bool is_kafka = engine_name == "Kafka";
+        const bool is_queue = engine_name == "S3Queue" || engine_name == "AzureQueue";
+        const bool is_paimon = startsWith(engine_name, "Paimon");
+        for (auto & change : storage.settings->changes)
+        {
+            const bool is_keeper_path = (is_kafka && change.name == "kafka_keeper_path")
+                || (is_queue && (change.name == "keeper_path" || change.name == "s3queue_keeper_path"))
+                || (is_paimon && change.name == "paimon_keeper_path");
+            if (!is_keeper_path || change.value.getType() != Field::Types::String)
+                continue;
+            String path = change.value.safeGet<String>();
+            while (path.ends_with('/'))
+                path.pop_back();
+            if (path.empty())
+                continue;
+            /// A copy of a copy gets a new suffix, not a second one
+            const size_t pos = path.rfind("_fuzz_");
+            if (pos != String::npos && pos + strlen("_fuzz_") < path.size()
+                && path.find_first_not_of("0123456789", pos + strlen("_fuzz_")) == String::npos)
+                path.resize(pos);
+            change.value = path + "_fuzz_" + std::to_string(fuzz_rand());
+        }
+    }
+
     /// Swap the format, compression, partition strategy and structure of `File`, `URL`, `S3`, `Kafka` ..., and redraw
     /// the parameters of the engines the test created, before any engine swap below
     fuzzStorageArguments(*storage.engine, storage.settings);
     fuzzExistingEngineParameters(storage);
+
+    /// A small pool of root paths, so tables sometimes share one
+    auto random_keeper_map_root = [this] { return "/fuzz_keeper_map_" + std::to_string(fuzz_rand() % 1000); };
+
+    /// A `KeeperMap` root holds the rows, so a copy needs its own
+    if (engine_name == "KeeperMap" && storage.engine->arguments && !storage.engine->arguments->children.empty())
+        storage.engine->arguments->children.front() = make_intrusive<ASTLiteral>(random_keeper_map_root());
+
+    /// A named collection can give a `Kafka` copy the original's Keeper path and replica. An empty path
+    /// makes the engine refuse a Keeper-backed copy and leaves a copy without Keeper offsets as it is
+    if (engine_name == "Kafka" && storage.engine->arguments && !storage.engine->arguments->children.empty()
+        && storage.engine->arguments->children.front()->as<ASTIdentifier>()
+        && !(storage.settings && storage.settings->changes.tryGet("kafka_keeper_path")))
+    {
+        if (!storage.settings)
+        {
+            auto new_settings = make_intrusive<ASTSetQuery>();
+            new_settings->is_standalone = false;
+            storage.set(storage.settings, new_settings);
+        }
+        storage.settings->changes.setSetting("kafka_keeper_path", String());
+    }
 
     /// At most one engine swap per call, so the swaps below don't overwrite each other
     bool engine_swapped = false;
@@ -2069,8 +2119,7 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
             }
             else if (new_engine == "KeeperMap")
             {
-                /// A small pool of root paths, so tables sometimes share one
-                arguments->children.push_back(make_intrusive<ASTLiteral>("/fuzz_keeper_map_" + std::to_string(fuzz_rand() % 1000)));
+                arguments->children.push_back(make_intrusive<ASTLiteral>(random_keeper_map_root()));
                 if (fuzz_rand() % 3 == 0)
                     arguments->children.push_back(make_intrusive<ASTLiteral>(UInt64(fuzz_rand() % 100)));
                 primary_key = make_intrusive<ASTIdentifier>(pickRandomly(fuzz_rand, key_candidates));
@@ -2885,8 +2934,9 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
         /// without either, this hits the "ORDER BY or PRIMARY KEY required" rejection
         if (fuzz_rand() % 100 == 0)
             drop_storage_clause(create.storage->order_by);
-        /// No ENGINE clause falls back to the `default_table_engine` setting
-        if (fuzz_rand() % 100 == 0)
+        /// No ENGINE clause falls back to the `default_table_engine` setting. A copy `AS <table>` would get the source's
+        /// engine with its arguments and settings instead, its Keeper path included
+        if (fuzz_rand() % 100 == 0 && create.as_table.empty())
             drop_storage_clause(create.storage->engine);
 
         /// TTL rules are applied in the order they are declared, so permuting them changes
@@ -3160,6 +3210,8 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
         return;
     }
     create.setTable(new_name);
+    if (!register_fuzzed_tables)
+        return;
 
     SipHash sip_hash;
     sip_hash.update(original_name);

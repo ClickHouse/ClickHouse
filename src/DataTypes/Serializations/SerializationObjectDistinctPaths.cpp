@@ -171,7 +171,17 @@ void SerializationObjectDistinctPaths::deserializeBinaryBulkStatePrefix(
     DeserializeBinaryBulkSettings & settings, DeserializeBinaryBulkStatePtr & state, SubstreamsDeserializeStatesCache * cache) const
 {
     auto object_distinct_paths_state = std::make_shared<DeserializeBinaryBulkStateObjectDistinctPaths>();
-    object_distinct_paths_state->object_structure_state = SerializationObject::deserializeObjectStructureStatePrefix(settings, cache);
+    if (settings.data_part_type == MergeTreeDataPartType::Wide)
+    {
+        /// Queries do not read the statistics of Wide parts, so a structure cached by another subcolumn may lack them.
+        const bool read_statistics = std::exchange(settings.read_statistics, true);
+        object_distinct_paths_state->object_structure_state = SerializationObject::deserializeObjectStructureStatePrefix(settings, nullptr);
+        settings.read_statistics = read_statistics;
+    }
+    else
+    {
+        object_distinct_paths_state->object_structure_state = SerializationObject::deserializeObjectStructureStatePrefix(settings, cache);
+    }
     if (!object_distinct_paths_state->object_structure_state)
         return;
 
@@ -242,8 +252,20 @@ void SerializationObjectDistinctPaths::deserializeBinaryBulkWithMultipleStreams(
     {
         for (const auto & path : typed_paths)
             paths_column.insertData(path.data(), path.size());
+
+        /// Wide parts count the non-null values of each dynamic path over all written rows, so 0 means the part has none.
+        const ColumnObject::Statistics * statistics
+            = settings.data_part_type == MergeTreeDataPartType::Wide ? object_structure_state->statistics.get() : nullptr;
         for (const auto & path : *object_structure_state->sorted_dynamic_paths)
+        {
+            if (statistics)
+            {
+                auto it = statistics->dynamic_paths_statistics.find(path);
+                if (it != statistics->dynamic_paths_statistics.end() && it->second == 0)
+                    continue;
+            }
             paths_column.insertData(path.data(), path.size());
+        }
         object_distinct_paths_state->insert_dynamic_and_typed_paths = false;
     }
 
