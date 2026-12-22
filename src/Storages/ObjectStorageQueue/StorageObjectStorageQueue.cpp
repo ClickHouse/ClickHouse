@@ -1431,22 +1431,6 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             /*no_destination=*/ true,
             /*async_insert*/ is_deduplication_v2);
         auto block_io = interpreter.execute();
-        /// The batch's destination is fixed when the insert pipeline is built above: derive whether
-        /// its rows are durable from the pipeline's sinks and the views the builder attached.
-        bool batch_rows_persisted = false;
-        for (const auto & processor : block_io.pipeline.getProcessors())
-        {
-            /// A real storage sink consumes the rows durably; `NullSinkToStorage` is the
-            /// no-destination terminal, and generic pipeline terminals (EmptySink) discard the data.
-            if (auto * sink = dynamic_cast<SinkToStorage *>(processor.get()))
-                batch_rows_persisted = batch_rows_persisted || dynamic_cast<NullSinkToStorage *>(sink) == nullptr;
-        }
-        /// A view writing to a `Null` table ends in the same `NullSinkToStorage` as the no-views
-        /// fallback, so the sinks alone cannot tell the cases apart: a view attached by the builder
-        /// consumes the rows (its `Null` target discards them on purpose), so the batch is persisted.
-        if (auto dependencies = interpreter.getInsertDependenciesBuilder())
-            batch_rows_persisted = batch_rows_persisted || dependencies->isViewsInvolved();
-
         /// A chain without views discards the rows, while the batch still commits its files as processed.
         const auto & insert_dependencies = block_io.pipeline.getResources().insert_dependencies_holders;
         if (std::ranges::none_of(insert_dependencies, [](const auto & dependencies) { return dependencies && dependencies->isViewsInvolved(); }))
@@ -1572,8 +1556,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
                     *metadata,
                     transaction_start_time,
                     message,
-                    error_code,
-                    batch_rows_persisted);
+                    error_code);
 
                 file_iterator->releaseFinishedBuckets(processor_ids);
                 file_iterator->refreshExpiringBucketLocks();
@@ -1609,7 +1592,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             throw Exception(ErrorCodes::FAULT_INJECTED, "Failed after insert");
         });
 
-        commit(/*insert_succeeded=*/ true, rows, sources, *metadata, transaction_start_time, {}, 0, batch_rows_persisted);
+        commit(/*insert_succeeded=*/ true, rows, sources, *metadata, transaction_start_time, {}, 0);
         file_iterator->releaseFinishedBuckets(processor_ids);
         file_iterator->refreshExpiringBucketLocks();
 
