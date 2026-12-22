@@ -1,0 +1,15 @@
+<test>
+    <!-- Two LEFT JOINs from a small table into a large one, without column statistics: both build the small side. -->
+    <create_query>CREATE TABLE t1 (k LowCardinality(String), ts Int64, v Int8, w LowCardinality(String)) ENGINE = MergeTree ORDER BY (ts, k) SETTINGS auto_statistics_types = ''</create_query>
+    <create_query>CREATE TABLE t2 (k LowCardinality(String), a Int64, b Int64, x Int64) ENGINE = MergeTree ORDER BY (k, a) SETTINGS auto_statistics_types = ''</create_query>
+
+    <fill_query>INSERT INTO t1 SELECT concat('h', toString(number % 4)), number * 23, toInt8(number % 3), concat('i', toString(number % 50)) FROM numbers(6000000)</fill_query>
+    <fill_query>INSERT INTO t2 SELECT concat('h', toString((n * 23 + 5) % 4)), (n * 23 + 5) * 23, (n * 23 + 1) * 23, n FROM (SELECT number AS n FROM numbers(250000))</fill_query>
+    <fill_query>OPTIMIZE TABLE t1 FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE t2 FINAL</fill_query>
+
+    <query>SELECT y2.w, y1.v, count(), sum(t2.x) FROM t2 LEFT JOIN t1 AS y1 ON y1.k = t2.k AND y1.ts = t2.b LEFT JOIN t1 AS y2 ON y2.k = t2.k AND y2.ts = t2.a GROUP BY ALL FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS t1</drop_query>
+    <drop_query>DROP TABLE IF EXISTS t2</drop_query>
+</test>

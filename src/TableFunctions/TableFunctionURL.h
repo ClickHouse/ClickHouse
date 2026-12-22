@@ -55,7 +55,7 @@ public:
         bool is_replayed_definition = false,
         bool replace_not_overridable = false)
     {
-        if (auto collection = tryGetNamedCollectionWithOverrides(args, context, true, nullptr, nullptr, nullptr, is_replayed_definition))
+        if (auto collection = tryGetNamedCollectionWithOverrides(args, context, urlSecretArguments(0), true, nullptr, nullptr, nullptr, is_replayed_definition))
         {
             /// In case of named collection, just add key-value pairs "format='...', structure='...'"
             /// at the end of arguments to override existed format and structure with "auto" values.
@@ -99,6 +99,12 @@ public:
     }
 
 protected:
+    /// Whether the caller's `READ ON URL` bounds what the workers of `cluster_name` fetch after a redirect: they run as
+    /// the cluster user unless an interserver secret carries the caller's identity, so a filter bounds nothing there.
+    static bool callerGrantAppliesOnWorkers(const ContextPtr & context, const String & cluster_name);
+    /// Throws `ACCESS_DENIED` when `callerGrantAppliesOnWorkers` is false.
+    static void checkCallerGrantAppliesOnWorkers(const ContextPtr & context, const String & cluster_name);
+
     void parseArguments(const ASTPtr & ast, ContextPtr context) override;
     void parseArgumentsImpl(ASTs & args, const ContextPtr & context) override;
 
@@ -133,10 +139,10 @@ private:
 
     StoragePtr getStorage(
         const String & source, const String & format_, const ColumnsDescription & columns, ContextPtr global_context,
-        const std::string & table_name, const String & compression_method_, bool is_insert_query) const override;
+        const std::string & table_name, const String & compression_method_, bool is_insert_query, bool is_table_definition) const override;
 
     const char * getStorageEngineName() const override { return delegate_engine_name; }
-    std::string_view getFunctionURI() const override { return delegate ? delegate_function_uri : filename; }
+    String getFunctionURI() const override { return delegate ? delegate_function_uri : filename; }
 
     std::optional<String> tryGetFormatFromFirstArgument() override;
 };

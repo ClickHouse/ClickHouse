@@ -1,0 +1,18 @@
+2
+2
+inf
+-inf
+-1.7e308
+[-1.7e308,inf,1.7e308]
+[2,1.5,inf]
+nan
+[nan]
+1
+2
+[-inf,-inf]
+{'test':'+Inf at the rank'}	inf
+{'test':'-Inf at the rank'}	-inf
+{'test':'finite before +Inf'}	2
+{'test':'+Inf at the rank'}	inf
+{'test':'-Inf at the rank'}	-inf
+{'test':'finite before +Inf'}	2

@@ -62,6 +62,7 @@ private:
     M(BackupsIO, "BackupsIOThreadPool", BackupsIO) \
     M(FetchPartition, "MergeTreeFetchPartitionThreadPool", MergeTreeFetchPartition) \
     M(ActivePartsLoading, "MergeTreePartsLoaderThreadPool", MergeTreePartsLoader) \
+    M(SharedMergeTreeCacheHints, "SharedMergeTreeCacheHintsThreadPool", SharedMergeTreeCacheHints) \
     M(SnapshotCommit, "MergeTreeSnapshotCommitThreadPool", MergeTreeSnapshotCommit) \
     M(PartsCleaning, "MergeTreePartsCleanerThreadPool", MergeTreePartsCleaner) \
     M(OutdatedPartsLoading, "MergeTreeOutdatedPartsLoaderThreadPool", MergeTreeOutdatedPartsLoader) \
@@ -70,9 +71,10 @@ private:
     M(DatabaseCatalogDropTables, "DropTablesThreadPool", DatabaseCatalog) \
     M(DatabaseCatalogShutdownTables, "ShutdownTablesThreadPool", DatabaseCatalog) \
     M(MergeTreePrefixesDeserialization, "MergeTreePrefixesDeserializationThreadPool", MergeTreeSubcolumnsReader) \
+    M(MergeTreeIndexAnalysis, "MergeTreeIndexAnalysisThreadPool", MergeTreeIndexAnalysis) \
     M(DropDistributedCache, "DropDistributedCacheThreadPool", DropDistributedCache) \
     M(FormatParsing, "FormatParsingThreadPool", FormatParsing) \
-    M(ParquetEncoder, "ParquetEncoderThreadPool", ParquetEncoder) \
+    M(FormatEncoding, "FormatEncodingThreadPool", FormatEncoding) \
     M(AIRequest, "AIRequestThreadPool", AIRequest)
 
 #define DECLARE_STATIC_THREAD_POOL_GETTER(SUFFIX, NAME, METRIC) StaticThreadPool & get##SUFFIX##ThreadPool();
