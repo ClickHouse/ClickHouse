@@ -271,12 +271,14 @@ void addColumn(
 {
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
     {
-        const UInt8 * null_map = nullable->getNullMapData().data() + offset;
-        if (!outer_null_map)
+        auto nullable_map = nullable->tryGetNullMapData();
+        if (!nullable_map || !outer_null_map)
         {
+            const UInt8 * null_map = nullable_map ? nullable_map->data() + offset : outer_null_map;
             writer.add(nullable->getNestedColumn(), null_map, offset, num_values, parent_null_map);
             return;
         }
+        const UInt8 * null_map = nullable_map->data() + offset;
         PaddedPODArray<UInt8> merged(num_values);
         for (size_t i = 0; i < num_values; ++i)
             merged[i] = null_map[i] | outer_null_map[i];
@@ -1352,7 +1354,8 @@ Writer::Writer(const Type & schema_, const DataTypes & column_types, OutputStrea
     context->block_size = options.compression_block_size;
     context->enable_index = options.row_index_stride > 0;
     context->dictionary_key_size_threshold = options.dictionary_key_size_threshold;
-    context->timezone_offset.emplace(DateLUT::instance(options.timezone_name));
+    /// The name goes into the file as it is, for the readers of the file to resolve: no aliases here.
+    context->timezone_offset.emplace(DateLUT::instanceByCanonicalName(options.timezone_name));
     context->timezone_is_utc = context->timezone_offset->isUTC();
     static constexpr Int64 UTC_2015_01_01 = 1420070400;
     context->epoch_offset = UTC_2015_01_01 - (*context->timezone_offset)(UTC_2015_01_01);
@@ -1518,7 +1521,7 @@ ColumnPtr replaceTimestampsStoredAsEpoch(const ColumnPtr & column)
         auto nested = replaceTimestampsStoredAsEpoch(nullable->getNestedColumnPtr());
         if (nested == nullable->getNestedColumnPtr())
             return column;
-        return ColumnNullable::create(nested, nullable->getNullMapColumnPtr());
+        return ColumnNullable::create(nested, nullable->tryGetNullMapColumnPtr());
     }
     const auto * timestamps = checkAndGetColumn<ColumnDateTime64>(column.get());
     if (!timestamps)

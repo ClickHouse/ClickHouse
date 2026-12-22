@@ -740,7 +740,7 @@ EquivalenceClasses<String> remapEquivalences(
 {
     EquivalenceClasses<String> result;
     UnorderedSetWithMemoryTracking<const void *> visited_classes;
-    for (const auto & [member, class_ptr] : equivalences.getMemberToClassMap())
+    for (const auto & [member, class_ptr] : equivalences.getMembersInOrder())
     {
         if (!class_ptr || !visited_classes.insert(class_ptr.get()).second)
             continue;
@@ -1209,6 +1209,17 @@ VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntim
 VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntimeFilters(const ActionsDAG & dag, const String & filter_column_name)
 {
     return findAppliedRuntimeFilters(dag.tryFindInOutputs(filter_column_name));
+}
+
+VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, std::string_view>> findApplyFilterCalls(const ActionsDAG & dag)
+{
+    VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, std::string_view>> calls;
+    for (const auto & node : dag.getNodes())
+        if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base && node.function_base->getName() == "__applyFilter"
+            && node.children.size() >= 2)
+            if (const auto * label = typeid_cast<const ColumnConst *>(node.children.front()->column.get()))
+                calls.emplace_back(&node, label->getDataAt(0));
+    return calls;
 }
 
 }

@@ -6,6 +6,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseDatabaseAndTableName.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -125,9 +126,9 @@ bool ParserOptimizeQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
     return true;
 }
 
-std::map<String, Documentation> ParserOptimizeQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserOptimizeQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["OPTIMIZE"] =
     {
@@ -175,6 +176,8 @@ This is useful for:
 `DRY RUN` is only supported for [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) family tables. The `PARTS` keyword with a list of part names is required. All specified parts must exist, be active, and belong to the same partition.
 
 `DRY RUN` is incompatible with `FINAL` and `PARTITION`. It can be combined with `DEDUPLICATE` (with optional column specification) and `CLEANUP` (for `ReplacingMergeTree` tables).
+
+`DRY RUN` is rejected for tables with the `leader_election` setting enabled: the merge it performs writes and commits a temporary part on the table's shared object storage without the leadership fence that a regular `OPTIMIZE` holds.
 
 **Syntax**
 

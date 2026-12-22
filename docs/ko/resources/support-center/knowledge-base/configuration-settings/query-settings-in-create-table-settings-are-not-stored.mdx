@@ -1,0 +1,139 @@
+---
+title: 'CREATE TABLE ... SETTINGS에 지정한 쿼리 설정이 이후 삽입에 적용되지 않는 이유'
+sidebarTitle: 'CREATE TABLE의 쿼리 설정'
+slug: /resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored
+description: 'CREATE TABLE의 SETTINGS 절에 지정한 쿼리 설정은 CREATE 문에만 적용되며 테이블에 저장되지 않습니다. 삽입 시 해당 설정이 적용되도록 하려면 어디에 지정해야 하는지 알아봅니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Settings', 'Troubleshooting']
+keywords: ['CREATE TABLE', 'SETTINGS', 'query settings', 'MergeTree settings', 'type_json_skip_duplicated_paths', 'UNKNOWN_SETTING']
+---
+
+`CREATE TABLE`의 `SETTINGS` 절에는 두 종류의 설정을 지정할 수 있습니다. 하나는 테이블 정의(table definition)에 저장되는 테이블 엔진 설정이고, 다른 하나는 `CREATE` 문 자체에만 적용된 뒤 유지되지 않는 쿼리 설정(query settings)입니다. 이 절에 지정한 쿼리 설정은 테이블의 속성으로 남지 않으므로 이후 실행되는 `INSERT` 및 `SELECT` 쿼리에는 반영되지 않습니다. 이러한 설정은 쿼리, 세션, 사용자 또는 설정 프로파일(Settings Profile)에 지정하십시오.
+
+## 예시 {#example}
+
+아래 테이블은 `MergeTree` 설정 1개(`index_granularity`)와 쿼리 설정(query setting) 1개(`type_json_skip_duplicated_paths`)를 지정하여 생성하며, 이 테이블에 데이터를 삽입할 때 중복된 JSON 경로를 건너뛰도록 하기 위한 것입니다.
+
+```sql
+CREATE TABLE events
+(
+    id UInt64,
+    payload JSON
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 4096, type_json_skip_duplicated_paths = 1;
+
+SHOW CREATE TABLE events;
+```
+
+SQL 문은 정상적으로 실행되지만, 엔진 설정만 유지됩니다.
+
+```text
+CREATE TABLE default.events
+(
+    `id` UInt64,
+    `payload` JSON
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 4096
+```
+
+중복된 경로가 포함된 데이터를 삽입하면 여전히 실패합니다:
+
+```sql
+INSERT INTO events VALUES (1, '{"color": "red", "color": "blue"}');
+```
+
+```text
+Code: 117. DB::Exception: Cannot insert data into JSON column: Duplicate path found during parsing JSON object: color. You can enable setting type_json_skip_duplicated_paths to skip duplicated paths during insert: ... (INCORRECT_DATA)
+```
+
+## 이 현상이 발생하는 이유 {#why-this-happens}
+
+ClickHouse는 `CREATE TABLE` 문을 실행할 때 `SETTINGS` 절에 있는 모든 이름을 확인합니다.
+
+* 테이블 엔진의 설정은 테이블과 함께 저장되며 `SHOW CREATE TABLE` 결과에 표시됩니다.
+* 쿼리 설정(query setting)은 `CREATE` 문에 적용된 뒤 테이블 정의(table definition)에서 제거됩니다. 예를 들어 `SETTINGS allow_suspicious_low_cardinality_types = 1`을 지정하면, 원래는 `CREATE`에서 거부되는 컬럼 타입을 허용할 수 있는 것도 이 때문입니다.
+* 둘 중 어디에도 해당하지 않는 이름은 거부됩니다. `MergeTree` 테이블에서는 `UNKNOWN_SETTING` 오류가 발생합니다.
+
+테이블에는 쿼리 설정을 저장할 곳이 없으므로, 해당 설정은 이후 쿼리에 적용되지 않습니다.
+
+`ALTER TABLE ... MODIFY SETTING`에서 같은 이름을 사용하면 거부됩니다. 이 SQL 문은 엔진 설정만 허용하기 때문입니다.
+
+```sql
+ALTER TABLE events MODIFY SETTING type_json_skip_duplicated_paths = 1;
+```
+
+```text
+Code: 115. DB::Exception: Unknown setting 'type_json_skip_duplicated_paths'. (UNKNOWN_SETTING)
+```
+
+## 설정 종류를 구분하는 방법 {#how-to-tell-which-kind-a-setting-is}
+
+쿼리 설정(query settings)은 `system.settings`에서, `MergeTree` 설정은 `system.merge_tree_settings`에서 확인할 수 있습니다.
+
+```sql
+SELECT 'query setting' AS kind, name
+FROM system.settings
+WHERE name = 'type_json_skip_duplicated_paths'
+UNION ALL
+SELECT 'MergeTree setting' AS kind, name
+FROM system.merge_tree_settings
+WHERE name = 'type_json_skip_duplicated_paths';
+```
+
+```text
+   ┌─kind──────────┬─name────────────────────────────┐
+1. │ query setting │ type_json_skip_duplicated_paths │
+   └───────────────┴─────────────────────────────────┘
+```
+
+`parts_to_throw_insert`와 같은 일부 이름은 두 테이블에 모두 존재합니다. `CREATE TABLE ... SETTINGS`에서는 이러한 설정이 엔진 설정으로 처리되어 저장됩니다.
+
+테이블에 저장된 내용을 확인하려면 `SHOW CREATE TABLE`을 실행하거나 `system.tables`에서 `create_table_query`를 조회하십시오.
+
+## 쿼리 설정(query setting)을 지정하는 위치 {#where-to-put-a-query-setting}
+
+`INSERT` SQL 문에 지정합니다. `SETTINGS` 절은 `VALUES`, `FORMAT` 또는 `SELECT` 앞에 둡니다.
+
+```sql
+INSERT INTO events SETTINGS type_json_skip_duplicated_paths = 1 VALUES (1, '{"color": "red", "color": "blue"}');
+
+SELECT id, payload FROM events;
+```
+
+```text
+   ┌─id─┬─payload─────────┐
+1. │  1 │ {"color":"red"} │
+   └────┴─────────────────┘
+```
+
+`VALUES` 뒤에 오는 모든 내용은 데이터입니다. 값 뒤에 작성한 `SETTINGS` 절도 데이터로 읽히므로 오류 27 `CANNOT_PARSE_INPUT_ASSERTION_FAILED`(`Cannot parse input: expected '(' before: 'SETTINGS ...`)가 발생하며 실패합니다.
+
+데이터를 삽입하는 사용자 또는 해당 사용자에게 할당된 설정 프로파일(Settings Profile)에 설정을 지정하면 해당 사용자의 모든 쿼리에 설정이 적용됩니다. 다음 SQL 문 중 하나만 실행하면 됩니다.
+
+```sql
+ALTER USER etl_user MODIFY SETTING type_json_skip_duplicated_paths = 1;
+
+CREATE SETTINGS PROFILE etl_profile SETTINGS type_json_skip_duplicated_paths = 1 TO etl_user;
+```
+
+`ALTER USER ... MODIFY SETTING`은 하나의 설정만 변경하고 나머지 설정은 그대로 유지합니다. `ALTER USER ... SETTINGS`는 해당 사용자의 설정 목록 전체를 대체합니다.
+
+설정 프로파일(Settings Profile)은 할당된 사용자와 역할에만 적용되며, 이 할당을 수행하는 것이 `TO` 절입니다. `TO` 없이 생성한 프로필은 할당하기 전까지 아무런 효과가 없습니다. 예를 들어 `ALTER SETTINGS PROFILE etl_profile TO etl_user`로 할당할 수 있습니다. 두 경우 모두 해당 설정은 사용자의 새 세션부터 적용됩니다. 이미 열려 있는 세션은 이전 값을 유지하므로, `SELECT getSetting('type_json_skip_duplicated_paths')`로 확인하기 전에 다시 연결하십시오.
+
+세션 또는 연결 단위로 적용하려면 `SET type_json_skip_duplicated_paths = 1`을 실행하거나, `clickhouse-client`에 `--type_json_skip_duplicated_paths 1`을 전달하거나, HTTP 인터페이스의 URL 매개변수에 `type_json_skip_duplicated_paths=1`을 추가하십시오.
+
+<Note>
+  위 출력에서 볼 수 있듯이 `type_json_skip_duplicated_paths`는 중복된 경로의 첫 번째 값만 유지하고 나머지 값은 경고 없이 삭제합니다. 모든 삽입 작업에 이 설정을 활성화하기 전에 유지되는 값이 원하는 값인지 확인하십시오.
+</Note>
+
+## 관련 페이지 {#related-pages}
+
+* [query-level 세션 설정(Session Settings)](/ko/concepts/features/configuration/settings/settings-query-level)
+* [`MergeTree` 테이블 설정(table settings)](/ko/reference/settings/merge-tree-settings)
+* [`type_json_skip_duplicated_paths`](/ko/reference/settings/formats/type-json#type_json_skip_duplicated_paths)
+* [ClickHouse에서 사용자별 설정을 구성하는 방법](/ko/resources/support-center/knowledge-base/configuration-settings/configure-a-user-setting)
