@@ -196,9 +196,8 @@ public:
     void resetUUIDs();
 
     /// Drop the UUIDs of the columns only, keeping the table UUID (used to hide `COLUMN_UUID` from
-    /// `SHOW CREATE TABLE` and `system.tables.create_table_query`). This includes the clauses inside
-    /// table-function structure strings unless `reset_table_function_structures` is false.
-    void resetColumnUUIDs(bool reset_table_function_structures = true) const;
+    /// `SHOW CREATE TABLE` and `system.tables.create_table_query`).
+    void resetColumnUUIDs() const;
 
     /// Give a fresh random UUID to every column that does not have one yet.
     void generateColumnRandomUUIDs() const;

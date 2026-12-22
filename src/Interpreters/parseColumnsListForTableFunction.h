@@ -10,6 +10,7 @@ namespace DB
 {
 
 class Context;
+class IAST;
 struct Settings;
 
 struct DataTypeValidationSettings
@@ -50,6 +51,10 @@ ContextMutablePtr createContextForStoredDefinition(const ContextPtr & context);
 /// Parses only the declarations of a table-function structure string to validate its `COLUMN_UUID`
 /// clauses, without resolving or validating column types.
 void validateColumnUUIDClausesInStructure(const std::string & structure, const ContextPtr & context);
+
+/// Removes `COLUMN_UUID` clauses from the structure argument of a table-function definition, evaluating
+/// a constant-expression structure first. Other arguments, such as the data of `format`, are not modified.
+void resetColumnUUIDsInTableFunctionStructure(IAST * ast_function, const ContextPtr & context);
 
 bool tryParseColumnsListFromString(
     const std::string & structure, ColumnsDescription & columns, const ContextPtr & context, String & error,

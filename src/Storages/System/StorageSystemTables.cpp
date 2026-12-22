@@ -820,13 +820,13 @@ protected:
 
                     auto rendered = can_expose_declared_definition && can_show_create_query
                         ? database->getRenderedCreateTableQuery(table_name, context, fields)
-                        : renderCreateQuery(nullptr, RenderOptions{}, fields);
+                        : renderCreateQuery(nullptr, context, RenderOptions{}, fields);
 
                     /// The dictionary disjunct is decided on the object the iterator captured, while
                     /// the rendering resolves the name again. Emit it only when that one rendering is
                     /// itself a dictionary, as `SHOW CREATE DICTIONARY` requires.
                     if (!can_show_declared_columns && !rendered->is_dictionary)
-                        rendered = renderCreateQuery(nullptr, RenderOptions{}, fields);
+                        rendered = renderCreateQuery(nullptr, context, RenderOptions{}, fields);
 
                     if (columns_mask[src_index++])
                         res_columns[res_index++]->insert(rendered->create_table_query);

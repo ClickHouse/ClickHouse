@@ -4,6 +4,7 @@
 #include <Core/UUID.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Common/StringUtils.h>
@@ -48,7 +49,7 @@ RenderOptions resolveRenderOptions(const ContextPtr & context)
     return options;
 }
 
-RenderedCreateQueryPtr renderCreateQuery(const ASTPtr & ast, const RenderOptions & options, RenderedCreateQueryFields fields)
+RenderedCreateQueryPtr renderCreateQuery(const ASTPtr & ast, const ContextPtr & context, const RenderOptions & options, RenderedCreateQueryFields fields)
 {
     auto rendered = std::make_shared<RenderedCreateQuery>();
     if (!ast)
@@ -68,7 +69,11 @@ RenderedCreateQueryPtr renderCreateQuery(const ASTPtr & ast, const RenderOptions
     /// Column UUIDs are never shown in the rendered query (only their presence in the metadata matters),
     /// so a `SHOW CREATE TABLE` or `system.tables.create_table_query` output stays copy-pasteable.
     if (ast_create)
+    {
         ast_create->resetColumnUUIDs();
+        if (ast_create->as_table_function)
+            resetColumnUUIDsInTableFunctionStructure(ast_create->as_table_function, context);
+    }
 
     if (fields.create_table_query)
         rendered->create_table_query = formatWithOptions(*ast, options);

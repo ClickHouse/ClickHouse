@@ -271,7 +271,7 @@ IDatabase::getRenderedCreateTableQuery(const String & name, ContextPtr context, 
 RenderedCreateQueryPtr IDatabase::getRenderedCreateTableQueryImpl(
     const String & name, ContextPtr context, const RenderOptions & options, const RenderedCreateQueryFields & fields) const
 {
-    return renderCreateQuery(tryGetCreateTableQuery(name, context), options, fields);
+    return renderCreateQuery(tryGetCreateTableQuery(name, context), context, options, fields);
 }
 
 DiskPtr IDatabase::getDisk() const

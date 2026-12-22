@@ -3316,7 +3316,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// before the metadata is written. The structure strings of a table function are cleared after
     /// normalization has validated their fresh user-written clauses.
     if (create.columns_list && reset_column_uuids)
-        create.resetColumnUUIDs(/*reset_table_function_structures=*/false);
+        create.resetColumnUUIDs();
 
     /// The UUIDs are minted on the initiator, so that every host of an `ON CLUSTER` query (and every
     /// replica of a `Replicated` database) gets the same ones. A stored definition (`ATTACH`, `RESTORE`,
@@ -3329,7 +3329,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
     TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode, generate_column_uuids, reset_column_uuids);
     if (reset_column_uuids && create.as_table_function)
-        create.resetColumnUUIDs();
+        resetColumnUUIDsInTableFunctionStructure(create.as_table_function, getContext());
     rewriteTableFunctionToTableEngine(create, properties, mode);
 
     /// After normalization the list contains the physical columns (`Nested` declarations are flattened and their

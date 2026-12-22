@@ -1,5 +1,7 @@
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
+#include <Core/Defines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
@@ -16,6 +18,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
+#include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/misc.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
@@ -26,6 +29,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 
@@ -332,6 +336,265 @@ void validateColumnUUIDClausesInStructure(const std::string & structure, const C
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Could not cast AST to ASTExpressionList");
 
     validateColumnUUIDClauses(*declarations, context, /*validate=*/ true);
+}
+
+namespace
+{
+
+bool containsCaseInsensitive(std::string_view haystack, std::string_view needle)
+{
+    auto it = std::search(
+        haystack.begin(), haystack.end(), needle.begin(), needle.end(),
+        [](char lhs, char rhs) { return toLowerASCII(lhs) == toLowerASCII(rhs); });
+    return it != haystack.end();
+}
+
+/// Parses a structure string and removes `COLUMN_UUID` clauses from it. Returns false if the string
+/// is not a column declaration list or has no such clauses.
+bool tryResetColumnUUIDsInStructureString(const String & structure, String & result)
+{
+    ParserColumnDeclarationList parser(/*require_type=*/true, /*allow_null_modifiers=*/true);
+    String error;
+    const char * start = structure.data();
+    const char * end = start + structure.size();
+    ASTPtr declarations_ast = tryParseQuery(
+        parser,
+        start,
+        end,
+        error,
+        /*hilite=*/false,
+        "column declaration list",
+        /*allow_multi_statements=*/false,
+        /*max_query_size=*/0,
+        DBMS_DEFAULT_MAX_PARSER_DEPTH,
+        DBMS_DEFAULT_MAX_PARSER_BACKTRACKS,
+        /*skip_insignificant=*/true);
+    if (!declarations_ast)
+        return false;
+
+    auto * declarations = declarations_ast->as<ASTExpressionList>();
+    if (!declarations)
+        return false;
+
+    bool changed = false;
+    for (auto & child : declarations->children)
+    {
+        auto * column = child->as<ASTColumnDeclaration>();
+        if (column && column->hasUUID())
+        {
+            column->resetUUID();
+            changed = true;
+        }
+    }
+    if (!changed)
+        return false;
+
+    result = declarations->formatWithSecretsOneLine();
+    return true;
+}
+
+bool tryResetColumnUUIDsInStructureArgument(ASTPtr & argument, const ContextPtr & context)
+{
+    if (!argument)
+        return false;
+
+    String structure;
+    if (const auto * literal = argument->as<ASTLiteral>())
+    {
+        if (!literal->value.tryGet(structure))
+            return false;
+    }
+    else
+    {
+        ASTPtr evaluated = evaluateConstantExpressionOrIdentifierAsLiteral(argument, context);
+        const auto * evaluated_literal = evaluated->as<ASTLiteral>();
+        if (!evaluated_literal || !evaluated_literal->value.tryGet(structure))
+            return false;
+    }
+
+    if (!containsCaseInsensitive(structure, "COLUMN_UUID"))
+        return false;
+
+    String stripped;
+    if (!tryResetColumnUUIDsInStructureString(structure, stripped))
+        return false;
+
+    argument = make_intrusive<ASTLiteral>(stripped);
+    return true;
+}
+
+ASTPtr * getStructureKeyValueArgument(IAST * argument)
+{
+    auto * function = argument ? argument->as<ASTFunction>() : nullptr;
+    if (!function || function->name != "equals" || !function->arguments || function->arguments->children.size() != 2)
+        return nullptr;
+
+    const auto * key = function->arguments->children[0]->as<ASTIdentifier>();
+    if (!key || key->name() != "structure")
+        return nullptr;
+
+    return &function->arguments->children[1];
+}
+
+bool isScalarStringExpression(const ASTFunction & function)
+{
+    const String name = toLowerCopyASCII(function.name);
+    return name == "concat" || name == "concat_ws" || name == "left" || name == "right"
+        || name == "substring" || name == "substr" || name == "tostring" || name == "toupper"
+        || name == "tolower" || name == "replace" || name == "replaceall" || name == "trim"
+        || name == "trimboth" || name == "trimleft" || name == "trimright" || name == "_cast";
+}
+
+bool isObjectStorageTableFunction(std::string_view name)
+{
+    return name == "s3" || name == "gcs" || name == "cosn" || name == "oss"
+        || name == "azureblobstorage" || name == "hdfs" || name == "sftp"
+        || name == "iceberg" || name == "icebergs3" || name == "icebergazure"
+        || name == "iceberglocal" || name == "iceberghdfs"
+        || name == "deltalake" || name == "deltalakes3" || name == "deltalakeazure"
+        || name == "deltalakelocal" || name == "hudi"
+        || name == "paimon" || name == "paimons3" || name == "paimonazure"
+        || name == "paimonhdfs" || name == "paimonlocal";
+}
+
+}
+
+void resetColumnUUIDsInTableFunctionStructure(IAST * ast_function, const ContextPtr & context)
+{
+    if (!context || !ast_function)
+        return;
+
+    auto * function = ast_function->as<ASTFunction>();
+    if (!function || !function->arguments)
+        return;
+
+    ASTs & args = function->arguments->children;
+    if (args.empty())
+        return;
+
+    auto reset_at = [&](size_t index)
+    {
+        if (index < args.size())
+            tryResetColumnUUIDsInStructureArgument(args[index], context);
+    };
+
+    const String name = toLowerCopyASCII(function->name);
+
+    if (name == "null" || name == "input")
+    {
+        reset_at(0);
+        return;
+    }
+
+    if (name == "generaterandom")
+    {
+        for (auto & arg : args)
+        {
+            if (arg->as<ASTSetQuery>())
+                continue;
+            if (const auto * literal = arg->as<ASTLiteral>();
+                literal && literal->value.getType() != Field::Types::String)
+                return;
+            tryResetColumnUUIDsInStructureArgument(arg, context);
+            return;
+        }
+        return;
+    }
+
+    if (name == "format")
+    {
+        if (args.size() == 3)
+            reset_at(1);
+        return;
+    }
+
+    if (name == "file" || name == "url")
+    {
+        if (args.size() > 2)
+            reset_at(2);
+        return;
+    }
+
+    if (name == "redis" || name == "executable")
+    {
+        if (args.size() > 2)
+            reset_at(2);
+        return;
+    }
+
+    if (name == "hive")
+    {
+        if (args.size() > 3)
+            reset_at(3);
+        return;
+    }
+
+    if (name == "mongodb")
+    {
+        bool handled_key_value = false;
+        for (auto & arg : args)
+        {
+            if (ASTPtr * value = getStructureKeyValueArgument(arg.get()))
+            {
+                tryResetColumnUUIDsInStructureArgument(*value, context);
+                handled_key_value = true;
+            }
+        }
+        if (!handled_key_value && !args[0]->as<ASTIdentifier>())
+        {
+            const size_t structure_position = args.size() <= 4 ? 2 : 5;
+            reset_at(structure_position);
+        }
+        return;
+    }
+
+    if (name == "ytsaurus")
+    {
+        size_t argument_count = 0;
+        ASTPtr * last_argument = nullptr;
+        for (auto & arg : args)
+        {
+            if (arg->as<ASTSetQuery>())
+                continue;
+            ++argument_count;
+            last_argument = &arg;
+        }
+        if ((argument_count == 2 || argument_count == 4) && last_argument)
+            tryResetColumnUUIDsInStructureArgument(*last_argument, context);
+        return;
+    }
+
+    if (name == "elasticsearch")
+    {
+        for (auto & arg : args)
+            if (ASTPtr * value = getStructureKeyValueArgument(arg.get()))
+                tryResetColumnUUIDsInStructureArgument(*value, context);
+        return;
+    }
+
+    if (name == "values")
+    {
+        if (args.size() > 1 && args[0]->as<ASTLiteral>())
+            tryResetColumnUUIDsInStructureArgument(args[0], context);
+        return;
+    }
+
+    if (isObjectStorageTableFunction(name))
+    {
+        for (auto & arg : args)
+        {
+            if (arg->as<ASTSetQuery>())
+                continue;
+            if (ASTPtr * value = getStructureKeyValueArgument(arg.get()))
+            {
+                tryResetColumnUUIDsInStructureArgument(*value, context);
+                continue;
+            }
+            const auto * arg_function = arg->as<ASTFunction>();
+            if (arg->as<ASTLiteral>() || (arg_function && isScalarStringExpression(*arg_function)))
+                tryResetColumnUUIDsInStructureArgument(arg, context);
+        }
+    }
 }
 
 bool tryParseColumnsListFromString(

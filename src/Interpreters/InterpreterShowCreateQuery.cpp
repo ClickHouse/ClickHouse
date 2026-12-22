@@ -13,6 +13,7 @@
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterShowCreateQuery.h>
 #include <Interpreters/TableNameHints.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Core/Settings.h>
@@ -208,7 +209,10 @@ QueryPipeline InterpreterShowCreateQuery::executeImpl()
 
     /// Column UUIDs are an internal detail of the stored metadata (they exist to track a column across
     /// renames), so they are never displayed, unlike the table UUID controlled by the setting above.
-    create_query->as<ASTCreateQuery &>().resetColumnUUIDs();
+    auto & create = create_query->as<ASTCreateQuery &>();
+    create.resetColumnUUIDs();
+    if (create.as_table_function)
+        resetColumnUUIDsInTableFunctionStructure(create.as_table_function, getContext());
 
     MutableColumnPtr column = ColumnString::create();
     column->insert(format(
