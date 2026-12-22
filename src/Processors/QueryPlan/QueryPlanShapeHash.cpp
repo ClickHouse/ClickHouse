@@ -374,7 +374,8 @@ void hashActionsDAG(const ActionsDAG & dag, const Block * input_header, SipHash 
                 continue;
             }
 
-            const auto * child = frame.node->children[frame.next_child++];
+            const auto * child = frame.node->children[frame.next_child];
+            ++frame.next_child;
             if (!hashes.contains(child))
                 stack.push({.node = child});
         }
@@ -871,7 +872,8 @@ UInt64 hashQueryPlanShape(const PlanWalk & walk)
         auto & frame = stack.top();
         if (frame.next_child < frame.step->children.size())
         {
-            const UInt64 child = frame.step->children[frame.next_child++];
+            const UInt64 child = frame.step->children[frame.next_child];
+            ++frame.next_child;
             if (!hashes.contains(child))
                 stack.push({.step = steps_by_id.at(child)});
             continue;
