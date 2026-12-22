@@ -488,7 +488,6 @@ public:
             LogLocation{
                 .file_description = current_file_description,
                 .position = current_position,
-                .entry_size = record.header.blob_size,
                 .size_in_file = write_buffer->count() - current_position
         });
 
