@@ -222,6 +222,7 @@ public:
 
             const BetterFloat count_epsilon_4 = count * static_cast<BetterFloat>(params.epsilon) * 4; // Compiler is unable to do this optimization
             BetterFloat sum = 0;
+            BetterFloat unrounded_sum = 0; // Matches count, unlike sum, which adds the counts rounded to Value
             BetterFloat l_mean = static_cast<BetterFloat>(l->mean); // We have high-precision temporaries for numeric stability
             BetterFloat l_count = static_cast<BetterFloat>(l->count);
             while (r != centroids.end())
@@ -231,11 +232,11 @@ public:
                 /// For more information see: https://arxiv.org/abs/1902.04023
 
                 /// The ratio of the part of the histogram to l, including the half l to the entire histogram. That is, what level quantile in position l.
-                BetterFloat ql = (sum + l_count * 0.5) / count;
+                BetterFloat ql = (unrounded_sum + l_count * 0.5) / count;
                 BetterFloat err = ql * (1 - ql);
 
                 /// The ratio of the portion of the histogram to l, including l and half r to the entire histogram. That is, what level is the quantile in position r.
-                BetterFloat qr = (sum + l_count + static_cast<BetterFloat>(r->count) * 0.5) / count;
+                BetterFloat qr = (unrounded_sum + l_count + static_cast<BetterFloat>(r->count) * 0.5) / count;
                 BetterFloat err2 = qr * (1 - qr);
 
                 err = std::min(err, err2);
@@ -263,6 +264,7 @@ public:
                 {
                     // not enough capacity, check the next pair
                     sum += static_cast<BetterFloat>(l->count); // Not l_count, otherwise actual sum of elements will be different
+                    unrounded_sum += l_count;
                     ++l;
 
                     /// We skip all the values "eaten" earlier.
