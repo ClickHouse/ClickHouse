@@ -25,7 +25,11 @@ Las columnas de tiempos indican si una alerta va al día. La duración de la con
 
 Las cubetas omitidas hacen visible el retraso acumulado. Un valor de siete significa que se perdieron siete ventanas de evaluación programadas, que se procesaron más tarde.
 
-**PR relacionados:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) modelo de lectura de evaluaciones de alertas y GET /alerts/:id/evaluations, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) persistir los errores y la analítica de evaluación de alertas en AlertHistory, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) página de detalles de la alerta con historial de evaluaciones
+<Note>
+  El historial de evaluaciones está disponible en la página de detalles de la alerta. El endpoint `GET /alerts/:id/evaluations` es interno de la interfaz de usuario; no forma parte de la API pública de ClickStack (`/api/v2`) ni se expone a través de la API de ClickHouse Cloud. No puede usar una clave de API para obtener el historial de evaluaciones mediante este endpoint.
+</Note>
+
+**PR relacionados:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) modelo de lectura de evaluaciones de alertas y endpoint interno de la interfaz de usuario, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) persistir los errores y la analítica de evaluación de alertas en AlertHistory, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) página de detalles de la alerta con historial de evaluaciones
 
 ## Medición de la adopción de las herramientas de métricas en el MCP mediante evaluaciones {#measuring-metric-tool-adoption-in-the-mcp-with-evals}
 

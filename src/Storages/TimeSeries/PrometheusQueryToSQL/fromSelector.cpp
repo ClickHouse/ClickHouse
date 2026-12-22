@@ -12,6 +12,8 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
+#include <algorithm>
+
 
 namespace DB::PrometheusQueryToSQL
 {
@@ -139,6 +141,15 @@ namespace
         /// for a table of an earlier version storing one sample per row.
         const bool table_has_bucketed_samples = (context.time_series_version >= TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES);
         SQLQueryPiece res{node, ResultType::RANGE_VECTOR, table_has_bucketed_samples ? StoreMethod::SAMPLES : StoreMethod::TIMESTAMP_AND_VALUE};
+        /// A matcher `__name__="m"` with a non-empty name selects the series of one metric.
+        const bool single_metric_name = std::ranges::any_of(
+            instant_selector_node->matchers,
+            [](const PrometheusQueryTree::Matcher & matcher)
+            {
+                return (matcher.label_name == kMetricName) && (matcher.matcher_type == PrometheusQueryTree::MatcherType::EQ)
+                    && !matcher.label_value.empty();
+            });
+        res.metric_name_count = single_metric_name ? MetricNameCount::ONE : MetricNameCount::UNKNOWN;
 
         /// The range is (start_time - window, end_time] at the result scale. The table function converts the bounds to the scale
         /// of the table itself, rounding them towards the inside of the range.
@@ -208,7 +219,7 @@ namespace
             "timeSeriesSelector",
             make_intrusive<ASTLiteral>(context.time_series_storage_id.getDatabaseName()),
             make_intrusive<ASTLiteral>(context.time_series_storage_id.getTableName()),
-            make_intrusive<ASTLiteral>(String{instant_selector_text}),
+            make_intrusive<ASTLiteral>(instant_selector_node->toString(*context.promql_tree)),
             timeSeriesTimestampToAST(min_time, context.result_timestamp_type),
             timeSeriesTimestampToAST(max_time, context.result_timestamp_type),
             make_intrusive<ASTLiteral>(String{table_has_bucketed_samples ? "samples" : "timestamp_and_value"}));

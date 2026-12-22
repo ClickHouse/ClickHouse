@@ -320,16 +320,15 @@ SQLQueryPiece applyFunctionOverRange(
     if (from_scalar)
     {
         /// A scalar has no metric name.
-        res.metric_name_dropped = true;
+        res.metric_name_count = MetricNameCount::ZERO;
     }
     else if (shard_grids && shard_grids->metric_name_dropped)
     {
-        res.metric_name_dropped = true;
+        res.metric_name_count = MetricNameCount::ZERO;
     }
     else if (should_drop_metric_name)
     {
         res = dropMetricName(std::move(res), context);
-    }
 
     return res;
 }

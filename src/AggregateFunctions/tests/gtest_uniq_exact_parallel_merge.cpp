@@ -3,6 +3,8 @@
 #include <Common/ThreadPool.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <IO/WriteBufferFromString.h>
+
 #include <gtest/gtest.h>
 
 using namespace DB;
@@ -11,10 +13,7 @@ namespace
 {
 /// Instantiate the same concrete type used by AggregateFunctionUniqExact<UInt64>.
 using Key = UInt64;
-constexpr size_t initial_size_degree = 4;
-using SingleLevelSet = HashSetWithStackMemory<Key, HashCRC32<Key>, initial_size_degree>;
-using TwoLevelSet = TwoLevelHashSet<Key, HashCRC32<Key>>;
-using TestSet = UniqExactSet<SingleLevelSet, TwoLevelSet>;
+using TestSet = UniqExactSet<Key, HashCRC32<Key>>;
 
 void fillSet(TestSet & set, size_t start, size_t count)
 {
@@ -24,6 +23,66 @@ void fillSet(TestSet & set, size_t start, size_t count)
         set.insert<Key, SetLevelHint::unknown>(std::move(key));
     }
 }
+}
+
+/// Force a probe chain across the end of both the initial and the grown table.
+/// Compare the bytes with the original hash set after each insertion.
+TEST(UniqExactSmallSet, SerializedOrderAcrossGrowth)
+{
+    /// The zero key counts towards the size at which the table grows, inserted before or after the others.
+    for (const auto & keys : {std::vector<Key>{63, 127, 191, 255, 319, 383, 447, 511, 0, 0, 63, 575, 639},
+                              std::vector<Key>{0, 63, 127, 191, 255, 319, 383, 447, 511, 575}})
+    {
+        UniqExactSet<Key, TrivialHash> set;
+        HashSetWithStackMemory<Key, TrivialHash, 4> reference;
+        for (const Key key : keys)
+        {
+            set.insert<const Key &, SetLevelHint::singleLevel>(key);
+            reference.insert(key);
+
+            WriteBufferFromOwnString actual;
+            WriteBufferFromOwnString expected;
+            set.write(actual);
+            reference.write(expected);
+            EXPECT_EQ(actual.str(), expected.str()) << key;
+        }
+    }
+}
+
+TEST(UniqExactSmallSet, SerializedOrderAfterTableMerge)
+{
+    using Set = UniqExactSet<Key, TrivialHash>;
+    using Reference = HashSetWithStackMemory<Key, TrivialHash, 4>;
+    Set source;
+    Reference ref_source;
+    for (const Key key : {1, 2, 3, 4, 5, 6, 7, 8, 33})
+    {
+        source.insert<const Key &, SetLevelHint::singleLevel>(key);
+        ref_source.insert(key);
+    }
+
+    for (bool empty : {true, false})
+    {
+        Set dst;
+        Reference ref_dst;
+        if (!empty)
+        {
+            /// Keys 15 and 47 collide across the end of the inline table.
+            for (const Key key : {15, 47, 0})
+            {
+                dst.insert<const Key &, SetLevelHint::singleLevel>(key);
+                ref_dst.insert(key);
+            }
+        }
+
+        dst.merge(source);
+        ref_dst.merge(ref_source);
+        WriteBufferFromOwnString actual;
+        WriteBufferFromOwnString expected;
+        dst.write(actual);
+        ref_dst.write(expected);
+        EXPECT_EQ(actual.str(), expected.str()) << empty;
+    }
 }
 
 /// Test pairwise merge (the existing path) with thread pool.
