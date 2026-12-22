@@ -1,10 +1,16 @@
 #pragma once
 
 #include <Core/ColumnsWithTypeAndName.h>
-#include <Storages/MergeTree/BM25Kernel.h>
+#include <base/types.h>
 
 namespace DB
 {
+
+struct BM25Params
+{
+    Float64 k1 = 1.2;
+    Float64 b = 0.75;
+};
 
 /// Validates the arguments of `bm25([k1[, b]])` (constant numbers, `k1 >= 0`, `0 <= b <= 1`)
 /// and returns the parameters with the defaults filled in. Shared by the function's type

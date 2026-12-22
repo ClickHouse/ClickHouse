@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Storages/MergeTree/BM25Params.h>
 #include <Storages/MergeTree/SmallFloat.h>
 #include <base/defines.h>
 #include <base/types.h>
@@ -10,12 +11,6 @@
 
 namespace DB
 {
-
-struct BM25Params
-{
-    Float64 k1 = 1.2;
-    Float64 b = 0.75;
-};
 
 /// Okapi BM25 smoothed IDF: idf(t) = ln((N − df + 0.5) / (df + 0.5) + 1).
 inline Float64 calculateIDF(UInt64 num_docs, UInt64 doc_freq)
