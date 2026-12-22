@@ -23,12 +23,14 @@ public:
         const UUID & unique_query_id_,
         DistributedQueryPlan distributed_query_plan_,
         TaskToHostMapPtr task_to_host_map_,
+        ContextPtr context_,
         DistributedQueryCancellationPtr cancellation_,
         QueryStatusPtr query_status_)
         : ISource(std::move(header_))
         , unique_query_id(unique_query_id_)
         , distributed_query_plan(std::move(distributed_query_plan_))
         , task_to_host_map(std::move(task_to_host_map_))
+        , context(std::move(context_))
         , cancellation(std::move(cancellation_))
         , query_status(std::move(query_status_))
     {
@@ -54,6 +56,8 @@ private:
     const UUID unique_query_id;
     const DistributedQueryPlan distributed_query_plan;
     TaskToHostMapPtr task_to_host_map;
+    /// The query context of the query that built the plan.
+    const ContextPtr context;
 
     /// Guards the executor lifecycle (create/start/execute/cleanup) so that `onCancel`,
     /// which may run on another thread, never races with `tryGenerate`.

@@ -559,7 +559,10 @@ void ClientInfo::setInitiatorVersionIfUnset()
     if (client_version_major != 0 || client_version_minor != 0 || client_version_patch != 0)
         return;
 
-    setClientVersion(VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH, DBMS_TCP_PROTOCOL_VERSION);
+    unsigned revision = client_tcp_protocol_version;
+    if (revision == 0)
+        revision = connection_tcp_protocol_version != 0 ? connection_tcp_protocol_version : DBMS_TCP_PROTOCOL_VERSION;
+    setClientVersion(VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH, revision);
 }
 
 const String & ClientInfo::getClientHostName() const

@@ -88,6 +88,8 @@ namespace Setting
 namespace FailPoints
 {
     extern const char backup_fail_before_writing_metadata[];
+    extern const char backup_fail_while_finalizing_archive[];
+    extern const char backup_fail_before_removing_lock_file[];
     extern const char backup_fail_lock_file_check_after_creation[];
     extern const char backup_fail_lock_file_removal[];
     extern const char backup_fail_lock_file_write_after_commit[];
@@ -523,7 +525,13 @@ void BackupImpl::closeArchive(bool finalize)
     if (archive_writer)
     {
         if (finalize)
+        {
+            fiu_do_on(FailPoints::backup_fail_while_finalizing_archive,
+            {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint backup_fail_while_finalizing_archive is triggered");
+            });
             archive_writer->finalize();
+        }
         else
             archive_writer->cancel();
     }
@@ -2420,6 +2428,10 @@ void BackupImpl::finalizeWriting()
 
     if (!params.is_internal_backup)
     {
+        fiu_do_on(FailPoints::backup_fail_before_removing_lock_file,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint backup_fail_before_removing_lock_file is triggered");
+        });
         /// For an archive this reads the size back off the destination disk and can throw, so it
         /// must stay below the guard above.
         setCompressedSize();

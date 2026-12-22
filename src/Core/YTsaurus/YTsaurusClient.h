@@ -77,6 +77,27 @@ public:
 
     YTsaurusNodeType getNodeType(const String & cypress_path);
 
+    Poco::Dynamic::Var getNodeAttribute(const String & cypress_path, const String & attribute_name);
+
+    struct PaginationInfo
+    {
+        struct Tablet
+        {
+            String id;
+            UInt64 begin;
+            UInt64 end;
+        };
+
+        YTsaurusNodeType type = YTsaurusNodeType::ANOTHER;
+        String id;
+        Names column_names;
+        Names key_columns;
+        std::optional<UInt64> timestamp;
+        VectorWithMemoryTracking<Tablet> tablets;
+    };
+
+    PaginationInfo getPaginationInfo(const String & path);
+
     String startTx(size_t timeout_ms);
 
     void commitTx(const String & transaction_id);
@@ -99,14 +120,16 @@ public:
 private:
     Poco::JSON::Object::Ptr getNodeMetadata(const String & cypress_path);
 
-    Poco::Dynamic::Var getNodeAttribute(const String & cypress_path, const String & attribute_name);
-
     YTsaurusNodeType getNodeTypeFromAttributes(const Poco::JSON::Object::Ptr & json_ptr);
 
     Poco::Dynamic::Var getMetadata(const String & path);
 
 
-    ReadBufferPtr createQueryRWBuffer(const URI & uri, const ReadWriteBufferFromHTTP::OutStreamCallback & out_callback, const std::string & http_method);
+    ReadBufferPtr createQueryRWBuffer(
+        const URI & uri,
+        ReadWriteBufferFromHTTP::OutStreamCallback out_callback,
+        const std::string & http_method,
+        std::string_view yson_parameters = {});
     /// `request_throttler` (if set) is consumed once per actual HTTP attempt, i.e. also for every retry against
     /// another http proxy, so a configured requests-per-second limit holds under proxy failover as well.
     ReadBufferPtr executeQuery(
