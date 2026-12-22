@@ -1,5 +1,5 @@
-/// Runtime selection between the variants of ARM's optimized-routines `memcpy` and
-/// `memmove`, for both glibc and musl builds.
+/// Runtime selection between the variants of ARM's optimized-routines `memcpy`,
+/// `memmove` and `memset`, for both glibc and musl builds.
 ///
 /// `__attribute__((ifunc))` is not an option: a static musl binary has nothing that
 /// processes the `R_AARCH64_IRELATIVE` relocations lld would emit, so the first call
@@ -10,7 +10,7 @@
 /// later, Axion) is tested first, so its path is a load, a compare and a branch.
 ///
 /// The selection starts out at the AdvSIMD variants, which run on every AArch64 core, so
-/// `memcpy` works from the first instruction of the process, including inside the
+/// `memcpy` and `memset` work from the first instruction of the process, including inside the
 /// libc's own startup. A constructor then switches to the best variant according to
 /// the capabilities the kernel advertises in the auxiliary vector: `HWCAP_SVE` and
 /// `HWCAP2_MOPS` are set only when the kernel has enabled the feature for user space,
@@ -19,8 +19,8 @@
 /// the instruction raises `SIGILL` there. Constructors run after `__init_libc` in musl
 /// and after `_dl_aux_init` in glibc, so `getauxval` is usable by then.
 ///
-/// The selection order follows glibc's ifunc resolvers: MOPS (`cpyf*`/`cpy*`
-/// instructions, Armv8.8/9.3), then SVE, then AdvSIMD.
+/// The selection order follows glibc's ifunc resolvers: MOPS (`cpyf*`/`cpy*` and
+/// `setp`/`setm`/`sete` instructions, Armv8.8/9.3), then SVE, then AdvSIMD.
 
 #include <stddef.h>
 #include <sys/auxv.h>
@@ -36,6 +36,9 @@ void * __memcpy_aarch64_sve(void *, const void *, size_t);
 void * __memmove_aarch64_sve(void *, const void *, size_t);
 void * __memcpy_aarch64_mops(void *, const void *, size_t);
 void * __memmove_aarch64_mops(void *, const void *, size_t);
+void * __memset_aarch64(void *, int, size_t);
+void * __memset_aarch64_sve(void *, int, size_t);
+void * __memset_aarch64_mops(void *, int, size_t);
 
 enum mem_variant
 {
@@ -80,4 +83,14 @@ void * memmove(void * dst, const void * src, size_t n)
     if (variant == MEM_VARIANT_MOPS)
         return __memmove_aarch64_mops(dst, src, n);
     return __memmove_aarch64_simd(dst, src, n);
+}
+
+void * memset(void * dst, int c, size_t n)
+{
+    int variant = __atomic_load_n(&mem_variant, __ATOMIC_RELAXED);
+    if (__builtin_expect(variant == MEM_VARIANT_SVE, 1))
+        return __memset_aarch64_sve(dst, c, n);
+    if (variant == MEM_VARIANT_MOPS)
+        return __memset_aarch64_mops(dst, c, n);
+    return __memset_aarch64(dst, c, n);
 }
