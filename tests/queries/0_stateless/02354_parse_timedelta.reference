@@ -21,6 +21,10 @@
 junk	\N	0
 Float64	Nullable(Float64)	Float64	1	1	1
 LowCardinality(Nullable(Float64))	LowCardinality(Float64)	1	1
+11s+22min	1331	1331	LowCardinality(Nullable(Float64))	LowCardinality(Nullable(Float64))
+junk	\N	0	LowCardinality(Nullable(Float64))	LowCardinality(Nullable(Float64))
+\N	\N	\N	LowCardinality(Nullable(Float64))	LowCardinality(Nullable(Float64))
+	\N	0	LowCardinality(Nullable(Float64))	LowCardinality(Nullable(Float64))
 String	\N	0
 Nullable(Float64)	Nullable(Float64)	Nullable(Float64)	1	1	1
 \N	\N

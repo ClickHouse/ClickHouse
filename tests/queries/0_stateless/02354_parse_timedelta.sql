@@ -34,6 +34,8 @@ SELECT s, parseTimeDeltaOrNull(s), parseTimeDeltaOrZero(s) FROM values('s Nullab
 
 SELECT toTypeName(parseTimeDelta('1s')), toTypeName(parseTimeDeltaOrNull('1s')), toTypeName(parseTimeDeltaOrZero('1s')), parseTimeDelta('1s'), parseTimeDeltaOrNull('1s'), parseTimeDeltaOrZero('1s');
 SELECT toTypeName(parseTimeDeltaOrNull(toLowCardinality('1s'))), toTypeName(parseTimeDeltaOrZero(toLowCardinality('1s'))), parseTimeDeltaOrNull(toLowCardinality('1s')), parseTimeDeltaOrZero(toLowCardinality('1s'));
+-- a full LowCardinality column runs the function on its dictionary
+SELECT s, parseTimeDeltaOrNull(s), parseTimeDeltaOrZero(s), toTypeName(parseTimeDeltaOrNull(s)), toTypeName(parseTimeDeltaOrZero(s)) FROM (SELECT CAST(arrayJoin(['11s+22min', 'junk', NULL, '']) AS LowCardinality(Nullable(String))) AS s);
 
 -- errors about the call itself still raise for the wrappers
 SELECT parseTimeDeltaOrNull(); -- {serverError TOO_FEW_ARGUMENTS_FOR_FUNCTION}
