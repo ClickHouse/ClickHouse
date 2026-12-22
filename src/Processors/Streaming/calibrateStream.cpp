@@ -12,7 +12,7 @@ void calibrateStream(QueryPipelineBuilder & pipeline, size_t num_output_streams)
     if (num_streams == 1 && num_output_streams == 1)
         return;
 
-    pipeline.addTransform(std::make_shared<CalibrateWatermarksProcessor>(pipeline.getSharedHeader(), num_streams, num_output_streams, Field{}));
+    pipeline.addTransform(std::make_shared<CalibrateWatermarksProcessor>(pipeline.getSharedHeader(), num_streams, num_output_streams, Field{}, /*initial_idle=*/false, /*ended_input_is_idle_=*/true));
 }
 
 }

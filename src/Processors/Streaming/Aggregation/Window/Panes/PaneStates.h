@@ -31,6 +31,7 @@ public:
     VectorWithMemoryTracking<ClosedPane> closeAllPanes();
 
     [[nodiscard]] bool isPaneClosed(Int64 pane, Int64 watermark) const;
+    [[nodiscard]] bool empty() const;
 
 private:
     const StreamingAggregationParams params;

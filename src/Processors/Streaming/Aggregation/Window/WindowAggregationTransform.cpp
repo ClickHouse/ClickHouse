@@ -155,7 +155,7 @@ void WindowAggregationTransform::work()
             pending_input.reset();
         }
     }
-    else if (pending_input->getChunkInfos().has<IdleMarker>())
+    else if (pending_input->getChunkInfos().has<IdleMarker>() || pending_input->getChunkInfos().has<ActiveMarker>())
     {
         pending_outputs.push_back(convertMarker(std::move(*pending_input), outputs.front().getHeader()));
         pending_input.reset();

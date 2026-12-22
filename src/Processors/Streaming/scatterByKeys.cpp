@@ -54,7 +54,7 @@ ScatteredStreams scatterStreams(const OutputPortRawPtrs & streams, const ColumnN
 void calibratePartition(const ScatteredStreams & scattered_streams, size_t partition, Processors & processors)
 {
     const auto & header = scattered_streams.front()[partition]->getSharedHeader();
-    auto calibrator = std::make_shared<CalibrateWatermarksProcessor>(header, scattered_streams.size(), /*num_outputs=*/1, Field{});
+    auto calibrator = std::make_shared<CalibrateWatermarksProcessor>(header, scattered_streams.size(), /*num_outputs=*/1, Field{}, /*initial_idle=*/false, /*ended_input_is_idle_=*/true);
 
     auto input = calibrator->getInputs().begin();
     for (const auto & partition_ports : scattered_streams)

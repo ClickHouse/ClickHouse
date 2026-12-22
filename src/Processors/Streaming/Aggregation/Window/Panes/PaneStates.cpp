@@ -48,4 +48,9 @@ bool PaneStates::isPaneClosed(Int64 pane, Int64 watermark) const
     return addTimeUnits(pane, grid.pane) <= watermark;
 }
 
+bool PaneStates::empty() const
+{
+    return panes.empty();
+}
+
 }

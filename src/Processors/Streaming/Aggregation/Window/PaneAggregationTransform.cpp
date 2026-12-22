@@ -125,6 +125,9 @@ IProcessor::Status PaneAggregationTransform::prepare()
 
     if (input.isFinished())
     {
+        if (!pane_states.empty())
+            return Status::Ready;
+
         output.finish();
         return Status::Finished;
     }
@@ -139,7 +142,11 @@ IProcessor::Status PaneAggregationTransform::prepare()
 
 void PaneAggregationTransform::work()
 {
-    if (const auto marker = pending_input->getChunkInfos().get<WatermarkMarker>())
+    if (!pending_input)
+    {
+        flushAllPanes(pane_states, pending_outputs);
+    }
+    else if (const auto marker = pending_input->getChunkInfos().get<WatermarkMarker>())
     {
         const Int64 watermark = toTimeUnits(marker->watermark, *time_attribute_type);
         if (auto closed_pane = pane_states.tryCloseOldestPane(watermark))
@@ -155,6 +162,11 @@ void PaneAggregationTransform::work()
     else if (pending_input->getChunkInfos().has<IdleMarker>())
     {
         flushAllPanes(pane_states, pending_outputs);
+        pending_outputs.push_back(convertMarker(std::move(*pending_input), outputs.front().getHeader()));
+        pending_input.reset();
+    }
+    else if (pending_input->getChunkInfos().has<ActiveMarker>())
+    {
         pending_outputs.push_back(convertMarker(std::move(*pending_input), outputs.front().getHeader()));
         pending_input.reset();
     }
