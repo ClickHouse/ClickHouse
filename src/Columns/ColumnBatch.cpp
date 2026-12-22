@@ -188,11 +188,38 @@ void concatenateReplicatedGroup(
     for (size_t position : positions)
         nested_columns.push_back(replicated(slices.front(), position).getNestedColumn()->cloneEmpty());
 
+    /// Whole slices that keep all values give an exact size for the nested buffers. Stop at
+    /// the first selection so only one set of remapped indexes needs to be kept in memory.
+    VectorWithMemoryTracking<ColumnIndex::Compaction> prepared;
     for (const auto & slice : slices)
     {
         const auto & first = replicated(slice, positions.front());
-        const ColumnIndex slice_indexes(first.getIndexesColumn()->cut(slice.offset, slice.length));
-        const auto compact = slice_indexes.buildCompaction(first.getNestedColumn()->size());
+        if (slice.length != first.size())
+            break;
+        prepared.push_back(first.buildCompaction());
+        if (!prepared.back().keepsAllRows())
+            break;
+    }
+    if (prepared.size() == slices.size() && prepared.back().keepsAllRows())
+    {
+        VectorWithMemoryTracking<ColumnPtr> sources;
+        sources.reserve(slices.size());
+        for (size_t i = 0; i < positions.size(); ++i)
+        {
+            sources.clear();
+            for (const auto & slice : slices)
+                sources.push_back(replicated(slice, positions[i]).getNestedColumn());
+            nested_columns[i]->prepareForSquashing(sources, /* factor */ 1);
+        }
+    }
+
+    for (size_t slice_index = 0; slice_index < slices.size(); ++slice_index)
+    {
+        const auto & slice = slices[slice_index];
+        const auto & first = replicated(slice, positions.front());
+        const auto compact = slice_index < prepared.size()
+            ? std::move(prepared[slice_index])
+            : first.buildCompaction(slice.offset, slice.length);
         if (!compact.compact_size)
             continue;
 

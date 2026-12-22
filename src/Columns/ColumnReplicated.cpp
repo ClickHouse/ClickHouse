@@ -11,6 +11,8 @@
 #include <Common/typeid_cast.h>
 #include <base/arithmeticOverflow.h>
 
+#include <algorithm>
+
 namespace ProfileEvents
 {
     extern const Event ReplicatedIndexesComparedByContent;
@@ -188,6 +190,16 @@ size_t ColumnReplicated::getOrInsertSourceRow(const ColumnReplicated & src, size
     return row;
 }
 
+ColumnIndex::Compaction ColumnReplicated::buildCompaction(size_t offset, size_t length) const
+{
+    chassert(offset <= size() && length <= size() - offset);
+    if (length == size())
+        return buildCompaction();
+
+    const ColumnIndex slice(indexes.getIndexes()->cut(offset, length));
+    return slice.buildCompaction(nested_column->size());
+}
+
 MutableColumnPtr ColumnReplicated::cloneResized(size_t new_size) const
 {
     if (new_size == 0)
@@ -195,8 +207,7 @@ MutableColumnPtr ColumnReplicated::cloneResized(size_t new_size) const
 
     /// Even a same-size copy for `Block::shrinkToFit` should release unused values.
     /// A previous filter may have kept only a few rows from a large dictionary.
-    ColumnIndex res_indexes(new_size < size() ? indexes.getIndexes()->cut(0, new_size) : indexes.getIndexes());
-    auto compact = res_indexes.buildCompaction(nested_column->size());
+    auto compact = buildCompaction(0, std::min(new_size, size()));
     auto new_nested_column = mutate(compact.apply(nested_column));
     auto new_indexes = ColumnIndex(mutate(std::move(compact.compact_indexes)));
 
@@ -757,9 +768,10 @@ struct ColumnReplicated::ComparatorCollationBase
 
 bool ColumnReplicated::sortsByNestedRanks(size_t limit) const
 {
-    /// A small `limit` is served by a partial sort of the rows, which costs less than sorting every nested row.
+    /// A small `limit` costs less to satisfy with a partial sort than by ranking every nested row.
     const size_t nested_size = nested_column->size();
-    return nested_size <= size() && nested_size <= std::numeric_limits<UInt32>::max() && (limit == 0 || limit * 16 >= nested_size);
+    return nested_size <= size() && nested_size <= std::numeric_limits<UInt32>::max()
+        && (limit == 0 || limit >= (nested_size + 15) / 16);
 }
 
 PaddedPODArray<UInt32> ColumnReplicated::getNestedRanks(
@@ -817,6 +829,61 @@ void ColumnReplicated::getPermutationByRanks(const PaddedPODArray<UInt32> & rank
     });
 }
 
+void ColumnReplicated::getPartialPermutation(
+    PermutationSortDirection direction, size_t limit, int nan_direction_hint, Permutation & res) const
+{
+    const size_t nested_size = nested_column->size();
+
+    /// Each referenced position supplies at least one row, so the first `limit` positions
+    /// suffice. Unreferenced positions could displace a candidate and must be left out.
+    PaddedPODArray<UInt32> counts(nested_size, 0);
+    indexes.countRowsInIndexedData(counts);
+
+    Permutation positions;
+    constexpr auto stability = PermutationSortStability::Unstable;
+    if (!std::ranges::contains(counts, 0))
+        nested_column->getPermutation(direction, stability, limit, nan_direction_hint, positions);
+    else
+    {
+        positions.reserve(nested_size);
+        for (size_t i = 0; i < nested_size; ++i)
+            if (counts[i])
+                positions.push_back(i);
+        EqualRanges ranges{{0, positions.size()}};
+        const size_t nested_limit = limit < positions.size() ? limit : 0;
+        nested_column->updatePermutation(direction, stability, nested_limit, nan_direction_hint, positions, ranges);
+    }
+
+    /// Reserve slots only in the requested prefix. A run can cross the limit, so stop
+    /// writing its rows when the next slot reaches the limit.
+    PaddedPODArray<UInt32> starts(nested_size, static_cast<UInt32>(limit));
+    UInt32 offset = 0;
+    for (size_t position : positions)
+    {
+        starts[position] = offset;
+        offset += counts[position];
+        if (offset >= limit)
+            break;
+    }
+
+    res.resize(limit);
+    indexes.visitIndexes([&](const auto & data)
+    {
+        size_t written = 0;
+        for (size_t row = 0; row < data.size(); ++row)
+        {
+            auto & slot = starts[data[row]];
+            if (slot < limit)
+            {
+                res[slot++] = row;
+                if (++written == limit)
+                    break;
+            }
+        }
+        chassert(written == limit);
+    });
+}
+
 void ColumnReplicated::updatePermutationByRanks(
     PermutationSortStability stability, size_t limit, const PaddedPODArray<UInt32> & ranks, Permutation & res, EqualRanges & equal_ranges) const
 {
@@ -866,6 +933,13 @@ void ColumnReplicated::getPermutation(PermutationSortDirection direction, Permut
         size_t num_ranks = 0;
         const auto ranks = getNestedRanks(direction, nan_direction_hint, nullptr, num_ranks);
         getPermutationByRanks(ranks, num_ranks, res);
+        return;
+    }
+
+    if (limit && stability == PermutationSortStability::Unstable
+        && nested_column->size() <= size() / 2 && size() <= std::numeric_limits<UInt32>::max())
+    {
+        getPartialPermutation(direction, limit, nan_direction_hint, res);
         return;
     }
 
@@ -1088,8 +1162,7 @@ void ColumnReplicated::getExtremes(Field & min, Field & max, size_t start, size_
 {
     /// A value outside the requested range can change either extreme. For example,
     /// indexes `[1, 1]` into `[0, 5, 9]` have both minimum and maximum equal to 5.
-    const ColumnIndex rows(indexes.getIndexes()->cut(start, end - start));
-    const ColumnPtr values = rows.buildCompaction(nested_column->size()).apply(nested_column);
+    const ColumnPtr values = buildCompaction(start, end - start).apply(nested_column);
     values->getExtremes(min, max, 0, values->size());
 }
 

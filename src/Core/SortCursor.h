@@ -45,16 +45,22 @@ struct SortCursorImpl
     {
         const IColumn * column = nullptr;
         const UInt8 * null_map = nullptr;
-        /// For a `ColumnVector` of `UInt8`-`UInt64`, `Int8`-`Int64`, `Float32` or `Float64`: its data and the type of the
-        /// values. For a `ColumnDecimal` of `Decimal32`, `Decimal64`, `DateTime64` or `Time64`, and for a `ColumnVector` of
-        /// `IPv4`: its data and the integer type of the same width, which compares as the column does with one scale. For a `ColumnLowCardinality`: the data of its indexes and `TypeIndex::LowCardinality`. For a
-        /// `ColumnString`: its chars and `TypeIndex::String`, with its offsets in `string_offsets`. Otherwise nullptr
-        /// and `TypeIndex::Nothing`.
+
+        /// `values_type` selects how to compare rows using `values`.
+        /// - `ColumnVector` exposes its data and type for integers up to 64 bits, `Float32` and `Float64`.
+        /// - `Decimal32`, `Decimal64`, `DateTime64`, `Time64` and `IPv4` use integers of the same width
+        ///   because integer comparisons preserve their order at a fixed scale.
+        /// - `ColumnString` exposes characters as `TypeIndex::String` and offsets in `string_offsets`.
+        /// - `ColumnLowCardinality` exposes its indexes as `TypeIndex::LowCardinality`.
+        /// - `ColumnReplicated` exposes indexes to identify runs within one source, but keeps
+        ///   `TypeIndex::Nothing` so comparisons between sources use `compareAt`.
+        /// - Other columns use `nullptr` and `TypeIndex::Nothing`.
         const void * values = nullptr;
         TypeIndex values_type = TypeIndex::Nothing;
         const IColumn::Offset * string_offsets = nullptr;
-        /// For a `ColumnLowCardinality`: the size of an index, the values of the dictionary without the null map, and
-        /// whether the dictionary is of a `Nullable` type (then index 0 is NULL).
+
+        /// `index_size` is the width in bytes of each index in `values`. Only `ColumnLowCardinality`
+        /// also stores the dictionary without its null map and indicates whether index zero denotes `NULL`.
         UInt8 index_size = 0;
         bool dictionary_has_null = false;
         const IColumn * dictionary_values = nullptr;
@@ -124,14 +130,15 @@ struct SortCursorImpl
         return compareSortValues(lhs, lhs_pos, rhs, rhs_pos, /* nan_direction_hint = */ 1) == 0;
     }
 
-    [[nodiscard]] static ALWAYS_INLINE size_t lowCardinalityIndexAt(const SortValueColumn & values, size_t pos)
+    [[nodiscard]] static ALWAYS_INLINE size_t indexAt(const SortValueColumn & values, size_t pos)
     {
         switch (values.index_size)
         {
             case sizeof(UInt8): return static_cast<const UInt8 *>(values.values)[pos];
             case sizeof(UInt16): return static_cast<const UInt16 *>(values.values)[pos];
             case sizeof(UInt32): return static_cast<const UInt32 *>(values.values)[pos];
-            default: return static_cast<const UInt64 *>(values.values)[pos];
+            case sizeof(UInt64): return static_cast<const UInt64 *>(values.values)[pos];
+            default: UNREACHABLE();
         }
     }
 
@@ -159,8 +166,8 @@ struct SortCursorImpl
     [[nodiscard]] static ALWAYS_INLINE int compareLowCardinalityValues(
         const SortValueColumn & lhs, size_t lhs_pos, const SortValueColumn & rhs, size_t rhs_pos, int nan_direction_hint)
     {
-        const size_t lhs_index = lowCardinalityIndexAt(lhs, lhs_pos);
-        const size_t rhs_index = lowCardinalityIndexAt(rhs, rhs_pos);
+        const size_t lhs_index = indexAt(lhs, lhs_pos);
+        const size_t rhs_index = indexAt(rhs, rhs_pos);
         if (lhs.dictionary_values == rhs.dictionary_values && lhs_index == rhs_index)
             return 0;
 
@@ -384,6 +391,19 @@ struct SortCursor : SortCursorHelper<SortCursor>
 struct SimpleSortCursor : SortCursorHelper<SimpleSortCursor>
 {
     using SortCursorHelper<SimpleSortCursor>::SortCursorHelper;
+
+    /// Equal indexes imply equal keys only within one source. An outer null map can distinguish
+    /// two rows with the same index, and a permutation can change which rows are adjacent.
+    [[nodiscard]] bool ALWAYS_INLINE repeatsPreviousIndex(size_t offset) const
+    {
+        chassert(offset > 0 && offset < impl->rowsLeft());
+        const auto & key = impl->sort_value_columns.front();
+        if (!key.index_size || key.null_map || impl->permutation)
+            return false;
+
+        const size_t row = impl->getPos() + offset;
+        return SortCursorImpl::indexAt(key, row) == SortCursorImpl::indexAt(key, row - 1);
+    }
 
     template <bool consider_order = true>
     [[nodiscard]] bool ALWAYS_INLINE greaterAt(const SimpleSortCursor & rhs, size_t lhs_pos, size_t rhs_pos) const
@@ -922,12 +942,21 @@ private:
             updateBatchSize();
     }
 
+    [[nodiscard]] bool ALWAYS_INLINE canExtendBatch(const Cursor & first, const Cursor & next) const
+    {
+        /// The preceding row already won against this competitor. Repeating its key preserves
+        /// both the comparison and the cursor order used to break ties.
+        if constexpr (std::is_same_v<Cursor, SimpleSortCursor>)
+            if (first.repeatsPreviousIndex(batch_size))
+                return true;
+        return next.greaterWithOffset(first, 0, batch_size);
+    }
+
     /// Update batch size of elements that client can extract from current cursor.
     /// The common cases are handled inline: a single cursor takes its whole remainder, and a
-    /// batch of one row (interleaved keys) costs exactly one comparison - the same comparison the
-    /// heap would spend to notice that the advanced front cursor is not the minimum anymore, so
-    /// the batch strategy is never more expensive than the default one here. Longer batches are
-    /// detected out of line, so that the hot loops of the merging algorithms stay compact.
+    /// batch of one row (interleaved keys) needs only the comparison the heap would make to
+    /// detect that the advanced front cursor is no longer the minimum. Longer batches are
+    /// detected out of line so the hot loops of the merging algorithms stay compact.
     void ALWAYS_INLINE updateBatchSize()
     {
         chassert(!queue.empty());
@@ -947,7 +976,7 @@ private:
 
         auto & next_child_cursor = *(queue.begin() + nextChildIndex());
 
-        if (batch_size < rows_left && next_child_cursor.greaterWithOffset(begin_cursor, 0, batch_size))
+        if (batch_size < rows_left && canExtendBatch(begin_cursor, next_child_cursor))
             updateBatchSizeSlow(begin_cursor, next_child_cursor, rows_left);
     }
 
@@ -961,7 +990,7 @@ private:
         constexpr size_t max_linear_detection = 16;
         size_t i = 0;
         while (i < max_linear_detection && batch_size < rows_left
-               && next_child_cursor.greaterWithOffset(begin_cursor, 0, batch_size))
+               && canExtendBatch(begin_cursor, next_child_cursor))
         {
             ++batch_size;
             ++i;

@@ -115,6 +115,7 @@ public:
 
     /// The same compaction can be applied to all columns with this row mapping.
     [[nodiscard]] ColumnIndex::Compaction buildCompaction() const { return indexes.buildCompaction(nested_column->size()); }
+    [[nodiscard]] ColumnIndex::Compaction buildCompaction(size_t offset, size_t length) const;
 
     bool isReplicated() const override { return true; }
     const char * getFamilyName() const override { return "Replicated"; }
@@ -304,6 +305,10 @@ private:
 
     /// A stable counting sort of the rows by the ranks of their nested rows.
     void getPermutationByRanks(const PaddedPODArray<UInt32> & ranks, size_t num_ranks, Permutation & res) const;
+
+    /// Selects the first `limit` rows for an unstable sort. The caller guarantees that
+    /// `0 < limit < size()` and that the row count fits in `UInt32`.
+    void getPartialPermutation(PermutationSortDirection direction, size_t limit, int nan_direction_hint, Permutation & res) const;
 
     /// Sorts each of `equal_ranges` by the ranks of the nested rows and splits it into the ranges of equal values.
     void updatePermutationByRanks(PermutationSortStability stability, size_t limit, const PaddedPODArray<UInt32> & ranks,

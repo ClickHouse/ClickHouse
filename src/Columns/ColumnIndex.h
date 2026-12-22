@@ -1,12 +1,14 @@
 #pragma once
 
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <utility>
 #include <variant>
 
 #include <Columns/IColumn.h>
 #include <Columns/ColumnsNumber.h>
+#include <Common/Concepts.h>
 #include <Common/assert_cast.h>
 #include <base/defines.h>
 
@@ -58,9 +60,6 @@ public:
     MutableColumnPtr detachIndexes() { return IColumn::mutate(std::move(indexes)); }
     void attachIndexes(MutableColumnPtr indexes_);
 
-    /// Count the number of occurrences of each row in indexed data.
-    void countRowsInIndexedData(ColumnUInt64::Container & counts) const;
-
     [[nodiscard]] bool containsDefault() const;
 
     /// Per-row hash of indexed data: gathers the precomputed per-dictionary-row hashes
@@ -89,6 +88,19 @@ public:
             default:
                 UNREACHABLE();
         }
+    }
+
+    /// Counts references to each stored row. The caller provides one zeroed counter per row
+    /// and chooses a type wide enough to count all indexes.
+    template <is_any_of<UInt32, UInt64> Count>
+    void countRowsInIndexedData(PaddedPODArray<Count> & counts) const
+    {
+        chassert(size() <= std::numeric_limits<Count>::max());
+        visitIndexes([&](const auto & data)
+        {
+            for (auto position : data)
+                ++counts[position];
+        });
     }
 
     /// Removes unreferenced rows and remaps the indexes to the remaining rows.

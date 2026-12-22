@@ -547,17 +547,6 @@ void ColumnIndex::checkSizeOfType()
                         8 * size_of_type, indexes->getName());
 }
 
-void ColumnIndex::countRowsInIndexedData(ColumnUInt64::Container & counts) const
-{
-    auto counter = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
-    {
-        const auto & data = getIndexesData<CurIndexType>();
-        for (auto pos : data)
-            ++counts[pos];
-    };
-    callForType(std::move(counter), size_of_type);
-}
-
 bool ColumnIndex::containsDefault() const
 {
     bool contains = false;

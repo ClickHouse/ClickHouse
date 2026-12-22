@@ -1,6 +1,6 @@
 <test>
-    <!-- Operators that read `ColumnReplicated` columns. An `ARRAY JOIN` that repeats every row of `hits_10m_single` four
-         times wraps its `String` columns into `ColumnReplicated` (`enable_lazy_columns_replication`), and the settings
+    <!-- Operators that read `ColumnReplicated` columns. An `ARRAY JOIN` repeats each row of `hits_10m_single`
+         and wraps its `String` columns in `ColumnReplicated` (`enable_lazy_columns_replication`). The settings
          below keep the operators above the `ARRAY JOIN`, where they read the replicated columns. One query per path:
          `GROUP BY` keys and arguments, aggregation without keys, `DISTINCT`, `ORDER BY`, functions, `IN`, `LIMIT BY`,
          `uniqExact`, aggregation in order, extremes, a second `ARRAY JOIN`, a materialized CTE and `INSERT`. The joins
@@ -39,6 +39,8 @@
          merge of the sorted blocks compares the replicated keys in place). Then a payload of more than 1 KiB per value,
          which the merge keeps replicated, and `LIMIT WITH TIES`, which compares rows of chunks of different kinds. -->
     <query>SELECT URL, r FROM hits_10m_single ARRAY JOIN range(4) AS r ORDER BY URL LIMIT 10 FORMAT Null</query>
+    <!-- With sixteen copies the first stored position alone supplies all ten rows. -->
+    <query>SELECT URL, r FROM hits_10m_single ARRAY JOIN range(16) AS r ORDER BY URL LIMIT 10 FORMAT Null</query>
     <query>SELECT Title, r FROM hits_10m_single ARRAY JOIN range(4) AS r ORDER BY Title LIMIT 10 OFFSET 1000000 FORMAT Null</query>
     <query>SELECT Title, r FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID &lt; 10000 ORDER BY Title FORMAT Null</query>
     <query>SELECT big, r FROM (SELECT WatchID, concat(repeat('x', 1024), Title) AS big FROM hits_10m_single WHERE CounterID &lt; 2000) ARRAY JOIN range(4) AS r ORDER BY WatchID, r FORMAT Null</query>
