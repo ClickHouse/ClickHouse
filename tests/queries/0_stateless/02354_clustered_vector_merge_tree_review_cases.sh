@@ -80,6 +80,16 @@ echo "-- A cosine reference vector of a norm out of the range of Float32 keeps i
 $CLICKHOUSE_CLIENT -q "SELECT id FROM cos ORDER BY cosineDistance(vec, [1e-50, 0.]), id LIMIT 1 SETTINGS ivf_nprobe = 1"
 $CLICKHOUSE_CLIENT -q "SELECT id FROM cos ORDER BY cosineDistance(vec, [1e20, 0.]), id LIMIT 1 SETTINGS ivf_nprobe = 1"
 
+echo "-- A stored Float64 vector of a cosine table of a norm out of the range of Float32 is found in its direction"
+$CLICKHOUSE_CLIENT --allow_experimental_clustered_vector_merge_tree 1 -m -q "
+CREATE TABLE cos64 (id UInt64, vec Array(Float64))
+    ENGINE = ClusteredVectorMergeTree(vec, 'cosineDistance', 2, samples = 'samples', clustering = groupArray(2))
+    ORDER BY id FORMAT Null;
+INSERT INTO cos64 VALUES (1, [1e-50, 0]), (2, [0, 1e-50]);
+"
+$CLICKHOUSE_CLIENT -q "SELECT id FROM cos64 ORDER BY cosineDistance(vec, [1., 0.]), id LIMIT 1 SETTINGS ivf_nprobe = 1"
+$CLICKHOUSE_CLIENT -q "SELECT id FROM cos64 ORDER BY cosineDistance(vec, [0., 1.]), id LIMIT 1 SETTINGS ivf_nprobe = 1"
+
 echo "-- A reference vector of integers is probed, a NULL one is left to the distance function"
 $CLICKHOUSE_CLIENT -q "SELECT id FROM cos ORDER BY cosineDistance(vec, [1000, 0]), id LIMIT 1 SETTINGS ivf_nprobe = 1"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM (SELECT id FROM cos ORDER BY cosineDistance(vec, NULL) LIMIT 1 SETTINGS ivf_nprobe = 1)"

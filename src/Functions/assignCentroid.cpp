@@ -993,7 +993,8 @@ public:
         const auto table = getIvfCentroidsOfTable(
             assert_cast<const ColumnConst &>(*arguments[1].column).getValue<String>(), context, /*for_insert=*/ true);
 
-        ColumnPtr vec_full = toFloat32Array(arguments[0]);
+        /// A vector of a cosine table is normalized as the reference vector of `__ivfProbe`, so that both agree on its direction.
+        ColumnPtr vec_full = table->cosine ? toNormalizedFloat32Array(arguments[0]) : toFloat32Array(arguments[0]);
         const auto & vec = assert_cast<const ColumnArray &>(*vec_full);
         const auto & vec_data = assert_cast<const ColumnFloat32 &>(vec.getData()).getData();
 

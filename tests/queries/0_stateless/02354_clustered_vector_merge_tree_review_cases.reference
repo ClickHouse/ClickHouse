@@ -15,6 +15,9 @@ ACCESS_DENIED
 -- A cosine reference vector of a norm out of the range of Float32 keeps its direction
 2
 2
+-- A stored Float64 vector of a cosine table of a norm out of the range of Float32 is found in its direction
+1
+2
 -- A reference vector of integers is probed, a NULL one is left to the distance function
 2
 1
