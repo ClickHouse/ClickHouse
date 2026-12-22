@@ -122,6 +122,41 @@ struct NullableKeyLess
     }
 };
 
+/// Like `KeyLess`, but orders the rows with equal keys by their positions, so that the order is total.
+template <typename Key>
+struct KeyLessByPosition
+{
+    const Key * keys;
+
+    bool operator()(size_t lhs, size_t rhs) const
+    {
+        Key lhs_key = keys[lhs];
+        Key rhs_key = keys[rhs];
+        return lhs_key < rhs_key || (lhs_key == rhs_key && lhs < rhs);
+    }
+};
+
+/// Like `NullableKeyLess`, but orders the rows with equal keys, and NULLs, by their positions.
+template <typename Key>
+struct NullableKeyLessByPosition
+{
+    const Key * keys;
+    const UInt8 * null_map;
+
+    bool operator()(size_t lhs, size_t rhs) const
+    {
+        bool lhs_is_null = null_map[lhs];
+        bool rhs_is_null = null_map[rhs];
+
+        if (lhs_is_null || rhs_is_null) [[unlikely]]
+            return lhs_is_null == rhs_is_null ? lhs < rhs : rhs_is_null;
+
+        Key lhs_key = keys[lhs];
+        Key rhs_key = keys[rhs];
+        return lhs_key < rhs_key || (lhs_key == rhs_key && lhs < rhs);
+    }
+};
+
 /// See `sortEqualByPosition`.
 template <typename Index, typename Comparator>
 void putRunsInPositionOrder(size_t * first, size_t size, size_t offset, const Comparator & less, PaddedPODArray<Index> & buffer)
@@ -168,11 +203,20 @@ void sortEqualByPosition(size_t * first, const size_t * last, size_t offset, con
 
 /// Sorts the range of every array in the permutation.
 /// Without `limit_column`, and for a limit of zero, it is the full sort.
-/// A full sort is stable if `stable` is set.
-template <typename Comparator>
+/// A full sort is stable if `stable` is set. `less_by_position`, if given, is `less` with the ties ordered by position:
+/// the stable sort of small arrays uses it, which is faster than a separate pass over the ties.
+template <typename Comparator, typename LessByPosition = std::nullptr_t>
 void sortRanges(
-    ColumnArray::OffsetsView offsets, const IColumn * limit_column, IColumn::Permutation & permutation, Comparator less, bool stable)
+    ColumnArray::OffsetsView offsets,
+    const IColumn * limit_column,
+    IColumn::Permutation & permutation,
+    Comparator less,
+    bool stable,
+    LessByPosition less_by_position = nullptr)
 {
+    /// With a total order, `pdqsort` does not use its fast path for many equal elements, so it is only good for small arrays.
+    static constexpr size_t max_size_to_sort_by_position = 64;
+
     size_t * const indexes = permutation.data();
     const size_t size = offsets.size();
     PaddedPODArray<UInt32> buffer;
@@ -188,11 +232,29 @@ void sortRanges(
             const auto effective_limit = std::min<size_t>(limit, next_offset - current_offset);
             ::partial_sort(indexes + current_offset, indexes + current_offset + effective_limit, indexes + next_offset, less);
         }
-        else
+        else if (!stable)
         {
             ::sort(indexes + current_offset, indexes + next_offset, less);
-            if (stable && next_offset - current_offset > 1)
-                sortEqualByPosition(indexes + current_offset, indexes + next_offset, current_offset, less, buffer);
+        }
+        else
+        {
+            const size_t range_size = next_offset - current_offset;
+            bool sorted_by_position = false;
+            if constexpr (!std::is_same_v<LessByPosition, std::nullptr_t>)
+            {
+                if (range_size <= max_size_to_sort_by_position)
+                {
+                    ::sort(indexes + current_offset, indexes + next_offset, less_by_position);
+                    sorted_by_position = true;
+                }
+            }
+
+            if (!sorted_by_position)
+            {
+                ::sort(indexes + current_offset, indexes + next_offset, less);
+                if (range_size > 1)
+                    sortEqualByPosition(indexes + current_offset, indexes + next_offset, current_offset, less, buffer);
+            }
         }
         current_offset = next_offset;
     }
@@ -226,9 +288,15 @@ bool trySortRangesByKeys(
         PaddedPODArray<Key> holder;
         const Key * keys = getSortKeys<Key>(*values, positive, holder);
         if (null_map)
-            sortRanges(offsets, limit_column, permutation, NullableKeyLess<Key>{keys, null_map}, stable);
+            sortRanges(
+                offsets,
+                limit_column,
+                permutation,
+                NullableKeyLess<Key>{keys, null_map},
+                stable,
+                NullableKeyLessByPosition<Key>{keys, null_map});
         else
-            sortRanges(offsets, limit_column, permutation, KeyLess<Key>{keys}, stable);
+            sortRanges(offsets, limit_column, permutation, KeyLess<Key>{keys}, stable, KeyLessByPosition<Key>{keys});
     });
     return true;
 }

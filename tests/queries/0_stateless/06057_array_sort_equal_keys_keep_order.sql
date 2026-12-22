@@ -24,6 +24,18 @@ SELECT
     mapKeys(mapReverseSort((k, v) -> v, mapFromArrays(arr, arrayMap(x -> x % 3, arr)))) = down
 FROM numbers(5);
 
+-- Short arrays of numeric keys, which are sorted by a comparison that orders the ties by position.
+WITH arrayMap(i -> (i * 7919 + number) % 1000, range(60)) AS arr,
+    arrayConcat(arrayFilter(x -> x % 3 = 0, arr), arrayFilter(x -> x % 3 = 1, arr), arrayFilter(x -> x % 3 = 2, arr)) AS up,
+    arrayConcat(arrayFilter(x -> x % 3 = 2, arr), arrayFilter(x -> x % 3 = 1, arr), arrayFilter(x -> x % 3 = 0, arr)) AS down,
+    arrayConcat(arrayFilter(x -> x % 5 != 0 AND x % 3 = 0, arr), arrayFilter(x -> x % 5 != 0 AND x % 3 = 1, arr), arrayFilter(x -> x % 5 != 0 AND x % 3 = 2, arr), arrayFilter(x -> x % 5 = 0, arr)) AS up_nulls,
+    arrayConcat(arrayFilter(x -> x % 5 != 0 AND x % 3 = 2, arr), arrayFilter(x -> x % 5 != 0 AND x % 3 = 1, arr), arrayFilter(x -> x % 5 != 0 AND x % 3 = 0, arr), arrayFilter(x -> x % 5 = 0, arr)) AS down_nulls
+SELECT
+    arraySort(x -> x % 3, arr) = up, arrayReverseSort(x -> x % 3, arr) = down,
+    arraySort(x -> if(x % 5 = 0, NULL, x % 3), arr) = up_nulls, arrayReverseSort(x -> if(x % 5 = 0, NULL, x % 3), arr) = down_nulls,
+    arraySort(x -> 0, arr) = arr
+FROM numbers(5);
+
 -- A sorting key that sorts by such a lambda: the merge evaluates the key again and must get the same arrays.
 DROP TABLE IF EXISTS t_array_sort_equal_keys;
 CREATE TABLE t_array_sort_equal_keys (arr Array(UInt8)) ENGINE = MergeTree ORDER BY arraySort(x -> 0, arr);
