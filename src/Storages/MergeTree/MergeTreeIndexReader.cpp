@@ -1,9 +1,21 @@
 #include <Storages/MergeTree/MergeTreeIndexReader.h>
+#include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
+#include <Common/thread_local_rng.h>
 #include <Interpreters/Context.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularityInfo.h>
 #include <Storages/MergeTree/MergeTreeIndicesSerialization.h>
 #include <Storages/MergeTree/VectorSimilarityIndexCache.h>
+
+#include <limits>
+
+namespace ProfileEvents
+{
+    extern const Event LoadedSecondaryIndexFiles;
+    extern const Event LoadedSecondaryIndexGranules;
+    extern const Event LoadedSecondaryIndexMicroseconds;
+}
 
 namespace DB
 {
@@ -122,9 +134,53 @@ MergeTreeIndexReader::MergeTreeIndexReader(
     , interruptible_marks_read(interruptible_marks_read_)
     , is_vector_similarity_index(index->isVectorSimilarityIndex())
 {
+    if (settings.skip_index_read_time_sample_rate > 1)
+        sample_threshold = std::numeric_limits<UInt64>::max() / settings.skip_index_read_time_sample_rate;
 }
 
-MergeTreeIndexReader::~MergeTreeIndexReader() = default;
+MergeTreeIndexReader::~MergeTreeIndexReader()
+{
+    if (!granules_read)
+        return;
+    ProfileEvents::increment(ProfileEvents::LoadedSecondaryIndexGranules, granules_read);
+    if (const UInt64 rate = settings.skip_index_read_time_sample_rate)
+    {
+        const double nanoseconds = static_cast<double>(first_granule_nanoseconds) + static_cast<double>(sampled_nanoseconds) * static_cast<double>(rate);
+        ProfileEvents::increment(ProfileEvents::LoadedSecondaryIndexMicroseconds, static_cast<UInt64>(nanoseconds / 1000));
+    }
+}
+
+namespace
+{
+
+/// xorshift64, one state per thread, so a reader needs no seed of its own. Seeded at random on first use: a fixed seed
+/// would time the same granules in every run.
+thread_local UInt64 skip_index_sample_state = 0;
+
+}
+
+bool MergeTreeIndexReader::isTimedGranule() const
+{
+    if (!settings.skip_index_read_time_sample_rate)
+        return false;
+    if (granules_read == 0 || settings.skip_index_read_time_sample_rate == 1)
+        return true;
+    UInt64 & state = skip_index_sample_state;
+    if (state == 0) [[unlikely]]
+        state = thread_local_rng() | 1;
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    return state < sample_threshold;
+}
+
+void MergeTreeIndexReader::addReadTime(UInt64 nanoseconds)
+{
+    if (granules_read == 0)
+        first_granule_nanoseconds = nanoseconds;
+    else
+        sampled_nanoseconds += nanoseconds;
+}
 
 void MergeTreeIndexReader::initStreamIfNeeded()
 {
@@ -160,6 +216,7 @@ void MergeTreeIndexReader::initStreamIfNeeded()
 
     streams[substream_it->type] = stream.get();
     stream_holders.emplace_back(std::move(stream));
+    ProfileEvents::increment(ProfileEvents::LoadedSecondaryIndexFiles);
 
     version = index_format.version;
 }
@@ -173,6 +230,8 @@ void MergeTreeIndexReader::read(
 {
     auto load_func = [this, mark, condition, readable_ranges, index_read_task](auto & res) ALWAYS_INLINE
     {
+        const bool timed = isTimedGranule();
+        const UInt64 start = timed ? clock_gettime_ns() : 0;
         initStreamIfNeeded();
 
         if (stream_mark != mark)
@@ -198,6 +257,9 @@ void MergeTreeIndexReader::read(
 
         res->deserializeBinaryWithMultipleStreams(streams, state);
         stream_mark = mark + 1;
+        if (timed)
+            addReadTime(clock_gettime_ns() - start);
+        ++granules_read;
     };
 
     /// Not all skip indexes are created equal. Vector similarity indexes typically have a high index granularity (e.g. GRANULARITY
@@ -238,6 +300,8 @@ void MergeTreeIndexReader::read(size_t mark, size_t current_granule_num, MergeTr
     if (granules == nullptr)
         granules = index->createIndexBulkGranules();
 
+    const bool timed = isTimedGranule();
+    const UInt64 start = timed ? clock_gettime_ns() : 0;
     initStreamIfNeeded();
     if (streams.size() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Bulk filtering is not supported for indexes with multiple streams. Have {} streams for index {}", streams.size(), index->getFileName());
@@ -248,6 +312,9 @@ void MergeTreeIndexReader::read(size_t mark, size_t current_granule_num, MergeTr
 
     granules->deserializeBinary(current_granule_num, *stream->getDataBuffer(), version);
     stream_mark = mark + 1;
+    if (timed)
+        addReadTime(clock_gettime_ns() - start);
+    ++granules_read;
 }
 
 void MergeTreeIndexReader::adjustRightMark(size_t right_mark)

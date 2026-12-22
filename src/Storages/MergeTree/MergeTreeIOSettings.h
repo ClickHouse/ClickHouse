@@ -124,6 +124,8 @@ struct MergeTreeReaderSettings
     bool use_prefixes_deserialization_thread_pool = false;
     bool prefetch_json_shared_data_substreams = true;
     bool secondary_indices_enable_bulk_filtering = true;
+    /// `skip_index_read_time_sample_rate`; 0 for merges and mutations, which do not report it.
+    UInt64 skip_index_read_time_sample_rate = 0;
     UInt64 merge_tree_min_bytes_for_seek = 0;
     UInt64 merge_tree_min_rows_for_seek = 0;
     UInt64 merge_tree_coarse_index_granularity = 8;
