@@ -18,12 +18,18 @@ CREATE MATERIALIZED VIEW dst_inner_max (k UInt8, s SimpleAggregateFunction(sum, 
 AS SELECT k, sum(s) AS s FROM input_dst GROUP BY k;
 CREATE MATERIALIZED VIEW dst_inner_sum (k UInt8, s SimpleAggregateFunction(max, UInt64)) ENGINE = AggregatingMergeTree ORDER BY k
 AS SELECT k, max(s) AS s FROM input_dst GROUP BY k;
+CREATE MATERIALIZED VIEW dst_rmv_inner_max REFRESH EVERY 1 YEAR APPEND (k UInt8, s SimpleAggregateFunction(sum, UInt64))
+ENGINE = AggregatingMergeTree ORDER BY k EMPTY AS SELECT k, sum(s) AS s FROM input_dst GROUP BY k;
+CREATE MATERIALIZED VIEW dst_rmv_inner_sum REFRESH EVERY 1 YEAR APPEND (k UInt8, s SimpleAggregateFunction(max, UInt64))
+ENGINE = AggregatingMergeTree ORDER BY k EMPTY AS SELECT k, max(s) AS s FROM input_dst GROUP BY k;
 INSERT INTO input_src VALUES (1, 10), (1, 20);
 OPTIMIZE TABLE src_mv FINAL;
 "
 
 inner_max=".inner_id.$(${CLICKHOUSE_CLIENT} --query "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'dst_inner_max'")"
 inner_sum=".inner_id.$(${CLICKHOUSE_CLIENT} --query "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'dst_inner_sum'")"
+rmv_inner_max=".inner_id.$(${CLICKHOUSE_CLIENT} --query "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'dst_rmv_inner_max'")"
+rmv_inner_sum=".inner_id.$(${CLICKHOUSE_CLIENT} --query "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'dst_rmv_inner_sum'")"
 
 # The view keeps its own column types when its inner table is changed.
 ${CLICKHOUSE_CLIENT} -m --query "
@@ -31,6 +37,10 @@ ALTER TABLE \`$inner_max\` MODIFY COLUMN s UInt64;
 ALTER TABLE \`$inner_max\` MODIFY COLUMN s SimpleAggregateFunction(max, UInt64);
 ALTER TABLE \`$inner_sum\` MODIFY COLUMN s UInt64;
 ALTER TABLE \`$inner_sum\` MODIFY COLUMN s SimpleAggregateFunction(sum, UInt64);
+ALTER TABLE \`$rmv_inner_max\` MODIFY COLUMN s UInt64;
+ALTER TABLE \`$rmv_inner_max\` MODIFY COLUMN s SimpleAggregateFunction(max, UInt64);
+ALTER TABLE \`$rmv_inner_sum\` MODIFY COLUMN s UInt64;
+ALTER TABLE \`$rmv_inner_sum\` MODIFY COLUMN s SimpleAggregateFunction(sum, UInt64);
 BACKUP TABLE src_mv TO Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}') FORMAT Null;
 "
 
@@ -44,4 +54,15 @@ RESTORE TABLE src_mv AS dst_inner_sum FROM Disk('backups', '${CLICKHOUSE_TEST_UN
 INSERT INTO \`$inner_sum\` VALUES (1, 25);
 OPTIMIZE TABLE \`$inner_sum\` FINAL;
 SELECT 'inner sum', * FROM \`$inner_sum\`;
+"
+
+# The same for refreshable views with APPEND, whose inner table keeps the restored data.
+${CLICKHOUSE_CLIENT} --query "RESTORE TABLE src_mv AS dst_rmv_inner_max FROM Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}') SETTINGS allow_different_table_def = 1 FORMAT Null" 2>&1 | grep -o -m1 "CANNOT_RESTORE_TABLE"
+${CLICKHOUSE_CLIENT} --query "SELECT 'refreshable inner max', count() FROM \`$rmv_inner_max\`"
+
+${CLICKHOUSE_CLIENT} -m --query "
+RESTORE TABLE src_mv AS dst_rmv_inner_sum FROM Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}') SETTINGS allow_different_table_def = 1 FORMAT Null;
+INSERT INTO \`$rmv_inner_sum\` VALUES (1, 25);
+OPTIMIZE TABLE \`$rmv_inner_sum\` FINAL;
+SELECT 'refreshable inner sum', * FROM \`$rmv_inner_sum\`;
 "

@@ -41,6 +41,7 @@
 #include <Storages/IStorage.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StorageTimeSeries.h>
 #include <Storages/StreamingSQLSecurity.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/FailPoint.h>
@@ -167,24 +168,14 @@ namespace
     }
 
     /// The restored values of a `SimpleAggregateFunction` column are aggregated by the function of the definition in the backup.
-    void checkSimpleAggregateFunctionsAsInBackup(const IStorage & storage, const ASTCreateQuery & create_from_backup, const ContextPtr & context)
+    void checkSimpleAggregateFunctionsAsInBackup(const ASTColumns * columns_in_backup, const IStorage & storage_with_data, const ContextPtr & context)
     {
-        if (!create_from_backup.columns_list || !create_from_backup.columns_list->columns)
+        if (!columns_in_backup || !columns_in_backup->columns)
             return;
 
-        /// The data of a materialized view with an inner table is restored into the inner table.
-        const IStorage * storage_with_data = &storage;
-        StoragePtr target;
-        if (const auto * view = typeid_cast<const StorageMaterializedView *>(&storage); view && view->hasInnerTable())
-        {
-            target = view->tryGetTargetTable();
-            if (target)
-                storage_with_data = target.get();
-        }
-
-        const auto metadata = storage_with_data->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ true);
+        const auto metadata = storage_with_data.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ true);
         const auto & columns = metadata->getColumns();
-        for (const auto & ast : create_from_backup.columns_list->columns->children)
+        for (const auto & ast : columns_in_backup->columns->children)
         {
             const auto & column_in_backup = ast->as<const ASTColumnDeclaration &>();
             if (!column_in_backup.getType() || column_in_backup.default_specifier == ColumnDefaultSpecifier::Alias
@@ -200,12 +191,36 @@ namespace
             if (!haveSameSimpleAggregateFunctions(type_in_backup, column->type))
                 throw Exception(
                     ErrorCodes::CANNOT_RESTORE_TABLE,
-                    "The table has a different definition: column {} is {} in the table and {} in its definition in the backup. "
+                    "The table has a different definition: column {} is {} in {} and {} in its definition in the backup. "
                     "The values in the backup are aggregated by the SimpleAggregateFunction functions of the backup, so these "
                     "functions and their parameters must be the same also with allow_different_table_def. "
                     "Restore the table under another name and copy the data with INSERT INTO ... SELECT instead",
-                    backQuote(column_in_backup.name), column->type->getName(), type_in_backup->getName());
+                    backQuote(column_in_backup.name), column->type->getName(), storage_with_data.getStorageID().getNameForLogs(),
+                    type_in_backup->getName());
         }
+    }
+
+    void checkSimpleAggregateFunctionsAsInBackup(const IStorage & storage, const ASTCreateQuery & create_from_backup, const ContextPtr & context)
+    {
+        /// The data of a TimeSeries table is restored into its inner tables, and that of a materialized view into its inner table.
+        if (const auto * time_series = typeid_cast<const StorageTimeSeries *>(&storage))
+        {
+            if (!time_series->hasInnerTables() || !create_from_backup.targets)
+                return;
+            for (auto kind : StorageTimeSeries::getTargetKinds())
+            {
+                if (!time_series->isInnerTable(kind))
+                    continue;
+                if (auto target = time_series->tryGetTargetTable(kind, context))
+                    checkSimpleAggregateFunctionsAsInBackup(create_from_backup.targets->getInnerColumns(kind), *target, context);
+            }
+            return;
+        }
+
+        StoragePtr target;
+        if (const auto * view = typeid_cast<const StorageMaterializedView *>(&storage); view && view->hasInnerTable())
+            target = view->tryGetTargetTable();
+        checkSimpleAggregateFunctionsAsInBackup(create_from_backup.columns_list, target ? *target : storage, context);
     }
  }
 

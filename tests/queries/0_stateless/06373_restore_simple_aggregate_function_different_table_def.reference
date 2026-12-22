@@ -12,3 +12,5 @@ part types	SimpleAggregateFunction(sum, UInt64)	2
 own table, created	20
 own table, existing	1	10
 own table, existing	1	20
+time series, another function	0
+time series, same function	20

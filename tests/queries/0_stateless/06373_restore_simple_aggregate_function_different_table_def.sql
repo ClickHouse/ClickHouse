@@ -21,6 +21,9 @@ DROP TABLE IF EXISTS rdst_sum;
 DROP TABLE IF EXISTS t;
 DROP TABLE IF EXISTS t_new;
 DROP TABLE IF EXISTS t_existing;
+DROP TABLE IF EXISTS ts_src;
+DROP TABLE IF EXISTS ts_max;
+DROP TABLE IF EXISTS ts_sum;
 
 CREATE TABLE src (k UInt8, s SimpleAggregateFunction(sum, UInt64)) ENGINE = AggregatingMergeTree ORDER BY k;
 INSERT INTO src VALUES (1, 10), (1, 20);
@@ -117,6 +120,24 @@ SYSTEM STOP MERGES t_existing;
 RESTORE TABLE t AS t_existing FROM Memory('b_t') SETTINGS allow_different_table_def = 1 FORMAT Null;
 SELECT 'own table, existing', * FROM t_existing ORDER BY s;
 
+-- The data of a TimeSeries table is restored into its inner tables.
+SET allow_experimental_time_series_table = 1;
+CREATE TABLE ts_src ENGINE = TimeSeries SETTINGS samples_bucket_step_seconds = 600, recent_samples_ttl_seconds = 0
+SAMPLES INNER COLUMNS (extra SimpleAggregateFunction(sum, UInt64) DEFAULT 10);
+INSERT INTO ts_src (metric_name, tags, samples) VALUES ('m', map('env', 'prod'), [(toDateTime64(100, 3), 1.)]);
+BACKUP TABLE ts_src TO Memory('b_ts') FORMAT Null;
+
+CREATE TABLE ts_max ENGINE = TimeSeries SETTINGS samples_bucket_step_seconds = 600, recent_samples_ttl_seconds = 0
+SAMPLES INNER COLUMNS (extra SimpleAggregateFunction(max, UInt64) DEFAULT 10);
+RESTORE TABLE ts_src AS ts_max FROM Memory('b_ts') SETTINGS allow_different_table_def = 1 FORMAT Null; -- { serverError CANNOT_RESTORE_TABLE }
+SELECT 'time series, another function', count() FROM timeSeriesSamples(ts_max);
+
+CREATE TABLE ts_sum ENGINE = TimeSeries SETTINGS samples_bucket_step_seconds = 600, recent_samples_ttl_seconds = 0
+SAMPLES INNER COLUMNS (extra SimpleAggregateFunction(sum, UInt64) DEFAULT 10);
+RESTORE TABLE ts_src AS ts_sum FROM Memory('b_ts') SETTINGS allow_different_table_def = 1 FORMAT Null;
+INSERT INTO ts_sum (metric_name, tags, samples) VALUES ('m', map('env', 'prod'), [(toDateTime64(101, 3), 2.)]);
+SELECT 'time series, same function', extra FROM timeSeriesSamples(ts_sum) FINAL;
+
 DROP TABLE src;
 DROP TABLE dst_max;
 DROP TABLE dst_max_2;
@@ -134,3 +155,6 @@ DROP TABLE rdst_sum;
 DROP TABLE t;
 DROP TABLE t_new;
 DROP TABLE t_existing;
+DROP TABLE ts_src;
+DROP TABLE ts_max;
+DROP TABLE ts_sum;
