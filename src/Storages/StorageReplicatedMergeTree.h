@@ -268,6 +268,9 @@ public:
         zkutil::ZooKeeperPtr zookeeper, const TableZnodeInfo & zookeeper_info2,
         const zkutil::EphemeralNodeHolder::Ptr & metadata_drop_lock, LoggerPtr logger);
 
+    /// Throws REPLICA_ALREADY_EXISTS if a table is active on `replica_path`.
+    static void throwIfReplicaIsActive(const zkutil::ZooKeeperPtr & zookeeper, const String & replica_path);
+
     /// Schedules job to execute in background pool (merge, mutate, drop range and so on)
     bool scheduleDataProcessingJob(BackgroundJobsAssignee & assignee) override;
 
@@ -786,6 +789,8 @@ private:
     String findReplicaHavingCoveringPart(LogEntry & entry, bool active);
     bool findReplicaHavingCoveringPart(const String & part_name, bool active);
     String findReplicaHavingCoveringPartImplLowLevel(LogEntry * entry, const String & part_name, String & found_part_name, bool active);
+    /// Returns a replica, active or not, that has a part strictly covering `part_name`, or an empty string.
+    String findReplicaHavingStrictlyCoveringPart(const String & part_name, const zkutil::ZooKeeperPtr & zookeeper);
     static std::set<MergeTreePartInfo> findReplicaUniqueParts(const String & replica_name_, const String & zookeeper_path_, MergeTreeDataFormatVersion format_version_, zkutil::ZooKeeper::Ptr zookeeper_, LoggerPtr log_);
 
     /** Download the specified part from the specified replica.
@@ -887,9 +892,6 @@ private:
     /// Otherwise some replica may assign merge which intersects part_info.
     bool getFakePartCoveringAllPartsInPartition(const String & partition_id, MergeTreePartInfo & part_info,
                                                 std::optional<EphemeralLockInZooKeeper> & delimiting_block_lock, bool for_replace_range = false);
-    /// The same for an already allocated delimiting block number.
-    static bool getFakePartCoveringAllPartsInPartition(const String & partition_id, MergeTreePartInfo & part_info,
-                                                       Int64 delimiting_block_number, bool for_replace_range = false);
 
     /// Check for a node in ZK. If it is, remember this information, and then immediately answer true.
     mutable std::unordered_set<std::string> existing_nodes_cache;
@@ -911,8 +913,9 @@ private:
     ReplicatedMergeTreeAddress getReplicatedMergeTreeAddress() const;
 
     bool addOpsToDropAllPartsInPartition(
-        zkutil::ZooKeeper & zookeeper, const String & partition_id, Int64 delimiting_block_number, bool detach,
+        zkutil::ZooKeeper & zookeeper, const String & partition_id, bool detach,
         Coordination::Requests & ops, std::vector<LogEntryPtr> & entries,
+        std::vector<EphemeralLockInZooKeeper> & delimiting_block_locks,
         std::vector<size_t> & log_entry_ops_idx);
 
     void dropPartitions(const zkutil::ZooKeeperPtr & zookeeper, const Strings & partition_ids, bool detach, ContextPtr query_context);
