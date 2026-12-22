@@ -2,10 +2,13 @@
 #include <Functions/FunctionVariantAdaptor.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNothing.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/ColumnString.h>
+#include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsCommon.h>
 #include <Core/Block.h>
@@ -97,6 +100,32 @@ bool anyArgumentHasNullRows(const ColumnsWithTypeAndName & args, size_t input_ro
     return false;
 }
 
+/// Average size of the String values the rows use, counted once per row; 0 for other types.
+size_t bytesPerRowOfUsedValues(const ColumnLowCardinality & column)
+{
+    const auto * strings = typeid_cast<const ColumnString *>(column.getDictionary().getNestedNotNullableColumn().get());
+    const IColumn & positions = column.getIndexes();
+    if (!strings || positions.empty())
+        return 0;
+
+    size_t bytes = 0;
+    auto add = [&](const auto & data)
+    {
+        for (const auto position : data)
+            bytes += strings->byteSizeAt(position);
+    };
+    if (const auto * positions8 = typeid_cast<const ColumnUInt8 *>(&positions))
+        add(positions8->getData());
+    else if (const auto * positions16 = typeid_cast<const ColumnUInt16 *>(&positions))
+        add(positions16->getData());
+    else if (const auto * positions32 = typeid_cast<const ColumnUInt32 *>(&positions))
+        add(positions32->getData());
+    else
+        for (size_t row = 0; row < positions.size(); ++row)
+            bytes += strings->byteSizeAt(positions.getUInt(row));
+    return bytes / positions.size();
+}
+
 /// If the single-dictionary fast path applies (exactly one full LowCardinality argument and every
 /// other argument constant), replace that column with its nested dictionary, resize the constants
 /// to the dictionary size and return the dictionary indexes for the result. Otherwise return
@@ -104,7 +133,7 @@ bool anyArgumentHasNullRows(const ColumnsWithTypeAndName & args, size_t input_ro
 /// constness that was lost at a pipeline boundary (e.g. a merged aggregation key), and the caller
 /// falls back to full materialization.
 ColumnPtr replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
-    ColumnsWithTypeAndName & args, bool can_be_executed_on_default_arguments)
+    ColumnsWithTypeAndName & args, bool can_be_executed_on_default_arguments, bool result_is_independent_of_values)
 {
     /// Scan first, mutate after: a second LowCardinality column may be discovered after the first
     /// one, and args must stay intact for the caller's fallback.
@@ -131,8 +160,19 @@ ColumnPtr replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
     if (!low_cardinality_type)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Incompatible type for LowCardinality column: {}", column.type->getName());
 
+    /// A block can carry a dictionary much larger than itself; then only the keys its rows use are evaluated, unless the
+    /// result does not depend on the values. That hashes the indexes and copies the used values. The ratio is where the
+    /// cheapest functions break even (measured in #134030): `=` on short values at about 16 times the block's rows,
+    /// `empty` at one more per 16 bytes of value, taken both as the dictionary's average and as the average over the rows.
+    const size_t block_rows = low_cardinality_column->size();
+    const auto & dictionary = low_cardinality_column->getDictionary();
+    auto is_much_larger_than_block = [&](size_t value_bytes) { return dictionary.size() > (16 + value_bytes / 16) * block_rows; };
+    const bool dictionary_is_much_larger_than_block = !result_is_independent_of_values && block_rows != 0
+        && is_much_larger_than_block(dictionary.byteSize() / dictionary.size())
+        && is_much_larger_than_block(bytesPerRowOfUsedValues(*low_cardinality_column));
+
     ColumnPtr indexes;
-    if (can_be_executed_on_default_arguments)
+    if (can_be_executed_on_default_arguments && !dictionary_is_much_larger_than_block)
     {
         /// Normal case, when function can be executed on values' default.
         indexes = low_cardinality_column->getIndexesPtr();
@@ -140,9 +180,9 @@ ColumnPtr replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
     }
     else
     {
-        /// Special case when default value can't be used. Example: 1 % LowCardinality(Int).
+        /// Large dictionary, or default value can't be used. Example: 1 % LowCardinality(Int).
         /// LowCardinality always contains default, so 1 % 0 will throw exception in normal case.
-        auto dict_encoded = low_cardinality_column->getMinimalDictionaryEncodedColumn(0, low_cardinality_column->size());
+        auto dict_encoded = low_cardinality_column->getMinimalDictionaryEncodedColumn(0, block_rows);
         indexes = dict_encoded.indexes;
         column.column = dict_encoded.dictionary;
     }
@@ -162,6 +202,19 @@ ColumnPtr replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
     return indexes;
 }
 
+bool lowCardinalityStringArgumentHasRepeatedValues(const ColumnsWithTypeAndName & args, size_t input_rows_count)
+{
+    for (const auto & arg : args)
+    {
+        if (const auto * low_cardinality = checkAndGetColumn<ColumnLowCardinality>(arg.column.get()))
+        {
+            const IColumn * dictionary_values = low_cardinality->getDictionary().getNestedNotNullableColumn().get();
+            return (typeid_cast<const ColumnString *>(dictionary_values) || typeid_cast<const ColumnFixedString *>(dictionary_values))
+                && low_cardinality->getDictionary().size() * 2 <= input_rows_count;
+        }
+    }
+    return false;
+}
 
 }
 
@@ -252,9 +305,9 @@ namespace
 /// formed value of its type, and a function that rejects it - `match` handed an invalid regular
 /// expression, `hasToken` handed a token separator - rejects it as data, exactly as it would in a
 /// non-null row. Installing the type default there would only swap one arbitrary value for another,
-/// while costing a per-row copy of every `Nullable` argument on paths whose whole point is to avoid
-/// even a `countBytesInFilter`. The fix for that family is to stop evaluating the discarded rows,
-/// which is what the short-circuit branch below already does when
+/// while costing a copy of every `Nullable` argument on paths whose whole point is to avoid even a
+/// `countBytesInFilter`. The fix for that family is to stop evaluating the discarded rows, which is
+/// what the short-circuit branch below already does when
 /// `short_circuit_function_evaluation_for_nulls_threshold` lets it;
 /// see https://github.com/ClickHouse/ClickHouse/issues/119614.
 void patchNullSlots(
@@ -280,28 +333,17 @@ void patchNullSlots(
         if (!null_map_ptr)
             continue;
         const auto & null_map = *null_map_ptr;
-
-        bool has_any_null = false;
-        for (size_t row = 0; row < input_rows_count; ++row)
-        {
-            if (null_map[row])
-            {
-                has_any_null = true;
-                break;
-            }
-        }
-        if (!has_any_null)
+        if (memoryIsZero(null_map.data(), 0, input_rows_count))
             continue;
+
+        /// The default as `insertDefaultInto` defines it, which for an `Enum` is its lowest value, not 0.
+        auto default_value = nested_type->createColumn();
+        nested_type->insertDefaultInto(*default_value);
 
         auto patched = nested_type->createColumn();
         patched->reserve(input_rows_count);
-        for (size_t row = 0; row < input_rows_count; ++row)
-        {
-            if (null_map[row])
-                nested_type->insertDefaultInto(*patched);
-            else
-                patched->insertFrom(*nested_args[i].column, row);
-        }
+        patched->insertFromEither(
+            *default_value, /*src_true_is_const=*/ true, *nested_args[i].column, /*src_false_is_const=*/ false, null_map);
         nested_args[i].column = std::move(patched);
     }
 }
@@ -467,19 +509,20 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
                     && null_ratio >= short_circuit_function_evaluation_for_nulls_threshold));
 
         ColumnsWithTypeAndName temporary_columns = createBlockWithNestedColumns(args);
-        patchNullSlots(args, temporary_columns, input_rows_count, /*only_enum_containing_types=*/ true);
         auto temporary_result_type = removeNullable(result_type);
 
         if (!should_short_circuit)
         {
             /// Each row should be evaluated if there are no nulls or short circuiting is disabled.
+            patchNullSlots(args, temporary_columns, input_rows_count, /*only_enum_containing_types=*/ true);
             auto res = executeWithoutLowCardinalityColumns(temporary_columns, temporary_result_type, input_rows_count, dry_run);
             auto new_res = wrapInNullable(res, std::move(result_null_map));
             return new_res;
         }
         else
         {
-            /// If short circuit is enabled, we only execute the function on rows with all arguments not null
+            /// If short circuit is enabled, we only execute the function on rows with all arguments not null.
+            /// The null slots are among the rows filtered out below, so there is nothing to patch.
 
             /// Generate Filter
             IColumn::Filter filter_mask(input_rows_count);
@@ -616,7 +659,7 @@ ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
             ColumnPtr indexes;
             if (isDeterministicInScopeOfQuery())
                 indexes = replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
-                    columns_without_low_cardinality, can_be_executed_on_default_arguments);
+                    columns_without_low_cardinality, can_be_executed_on_default_arguments, isResultIndependentOfArgumentValues(arguments));
 
             /// Fast path: the row count comes from the (resized) nested dictionary column. Fallback:
             /// the constants keep their original row counts, so it is the original input_rows_count,
@@ -673,6 +716,24 @@ ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
                 return executeWithoutLowCardinalityColumns(arguments, result_type, input_rows_count, dry_run);
 
             ColumnsWithTypeAndName columns_without_low_cardinality = arguments;
+
+            /// Run the function once per dictionary value the rows use and expand the result to the rows.
+            if (!result_type->canBeInsideLowCardinality() && !isArray(result_type)
+                && isCallDeterministicInScopeOfQuery(arguments)
+                && lowCardinalityStringArgumentHasRepeatedValues(arguments, input_rows_count))
+            {
+                if (ColumnPtr indexes = replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
+                        columns_without_low_cardinality,
+                        /*can_be_executed_on_default_arguments=*/ false,
+                        /*result_is_independent_of_values=*/ false))
+                {
+                    size_t num_values = columns_without_low_cardinality.front().column->size();
+                    checkFunctionArgumentSizes(columns_without_low_cardinality, num_values);
+                    return executeWithoutLowCardinalityColumns(columns_without_low_cardinality, result_type, num_values, dry_run)
+                        ->index(*indexes, 0);
+                }
+            }
+
             convertLowCardinalityColumnsToFull(columns_without_low_cardinality);
             result = executeWithoutLowCardinalityColumns(columns_without_low_cardinality, result_type, input_rows_count, dry_run);
         }

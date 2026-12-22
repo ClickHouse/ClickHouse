@@ -11,8 +11,7 @@
 #include <Interpreters/removeOnClusterClauseIfNeeded.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
-#include <boost/range/algorithm/copy.hpp>
-#include <boost/range/algorithm/set_algorithm.hpp>
+#include <algorithm>
 #include <Storages/StorageFactory.h>
 
 namespace DB
@@ -254,7 +253,7 @@ namespace
 
         const auto & all_granted_roles_set = admin_option ? all_granted_roles.getGrantedWithAdminOption() : all_granted_roles.getGranted();
         if (roles_to_revoke.all)
-            boost::range::set_difference(all_granted_roles_set, roles_to_revoke.except_ids, std::back_inserter(roles_to_revoke_ids));
+            std::ranges::set_difference(all_granted_roles_set, roles_to_revoke.except_ids, std::back_inserter(roles_to_revoke_ids), std::less{});
         else
             std::erase_if(roles_to_revoke_ids, [&](const UUID & id) { return !all_granted_roles_set.count(id); });
 
@@ -429,7 +428,9 @@ BlockIO InterpreterGrantQuery::execute()
     const auto updated_query = removeOnClusterClauseIfNeeded(query_ptr, getContext());
     auto & query = updated_query->as<ASTGrantQuery &>();
 
-    query.replaceCurrentUserTag(getContext()->getUserName());
+    if (!getContext()->getUserID() && query.grantees && (query.grantees->current_user || query.grantees->except_current_user))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "CURRENT_USER requires a user in the current context");
+
     query.access_rights_elements.eraseNotGrantable();
 
     if (!query.access_rights_elements.sameOptions())
@@ -490,6 +491,9 @@ BlockIO InterpreterGrantQuery::execute()
     /// Executing on cluster.
     if (!query.cluster.empty())
     {
+        /// Other hosts receive the query text, so `CURRENT_USER` is sent as a name.
+        query.replaceCurrentUserTag(getContext()->getUserName());
+
         if (query.current_grants)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "GRANT CURRENT GRANTS can't be executed on cluster.");
 
