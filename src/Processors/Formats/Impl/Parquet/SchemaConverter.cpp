@@ -1644,6 +1644,7 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
         }
 
         const bool skip_map_element = node.schema_context == SchemaContext::MapTuple && node.map_element_to_skip == i;
+        const bool omitted_element = node.requested && !idx_in_output_tuple.has_value();
         const bool element_requested = node.requested && !skip_tuple && idx_in_output_tuple.has_value() && !skip_map_element;
 
         DataTypePtr element_type_hint;
@@ -1652,7 +1653,7 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
 
         TraversalNode subnode = node.prepareToRecurse(SchemaContext::None, element_type_hint);
         subnode.requested = element_requested;
-        subnode.inside_skipped_element |= skip_map_element || (node.requested && !idx_in_output_tuple.has_value());
+        subnode.inside_skipped_element |= skip_map_element || omitted_element;
         /// Nothing of the table is in the field that the file has in the place of the key or the value, even if the map is not requested.
         if (absent_field)
         {
