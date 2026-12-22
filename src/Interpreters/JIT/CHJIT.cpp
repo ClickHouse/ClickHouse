@@ -35,6 +35,7 @@
 #include <Common/Jemalloc.h>
 #include <Common/JemallocJITArena.h>
 #include <Common/ServerOwnedMemory.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/formatReadable.h>
 #include <Core/Types.h>
 
@@ -152,10 +153,6 @@ void setStackProtectionAttributes([[maybe_unused]] llvm::Module & module)
 #endif
     }
 }
-
-/// How many target machines a `CHJIT` instance keeps for the next compilations. More compilations can run at once: each
-/// one beyond this creates a machine and destroys it at the end.
-constexpr size_t MAX_IDLE_TARGET_MACHINES = 8;
 
 }
 
@@ -514,13 +511,10 @@ CHJIT::CHJIT()
     /// Run by `makeServerOwned`, so all of it is the server's.
     JITAllocationScope scope;
 
-    auto machine = createServerOwnedTargetMachine();
+    kept_target_machine = createServerOwnedTargetMachine();
     /// Every machine comes from `createTargetMachine`, so all of them have this layout.
-    layout = machine->createDataLayout();
+    layout = kept_target_machine->createDataLayout();
     symbol_resolver = std::make_unique<JITSymbolResolver>(layout);
-
-    idle_target_machines.reserve(MAX_IDLE_TARGET_MACHINES);
-    idle_target_machines.push_back(std::move(machine));
 
     /// Define common symbols that can be generated during compilation
     /// Necessary for valid linker symbol resolution
@@ -569,10 +563,38 @@ CHJIT::~CHJIT() = default;
 
 CHJIT::CompiledModule CHJIT::compileModule(std::function<void (llvm::Module &)> compile_function, bool slp_vectorization)
 {
-    /// Building, optimizing and generating the code of the module take no lock: they touch only the module, its context
-    /// and this machine. Declared first, so it is destroyed last. If the compilation throws, the machine is destroyed
-    /// rather than reused, because LLVM is not exception safe.
-    auto machine = acquireTargetMachine();
+    /// The machine that the instance keeps, unless another compilation uses it. Nobody waits for this lock.
+    if (kept_target_machine_lock.try_lock())
+    {
+        std::lock_guard lock(kept_target_machine_lock, std::adopt_lock);
+        /// Null after a compilation on it threw.
+        if (!kept_target_machine)
+            kept_target_machine = createServerOwnedTargetMachine();
+
+        try
+        {
+            return compileModuleWithMachine(compile_function, *kept_target_machine, slp_vectorization);
+        }
+        catch (...)
+        {
+            /// LLVM is not exception safe, so the machine is not used again: the next compilation that gets the lock
+            /// creates another.
+            kept_target_machine.reset();
+            throw;
+        }
+    }
+
+    /// The kept machine is in use: this compilation creates a machine of its own, which is the query's like its module and
+    /// is destroyed when the compilation ends.
+    auto machine = createTargetMachine();
+    return compileModuleWithMachine(compile_function, *machine, slp_vectorization);
+}
+
+CHJIT::CompiledModule CHJIT::compileModuleWithMachine(
+    const std::function<void (llvm::Module &)> & compile_function, llvm::TargetMachine & machine, bool slp_vectorization)
+{
+    /// Building, optimizing and generating the code of the module take no lock that another compilation waits for: they
+    /// touch only the module, its context and this machine.
     const uint64_t module_key = next_module_key.fetch_add(1, std::memory_order_relaxed);
 
     /// A fresh context per compile: `LLVMContext` never frees the constants it interns, and the optimizer
@@ -590,40 +612,12 @@ CHJIT::CompiledModule CHJIT::compileModule(std::function<void (llvm::Module &)> 
     /// belong in the JIT arena alongside the module itself.
     auto module = JITAllocationScope::run([&]
     {
-        auto new_module = createModuleForCompilation(*context, *machine, module_key);
+        auto new_module = createModuleForCompilation(*context, machine, module_key);
         compile_function(*new_module);
         return new_module;
     });
 
-    auto module_info = compileModule(std::move(module), *machine, module_key, slp_vectorization);
-
-    releaseTargetMachine(std::move(machine));
-    return module_info;
-}
-
-CHJIT::ServerOwnedTargetMachinePtr CHJIT::acquireTargetMachine()
-{
-    {
-        std::lock_guard lock(target_machines_lock);
-        if (!idle_target_machines.empty())
-        {
-            auto machine = std::move(idle_target_machines.back());
-            idle_target_machines.pop_back();
-            return machine;
-        }
-    }
-
-    /// The machine goes into `idle_target_machines` when the compilation ends, so it is the server's, not the query's.
-    return createServerOwnedTargetMachine();
-}
-
-void CHJIT::releaseTargetMachine(ServerOwnedTargetMachinePtr machine)
-{
-    std::lock_guard lock(target_machines_lock);
-    /// Within the capacity reserved in the constructor, so `push_back` does not allocate. A machine that is not kept is
-    /// destroyed after the lock is released, when the argument goes out of scope.
-    if (idle_target_machines.size() < MAX_IDLE_TARGET_MACHINES)
-        idle_target_machines.push_back(std::move(machine));
+    return compileModule(std::move(module), machine, module_key, slp_vectorization);
 }
 
 std::unique_ptr<llvm::Module> CHJIT::createModuleForCompilation(llvm::LLVMContext & context, const llvm::TargetMachine & machine, uint64_t module_key) const

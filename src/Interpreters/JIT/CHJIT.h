@@ -6,10 +6,10 @@
 
 #include <unordered_map>
 #include <atomic>
+#include <memory>
 #include <mutex>
 
 #include <base/defines.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/JIT/callJITFunction.h>
 
 #include <llvm/IR/LLVMContext.h>
@@ -49,7 +49,7 @@ class JITSymbolResolver;
   * linking and the bookkeeping of compiled modules are serialized.
   * It is client responsibility to be sure and do not use compiled code after it was released.
   *
-  * An instance is shared by all queries, and what it keeps (compiled code, symbols, machines) is the server's, see
+  * An instance is shared by all queries, and what it keeps (compiled code, symbols, a machine) is the server's, see
   * `Common/ServerOwnedMemory.h`: create it with `makeServerOwned`. A compilation's own memory (its context, module and
   * passes) is freed before `compileModule` returns, so it stays the query's.
   */
@@ -99,6 +99,10 @@ public:
 
 private:
 
+    /// Builds the module with `compile_function`, then compiles and links it with `machine`.
+    CompiledModule compileModuleWithMachine(
+        const std::function<void (llvm::Module &)> & compile_function, llvm::TargetMachine & machine, bool slp_vectorization);
+
     std::unique_ptr<llvm::Module> createModuleForCompilation(llvm::LLVMContext & context, const llvm::TargetMachine & machine, uint64_t module_key) const;
 
     CompiledModule compileModule(std::unique_ptr<llvm::Module> module, llvm::TargetMachine & machine, uint64_t module_key, bool slp_vectorization);
@@ -120,15 +124,6 @@ private:
     /// `createTargetMachine` in a `ServerOwnedMemoryScope`.
     static ServerOwnedTargetMachinePtr createServerOwnedTargetMachine();
 
-    /// A `TargetMachine` must not be used by two compilations at once: on the first use for a set of function attributes it
-    /// creates a subtarget and caches it in a map without a lock (see `X86TargetMachine::getSubtargetImpl`; ORC's
-    /// `ConcurrentIRCompiler` creates a machine per compilation for this reason). A compilation takes an idle machine,
-    /// or creates one when all are in use, so it never waits for another compilation.
-    ServerOwnedTargetMachinePtr acquireTargetMachine();
-
-    /// Keeps the machine for the next compilation, unless enough machines are idle already. Does not throw.
-    void releaseTargetMachine(ServerOwnedTargetMachinePtr machine);
-
     llvm::DataLayout layout;
 
     /// Held for linking and for the map of compiled modules, never for the optimization and code generation of a module.
@@ -136,9 +131,14 @@ private:
     std::unique_ptr<JITSymbolResolver> symbol_resolver TSA_PT_GUARDED_BY(jit_lock);
     std::unordered_map<uint64_t, std::unique_ptr<JITModuleMemoryManager>> module_identifier_to_memory_manager TSA_GUARDED_BY(jit_lock);
 
-    std::mutex target_machines_lock;
-    /// Its capacity is reserved in the constructor, so `releaseTargetMachine` does not allocate.
-    VectorWithMemoryTracking<ServerOwnedTargetMachinePtr> idle_target_machines TSA_GUARDED_BY(target_machines_lock);
+    /// A `TargetMachine` must not be used by two compilations at once: on the first use for a set of function attributes it
+    /// creates a subtarget and caches it in a map without a lock (see `X86TargetMachine::getSubtargetImpl`; ORC's
+    /// `ConcurrentIRCompiler` creates a machine per compilation for this reason). A compilation uses the machine that the
+    /// instance keeps if it gets this lock, which it only tries, or creates one of its own, so it never waits for another
+    /// compilation.
+    std::mutex kept_target_machine_lock;
+    /// Null after a compilation on it threw, until the next compilation that gets the lock creates another.
+    ServerOwnedTargetMachinePtr kept_target_machine TSA_GUARDED_BY(kept_target_machine_lock);
 
     std::atomic<uint64_t> next_module_key = 0;
     std::atomic<size_t> compiled_code_size = 0;
