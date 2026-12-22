@@ -1,4 +1,5 @@
 #include <Common/Logger.h>
+#include <Common/ProfileEvents.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -10,6 +11,7 @@
 #include <IO/PeekableReadBuffer.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <Processors/Formats/DelimitedTextBatchReader.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <Processors/Formats/Impl/BinaryRowInputFormat.h>
 #include <Processors/Formats/Impl/CSVRowInputFormat.h>
@@ -21,6 +23,12 @@
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
+
+namespace ProfileEvents
+{
+    extern const Event TextFormatRowsParsedInBatches;
+    extern const Event TextFormatRowsSkippedInBatches;
+}
 
 namespace DB
 {
@@ -34,6 +42,13 @@ namespace ErrorCodes
 
 namespace
 {
+    /// For `countRows`. `skipRows` of the reader of the format finds the ends of many rows in one pass, which costs
+    /// more than `skipRow` if the pass stops after a few rows: it must skip at least this number of rows to be
+    /// called again right after the row it has stopped at.
+    constexpr size_t MIN_ROWS_TO_SKIP_AT_ONCE = 8;
+    /// Otherwise, the most rows that are skipped one by one before `skipRows` is called again.
+    constexpr size_t MAX_ROWS_TO_SKIP_ONE_BY_ONE = 64;
+
     bool checkIfAllValuesAreTypeNames(const VectorWithMemoryTracking<String> & names)
     {
         for (const auto & name : names)
@@ -81,6 +96,9 @@ RowInputFormatWithNamesAndTypes<FormatReaderImpl>::RowInputFormatWithNamesAndTyp
     column_indexes_by_names.initFromBlock(getPort().getHeader());
     format_reader->setDataTypes(data_types);
 }
+
+template <typename FormatReaderImpl>
+RowInputFormatWithNamesAndTypes<FormatReaderImpl>::~RowInputFormatWithNamesAndTypes() = default;
 
 template <typename FormatReaderImpl>
 void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readPrefix()
@@ -330,6 +348,48 @@ bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readRow(MutableColumns &
 }
 
 template <typename FormatReaderImpl>
+bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::supportsReadRows() const
+{
+    /// Most of the formats, and some of the settings of the others, have no reader of batches:
+    /// it is found out here, for a block, instead of at an attempt to read a batch before every row.
+    return format_settings.text_batch_parsing && !allow_variable_number_of_columns && format_reader->canReadRowsInBatches();
+}
+
+template <typename FormatReaderImpl>
+IRowInputFormat::ReadRowsResult RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readRows(
+    MutableColumns & columns, size_t max_rows, size_t max_bytes, BlockMissingValues & missing_values)
+{
+    if (unlikely(end_of_stream) || !format_reader->canReadNextRowInBatch())
+        return {};
+
+    if (!batch_reader)
+    {
+        /// The creation of the reader costs about as much as reading a row one field at a time,
+        /// and it is lost on an input of one or two rows, such as a message of a queue.
+        if (!DelimitedTextBatchReader::hasRowsForBatches(*in))
+            return {};
+
+        batch_reader = format_reader->createBatchReader(data_types, serializations, *column_mapping);
+    }
+
+    /// If defaults_for_omitted_fields is set to 0, we should leave already inserted defaults.
+    const auto result = batch_reader->read(*in, columns, max_rows, max_bytes, format_settings.defaults_for_omitted_fields ? &missing_values : nullptr);
+    if (result.rows)
+    {
+        ProfileEvents::increment(ProfileEvents::TextFormatRowsParsedInBatches, result.rows);
+        updateDiagnosticInfoAfterBatch(result.rows, result.offset_of_previous_row, result.offset_of_last_row);
+    }
+    return {.rows = result.rows, .rows_to_read_one_by_one = result.rows_to_read_one_by_one};
+}
+
+template <typename FormatReaderImpl>
+void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::setSerializationHints(const SerializationInfoByName & hints)
+{
+    RowInputFormatWithDiagnosticInfo::setSerializationHints(hints);
+    batch_reader.reset();
+}
+
+template <typename FormatReaderImpl>
 size_t RowInputFormatWithNamesAndTypes<FormatReaderImpl>::countRows(size_t max_block_size)
 {
     if (unlikely(end_of_stream))
@@ -343,6 +403,38 @@ size_t RowInputFormatWithNamesAndTypes<FormatReaderImpl>::countRows(size_t max_b
             format_reader->skipRowBetweenDelimiter();
         else
             is_first_row = false;
+
+        if (rows_to_skip_one_by_one)
+        {
+            --rows_to_skip_one_by_one;
+        }
+        else
+        {
+            const size_t max_rows_to_skip = max_block_size - num_rows;
+            const size_t skipped_rows = format_reader->skipRows(max_rows_to_skip);
+
+            /// The row that `skipRows` has stopped at is skipped with `skipRow`. If it has skipped too few rows
+            /// to be worth it, or none, so are the rows after it: one, then twice as many every time.
+            rows_to_skip_one_by_one = 1;
+            if (skipped_rows >= MIN_ROWS_TO_SKIP_AT_ONCE || skipped_rows == max_rows_to_skip)
+            {
+                next_rows_to_skip_one_by_one = 1;
+            }
+            else
+            {
+                rows_to_skip_one_by_one += next_rows_to_skip_one_by_one;
+                next_rows_to_skip_one_by_one = std::min(next_rows_to_skip_one_by_one * 2, MAX_ROWS_TO_SKIP_ONE_BY_ONE);
+            }
+
+            if (skipped_rows)
+            {
+                ProfileEvents::increment(ProfileEvents::TextFormatRowsSkippedInBatches, skipped_rows);
+                num_rows += skipped_rows;
+                continue;
+            }
+
+            --rows_to_skip_one_by_one;
+        }
 
         format_reader->skipRow();
         ++num_rows;
@@ -363,6 +455,9 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::resetParser()
     column_mapping->names_of_columns.clear();
     end_of_stream = false;
     is_header_detected = false;
+    rows_to_skip_one_by_one = 0;
+    next_rows_to_skip_one_by_one = 1;
+    batch_reader.reset();
 }
 
 template <typename FormatReaderImpl>
@@ -439,6 +534,11 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::setReadBuffer(ReadBuffer
 {
     format_reader->setReadBuffer(in_);
     IInputFormat::setReadBuffer(in_);
+}
+
+std::unique_ptr<DelimitedTextBatchReader> FormatWithNamesAndTypesReader::createBatchReader(const DataTypes &, const Serializations &, const ColumnMapping &)
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "The format has no reader of batches of rows");
 }
 
 FormatWithNamesAndTypesSchemaReader::FormatWithNamesAndTypesSchemaReader(

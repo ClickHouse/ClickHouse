@@ -113,7 +113,7 @@ public:
         }
     }
 
-    static void dropTableFromZooKeeper(zkutil::ZooKeeperPtr zookeeper, String path_prefix_, String zk_root_path_, String uuid, LoggerPtr logger);
+    static void dropTableFromZooKeeper(zkutil::ZooKeeperPtr zookeeper, const String & path_prefix_, String zk_root_path_, const String & uuid, LoggerPtr logger);
 
     /// Path of the table in Keeper: `path_prefix` without trailing slashes, followed by `zk_root_path` (starts with '/').
     static String getRootPathWithPrefix(const String & path_prefix, const String & zk_root_path);

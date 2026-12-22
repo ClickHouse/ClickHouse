@@ -50,7 +50,7 @@ static ITransformingStep::Traits getTraits(bool preserves_sorting)
 }
 
 static Block addWindowFunctionResultColumns(const Block & block,
-    VectorWithMemoryTracking<WindowFunctionDescription> window_functions)
+    const VectorWithMemoryTracking<WindowFunctionDescription> & window_functions)
 {
     auto result = block;
 

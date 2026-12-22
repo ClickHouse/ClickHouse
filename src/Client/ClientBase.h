@@ -568,7 +568,7 @@ private:
     /// fighting with - see the definition.
     void printCancellationMessage(std::string_view message);
 
-    bool sendCancel(std::exception_ptr exception_ptr = nullptr);
+    bool sendCancel(const std::exception_ptr & exception_ptr = nullptr);
 
     void onProgress(const Progress & value);
     void onTimezoneUpdate(const String & tz);
