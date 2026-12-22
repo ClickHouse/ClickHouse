@@ -15,6 +15,14 @@ Nullable(Float64)
 -- ... to_unixtime returns DOUBLE, so its quotient keeps the fraction
 1.5
 1.5
+-- ... sign returns the type of its argument, so the quotient of a DOUBLE sign keeps the fraction
+-0.5	-0.5	0	0
+Float64	Float32	Int8	Int16	Nullable(Int32)	Int64	Int64
+nan	-0	-1	\N	1	-1
+1	-0.5	Float64
+2	0.5	Float64
+3	0	Float64
+4	nan	Float64
 -- ... a NULL operand gives NULL, a zero divisor fails
 \N
 -- ... a view keeps the integer division of its definition

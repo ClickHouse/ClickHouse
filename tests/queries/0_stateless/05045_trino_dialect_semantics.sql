@@ -33,6 +33,13 @@ SELECT '-- ... to_unixtime returns DOUBLE, so its quotient keeps the fraction';
 SELECT to_unixtime(from_unixtime(90, 'UTC')) / 60;
 SELECT (to_unixtime(TIMESTAMP '2024-01-01 00:01:30') - to_unixtime(TIMESTAMP '2024-01-01 00:00:00')) / 60;
 
+SELECT '-- ... sign returns the type of its argument, so the quotient of a DOUBLE sign keeps the fraction';
+SELECT sign(-2.5e0) / 2, sign(REAL '-3') / 2, sign(-7) / 2, sign(CAST(7 AS BIGINT)) / 2;
+SELECT toTypeName(sign(2e0)), toTypeName(sign(REAL '2')), toTypeName(sign(TINYINT '2')), toTypeName(sign(SMALLINT '2')), toTypeName(sign(CAST(2 AS INTEGER))), toTypeName(sign(BIGINT '2')), toTypeName(sign(strpos('abc', 'c')));
+SELECT sign(nan()), sign(CAST('-0' AS DOUBLE)), sign(DOUBLE '-Infinity'), sign(CAST(NULL AS DOUBLE)), sign(strpos('abc', 'c')), sign(DECIMAL '-0.5');
+SELECT i, sign(x) / 2, toTypeName(sign(x)) FROM (VALUES (1, -2.5e0), (2, 2.5e0), (3, 0e0), (4, nan())) AS t(i, x) ORDER BY i;
+SELECT sign(TIMESTAMP '2024-01-01 00:00:00'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+
 SELECT '-- ... a NULL operand gives NULL, a zero divisor fails';
 SELECT CAST(NULL AS INTEGER) / 2;
 SELECT x / y FROM (VALUES (1, 0)) AS t(x, y); -- { serverError ILLEGAL_DIVISION }

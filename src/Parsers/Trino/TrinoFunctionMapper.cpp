@@ -631,6 +631,22 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
                 {makeFunctionWithArguments("log", {arguments[1]}), makeFunctionWithArguments("log", {arguments[0]})});
             UNUSED(function);
         }},
+        {"sign", [](ASTPtr & node, ASTFunction & function, ASTs & arguments)
+        {
+            /// Trino sign returns the type of its argument and keeps NaN and -0; ClickHouse sign returns Int8.
+            /// `-(-x)` keeps a signed or float type and makes an unsigned one signed, so it has a common type with Int8.
+            /// `sign(x) < 0` keeps the argument check of sign, which multiIf skips in a dead branch for a constant x.
+            requireArguments(function, arguments, 1, 1, "(x)");
+            ASTPtr x = arguments[0];
+            node = makeFunctionWithArguments(
+                "multiIf",
+                {makeFunctionWithArguments(
+                     "less", {makeFunctionWithArguments("sign", {x->clone()}), make_intrusive<ASTLiteral>(UInt64(0))}),
+                 makeFunctionWithArguments("toInt8", {make_intrusive<ASTLiteral>(Int64(-1))}),
+                 makeFunctionWithArguments("greater", {x->clone(), make_intrusive<ASTLiteral>(UInt64(0))}),
+                 makeFunctionWithArguments("toInt8", {make_intrusive<ASTLiteral>(UInt64(1))}),
+                 makeFunctionWithArguments("negate", {makeFunctionWithArguments("negate", {x})})});
+        }},
         {"random", [](ASTPtr & node, ASTFunction & function, ASTs & arguments)
         {
             requireArguments(function, arguments, 0, 2, "(), (bound) or (low, high)");
