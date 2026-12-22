@@ -5738,7 +5738,7 @@ Possible values:
 - 0 — Shuffled aggregation-in-order is disabled.
 - 1 — Shuffled aggregation-in-order is enabled.
 )", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting to parallelize aggregation-in-order by repartitioning the sorted input by the hash of the `GROUP BY` keys into independent shards, avoiding the single-threaded `FinishAggregatingInOrderTransform` funnel while keeping bounded memory. Applied only when the result order is not relied upon downstream and `max_rows_to_group_by` is not set."}) \
+        {"27.1", false, false, "New setting to parallelize aggregation-in-order by repartitioning the sorted input by the hash of the `GROUP BY` keys into independent shards, avoiding the single-threaded `FinishAggregatingInOrderTransform` funnel while keeping bounded memory. Applied only when the result order is not relied upon downstream and `max_rows_to_group_by` is not set."}) \
     DECLARE(Bool, enable_adaptive_aggregator, true, R"(
 Enables the adaptive `GROUP BY` algorithm: every thread aggregates into its local hash table until it reaches `adaptive_aggregator_freeze_threshold` keys or its hash-table buffer reaches `adaptive_aggregator_freeze_threshold_bytes`, then the table freezes, so that rows of already-seen (frequent) keys keep updating it in place, while new (rare) keys are staged by their hash into per-partition buffers and aggregated exactly once, inside the bucket-parallel merge, which takes the partitions a few at a time in cache-sized tables. Frequent keys stay in small cache-resident tables, and rare keys are stored and processed once instead of once per thread.
 
