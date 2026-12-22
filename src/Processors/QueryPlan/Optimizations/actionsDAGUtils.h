@@ -214,6 +214,7 @@ bool allOutputsDependsOnlyOnAllowedNodes(
 
 /// Names of the outputs computed with a JIT-compiled function. The pipeline can have a full column for such an output
 /// where the output header of the step, computed before compilation, has a constant.
-NameSet getColumnsContainCompiledFunction(const ActionsDAG & actions_dag);
+/// An input named in `compiled_inputs` counts as computed with a JIT-compiled function.
+NameSet getColumnsContainCompiledFunction(const ActionsDAG & actions_dag, const NameSet * compiled_inputs = nullptr);
 
 }

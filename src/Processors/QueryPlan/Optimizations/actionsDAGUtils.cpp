@@ -1183,10 +1183,13 @@ VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, std::string_view>> 
     return calls;
 }
 
-static bool containsCompiledFunction(const ActionsDAG::Node * node)
+static bool containsCompiledFunction(const ActionsDAG::Node * node, const NameSet * compiled_inputs)
 {
     if (node->type == ActionsDAG::ActionType::FUNCTION && node->is_function_compiled)
         return true;
+
+    if (node->type == ActionsDAG::ActionType::INPUT)
+        return compiled_inputs && compiled_inputs->contains(node->result_name);
 
     const auto & children = node->children;
     if (children.empty())
@@ -1194,16 +1197,16 @@ static bool containsCompiledFunction(const ActionsDAG::Node * node)
 
     bool result = false;
     for (const auto & child : children)
-        result |= containsCompiledFunction(child);
+        result |= containsCompiledFunction(child, compiled_inputs);
     return result;
 }
 
-NameSet getColumnsContainCompiledFunction(const ActionsDAG & actions_dag)
+NameSet getColumnsContainCompiledFunction(const ActionsDAG & actions_dag, const NameSet * compiled_inputs)
 {
     NameSet result;
     for (const auto * node : actions_dag.getOutputs())
     {
-        if (containsCompiledFunction(node))
+        if (containsCompiledFunction(node, compiled_inputs))
         {
             result.insert(node->result_name);
         }

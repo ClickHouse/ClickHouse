@@ -17,6 +17,11 @@ SELECT multiIf(CAST(1, 'Nullable(UInt8)'), 0, number = 1, 1, number / 2) AS r FR
 -- The column is computed by the first filter of a split AND chain and passed through by the second one.
 SELECT if(CAST(1, 'Nullable(UInt8)'), 0, number / 2) AS r FROM numbers(3) WHERE r >= 0 AND number < 5
 SETTINGS query_plan_merge_filters = 1, short_circuit_function_evaluation_reorder_arguments = 0;
+-- A column computed by the second filter from the column of the first one.
+WITH if(CAST(1, 'Nullable(UInt8)'), 0, number / 2) AS r SELECT r + 1 AS s FROM numbers(3) WHERE r >= 0 AND s >= 1
+SETTINGS query_plan_merge_filters = 1, short_circuit_function_evaluation_reorder_arguments = 0;
+WITH if(CAST(1, 'Nullable(UInt8)'), 0, number / 2) AS r SELECT tuple(r, 1) AS s FROM numbers(3) WHERE r >= 0 AND s.2 = 1
+SETTINGS query_plan_merge_filters = 1, short_circuit_function_evaluation_reorder_arguments = 0;
 -- The column is computed by HAVING, for the rows and for the totals.
 SELECT if(CAST(1, 'Nullable(UInt8)'), 0, number / 2) AS r, count() FROM numbers(3) GROUP BY number WITH TOTALS HAVING r >= 0;
 SELECT if(number > 1, 5, 5) AS r, count() FROM numbers(3) GROUP BY number WITH TOTALS HAVING r >= 0;

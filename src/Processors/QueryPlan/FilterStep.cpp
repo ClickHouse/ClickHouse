@@ -839,10 +839,13 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
 
     if (!blocksHaveEqualStructure(pipeline.getHeader(), *output_header))
     {
-        /// A column computed by an atom of the AND chain is passed through by the next filters.
-        auto columns_contain_compiled_function = getColumnsContainCompiledFunction(expression->getActionsDAG());
+        /// A column computed by an atom of the AND chain is an input of the next filters.
+        NameSet columns_contain_compiled_function;
         for (const auto & and_atom_expression : and_atom_expressions)
-            columns_contain_compiled_function.merge(getColumnsContainCompiledFunction(and_atom_expression->getActionsDAG()));
+            columns_contain_compiled_function.merge(
+                getColumnsContainCompiledFunction(and_atom_expression->getActionsDAG(), &columns_contain_compiled_function));
+        columns_contain_compiled_function.merge(
+            getColumnsContainCompiledFunction(expression->getActionsDAG(), &columns_contain_compiled_function));
 
         auto convert_actions_dag = ActionsDAG::makeConvertingActions(
                 pipeline.getHeader().getColumnsWithTypeAndName(),
