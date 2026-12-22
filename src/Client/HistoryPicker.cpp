@@ -92,7 +92,7 @@ std::string_view tailOfWidth(std::string_view s, size_t limit)
     size_t drop = UTF8::computeBytesBeforeWidth(toBytes(s), s.size(), 0, excess);
     /// The widest prefix within the excess is narrower than it when a wide character crosses the boundary.
     if (drop < s.size() && displayWidth(s.substr(0, drop)) < excess)
-        drop += std::min<size_t>(UTF8::seqLength(static_cast<UInt8>(s[drop])), s.size() - drop);
+        drop += UTF8::computeCharacterSize(toBytes(s) + drop, s.size() - drop);
     return s.substr(drop);
 }
 

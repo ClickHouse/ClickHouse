@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <optional>
 #include <type_traits>
+#include <utility>
 
 namespace DB
 {
@@ -113,7 +115,12 @@ struct CodePointWidthCache
         return width;
     }
 
+    /// Whether the code point of the last `get` is a combining one: a mark or a variation selector.
+    bool combining() const { return is_combining; }
+
 private:
+    bool is_combining = false;
+
     /// Like `widechar_in_table`, and narrows the interval to the range or the gap around `code_point`.
     template <typename Table>
     bool inTable(const Table & table, UInt32 code_point)
@@ -159,6 +166,150 @@ private:
         else if (inTable(widechar_widened_table, code_point))
             res = widechar_widened_in_9;
         width = terminalWidth(res);
+        is_combining = res == widechar_combining;
+    }
+};
+
+/// The code points with the property `Extended_Pictographic`, from emoji-data.txt of Unicode 17.0.0 (as `widechar_width.h`).
+constexpr widechar_range extended_pictographic_table[] = {
+    {0x000A9, 0x000A9}, {0x000AE, 0x000AE}, {0x0203C, 0x0203C}, {0x02049, 0x02049},
+    {0x02122, 0x02122}, {0x02139, 0x02139}, {0x02194, 0x02199}, {0x021A9, 0x021AA},
+    {0x0231A, 0x0231B}, {0x02328, 0x02328}, {0x023CF, 0x023CF}, {0x023E9, 0x023F3},
+    {0x023F8, 0x023FA}, {0x024C2, 0x024C2}, {0x025AA, 0x025AB}, {0x025B6, 0x025B6},
+    {0x025C0, 0x025C0}, {0x025FB, 0x025FE}, {0x02600, 0x02604}, {0x0260E, 0x0260E},
+    {0x02611, 0x02611}, {0x02614, 0x02615}, {0x02618, 0x02618}, {0x0261D, 0x0261D},
+    {0x02620, 0x02620}, {0x02622, 0x02623}, {0x02626, 0x02626}, {0x0262A, 0x0262A},
+    {0x0262E, 0x0262F}, {0x02638, 0x0263A}, {0x02640, 0x02640}, {0x02642, 0x02642},
+    {0x02648, 0x02653}, {0x0265F, 0x02660}, {0x02663, 0x02663}, {0x02665, 0x02666},
+    {0x02668, 0x02668}, {0x0267B, 0x0267B}, {0x0267E, 0x0267F}, {0x02692, 0x02697},
+    {0x02699, 0x02699}, {0x0269B, 0x0269C}, {0x026A0, 0x026A1}, {0x026A7, 0x026A7},
+    {0x026AA, 0x026AB}, {0x026B0, 0x026B1}, {0x026BD, 0x026BE}, {0x026C4, 0x026C5},
+    {0x026C8, 0x026C8}, {0x026CE, 0x026CF}, {0x026D1, 0x026D1}, {0x026D3, 0x026D4},
+    {0x026E9, 0x026EA}, {0x026F0, 0x026F5}, {0x026F7, 0x026FA}, {0x026FD, 0x026FD},
+    {0x02702, 0x02702}, {0x02705, 0x02705}, {0x02708, 0x0270D}, {0x0270F, 0x0270F},
+    {0x02712, 0x02712}, {0x02714, 0x02714}, {0x02716, 0x02716}, {0x0271D, 0x0271D},
+    {0x02721, 0x02721}, {0x02728, 0x02728}, {0x02733, 0x02734}, {0x02744, 0x02744},
+    {0x02747, 0x02747}, {0x0274C, 0x0274C}, {0x0274E, 0x0274E}, {0x02753, 0x02755},
+    {0x02757, 0x02757}, {0x02763, 0x02764}, {0x02795, 0x02797}, {0x027A1, 0x027A1},
+    {0x027B0, 0x027B0}, {0x027BF, 0x027BF}, {0x02934, 0x02935}, {0x02B05, 0x02B07},
+    {0x02B1B, 0x02B1C}, {0x02B50, 0x02B50}, {0x02B55, 0x02B55}, {0x03030, 0x03030},
+    {0x0303D, 0x0303D}, {0x03297, 0x03297}, {0x03299, 0x03299}, {0x1F004, 0x1F004},
+    {0x1F02C, 0x1F02F}, {0x1F094, 0x1F09F}, {0x1F0AF, 0x1F0B0}, {0x1F0C0, 0x1F0C0},
+    {0x1F0CF, 0x1F0D0}, {0x1F0F6, 0x1F0FF}, {0x1F170, 0x1F171}, {0x1F17E, 0x1F17F},
+    {0x1F18E, 0x1F18E}, {0x1F191, 0x1F19A}, {0x1F1AE, 0x1F1E5}, {0x1F201, 0x1F20F},
+    {0x1F21A, 0x1F21A}, {0x1F22F, 0x1F22F}, {0x1F232, 0x1F23A}, {0x1F23C, 0x1F23F},
+    {0x1F249, 0x1F25F}, {0x1F266, 0x1F321}, {0x1F324, 0x1F393}, {0x1F396, 0x1F397},
+    {0x1F399, 0x1F39B}, {0x1F39E, 0x1F3F0}, {0x1F3F3, 0x1F3F5}, {0x1F3F7, 0x1F3FA},
+    {0x1F400, 0x1F4FD}, {0x1F4FF, 0x1F53D}, {0x1F549, 0x1F54E}, {0x1F550, 0x1F567},
+    {0x1F56F, 0x1F570}, {0x1F573, 0x1F57A}, {0x1F587, 0x1F587}, {0x1F58A, 0x1F58D},
+    {0x1F590, 0x1F590}, {0x1F595, 0x1F596}, {0x1F5A4, 0x1F5A5}, {0x1F5A8, 0x1F5A8},
+    {0x1F5B1, 0x1F5B2}, {0x1F5BC, 0x1F5BC}, {0x1F5C2, 0x1F5C4}, {0x1F5D1, 0x1F5D3},
+    {0x1F5DC, 0x1F5DE}, {0x1F5E1, 0x1F5E1}, {0x1F5E3, 0x1F5E3}, {0x1F5E8, 0x1F5E8},
+    {0x1F5EF, 0x1F5EF}, {0x1F5F3, 0x1F5F3}, {0x1F5FA, 0x1F64F}, {0x1F680, 0x1F6C5},
+    {0x1F6CB, 0x1F6D2}, {0x1F6D5, 0x1F6E5}, {0x1F6E9, 0x1F6E9}, {0x1F6EB, 0x1F6F0},
+    {0x1F6F3, 0x1F6FF}, {0x1F7DA, 0x1F7FF}, {0x1F80C, 0x1F80F}, {0x1F848, 0x1F84F},
+    {0x1F85A, 0x1F85F}, {0x1F888, 0x1F88F}, {0x1F8AE, 0x1F8AF}, {0x1F8BC, 0x1F8BF},
+    {0x1F8C2, 0x1F8CF}, {0x1F8D9, 0x1F8FF}, {0x1F90C, 0x1F93A}, {0x1F93C, 0x1F945},
+    {0x1F947, 0x1F9FF}, {0x1FA58, 0x1FA5F}, {0x1FA6E, 0x1FAFF}, {0x1FC00, 0x1FFFD},
+};
+
+constexpr UInt32 zero_width_joiner = 0x200D;
+constexpr UInt32 variation_selector_16 = 0xFE0F;
+constexpr UInt32 first_regional_indicator = 0x1F1E6;
+
+bool isExtendedPictographic(UInt32 code_point)
+{
+    return code_point >= 0xA9 && widechar_in_table(extended_pictographic_table, code_point);
+}
+
+bool isEmojiModifier(UInt32 code_point)
+{
+    return code_point >= 0x1F3FB && code_point <= 0x1F3FF;
+}
+
+bool isRegionalIndicator(UInt32 code_point)
+{
+    return code_point >= first_regional_indicator && code_point <= 0x1F1FF;
+}
+
+bool isTag(UInt32 code_point)
+{
+    return code_point >= 0xE0020 && code_point <= 0xE007F;
+}
+
+/// A code point that the variation selector 16 turns into an emoji: a pictograph, or a keycap base.
+bool isEmojiPresentationBase(UInt32 code_point)
+{
+    return isExtendedPictographic(code_point) || code_point == '#' || code_point == '*' || (code_point >= '0' && code_point <= '9');
+}
+
+/// Groups code points into characters, as a terminal draws them: an emoji with its modifiers, variation selectors and
+/// the pictographs joined to it by ZERO WIDTH JOINERs, a letter with its combining marks, a pair of regional indicators.
+struct CharacterJoiner
+{
+    UInt32 first_code_point = 0;
+    size_t character_width = 0;
+    bool after_joiner = false;
+
+    /// The columns that a code point of `width` adds to the current character, or `std::nullopt` if it starts a new one.
+    ALWAYS_INLINE std::optional<size_t> join(UInt32 code_point, size_t width, bool combining)
+    {
+        /// Only a code point of zero width, a modifier or a regional indicator, or one after a joiner continues a character.
+        if (width != 0 && !after_joiner && code_point < first_regional_indicator)
+            return start(code_point, width);
+        return joinSlow(code_point, width, combining);
+    }
+
+private:
+    std::nullopt_t start(UInt32 code_point, size_t width)
+    {
+        first_code_point = code_point;
+        character_width = width;
+        after_joiner = false;
+        return std::nullopt;
+    }
+
+    size_t widen(size_t width)
+    {
+        const size_t added = width > character_width ? width - character_width : 0;
+        character_width += added;
+        return added;
+    }
+
+    std::optional<size_t> joinSlow(UInt32 code_point, size_t width, bool combining)
+    {
+        const bool joined = std::exchange(after_joiner, false);
+        if (character_width == 0)
+            return start(code_point, width);
+
+        if (code_point == zero_width_joiner)
+        {
+            after_joiner = true;
+            return 0;
+        }
+
+        if (width == 0)
+        {
+            /// A control or a format character, e.g. ZERO WIDTH SPACE, is not a part of a character.
+            if (!combining && !isTag(code_point))
+                return start(code_point, 0);
+            /// An emoji that is narrow as text is wide as an emoji.
+            if (code_point == variation_selector_16 && character_width == 1 && isEmojiPresentationBase(first_code_point))
+                return widen(2);
+            return 0;
+        }
+
+        /// A regional indicator has the width 1, and a pair of them is a flag.
+        if (isRegionalIndicator(code_point))
+        {
+            if (character_width == 1 && isRegionalIndicator(first_code_point))
+                return widen(2);
+            return start(code_point, width);
+        }
+
+        if ((isEmojiModifier(code_point) || (joined && isExtendedPictographic(code_point))) && isExtendedPictographic(first_code_point))
+            return widen(width);
+        return start(code_point, width);
     }
 };
 
@@ -166,7 +317,8 @@ private:
 enum ComputeWidthMode
 {
     Width,              /// Calculate and return visible width
-    BytesBeforeLimit    /// Calculate and return the maximum number of bytes when substring fits in visible width.
+    BytesBeforeLimit,   /// Calculate and return the maximum number of bytes when substring fits in visible width.
+    CharacterSize,      /// Calculate and return the number of bytes of the first character.
 };
 
 /// One bit per byte of a block of `block_size` bytes that is not printable ASCII (32 to 126), lowest bit first.
@@ -188,54 +340,68 @@ size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t l
 {
     UTF8Decoder decoder;
     CodePointWidthCache width_cache;
+    CharacterJoiner joiner;
     size_t width = 0;
     size_t rollback = 0;
+    size_t character_start = 0;
     for (size_t i = 0; i < size; ++i)
     {
-        /// Quickly skip regular ASCII
-        if constexpr (std::endian::native == std::endian::little)
+        if constexpr (mode != CharacterSize)
         {
-            /// At a byte that is not printable ASCII, e.g. every byte of a multi-byte character, the blocks
-            /// cannot skip anything, and the mask is expensive to build on ARM, which has no `movemask`.
-            if (isPrintableASCII(data[i]))
-            {
-                /// Advance by whole blocks until one has a byte to stop at, so that the next load does not
-                /// wait for the position of that byte.
-                UInt32 non_printable = 0;
-                for (; i + 32 <= size; i += 32, width += 32)
-                    if ((non_printable = nonPrintableASCIIMask<32>(&data[i])))
-                        break;
+            const size_t ascii_begin = i;
 
-                if (!non_printable && i + 16 <= size)
+            /// Quickly skip regular ASCII
+            if constexpr (std::endian::native == std::endian::little)
+            {
+                /// At a byte that is not printable ASCII, e.g. every byte of a multi-byte character, the blocks
+                /// cannot skip anything, and the mask is expensive to build on ARM, which has no `movemask`.
+                if (isPrintableASCII(data[i]))
                 {
-                    non_printable = nonPrintableASCIIMask<16>(&data[i]);
-                    if (!non_printable)
+                    /// Advance by whole blocks until one has a byte to stop at, so that the next load does not
+                    /// wait for the position of that byte.
+                    UInt32 non_printable = 0;
+                    for (; i + 32 <= size; i += 32, width += 32)
+                        if ((non_printable = nonPrintableASCIIMask<32>(&data[i])))
+                            break;
+
+                    if (!non_printable && i + 16 <= size)
                     {
-                        i += 16;
-                        width += 16;
+                        non_printable = nonPrintableASCIIMask<16>(&data[i]);
+                        if (!non_printable)
+                        {
+                            i += 16;
+                            width += 16;
+                        }
+                    }
+
+                    if (non_printable)
+                    {
+                        const size_t printable = std::countr_zero(non_printable);
+                        i += printable;
+                        width += printable;
                     }
                 }
-
-                if (non_printable)
-                {
-                    const size_t printable = std::countr_zero(non_printable);
-                    i += printable;
-                    width += printable;
-                }
             }
+
+            while (i < size && isPrintableASCII(data[i]))
+            {
+                ++width;
+                ++i;
+            }
+
+            /// Printable ASCII never continues a character, so the last one is the current character.
+            if (i != ascii_begin)
+            {
+                joiner.join(data[i - 1], 1, false);
+                character_start = i - 1;
+            }
+
+            /// Now i points to position in bytes after regular ASCII sequence
+            /// and if width > limit, then (width - limit) is the number of extra ASCII characters after width limit.
+
+            if (mode == BytesBeforeLimit && width > limit)
+                return i - (width - limit);
         }
-
-        while (i < size && isPrintableASCII(data[i]))
-        {
-            ++width;
-            ++i;
-        }
-
-        /// Now i points to position in bytes after regular ASCII sequence
-        /// and if width > limit, then (width - limit) is the number of extra ASCII characters after width limit.
-
-        if (mode == BytesBeforeLimit && width > limit)
-            return i - (width - limit);
 
         if (i < size)
         {
@@ -254,18 +420,39 @@ size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t l
                 {
                     // TODO: multiline support for '\n'
 
+                    const size_t code_point_start = i - rollback;
+
                     // special treatment for '\t' and for an SGR sequence
                     size_t next_width = width;
                     size_t sgr_size = 0;
+                    std::optional<size_t> added;
                     if (decoder.codepoint == '\x1b' && matchSGRSequence(data + i, size - i, sgr_size) == SGRSequence::Complete)
+                    {
+                        added = joiner.join(decoder.codepoint, 0, false);
                         i += sgr_size - 1;
+                    }
                     else if (decoder.codepoint == '\t')
+                    {
+                        added = joiner.join(decoder.codepoint, 0, false);
                         next_width += 8 - (prefix + width) % 8;
+                    }
                     else
-                        next_width += width_cache.get(decoder.codepoint);
+                    {
+                        const size_t code_point_width = width_cache.get(decoder.codepoint);
+                        added = joiner.join(decoder.codepoint, code_point_width, width_cache.combining());
+                        next_width += added ? *added : code_point_width;
+                    }
 
-                    if (mode == BytesBeforeLimit && next_width > limit)
-                        return i - rollback;
+                    /// A character is cut before its first code point.
+                    if constexpr (mode == BytesBeforeLimit)
+                        if (next_width > limit)
+                            return added ? character_start : code_point_start;
+                    if constexpr (mode == CharacterSize)
+                        if (!added && code_point_start > 0)
+                            return code_point_start;
+                    if constexpr (mode != Width)
+                        if (!added)
+                            character_start = code_point_start;
                     width = next_width;
 
                     rollback = 0;
@@ -279,7 +466,7 @@ size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t l
     }
 
     // no need to handle trailing sequence as they have zero width
-    return (mode == BytesBeforeLimit) ? size : width;
+    return (mode == Width) ? width : size;
 }
 
 }
@@ -322,6 +509,11 @@ size_t codePointWidth(UInt32 code_point) noexcept
 size_t computeBytesBeforeWidth(const UInt8 * data, size_t size, size_t prefix, size_t limit) noexcept
 {
     return computeWidthImpl<BytesBeforeLimit>(data, size, prefix, limit);
+}
+
+size_t computeCharacterSize(const UInt8 * data, size_t size) noexcept
+{
+    return computeWidthImpl<CharacterSize>(data, size, 0, 0);
 }
 
 

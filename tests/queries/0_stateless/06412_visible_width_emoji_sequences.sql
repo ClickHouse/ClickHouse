@@ -1,0 +1,73 @@
+-- `visibleWidth`, the `Pretty` and `Vertical` formats, `EXPLAIN PLAN tree = 1` and `FORMAT Chart` count a
+-- character as a terminal draws it: an emoji with its modifiers, variation selectors and the pictographs joined
+-- to it by ZERO WIDTH JOINERs, a letter with its combining marks, a pair of regional indicators (a flag).
+-- They never cut a character apart either. See https://github.com/ClickHouse/ClickHouse/issues/50458
+
+-- `name` lists the code points of `s`; `code_points` checks that none of the invisible ones got lost.
+CREATE TABLE strings (n UInt8, name String, s String) ENGINE = Memory;
+INSERT INTO strings VALUES
+    (1, '1F926 1F3FC 200D 2642 FE0F', '🤦🏼‍♂️'),
+    (2, '1F468 200D 1F469 200D 1F467 200D 1F466', '👨‍👩‍👧‍👦'),
+    (3, '1F9D1 1F3FD 200D 1F91D 200D 1F9D1 1F3FB', '🧑🏽‍🤝‍🧑🏻'),
+    (4, '1F44D 1F3FD', '👍🏽'),
+    (5, '270C 1F3FD', '✌🏽'),
+    (6, '1F9D1 200D 1F4BB', '🧑‍💻'),
+    (7, '1F3F3 FE0F 200D 1F308', '🏳️‍🌈'),
+    (8, '2764 FE0F 200D 1F525', '❤️‍🔥'),
+    (9, '1F43B 200D 2744 FE0F', '🐻‍❄️'),
+    (10, '2764 FE0F', '❤️'),
+    (11, '2642 FE0F', '♂️'),
+    (12, '270C FE0F', '✌️'),
+    (13, '31 FE0F 20E3', '1️⃣'),
+    (14, '23 FE0F 20E3', '#️⃣'),
+    (15, '1F1FA 1F1F8', '🇺🇸'),
+    (16, '1F3F4 E0067 E0062 E0065 E006E E0067 E007F', '🏴󠁧󠁢󠁥󠁮󠁧󠁿'),
+    (17, '1F600', '😀'),
+    (18, '1F3FC', '🏼'),
+    (19, '61 200D 62', 'a‍b'),
+    (20, '915 94D 200D 937', 'क्‍ष'),
+    (21, '4E2D 200D 1F600', '中‍😀'),
+    (22, '1F600 200D 61', '😀‍a'),
+    (23, '61 1F3FC', 'a🏼'),
+    (24, '1F600 200B 1F3FC', '😀​🏼'),
+    (25, '1F600 A 1F3FC', '😀\n🏼'),
+    (26, '78 FE0F', 'x️'),
+    (27, '263A FE0E', '☺︎'),
+    (28, '2764', '❤'),
+    (29, '231A FE0E', '⌚︎'),
+    (30, '31 20E3', '1⃣'),
+    (31, '1F1FA 1F1F8 1F1F7 1F1FA 1F1F8', '🇺🇸🇷🇺🇸');
+
+SELECT n, name, lengthUTF8(s) = length(splitByChar(' ', name)) AS code_points, visibleWidth(s) FROM strings ORDER BY n;
+
+-- The same widths through the serialization of the other types.
+SELECT
+    countIf(visibleWidth(s) != visibleWidth(toNullable(s))),
+    countIf(visibleWidth(s) != visibleWidth(toLowCardinality(s))),
+    countIf(visibleWidth(s) != visibleWidth(toFixedString(s, 64)))
+FROM strings;
+
+-- Alignment, and a value cut to 3 columns: `❤️1️⃣` keeps `❤️` whole and drops the keycap whole.
+SELECT * FROM values('s String', ('🤦🏼‍♂️🤦🏼‍♂️'), ('abcd'), ('❤️1️⃣')) FORMAT PrettyCompactMonoBlock;
+SELECT * FROM values('s String', ('🤦🏼‍♂️🤦🏼‍♂️'), ('abcd'), ('❤️1️⃣')) FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 3;
+
+-- A long column name is cut in the middle between two characters.
+SELECT 1 AS `👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽` FORMAT PrettyCompactMonoBlock;
+SELECT 1 AS `👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽` FORMAT Vertical;
+
+-- `EXPLAIN PLAN tree = 1`: every line of a box is as wide as its border. A distributed plan and parallel replicas
+-- change the boxes.
+SET make_distributed_plan = 0, enable_parallel_replicas = 0;
+SELECT min(w) = max(w) FROM
+(
+    SELECT visibleWidth(explain) AS w
+    FROM (EXPLAIN PLAN tree = 1 SELECT sum(number) OVER (ORDER BY `👍🏽`) FROM (SELECT number, number AS `👍🏽` FROM numbers(3)))
+    WHERE match(explain, '^[┌│├└]')
+);
+EXPLAIN PLAN tree = 1 SELECT sum(number) OVER (ORDER BY `👍🏽`) FROM (SELECT number, number AS `👍🏽` FROM numbers(3)) FORMAT TSVRaw;
+
+-- The labels of a chart are right-aligned to the axis. A label loses its ZERO WIDTH JOINERs before it is drawn.
+SELECT arrayJoin(['👍🏽', '✌🏽', '🤦🏼‍♂️', 'ab']) AS x, 1 AS y
+FORMAT Chart SETTINGS chart_output = 'unicode', output_format_pretty_color = 0, chart_text_width = 30, chart_text_height = 6;
+
+DROP TABLE strings;

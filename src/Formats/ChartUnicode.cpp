@@ -345,10 +345,24 @@ public:
         bool bold = text.role == TextRole::Title;
         Cell * previous = nullptr;
 
+        /// The code points after the first one of a cell are written after it.
+        const auto append_to_previous = [&](std::string_view bytes)
+        {
+            if (!previous || bytes.empty())
+                return;
+            if (!previous->combining)
+            {
+                combining_characters.emplace_back();
+                previous->combining = static_cast<UInt32>(combining_characters.size());
+            }
+            combining_characters[previous->combining - 1] += bytes;
+        };
+
         for (size_t pos = 0; pos < size;)
         {
-            size_t length = std::min(UTF8::seqLength(data[pos]), size - pos);
-            auto code_point = UTF8::convertUTF8ToCodePoint(reinterpret_cast<const char *>(data + pos), length);
+            size_t length = UTF8::computeCharacterSize(data + pos, size - pos);
+            size_t first_length = std::min(UTF8::seqLength(data[pos]), length);
+            auto code_point = UTF8::convertUTF8ToCodePoint(reinterpret_cast<const char *>(data + pos), first_length);
             auto character_width = static_cast<Int64>(UTF8::computeWidth(data + pos, length));
             std::string_view bytes(text.text.data() + pos, length);
             pos += length;
@@ -358,16 +372,8 @@ public:
 
             if (character_width == 0)
             {
-                /// A combining character belongs to the cell of the previous character.
-                if (previous)
-                {
-                    if (!previous->combining)
-                    {
-                        combining_characters.emplace_back();
-                        previous->combining = static_cast<UInt32>(combining_characters.size());
-                    }
-                    combining_characters[previous->combining - 1] += bytes;
-                }
+                /// A character of zero width, e.g. a combining mark, belongs to the cell of the previous character.
+                append_to_previous(bytes);
                 continue;
             }
 
@@ -376,6 +382,7 @@ public:
                 auto & cell = cells[row * width + column];
                 cell = Cell{.character = *code_point, .bold = bold};
                 previous = &cell;
+                append_to_previous(bytes.substr(first_length));
                 for (Int64 i = 1; i < character_width; ++i)
                     cells[row * width + column + i] = Cell{.continuation = true};
             }

@@ -17,8 +17,9 @@ class WriteBuffer;
 /// line), starting at 0.
 /// - A cell holds the bytes of one visible character, as a `String` rather than a `char`, because a character can be
 ///   several UTF-8 bytes (`─`, `é`, `键`).
-/// - Zero-width code points (combining marks, a virama, joiners) go into the cell of the character before them:
-///   `e` followed by U+0301 is one cell `é`, which keeps identifiers such as `café` and `क्ष` intact.
+/// - The code points that continue a character (combining marks, a virama, joiners, emoji modifiers; see
+///   `UTF8::computeCharacterSize`) go into its cell: `e` followed by U+0301 is one cell `é`, which keeps identifiers
+///   such as `café` and `क्ष` intact.
 /// - A character of display width 2 (e.g. CJK) takes two cells: the first holds the character, the second is an empty
 ///   continuation that `writeTo` skips, so every following column stays in place.
 /// - The grid grows as text is put into it: writing beyond the current size adds lines and pads them with spaces.
@@ -81,7 +82,7 @@ public:
     static String cutToWidth(std::string_view text, size_t max_width);
 
     /// `text` split into lines of at most `max_width` display columns. A line is broken after the last space that
-    /// fits, and a word wider than a line is split between two code points. The spaces at a break are dropped. A
+    /// fits, and a word wider than a line is split between two characters. The spaces at a break are dropped. A
     /// zero-width code point stays with the character before it. Control characters are replaced first (see
     /// `replaceControlCharacters`). An empty text gives one empty line.
     static VectorWithMemoryTracking<String> wrapToWidth(std::string_view text, size_t max_width);

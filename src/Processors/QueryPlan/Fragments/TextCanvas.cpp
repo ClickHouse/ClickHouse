@@ -12,16 +12,16 @@ namespace DB
 namespace
 {
 
-/// Splits `text` into code points, each with its display width.
+/// Splits `text` into characters (see `UTF8::computeCharacterSize`), each with its display width.
 template <typename Callback>
-void forEachCodePoint(std::string_view text, Callback && callback)
+void forEachCharacter(std::string_view text, Callback && callback)
 {
+    const auto * data = reinterpret_cast<const UInt8 *>(text.data());
     size_t pos = 0;
     while (pos < text.size())
     {
-        size_t length = std::min(UTF8::seqLength(static_cast<UInt8>(text[pos])), text.size() - pos);
-        std::string_view code_point = text.substr(pos, length);
-        callback(code_point, UTF8::computeWidth(reinterpret_cast<const UInt8 *>(code_point.data()), code_point.size()));
+        size_t length = UTF8::computeCharacterSize(data + pos, text.size() - pos);
+        callback(text.substr(pos, length), UTF8::computeWidth(data + pos, length));
         pos += length;
     }
 }
@@ -40,20 +40,20 @@ String & TextCanvas::cell(const size_t x, const size_t y)
 
 void TextCanvas::put(size_t x, const size_t y, const std::string_view text)
 {
-    /// The cell of the last character put: a zero-width code point (a combining mark, a virama, a joiner) belongs to it
-    /// and is appended to it, taking no column of its own. A text that starts with one attaches it to the cell on its left.
+    /// The cell of the last character put: a character of zero width (e.g. a combining mark at the start of the text)
+    /// is appended to it, taking no column of its own. A text that starts with one attaches it to the cell on its left.
     std::optional<size_t> last_x;
     if (x > 0)
         last_x = x - 1;
-    forEachCodePoint(text, [&](std::string_view code_point, size_t width)
+    forEachCharacter(text, [&](std::string_view character, size_t width)
     {
         if (width == 0)
         {
             if (last_x)
-                cell(*last_x, y) += code_point;
+                cell(*last_x, y) += character;
             return;
         }
-        cell(x, y) = String(code_point);
+        cell(x, y) = String(character);
         for (size_t i = 1; i < width; ++i)
             cell(x + i, y).clear();
         last_x = x;
@@ -165,9 +165,9 @@ VectorWithMemoryTracking<String> TextCanvas::wrapToWidth(const std::string_view 
         result.push_back(std::move(text));
     };
 
-    forEachCodePoint(clean_text, [&](std::string_view code_point, size_t code_point_width)
+    forEachCharacter(clean_text, [&](std::string_view character, size_t character_width)
     {
-        while (code_point_width > 0 && width + code_point_width > max_width && !line.empty())
+        while (character_width > 0 && width + character_width > max_width && !line.empty())
         {
             if (break_position)
             {
@@ -185,18 +185,18 @@ VectorWithMemoryTracking<String> TextCanvas::wrapToWidth(const std::string_view 
         }
 
         /// A continued line does not start with the spaces of the break.
-        if (code_point == " " && line.empty() && !result.empty())
+        if (character == " " && line.empty() && !result.empty())
             return;
 
-        line += code_point;
-        width += code_point_width;
-        if (code_point == " ")
+        line += character;
+        width += character_width;
+        if (character == " ")
         {
             break_position = line.size();
             width_after_break = 0;
         }
         else if (break_position)
-            width_after_break += code_point_width;
+            width_after_break += character_width;
     });
 
     if (!line.empty() || result.empty())
@@ -211,19 +211,19 @@ String TextCanvas::cutToWidth(const std::string_view raw_text, const size_t max_
     if (displayWidth(text) <= max_width)
         return String(text);
 
-    /// Keep code points while they and the `…` fit.
+    /// Keep characters while they and the `…` fit.
     String result;
     size_t width = 0;
     bool full = false;
-    forEachCodePoint(text, [&](std::string_view code_point, size_t code_point_width)
+    forEachCharacter(text, [&](std::string_view character, size_t character_width)
     {
-        if (full || width + code_point_width + 1 > max_width)
+        if (full || width + character_width + 1 > max_width)
         {
             full = true;
             return;
         }
-        result += code_point;
-        width += code_point_width;
+        result += character;
+        width += character_width;
     });
     return result + "…";
 }
